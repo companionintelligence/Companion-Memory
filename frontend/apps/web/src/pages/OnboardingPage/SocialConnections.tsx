@@ -17,6 +17,10 @@ const RELATIONSHIP_GROUPS = [
       { value: 'partner', label: 'Partner' },
       { value: 'parent', label: 'Parent' },
       { value: 'child', label: 'Child' },
+      { value: 'grandparent', label: 'Grandparent' },
+      { value: 'aunt', label: 'Aunt' },
+      { value: 'uncle', label: 'Uncle' },
+      { value: 'cousin', label: 'Cousin' },
     ],
   },
   {
@@ -25,6 +29,7 @@ const RELATIONSHIP_GROUPS = [
       { value: 'roommate', label: 'Roommate' },
       { value: 'friend', label: 'Friend' },
       { value: 'coworker', label: 'Co-worker' },
+      { value: 'teammate', label: 'Teammate' },
     ],
   },
   {
