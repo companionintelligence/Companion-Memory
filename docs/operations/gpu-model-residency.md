@@ -6,10 +6,20 @@ share it, and two of the three are routinely blamed for problems they do not
 cause. This page records what each one actually does, measured on a live
 appliance rather than reasoned about.
 
-Measured 2026-09-01 on `fzzy` (AI MAX+ 395 / Radeon 8060S, 122.8 GiB unified
-memory, ROCm, Ollama 0.32.5), chat model `gemma4:31b` (Q4_K_M), embedding model
-`nomic-embed-text`. Re-measure before trusting these numbers on other hardware —
-the *shape* of the conclusions generalises, the absolute figures do not.
+Measured 2026-09-01 on one AMD unified-memory appliance (Radeon 8060S class GPU,
+122.8 GiB unified memory, ROCm, Ollama 0.32.5), chat model `gemma4:31b` (Q4_K_M),
+embedding model `nomic-embed-text`. Re-measure before trusting these numbers on
+other hardware — the *shape* of the conclusions generalises, the absolute figures
+do not.
+
+**Status 2026-11-27.** The measurements and the Ollama settings advice are
+dated 2026-09-01 and have not been repeated. The Memory code the page describes
+(`ResidencyPlannerService`, its `LLM_RESIDENCY_*` settings and the calibration
+file, `CI_LLM_NUM_CTX` in `contextBudget.ts`, and the HBPE label throttle) is the
+same in Companion Memory v2026.11.26, the latest release, as in `main`. Defaults
+checked in `configuration.ts`: `LLM_RESIDENCY_MODE` `auto`, safety margin 1 GiB,
+largest utility window 32768 tokens, load watchdog 120000 ms, cool-down 15 minutes;
+`HBPE_LABEL_MAX_REQUESTS_PER_MINUTE` 6.
 
 ## The one-paragraph version
 
@@ -48,8 +58,8 @@ reloading, not queuing, and no application-side concurrency limit
 (`CI_EMBED_CONCURRENCY` and friends) can help — those bound how many HTTP
 requests the app sends, not whether Ollama reloads weights between them.
 
-**On this appliance it was already raised to 2 on 2026-08-30 01:40** and has been
-live across every restart since. The effect is visible in the journal:
+**On the measured appliance it was raised to 2 on 2026-08-30 01:40** and stayed
+there across every restart in the window below. The effect is visible in the journal:
 
 | | Runner launches (model loads) per day |
 |---|---|
@@ -95,6 +105,10 @@ set explicitly — and because each slot gets its own KV cache, setting it above
 *requires* capping `num_ctx` first. The dependency runs the opposite way from the
 intuition: the context cap is the **enabler** for parallelism, not its cause.
 
+Memory cannot read `OLLAMA_NUM_PARALLEL` back from the host. Whoever sets it also gives Memory the same number in
+`LLM_OLLAMA_NUM_PARALLEL` (1 to 8, default 1). The planners divide GPU memory by it before sizing a context window, and the
+image-description queue runs that many jobs at once (`backend/apps/api/src/configuration.ts`, `parallelSlots`).
+
 Whether to set it at all is a real decision, not an obvious win. Today chat
 requests serialise. On an appliance serving one household that is usually fine,
 and a second slot doubles KV cost to buy concurrency that may never be exercised.
@@ -129,8 +143,8 @@ Three things to read off it:
   every window. The large context buys nothing once the model is warm.
 
 The only real cost of capping is maximum conversation length. `CI_LLM_NUM_CTX`
-(see `backend/apps/api/src/domains/llm/contextBudget.ts`) is the app-side knob and
-CI-Hub exports it with a hardware-appropriate value; `OLLAMA_CONTEXT_LENGTH` is
+(see `backend/apps/api/src/domains/llm/contextBudget.ts`) is the app-side knob. CI-Hub
+hands it to Memory when the app's manifest maps `num_ctx`, which the Memory manifest does; `OLLAMA_CONTEXT_LENGTH` is
 the host-side equivalent when nothing sets the former.
 
 ### Side-finding: a 262144 request is reaching models that cannot honour it
@@ -138,7 +152,7 @@ the host-side equivalent when nothing sets the former.
 The journal carries 3286 `requested context size too large for model` warnings,
 including `num_ctx=262144 n_ctx_train=32768` against `gemma3n:e4b` and
 `num_ctx=8192 n_ctx_train=2048` against `nomic-embed-text`. Something is applying
-one model's window to every model. `CI_LLM_NUM_CTX` is unset on the appliance's
+one model's window to every model. `CI_LLM_NUM_CTX` was unset on the measured appliance's
 containers, so this is not CI-Server's context budget — the source is still
 unidentified and is worth tracing, because the over-request is what inflates the
 admission prediction.
@@ -222,7 +236,10 @@ to its 2048 training window with a warning.
 
 ## HBPE is invisible to all of this
 
-HBPE holds the GPU through `/dev/kfd` directly, outside Ollama's process tree.
+Where the HBPE sidecar has the GPU, it holds it through `/dev/kfd` directly, outside
+Ollama's process tree. That device is passed through only by the ROCm overlay
+(`docker-compose.rocm.yml`); without the overlay a container finds no GPU and the
+sidecar runs on the CPU.
 Whatever it occupies is **not** in Ollama's fit calculation at any setting, so
 cross-process contention is real and cannot be tuned away from the Ollama side.
 This is an argument for leaving genuine headroom rather than sizing models to
@@ -260,3 +277,5 @@ The harnesses used here are throwaway but the method is not:
 Step 4 is the whole test. A cap of 2 that silently degrades to serial swapping
 looks exactly like a cap of 1 from the application's side, and only `ollama ps`
 plus that TTFT comparison tells them apart.
+
+<!-- sources: memory-rel:backend/apps/api/src/configuration.ts:475-535; memory-rel:backend/apps/api/src/domains/llm/residency/calibrationStore.ts; memory-rel:backend/apps/api/src/domains/llm/contextBudget.ts:54; memory-rel:backend/apps/hbpe/src/ci/hbpe/config.py:193-197; memory-rel:backend/apps/hbpe/src/ci/hbpe/label_ceiling.py; memory-rel:docker-compose.rocm.yml:1-24; memory-rel:scripts/publish/manifest/config.json (hub_integration.inference.num_ctx); the same files in memory -->

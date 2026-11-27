@@ -35,7 +35,8 @@ It is a standalone HTTP client, and that is the whole design:
 
 - **One runtime dependency, `commander`** — and the bundle inlines even that.
   `dist/ci.cjs` requires nothing but Node's built-ins, so it runs from anywhere
-  `node` does: `npm i -g @ci/cli`, a vendored copy, a container with no npm.
+  `node` does: a copied or vendored bundle, or a container with no npm. No
+  workflow in this repository publishes `@ci/cli` to npm.
 - **No `@ci/be-api`, no NestJS.** It was `backend/apps/api/src/domains/import/cli`
   until this extraction, which meant getting the binary required compiling the
   entire NestJS application and its ~60 production dependencies — for a tool

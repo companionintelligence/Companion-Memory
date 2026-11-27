@@ -53,13 +53,16 @@ export class HouseholdTierService {
   /**
    * The tier this owner has assigned `memberUserId`, or the default.
    *
-   * NEVER THROWS AND NEVER RETURNS NULL. It is called on the disclosure path,
-   * where the alternative to a tier is not "no ceiling" but "no answer" — and a
-   * lookup failure that widened the ceiling would be the worst possible
-   * direction to fail in. An unreadable stored value falls back to the
-   * STRICTEST tier rather than the default, matching `ceilingOf`'s rule that a
-   * value which is present but unreadable is not the same as one that is
-   * absent.
+   * NEVER RETURNS NULL, and never widens the ceiling on a bad value. It is
+   * called on the disclosure path, where the alternative to a tier is not "no
+   * ceiling" but "no answer" — and a lookup failure that widened the ceiling
+   * would be the worst possible direction to fail in. An unreadable stored
+   * value falls back to the STRICTEST tier rather than the default, matching
+   * `ceilingOf`'s rule that a value which is present but unreadable is not the
+   * same as one that is absent.
+   *
+   * It does NOT catch a failed read: the `findOne` below is unguarded, so a
+   * database error propagates to the caller (`AskResolver.householdTierFor`).
    */
   async tierFor(ownerUserId: string, memberUserId: string): Promise<TrustTier> {
     const row = await this.repository.findOne({ where: { ownerUserId, memberUserId } });

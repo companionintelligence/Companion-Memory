@@ -35,10 +35,14 @@ export interface QueueInventoryEntry {
    *
    * This is what "pause everything non-interactive" spares. It is a QUEUE-level
    * approximation of a JOB-level property: the worker fetches by queue, so a
-   * queue carrying even one interactive event has to keep running. Today that is
-   * exactly one queue (`llm`, via `chat.generate`), and the approximation costs
-   * nothing — but it is an approximation, and mixing an interactive event onto a
-   * busy queue would quietly exempt that whole queue from the pause.
+   * queue carrying even one interactive event has to keep running. Six taxonomy
+   * events are marked interactive today, and they land on three queues: `llm`
+   * (`chat.generate`), `agent` (`agent.task.dispatch`) and `default` (the
+   * `agent.task.checkpoint`, `agent.task.completed`, `agent.task.blocked` and
+   * `planning.task_result` listeners, which name no queue). It is an
+   * approximation: `default` also carries unrelated listeners, and mixing an
+   * interactive event onto a busy queue quietly exempts that whole queue from
+   * the pause.
    */
   readonly interactive: boolean;
 

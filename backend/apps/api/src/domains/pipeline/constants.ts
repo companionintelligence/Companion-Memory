@@ -151,7 +151,7 @@ export const STAGE_IDS = {
    * have existed since `20251111000000_add_position_fields` and that NO CODE
    * has ever written.
    *
-   * The one stage on this list whose sweep is a BILL — `ci.position` is the
+   * The first stage on this list whose sweep is a BILL — `ci.position` is the
    * largest table on the appliance and the provider is metered — so it is swept
    * deliberately rather than nightly. `stages/enrich/PositionReverseStage.ts`
    * carries the cost argument and the two generations its version derives from.
@@ -191,6 +191,10 @@ export const STAGE_IDS = {
    * Resolve a content row's link (oEmbed), streaming title (Wikidata) or page
    * (OpenGraph) into `ci.unfurls` — title, author, poster, duration. External
    * providers through the SSRF chokepoint; one request per distinct key.
+   *
+   * Counted as metered in `schedule.ts` although nobody bills for it (the
+   * providers rate-limit). The fourth metered stage, and the only one scheduled
+   * daily rather than weekly.
    */
   ENRICH_UNFURL: 'enrich.unfurl',
 

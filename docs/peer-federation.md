@@ -9,6 +9,8 @@
 > it is served once `ask` is on, `peers.memoryEndpoint` is set and the owner has linked that
 > key, and is a `401` without the link. Tracking: [Companion-Memory #1711](https://github.com/companionintelligence/Companion-Memory/issues/1711) → epic #1712.
 
+> **Which tree this describes.** This copy describes `main` (fcb0e9d4); the peer code is the same in Companion Memory v2026.11.26. The tagged releases, v2026.11.19 and v2026.11.26 among them, carry older copies of this file. The invite, per-person key, safety code, key-rotation, unlink, answer-collection and recipient changes (Companion-Memory #3583 and #3586) are in v2026.11.26 and later; v2026.11.19 does not contain them. A date such as "since 2026-11-19" or "Δ 2026-11-19" in this file is the date a change was written, not the date of the v2026.11.19 release. What v2026.11.19 has: asks signed with the box key (`peers.signingKeyJwk`) or a Portal token, links made by hand (the **Link someone new** form), a signed target rebuilt from the full `peers.memoryEndpoint` (Companion-Memory#3542), `did:key` and `did:keri:D<x>` keyids, the Local.Pub lookup and the Trust Tasks door.
+
 Most questions between people are really queries against the other person's memory — *"do you have photos of us?"*, *"do you know anyone at Acme?"*, *"free for lunch Friday?"*. Today those run over the worst possible protocol: interrupt the human, wait, hope they remember, get an unsourced answer.
 
 Peer federation replaces that with:
@@ -33,17 +35,19 @@ The human stays in the loop exactly where they add value (consent, redaction) an
   * planned: nothing calls the directory today
 ```
 
-Today nothing calls the directory, and Companion Memory publishes nothing to it. Owners link by **invite** ([Linking by invite](#linking-by-invite)), which needs no directory at all; a link can also be entered by hand (the **Link by address instead** form on the `/asks` page, `ci peers add`, or `createPeerLink`), but such a link names no key, so neither side can ask the other through it. The diagram shows the Portal-directory design. Nor could a box call the directory as it is built: it answers only a signed-in Portal browser session, and the Portal does not accept on `/api/peers` the Portal OAuth access token that `PeerDirectoryService` sends. In a directory entry, only `issuer` and `subject` (the person's Portal user id) are set by the Portal. `memoryEndpoint` and `displayName` are whatever the registrant typed: the Portal checks the URL's shape, not that the registrant controls the host. Never create a peer link from a directory entry without an identity proof served by the endpoint itself.
+Today nothing calls the directory, and Companion Memory publishes nothing to it. From v2026.11.26 owners link by **invite** ([Linking by invite](#linking-by-invite)), which needs no directory at all. A link can also be entered by hand: the **Link by address instead** form on the `/asks` page (**Link someone new** in v2026.11.19), `ci peers add`, or `createPeerLink`. That form names no key, so the app cannot ask through a link made with it: the other side has nothing to recognise a signed ask by. A hand-made link that does name a `did:key` or `did:keri:D<x>` (`ci peers add --peer-issuer … --peer-subject …`, or `createPeerLink`) is listed as someone you can ask, but the ask is answered only if the other box holds a link for your own `did:key`, which no screen shows outside an invite code. The diagram shows the Portal-directory design. Nor could a box call the directory as it is built: it answers only a signed-in Portal browser session, and the Portal does not accept on `/api/peers` the Portal OAuth access token that `PeerDirectoryService` sends. In a directory entry, only `issuer` and `subject` (the person's Portal user id) are set by the Portal. `memoryEndpoint` and `displayName` are whatever the registrant typed: the Portal checks the URL's shape, not that the registrant controls the host. Never create a peer link from a directory entry without an identity proof served by the endpoint itself.
 
 **In the design, CI-Portal is a phone book, not a social network.** Its directory answers *"who is `@handle`, where does their Companion listen, and what OIDC identity will they present?"*, and offers a search by handle prefix over entries that opted in. It stores **no** relationships, grants, asks, or answers. Those live only on the two boxes involved, so the cloud plane never accumulates the social graph.
 
 ## Linking by invite
 
-**Added 2026-11-19.** The supported way for two people to link their Companions. It needs no Portal, no directory and no token: each person has their own signing key, the two boxes check each other's keys, and both links are made by key.
+**From v2026.11.26.** The supported way for two people to link their Companions. It needs no Portal, no directory and no token: each person has their own signing key, the two boxes check each other's keys, and both links are made by key.
 
 ### Each person has their own key
 
-`ci.peer_identity_keys` holds one live Ed25519 key per user, made the first time they need one (`PeerIdentityService`; a partial unique index keeps it to one under a race), the private half encrypted with `AUTH_FIELD_ENCRYPTION_KEY`. Its `did:key` is that person's identity to other boxes. Every outbound ask and collect is signed with the **sender's** key ([Message signatures](#message-signatures)), so anyone on the box can link and ask as themselves, and the other box knows which person asked. The box key, `peers.signingKeyJwk`, is no longer used for asks; it still signs Trust Task responses.
+`ci.peer_identity_keys` holds one live Ed25519 key per user, made the first time they need one (`PeerIdentityService`; a partial unique index keeps it to one under a race), the private half encrypted with `AUTH_FIELD_ENCRYPTION_KEY`. Its `did:key` is that person's identity to other boxes. Every outbound ask and collect is signed with the **sender's** key ([Message signatures](#message-signatures)), so anyone on the box can link and ask as themselves, and the other box knows which person asked. From v2026.11.26 the box key, `peers.signingKeyJwk`, is no longer used for asks; it still signs Trust Task responses. (v2026.11.19 signs asks with the box key when one is configured.)
+
+Upgrading to v2026.11.26 adds `ci.peer_identity_keys` and `ci.peer_invites` (migrations `20261119181248` and `20261119183221`). Back up `AUTH_FIELD_ENCRYPTION_KEY` with the database: the stored private keys cannot be read without it.
 
 ### The exchange
 
@@ -73,14 +77,16 @@ An invite proves a box holds a key, not that the code came from who it seemed to
 ### New keys, and ending a link
 
 - `rotatePeerKey` retires the caller's key and makes a new one, then posts `POST /agent/v1/key-rotation` to everyone they are linked to by key. The request is signed by the **old** key (the one the other side's link names) and carries a proof signed by the **new** one; the receiver moves only the named recipient's link, keeping its tier, name and grants. `resendPeerKeyRotation` re-sends, signed by the key retired last, for anyone unreachable the first time. Waiting invites stop working.
-- `revokePeerLink` ends the link here, then posts `POST /agent/v1/unlink` (signed, naming the recipient) so the other box ends its link too; `peerNotified` on the payload says whether it was heard.
+- `revokePeerLink` ends the link here, then, for a `did:key` link, posts `POST /agent/v1/unlink` (signed, naming the recipient) so the other box ends its link too; `peerNotified` on the payload says whether it was heard (the web page does not show it).
 - Both answer the same whether or not a link matched.
+- An arriving unlink notice ends the receiving box's link with no prompt to its owner. Ending a link does not remove its grants; adding the person again later ends the old link's grants. Rotation moves `did:key` links only: it does not cover `did:keri:D<x>` links and cannot help with a lost key.
+- Invites need `peers.memoryEndpoint` set to an `https` address (the default is empty) and the `ask` flag on. Links made by invite are `did:key` links, and the Trust Tasks door admits only `did:keri` links (`TrustTasksService.ts`), so a person linked by invite reaches this box through the HTTP-signed ask route only.
 
 All four exchange routes share the ask surface's gates (`ask` on, `peers.memoryEndpoint` published), have their own rate-limit bucket (20 a minute per named identity), and dial only through `peerEgressFetch`.
 
 ### Answers that arrive later
 
-`PeerAnswerCollectionCron` collects open outbound asks every ten minutes (at most 200 a run, 10 per peer link, inside the peer's collect budget), and `collectPeerAnswer(askId)` does it on demand: the **Check for an answer** button on the Sent tab. This closes gap 2 under [What a real operator still cannot do](#what-a-real-operator-still-cannot-do).
+`PeerAnswerCollectionCron` collects open outbound asks every ten minutes (at most 200 a run, 10 per peer link, inside the peer's collect budget), and `collectPeerAnswer(askId)` does it on demand: the **Check for an answer** button on the Sent tab. Both stop looking once the ask has expired (72 hours by default, `ASK_DEFAULT_TTL_HOURS`); the cron runs under the `ask` flag. This closes gap 2 under [What a real operator still cannot do](#what-a-real-operator-still-cannot-do). It needs the other box to be reachable and to accept your signed request.
 
 ## The three archetypes
 
@@ -108,8 +114,10 @@ Because the output is provably free/busy only, an availability ask is **safe to 
 
 ## The inbound pipeline
 
-`POST /agent/v1/ask` and `GET /agent/v1/ask/:askId` are the **only** routes
-another Companion can reach.
+`POST /agent/v1/ask` and `GET /agent/v1/ask/:askId` are the routes another
+Companion uses to ask. From v2026.11.26 four more carry linking and key notices
+([The exchange](#the-exchange)), and with the optional `trust.tasks` feature on
+there is also `POST /agent/v1/trust-tasks` ([`trust-tasks.md`](trust-tasks.md)).
 
 ```
 verified (iss,sub) → peer link → known askId ?  replay, decide nothing
@@ -168,8 +176,8 @@ The route deliberately does **not** use `JwtOrApiKeyAuthGuard`: its portal path 
 | **A non-answer says nothing about why** | The wire carries `answered` or `pending`, and one constant reason. A block grant, an ask in the owner's review inbox, an ask that expired, and an `askId` this box has never seen are the SAME reply. `declined` vs `pending_review` was a one-bit read on the grant matrix, mappable at 10 probes a minute — the same oracle #2210/#2216 closed for a local asker, which this had been cited as the precedent for. The collapse is made at the **responder**: hiding it on receipt would bind only a well-behaved asker while the word stayed on the wire. |
 | **No SSRF** | Every server-side fetch goes through `peerEgressFetch()`, which is the only dialer in the domain. Three guards, not one: (1) `checkEgressUrl()` on the URL — https only, no credentials, no non-standard ports, no private/loopback/link-local/CGNAT/metadata/documentation address, no `.local`/`.internal`/bare-label name — including IPv4-mapped IPv6 in **both** spellings, since `URL` normalizes `::ffff:10.0.0.1` to hex, and every decimal/octal/hex/short IPv4 spelling, which `URL` folds to a dotted quad; (2) the resolved address is checked **at connect time** through the dispatcher's `lookup`, so there is no rebind window (see below); (3) **redirects are refused, not followed** — a peer answering `307 Location: http://127.0.0.1:11434/api/pull` used to have this box re-issue the POST, body intact, inside its own network. CGNAT specifically is opt-in-permittable ([below](#peering-over-a-private-network-tailscale--cgnat)); everything else in that list is unconditional. |
 | **Token can't be replayed at another box** | The peer surface verifies a Portal token against **this box's own `peers.audience`**, not the broad first-party list. It refuses a Portal-token ask until that is configured. A signed `did:key` / `did:keri:D<x>` ask carries no token and needs `peers.memoryEndpoint` instead (see [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx)). |
-| **A leaked token is enough only if signatures are turned off** | `peers.requireHttpSignature` ships **on** since 2026-11-19, so every peer ask needs a valid signature from a key on the sender's link. Turned off, a **Portal token alone authenticates a peer ask** from a peer whose link records no key: a request with no signature headers is not checked for a signature, so whoever holds a leaked token can ask as that peer for the token's lifetime, and a replayed request is not detected (only the `askId` idempotency key limits it). A signature that *is* offered is always verified, and a peer whose link **does** record a key is always held to it: an unsigned request naming that peer is refused whatever the switch says, because a box with a key signs every call. Turning `peers.requireHttpSignature` on refuses every peer ask without a valid **RFC 9421 HTTP message signature** over `@method`, `@target-uri` and an RFC 9530 `Content-Digest` of the body, with a nonce and a bounded window, from a key on the sender's link. The signature is the property that binds a request to *one* request and makes replay detectable; a bearer token structurally cannot. The box logs a warning at startup while `peers.audience` is set and the requirement is off. See [Message signatures](#message-signatures). |
-| **Inbound flooding is bounded** | `PeerRateLimitService` limits on the verified `(issuer, subject)` of a Portal token **before** the peer-link lookup, so an unknown Portal caller is limited too. A signed `did:key` / `did:keri:D<x>` ask is the exception: its identity comes from the signature header, so the link is read first (one indexed read) and a signer nobody linked is refused with a `401` **before** the limiter is consulted. The limiter therefore bounds only linked signers: anyone who can reach the route can send unlimited well-formed signed requests from fresh keys, at the cost of one parse and one read each. |
+| **A leaked token is enough only if signatures are turned off** | `peers.requireHttpSignature` ships **on** from v2026.11.26, so every peer ask needs a valid signature from a key on the sender's link. Turned off, a **Portal token alone authenticates a peer ask** from a peer whose link records no key: a request with no signature headers is not checked for a signature, so whoever holds a leaked token can ask as that peer for the token's lifetime, and a replayed request is not detected (only the `askId` idempotency key limits it). A signature that *is* offered is always verified, and a peer whose link **does** record a key is always held to it: an unsigned request naming that peer is refused whatever the switch says, because a box with a key signs every call. Turning `peers.requireHttpSignature` on refuses every peer ask without a valid **RFC 9421 HTTP message signature** over `@method`, `@target-uri` and an RFC 9530 `Content-Digest` of the body, with a nonce and a bounded window, from a key on the sender's link. The signature is the property that binds a request to *one* request and makes replay detectable; a bearer token structurally cannot. The box logs a warning at startup while `peers.audience` is set and the requirement is off. See [Message signatures](#message-signatures). |
+| **Inbound flooding is bounded** | `PeerRateLimitService` limits on the verified `(issuer, subject)` of a Portal token. The limiter runs after the signature step in `PeerAskController`, which can read the peer's links first. A signed `did:key` / `did:keri:D<x>` ask carries no token: its identity comes from the signature header, so the link is read first (one indexed read) and a signer nobody linked is refused with a `401` **before** the limiter is consulted. The limiter therefore bounds only linked signers: anyone who can reach the route can send unlimited well-formed signed requests from fresh keys, at the cost of one parse and one read each. |
 | **Timezone-independent availability** | All-day events expand on **UTC** day boundaries, so two boxes in different zones compute identical busy spans. |
 
 ## Data model
@@ -181,6 +189,8 @@ The route deliberately does **not** use `JwtOrApiKeyAuthGuard`: its portal path 
 | `ci.asks` | Gains `peer_link_id` + `direction`. `asker_user_id` is **nullable** with a CHECK that exactly one of `(asker_user_id, peer_link_id)` identifies the asker — an inbound ask has no local asker. |
 | `ci.ask_grants` | Gains `grantee_peer_link_id` (exactly-one CHECK) so consent can address a peer, not just a household member. |
 | `ci.ask_audit` | Records the peer **FK-lessly**, matching its durability contract: removing a peer must not erase the record of what was disclosed to them. |
+| `ci.peer_identity_keys` | From v2026.11.26: each person's signing key, the private half encrypted. A retired key's row is kept. |
+| `ci.peer_invites` | From v2026.11.26: invites, storing a hash of the secret, never the secret. Used, withdrawn and expired rows are kept. |
 
 ## Configuration
 
@@ -188,11 +198,11 @@ The route deliberately does **not** use `JwtOrApiKeyAuthGuard`: its portal path 
 // backend/apps/api/config/default.json
 "peers": {
   "directoryUrl": "",      // reserved: a CI-Portal directory client exists, but nothing calls it
-  "memoryEndpoint": "",    // this box's own /agent/v1 base (https://<host>/api/agent/v1 behind the packaged gateway): peers store it on their link, and signed asks are checked against it. Memory publishes it nowhere: give it to your peers
-  "handle": "",            // REQUIRED to send asks: sent as askerHandle, and a receiver refuses an empty one. Memory does not register it in the CI-Portal directory or check it against the Portal's handle rules
+  "memoryEndpoint": "",    // this box's own /agent/v1 base (https://<host>/api/agent/v1 behind the packaged gateway): peers store it on their link, and signed asks are checked against it. Memory publishes it to no directory: an invite code carries it (v2026.11.26), otherwise give it to your peers
+  "handle": "",            // sent as askerHandle, which a receiver refuses empty. From v2026.11.26 an empty value sends the sender's own name; in v2026.11.19 it is REQUIRED to send. Memory does not register it in the CI-Portal directory or check it against the Portal's handle rules
   "audience": "",          // REQUIRED for Portal-token inbound asks: the audience Portal mints for THIS box
   "timeoutMs": 10000,      // bound on every outbound peer/directory call
-  "requireHttpSignature": true  // on: every inbound peer ask needs a valid signature (see below)
+  "requireHttpSignature": true  // true from v2026.11.26: every inbound peer ask needs a valid signature (see below)
 }
 ```
 
@@ -204,7 +214,7 @@ from a box with no peer surface at all.
 
 > **`peers.audience` is not optional for Portal-token asks.** Without it, a token issued for *any* first-party client would verify here — including one minted for a different Companion. The peer route refuses every Portal-token request until it is set, rather than falling back to the broad list. A signed `did:key` / `did:keri:D<x>` ask carries no token and does not consult it: it needs `ask` on, `peers.memoryEndpoint` set and a link the owner made (see [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx)).
 
-> **Turning `peers.requireHttpSignature` off reopens unsigned Portal-token asks.** It ships `true` (since 2026-11-19, when every person got a key and every ask became signed). Off, with an audience bound, a valid Portal token for this box is all an inbound ask needs from a peer whose link records no key: a leaked token is a complete impersonation of that peer until it expires, and a replay is not detected. The box logs one warning at startup in that state. A link that records a key needs a signature either way. Turn it off only for a peer running a release from before per-person keys.
+> **Turning `peers.requireHttpSignature` off reopens unsigned Portal-token asks.** From v2026.11.26 it ships `true`, so after upgrading from an older release an ask with no valid signature is refused. Write it as a JSON boolean: it is read with `z.coerce.boolean()`, so the quoted string `"false"` reads as `true`. Off, with an audience bound, a valid Portal token for this box is all an inbound ask needs from a peer whose link records no key: a leaked token is a complete impersonation of that peer until it expires, and a replay is not detected. The box logs one warning at startup in that state. A link that records a key needs a signature either way. Turn it off only for a peer running a release from before per-person keys.
 
 ### Peering over a private network (Tailscale / CGNAT)
 
@@ -264,13 +274,17 @@ A peer dials the `memoryEndpoint` on its link to this box over `https` on port 4
 
 **A packaged install serves the API under `/api/`.** The production compose and Companion Hub publish only the gateway (port 8642), which serves the API under `/api/`. The endpoint to give peers is therefore `https://<host>/api/agent/v1`. A bare `/agent/v1` reaches the web app, not the API, and the web app answers a POST with `405`.
 
-**Behind the gateway, set `peers.memoryEndpoint` to that same address.** The gateway removes `/api` from the path before the API sees it, so the API rebuilds the signed `@target-uri` from `peers.memoryEndpoint` (its authority and its path up to `/agent/v1`) and the rest of the path it received, never from `Host`. With `CI_PEER_MEMORY_ENDPOINT=https://<host>/api/agent/v1`, and peers linking exactly that address, a signed ask is checked against the URL the peer signed. That holds since Companion-Memory#3542. Releases before the one that ships Companion-Memory#3542 (none does yet; v2026.11.11 is the latest today) rebuild the target from the endpoint's origin alone, so behind the gateway they refuse every signed ask with `401`: a `did:keri:D<x>` or `did:key` ask, and a Portal-token ask from a box that has a signing key. An unsigned Portal-token ask carries no signed URL, so the rebuild does not affect it. A Trust Task document does not depend on the URL at all: its proof covers the document, not the address it is posted to (`<memoryEndpoint>/trust-tasks`).
+**Behind the gateway, set `peers.memoryEndpoint` to that same address.** The gateway removes `/api` from the path before the API sees it, so the API rebuilds the signed `@target-uri` from `peers.memoryEndpoint` (its authority and its path up to `/agent/v1`) and the rest of the path it received, never from `Host`. With `CI_PEER_MEMORY_ENDPOINT=https://<host>/api/agent/v1`, and peers linking exactly that address, a signed ask is checked against the URL the peer signed. That holds from v2026.11.19 on (Companion-Memory#3542; `signedTargetUri`, called from `PeerAskController.ts`). Releases before v2026.11.19, v2026.11.11 and earlier, rebuild the target from the endpoint's origin alone, so behind the gateway they refuse every signed ask with `401`: a `did:keri:D<x>` or `did:key` ask, and a Portal-token ask from a box that has a signing key. An unsigned Portal-token ask carries no signed URL, so the rebuild does not affect it. A Trust Task document does not depend on the URL at all: its proof covers the document, not the address it is posted to (`<memoryEndpoint>/trust-tasks`). The behind-the-gateway setup is covered by unit tests; this guide records no live run between two real boxes through a gateway.
 
-**A Companion Memory installed from Companion Hub can take peer asks once its Public Web address is on** (since the 2026-11-19 ci-hub and ci-marketplace changes on `feat/peer-key-exchange`):
+**Three different conditions answer `503 Peer asks are not enabled`:** the `ask` flag is off, `peers.audience` is unset (for a Portal-token ask), or `peers.memoryEndpoint` is unset (for a signed ask). The messages are identical, so check all three. `401 Invalid token` covers a signature that fails, including one from a key no link names. A request that passes that step and then matches no link for the person it is for is answered `403` (`No peer link` or `Ambiguous peer link`).
 
-- The Hub's edge sign-in hands `/api/agent/v1/*` to the official Memory install unauthenticated, as it does `/powersync` and `/static`; Memory checks every such request itself.
-- The listing sets `CI_PEER_MEMORY_ENDPOINT` to `${APP_PUBLIC_URL}/api/agent/v1`. With no public address the value is not a URL, and the peer surface stays closed.
-- Its Private VPN address is on the app's own port, which a peer box cannot dial: it dials port 443 only.
+**The production compose file gives the `api` service no `CI_PEER_*` value and no `env_file`.** A value in `.env` therefore does not reach it; add the variable to the `api` service's `environment:` block in an extra Compose file.
+
+**With Companion Hub v0.3.15 or later, a Companion Memory installed from the Hub can take peer asks once the app has a public address.** No run of this between two real boxes is recorded here.
+
+- From v0.3.15 (a development pre-release; v0.3.16 is the first stable release with it), Companion Hub's edge sign-in hands `/api/agent/v1/*` to the official Memory install unauthenticated, as it does `/powersync` and `/static`, and for no other app (`FORWARD_AUTH_APP_PUBLIC_PREFIXES` in `auth.controller.ts`); Memory checks every such request itself.
+- The store listing (`apps/ci-memory` in CI-Marketplace, version 2026.11.26) sets `CI_PEER_MEMORY_ENDPOINT` to `${APP_PUBLIC_URL:-}/api/agent/v1`. The Hub writes `APP_PUBLIC_URL` when the app is exposed on a public address (Public Web chosen on the install form, or a custom domain). With none the value is not a URL, and the peer surface stays closed. An app installed earlier gets the line when it takes the new listing.
+- A peer dials port 443 only, so a Private VPN address on the app's own port does not work. With the Hub's optional **Separate addresses for VPN apps** an app can have its own `https` address on port 443; peering over one was not tried, and the listing's endpoint comes from the public address, not from it.
 - `peers.signingKeyJwk` and `peers.requireHttpSignature` still have no environment variable, and neither is needed for linking by invite. **Do not put `peers.signingKeyJwk` in the app's compose override**: that file is ordinary app configuration, not a secret store. The Hub's app-configuration API and its MCP tools return it, and Hub backups copy it.
 
 ## Federating two REAL boxes, end to end
@@ -294,28 +308,27 @@ On the **sender**:
 | | |
 |---|---|
 | `CI_PEER_ALLOW_CGNAT_ENDPOINTS=true` | only if the peer is on a tailnet — see [above](#peering-over-a-private-network-tailscale--cgnat) |
-| a peer link naming the peer's `/agent/v1` base (for a peer behind its own gateway, `https://<host>/api/agent/v1`) | `createPeerLink`, or the **People I'm linked to** tab |
-| `CI_PEER_HANDLE` | REQUIRED. It is sent as `askerHandle`, and a receiver refuses an empty one with `400 Malformed ask`; the send still returns `delivered`, with reason `Peer error 400` |
-| a credential for each send | none, since 2026-11-19: every ask is signed with the sender's own key ([Linking by invite](#linking-by-invite)), and a peer linked by invite answers on that alone. Before then: a `peerAccessToken` whose audience is the peer box's `peers.audience` (nothing issues one: gap 1 in [What a real operator still cannot do](#what-a-real-operator-still-cannot-do)), or, from the box's administrator account only, an empty token, with `peers.signingKeyJwk` set (config file, no env var) and its `kid` set to this box's own `did:key` or `did:keri:D<x>`. Without such a `kid` the keyid is the key's thumbprint, and the receiver refuses a no-token ask with `401`. The key and its `kid` change every signed ask this box sends, Portal-token asks included: read [Message signatures](#message-signatures) and [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx) first |
+| a peer link naming the peer's `/agent/v1` base (for a peer behind its own gateway, `https://<host>/api/agent/v1`) | an invite (v2026.11.26, [Linking by invite](#linking-by-invite)), `createPeerLink`, or the **People I'm linked to** tab |
+| `CI_PEER_HANDLE` | Optional from v2026.11.26: when empty, the sender's own name is sent (else `companion`). REQUIRED in v2026.11.19. It is sent as `askerHandle`, and a receiver refuses an empty one with `400 Malformed ask`; the send still returns `delivered`, with reason `Peer error 400` |
+| a credential for each send | From v2026.11.26: none from the app or the API, because every ask is signed with the sender's own key ([Linking by invite](#linking-by-invite)) and a peer linked by invite answers on that alone; the `ci asks send-peer` command still requires a token. In v2026.11.19: a `peerAccessToken` whose audience is the peer box's `peers.audience` (nothing issues one: gap 1 in [What a real operator still cannot do](#what-a-real-operator-still-cannot-do)), or, from the box's administrator account only, an empty token, with `peers.signingKeyJwk` set (config file, no env var) and its `kid` set to this box's own `did:key` or `did:keri:D<x>`. Without such a `kid` the keyid is the key's thumbprint, and the receiver refuses a no-token ask with `401`. The key and its `kid` change every signed ask this box sends, Portal-token asks included: read [Message signatures](#message-signatures) and [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx) first |
 
 On the **receiver**:
 
 | | |
 |---|---|
 | `CI_PEER_AUDIENCE` | REQUIRED for Portal-token asks — without it every Portal-token ask is `503`, indistinguishable from no peer surface. A signed `did:key` / `did:keri:D<x>` ask does not consult it |
-| `peers.requireHttpSignature` (config file, no env var) | ships `true` since 2026-11-19, which refuses any ask without a valid signature; turned off, it still refuses an unsigned ask from a peer whose link records a key. The runs below predate that and had it `false` The runs below predate that and had it `false` |
+| `peers.requireHttpSignature` (config file, no env var) | ships `true` from v2026.11.26, which refuses any ask without a valid signature; turned off, it still refuses an unsigned ask from a peer whose link records a key. The runs below had it `false` |
 | `CI_PEER_MEMORY_ENDPOINT` | the `/agent/v1` base peers store on their link to this box: `https://<host>/api/agent/v1` behind the packaged gateway (as in `docker-compose.production.yml`), which strips `/api`; a bare `https://<host>/agent/v1` there is served by the web app, which answers a POST with `405` (see [Where peers can reach this box](#where-peers-can-reach-this-box)). Signed requests are checked against `<this value>/ask`, so peers must link exactly this address. REQUIRED for a signed `did:key` / `did:keri:D<x>` ask: without it every signed ask is `503` |
 | `PORTAL_OIDC_ENABLED` / `PORTAL_OIDC_ISSUER` / `PORTAL_OIDC_JWKS_URI` | the trust anchor the peer's token is verified against |
 | the `ask` feature flag | ships `true` |
 | **`peer_links.peer_issuer` + `peer_subject`** | `createPeerLink` / `updatePeerLink`, or `ci peers add --peer-issuer … --peer-subject …` — see [below](#binding-a-link-to-the-peers-identity) |
 
-Both boxes must agree on the issuer, and the receiver must be reachable at
+On the Portal-token path both boxes must agree on the issuer. The receiver must be reachable at
 `https` on port 443 or `''` (`checkEgressUrl` allows no other port).
 
-A Companion Memory installed from Companion Hub does not receive peer asks
-today: the Hub's sign-in sits in front of `/api/agent/v1`
-(`FORWARD_AUTH_APP_PUBLIC_PREFIXES` in Companion-Hub's `auth.controller.ts`).
-See [Where peers can reach this box](#where-peers-can-reach-this-box).
+A Companion Memory installed from Companion Hub receives peer asks only with Companion
+Hub v0.3.15 or later and a public address. See
+[Where peers can reach this box](#where-peers-can-reach-this-box).
 
 ### Confirmed working over the real network
 
@@ -373,7 +386,7 @@ PORTAL_OIDC_JWKS_URI=http://127.0.0.1:14000/.well-known/jwks.json
 PORTAL_OIDC_AUDIENCE=ci-server
 CI_PEER_HANDLE=alice
 CI_PEER_AUDIENCE=ci-server-box-a    # the ONLY `aud` an inbound token may carry
-CI_PEER_MEMORY_ENDPOINT=https://beta-1.example.ts.net/agent/v1
+CI_PEER_MEMORY_ENDPOINT=https://alice.example.ts.net/agent/v1
 ```
 
 The issuer on `127.0.0.1:14000` is the repo's own harness issuer, started on the
@@ -497,13 +510,13 @@ Four things about this surface are deliberate:
   `PeerLinkIdentityBinding.integration.spec.ts` for the proof.
 
 Two members of the same box may still each link the same peer. That collision is
-reachable on purpose: `findActiveByPeerIdentity` is box-wide. Since 2026-11-19 an
-ask names its **recipient**, the `did:key` of the person it is for, as the
-sender's link records it, and `resolveLink` keeps only that person's link: two
+reachable on purpose: `findActiveByPeerIdentity` is box-wide. From v2026.11.26 an
+ask sent over a `did:key` link names its **recipient**, the `did:key` of the person
+it is for, and `resolveLink` keeps only that person's link: two
 matches become one, and an ask naming someone not linked to the sender is refused
 as `No peer link`, never answered through another member's link. A collect needs
 no recipient, because the correlation was recorded against exactly one link. With
-no recipient (a sender from before this, or a Portal-identity link), two matches
+no recipient (a v2026.11.19 sender, or a link that is not a `did:key` link), two matches
 are still refused as an *"Ambiguous peer link"* rather than answered as an
 arbitrary member.
 
@@ -535,7 +548,7 @@ not a blocker. Nothing calls it, and the directory is not ready to be called
 
 ### What a real operator still cannot do
 
-> **Δ 2026-11-19 — gaps 1 and 2 are closed for links made by invite.** No token
+> **Δ 2026-11-19, from v2026.11.26 — gaps 1 and 2 are closed for links made by invite.** No token
 > is needed: every ask is signed with the sender's own key, and the other side
 > answers through the `did:key` link the invite made. Answers that arrive later
 > are collected by `PeerAnswerCollectionCron` and `collectPeerAnswer`. See
@@ -547,9 +560,11 @@ The first two survived the 2026-09-07 run and were worked around by hand; the
 third is why the directory is not used at all.
 
 **1. There is no way to obtain a peer access token.**
+In v2026.11.19, and when that run was made,
 `SendPeerAskInput.peerAccessToken` is non-nullable and documented as *"Supplied
 by the caller until Portal token exchange lands; this box never mints or stores
-it"* (`domains/graphql/types/AskInputs.ts`). CI-Portal has a peer **directory**
+it"* (`domains/graphql/types/AskInputs.ts`). From v2026.11.26 the field is
+optional, and the box still mints none. CI-Portal has a peer **directory**
 (`apps/hono-app/src/domains/peers/` — register / resolve / search) but **no
 token-exchange endpoint and no peer audience minting**, so there is nothing for
 an operator to call. Every ask above carried a token minted from the repo's own
@@ -568,10 +583,12 @@ dead end for the asker's *records*.
 
 `OutboundAskService.pollForAnswer` is the asker's half of the return path — it
 polls the peer, absorbs the answer and moves the local ask to `answered`. It is
-written, documented and unit-tested, and **nothing calls it**: no GraphQL
-mutation (`AskResolver` wires only `outboundAskService.send`), no REST route, no
-`ci asks` subcommand. A repo-wide search finds two hits, its own
-definition and its own docstring.
+written, documented and unit-tested. **In v2026.11.19, and when that run was made,
+nothing calls it**: no GraphQL mutation (`AskResolver` wires only
+`outboundAskService.send`), no REST route, no `ci asks` subcommand, and a search of the
+v2026.11.19 source finds only its own definition, a comment and its test. From
+v2026.11.26 `AskResolver.collectPeerAnswer` and `PeerAnswerCollectionCron` call it
+(see the Δ above).
 
 The consequence is visible in the run above. The reviewed ask was approved on
 Alice and the answer *was* served over the real network —
@@ -583,13 +600,13 @@ GET /agent/v1/ask/<correlationId>   → 200
 ```
 
 — but that request was issued by hand with `curl`. On Bob the row stayed
-`delivered` with zero `ci.ask_answers` rows, because no product surface exists
-to make Bob's own server perform that poll. Re-sending does not help:
+`delivered` with zero `ci.ask_answers` rows, because no product surface existed
+then to make Bob's own server perform that poll. Re-sending does not help:
 `OutboundAskService.toBody` mints a **fresh correlation id per send**, so a
 second `sendPeerAsk` is a new ask on the peer, not a collection of the old one.
 
-Until `pollForAnswer` is exposed, `auto` is the only outcome an asker's appliance
-records end to end on its own.
+In v2026.11.19, where nothing calls `pollForAnswer`, `auto` is the only outcome an
+asker's appliance records end to end on its own.
 
 **3. Nothing publishes a directory entry, and the directory cannot be used as it stands.**
 No code in Companion Memory, the CI-Portal web app or Companion Hub calls the
@@ -614,13 +631,14 @@ changes first.
 - ~~**There is no way to create a peer link except by hand.**~~ **Fixed.** `PeerLinkResolver`
   ships `myPeerLinks` / `peerLink` / `createPeerLink` / `updatePeerLink` / `revokePeerLink`,
   and the `/asks` page's **People I'm linked to** tab drives all of them —
-  linking a peer and setting a trust tier is the one journey that completes end to end
-  through the UI. `createAskGrant` likewise accepts `granteePeerLinkId` now (resolved
+  at that point linking a peer and setting a trust tier was the one journey that completed
+  end to end through the UI. `createAskGrant` likewise accepts `granteePeerLinkId` now (resolved
   through an owner-scoped read before it is stored), so a **peer grant** is no longer
   SQL-only either. **Also fixed:** both mutations now set `peer_issuer` / `peer_subject`,
   which is what an inbound ask is actually matched on — see
   [Binding a link to the peer's identity](#binding-a-link-to-the-peers-identity). The web
-  UI does not yet collect the pair, so that journey is API/CLI-only for now.
+  form does not collect the pair: from v2026.11.26 an invite sets a `did:key` pair on both
+  sides, and binding a Portal identity is still API/CLI-only.
   The gaps that remain in this area, including how complete peer-link revocation is, are
   listed in [`asks-system-guide.md` §9](asks-system-guide.md) (an earlier version of this note
   said that editing a link erases its revocation timestamp and that `PeerLinkResolver` is not
@@ -632,10 +650,12 @@ changes first.
   `success: false` and the route would be a page of dead buttons. The page has six tabs
   (For you · Ask someone · Sent · Who can ask me what · People I'm linked to · What I've
   shared) and is screenshotted in [`asks-system-guide.md` §8](asks-system-guide.md). Two
-  things on it still do not work: **no UI calls `createAskGrant`**, so an owner cannot create
-  a standing grant through the product, and the composer cannot send **across boxes** — it
-  says so itself, because `sendPeerAsk` needs a Portal-minted access token this box cannot
-  issue.
+  things this note listed as not working have changed. The page now calls `createAskGrant`
+  (`CREATE_ASK_GRANT` in `AsksPage.tsx`, from v2026.11.19 on), so an owner can create
+  a standing grant through the product. The composer cannot send **across boxes** in
+  v2026.11.19, where it says so itself because `sendPeerAsk` needs a Portal-minted access
+  token this box cannot issue. From v2026.11.26 the composer sends to any link that names the
+  peer by its own key, signed with your key and with no token.
 - ~~**DNS rebinding** is not closed…~~ **Closed.** This used to say that pinning the resolved IP
   through the socket "is not something Node's `fetch` exposes". That was wrong, and the
   counter-example was already in-tree: `domains/embed`'s `UnfurlFetcher` pins addresses through
@@ -646,11 +666,13 @@ changes first.
   entirely for a literal IP, so `checkEgressUrl`'s literal-address checks are load-bearing, not
   redundant (pinned by a test that measures it).
 - ~~**Rate limits are per-process and in-memory.**~~ **Fixed** (#2475): the rate limits and the signature nonce cache keep their state in `ConsumptionStore`, which is Postgres unless `consumption.store` is `memory`, so they are shared across replicas and survive a restart.
-- **The peer access token is supplied by the caller**, not minted here, until Portal token exchange lands.
-- **Nothing in GraphQL drives the collect route.** `OutboundAskService.pollForAnswer` and
-  `PeerAskClient.poll` are both here and both tested, but no mutation calls them, so
-  collecting an approved answer today means driving `GET /agent/v1/ask/:askId` directly (as
-  the federation harness does). A `pollPeerAsk` mutation belongs in `AskResolver`.
+- **The peer access token is supplied by the caller**, not minted here, until Portal token exchange lands. (In v2026.11.19 it is required for a Portal-token ask; from v2026.11.26 the app sends none and signs with the sender's own key, see [The token](#the-token).)
+- ~~**Nothing in GraphQL drives the collect route.**~~ **Fixed in v2026.11.26.** In v2026.11.19
+  `OutboundAskService.pollForAnswer` and `PeerAskClient.poll` exist and are tested, but no mutation
+  calls them. From v2026.11.26 the `collectPeerAnswer` mutation (`AskResolver`) and
+  `PeerAnswerCollectionCron` call `pollForAnswer`; the mutation is named
+  `collectPeerAnswer`, not `pollPeerAsk`. The federation harness still drives
+  `GET /agent/v1/ask/:askId` itself.
 - **`SendPeerAskPayload.answer` is never populated.** The peer's answer IS persisted locally
   the moment it arrives, so it reads through `askAnswer(askId)` like any other — which is
   the only route that works for an answer collected later anyway — but the field on the
@@ -691,7 +713,7 @@ The bearer token answers "who is asking". It cannot answer "is this the request 
 - **Nothing binds it to the body.** Anything on the path can rewrite the question and the token still verifies.
 - **Replay is undetectable.** Only the `askId` idempotency key limits the damage, and it limits it per-key, not per-request.
 
-**None of the three applies by default since 2026-11-19.** `peers.requireHttpSignature` ships `true`, so every peer request must carry a valid signature. With it turned off, a request with no signature headers is served on the token alone unless the sender's link records a key, and all three apply to it.
+**None of the three applies by default from v2026.11.26.** `peers.requireHttpSignature` ships `true` there, so every peer request must carry a valid signature. With it turned off, a request with no signature headers is served on the token alone unless the sender's link records a key, and all three apply to it.
 
 UMA-for-agents makes retiring bearer RPTs its recommendation #4 for exactly this. Both peer routes now accept an RFC 9421 signature:
 
@@ -709,10 +731,10 @@ Details that are load-bearing rather than incidental:
 - **`@target-uri` is built from config, never from `Host`.** It is a *signed* component, so whatever this box reconstructs is what gets checked; letting a caller pick the authority half would let a signature minted for `evil.example` verify here. The authority and any path prefix come from `peers.memoryEndpoint`, and the rest of the path comes from the route, so `https://<host>/api/agent/v1` verifies behind the gateway ([Where peers can reach this box](#where-peers-can-reach-this-box)) — the same rule as UMA's "authorization inputs never come from transport headers". A box with no published endpoint refuses to verify at all rather than guessing.
 - **The window is bounded at both ends.** `expires` is the *sender's* choice, so `MAX_SIGNATURE_LIFETIME_MS` (5 min) caps it — otherwise a peer signs one request with a year-long window and has a bearer token again. That bound is also what keeps the nonce cache finite.
 - **The nonce cache is the replay defence**, checked *last* and only for an otherwise-valid signature: checking earlier would let an attacker burn a victim's nonce with a corrupted copy and deny the honest request behind it. Scoped per key thumbprint so one peer cannot burn another's. Nonces are claimed in `ConsumptionStore` (Postgres by default; `consumption.store`), so a nonce is single-use across replicas and restarts, and a claim that cannot reach the database is refused. With `consumption.store` set to `memory` the cache is per-process again.
-- **The key and the token must agree.** A signature is accepted only when a live link holds that key *and* names the same `(issuer, subject)` the token asserts. Accepting any link that merely holds the key would let peer A's signature authorize a request carrying peer B's token. The key may be named by its thumbprint or, since Companion-Memory#3542, by the `did:key` or `did:keri:D<x>` that spells it.
+- **The key and the token must agree.** A signature is accepted only when a live link holds that key *and* names the same `(issuer, subject)` the token asserts. Accepting any link that merely holds the key would let peer A's signature authorize a request carrying peer B's token. The key may be named by its thumbprint or, since Companion-Memory#3542 (v2026.11.19 and later), by the `did:key` or `did:keri:D<x>` that spells it.
 - **One refusal for every failure.** Missing, malformed, unknown key, bad digest, replayed, wrong peer — all raise the identical 401. Which check failed is a fact about this box's configuration and the owner's links; the reason is logged where the operator sees it and the caller does not.
 
-**Δ 2026-11-19: asks are signed with the sender's own key, not this one, and the second switch ships on.** What follows describes the box key, which now signs only Trust Task responses and asks sent through `signOutbound` without a signer (tests). Rollout was two switches, deliberately. Setting `peers.signingKeyJwk` makes this box *sign*; setting `peers.requireHttpSignature` makes it *demand* signatures. An offered signature is always verified even when not required, which is what lets an operator confirm both sides interoperate before flipping the second switch. **The second switch shipped off** until 2026-11-19; with it off a Portal-token ask with no signature is accepted from a peer whose link records no key, and none of the properties above holds for it (recording a peer's key on its link is a per-peer version of the switch: from then on that peer's unsigned asks are refused); the box logs a warning at startup while `peers.audience` is set and the switch is off. Turning it on refuses (with the same `401`) every ask that has no valid signature from a key on the sender's link, including asks from peers that do not sign yet. Generate a key with:
+**Δ 2026-11-19, from v2026.11.26: asks are signed with the sender's own key, not this one, and the second switch ships on.** What follows describes the box key. From v2026.11.26 it signs only Trust Task responses and asks sent through `signOutbound` without a signer (tests), so setting it does not change how this box signs its asks; in v2026.11.19 it signs asks when `peers.signingKeyJwk` is set. There are two switches, deliberately (the first matters for asks only in v2026.11.19). Setting `peers.signingKeyJwk` makes this box *sign*; setting `peers.requireHttpSignature` makes it *demand* signatures. An offered signature is always verified even when not required, which is what lets an operator confirm both sides interoperate before flipping the second switch. With the second switch off, a Portal-token ask with no signature is accepted from a peer whose link records no key, and none of the properties above holds for it (recording a peer's key on its link is a per-peer version of the switch: from then on that peer's unsigned asks are refused); the box logs a warning at startup while `peers.audience` is set and the switch is off. The second switch ships on from v2026.11.26. Turning it on refuses (with the same `401`) every ask that has no valid signature from a key on the sender's link, including asks from peers that do not sign yet. Generate a key with:
 
 ```bash
 node -e "const {generateKeyPairSync}=require('node:crypto');console.log(JSON.stringify(generateKeyPairSync('ed25519').privateKey.export({format:'jwk'})))"
@@ -720,7 +742,7 @@ node -e "const {generateKeyPairSync}=require('node:crypto');console.log(JSON.str
 
 The peer records the **public** half on its `ci.peer_links` row (`peer_key_jwk` + `peer_key_thumbprint`); `publicKeyFromJwk` refuses a JWK carrying `d`, so a private key cannot be stored there and then used to "verify" its own signatures.
 
-**There is no API or CLI for recording a peer's key yet.** On the receiving box, record it with SQL, on the link that names the sender's Portal identity:
+**There is no API or CLI for recording a peer's key yet** (no code in the API or CLI writes `peer_key_jwk` or `peer_key_thumbprint`). Where signatures are required (the default from v2026.11.26), a peer that signs in with a Portal token can therefore ask only once its key is recorded by hand; link such people by `did:key` or `did:keri:D<x>` instead, through an invite or `createPeerLink`. The key to record is the one the sender signs with. A v2026.11.19 sender signs with its box key, which the commands below print. A sender on v2026.11.26 or later signs with the sending person's own key, which these commands do not print, so link that person by their `did:key`. On the receiving box, record a box key with SQL, on the link that names the sender's Portal identity:
 
 ```sql
 UPDATE ci.peer_links
@@ -740,7 +762,7 @@ The thumbprint is the RFC 7638 base64url SHA-256 of `{"crv":"Ed25519","kty":"OKP
 node -e "const j=JSON.parse(process.argv[1]);console.log(require('node:crypto').createHash('sha256').update(JSON.stringify({crv:j.crv,kty:j.kty,x:j.x})).digest('base64url'))" '<public JWK>'
 ```
 
-Both columns are set together, and an owner can hold only one live link per key. Until the receiver has done this, every signed ask the sender makes to it is refused: `401`, or `503` if the receiver has no `peers.memoryEndpoint`. So do not set `peers.signingKeyJwk` on a box that asks Portal-linked peers until each of them has recorded the key. Leave `kid` unset too while any of them runs a release from before Companion-Memory#3542 (no release ships it yet; v2026.11.11 is the latest today): such a peer refuses a `did:key` or `did:keri:D<x>` keyid even with the key recorded (see [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx)). On a Companion Memory installed from Companion Hub, do not set the key at all yet ([Where peers can reach this box](#where-peers-can-reach-this-box)).
+A signed request's one-time value (its nonce) is spent when the signature checks out, before the rate limit and the body checks, so a request refused after that point has to be signed again. Both columns are set together, and an owner can hold only one live link per key. Until the receiver has done this, every signed ask the sender makes to it is refused: `401`, or `503` if the receiver has no `peers.memoryEndpoint`. So do not set `peers.signingKeyJwk` on a v2026.11.19 box that asks Portal-linked peers until each of them has recorded the key. On such a box leave `kid` unset too while any of them runs a release from before Companion-Memory#3542 (v2026.11.11 and earlier; v2026.11.19 and later have it): such a peer refuses a `did:key` or `did:keri:D<x>` keyid even with the key recorded (see [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx)). On a Companion Memory installed from Companion Hub, do not set the key at all yet ([Where peers can reach this box](#where-peers-can-reach-this-box)).
 
 ### Keyids that name themselves: `did:key` and `did:keri:D<x>`
 
@@ -755,13 +777,13 @@ Refused for both: a DID URL (`#fragment`, query, path); any other key type; any 
 
 These keyids are understood whether or not any flag is set. They have an effect only for a link an owner created under issuer `did:key` or `did:keri`; the exception is the weak-key refusal above, which changes how `did:keri:D<x>` parses for everyone.
 
-To sign as a `did:key`, put the key's own `did:key` in `kid` of `peers.signingKeyJwk`. A `kid` is used only when it is exactly this key's `did:key` or this key's `did:keri:D<x>`; any other `kid` is ignored. This prints such a key:
+From v2026.11.26 every ask is already signed under the sender's own `did:key`, and there is nothing to set. To sign as a `did:key` on v2026.11.19, put the key's own `did:key` in `kid` of `peers.signingKeyJwk`. A `kid` is used only when it is exactly this key's `did:key` or this key's `did:keri:D<x>`; any other `kid` is ignored. This prints such a key:
 
 ```bash
 node -e "const {generateKeyPairSync}=require('node:crypto');const A='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';const k=generateKeyPairSync('ed25519');const pub=Buffer.from(k.publicKey.export({format:'jwk'}).x,'base64url');let n=BigInt('0x'+Buffer.concat([Buffer.from([0xed,1]),pub]).toString('hex')),s='';for(;n>0n;n/=58n)s=A[Number(n%58n)]+s;console.log(JSON.stringify({...k.privateKey.export({format:'jwk'}),kid:'did:key:z'+s}))"
 ```
 
-Since 2026-11-19 the `did:key` an ask is signed under is the **sender's own** ([Linking by invite](#linking-by-invite)), so it identifies one person, and anyone on the box may send a token-less ask. What follows applies to a box key configured by hand: a `did:key` or `did:keri:D<x>` keyid of `peers.signingKeyJwk` names the box, not one person on it. Link a self-certifying identifier only for a box one person uses. A `kid` changes the keyid of every signed ask the box sends, Portal-token asks included. Since Companion-Memory#3542 a receiver also finds a Portal link that records the key the keyid spells; an older receiver refuses such an ask with `401`.
+From v2026.11.26 the `did:key` an ask is signed under is the **sender's own** ([Linking by invite](#linking-by-invite)), so it identifies one person, and anyone on the box may send a token-less ask. What follows applies to a box key configured by hand and used on v2026.11.19: a `did:key` or `did:keri:D<x>` keyid of `peers.signingKeyJwk` names the box, not one person on it. Link a self-certifying identifier only for a box one person uses. A `kid` changes the keyid of every signed ask the box sends, Portal-token asks included. Since Companion-Memory#3542 (v2026.11.19 and later) a receiver also finds a Portal link that records the key the keyid spells; an older receiver refuses such an ask with `401`.
 
 The peer's owner links you with `createPeerLink`, passing your `did:key` as the subject:
 
@@ -770,7 +792,7 @@ mutation { createPeerLink(input: {
   peerHandle: "you@your-host"
   memoryEndpoint: "https://your-box.example/agent/v1"
   peerIssuer: "did:key"
-  peerSubject: "did:key:z6Mk…"       # your peers.signingKeyJwk kid
+  peerSubject: "did:key:z6Mk…"       # your did:key (on v2026.11.19, your peers.signingKeyJwk kid)
   trustTier: stranger
 }) { success peerLink { id peerHandle trustTier } } }
 ```
@@ -779,7 +801,7 @@ mutation { createPeerLink(input: {
 
 One key has two spellings, so an owner is not allowed to hold a `did:key` link and a `did:keri:D<x>` link for the same key: otherwise the signer could choose which link, and so which tier, answers. A write that binds the second one is refused with a conflict error. The check is made when a write sets or changes a link's issuer and subject, and it is a read followed by a write with nothing in the database behind it (the unique indexes see the two spellings as two identities), so two writes racing from two tabs or devices can both get through. If that happens the owner can still edit or revoke each link, because an edit that leaves the binding alone is not checked.
 
-To **receive** asks signed this way, the `ask` feature must be on and `peers.memoryEndpoint` (`CI_PEER_MEMORY_ENDPOINT`) must be set; without it every signed ask is refused with a 503. `peers.audience` is not consulted, because there is no bearer token. The peer-egress policy is unchanged: a peer dials this box over `https` on port 443, across the internet or, when the peer sets `peers.allowCgnatEndpoints`, a tailnet, and RFC 1918 LAN ranges stay blocked. Behind the packaged gateway, set `peers.memoryEndpoint` to `https://<host>/api/agent/v1`; see [Where peers can reach this box](#where-peers-can-reach-this-box). Sending a cross-box ask from the app is not available yet.
+To **receive** asks signed this way, the `ask` feature must be on and `peers.memoryEndpoint` (`CI_PEER_MEMORY_ENDPOINT`) must be set; without it every signed ask is refused with a 503. `peers.audience` is not consulted, because there is no bearer token. The peer-egress policy is unchanged: a peer dials this box over `https` on port 443, across the internet or, when the peer sets `peers.allowCgnatEndpoints`, a tailnet, and RFC 1918 LAN ranges stay blocked. Behind the packaged gateway, set `peers.memoryEndpoint` to `https://<host>/api/agent/v1`; see [Where peers can reach this box](#where-peers-can-reach-this-box). From v2026.11.26 the Asks page sends to a link that names the other person's key; in v2026.11.19 the app cannot send a cross-box ask.
 
 ### Looking a person up on Local.Pub (opt-in)
 
@@ -792,11 +814,11 @@ query { localPubPeerLookup(handle: "name@their-host") {
 
 It sends two requests, WebFinger and then the ActivityPub actor it names, through `peerEgressFetch` (https only, no private address, no redirect followed), under one deadline (`peers.timeoutMs`) that covers both requests and the reading of both bodies. It returns what the profile **claims** and writes nothing: no link, no tier, no grant. The handle must be a plain public DNS name (the host is folded to lower case by ASCII letters only, so a Kelvin sign U+212A is refused, and anything else the URL parser would rewrite is `bad-handle`). Only handles whose host serves its own WebFinger and actor work. A Local.Pub domain in "redirect" mode, where the person's own site only forwards WebFinger to Local.Pub, is not supported; the refused redirect is reported as `redirected`. The alias form Local.Pub's own client suggests, `@you.<suffix>@local.pub`, can come back `bad-response`: for the one account examined (2026-11-05) Local.Pub answered it with the person's own-domain subject and an actor on that domain, which the checks below refuse. Use the handle on the person's own domain, as their profile shows it.
 
-What it returns: `displayName`, cleaned by the rule the ask prompts use for invisible characters (the Unicode Default_Ignorable code points and the bidi marks, kept only where an emoji needs a joiner or a variation selector), plus the control characters, the line and paragraph separators and **every tag character** (U+E0000–E007F), so the England, Scotland and Wales flags show as the plain black flag. A lone surrogate is replaced by U+FFFD before anything is stripped, and the cut at 200 characters is followed by another strip, so no joiner is left dangling. Characters that merely look blank but are not in those sets (U+2800, for one) are not removed, so a name can still look empty or misleading. `claimedDids`, the DIDs the actor lists under `alsoKnownAs` (informational: no DID is resolved, and one that can rotate is never used as a key); and `companionEndpoint` and `companionDidKey`, read from a profile field whose **name contains "companion"** (any case) and whose value contains an `https` URL (the person's Companion `/agent/v1` base, with no credentials, query or fragment: a candidate with one is skipped) and/or a canonical `did:key` (the `kid` of its `peers.signingKeyJwk`). Both come from the **same** field: the first that holds both, or failing that the first that holds either. They are never assembled from two fields, because the owner links exactly that pair and a retired field listed before the current one would otherwise lend its address to the new key. A person who lists the address and the key in separate fields therefore gives the lookup only the first field's value. That field is a convention of ours, and **the Local.Pub client we examined cannot produce it**. The actor does carry Mastodon-style `PropertyValue` attachments, but the client names them from each pasted link's host (Website, LinkedIn, GitHub, Website for the one account examined), and its link editor takes only `https` links (up to 300 characters, up to six) with no field for a name and no place for a `did:key`. Whether another route can (the Mastodon-compatible write API, another client) is unknown. Both values are claims by the profile's host.
+What it returns: `displayName`, cleaned by the rule the ask prompts use for invisible characters (the Unicode Default_Ignorable code points and the bidi marks, kept only where an emoji needs a joiner or a variation selector), plus the control characters, the line and paragraph separators and **every tag character** (U+E0000–E007F), so the England, Scotland and Wales flags show as the plain black flag. A lone surrogate is replaced by U+FFFD before anything is stripped, and the cut at 200 characters is followed by another strip, so no joiner is left dangling. Characters that merely look blank but are not in those sets (U+2800, for one) are not removed, so a name can still look empty or misleading. `claimedDids`, the DIDs the actor lists under `alsoKnownAs` (informational: no DID is resolved, and one that can rotate is never used as a key); and `companionEndpoint` and `companionDidKey`, read from a profile field whose **name contains "companion"** (any case) and whose value contains an `https` URL (the person's Companion `/agent/v1` base, with no credentials, query or fragment: a candidate with one is skipped) and/or a canonical `did:key` (from v2026.11.26 the person's own; on v2026.11.19 the `kid` of their `peers.signingKeyJwk`). Both come from the **same** field: the first that holds both, or failing that the first that holds either. They are never assembled from two fields, because the owner links exactly that pair and a retired field listed before the current one would otherwise lend its address to the new key. A person who lists the address and the key in separate fields therefore gives the lookup only the first field's value. That field is a convention of ours, and **the Local.Pub client we examined cannot produce it**. The actor does carry Mastodon-style `PropertyValue` attachments, but the client names them from each pasted link's host (Website, LinkedIn, GitHub, Website for the one account examined), and its link editor takes only `https` links (up to 300 characters, up to six) with no field for a name and no place for a `did:key`. Whether another route can (the Mastodon-compatible write API, another client) is unknown. Both values are claims by the profile's host.
 
 The actor's own Ed25519 key (its FEP-521a `assertionMethod`) is deliberately **not** returned. For the one public Local.Pub account checked on 2026-11-05 it is not a key of the person's DID (it appears in none of the 31 entries of that DID's `did:scid:vh` log or the 4 of its `did:webvh` log), and nothing shows that the person's Companion holds it. A link to a key that no Companion signs with could never match an ask.
 
-To link: confirm the `did:key` with the person out of band (they read it from their own Companion: it is the `kid` of `peers.signingKeyJwk`, and no screen shows it yet; no Local.Pub artefact attests it), then link them, naming the `stranger` tier (the mutation's default, written out here because a person introduced by a profile is exactly who it is for):
+To link: confirm the `did:key` with the person out of band (they read it from their own Companion: in v2026.11.19 it is the `kid` of `peers.signingKeyJwk` and no screen shows it; from v2026.11.26 every person has their own `did:key`, which `ci.peer_identity_keys` holds and an invite carries, and a box key set by hand is a different, box-wide identity; no Local.Pub artefact attests it), then link them, naming the `stranger` tier (the mutation's default, written out here because a person introduced by a profile is exactly who it is for):
 
 ```graphql
 mutation { createPeerLink(input: {
@@ -833,29 +855,29 @@ The surfaces are a **lock** on every ask and disclosure row, opening a **signatu
 Two rules the components are built around, both in `consentProvenance.ts`:
 
 - **Weakest wins.** A signature proves who asked, not that they were allowed to, so an undecided ask reads *Awaiting you* even when it arrived signed. The lock never rounds up.
-- **The common case is not a warning.** Signing ships off and a local ask never crosses a network, so *Consented* is the honest reading of most disclosures and is rendered as a plain badge. A UI that painted the ordinary case as a problem would teach people to ignore it.
+- **The common case is not a warning.** A local ask never crosses a network, and an unsigned peer ask is the ordinary case wherever signatures are not required, so *Consented* is the honest reading of most disclosures and is rendered as a plain badge. A UI that painted the ordinary case as a problem would teach people to ignore it.
 
 `ci.ask_audit` does **not** carry channel provenance, so a Disclosure History row says the channel was *not recorded* rather than rendering a null as "unsigned" — asserting a fact nobody checked. Carrying it into the audit is the follow-up.
 
 Full protocol reference, with the verification-order chart and the threat table: [`CI-Engineering/projects/decentralized-trust-graphs/SIGNATURES.md`](https://github.com/companionintelligence/CI-Engineering/blob/main/projects/decentralized-trust-graphs/SIGNATURES.md). User-facing guide: [Asking Other Companions](https://docs.ci.computer/docs/companion-memory/asking-other-companions).
 
-**Not yet:** the key is a *second factor*, not the identity, and only when a signature is offered or `peers.requireHttpSignature` is on; by default it is optional. Downstream routing still resolves a link by `(issuer, subject)`. Making the thumbprint primary and the Portal token an optional attestation — UMA's `FLOW.md` result, that the owner's policy is identical under every identity regime — needs the thumbprint threaded through `PeerAskService`, and is the follow-up. Our consent code already agrees with that direction: nothing in `grantMatch.ts` or `policy.ts` mentions an issuer.
+**Not yet:** for a Portal-token ask the key is a *second factor*, not the identity, and only when a signature is offered or `peers.requireHttpSignature` is on (the switch is on by default from v2026.11.26). Downstream routing still resolves a link by `(issuer, subject)`. Making the thumbprint primary and the Portal token an optional attestation — UMA's `FLOW.md` result, that the owner's policy is identical under every identity regime — needs the thumbprint threaded through `PeerAskService`, and is the follow-up. Our consent code already agrees with that direction: nothing in `grantMatch.ts` or `policy.ts` mentions an issuer.
 
 ### The token
 
-**Since 2026-11-19 `peerAccessToken` is optional,** and the web app sends none: every ask is signed with the sender's own key, which is all a peer linked by invite needs. The rest of this section describes a token when one is given. `sendPeerAsk` takes a `peerAccessToken` — a Portal-issued token whose audience is the **peer** box. It was a **non-nullable** field on `SendPeerAskInput`: until Portal token exchange (RFC 8693) lands, the *caller* must supply it, and this box never mints, exchanges or caches one. The peer verifies that binding on receipt, which is what stops a token for one box being replayed at another. An empty or blank `peerAccessToken`, or one that starts with the word `keri` in any case (the word a peer reads as no token), is sent as no token: the ask goes out signed with this box's key alone (`peers.signingKeyJwk`), which only the box's administrator may do. On a box with no signing key such a send is refused with `A peer access token or signing key is required`; on a box with one, a send from any account but the administrator is refused with `A peer access token is required`.
+**From v2026.11.26 `peerAccessToken` is optional,** and the web app sends none (`ci asks send-peer` still requires one): every ask is signed with the sender's own key, which is all a peer linked by invite needs. `sendPeerAsk` takes a `peerAccessToken` — a Portal-issued token whose audience is the **peer** box. In v2026.11.19 it is a **non-nullable** field on `SendPeerAskInput`: until Portal token exchange (RFC 8693) lands, the *caller* must supply it, and this box never mints, exchanges or caches one. The rest of this section describes the v2026.11.19 rules, which in later releases apply only when `OutboundAskService` has no per-person identity service wired (hand-built tests). The peer verifies that binding on receipt, which is what stops a token for one box being replayed at another. An empty or blank `peerAccessToken`, or one that starts with the word `keri` in any case (the word a peer reads as no token), is sent as no token: the ask goes out signed with this box's key alone (`peers.signingKeyJwk`), which only the box's administrator may do. On a box with no signing key such a send is refused with `A peer access token or signing key is required`; on a box with one, a send from any account but the administrator is refused with `A peer access token is required`.
 
 ## Status
 
-**Δ 2026-11-19 — linking by invite.** Each person has their own key; two people link with one code; both sides check each other's keys; safety codes, key rotation and unlink notices keep both ends in step; answers that arrive later are collected on their own; signatures are required by default; and a Memory behind a Hub can take part once its Public Web address is on. See [Linking by invite](#linking-by-invite). Not yet run between two real boxes.
+**Δ 2026-11-19 — linking by invite.** Each person has their own key; two people link with one code; both sides check each other's keys; safety codes, key rotation and unlink notices keep both ends in step; answers that arrive later are collected on their own; signatures are required by default; and a Memory installed from Companion Hub v0.3.15 or later can take part once it has a public address. These are in v2026.11.26. See [Linking by invite](#linking-by-invite). Not yet run between two real boxes.
 
-**Both directions work, including the return trip — given a link and a token.** A box can receive, gate, and answer a federated ask; can compose and send one; and the responder serves an approved answer on the collect route. Peer-link management and the ask UI's route both landed (see the Δ note under Known limitations). The *asker's* half of that return trip exists as a service method with no caller — see the Δ below.
+**Both directions work, including the return trip — given a link and a token (from v2026.11.26 a link made by invite needs no token).** A box can receive, gate, and answer a federated ask; can compose and send one; and the responder serves an approved answer on the collect route. Peer-link management and the ask UI's route both landed (see the Δ note under Known limitations). The *asker's* half of that return trip is a service method (`pollForAnswer`) that nothing calls in v2026.11.19 and that v2026.11.26 calls from `collectPeerAnswer` and the collection cron — see the Δ below.
 
 **Δ 2026-09-06 — measured between two real boxes, not the loopback harness.** Outbound egress into a tailnet works through the real `PeerAskClient`, and every inbound gate up to and including token verification passes over real TLS against a real remote JWKS. Two things stopped a complete round trip, both detailed under [Federating two REAL boxes](#federating-two-real-boxes-end-to-end). **The first is now fixed:** `peer_links.peer_issuer` / `peer_subject` are writable through `createPeerLink` / `updatePeerLink` and `ci peers add|update`, so a link created the supported way can match an inbound ask — see [Binding a link to the peer's identity](#binding-a-link-to-the-peers-identity). The second remains: the peer access token is still passed in by hand, because CI-Portal ships a peer directory but no token exchange. Also fixed on the way through: the inbound rate limiter built its `ConsumptionStore` key with NUL separators, which Postgres rejects — a `500` on **every** inbound ask and collect for any box on the default store, ahead of any policy.
 
-**Δ 2026-09-07 — the full ask lifecycle now runs between the two real boxes, and all four consent outcomes were driven live.** `auto`, `review`, `decline` and a disclosure `ceiling` were each exercised from Bob's real `sendPeerAsk` over real TLS into a tailnet, and verified in the databases on **both** boxes — the tables and raw payloads are under [The four consent outcomes, driven live](#the-four-consent-outcomes-driven-live). The identity binding this needed was written through the real GraphQL API (`updatePeerLink` with `peerIssuer` / `peerSubject`), not by hand-written SQL. Two gaps remain and are now stated precisely, with what each one costs, under [What a real operator still cannot do](#what-a-real-operator-still-cannot-do): CI-Portal still has **no token minting endpoint**, so the peer access token was minted from the repo's checked-in fixture key; and `OutboundAskService.pollForAnswer` still has **no caller anywhere**, so the reviewed answer had to be collected by hand with `curl` and Bob's own row stayed `delivered`.
+**Δ 2026-09-07 — the full ask lifecycle now runs between the two real boxes, and all four consent outcomes were driven live.** `auto`, `review`, `decline` and a disclosure `ceiling` were each exercised from Bob's real `sendPeerAsk` over real TLS into a tailnet, and verified in the databases on **both** boxes — the tables and raw payloads are under [The four consent outcomes, driven live](#the-four-consent-outcomes-driven-live). The identity binding this needed was written through the real GraphQL API (`updatePeerLink` with `peerIssuer` / `peerSubject`), not by hand-written SQL. Two gaps remain and are now stated precisely, with what each one costs, under [What a real operator still cannot do](#what-a-real-operator-still-cannot-do): CI-Portal still has **no token minting endpoint**, so the peer access token was minted from the repo's checked-in fixture key; and `OutboundAskService.pollForAnswer` had **no caller anywhere** at the time (still true in v2026.11.19; v2026.11.26 has callers), so the reviewed answer had to be collected by hand with `curl` and Bob's own row stayed `delivered`.
 
-Still open: a `pollPeerAsk` mutation so a person can press the collect button, a UI entry point for `createAskGrant`, an MCP tool so assistants can drive asks directly, and Portal token exchange so the access token is minted rather than passed in — the last of which is what stops the composer sending an ask across boxes at all.
+Still open (that list is the 2026-09-07 one; from v2026.11.26 the collect button and the composer's cross-box send exist, as `collectPeerAnswer` and `sendPeerAsk`, and the page has had a grant-creation control since v2026.11.19 or earlier): a tool written for MCP clients to drive asks directly (none is hand-written; whatever the generic GraphQL tools expose is described in the MCP documentation), and Portal token exchange so a Portal access token is minted rather than passed in.
 
 ## See also
 
@@ -866,3 +888,5 @@ Still open: a `pollPeerAsk` mutation so a person can press the collect button, a
 - Design: [`CI-Engineering/projects/decentralized-trust-graphs/`](https://github.com/companionintelligence/CI-Engineering/tree/main/projects/decentralized-trust-graphs) (PRD · ARCHITECTURE · ROADMAP · USE-CASES · UX)
 - A second door onto this pipeline, authenticated by an in-band proof instead of an HTTP signature: [`trust-tasks.md`](trust-tasks.md)
 - The intra-box ask this inverts: [`saved-search-sharing.md`](saved-search-sharing.md)
+
+<!-- sources: re-verified against memory-rel (v2026.11.26) and memory (main fcb0e9d4), peers domain identical in both: backend/apps/api/src/domains/peers/controllers/PeerAskController.ts (authenticate, assertSignature, 503 and 401 messages) and PeerExchangeController.ts (four exchange routes); services/OutboundAskService.ts (askerHandle, credentials, recipient, collectOpenAnswers, COLLECT_BATCH, COLLECT_PER_LINK), PeerAskService.ts (resolveLink), PeerIdentityService.ts, PeerInviteService.ts, PeerNoticeService.ts, PeerSignatureService.ts, PeerAskClient.ts, PeerLinkService.ts (findActiveByKeyThumbprint, no writer of peer_key_jwk); inviteCode.ts, safetyCode.ts, peerRequest.ts; cron/PeerAnswerCollectionCron.ts; domains/graphql/resolvers/AskResolver.ts (collectPeerAnswer), types/PeerLinkType.ts (linkedByKey), types/AskInputs.ts; domains/trust-tasks/TrustTasksService.ts (admits); config/default.json and configuration.ts (peers.requireHttpSignature), custom-environment-variables.json; db/postgres/migrations/20261119181248 and 20261119183221; frontend/apps/web/src/pages/AsksPage/composeRecipients.ts and PeerManager.tsx; backend/apps/cli/src/commands/asks/sendPeer.ts; docker-compose.production.yml. v2026.11.19 tag: services/OutboundAskService.ts (askerHandle from peers.handle only, pollForAnswer has no caller outside its spec), PeerAskController.ts (signedTargetUri). hub-rel (v0.3.16): packages/backend/src/modules/auth/auth.controller.ts (FORWARD_AUTH_APP_PUBLIC_PREFIXES, isMemoryProviderHost), modules/apps/app.helpers.ts (APP_PUBLIC_URL). Companion-Hub tags: v0.3.15 has /api/agent/v1 in FORWARD_AUTH_APP_PUBLIC_PREFIXES (auth.controller.ts:216), v0.3.14 does not (:204). CI-Marketplace origin/main fdde7380: apps/ci-memory/docker-compose.json and config.json -->

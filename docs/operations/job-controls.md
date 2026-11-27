@@ -10,7 +10,14 @@ restart into, and then remember to unset.
 
 The Jobs page now has a **Controls** card that does the same job durably. The
 settings live in `ci.job_settings`, survive restarts, and are read by every
-process a few seconds after they change.
+process a few seconds after they change (the store polls every 5 seconds).
+
+**Status 2026-11-27.** This page matches Companion Memory v2026.11.26, the latest
+release, and `main`; the controls code is the same in both. Counts changed since the
+page was written and are corrected below: Memory registers 63 scheduled methods, 17 of
+them pinned to the worker role, and 44 queues have a listener. Reading the controls is open to any
+signed-in caller. Changing them needs an administrator, as the Scope section says.
+The API is `GET /api/jobs/controls` and `PUT /api/jobs/controls`.
 
 ---
 
@@ -36,7 +43,7 @@ A cron has only two states. A tick that is not taken is simply not taken, so
 `paused` would mean nothing for a schedule.
 
 **The Schedules list covers the whole build, not just this process.** Under the
-`Procfile`'s split the API runs `CI_ROLE=web` and never registers the eleven
+`Procfile`'s split the API runs `CI_ROLE=web` and never registers the seventeen
 `role: 'worker'` schedules with its own scheduler, so a list read from
 `SchedulerRegistry` stopped at the ones the API happens to run — presented under
 a plain count, as though it were the total. The list is sourced from
@@ -74,9 +81,13 @@ One switch, at the top of the card. It pauses every queue that carries no
 interactive work, so chat keeps answering while everything else stops. Nothing is
 dropped.
 
-"Interactive" comes from the job taxonomy (`domains/events/taxonomy.ts`) — today
-exactly one event, `chat.generate`, and therefore exactly one queue, `llm`. It is
-a **queue-level** approximation of a **job-level** property, because the worker
+"Interactive" comes from the job taxonomy (`domains/events/taxonomy.ts`). Six events
+are flagged: `chat.generate` and five OpenClaw dispatch events (`agent.task.dispatch`,
+`agent.task.checkpoint`, `agent.task.completed`, `agent.task.blocked`,
+`planning.task_result`). By the listener registry they sit on three queues: `llm`,
+`agent`, and `default`, because the four
+OpenClaw result listeners (`checkpoint`, `completed`, `blocked`, `planning.task_result`) name no queue and so land on
+`default`. Those three queues are spared; the other 41 are paused. It is a **queue-level** approximation of a **job-level** property, because the worker
 fetches by queue: a queue carrying even one interactive event is spared whole.
 Adding an interactive event to a busy queue would quietly exempt that whole queue
 from the pause.
@@ -125,10 +136,11 @@ the machine was already struggling.
 ### Why the appliance number is divided
 
 The global semaphore is a **per-process in-memory counter**, not a distributed
-lease. Under `CI_ROLE=all` — the single-process topology every test and every
-default deployment runs — there is one of them. Under the web/worker split (see
-the `Procfile`) there are two, and the appliance-wide ceiling is twice whatever
-either process was given.
+lease. Under `CI_ROLE=all`, which an unset variable gives, there is one of them.
+Under the web/worker split (the `Procfile`, `docker-compose.production.yml` and
+`.staging.yml`, and the Hub store listing that `scripts/publish/publish.sh`
+generates) there are two, and the appliance-wide ceiling is twice whatever either
+process was given.
 
 So a control labelled "at most N jobs at once on this box" has to be divided
 before it reaches a semaphore, or it means N on one topology and 2N on the other.
@@ -174,7 +186,7 @@ queue controls to decide how much work it tries to do inside that.
 
 ## Which jobs refuse to be switched off
 
-Six schedules and one queue, out of 53 and 38. The bar is deliberately high,
+Six schedules and one queue, out of 63 schedules and 44 queues with a listener. The bar is deliberately high,
 because the point of the feature is that the operator is in charge. Something is
 on the list only if switching it off would **break the appliance's ability to
 tell you it is broken**, or **fail an obligation to the user rather than to the
@@ -182,13 +194,13 @@ appliance**.
 
 | Job | Why |
 |---|---|
-| `JobMetricsCollector.sampleOnSchedule` | Samples the queue depths the Jobs charts draw. pg-boss keeps ~36 hours of working set and no history, so these samples are the only record that yesterday happened. |
+| `JobMetricsCollector.sampleOnSchedule` | Samples the queue depths the Jobs charts draw. pg-boss deletes a finished job 24 hours after it ends and keeps no history, so these samples are the lasting record of past queue depths. The reason text the card shows still says "roughly 36 hours", the pg-boss 10 figure. |
 | `JobMetricsCollector.purgeOnSchedule` | Retention for `ci.job_metrics`; without it that table grows unbounded. |
 | `DeadLetterReaperListener.reapOnSchedule` | Copies exhausted jobs into `ci.pipeline_dead_letters` before pg-boss expires them. |
 | `AccountPurgeCron.purgeDueAccounts` | Carries out deletions the user already requested. An obligation to the person, not a workload knob. |
 | `StagedUploadPurgeCron.runOnSchedule` | Frees the disk that abandoned uploads sit on. |
 | `McpController.reapStaleSessions` | Closes abandoned MCP sessions; each holds a transport open. |
-| the `dead-letter` queue | Where failures go to stay diagnosable. Its worker is the reaper. |
+| the `dead-letter` queue | Where failures go to stay diagnosable. Nothing works this queue: the reaper above polls it. The entry is currently unreachable, because the queue has no listener and so is never offered on the card. It stays so that a handler registered there later would arrive protected. |
 
 The list lives in `domains/events/jobControlPolicy.ts`, with the reason attached
 to each entry — the reason is what the API returns and what the UI shows on the
@@ -208,7 +220,7 @@ Three choke points, and nothing bypasses them.
 | Cron mode | the `@Cron` wrapper at `common/schedule/decorators/Cron.ts` |
 | Concurrency | `syncConcurrencyLimits()`, from the worker loop, over the arithmetic in `domains/events/jobConcurrency.ts` |
 
-All 53 scheduled methods go through that one `@Cron` wrapper — importing Nest's
+All 63 scheduled methods go through that one `@Cron` wrapper — importing Nest's
 raw `Cron` anywhere outside `src/common/schedule/` is an eslint error — so gating
 there is the whole of "the user disabled this schedule".
 
@@ -251,8 +263,10 @@ Deliberately not "nothing".
 ## Scope
 
 **Appliance-wide.** There is no `user_id` on the settings beyond `updated_by`,
-which is provenance rather than ownership: any signed-in user of this Memory
-changes the settings for the box.
+which is provenance rather than ownership. Any signed-in caller can read the
+controls, and a change applies to the whole box. `PUT /api/jobs/controls` needs the
+`write` capability for an API key and passes `ApplianceAdminGuard`, which admits an
+administrator, or anyone on an appliance with no live account.
 
 That is the right model for a single-household appliance and the wrong one for a
 shared server. It is also the only model the enforcement points can honour — the
@@ -270,3 +284,5 @@ concurrency cap could not shrink a semaphore that is shared by everyone's work.
   admission. The priority tiers (`domains/events/constants.ts`) are live and
   independent of this: priority reorders jobs already waiting on the same queue,
   while these controls decide whether the queue runs at all.
+
+<!-- sources: memory-rel:backend/apps/api/src/domains/events/jobControlPolicy.ts:18-70; memory-rel:backend/apps/api/src/domains/events/taxonomy.ts:341-345,445-474; memory-rel:backend/apps/api/src/domains/events/queueInventory.ts:64-100; memory-rel:backend/apps/api/src/domains/events/controllers/JobsController.ts:319-351; memory-rel:backend/apps/api/src/common/job-controls/JobControlStore.ts:28; memory-rel:backend/apps/api/src/common/guards/ApplianceAdminGuard.ts:106-124; memory-rel:backend/apps/api/src/domains/agent/listeners/AgentDispatchListener.ts:36-72; memory-rel:eslint.config.mjs:110-124; memory-rel:Procfile; memory-rel:docker-compose.production.yml:28,156; memory-rel:scripts/publish/publish.sh:236-333; hub-rel:packages/backend/src/modules/system/resource-allocator.service.ts:16,96,113; counts re-derived 2026-11-27 from @Cron and @OnEvent decorators in memory-rel and memory -->

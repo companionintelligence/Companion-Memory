@@ -4,6 +4,8 @@
 >
 > **Nothing in this document has been decided.** The code ships the status-quo default deliberately; see [What has already changed](#what-has-already-changed).
 
+> **Which tree this describes.** The mechanism below (`ci.household_tiers`, `setHouseholdTier`, `myHouseholdTiers`) and the unchanged default are the same in Companion Memory v2026.11.19, v2026.11.26 and `main` (fcb0e9d4). The household tier service is identical in the three. The tier table, the sensitive-class list and `disclosureCeiling` in `policy.ts` are the same too; `main` changes other parts of that file.
+
 ---
 
 ## The question in one line
@@ -20,7 +22,7 @@ if (ask.peerLinkId == null) {
 }
 ```
 
-Every local asker resolved to `household`, and `TIER_CEILINGS.household` is `{'*': 'full'}` — the **widest ceiling on the ladder**, and the **only tier exempt from the sensitive-class floor** in `disclosureCeiling`. There was no column, no mutation and no UI that could store anything else. That is **G6** in [`asks-system-guide.md`](asks-system-guide.md) §9 and threat **T1** in [`asks-threat-model.md`](asks-threat-model.md).
+Every local asker resolved to `household`, and `TIER_CEILINGS.household` is `{'*': 'full'}` — the **widest ceiling on the ladder**, and one of the **two tiers exempt from the sensitive-class floor** in `disclosureCeiling` (`family` is the other). There was no column, no mutation and no UI that could store anything else. That is **G6** in [`asks-system-guide.md`](asks-system-guide.md) §9 and threat **T1** in [`asks-threat-model.md`](asks-threat-model.md).
 
 ## What has already changed
 
@@ -60,7 +62,7 @@ The second row is not an edge case. It is [F8](https://github.com/companionintel
 
 **For.** The feature works out of the box. A household that set the appliance up together does not have to configure trust before they can ask each other anything. Nothing breaks.
 
-**Against.** The default is the one most people will never change, and it is the widest possible one. "Shares the appliance" silently means "shares everything, including the categories every other tier refuses automatically."
+**Against.** The default is the one most people will never change, and it is the widest possible one. "Shares the appliance" silently means "shares everything, including the categories every tier below `family` refuses automatically."
 
 **If chosen:** that sentence belongs in the product copy, not only in a code comment. Right now a user is never told.
 
@@ -74,11 +76,11 @@ The second row is not an edge case. It is [F8](https://github.com/companionintel
 
 ### C. Default local askers to `trusted`
 
-`trusted` is `{'*': 'redacted', location: 'summary'}` and **is subject** to the sensitive-class floor — so health/financial/location/credentials go to `none`, which routes them to **owner review** rather than refusing them.
+`trusted` is `{'*': 'redacted', location: 'summary'}` and **is subject** to the sensitive-class floor — so health, financial, location and credential classes get a ceiling of `none` instead of `full`.
 
-**For.** Sensitive data stops being auto-answered to anybody by default. The owner still sees the ask and can answer in one tap; nothing becomes impossible, it becomes *deliberate*. This is what "review is the floor" already means everywhere else in the feature.
+**For.** The widest disclosure of sensitive classes to a housemate stops being the default. It brings the local default in line with every tier below `family`.
 
-**Against.** More taps on day one for a household of equals — until they promote each other, which is now possible. Some F-series use cases (F2 pediatrician notes, F5 vaccines) land in review instead of answering automatically.
+**Against.** A household of equals has to promote each other to get today's behaviour back, which is now possible. How the F-series use cases that touch these classes (F2 pediatrician notes, F5 vaccines) behave under a `none` ceiling was not re-checked for this note.
 
 ### D. Ask at setup
 
@@ -94,7 +96,7 @@ Prompt once, per household member, when a second local account first appears.
 
 **C, with a promotion path**, and I hold this loosely — it is a judgement about people, not about code.
 
-The argument is not that housemates are dangerous. It is that **`review` is already this feature's stated floor everywhere else**, and `household` is the one place that floor was silently removed. Restoring it makes the default consistent with the design rather than adding a new restriction: the disclosure still happens, the owner still says yes, they just get asked. And a household of equals can promote each other to `household` in one action — which they could not do before this work.
+The argument is not that housemates are dangerous. It is that every tier below `family` already has a ceiling of `none` for the sensitive classes, and only `household` and `family` are without that cap. Using `trusted` as the default applies a cap the tier table already has rather than adding a new kind of restriction. And a household of equals can promote each other to `household` in one action — which they could not do before this work.
 
 Option D should be rejected outright on the reasoning above, whatever else is chosen.
 
@@ -117,3 +119,5 @@ And the threat model's own §12 note stands: **if this ships to households where
 ---
 
 _Written 2026-08-26 alongside the `ci.household_tiers` mechanism. The mechanism is in `main`; the decision is not._
+
+<!-- sources: re-verified against memory-rel (v2026.11.26), memory (main fcb0e9d4) and the v2026.11.19 tag: backend/apps/api/src/domains/asks/policy.ts (TIER_CEILINGS, SENSITIVE_CLASSES, disclosureCeiling); domains/asks/services/HouseholdTierService.ts (tierFor, DEFAULT_HOUSEHOLD_TIER); domains/graphql/resolvers/AskResolver.ts (setHouseholdTier, myHouseholdTiers) -->

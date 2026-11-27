@@ -1,24 +1,60 @@
 # Verifiable Trust Community (VTC) credentials
 
-> **Status (2026-11-16): a tested library behind a flag that is off by default.** `backend/apps/api/src/domains/vtc/`
+> **Status (2026-11-27): a tested library, and two routes behind a flag that is off by default.**
+> `backend/apps/api/src/domains/vtc/`
 > issues, reads and checks credentials in the formats an [OpenVTC](https://github.com/OpenVTC/verifiable-trust-infrastructure)
 > Verifiable Trust Community documents. Since Companion-Memory#3439 (merged 2026-11-12) `VtcModule` is
 > registered with Nest. That pull request added `POST /vtc/verify`, and Companion-Memory#3443 (merged
 > 2026-11-13 UTC) added `POST /vtc/status-list/evaluate` and the checks on caller-presented status lists
-> in `/vtc/verify`. Neither is in a release yet. Companion-Memory#3442 (merged 2026-11-13 UTC, also in no
-> release) changed `/vtc/verify` too: it refuses an array credential and checks `validFrom` and
-> `validUntil`. None of #3439, #3442 and #3443 records a review, so the Hub security review that
+> in `/vtc/verify`. Companion-Memory#3442 (merged 2026-11-13 UTC) changed `/vtc/verify` too: it refuses an
+> array credential and checks `validFrom` and `validUntil`. All three are in releases from v2026.11.19 on.
+> None of them records a review, so the Hub security review that
 > [ADR-0017](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0017-openvtc-verifiable-trust-community-alongside-keri.md)
 > asks for before anything here is wired to a route is still to do. Both routes answer `404` unless `vtc.credentials`
-> (`ENABLE_VTC_CREDENTIALS`, default false) is on. Do not turn it on until its security review is done.
-> They check a credential and a status list that the caller
+> (`ENABLE_VTC_CREDENTIALS`, default false) is on. Beyond that flag the routes have no sign-in of their own.
+> Do not turn it on until its security review is done. They check a credential and a status list that the caller
 > presents, accept proofs from `did:key` issuers only (configuration pins no community), make no
-> outbound request and write **no database rows**; nothing else in the API calls the module. It has **not been run against
+> outbound request and write **no database rows**; nothing else in the API calls the module. The routes run
+> a narrower check than the recognizer described below: [What the routes check](#what-the-routes-check) lists
+> the difference. The module has **not been run against
 > OpenVTC's software**, and the status list OpenVTC's live test community serves is **refused today**,
 > and so, by OpenVTC's source, are the credentials any community holding more than one key issues
 > ([Interoperability evidence](#interoperability-evidence)). Section
 > [What is not built](#what-is-not-built) lists the rest, and
 > [How it is meant to be wired](#how-it-is-meant-to-be-wired) says what connecting it takes.
+<!-- sources: memory-rel:backend/apps/api/src/application.ts:170; memory-rel:backend/apps/api/config/default.json:282; memory-rel:backend/apps/api/src/domains/vtc/VtcController.ts:55-276 -->
+
+## What the routes check
+
+`POST /vtc/verify` and `POST /vtc/status-list/evaluate` do not call the recognizer. `/vtc/verify` reads the
+credential with the strict DTG v1 reader and then checks only this:
+
+- the credential is a JSON object (an array is refused) that passes the reader, which requires an
+  `issuerScope` of `pairwise`, `directed` or `public`; the route does not require `public`;
+- it does not require a community's membership grant: any DTG v1 credential subtype is read (the response
+  names it in `subtype`), and so is a member's acknowledgement of a membership;
+- if the caller sends `expectedCommunity`, the credential's issuer must equal it. There is no operator-chosen
+  list of recognised communities;
+- `validFrom` is not in the future and `validUntil`, when there is one, has not passed, each with 60 seconds
+  of slack. A credential with no `validUntil` passes, so there is no lifetime cap;
+- the `eddsa-jcs-2022` proof verifies under the issuer's own `did:key`. No community can be pinned, so any
+  other issuer method fails;
+- if the caller sends `expectedSubject`, the subject must equal it;
+- status is read only when the credential has status entries and the caller sends a list (or
+  `requireStatus: true`). The list must come from the credential's issuer, carry a verifying proof and be no
+  older than 24 hours. With no list and no `requireStatus`, the answer is `valid: true` with
+  `statusChecked: false`.
+
+`/vtc/status-list/evaluate` takes one status entry and one list, and checks the list's proof and age (and its
+issuer, when the caller sends `expectedIssuer`).
+
+Both routes put the refusal reason in the response (for example `UNRECOGNIZED_COMMUNITY`, `EXPIRED`,
+`SUBJECT_MISMATCH` or `REVOKED`), and an unexpected error comes back as its message.
+
+Library only, with no caller in the API: the membership recognizer (with its `public`-scope requirement, its
+90-day lifetime cap, operator-pinned communities and `fetchStatusList` hook), `CommunityIssuer` and
+`StatusSlots`, and the audit chain.
+<!-- sources: memory-rel:backend/apps/api/src/domains/vtc/VtcController.ts:9,59-124,130-199,201-257; memory-rel:backend/apps/api/src/domains/vtc/dtgCredential.ts:162-163,197-225; memory-rel:backend/apps/api/src/domains/vtc/keyResolver.ts:54-55; memory-rel:backend/apps/api/src/domains/vtc/recognition.ts:57,59,75,225-242; memory-rel:backend/apps/api/src/domains/vtc/auditChain.ts:62 -->
 
 ## Why it sits next to the KERI code and not on top of it
 
@@ -61,8 +97,9 @@ from `domains/peers` and `domains/peers` does not import it.
 | `community.ts` | `CommunityIssuer`: issue a membership credential, revoke, publish the list; `StatusSlots` | OpenVTC `docs/03-vtc/credentials.md` |
 | `auditChain.ts` | HMAC-SHA-256 chained log of decisions | tests |
 
-`cd backend/apps/api && yarn jest src/domains/vtc` runs the module's suites (597 tests in 12 suites as of
-2026-11-05) in about two seconds. No new dependency was added: everything uses `node:crypto` and `node:zlib`.
+`cd backend/apps/api && yarn jest src/domains/vtc` runs the module's suites (597 tests in 12 suites when
+counted on 2026-11-05; the directory now holds 15 spec and test files, and the count has not been repeated)
+in about two seconds. No new dependency was added: everything uses `node:crypto` and `node:zlib`.
 
 ## Recognising a membership
 
@@ -92,7 +129,7 @@ const result = await recognize(presentedCredential, { expectedSubject: authentic
 // result.ok ? { community, member, expiresAt, subjectBound, … } : { reason }
 ```
 
-A credential is accepted only when **all** of these hold, checked in this order, returning the first
+The recognizer, which the routes above do not use, accepts a credential only when **all** of these hold, checked in this order, returning the first
 failure: it parses as a DTG v1 membership credential and is the community's **grant** (one carrying
 `credentialSubject.digestMultibase` is a member's acknowledgement, the member speaking about the
 community, and is refused); its issuer is on the box's list; its `issuerScope` is `public`; its proof
@@ -118,6 +155,7 @@ Properties the caller must supply:
   that the presenter controls that DID. Pass `expectedSubject` (the DID the presenter authenticated
   as); without it the result says `subjectBound: false` and must not be read as "this is who is asking".
 - **`reason` is for the operator's log, never for the presenter.** It names the check to work around.
+  The two routes do not follow this: they return the reason to the caller.
   An ask's visible status stays `answered` or `delivered` ([Asks ADR-0001](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/Asks/0001-asker-sees-only-answered-or-delivered.md)).
 - **`fetchStatusList` must be the box's hardened egress**: no redirects, DNS pinned at connect time
   ([Asks ADR-0004](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/Asks/0004-zero-redirect-hops-on-peer-egress.md)),
@@ -147,11 +185,11 @@ const list = await issuer.publishRevocationList(); // serve it; republish after 
 ```
 
 The credential has the shape OpenVTC documents: DTG v1 contexts, `issuerScope: public`, a finite
-`validUntil` (30 days by default), one `BitstringStatusListEntry` for `revocation`. It is parsed back
+`validUntil` (30 days by default: this library's own constant), one `BitstringStatusListEntry` for `revocation`. It is parsed back
 by this module's strict reader before it is returned. Slots are chosen at random (the Bitstring Status
 List specification asks issuers to), and slots 0–3 are decoys set from the first publication so a new
 community's first member is not visibly "index 0" (as OpenVTC's VTC spec §6.2 describes; its service
-instead sets about 5% of a new list's slots at random, which also hides how many members there are). A slot is reserved before
+instead sets about 5% of a new list's slots at random, which also hides how many members there are; the 5% comes from a comment in `community.ts` and has not been checked against OpenVTC's software). A slot is reserved before
 signing and given back if signing fails.
 
 Renewing is another `issueMembership` call and takes a **new** slot, so revoking the newest credential

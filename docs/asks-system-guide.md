@@ -10,6 +10,14 @@
 > Verified against merged `origin/main` at **`8cd68dbe6`**. Every number in the
 > "Verification" sections was measured on a real migrated Postgres (306+
 > migrations applied), not inferred from the code.
+>
+> **Which tree each statement describes.** The tagged releases v2026.11.19 and v2026.11.26
+> carry earlier copies of this file. Passages were re-read against Companion Memory
+> v2026.11.26 and `main` (fcb0e9d4), whose ask and peer behaviour is the same, and against
+> v2026.11.19. Where they differ the text says so: **From v2026.11.26** marks what v2026.11.19
+> does not have. Not every line of this guide was re-read, and measurements (test counts,
+> retrieval numbers, `make fed-demo` results) were taken at `8cd68dbe6` and were not
+> repeated.
 
 **Sibling documents. Read them; this one does not repeat them.**
 
@@ -40,8 +48,9 @@ that makes that survivable — a standing-consent model the owner writes in
 advance, a disclosure ladder that can only ever be walked downward, and an audit
 that records both what crossed and what was read to produce it. It works two
 ways: **locally**, between two accounts on one box, and **federated**, between
-two boxes whose owners have linked each other (by hand today: discovery through
-CI-Portal is designed but not wired; see [`peer-federation.md`](peer-federation.md)).
+two boxes whose owners have linked each other (by invite code from v2026.11.26, or by hand;
+discovery through CI-Portal is designed but not wired; see
+[`peer-federation.md`](peer-federation.md)).
 
 ---
 
@@ -233,8 +242,8 @@ At the consent moment the review card gives the actor **its own line**, not a ch
 SENSITIVE_CLASSES = { health, medical, financial, finance, secrets, credentials, location }
 ```
 
-For every tier **below `family`** a sensitive class is floored at `none`, which
-routes it to owner review rather than letting it auto-answer.
+For every tier **below `family`** a sensitive class has a ceiling of `none`
+(`disclosureCeiling` in `policy.ts`).
 
 **Two tiers are exempt: `household` and `family`.** This is deliberate and
 tested, and it is the single widest automatic disclosure in the product. See
@@ -393,6 +402,15 @@ either answers or expires.
 An `AskExpiryCron` sweep runs every five minutes (`0 */5 * * * *`, explicitly
 named so it dedupes across restarts) and does not stack overlapping runs.
 
+**Every ask gets a deadline when it is created.** `AskService.create` sets
+`expires_at` to `defaultAskExpiry()` when the caller gives none: **72 hours** by default
+(`DEFAULT_ASK_TTL_HOURS`, `domains/asks/askDeadline.ts`). An operator can change it with the
+environment variable `ASK_DEFAULT_TTL_HOURS` (a positive number of hours; an empty, zero,
+negative or unreadable value falls back to 72, never to "no deadline"). The variable is read
+straight from the process environment, not from `config/default.json`. The sweep expires
+asks still in `delivered`, `under_review` or `answering` once the deadline passes (§3.1
+diagram). This holds in v2026.11.19, v2026.11.26 and `main`.
+
 ### 3.2 A local ask, step by step
 
 Two accounts on one box. Rate limit: **20 asks per rolling minute per asker**.
@@ -406,7 +424,7 @@ Two accounts on one box. Rate limit: **20 asks per rolling minute per asker**.
 | 3c. `review` | Transition to `under_review`. It appears in the owner's **For you** inbox. | `ci.asks` |
 | 4. Owner approves | `AskService.approve` → `answering`, capturing the ceiling as `narrowestRung(alreadyStamped, liveEvaluation)`. A `deny` now stamps `none`. | `ci.asks` |
 | 4′. Owner declines | → `declined` + audit row. | `ci.asks`, `ci.ask_audit` |
-| 5. `runAsk` / auto-answer | `AskExecutorService` runs the query **as the responder** (`{userId: responderUserId}`), keyword mode only. `buildDisclosedAnswer` applies the owner's redaction, then `applyDisclosureCeiling` clamps to the effective rung. | — |
+| 5. `runAsk` / auto-answer | `AskExecutorService` runs the query **as the responder** (`{userId: responderUserId}`) through `SearchService.searchPrompt`, a Postgres full-text query rebuilt from the prompt (§5) that calls no embedding model. For a photo ask that names one place it may also use the place lookup chat uses (`PlaceService.photosAtNamedPlace`). `buildDisclosedAnswer` applies the owner's redaction, then `applyDisclosureCeiling` clamps to the effective rung. | — |
 | 6. `complete` | On the **auto** path only, re-checks `isConsentStanding` (§3.4). Transitions to `answered`; writes the answer row and the audit row in one transaction. | `ci.ask_answers`, `ci.ask_audit`, `ci.asks` |
 | 7. Asker reads | `askAnswer(askId)`. | — |
 
@@ -415,22 +433,27 @@ Whatever the outcome, the asker sees `answered` or `delivered` and nothing else
 
 ### 3.3 A federated ask, step by step
 
-Two boxes, one Portal-shaped OIDC issuer. Two routes are reachable from
-another Companion over the OIDC door: `POST /agent/v1/ask` and
-`GET /agent/v1/ask/:correlation`. When the optional `trust.tasks` feature is on
+Two boxes, one Portal-shaped OIDC issuer (the harness shape; a link made by
+`did:key` or `did:keri:D<x>` needs no token at all, see
+[`peer-federation.md`](peer-federation.md#keyids-that-name-themselves-didkey-and-didkeridx)).
+Two routes are reachable from another Companion for an ask: `POST /agent/v1/ask` and
+`GET /agent/v1/ask/:correlation`. From v2026.11.26 four more peer routes carry the invite
+and key-notice exchange (`/identity/<did:key>`, `/invites/accept`, `/key-rotation`,
+`/unlink`; see [Linking by invite](peer-federation.md#linking-by-invite)). When the optional `trust.tasks` feature is on
 (off by default), `POST /agent/v1/trust-tasks` is a third, a second way to
 establish who is asking that ends in the same four gates
 ([trust-tasks.md](trust-tasks.md)).
 Rate limits: **10 asks/min** and a separate **30 polls/min**, both per verified
-`(issuer, subject)` and both applied **before** the peer-link lookup, so an
-unknown caller is limited too.
+`(issuer, subject)`. The limiter runs after the signature step in `PeerAskController`,
+and that step can read the peer's links first. See "Inbound flooding is bounded" in
+[`peer-federation.md`](peer-federation.md#security-properties).
 
 **Inbound (this box answers).**
 
 | Step | What happens | Tables |
 |---|---|---|
-| 1 | `PeerAskController` verifies the token with `verifyClaims()` against **this box's own `peers.audience`** — never the broad first-party list, and deliberately **not** `JwtOrApiKeyAuthGuard`, whose Portal path JIT-provisions a local user. Verify, never provision. | — |
-| 2 | Rate limit on `(iss,sub)`. | — |
+| 1 | For a Portal-token ask, `PeerAskController` verifies the token with `verifyClaims()` against **this box's own `peers.audience`** — never the broad first-party list, and deliberately **not** `JwtOrApiKeyAuthGuard`, whose Portal path JIT-provisions a local user. Verify, never provision. A signed `did:key` / `did:keri:D<x>` ask carries no token and is identified by its signature; from v2026.11.26 that is what the app sends, signed with the sender's own key. | — |
+| 2 | Rate limit on `(iss,sub)` (see the note above for its order relative to step 3). | — |
 | 3 | `findActiveByPeerIdentity(iss, sub)` — `status='active' AND revoked_at IS NULL`. No link → refused without detail. | — |
 | 4 | Known `askId` for **this peer link**? Then **replay** the recorded outcome; decide nothing, execute nothing. A `request_digest` binds one key to one question, so a key reused for a different question is refused as malformed. | `ci.peer_ask_correlations` (read) |
 | 5 | Otherwise mint the local ask (`direction: 'inbound'`, `asker_user_id` NULL, `peer_link_id` set) and correlate it. | `ci.asks`, `ci.peer_ask_correlations` |
@@ -461,6 +484,13 @@ is their grant id, and "standing pre-authorization or human decision?" is exactl
 the distinction the collapsed wire status exists to stop crossing. An outbound
 ask that was **not** answered writes no audit row at all — it is not a terminal
 outcome, it can still be collected.
+
+**Collecting a later answer.** From v2026.11.26 `PeerAnswerCollectionCron` runs every ten
+minutes (feature flag `ask`) and checks open outbound asks (status `delivered`, not
+expired): at most 200 per run and 10 per peer link. The **Check for an answer** button
+on the **Sent** tab calls the `collectPeerAnswer` mutation for one ask. v2026.11.19 has
+`OutboundAskService.pollForAnswer` but no cron, mutation or button that calls it. Checking
+stops when the ask expires (72 hours by default, above).
 
 Every server-side fetch goes through `peerEgressFetch()`, the only dialer in the
 domain: https only, no credentials, no non-standard ports, no
@@ -590,8 +620,8 @@ them matters.
 
 `keywordSearch` deliberately rewrites `websearch_to_tsquery`'s AND-joined query
 into an **OR**-joined one, which is a recall win for an owner searching their own
-memory and a fabrication engine for an ask. Measured on the owner's real
-**19,241-entity** archive, before the fix:
+memory and a fabrication engine for an ask. Measured on a real personal
+archive of about 19,000 entities, before the fix:
 
 | Prompt | Matches | Answer |
 |---|---|---|
@@ -621,7 +651,7 @@ After:
 | Prompt | Before | After |
 |---|---|---|
 | every invented / absent name | 1–297 | **0** |
-| "Do you know Liam Broza?" (real) | 4 | 2 |
+| "Do you know [a name that is in the archive]?" (real) | 4 | 2 |
 | the same, on the calendar box | 221 | 31 |
 | "photos" | 50 (silently capped) | 50 of 529, flagged `truncated: true` |
 
@@ -633,8 +663,13 @@ that as *zero results* — never as "unfiltered".
 answer saturating there reported "50" for a corpus holding 607. The cap is a cost
 bound, not a privacy control; the flag is what makes the difference visible.
 
-There is deliberately **no LLM** on this path. See §4 of the threat model for the
-full trace and the four tripwires that would create one.
+There is deliberately **no LLM** on this path. The executor calls
+`SearchService.searchPrompt` (the rebuilt query above), not `search({ mode: 'keyword' })`:
+`AskExecutorService`'s own comment says it used to call the loose mode and why it no longer
+does. Neither `searchPrompt` nor the place lookup calls an embedding model. See §5 of the
+threat model for the full trace and the tripwires that would create one; its excerpt
+of the executor predates this change. This holds in all three trees (the executor file is
+identical).
 
 ---
 
@@ -646,8 +681,9 @@ flowchart TD
     P["Linked peer box<br/>POST /agent/v1/ask<br/>GET /agent/v1/ask/:correlation"] --> PC
 
     subgraph GQL["domains/graphql — the local surface"]
-      G["AskResolver<br/>16 ops, all ask-flag-gated"]
-      PL["PeerLinkResolver<br/>5 ops, NOT flag-gated"]
+      G["AskResolver<br/>23 ops (22 in v2026.11.19)<br/>all ask-flag-gated"]
+      PL["PeerLinkResolver<br/>5 ops, all ask-flag-gated"]
+      PI["PeerInviteResolver (v2026.11.26)<br/>6 ops, all ask-flag-gated"]
     end
 
     subgraph PEERS["domains/peers — transport + identity"]
@@ -671,12 +707,13 @@ flowchart TD
 
     subgraph SN["domains/search-next"]
       PQ["promptQuery — phrases + frame stripping"]
-      SS["SearchService.searchPrompt<br/>keyword mode only"]
+      SS["SearchService.searchPrompt<br/>full-text query, no embedding"]
     end
 
     G --> ASKS
     G --> OS
     PL --> PLS
+    PI --> PEERS
     PS --> ASKS
     PS --> AV
     EX --> SS
@@ -706,11 +743,15 @@ flowchart TD
   the local answer pipeline is assembled; `resolveTier` lives here. For a
   local asker it returns the tier the owner set for that account, and
   `'household'` when none is set (see G6).
-- **`domains/search-next` is the only thing that touches the archive** on an ask,
-  in `mode: 'keyword'`, with `subjectIsName` as the only other input that
-  crosses. Neither `asks` nor `peers` imports `@ci/domains/llm` or
-  `@ci/domains/personalization`, and `'ask'` is not in `INDEXABLE_ENTITIES`, so
-  ask text is never embedded and cannot be retrieved into any other prompt.
+- **`domains/search-next` does the searching** on an ask. A local ask, and a peer's
+  relationship or content ask, runs `SearchService.searchPrompt` (a full-text query, no
+  embedding model); with the prompt cross only `subjectIsName`, a result cap and filters
+  derived from the ask's data class and the asker's tier. A photo ask that names one place
+  may also use `PlaceService.photosAtNamedPlace`. A peer's availability ask runs no
+  search: `PeerAskService` reads the owner's calendar events itself. Neither `asks` nor
+  `peers` imports `@ci/domains/llm` or `@ci/domains/personalization`, and `'ask'` is not
+  in `INDEXABLE_ENTITIES`, so ask text is never embedded and cannot be retrieved into any
+  other prompt.
 
 ### Tables
 
@@ -723,6 +764,8 @@ flowchart TD
 | `ci.peer_links` | The local half of the trust graph: handle, endpoint, peer `(iss,sub)`, trust tier, revocation, `person_entity_id` |
 | `ci.peer_ask_correlations` | Asker-minted `askId` → local ask, **scoped by peer link**, with a `request_digest` |
 | `ci.federated_identities` | `(issuer, subject) → user`; `bind_method` records `sub` vs one-time `email_link` |
+| `ci.household_tiers` | The tier an owner gave another local account (migration `20260827003955`) |
+| `ci.peer_identity_keys`, `ci.peer_invites` | From v2026.11.26 (migrations `20261119181248`, `20261119183221`): each person's own signing key, and the invites that link two boxes |
 
 Migrations: `20260715070602_add_asks` … `20260821120000_add_peer_ask_correlations`.
 
@@ -734,9 +777,10 @@ Migrations: `20260715070602_add_asks` … `20260821120000_add_peer_ask_correlati
 "peers": {
   "directoryUrl": "",   // CI_PEER_DIRECTORY_URL   — reserved: nothing calls the directory yet
   "memoryEndpoint": "", // CI_PEER_MEMORY_ENDPOINT — this box's own /agent/v1 base (https://<host>/api/agent/v1 behind the packaged gateway)
-  "handle": "",         // CI_PEER_HANDLE
+  "handle": "",         // CI_PEER_HANDLE — from v2026.11.26, empty sends the sender's own name
   "audience": "",       // CI_PEER_AUDIENCE — REQUIRED for Portal-token inbound asks
-  "timeoutMs": 10000    // CI_PEER_TIMEOUT_MS
+  "timeoutMs": 10000,   // CI_PEER_TIMEOUT_MS
+  "requireHttpSignature": true  // NO env var (config file or NODE_CONFIG only). true from v2026.11.26
 }
 ```
 
@@ -750,6 +794,14 @@ that keyid, and the signed `@target-uri`, rebuilt from `peers.memoryEndpoint`,
 and a single-use nonce bind it to this box. With the `ask` flag off,
 `POST /agent/v1/ask` returns 503, indistinguishable from a box with no peer
 surface at all.
+
+**`peers.requireHttpSignature`** has no environment variable: set it in a config file or
+`NODE_CONFIG`. From v2026.11.26 it ships `true`, so after upgrading from an older release
+an ask with no valid signature is refused. It is read with `z.coerce.boolean()`, so write a
+JSON boolean: the quoted string `"false"` reads as `true`. With it `true`, every peer ask
+needs a valid signature; with it `false`, an unsigned ask is still refused when the peer's
+link records a key. The full account is under "Message signatures" in
+[`peer-federation.md`](peer-federation.md#message-signatures).
 
 ---
 
@@ -785,7 +837,8 @@ realistic shape — and are separated by **audience**, so a token minted for box
 is rejected by box B despite an identical signature and issuer.
 
 Five scenarios: an auto-answered content ask; an ask nothing covers, approved by
-hand and then **collected** by the asker; a blocked ask whose refusal is
+hand and then **collected** by the asker (the driver makes the collect call itself rather
+than using the product's own collection, §3.3); a blocked ask whose refusal is
 byte-identical to the pending reply; a capped availability ask that returns *how
 many* free slots and never *when*; and the ask from scenario (a) re-run after the
 owner revokes — which lands in front of the owner, **and the answer does not get
@@ -796,7 +849,7 @@ than going through `sendPeerAsk`, because `checkEgressUrl` correctly refuses
 `http://127.0.0.1:13031`; what the driver replaces is *who calls fetch*.
 Everything that decides disclosure is real.
 
-**Measured on merged main: 52 passed, 1 failed.** The single failure is the
+**Measured on merged main at `8cd68dbe6` (not repeated since): 52 passed, 1 failed.** The single failure is the
 harness's **own** pinned known-gap assertion —
 
 > `KNOWN GAP, pinned: an owner-approved federated disclosure records NO peer_handle`
@@ -841,6 +894,14 @@ automated verification.
 > one. Xcode Cloud leftovers (`ci_post_clone.sh`, `xcode-cloud-manual-only.yml`)
 > were removed from the repo; disconnect `App | BuildTestFlight` in App Store
 > Connect so it stops reporting on PRs. TestFlight is `mobile-release.yml`.
+
+> **Δ later — the workflow list moved on again.** In v2026.11.19, v2026.11.26 and `main`
+> (fcb0e9d4), no file under `.github/workflows` has a `push`, `pull_request` or `schedule`
+> trigger (`on:` lists `workflow_dispatch` and, in some files, `workflow_call`;
+> `publish.yml`'s `push` is a job name).
+> That includes `codeql.yml` and `mobile-release.yml`, so the Δ above that says they run
+> on `push`, `pull_request` or release tags is out of date. The repository's own `CLAUDE.md`
+> and `docs/CI.md` keep the trigger table.
 
 Turning `ci.yml` back on would have made it *worse*, not better, **at the time
 this was written**: its backend job ran the suite with **no database**, every
@@ -902,7 +963,24 @@ happens to hold host 5432 — usually a schema no branch describes.
 
 ## 8. The surfaces
 
-All captures are of merged `main`, dark theme (one light shot at the end).
+All captures are of merged `main` at `8cd68dbe6`, dark theme (one light shot at the end).
+The page has changed since; the captions below describe the screenshots. What differs now:
+
+- **Composer.** The "People you are linked to but cannot ask from here" block and its
+  Portal-token wording describe v2026.11.19, where the composer cannot send across boxes.
+  From v2026.11.26 a link that names the peer by their own key (as an invite does) appears
+  as a recipient and the ask goes out through `sendPeerAsk`, signed with your own key; a
+  link that names no key is listed as unreachable, with the reason that their Companion
+  would not recognise your ask and a pointer to link again with an invite.
+- **Sent.** From v2026.11.26 there is a **Check for an answer** button on an ask still
+  `delivered` that went to a peer.
+- **People I'm linked to.** From v2026.11.26: invites (create, accept, withdraw), the
+  safety code, key rotation, and the form labelled **Link by address instead**
+  (**Link someone new** in v2026.11.19).
+- **Who can ask me what.** v2026.11.19 and later have the control that creates a grant
+  (`CREATE_ASK_GRANT` in `AsksPage.tsx`), and an owner can set a local account's tier
+  (G6), so the "tier unknown" and "no control that creates a grant" remarks in the
+  caption below no longer hold.
 
 ### The page as it opens — `/asks`, the **For you** tab
 
@@ -955,7 +1033,7 @@ the client (threat model T6), and there is no control anywhere on this page that
 
 ![Peer links and trust tiers](images/asks/06-people-i-m-linked-to.png)
 
-The one journey that completes end to end through the UI. Each link's tier is
+Each link's tier is
 stated in the owner's language rather than in ladder vocabulary — *"Answers are
 redacted at most — the items you keep, never the ones you hold back. Location,
 health, finances and secrets are never disclosed at this tier."*
@@ -1040,18 +1118,25 @@ Peer-linked grants can be created via `ci grants create` / `ci grants parse --ap
 and `createAskGrant` on GraphQL accepts `granteePeerLinkId`. (`createAskGrant`
 still sets initial expiry via `updateAskGrant`.)
 
-**G3 — Cross-box asks cannot be sent from the page (blocker).** The composer says
-so itself: *"asking across boxes needs an access token from the Portal that your
-Companion cannot issue from this page yet."* `sendPeerAsk` takes a
-`peerAccessToken` as a **non-nullable** field — until Portal token exchange
-(RFC 8693) lands, the caller must supply it, and this box never mints, exchanges
-or caches one.
+**G3 — Cross-box asks cannot be sent from the page (blocker).** ⚠️ **True in v2026.11.19;
+closed in v2026.11.26 for links that name the peer by their own key.** In v2026.11.19 the composer says so itself:
+*"asking across boxes needs an access token from the Portal that your Companion cannot
+issue from this page yet."* There `sendPeerAsk` takes a `peerAccessToken` as a
+**non-nullable** field — until Portal token exchange (RFC 8693) lands, the caller must
+supply it, and this box never mints, exchanges or caches one. From v2026.11.26
+`peerAccessToken` is optional in GraphQL (`ci asks send-peer` still requires one), and the
+composer sends to any link that names the peer by their own key, signed with the sender's
+key (see [Linking by invite](peer-federation.md#linking-by-invite)). A link made with the
+web form names no key and still cannot be asked from the page. No run of an invite, or of a
+send from the page, between two real boxes has been recorded.
 
 **G4 — Of eight user journeys, ONE completes through the UI:** link a peer and
-set a trust tier. The **backend is proven correct for all eight** by driving the
-real resolvers and services against real Postgres. **The gap is reachability, not
-correctness.** Do not read the passing suites as "the feature works"; read them
-as "the feature would work if it had a front door".
+set a trust tier. *(This count was made at `8cd68dbe6` and has not been redone. Since then
+the UI gained grant creation, the disclosure history, household tiers, and, in
+v2026.11.26, invites and sending across boxes, so the count is out of date.)* The **backend was
+proven correct for all eight** by driving the real resolvers and services against real
+Postgres. **The gap was reachability, not correctness.** Do not read the passing suites as
+"the feature works"; read them as "the feature would work if it had a front door".
 
 **G5 — Peer-link revocation is incomplete in three separate ways.** ✅ **Closed.**
 (a) `AskResolver.resolveTier` now clamps any peer link with `revokedAt != null`
@@ -1157,11 +1242,11 @@ syntax and different config. Run them separately, from their own workspaces.
 
 **T6 — Other doc claims that have gone stale.** Both siblings predate work that
 has since landed; correct them rather than quoting them:
-- `peer-federation.md` says the ask surface *"is not reachable in the shipped web
-  app"* and that peer links can only be created *"by hand"*. Both are now false —
+- `peer-federation.md` said the ask surface *"is not reachable in the shipped web
+  app"* and that peer links can only be created *"by hand"*. Both were false —
   `App.tsx` registers `/asks` behind the flag, and `PeerLinkResolver` ships
-  `createPeerLink` / `updatePeerLink` / `revokePeerLink`. **Corrected in this
-  PR.**
+  `createPeerLink` / `updatePeerLink` / `revokePeerLink`. Corrected there at the time;
+  that file has been revised again since, and its tree-by-tree notes are the current ones.
 - The federation harness README's finding 5 (*"No API creates a peer grant"*) is
   also stale: `createAskGrant` now accepts `granteePeerLinkId` and resolves it
   through an owner-scoped read.
@@ -1172,7 +1257,7 @@ has since landed; correct them rather than quoting them:
 
 **T7 — The tripwires that would create a prompt-injection surface.** There is no
 LLM on the ask path today and that was traced end to end. Four changes would
-create one: switching `AskExecutorService`'s `mode` off `'keyword'`; replacing
+create one: making `AskExecutorService` call anything that embeds the prompt (it calls `SearchService.searchPrompt`, a full-text query, today); replacing
 `buildSummary` with an LLM (which `disclosure.ts` already names as a planned
 follow-up — **the single highest-risk planned change in the feature**); resolving
 item labels through a summarizer; or adding `'ask'` to `INDEXABLE_ENTITIES`. If
@@ -1200,7 +1285,10 @@ asker's sentence.
   **0** — the false green T1 describes and the gate exists to catch.
 - `make fed-demo`: **52 passed, 1 failed**, the failure being the harness's own
   stale known-gap assertion (T4).
-- Retrieval numbers measured on the owner's real **19,241-entity** archive; 54
-  cases compared before/after, all subtractive.
+- Retrieval numbers measured at that commit on a real personal archive of about 19,000
+  entities; 54 cases compared before/after, all subtractive. They were not re-measured
+  for this re-read.
 - Screenshots are real captures of merged `main`, committed under
   [`docs/images/asks/`](images/asks/).
+
+<!-- sources: re-verified against memory-rel (v2026.11.26) and memory (main fcb0e9d4): backend/apps/api/src/domains/graphql/resolvers/AskResolver.ts (23 @Query/@Mutation operations; 22 at tag v2026.11.19), PeerLinkResolver.ts (5 operations); domains/asks/services/AskExecutorService.ts, domains/search-next/services/SearchService.ts (searchPrompt), domains/asks/askDeadline.ts, asks/cron/AskExpiryCron.ts (identical across v2026.11.19, v2026.11.26 and main); domains/peers/controllers/PeerAskController.ts and PeerExchangeController.ts; peers/cron/PeerAnswerCollectionCron.ts; peers/services/OutboundAskService.ts; domains/graphql/resolvers/PeerInviteResolver.ts (6 operations); frontend/apps/web/src/pages/AsksPage/composeRecipients.ts, AsksPage.tsx, PeerInvites.tsx, PeerManager.tsx; domains/graphql/types/AskInputs.ts (peerAccessToken optional); backend/apps/cli/src/commands/asks/sendPeer.ts; config/default.json and configuration.ts (peers.requireHttpSignature); .github/workflows -->

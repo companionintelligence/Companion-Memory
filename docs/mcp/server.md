@@ -56,7 +56,7 @@ Three decorators on the controller class, applied to all three verbs
 ```
 
 `MCP_SCOPE` is the string `mcp`
-(`backend/apps/api/src/common/decorators/RequireScopes.ts:28`);
+(`backend/apps/api/src/common/decorators/RequireScopes.ts:40`);
 `READ_CAPABILITY` is `read`
 (`backend/apps/api/src/common/decorators/ApiKeyCapability.ts:23`).
 
@@ -84,7 +84,7 @@ means full surface, so folding verbs into that list would leave no way to say
 "reaches everything, may not delete" (`ApiKeyCapability.ts:3-18`).
 
 Scope enforcement is **deny-by-default for scope-limited keys**
-(`common/guards/apiKeyScopeEnforcement.ts:87-116`):
+(`common/guards/apiKeyScopeEnforcement.ts`, `enforceApiKeyScopes`):
 
 | Principal | Effect at `/mcp` |
 |---|---|
@@ -92,8 +92,13 @@ Scope enforcement is **deny-by-default for scope-limited keys**
 | API key with an **empty** scope array | Grandfathered full-surface; scope axis does not apply |
 | API key with a **non-empty** scope array | Must carry `mcp` or it is refused with 403 |
 
-Capability is opt-in per route and applies to **every** api-key principal
-including empty-scope ones (`:132-158`). `read` is the floor for *reaching* the
+Capability applies to **every** api-key principal, empty-scope ones included,
+and on every route a key can reach (`enforceApiKeyCapability`). A route requires
+what its `@RequireCapability` declares; one that declares nothing requires what
+the request's shape implies (`capabilityImpliedByShape`): `GET`, `HEAD` and
+`OPTIONS` need `read`, `DELETE` needs `full`, any other verb needs `write`; a
+GraphQL query needs `read` and a mutation `write`. `McpController` declares
+`read`, which is the floor for *reaching* the
 endpoint — a read-only key must be able to initialize, list tools, and call the
 ones that only read. Which tools it may actually run is decided per tool inside
 `McpToolService`, which is the only layer with something specific enough to gate
@@ -104,12 +109,12 @@ on (the comment at `McpController.ts:87-89` says exactly this).
 ## Minting a key for an agent
 
 Keys are managed at `@Controller('keys')`
-(`backend/apps/api/src/domains/auth/controllers/ApiKeyController.ts:86`),
+(`backend/apps/api/src/domains/auth/controllers/ApiKeyController.ts:110`),
 guarded by `JwtOrPortalAuthGuard` — **never** an api key, so a leaked key cannot
-mint successors that outlive its revocation (`:80-85`). In the UI that is
+mint successors that outlive its revocation. In the UI that is
 Settings → API keys.
 
-Create body (`createApiKeySchema`, `:62-67`):
+Create body (`createApiKeySchema`):
 
 ```json
 {
@@ -121,7 +126,8 @@ Create body (`createApiKeySchema`, `:62-67`):
 ```
 
 - `scopes` is validated against the canonical enum — `memory`, `intents`, `mcp`,
-  `capture` (`:53`). A typo would otherwise mint a key that authenticates
+  `capture`, `agent-jobs` (`ApiKeyController.ts:69`; `agent-jobs` is the
+  `/v1/agent/jobs` plane that dispatches tasks to the agent harness). A typo would otherwise mint a key that authenticates
   perfectly and is then refused everywhere, which is a miserable thing to debug.
 - `capability` is `read` | `write` | `full` (`ApiKeyCapability.ts:19`). Omitted
   on create it defaults to `write` (`:35`) — chosen because `read` makes a
@@ -234,13 +240,19 @@ field into a tool (`services/GraphQLToolAdapter.ts:59-84`). Names are
 schemas. The count scales with the schema automatically, which is the point and
 also the reason the privacy labels below are synthesized rather than authored.
 
-Labels (`synthesizePrivacy`, `:117-140`):
+Labels (`synthesizePrivacy`). A resolver's `@GraphqlPrivacy` declaration wins,
+field by field, over the inferred label, and every mutation must carry one or the
+API does not boot (`assertAllMutationsDeclared`). The inferred label is:
 
 - a query is `access: 'read'`, non-destructive;
 - a mutation is `access: 'write'` — unless its name starts with `delete`,
-  `remove`, `destroy`, `purge` or `drop` (`:34`), in which case it is
+  `remove`, `destroy`, `purge` or `drop`, in which case it is
   `access: 'delete'` and `destructive: true`;
 - everything is `external: false` and `sensitivity: 'personal'`.
+
+Some fields declare `external: true` because they reach another Companion or a
+third party: for example `sendPeerAsk`, `runAsk`, `collectPeerAnswer`,
+`acceptPeerInvite`, `createPeerLink` and `deleteConnection`.
 
 Execution goes through `McpExecutorService`, which builds a GraphQL document
 from the field's args and return type and runs it against the schema
@@ -332,6 +344,27 @@ came from the schema or the catalog, and the message should say so rather than
 blaming the scope. Below that, `ToolRegistry.executeTool` applies the same rule
 for every transport, so MCP's pre-check is about returning a precise 403, not
 about being the only lock on the door.
+
+### Calls that wait for the owner
+
+Capability says what a key may do; a second gate decides whether a call runs now.
+Native intents meet it in `ToolRegistry.executeTool`, and GraphQL-derived tools in
+`McpToolService.gateGraphqlCall`; both ask `PendingActionService`. It looks at
+calls whose label says they remove data or reach outside the appliance
+(`access: 'delete'`, `destructive` or `external`), for example
+`mutation_deletePerson` or `mutation_sendPeerAsk`.
+
+A call it holds does not run. The client gets a `TOOL_QUEUED` error carrying
+`pendingActionId` and `expiresAt`, and the owner answers it on the **Approvals**
+page; a confirmed call is then run. Who is calling decides whether it is held:
+
+- A key that an installed app got through the connect flow is always held for
+  these calls.
+- For the owner's own sessions and keys the trust setting decides: `balanced`
+  (the default) holds writes of this kind and lets an outward read run,
+  `cautious` holds them all, `hands_off` runs them.
+- `ENABLE_PENDING_ACTIONS=false` (feature `tools.pendingActions`, on by default)
+  turns off the review driven by the trust setting. Installed apps are still held.
 
 ---
 

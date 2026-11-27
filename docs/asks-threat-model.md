@@ -47,6 +47,43 @@
 > *Inbound federation is off* bullet) were read at that commit. T1's and T2's file:line
 > references are still those of `fe5075a79`, and the rest of T1, T2, T5 and T6 was not re-read.
 >
+> **Δ re-read against Companion Memory v2026.11.26, `main` (fcb0e9d4) and v2026.11.19.** The
+> points below hold in all three. They are passages that no longer match the code and that
+> the earlier Δ blocks above do not cover. Only these passages were re-read:
+>
+> - **The local prompt is bounded (T3, its row in §0, D1).** `createAsk` runs `parseAskQueryInput`
+>   (`asks/askInput.ts`) before anything is stored: the prompt is normalized and capped at 500
+>   characters (`MAX_ASK_PROMPT_LENGTH`), and a longer one is refused with a 400. T3's
+>   *unbounded local prompt* paragraph, its `AskQueryInput` excerpt, its proposal 1 and D1
+>   describe `fe5075a79`. The 500-character cap and the cap on the raw input before
+>   normalization are in the same file.
+> - **The executor no longer calls `mode: 'keyword'` (T4, T5, T7 in the guide).** The excerpt
+>   of `AskExecutorService.ts:65-73`, tripwire 1 and T5's `keywordSearch` sentence describe
+>   `fe5075a79`. The executor now
+>   calls `SearchService.searchPrompt`, a full-text query rebuilt from the prompt, and for a
+>   photo ask that names one place it may also run a database lookup of the owner's places
+>   (`PlaceService.photosAtNamedPlace`). Neither calls an embedding model, so the "no model on
+>   the ask path" finding still holds. Both `asks` and `peers` still import neither
+>   `@ci/domains/llm` nor `@ci/domains/personalization`.
+> - **The disclosure history has a client (T2, §8, D5).** The Asks page queries
+>   `askDisclosureHistory` and `askDisclosureSummary` (`ASK_DISCLOSURE_HISTORY`,
+>   `ASK_DISCLOSURE_SUMMARY` in `asksOperations.ts`; `DisclosureHistory.tsx`). *No UI for
+>   `askDisclosureHistory`* and D5 describe `fe5075a79`. Whether a notification, digest or
+>   rate signal exists was not re-checked.
+> - **Grants can be created and edited from the page (T1, T6).** `CREATE_ASK_GRANT` and
+>   `UPDATE_ASK_GRANT` are wired in `AsksPage.tsx`, the new-grant form offers `block` for
+>   another local account, and the Grant Manager shows a grant's expiry and has an end-date
+>   control. T1's *block grant is unreachable from the UI* and the *no expiry shown*
+>   sentences in T1 and T6 describe `fe5075a79`. `CreateAskGrantInput` still has no
+>   `expiresAt` field.
+> - **A new peer link starts at `stranger` (§1, T6).** `createPeerLink` without a tier and
+>   `ci peers add` use `stranger`, as does an invite (from v2026.11.26); only the service's
+>   own fallback is `peer`. T6's *A new peer link is `peer`* bullet describes `fe5075a79`.
+> - **Every ask now has a deadline.** `AskService.create` sets `expires_at` 72 hours after
+>   creation by default (`ASK_DEFAULT_TTL_HOURS` overrides it), and a sweep every five minutes
+>   expires asks that pass it. This is about asks, not grants: a grant's `expiresAt` is still
+>   nullable with no default.
+>
 > **This document is not reassuring, and that is the point.** A threat model whose conclusion
 > is "we are fine" has not been written, it has been performed. What follows names the
 > things this feature is genuinely excellent at defending, and then names — with file and
@@ -104,8 +141,8 @@ is not its owner.* That framing is the whole risk.
 |---|---|---|
 | Local user on the same box | `JwtOrApiKeyAuthGuard` | ~~`household` — unconditionally (`AskResolver.ts:744-750`)~~ `household` unless the owner has set another tier for that account (#2414) |
 | Portal-brokered principal | `PortalTokenService.verifyAndProvision` (`JwtOrApiKeyAuthGuard.ts:35`) | `household` unless the owner has set another tier for that account — a JIT-provisioned local account is indistinguishable from a housemate |
-| Linked peer box | Portal OIDC token, attributed by `(iss,sub)` | The tier the owner assigned the link, default `peer` (`PeerLinkService.ts:65`) |
-| Unlinked caller | Verified token, no link | Refused; rate-limited before the link lookup (`PeerAskController.ts:59-61`) |
+| Linked peer box | A Portal OIDC token attributed by `(iss,sub)`, or a signature under a `did:key` / `did:keri:D<x>` keyid ([`peer-federation.md`](peer-federation.md#keyids-that-name-themselves-didkey-and-didkeridx)) | The tier the owner assigned the link; a new link starts at `stranger` |
+| Unlinked caller | No link | Refused. The limiter runs after the signature step, which can read the peer's links first (`PeerAskController.ask`). See "Inbound flooding is bounded" in [`peer-federation.md`](peer-federation.md#security-properties) |
 
 **Boundaries.** Two: the process boundary (GraphQL, local users) and the box boundary
 (`/agent/v1/ask`, peers). The consent engine is shared; only the transport and the identity
@@ -238,7 +275,7 @@ the "per-class entry may only tighten" test both fail.)
 
 | # | Change | Cost | Effect |
 |---|---|---|---|
-| 1 | **Stop exempting `household` from the sensitive-class floor.** Delete `tier !== 'household' &&` at `policy.ts:160`. Health, financial, location and credentials asks from a housemate route to owner review instead of auto-disclosing at `full`. | One line + one test | Removes the single widest automatic disclosure in the product. Zero current tests break; add one that fails when the clause returns |
+| 1 | **Stop exempting `household` from the sensitive-class floor.** Delete `tier !== 'household' &&` at `policy.ts:160`. Health, financial, location and credentials asks from a housemate get a `none` ceiling, as for every tier below `family`, instead of `full`. | One line + one test | A housemate at the `household` tier no longer gets `full` for a sensitive class; `family` stays exempt. Zero current tests break; add one that fails when the clause returns |
 | 2 | **Give `household` a real ceiling.** `household: { '*': 'full' }` → `{ '*': 'redacted', location: 'summary' }` or similar. A housemate stops receiving withheld-counts. | One line + `policy.spec.ts` | Makes "household" a tier rather than a bypass |
 | 3 | **Default every new grant to an expiry.** Add `expiresAt` to `CreateAskGrantInput` (the comment at `AskInputs.ts:122` already says the wiring is one line) and default it to 30 days. | Small | A grant given under pressure lapses on its own. This is the single highest-value coercion mitigation because it needs no courage to trigger |
 | 4 | **Make the block grant reachable, and name it in the owner's language.** A `CREATE_ASK_GRANT` document plus a "Never answer X about Y" control in `GrantManager`. | Medium | Turns the one already-private lever into one a frightened person can actually use |
@@ -882,3 +919,5 @@ None of these are engineering calls.
 6. **Does this feature ship to households where one adult administers the device for
    another?** If yes, T1 needs a safety review by someone who works on intimate-partner
    abuse, not only an engineering review. That is a resourcing decision.
+
+<!-- sources: re-verified against memory-rel (v2026.11.26) and memory (main fcb0e9d4), and the v2026.11.19 tag where named: backend/apps/api/src/domains/asks/askInput.ts (MAX_ASK_PROMPT_LENGTH 500); domains/graphql/resolvers/AskResolver.ts (createAsk calls parseAskQueryInput), PeerLinkResolver.ts (createPeerLink defaults to stranger); domains/asks/services/AskExecutorService.ts (searchPrompt, photosAtNamedPlace); domains/search-next/services/SearchService.ts; domains/asks/askDeadline.ts, services/AskService.ts, cron/AskExpiryCron.ts; domains/peers/services/PeerInviteService.ts (stranger), controllers/PeerAskController.ts (assertSignature before consume); backend/apps/cli/src/commands/peers/add.ts; frontend/apps/web/src/pages/AsksPage/AsksPage.tsx, NewGrantForm.tsx, GrantManager.tsx, DisclosureHistory.tsx; domains/graphql/types/AskInputs.ts (no expiresAt on CreateAskGrantInput) -->

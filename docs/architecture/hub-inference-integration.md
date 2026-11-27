@@ -14,6 +14,64 @@
 > are not a statement that the current endpoint, UI, or `ci-memory` injection is
 > absent.
 >
+> **Status 2026-11-27 — what holds in Companion Memory v2026.11.26 and Companion
+> Hub v0.3.16, the latest releases.** This file is a design record; read it with
+> these corrections.
+>
+> - **Transport that shipped is an install-time env hand-off, not `bootstrap.env`.**
+>   The Memory manifest (`scripts/publish/manifest/config.json`) declares
+>   `hub_integration.inference`, which maps the Hub's resolved values onto
+>   `LLM_API_BASE`, `LLM_API_KEY`, `LLM_DEFAULT_CHAT_MODEL`, `LLM_UTILITY_MODEL`,
+>   `LLM_DEFAULT_EMBEDDING_MODEL`, `LLM_EMBEDDING_API_BASE` and `CI_LLM_NUM_CTX`.
+>   The Hub writes them into the app's env (`applyHubInferenceEnv` in
+>   `app.helpers.ts`, values from `inference-env-resolver.ts`). By default
+>   (`poolRouteAppsAlways`) the base URL handed over is the Hub's own pool proxy,
+>   under `/api/inference/pool`, not the engine. The Hub's
+>   `bootstrap.env` route exists but serves only `hermes-agent`, `openclaw` and
+>   `ci-mentra` (`SUPPORTED_APP_SLUGS` in `app-credentials.service.ts`); `ci-memory`
+>   is not one of them. No `bootstrap-from-hub.sh` exists in the Memory repo and
+>   nothing in Memory fetches `bootstrap.env` at boot.
+> - **The Hub file named in the body, `app-bootstrap.service.ts`, no longer exists.**
+>   Its role is split across `app-credentials.service.ts` and
+>   `inference-env-resolver.ts`. Read §4a and §9's Hub items as history.
+> - **The `v1/*` routes are no longer open.** Every OpenAI-compatible route in
+>   `inference.controller.ts` carries `InferenceAccessGuard`, which admits a caller
+>   by origin (for example an app container) or by an `inference`-scope API key.
+>   §2 and §7.4 describe the earlier state.
+> - **The Hub hands over an embedding model and an embedding endpoint.** The
+>   resolver sets `CI_EMBEDDING_MODEL` and `CI_EMBEDDING_BASE_URL`, which the
+>   manifest maps to `LLM_DEFAULT_EMBEDDING_MODEL` and `LLM_EMBEDDING_API_BASE`.
+>   Memory accepts a handed-out embedding model only if it has a declared
+>   generation in `common/embeddings/embedModelIdentity.ts`. Otherwise it logs a
+>   configuration error and keeps its own model (`config.embedding.model`,
+>   `nomic-embed-text` at 768 dimensions by default). A set `CI_EMBED_MODEL` wins
+>   over the hand-out. The 768-dimension
+>   pin from §5 is therefore enforced by that declared-generation check.
+> - **Memory side.** The API speaks OpenAI `/v1` through `OpenAiCompatChatDriver`
+>   when `LLM_API_BASE` is on a different port from Ollama (the endpoint is then
+>   locked in Settings); otherwise the endpoint chosen in Settings applies, which
+>   is the native Ollama client by default (`LlmEndpointService`). The compiled-in default chat model is `gemma4:e4b`
+>   (`DEFAULT_CHAT_MODEL` in `configuration.ts`). The summary sidecar and the HBPE
+>   labeler read the same `LLM_*` variables. The labeler uses `HBPE_LABEL_API_BASE`
+>   or `LLM_API_BASE` when one is set, and otherwise loads a local Qwen GGUF that it
+>   downloads from Hugging Face on first use (`hbpe/config.py`); the base compose
+>   file passes `LLM_API_BASE` through empty.
+> - **Where prompts go.** If `LLM_API_BASE` or `LLM_EMBEDDING_API_BASE` points off the
+>   box, for example at a Hub pool node on another machine, prompts and embeddings go
+>   there. A cloud provider becomes the app's LLM base URL only when the Hub's operator
+>   sets `CI_HUB_ALLOW_CLOUD_FALLBACK` to exactly `true` and local inference is
+>   unavailable. While that variable is `true`, the Hub also writes each enabled
+>   provider's key, base URL and model into AI apps' environment as `CI_CLOUD_*`
+>   variables (Anthropic and Google keys under their usual names too), even while local
+>   inference works. Companion Memory is in the `ai` category, so it receives them. The
+>   variable is unset by default.
+> - **`AnswerInferenceCron`** (see the 2026-08-19 note below) now runs at second 55
+>   of every minute (`'55 * * * * *'`), returns at once when the `smart.rotation`
+>   flag is on, and dispatches per owner at most once per
+>   `llm.answerInferenceIntervalMinutes`. It is no longer `EVERY_MINUTE`.
+> - **Line numbers in this file have drifted.** Treat the file names as the
+>   reference and search for the symbol.
+>
 > **Update 2026-07-06:** the marketplace slug question below is settled differently than
 > proposed — `scripts/publish/manifest/config.json` now publishes as **`ci-memory`**
 > (not `companion`, and not the proposed `companion-memory`). Read every slug mention
@@ -26,30 +84,27 @@
 > that are now false:
 >
 > - `config.llm` maps `LLM_API_BASE`, `LLM_API_KEY` and `LLM_DEFAULT_CHAT_MODEL`
->   (`backend/apps/api/config/custom-environment-variables.json:73-77`), and
->   `config.embedding.model` maps `CI_EMBED_MODEL` (same file, `:94`).
+>   (`backend/apps/api/config/custom-environment-variables.json`, `llm` block), and
+>   `config.embedding.model` maps `CI_EMBED_MODEL` (same file).
 > - `OpenAiCompatChatDriver` (`domains/llm/services/`) speaks OpenAI `/v1` whenever an
 >   `apiBase` is configured, so the Hub proxy is already a supported backend; native
 >   Ollama is the fallback, not the only path.
 > - The compiled-in default is `DEFAULT_CHAT_MODEL = 'gemma4:e4b'`
->   (`backend/apps/api/src/configuration.ts:33`), **not** `gemma3:1b`. `qwen3:14b` and
+>   (`backend/apps/api/src/configuration.ts`), **not** `gemma3:1b`. `qwen3:14b` and
 >   `gemma3:27b` survive only as `DEMO_TEXT_MODEL` / `DEMO_VISION_MODEL`
->   (`OllamaService.ts:31-32`), reached only behind the `pinned.demo.models` feature
->   flag (`OllamaService.ts:739-741`).
+>   (`OllamaService.ts`), reached only behind the `pinned.demo.models` feature flag.
 > - `LlmEndpointService` additionally persists a user-chosen endpoint and syncs the
 >   `LLM_*` values through to the summary-service.
 >
-> What that leaves open is the **Hub side of the handshake**, not the client side: the
-> §7 blockers (Hub has no embedding model; the `v1/*` data plane is unguarded) and the
-> `APP_ENV_KEYS` entry for `ci-memory` in `app-bootstrap.service.ts`. CI-Server can
-> already be _pointed_ at the Hub proxy by setting `LLM_API_BASE`; nothing yet fetches
-> `bootstrap.env` at boot to do it automatically.
+> What that left open on 2026-08-19 was the **Hub side of the handshake**, not the client
+> side. The Hub side has since been closed by a different route than this file proposed;
+> see the 2026-11-27 status at the top.
 >
 > One path in §1 is also stale: `AnswerInferenceCron` moved out of `domains/llm` to
 > `backend/apps/api/src/domains/smart-rotation/cron/AnswerInferenceCron.ts` (with its
-> listener alongside it) to break an `llm` ↔ `personalization` import cycle. It is still
-> `@Cron(CronExpression.EVERY_MINUTE)`, so the point it was cited for — CI-Server
-> self-schedules and needs no wake webhook — is unchanged.
+> listener alongside it) to break an `llm` ↔ `personalization` import cycle. It was then
+> `@Cron(CronExpression.EVERY_MINUTE)` (it now runs at second 55 of each minute), so the
+> point it was cited for — CI-Server self-schedules and needs no wake webhook — is unchanged.
 
 ---
 
@@ -91,7 +146,7 @@ binary" is answerable from this repo:
 | Renders `/data/config.yaml`                      | **No YAML.** `node-config` JSON layers (`backend/apps/api/config/*.json`) + repo-root `.env` (dotenv); secrets at `/run/secrets/.env.secrets`.                                         |
 | Main port `8080`                                 | **3030** (API, `config/default.json`); marketplace **main port is the gateway: 8642** (`scripts/publish/manifest/config.json`).                                                        |
 | Author a new `config.json`/`docker-compose.json` | **Already packaged** (currently slug `companion`, **renaming to `companion-memory`**) via `scripts/publish/publish.sh` (Runtipi v2; `gateway` service `isMain`, `internalPort: 8642`). |
-| Needs `/hooks/hub-wake` + `mcp_client: true`     | **No wake route exists**; inference is driven by `@Cron(EVERY_MINUTE)` in `domains/smart-rotation/cron/AnswerInferenceCron.ts`. CI-Server self-schedules.                              |
+| Needs `/hooks/hub-wake` + `mcp_client: true`     | **No wake route exists**; inference is driven by a per-minute `@Cron` in `domains/smart-rotation/cron/AnswerInferenceCron.ts`. CI-Server self-schedules.                              |
 | pgvector sidecar vs shared Hub Postgres          | **Neither** — CI-Server ships its own Postgres+pgvector image (`infrastructure/database/`); all embedding columns are `vector(768)`.                                                   |
 | Unknown inference var names                      | CI-Server already has `HUB_*` awareness, but **only for cloud OAuth** (`ciPortal`: `HUB_DEVICE_ID`/`HUB_API_KEY` in `CloudOAuthProxyService`) — **not inference**.                     |
 
@@ -307,7 +362,13 @@ hasn't pulled (e.g. a vision model), it should request it through the Hub's
 
 ## 7. Hard blockers / prerequisites
 
-These gate the whole integration:
+> **Status 2026-11-27:** blockers 1, 2 and 4 are resolved in the releases, in the ways
+> listed in the status block at the top (embedding model and endpoint handed out;
+> Memory's API speaks OpenAI `/v1`; `v1/*` behind `InferenceAccessGuard`). Blocker 3
+> (a vision model in the hand-off) is still open: the Hub offers a `vision_model` mapping
+> key, and the Memory manifest does not use it.
+
+These gated the whole integration when this was written:
 
 1. **Embeddings missing in the Hub.** No embedding model in `curated-models.ts`,
    and the bootstrap embeddings picker is disabled (`app-bootstrap.service.ts`
@@ -349,6 +410,10 @@ These gate the whole integration:
 ---
 
 ## 9. Open questions / TODO
+
+> **Status 2026-11-27:** the checklist below is the original plan and has not been kept
+> up to date. The Hub-side items refer to files that were renamed, and the
+> `bootstrap-from-hub.sh` items were not built (see the status block at the top).
 
 - [x] **Slug renamed — landed as `ci-memory`** (not the proposed `companion-memory`):
       `scripts/publish/manifest/config.json` `id` is now `ci-memory`. Remaining: use
@@ -397,3 +462,5 @@ These gate the whole integration:
 | CI-Server marketplace packaging (slug `companion` → rename `companion-memory`, 8642)               | `CI-Server/scripts/publish/manifest/config.json`, `…/publish.sh`                                                                  |
 | CI-Server cloud-OAuth-only Hub use                                                                 | `CI-Server/backend/apps/api/src/domains/connections/services/CloudOAuthProxyService.ts`                                           |
 | CI-Server internal inference cron                                                                  | `CI-Server/backend/apps/api/src/domains/smart-rotation/cron/AnswerInferenceCron.ts` _(moved out of `domains/llm` in `edec81e6a`)_ |
+
+<!-- sources: memory-rel:scripts/publish/manifest/config.json (hub_integration.inference); hub-rel:packages/backend/src/modules/apps/app.helpers.ts:162-213,432-440,1193-1200; hub-rel:packages/backend/src/modules/inference/cloud-provider-env.ts:11-75; hub-rel:packages/backend/src/modules/inference/cloud-fallback.service.ts:222-225; hub-rel:packages/backend/src/modules/inference/app-credentials.service.ts:36; hub-rel:packages/backend/src/modules/inference/inference.controller.ts:185-345,1066-1069; hub-rel:packages/backend/src/modules/inference/inference-env-resolver.ts:129-185,240-300,403-422; hub-rel:packages/backend/src/modules/inference/inference-endpoint.service.ts:17,140-218; hub-rel:packages/backend/src/modules/inference/cloud-fallback.service.ts:48-52; hub-rel:packages/common/src/schemas/app-info.ts:104; memory-rel:backend/apps/api/src/configuration.ts:1686-1707; memory-rel:backend/apps/api/src/domains/llm/services/LlmEndpointService.ts:159-205; memory-rel:backend/apps/api/src/domains/smart-rotation/cron/AnswerInferenceCron.ts:29; memory-rel:backend/apps/hbpe/src/ci/hbpe/config.py:95-126; memory-rel:docker-compose.yml:80 -->

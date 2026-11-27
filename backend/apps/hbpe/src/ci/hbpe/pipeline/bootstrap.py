@@ -102,13 +102,12 @@ EVENT_DAY_FLOOR = 45
 #
 # Leftovers are picked up on subsequent nights, and the set shrinks by one on
 # every day visited *as long as serialize_day writes that day nothing* — which
-# is what makes it converge. That holds today for every day this branch can
-# select. It would stop holding for a day whose only remaining source is a
-# completed labeled task: serializer._fetch_tokens_for_day still consumes those
-# (get_completed_tasks_for_day), so such a day would be purged and immediately
-# rewritten, re-qualifying for the branch every night forever. Unreachable while
-# nothing writes ci.tasks.l0_class; see the ci.tasks note below, which a future
-# writer of that column has to act on.
+# is what makes it converge. That does not hold for a day whose only remaining
+# source is a completed labeled task: serializer._fetch_tokens_for_day still
+# consumes those (get_completed_tasks_for_day), so such a day is purged and
+# immediately rewritten, re-qualifying for the branch every night. The API's
+# TaskService writes ci.tasks.l0_class on task create, update and completion
+# (classifyTaskL0), so such a day can exist; see the ci.tasks note below.
 PURGE_DAY_CAP = SERIALIZE_WINDOW_DAYS + 1
 
 # Cap on the queued days one run may re-serialize, ON TOP of both budgets above.
@@ -201,24 +200,26 @@ RESERIALIZE_DAY_CAP = SERIALIZE_WINDOW_DAYS + 1
 # corpus is the only shape that moves, and it moves from 91 summary days and
 # zero events to 45 event days plus 46 summary days.
 #
-# ci.tasks is deliberately NOT a source branch here. The bounds query used to
-# union completed tasks gated on ``l0_class IS NOT NULL AND l0_class <>
-# 'UNKNOWN'``, and nothing in this repo writes ci.tasks.l0_class — see
-# data_client._completed_tasks_l0_class_populated(), which probes that exact
-# predicate once per process precisely so the always-empty scan stops running.
-# Adding the branch back here would reintroduce the scan main just removed.
+# ci.tasks is NOT a source branch here. The bounds query used to union
+# completed tasks gated on ``l0_class IS NOT NULL AND l0_class <> 'UNKNOWN'``,
+# and that branch was removed while nothing wrote the column. The API's
+# TaskService writes it now (classifyTaskL0, on task create, update and
+# completion), and this query has not been changed to match.
 # Note the serializer still CONSUMES completed labeled tasks once a day is
 # selected (serializer._fetch_tokens_for_day -> data_client.get_completed_tasks_
-# for_day). So the day a task falls on is tokenized only if an event, an hourly
-# summary or an existing token_stream row already put that day in this list. A
-# future writer of ci.tasks.l0_class has to add the selection branch back here
-# too — to BOTH the content tiers and the purge tier's exclusions — or two
-# things break at once. Its tokens land only on days something else selected;
-# and a task-only day becomes a permanent purge slot, because the purge branch
-# would keep selecting it (no event, no summary) while serialize_day keeps
-# writing its task tokens straight back. That is the one shape in which the
-# purge tier does not converge, and it is the reason the convergence claim on
-# PURGE_DAY_CAP is stated conditionally.
+# for_day). That read short-circuits for the rest of the process when
+# data_client._completed_tasks_l0_class_populated(), probed once per process,
+# found no classified completed task. So the day a task falls on is tokenized
+# only if an event, an hourly summary or an existing token_stream row already
+# put that day in this list. With the column written and no task branch here,
+# two things follow. A task's tokens land only on days something else selected;
+# and a task-only day that already holds token rows becomes a permanent purge
+# slot, because the purge branch keeps selecting it (no event, no summary)
+# while serialize_day keeps writing its task tokens straight back. That is the
+# one shape in which the purge tier does not converge, and it is the reason the
+# convergence claim on PURGE_DAY_CAP is stated conditionally. A task branch
+# added here has to cover BOTH the content tiers and the purge tier's
+# exclusions.
 #
 # ``event_days`` has to agree with the reads it is PREDICTING, or a reserved
 # slot buys nothing. The serializer's event read

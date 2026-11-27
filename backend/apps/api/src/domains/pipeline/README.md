@@ -44,17 +44,9 @@ Schema: `20260809032723_create_pipeline_control_plane.sql` is the original five 
 `20260817210353_prefill_index_pipeline_ledger.sql` are the rest, all under
 `backend/apps/api/db/postgres/migrations/`.
 
-> ⚠️ **The controller's prefix is unusual — check it before you write a client.**
-> `PipelineController` is declared `@Controller('api/pipeline')`, so Nest serves these
-> routes at `/api/pipeline/...`. Both ingress paths strip a leading `/api` before
-> proxying (`infrastructure/gateway/nginx.conf:132`, `scripts/dev-stack/index.ts:225`),
-> and every other domain therefore declares the bare name (`@Controller('import')`,
-> `@Controller('files')`, `@Controller('jobs')`) and is reached from a browser as
-> `/api/import`, `/api/files`, `/api/jobs`. On the same reasoning a browser request to
-> `/api/pipeline/...` arrives here as `/pipeline/...`. `MaintenanceController` has the
-> same shape and is only ever called with curl inside the container, where the prefix is
-> right. **Read from the decorators and the proxy config, not runtime-tested** — verify
-> against a running stack before documenting a public path or filing a fix.
+`PipelineController` is declared `@Controller('pipeline')`. Public URLs are
+`/api/pipeline/...`: the gateway strips the leading `/api` before the request reaches
+Nest, as it does for `/api/import` and `/api/jobs`.
 
 ---
 
@@ -186,15 +178,15 @@ A stage id is `<phase>.<name>`. The prefix is a naming convention, not something
 the code enforces — it makes a stage's position in the flow legible from its id
 alone and makes coverage groupable.
 
-**38 stages are registered today.** `constants.ts` `STAGE_IDS` is the authoritative
+**44 stages are registered today.** `constants.ts` `STAGE_IDS` is the authoritative
 list; the counts below are what it holds.
 
 | Namespace | Responsibility | In this repo today |
 | --- | --- | --- |
 | `get.*` | Land every source record as one addressable, replayable row before anything interprets it (`get.fetch`, `get.capture`, `get.materialize`). | Nothing. Phase 6, still not started. |
 | `index.*` | Make a record addressable and findable: materialize raw → typed, register identity, build keyword and vector representations. | **14** — seven dense-embed legs (`index.embed` for content plus `index.embed_{communication,event,item,person,file,browser_activity}`) and the seven matching `index.vector*` tsvector legs. Both families share the text recipes in `search-ingress/searchTexts.ts` with the live listeners. |
-| `enrich.*` | Derive facts the source did not supply. | **8** — `enrich.media_dimensions`, `enrich.geocode`, `enrich.event_reverse` (the coordinate → name direction over `ci.events`, which had no scheduled producer at all — see below), `enrich.position_reverse`, `enrich.estimate_location`, `enrich.person_link`, `enrich.event_person_link`, `enrich.unfurl` (link previews: oEmbed / Wikidata / OpenGraph into `ci.unfurls`). |
-| `clean.*` | Reconcile competing assertions and repair normalization. | **3** — `clean.temporal_repair`, `clean.duplicate_detect`, `clean.identifier_normalize`. |
+| `enrich.*` | Derive facts the source did not supply. | **11** — `enrich.media_dimensions`, `enrich.file_preview`, `enrich.video_playback`, `enrich.person_self_claim`, `enrich.geocode`, `enrich.event_reverse` (the coordinate → name direction over `ci.events`, which had no scheduled producer at all — see below), `enrich.position_reverse`, `enrich.estimate_location`, `enrich.person_link`, `enrich.event_person_link`, `enrich.unfurl` (link previews: oEmbed / Wikidata / OpenGraph into `ci.unfurls`). |
+| `clean.*` | Reconcile competing assertions and repair normalization. | **5** — `clean.temporal_repair`, `clean.duplicate_detect`, `clean.object_duplicate_detect`, `clean.identifier_normalize`, `clean.single_valued_edge_audit`. |
 | `promote.*` | Project winning facts into the rich graph and object model. | **14** — `promote.place`, `promote.place_position`, `promote.object`, `promote.observation`, and the ten `promote.edge_*` legs of the deterministic edge matrix (one per source table). |
 
 `STAGE_IDS` grows by **one entry per conversion**, deliberately. Declaring the
@@ -792,7 +784,7 @@ Semantics are proven against a real database in `pipeline.integration.spec.ts`;
 | 4 | `enrich.person_link` and `ci.identifier_claims`, replacing three byte-duplicated participant backfills. | Landed as `enrich.person_link` + `enrich.event_person_link`; the backfills they replace are not deleted (Phase 9). |
 | 5 | Operator UI, pause/resume/cancel, the worker process split. | Runner + pause/resume/cancel landed in `PipelineControlService`; the worker split is `CI_ROLE` (`common/roles.ts`). There is no `PipelinePage` — dead letters surface on the Jobs page (`JobsPage/DeadLettersCard.tsx`). |
 | 6 | GET consolidation: `ci.capture_events` → `ci.source_records`, per-provider mappers, ~30 `Transform*` services deleted. | Not started. |
-| 7 | CLEAN: normalization, temporal repair, duplicate detection, tombstone repair, orphan and object reaping. | Three stages landed (`clean.temporal_repair`, `clean.duplicate_detect`, `clean.identifier_normalize`); tombstone repair and reaping did not. |
+| 7 | CLEAN: normalization, temporal repair, duplicate detection, tombstone repair, orphan and object reaping. | Five `clean.*` stages are registered (`clean.temporal_repair`, `clean.duplicate_detect`, `clean.object_duplicate_detect`, `clean.identifier_normalize`, `clean.single_valued_edge_audit`); tombstone repair and reaping did not land. |
 | 8 | PROMOTE: the rich graph and object model. | Landed — `promote.place`, `promote.place_position`, `promote.object`, `promote.observation` and the ten `promote.edge_*` legs. |
 | 9 | Demolition — the old backfill services, `LocalEventService` — plus index hygiene. | Not started. |
 

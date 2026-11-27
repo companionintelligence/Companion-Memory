@@ -9,9 +9,18 @@
  * are pure functions ({@link evaluateGrant}, {@link assertAskTransition}) so the
  * security-critical rules are testable without a database.
  *
- * Phase 0 is intra-Hub (multi-user, single box) and returns raw owner-scoped
- * results behind the `ask` feature flag for internal dogfood only — synthesized,
- * disclosure-filtered answers are Epic 1.
+ * Asks between accounts on one box need no peer link, only the `ask` feature
+ * flag (default on in `config/default.json`). The executor returns the
+ * responder's matching entity identifiers, not an answer. The answer is built
+ * from them in one of the forms in `AnswerForm` and clamped to the
+ * relationship's tier ceiling and the deciding grant's `maxDisclosure` (see
+ * `policy.ts` and `disclosure.ts`): by `AskResolver` for a local ask and for an
+ * ask the owner runs, and by `PeerAskService` for a peer ask answered on
+ * arrival. A peer availability ask answered on arrival is the exception:
+ * `PeerAskService` computes free/busy from calendar events, without the
+ * executor, and clamps it to the same ceilings. Only the `retrieval` form
+ * carries entity references. Asking someone on another box goes through the
+ * peers domain.
  *
  * @module AsksModule
  */

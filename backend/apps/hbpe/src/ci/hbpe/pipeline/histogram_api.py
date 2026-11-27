@@ -3,7 +3,7 @@ Histogram API backing logic — formats InferenceEngine output for the endpoint.
 
 Accepts the occupancy-bucket list from InferenceEngine.predict() and applies any
 horizon-specific post-processing before returning to the HTTP layer.  Also
-writes every issued forecast to ci.prediction_log for retrospective accuracy
+writes every issued forecast to hbpe.prediction_log for retrospective accuracy
 measurement and LoRA fine-tuning signal (T5.1).
 
 Full spec: CI-HBPE-SPEC-001 §T4.4.
@@ -53,7 +53,7 @@ def build_histogram(
     """
     Generate the histogram response dict for GET /histogram.
 
-    Also writes all occupancy forecast buckets to ci.prediction_log.  The write is
+    Also writes all occupancy forecast buckets to hbpe.prediction_log.  The write is
     non-fatal: errors are logged but do not affect the API response.
 
     Args:
@@ -161,7 +161,8 @@ def _log_prediction(
     model_version: str | None = None,
 ) -> None:
     """
-    Write all 48 forecast buckets to ci.prediction_log in a single batch.
+    Write all forecast buckets (96 for the 24h horizon) to hbpe.prediction_log in
+    a single batch.
 
     Non-fatal: any DB error is logged and swallowed so it never affects the
     API response.  actual_l0/l1/l2 are left NULL here; the nightly
