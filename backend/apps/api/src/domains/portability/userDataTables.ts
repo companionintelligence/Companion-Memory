@@ -11,12 +11,20 @@ import type { UserColumn, UserScopedTable } from './types';
  * act, which only its own screen (and that screen's checks) may create:
  *
  * - credentials: sessions, api keys, connect and signup codes, the account row;
+ * - `ci.account_recovery_codes`: digests of the single-use codes that set a new
+ *   password on the account. Only the owner's own request makes or replaces
+ *   them, and a used one stays used;
  * - `ci.federated_identities`: an (issuer, subject) bound here signs that
  *   identity into this account on its next CI-Portal or OIDC sign-in;
  * - `ci.mcp_server_configs`: a stdio config is a command the server runs, which
  *   Settings > MCP servers reserves for an administrator;
  * - `ci.peer_links`, `ci.ask_grants`, `ci.household_tiers`: who may ask this
  *   account what, and at which tier;
+ * - `ci.peer_invites`: a waiting invite makes a peer link for whoever presents
+ *   its secret;
+ * - `ci.peer_identity_keys`: the key this person signs peer requests with. This
+ *   appliance makes and rotates it, and its private half is encrypted with the
+ *   appliance's own field key;
  * - `ci.push_subscriptions`: an outside URL the server posts notifications to,
  *   bound to one browser and this appliance's push keys;
  * - `ci.pending_actions`: queued tool calls that run as the owner on approval;
@@ -29,18 +37,24 @@ import type { UserColumn, UserScopedTable } from './types';
  *   control of that Mac's iMessage) and the secret in this appliance's webhook
  *   URL. Restored, an archive would also point the server's message sync at a
  *   host and password of the archive author's choosing.
+ *
+ * `__tests__/userDataTables.classification.integration.spec.ts` fails when a
+ * carried table has a column named like a credential that nobody has classified.
  */
 export const EXCLUDED_TABLES = new Set([
   'ci.sessions',
   'ci.api_keys',
   'ci.connect_codes',
-  'ci.signup_codes',
+  'ci.signup_code',
   'ci.users',
+  'ci.account_recovery_codes',
   'ci.federated_identities',
   'ci.mcp_server_configs',
   'ci.peer_links',
   'ci.ask_grants',
   'ci.household_tiers',
+  'ci.peer_invites',
+  'ci.peer_identity_keys',
   'ci.push_subscriptions',
   'ci.pending_actions',
   'ci.pipeline_dead_letters',
