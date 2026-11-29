@@ -38,6 +38,11 @@ import type { SourceIdentity } from './types';
  * suite pins the same fixtures as `__tests__/identity.test.ts` here. Change
  * one, change both.
  *
+ * A URL has no length limit and an index entry does, so an id too long to index
+ * keeps its start and ends in a digest of the whole (`boundSourceId`, in
+ * `@ci/common/persistence`). The extension needs no copy of that rule: the
+ * server applies it to the ids it receives.
+ *
  * `chromium` covers every Chromium-family browser — Chrome, Brave, Edge, Arc,
  * Opera. They share the History schema and Brave/Edge run the Chrome build of
  * the extension, so a per-brand system would split the very rows that should

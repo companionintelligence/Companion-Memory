@@ -1,3 +1,5 @@
+import { MAX_SOURCE_ID_BYTES } from '@ci/common/persistence';
+
 import {
   CHROMIUM_EPOCH_OFFSET_MS,
   browserBookmarkIdentity,
@@ -25,6 +27,7 @@ import {
   FEDERATED_SYSTEMS,
   PLATFORM_SYSTEMS,
   SYSTEM_ALIASES,
+  adoptIngestIdentity,
   attachmentIdentity,
   canonicalSystem,
   isFederatedSystem,
@@ -412,6 +415,25 @@ describe("browser identity (platform-scoped on the browser's own visit instant)"
     expect(canonicalSystem('firefox')).toBe('firefox');
     expect(browserVisitIdentity('firefox', URL, UNIX_MS).system).toBe('firefox');
     expect(isRegisteredSystem('safari')).toBe(true);
+  });
+});
+
+describe('a browser id too long to index', () => {
+  it('is shortened the same way for the importer and for what the extension sends', () => {
+    const MS = 1749556800123;
+    const longUrl = `https://example.com/redirect?state=${'abc123'.repeat(700)}`;
+
+    for (const [kind, build, stamp] of [
+      ['visit', browserVisitIdentity, MS],
+      ['bookmark', browserBookmarkIdentity, Math.floor(MS / 1000)],
+      ['download', browserDownloadIdentity, MS],
+    ] as const) {
+      const minted = build('chromium', longUrl, MS);
+
+      expect(Buffer.byteLength(minted.id)).toBeLessThanOrEqual(MAX_SOURCE_ID_BYTES);
+      expect(minted.id.startsWith(`${kind}:${stamp}:https://example.com/redirect?state=`)).toBe(true);
+      expect(adoptIngestIdentity('chrome', `${kind}:${stamp}:${longUrl}`)).toEqual(minted);
+    }
   });
 });
 
