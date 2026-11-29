@@ -17,6 +17,6 @@
     "types": ["vite/client", "google.maps", "node"]
   },
 
-  "include": ["src", "scripts", "stories", "*.config.ts", "codegen.ts", ".storybook/**/*"],
+  "include": ["src", "scripts", "stories", "tests", "*.config.ts", "codegen.ts", ".storybook/**/*"],
   "exclude": ["node_modules", "dev-dist", "dist"]
 }
