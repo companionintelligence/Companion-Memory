@@ -41,6 +41,25 @@ describe('turnSchema', () => {
   it('rejects an empty messages array', () => {
     expect(turnSchema.safeParse({ messages: [], platform: 'mentra' }).success).toBe(false);
   });
+
+  const withMessageId = (messageId: unknown) => ({
+    messages: [{ role: 'user', content: 'yes', messageId }],
+  });
+
+  it('keeps a messageId on a message, trimmed', () => {
+    expect(turnSchema.parse(withMessageId(' turn-7 ')).messages[0].messageId).toBe('turn-7');
+    expect(turnSchema.safeParse(withMessageId('m'.repeat(255))).success).toBe(true);
+  });
+
+  it.each(['', '   ', 'm'.repeat(256), 7, null])('rejects the messageId %p', (messageId) => {
+    expect(turnSchema.safeParse(withMessageId(messageId)).success).toBe(false);
+  });
+
+  it('drops other per-message keys, so a caller that forwards its own objects is unaffected', () => {
+    const payload = { messages: [{ role: 'user', content: 'yes', id: 42, timestamp: 1767225600000 }] };
+
+    expect(turnSchema.parse(payload).messages).toEqual([{ role: 'user', content: 'yes' }]);
+  });
 });
 
 describe('agentMemorySchema', () => {
