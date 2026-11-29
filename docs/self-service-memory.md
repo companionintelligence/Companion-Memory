@@ -13,7 +13,8 @@ Eight codes are shown once. Copy them to a password manager or another private
 location outside this Memory, then choose **I saved these codes** to clear the
 display. Each code is single-use. Generating another set invalidates every code
 from the old set, including any you have not used. The server stores digests and
-cannot show or recreate the original codes later.
+cannot show or recreate the original codes later. An account export does not carry
+them, and importing an archive leaves the codes you have as they are.
 
 On the email sign-in screen, expand **Recover with a recovery code**, enter the
 account email, an unused code, and your new local Memory password. After recovery,
