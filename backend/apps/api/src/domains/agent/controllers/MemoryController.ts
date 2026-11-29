@@ -44,14 +44,26 @@ import {
   type TurnDto,
 } from '../types';
 
-function createAgentTurnMessageId(input: {
+function createAgentTurnMessageId({
+  userId,
+  platform,
+  sessionId,
+  role,
+  content,
+  messageId,
+}: {
   userId: string;
   platform: string;
   sessionId?: string;
   role: 'user' | 'assistant';
   content: string;
+  messageId?: string;
 }): string {
-  const digest = createHash('sha256').update(JSON.stringify(input)).digest();
+  // Key order is part of the id. `messageId` stays last: `JSON.stringify` drops it when absent, so
+  // a message without one keeps the id it has always had and a re-send still finds its row.
+  const digest = createHash('sha256')
+    .update(JSON.stringify({ userId, platform, sessionId, role, content, messageId }))
+    .digest();
   const bytes = Buffer.from(digest.subarray(0, 16));
 
   // UUID v8 uses custom deterministic bytes while preserving UUID shape.
@@ -230,6 +242,10 @@ export class MemoryController {
   /**
    * Ingests a conversation turn into the database.
    *
+   * A message already stored is skipped. With a `messageId` that means the same
+   * delivery again; without one, the same words in the same platform, session
+   * and role, however much later (see `turnSchema`).
+   *
    * Invoked by:
    *   - OpenClaw 'afterTurn'
    *   - Hermes 'sync_turn'
@@ -243,10 +259,10 @@ export class MemoryController {
     const serviceContext = toServiceContext(context);
     const sessionId = input.sessionId?.trim();
     const platform = input.platform?.trim() || 'agent';
-    const persistableMessages: Array<{ role: 'user' | 'assistant'; content: string }> =
+    const persistableMessages: Array<{ role: 'user' | 'assistant'; content: string; messageId?: string }> =
       input.messages.flatMap((message) =>
         (message.role === 'user' || message.role === 'assistant') && message.content.trim().length > 0
-          ? [{ role: message.role, content: message.content }]
+          ? [{ role: message.role, content: message.content, messageId: message.messageId }]
           : [],
       );
     let created = 0;
@@ -263,6 +279,7 @@ export class MemoryController {
         sessionId,
         role: message.role,
         content,
+        messageId: message.messageId,
       });
       const [existing] = await this.communicationService.findByIds(serviceContext, [id]);
 
@@ -297,7 +314,7 @@ export class MemoryController {
         });
         created += 1;
       } catch (err) {
-        // `id` is content-derived, not a provenance triple, so
+        // `id` is derived from the message, not a provenance triple, so
         // CommunicationService.create's triple-based dedup doesn't cover this
         // call; the `findByIds` check above only catches a sequential retry,
         // not two concurrent OpenClaw/Hermes deliveries of the same turn

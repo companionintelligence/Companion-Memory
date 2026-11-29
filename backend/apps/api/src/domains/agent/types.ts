@@ -19,6 +19,15 @@ export const turnSchema = z.object({
       z.object({
         role: z.enum(['user', 'assistant', 'system']),
         content: z.string(),
+        /**
+         * The caller's own name for this line, e.g. a UUID made when it was said. Send the same
+         * one every time the line is sent again (a retry, a flush of the whole session) and it is
+         * stored once; a new one stores the line again even if the words are not new.
+         *
+         * Without it a line is known by its words alone, within the platform, session and role,
+         * so saying it a second time stores nothing.
+         */
+        messageId: z.string().trim().min(1).max(255).optional(),
       }),
     )
     .min(1),

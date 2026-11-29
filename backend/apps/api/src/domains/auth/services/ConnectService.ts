@@ -61,8 +61,9 @@ export const DEFAULT_CONNECT_SCOPES: readonly string[] = [MEMORY_SCOPE, INTENTS_
  * at its next rotation, with no re-consent. So every marketplace app that
  * declares `hub_integration.memory` gets its tier from the routes it actually
  * calls (named below, or left on the default on purpose), and
- * ConnectService.test pins each one. The `ci-mentra` glasses bridge and the
- * `ci-ha-voice` Home Assistant voice facade are confined to memory alone.
+ * ConnectService.test pins each one. The `ci-mentra` glasses bridge, the
+ * `ci-ha-voice` Home Assistant voice facade and the 3D avatar apps are
+ * confined to memory alone.
  */
 export function scopesForApp(appUrn: string): string[] {
   const appName = appUrn.split(':')[0];
@@ -111,11 +112,17 @@ export function scopesForApp(appUrn: string): string[] {
     //  - ci-ha-voice (CI-Home-Assistant-Voice-PE) grounds each spoken answer in
     //    `/memory/context` + `/memory/recall` and saves the exchange with
     //    `/memory/turn`. It runs no tools and reads no raw data.
+    //  - ci-spatial-companion-webxr and ci-avatar-companion (the 3D avatar,
+    //    companion-avatar's proxy) make the same three calls. Listed before
+    //    either declares the integration, so no key is minted on the wider
+    //    default first.
     //  None of them reaches `/v1/agent/jobs`, which used to sit under `memory`
     //  and now has its own scope (see AGENT_JOBS_SCOPE).
     case 'ci-glasses-bridge':
     case 'ci-mentra':
     case 'ci-ha-voice':
+    case 'ci-spatial-companion-webxr':
+    case 'ci-avatar-companion':
       return [MEMORY_SCOPE];
     default:
       // Includes `hermes-agent`: the upstream Hermes image declares the memory
