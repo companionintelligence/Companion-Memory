@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:egress": "PLAYWRIGHT_FORCE_ASYNC_LOADER=1 playwright test -c playwright.egress.config.ts",
     "storybook": "storybook dev -p 6006",
     "storybook:build": "VITE_DISABLE_PWA=true storybook build",
     "graphql:generate": "NODE_OPTIONS=\"$NODE_OPTIONS --conditions=module-sync\" graphql-codegen",
