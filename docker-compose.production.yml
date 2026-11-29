@@ -26,6 +26,9 @@ services:
       # heavy queues. Remove the worker service and set this to `all` to run
       # single-process.
       CI_ROLE: web
+      # For a Memory added by hand in the Portal, which shows the value to set
+      # (Settings > Companion account needs nothing here). Empty is unset.
+      PORTAL_APPLIANCE_AUDIENCE: ${PORTAL_APPLIANCE_AUDIENCE:-}
       ENABLE_HBPE: ${ENABLE_HBPE:-true}
       # Off /var/tmp deliberately, and load-bearing: scratch must share the
       # inbox's filesystem for the rename above, and living on the mount means

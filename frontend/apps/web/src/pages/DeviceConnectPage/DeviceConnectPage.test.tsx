@@ -956,4 +956,78 @@ describe('DeviceConnectPage', () => {
       expect(screen.queryByTestId('connect-signin-error')).not.toBeInTheDocument();
     });
   });
+
+  describe('a self-hosted Memory (one the person added themselves)', () => {
+    const MINE: PairingTarget = {
+      id: 'self-hosted:mine',
+      name: 'Mine',
+      status: 'active',
+      memoryUrl: 'https://box.tail1.ts.net',
+      resource: 'urn:ci:device:sh-0193f2a0-1111-7222-8333-944455556666',
+      selfHosted: true,
+    };
+    const MINE_TOKENS: OidcTokens = {
+      ...PICK_TOKENS,
+      idToken: jwt({ aud: ['ci-server', MINE.resource], azp: 'ci-server', ci_appliance_binding: 1 }),
+    };
+
+    async function signInAndSeeMine() {
+      portalListingByCode([MINE]);
+      render(<DeviceConnectPage />);
+      fireEvent.click(screen.getByTestId('oidc-login-btn'));
+
+      return screen.findByTestId('memory-row-self-hosted:mine');
+    }
+
+    it('is labelled with its address, and waits to be picked even when it is the only one', async () => {
+      const row = await signInAndSeeMine();
+
+      expect(row).toHaveTextContent('https://box.tail1.ts.net');
+      expect(row).toHaveTextContent('Self-hosted');
+      expect(h.exchangePortalSignIn).not.toHaveBeenCalled();
+      expect(h.completePortalMemoryConnect).not.toHaveBeenCalled();
+    });
+
+    it('is paired with a sign-in addressed to it once picked', async () => {
+      const row = await signInAndSeeMine();
+      h.exchangePortalSignIn.mockResolvedValueOnce(MINE_TOKENS);
+
+      await waitFor(() => expect(row).toBeEnabled());
+      fireEvent.click(row);
+
+      await waitFor(() =>
+        expect(h.completePortalMemoryConnect).toHaveBeenCalledWith(
+          MINE_TOKENS.idToken,
+          'https://box.tail1.ts.net',
+        ),
+      );
+      expect(h.exchangePortalSignIn).toHaveBeenCalledWith(HELD, MINE);
+    });
+
+    it('shows why an entry this device cannot use is not offered', async () => {
+      portalListingByCode([
+        { ...MINE, unavailable: 'The iPhone app cannot stay connected to a .local address.' },
+      ]);
+      render(<DeviceConnectPage />);
+      fireEvent.click(screen.getByTestId('oidc-login-btn'));
+
+      const row = await screen.findByTestId('memory-row-self-hosted:mine');
+
+      await waitFor(() => expect(row).toHaveTextContent('cannot stay connected to a .local address'));
+      expect(row).toBeDisabled();
+    });
+
+    it('says what to check on it when it refuses the sign-in', async () => {
+      const row = await signInAndSeeMine();
+      h.exchangePortalSignIn.mockResolvedValueOnce(MINE_TOKENS);
+      h.completePortalMemoryConnect.mockRejectedValue(new Error('Unauthorized'));
+
+      await waitFor(() => expect(row).toBeEnabled());
+      fireEvent.click(row);
+
+      expect(await screen.findByTestId('connect-signin-error')).toHaveTextContent(
+        'check that it is still listed under Settings > Companion account',
+      );
+    });
+  });
 });

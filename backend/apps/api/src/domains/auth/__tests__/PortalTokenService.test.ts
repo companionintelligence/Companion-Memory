@@ -73,6 +73,7 @@ describe('PortalTokenService', () => {
   };
   let federatedIdentityService: { findUserId: jest.Mock; bind: jest.Mock; listForUser: jest.Mock };
   let logger: { setContext: jest.Mock; debug: jest.Mock; warn: jest.Mock };
+  let registrations: { isRegistered: jest.Mock; isRegisteredBy: jest.Mock };
   let service: PortalTokenService;
 
   beforeEach(() => {
@@ -96,10 +97,16 @@ describe('PortalTokenService', () => {
       listForUser: jest.fn().mockResolvedValue([]),
     };
     logger = { setContext: jest.fn(), debug: jest.fn(), warn: jest.fn() };
+    // Nobody has added this Memory to a Companion account unless a case says so.
+    registrations = {
+      isRegistered: jest.fn().mockResolvedValue(false),
+      isRegisteredBy: jest.fn().mockResolvedValue(false),
+    };
     service = new PortalTokenService(
       userService as never,
       federatedIdentityService as never,
       logger as never,
+      registrations as never,
     );
   });
 
@@ -463,17 +470,19 @@ describe('PortalTokenService', () => {
     });
 
     it.each([
-      ['addressed here', { aud: ['ci-import-tools', 'urn:ci:device:this-box'], azp: 'ci-import-tools' }],
       ['unaddressed, stamped', { aud: 'ci-import-tools', ci_appliance_binding: 1 }],
       ['unaddressed, older Portal', { aud: 'ci-import-tools' }],
-    ])(
-      'confines a capture client to the capture scope however it was issued (%s)',
-      async (_label, claims) => {
-        signedInAs(claims);
+    ])('confines a capture client to the capture scope, with no key to mint (%s)', async (_label, claims) => {
+      signedInAs(claims);
 
-        expect(await service.verifyAndProvision(TOKEN)).toEqual(CAPTURE);
-      },
-    );
+      expect(await service.verifyAndProvision(TOKEN)).toEqual(CAPTURE);
+    });
+
+    it('confines a capture client addressed here to the capture scope, and lets it mint a capture key', async () => {
+      signedInAs({ aud: ['ci-import-tools', 'urn:ci:device:this-box'], azp: 'ci-import-tools' });
+
+      expect(await service.verifyAndProvision(TOKEN)).toEqual({ ...CAPTURE, mintsCaptureKeys: true });
+    });
 
     it('refuses a token whose client cannot be told: two accepted clients and no azp', async () => {
       signedInAs({ aud: ['ci-server', 'ci-even'] });
@@ -499,7 +508,12 @@ describe('PortalTokenService', () => {
 
       // The service list is parsed when the service is built.
       const rebuilt = () =>
-        new PortalTokenService(userService as never, federatedIdentityService as never, logger as never);
+        new PortalTokenService(
+          userService as never,
+          federatedIdentityService as never,
+          logger as never,
+          registrations as never,
+        );
 
       it('confines an addressed service token to the api-key scopes its scope claim names', async () => {
         mockJwtVerify.mockResolvedValue({
@@ -534,6 +548,148 @@ describe('PortalTokenService', () => {
         });
 
         expect(await rebuilt().verifyAndProvision(TOKEN)).toBeNull();
+      });
+
+      it('refuses a service token addressed only to a self-hosted id', async () => {
+        // A registration is a person adding their Memory; it vouches for no service.
+        registrations.isRegistered.mockResolvedValue(true);
+        registrations.isRegisteredBy.mockResolvedValue(true);
+        mockJwtVerify.mockResolvedValue({
+          payload: {
+            aud: ['ci-server', 'urn:ci:device:sh-0193f2a0-1111-7222-8333-944455556666'],
+            sub: 'u-owner',
+            azp: 'hbpe-sidecar',
+            scope: 'memory',
+          },
+        });
+
+        expect(await rebuilt().verifyAndProvision(TOKEN)).toBeNull();
+      });
+    });
+
+    describe('a Memory added to a Companion account (self-hosted id)', () => {
+      const DEVICE_ID = 'sh-0193f2a0-1111-7222-8333-944455556666';
+      const addressed = (client = 'ci-server') => ({
+        aud: [client, `urn:ci:device:${DEVICE_ID}`],
+        azp: client,
+        ci_appliance_binding: 1,
+      });
+      /** Added here by `userId` and by nobody else. */
+      const addedBy = (userId: string) => {
+        registrations.isRegistered.mockImplementation(async (ids: string[]) => ids.includes(DEVICE_ID));
+        registrations.isRegisteredBy.mockImplementation(
+          async (who: string, ids: string[]) => who === userId && ids.includes(DEVICE_ID),
+        );
+      };
+
+      // The usual self-hosted box: no Hub, so no appliance audience of its own.
+      beforeEach(() => {
+        portalConfig.applianceAudience = '';
+      });
+
+      it('gives the person who added it their full authority', async () => {
+        addedBy('u-owner');
+        signedInAs(addressed());
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(FULL);
+        expect(registrations.isRegisteredBy).toHaveBeenCalledWith('u-owner', [DEVICE_ID]);
+      });
+
+      it('refuses an id nobody here added, without looking anyone up', async () => {
+        signedInAs(addressed());
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+        expect(federatedIdentityService.findUserId).not.toHaveBeenCalled();
+        expect(userService.findAccountByEmail).not.toHaveBeenCalled();
+      });
+
+      it("refuses another account's token for an id someone else here added", async () => {
+        addedBy('u-other');
+        signedInAs(addressed());
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+        expect(userService.findById).not.toHaveBeenCalled();
+      });
+
+      it('binds no identity for a token addressed to a registration of another account', async () => {
+        addedBy('u-owner');
+        mockJwtVerify.mockResolvedValue({
+          payload: {
+            iss: 'https://hub.test',
+            sub: 's-new',
+            email: 'member@example.test',
+            email_verified: true,
+            ...addressed(),
+          },
+        });
+        userService.findAccountByEmail.mockResolvedValue({ id: 'u-member', emailProvenAt: new Date() });
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+        expect(federatedIdentityService.bind).not.toHaveBeenCalled();
+      });
+
+      it('links the proven address of the account that added it, as for any other token', async () => {
+        addedBy('u-owner');
+        mockJwtVerify.mockResolvedValue({
+          payload: {
+            iss: 'https://hub.test',
+            sub: 's-new',
+            email: 'owner@example.test',
+            email_verified: true,
+            ...addressed(),
+          },
+        });
+        userService.findAccountByEmail.mockResolvedValue(OWNER);
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(FULL);
+        expect(federatedIdentityService.bind).toHaveBeenCalledWith(
+          expect.objectContaining({ userId: 'u-owner', subject: 's-new', bindMethod: 'email_link' }),
+        );
+      });
+
+      it.each(['ci-import-tools', 'ci-even'])(
+        'lets a capture client (%s) addressed to it mint a capture key, for that account only',
+        async (client) => {
+          addedBy('u-owner');
+          signedInAs(addressed(client));
+
+          expect(await service.verifyAndProvision(TOKEN)).toEqual({ ...CAPTURE, mintsCaptureKeys: true });
+
+          federatedIdentityService.findUserId.mockResolvedValue('u-someone-else');
+          expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+        },
+      );
+
+      it("does not ask about another appliance's Hub id", async () => {
+        addedBy('u-owner');
+        signedInAs({
+          aud: ['ci-server', 'urn:ci:device:3f2b9c1e-hub-device'],
+          azp: 'ci-server',
+          ci_appliance_binding: 1,
+        });
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+        expect(registrations.isRegistered).not.toHaveBeenCalled();
+      });
+
+      it('asks nothing of the registrations for a token addressed to the configured audience', async () => {
+        portalConfig.applianceAudience = 'urn:ci:device:this-box';
+        signedInAs({
+          aud: ['ci-server', 'urn:ci:device:this-box', `urn:ci:device:${DEVICE_ID}`],
+          azp: 'ci-server',
+          ci_appliance_binding: 1,
+        });
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(FULL);
+        expect(registrations.isRegistered).not.toHaveBeenCalled();
+        expect(registrations.isRegisteredBy).not.toHaveBeenCalled();
+      });
+
+      it('leaves an unaddressed token as it was', async () => {
+        addedBy('u-owner');
+        signedInAs({ aud: 'ci-server', azp: 'ci-server', ci_appliance_binding: 1 });
+
+        await expect(service.verifyAndProvision(TOKEN)).rejects.toThrow(MEMORY_SIGN_IN_REFUSED_MESSAGE);
       });
     });
   });

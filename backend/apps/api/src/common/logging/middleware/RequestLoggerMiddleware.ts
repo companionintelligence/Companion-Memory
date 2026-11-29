@@ -43,8 +43,14 @@ const SECRET_PATH_SEGMENTS: readonly RegExp[] = [/^((?:\/api)?\/bluebubbles\/web
  * but the log outlives them, and logs get pasted into bug reports. The `/api`
  * prefix is optional for the reason given above. Case-insensitive because
  * Express routes are: `/Authenticate/OIDC/callback` reaches the same handler.
+ *
+ * `/portal-registration/callback` is the same: its `state` alone adds this
+ * Memory to the account it was issued for.
  */
-const SECRET_QUERY_PATHS: readonly RegExp[] = [/^(?:\/api)?\/authenticate\/oidc(?:\/|$)/i];
+const SECRET_QUERY_PATHS: readonly RegExp[] = [
+  /^(?:\/api)?\/authenticate\/oidc(?:\/|$)/i,
+  /^(?:\/api)?\/portal-registration\/callback(?:\/|$)/i,
+];
 
 const SECRET_QUERY_PARAMS: ReadonlySet<string> = new Set([
   'code',

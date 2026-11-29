@@ -18,6 +18,7 @@ import {
   isApplianceAudience,
   MEMORY_SIGN_IN_CLIENT,
   mintedByAddressingPortal,
+  selfHostedDeviceIdOf,
   thisApplianceAudience,
 } from '../utils/applianceAudience';
 import {
@@ -27,6 +28,7 @@ import {
 } from '../utils/serviceAccountToken';
 
 import { FederatedIdentityService } from './FederatedIdentityService';
+import { PortalRegistrationService } from './PortalRegistrationService';
 
 /**
  * Ceiling on one HTTP fetch of the Portal JWKS. jose defaults to 5s; stated here
@@ -92,6 +94,15 @@ const CAPTURE_ONLY = {
   admin: false,
 } as const satisfies Omit<PortalPrincipal, 'user'>;
 
+/**
+ * A capture agent's token addressed to this appliance: as above, and it may also mint itself a key
+ * that records captures, since the id_token it holds expires within the hour.
+ */
+const CAPTURE_ADDRESSED_HERE = {
+  ...CAPTURE_ONLY,
+  mintsCaptureKeys: true,
+} as const satisfies Omit<PortalPrincipal, 'user'>;
+
 /** The user's full authority, as a session has it. Only for a token addressed to this appliance. */
 const FULL_AUTHORITY = {
   limits: null,
@@ -115,6 +126,11 @@ interface TokenAddress {
   client: string;
   /** `aud` names this appliance. A token naming only another appliance never gets this far. */
   toThisAppliance: boolean;
+  /**
+   * When `aud` does not name this appliance: the self-hosted ids it names. The token is addressed
+   * here for a user who added one of them (`PortalRegistrationService`), and for nobody else.
+   */
+  selfHostedIds: string[];
 }
 
 function audienceList(aud: unknown): string[] {
@@ -165,6 +181,12 @@ class PortalVerifyTimeoutError extends Error {
  * id_token every Hub a person signs in to holds. Capture clients get the capture
  * scope. See {@link PortalTokenService.authorityFor}.
  *
+ * A Memory no Hub installed has no appliance id of its own. Its owner can add it
+ * to their Companion account, and the id the Portal mints for it (`sh-<uuid>`)
+ * then names this appliance too, for that user only
+ * (`PortalRegistrationService`). A token addressed to such an id resolves no
+ * account unless someone here added it, and is refused for any other account.
+ *
  * ## Service accounts
  *
  * A token whose `client_id`/`act.sub` is one of `auth.portal.serviceClients`
@@ -189,6 +211,7 @@ export class PortalTokenService implements PortalTokenVerifier {
     private readonly userService: UserService,
     private readonly federatedIdentityService: FederatedIdentityService,
     private readonly logger: LoggerService,
+    private readonly registrations: PortalRegistrationService,
   ) {
     this.logger.setContext(PortalTokenService.name);
   }
@@ -221,15 +244,19 @@ export class PortalTokenService implements PortalTokenVerifier {
    *
    * A token naming an appliance is refused unless one of the appliances it names is this one.
    * That is the whole point of naming one: a token the Portal issued for a different Memory, or
-   * that a different Memory received during its own sign-in, is not a credential here.
+   * that a different Memory received during its own sign-in, is not a credential here. A
+   * self-hosted id may be this one, which the registrations decide.
    */
   private addressOf(payload: JWTPayload, accepted: readonly string[]): TokenAddress | null {
     const audiences = audienceList(payload.aud);
     const appliances = audiences.filter(isApplianceAudience);
     const ours = thisApplianceAudience();
     const toThisAppliance = ours != null && appliances.includes(ours);
+    const selfHostedIds = toThisAppliance
+      ? []
+      : appliances.map(selfHostedDeviceIdOf).filter((id): id is string => id !== null);
 
-    if (appliances.length > 0 && !toThisAppliance) {
+    if (appliances.length > 0 && !toThisAppliance && selfHostedIds.length === 0) {
       this.logger.debug('Portal token refused: addressed to a different appliance', {
         audiences: appliances,
       });
@@ -246,7 +273,7 @@ export class PortalTokenService implements PortalTokenVerifier {
       return null;
     }
 
-    return { client, toThisAppliance };
+    return { client, toThisAppliance, selfHostedIds };
   }
 
   /**
@@ -255,9 +282,13 @@ export class PortalTokenService implements PortalTokenVerifier {
    * | token                                                             | authority                    |
    * |-------------------------------------------------------------------|------------------------------|
    * | issued to a capture client                                        | capture scope, write         |
+   * | the same, addressed to this appliance                             | and may mint a capture key   |
    * | addressed to this appliance                                       | full                         |
    * | not addressed, from a Portal that addresses tokens                | refused                      |
    * | not addressed, from a Portal from before addressing               | full except the admin guards |
+   *
+   * "Addressed to this appliance" is by its own audience, or by a self-hosted id the token's user
+   * added (checked once the user is known, in {@link PortalTokenService.provisionUser}).
    *
    * "From a Portal that addresses tokens" is read off the token itself (the
    * `ci_appliance_binding` claim), not from configuration or discovery. Memory can be upgraded
@@ -280,11 +311,13 @@ export class PortalTokenService implements PortalTokenVerifier {
    * record captures here is listed in `auth.portal.captureClients` instead.
    */
   private authorityFor(address: TokenAddress, payload: JWTPayload): Omit<PortalPrincipal, 'user'> | null {
+    const addressedHere = address.toThisAppliance || address.selfHostedIds.length > 0;
+
     if (this.captureClients().includes(address.client)) {
-      return CAPTURE_ONLY;
+      return addressedHere ? CAPTURE_ADDRESSED_HERE : CAPTURE_ONLY;
     }
 
-    if (address.toThisAppliance) {
+    if (addressedHere) {
       return FULL_AUTHORITY;
     }
 
@@ -445,6 +478,15 @@ export class PortalTokenService implements PortalTokenVerifier {
       return null;
     }
 
+    // A self-hosted id nobody here added is another appliance: refused as one, before any lookup.
+    if (address.selfHostedIds.length > 0 && !(await this.registrations.isRegistered(address.selfHostedIds))) {
+      this.logger.debug('Portal token refused: addressed to an appliance nobody here added', {
+        audiences: address.selfHostedIds,
+      });
+
+      return null;
+    }
+
     // Decided before anyone is looked up: a token that may do nothing here resolves no account.
     const authority = this.authorityFor(address, payload);
     if (!authority) {
@@ -457,9 +499,23 @@ export class PortalTokenService implements PortalTokenVerifier {
       return null;
     }
 
-    const user = await this.provisionUser(payload);
+    const user = await this.provisionUser(payload, address.selfHostedIds);
 
     return user ? { user, ...authority } : null;
+  }
+
+  /**
+   * Whether the account a token resolves to is one it is addressed to. Only a token addressed by a
+   * self-hosted id is tied to an account: the one that added it.
+   */
+  private async addressedToAccount(userId: string, selfHostedIds: string[]): Promise<boolean> {
+    if (selfHostedIds.length === 0 || (await this.registrations.isRegisteredBy(userId, selfHostedIds))) {
+      return true;
+    }
+
+    this.logger.warn('refusing Portal token: this account did not add the appliance it is addressed to');
+
+    return false;
   }
 
   /**
@@ -562,7 +618,7 @@ export class PortalTokenService implements PortalTokenVerifier {
    * link for accounts that pre-date the binding table, and only when the issuer
    * asserts `email_verified`.
    */
-  private async provisionUser(payload: JWTPayload): Promise<User | null> {
+  private async provisionUser(payload: JWTPayload, selfHostedIds: string[]): Promise<User | null> {
     const sub = payload.sub;
     const issuer = payload.iss ?? config.auth.portal.issuer;
     if (!sub || !issuer) {
@@ -572,7 +628,9 @@ export class PortalTokenService implements PortalTokenVerifier {
     // 1. Established binding wins outright.
     const boundUserId = await this.federatedIdentityService.findUserId(issuer, sub);
     if (boundUserId) {
-      return this.userService.findById({ userId: SYSTEM_USER }, boundUserId);
+      return (await this.addressedToAccount(boundUserId, selfHostedIds))
+        ? this.userService.findById({ userId: SYSTEM_USER }, boundUserId)
+        : null;
     }
 
     const claimedEmail = typeof payload.email === 'string' ? payload.email : undefined;
@@ -616,6 +674,11 @@ export class PortalTokenService implements PortalTokenVerifier {
         if (!this.userService.isEmailProven(existing)) {
           this.logger.warn(`refusing email link for ${issuer}#${sub}: the account's address is not proven`);
 
+          return null;
+        }
+
+        // Before the binding: a refused token leaves nothing behind.
+        if (!(await this.addressedToAccount(existing.id, selfHostedIds))) {
           return null;
         }
 

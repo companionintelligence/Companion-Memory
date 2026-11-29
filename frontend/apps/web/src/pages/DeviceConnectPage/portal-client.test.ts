@@ -129,7 +129,9 @@ describe('device-connect portal-client', () => {
       ]);
 
       const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
-      expect(url).toBe('https://hub.example.com/api/users/me/apps/by-code?slug=ci-memory');
+      expect(url).toBe(
+        'https://hub.example.com/api/users/me/apps/by-code?slug=ci-memory&include=self-hosted',
+      );
       expect(init.method).toBe('POST');
       expect(init.headers).toMatchObject({ 'Content-Type': 'application/json' });
       expect(JSON.parse(String(init.body))).toEqual({ code: 'auth-code-1', code_verifier: SIGN_IN.verifier });
@@ -171,6 +173,133 @@ describe('device-connect portal-client', () => {
       await expect(listMemoryServersByCode(SIGN_IN, 'https://hub.example.com')).rejects.toThrow(
         'Could not load your Memory Servers (500).',
       );
+    });
+  });
+
+  describe('self-hosted entries (a Memory the person added themselves)', () => {
+    const SIGN_IN = { code: 'auth-code-1', verifier: 'v'.repeat(43) };
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    const id = (n: number) => `sh-0193f2a0-1111-7222-8333-94445555666${n}`;
+    const selfHosted = (n: number, url: string, scope = 'network') => ({
+      slug: 'ci-memory',
+      url,
+      deviceName: `Mine ${n}`,
+      deviceSlug: `mine-${n}`,
+      resource: `urn:ci:device:${id(n)}`,
+      source: 'self-hosted',
+      scope,
+    });
+    const HUB_APP = {
+      slug: 'companion-memory',
+      url: 'https://hub-memory.example.com',
+      deviceName: 'Hub box',
+      deviceSlug: 'box',
+      resource: 'urn:ci:device:box-device',
+    };
+
+    const onPhone = (native: boolean) =>
+      vi.stubGlobal('Capacitor', native ? { isNativePlatform: () => true } : undefined);
+
+    const answerBySlug = (bodies: Record<string, unknown[]>) =>
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          const slug = new URL(url).searchParams.get('slug') ?? '';
+
+          return json({ apps: bodies[slug] ?? [] });
+        }),
+      );
+
+    it('lists them after the Hub ones, which they do not stop the walk to find', async () => {
+      const mine = selfHosted(1, 'https://box.tail1.ts.net');
+      answerBySlug({ 'ci-memory': [mine], 'companion-memory': [HUB_APP, mine] });
+
+      await expect(listMemoryServersByCode(SIGN_IN, 'https://hub.example.com')).resolves.toEqual([
+        {
+          id: 'box',
+          name: 'Hub box',
+          status: 'active',
+          memoryUrl: 'https://hub-memory.example.com',
+          resource: 'urn:ci:device:box-device',
+        },
+        {
+          id: 'self-hosted:mine-1',
+          name: 'Mine 1',
+          status: 'active',
+          memoryUrl: 'https://box.tail1.ts.net',
+          resource: `urn:ci:device:${id(1)}`,
+          selfHosted: true,
+        },
+      ]);
+    });
+
+    it('drops an address that breaks the rules, or a resource that is no self-hosted id', async () => {
+      answerBySlug({
+        'ci-memory': [
+          selfHosted(1, 'http://box.example.com'),
+          selfHosted(2, 'https://192.168.1.20'),
+          selfHosted(3, 'https://box.example.com/path'),
+          selfHosted(4, 'https://user@box.example.com'),
+          { ...selfHosted(5, 'https://box.example.com'), resource: 'urn:ci:device:box-device' },
+          { ...selfHosted(6, 'https://box.example.com'), resource: undefined },
+          selfHosted(7, 'https://fine.example.com'),
+        ],
+      });
+
+      const devices = await listMemoryServersByCode(SIGN_IN, 'https://hub.example.com');
+
+      expect(devices?.map((device) => device.memoryUrl)).toEqual(['https://fine.example.com']);
+    });
+
+    it('hides a "this computer" entry on a phone, and keeps it elsewhere', async () => {
+      const apps = [
+        selfHosted(1, 'http://127.0.0.1:8642', 'this-computer'),
+        selfHosted(2, 'http://localhost:8642', 'network'),
+        selfHosted(3, 'https://memory.example.com'),
+        selfHosted(4, 'https://memory.localhost', 'network'),
+      ];
+
+      onPhone(true);
+      answerBySlug({ 'ci-memory': apps });
+      const phone = await listMemoryServersByCode(SIGN_IN, 'https://hub.example.com');
+      expect(phone?.map((device) => device.memoryUrl)).toEqual(['https://memory.example.com']);
+
+      onPhone(false);
+      answerBySlug({ 'ci-memory': apps });
+      const computer = await listMemoryServersByCode(SIGN_IN, 'https://hub.example.com');
+      expect(computer).toHaveLength(4);
+    });
+
+    it('says why an iPhone cannot connect to a .local address, which Android and a computer can', async () => {
+      const apps = [selfHosted(1, 'https://nas.local'), selfHosted(2, 'https://memory.example.com')];
+      const platform = (name: 'ios' | 'android') =>
+        vi.stubGlobal('Capacitor', { isNativePlatform: () => true, getPlatform: () => name });
+
+      platform('ios');
+      answerBySlug({ 'ci-memory': apps });
+      const iphone = await listMemoryServersByCode(SIGN_IN, 'https://hub.example.com');
+      expect(iphone?.map((device) => device.unavailable)).toEqual([
+        'The iPhone app cannot stay connected to a .local address.',
+        undefined,
+      ]);
+
+      platform('android');
+      answerBySlug({ 'ci-memory': apps });
+      const android = await listMemoryServersByCode(SIGN_IN, 'https://hub.example.com');
+      expect(android?.map((device) => device.unavailable)).toEqual([undefined, undefined]);
+    });
+
+    it('never offers one from a list its sign-in cannot address: the token list of an older Portal', async () => {
+      answerBySlug({ 'ci-memory': [selfHosted(1, 'https://box.example.com'), HUB_APP] });
+
+      const devices = await listMemoryServers(
+        { token: 'oidc-at', cookie: null, kind: 'oauth' },
+        'https://hub.example.com',
+      );
+
+      expect(devices.map((device) => device.id)).toEqual(['box']);
+      expect(String(vi.mocked(fetch).mock.calls[0]?.[0])).not.toContain('include=');
     });
   });
 

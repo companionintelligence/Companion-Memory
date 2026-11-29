@@ -32,6 +32,7 @@ import { AccountRecoveryController } from './controllers/AccountRecoveryControll
 import { ApiKeyController } from './controllers/ApiKeyController';
 import { ConnectController } from './controllers/ConnectController';
 import { OidcController } from './controllers/OidcController';
+import { PortalRegistrationController } from './controllers/PortalRegistrationController';
 import { SessionController } from './controllers/SessionController';
 import { SignupCodeController } from './controllers/SignupCodeController';
 import { SignupController } from './controllers/SignupController';
@@ -104,6 +105,7 @@ import { SignupCodeService } from './services/SignupCodeService';
     ApiKeyController,
     OidcController,
     ConnectController,
+    PortalRegistrationController,
   ],
   exports: [SignupCodeService, ApiKeyService],
 })

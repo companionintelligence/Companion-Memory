@@ -28,7 +28,13 @@ import {
   READ_CAPABILITY,
   RequireCapability,
 } from '@ci/common/decorators';
-import { ApiKeyGuard, type ApiKeyScopedRequest, JwtOrPortalAuthGuard } from '@ci/common/guards';
+import {
+  ApiKeyGuard,
+  type ApiKeyScopedRequest,
+  JwtOrPortalAuthGuard,
+  KeyMintAuthGuard,
+} from '@ci/common/guards';
+import type { PortalPrincipalMarker } from '@ci/common/guards/PortalTokenVerifier';
 import { ValidationPipe } from '@ci/common/pipes';
 
 import { ApiKeyService } from '../services/ApiKeyService';
@@ -42,6 +48,7 @@ import {
   SIGN_IN_PROVENANCE,
   type UpdateApiKeyDto,
 } from '../types';
+import { captureKeyRequest } from '../utils/captureKeyRequest';
 import { DEVICE_ACCESS_TOKEN_TTL_SECONDS, mintDeviceAccessToken } from '../utils/deviceAccessToken';
 
 /**
@@ -105,27 +112,35 @@ export const updateApiKeySchema = z.object({
  * Guarded by {@link JwtOrPortalAuthGuard}: a session JWT (settings UI) or a
  * Portal bearer that carries the user's authority here (a phone pairing with a
  * token addressed to this Memory exchanges it for a durable key). Never an api
- * key, so a leaked key cannot mint successors that outlive its revocation, and
- * never a capture client's Portal token, which stays confined to the capture
- * scope instead of becoming a key.
+ * key, so a leaked key cannot mint successors that outlive its revocation.
+ *
+ * Creating a key alone also takes a capture client's Portal token addressed to
+ * this appliance ({@link KeyMintAuthGuard}), and gives it a capture key only. A
+ * capture client's token addressed elsewhere, or nowhere, mints nothing, and no
+ * capture client's token lists, changes or revokes keys.
  */
 @Controller('keys')
 export class ApiKeyController {
   constructor(private readonly apiKeyService: ApiKeyService) {}
 
-  @UseGuards(JwtOrPortalAuthGuard)
+  @UseGuards(KeyMintAuthGuard)
   @Post()
   async create(
     @Context() context: RequestContext,
+    @Req() req: PortalPrincipalMarker,
     @Body(new ValidationPipe(createApiKeySchema)) input: CreateApiKeyDto,
   ) {
     const serviceContext = toServiceContext(context);
+    const captureOnly = req.portalPrincipal?.captureKeysOnly === true;
+    const request = captureOnly ? captureKeyRequest(input) : input;
 
     // App builds from before `sign_in` existed send only the key's name, so the name alone tags it
-    // too: the same rule migration 20261006065846 applied to the keys already on disk.
-    const signIn = input.sign_in === true || PHONE_KEY_NAME.test(input.name);
+    // too: the same rule migration 20261006065846 applied to the keys already on disk. A capture
+    // client's key is a signed-in device whatever it says: a password change and "Sign out
+    // everywhere" revoke it.
+    const signIn = captureOnly || request.sign_in === true || PHONE_KEY_NAME.test(request.name);
 
-    return this.apiKeyService.create(serviceContext, input, signIn ? SIGN_IN_PROVENANCE : null);
+    return this.apiKeyService.create(serviceContext, request, signIn ? SIGN_IN_PROVENANCE : null);
   }
 
   /**

@@ -25,6 +25,11 @@ import config from '@ci/configuration';
  * - A Memory's own "Sign in with Companion" gets a stamped id_token with no appliance audience. It
  *   is a credential at no Memory: a stamped token issued to {@link MEMORY_SIGN_IN_CLIENT} and not
  *   addressed to this appliance is refused (`PortalTokenService.authorityFor`).
+ * - A Memory no Hub installed can be added to one person's Companion account
+ *   (`PortalRegistrationService`). The Portal gives it an id of the form `sh-<uuid>` and names it
+ *   `urn:ci:device:sh-<uuid>`; for that kind of entry it also honours `resource` for the browser
+ *   extension and Companion Capture. Such an audience names this appliance only for the person who
+ *   added it.
  */
 export const APPLIANCE_AUDIENCE_PREFIX = 'urn:ci:device:';
 
@@ -46,6 +51,25 @@ export function applianceAudienceFor(deviceId: string): string {
 /** Whether an `aud` value names an appliance (any appliance), rather than a client. */
 export function isApplianceAudience(value: string): boolean {
   return value.startsWith(APPLIANCE_AUDIENCE_PREFIX) && value.length > APPLIANCE_AUDIENCE_PREFIX.length;
+}
+
+/** The ids CI-Portal mints for a Memory its owner added to their account: `sh-<uuid>`. */
+const SELF_HOSTED_DEVICE_ID = /^sh-[0-9a-f-]{36}$/;
+
+/** Whether `value` is an id of that kind. A Hub's device id never is. */
+export function isSelfHostedDeviceId(value: string): boolean {
+  return SELF_HOSTED_DEVICE_ID.test(value);
+}
+
+/** The self-hosted device id an `aud` value names, or null for any other value. */
+export function selfHostedDeviceIdOf(audience: string): string | null {
+  if (!isApplianceAudience(audience)) {
+    return null;
+  }
+
+  const deviceId = audience.slice(APPLIANCE_AUDIENCE_PREFIX.length);
+
+  return isSelfHostedDeviceId(deviceId) ? deviceId : null;
 }
 
 /**
