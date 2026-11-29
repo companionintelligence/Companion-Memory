@@ -5,6 +5,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Post,
@@ -78,10 +79,11 @@ export class PortalRegistrationController {
     @Context() context: RequestContext,
     @Req() req: ApiKeyScopedRequest,
     @Body(new ValidationPipe(startRegistrationSchema)) input: { url?: string; name?: string },
+    @Headers('origin') browserOrigin: string | undefined,
   ): Promise<{ redirectUrl: string }> {
     requireSignedInPerson(req);
 
-    return this.registrations.start(toServiceContext(context).userId, input);
+    return this.registrations.start(toServiceContext(context).userId, input, browserOrigin);
   }
 
   /**
@@ -104,12 +106,20 @@ export class PortalRegistrationController {
     res.redirect(`${SETTINGS_PAGE}?registration=${result}`);
   }
 
+  /**
+   * `origin` is the page asking, so its address can be offered: a browser sends no `Origin` header
+   * on a same-origin GET. `start` checks the header itself.
+   */
   @Get()
   @UseGuards(JwtOrApiKeyAuthGuard)
-  async status(@Context() context: RequestContext, @Req() req: ApiKeyScopedRequest) {
+  async status(
+    @Context() context: RequestContext,
+    @Req() req: ApiKeyScopedRequest,
+    @Query('origin') origin: unknown,
+  ) {
     requireSignedInPerson(req);
 
-    return this.registrations.status(toServiceContext(context).userId);
+    return this.registrations.status(toServiceContext(context).userId, single(origin));
   }
 
   /** Forget this account's registration `device_id`, or all of them when none is named. */

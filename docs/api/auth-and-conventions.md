@@ -155,7 +155,7 @@ A browser session JWT **or** a CI-Portal OIDC bearer (Companion Capture trades i
 
 ### 1.3 OIDC — "Sign in with CI-Portal"
 
-Browser SSO via authorization-code + **PKCE (S256)**. IdP is **CI-Portal** at the configured issuer (interactive flow uses `oidc.issuerUrl` from `OIDC_ISSUER_URL`; observed authorize host `hub.companionintelligence.com`). CI-Server is a **public client** (`client_id: ci-server`, no secret — `OidcController.ts:272,369`). Controller `@Controller('authenticate/oidc')` (`OidcController.ts:136`), **unguarded** (pre-auth entry point).
+Browser SSO via authorization-code + **PKCE (S256)**. IdP is **CI-Portal** at the configured issuer (interactive flow uses `oidc.issuerUrl` from `OIDC_ISSUER_URL`; observed authorize host `hub.companionintelligence.com`). CI-Server is a **public client** (`client_id: ci-server`, no secret — `OidcController.ts:272,369`). Controller `@Controller('authenticate/oidc')` (`OidcController.ts:136`), **unguarded** (pre-auth entry point). `make production` (`docker-compose.production.yml`) sets the issuer from `PRODUCTION_OIDC_ISSUER_URL` (default `https://hub.ci.computer`) rather than `OIDC_ISSUER_URL`, and passes `APP_BASE_URL`.
 
 | Endpoint | Method | Purpose |
 |---|---|---|
@@ -200,9 +200,9 @@ When enabled, `JwtOrApiKeyAuthGuard` first verifies an `Authorization: Bearer` a
 
 | Endpoint | Auth | Result |
 |---|---|---|
-| `POST /portal-registration/start` `{url?, name?}` | session, full Portal bearer, or the app's own sign-in key | `{redirectUrl}` to the Portal's `/self-hosted/add` page with a single-use state (10 minutes, bound to the user and address). `url` defaults to `APP_BASE_URL`; address rules in `utils/selfHostedAddress.ts`. 409 on a Hub install or with Portal sign-in off |
+| `POST /portal-registration/start` `{url?, name?}` | session, full Portal bearer, or the app's own sign-in key | `{redirectUrl}` to the Portal's `/self-hosted/add` page with a single-use state (10 minutes, bound to the user and address). `url` defaults to `APP_BASE_URL` and must be `APP_BASE_URL`'s origin or the request's `Origin` (a request without one: `APP_BASE_URL` only), else 400; address rules in `utils/selfHostedAddress.ts`. 409 on a Hub install or with Portal sign-in off |
 | `GET /portal-registration/callback?state=&device_id=` or `&error=` | the state | 302 to `/settings/companion-account?registration=added\|cancelled\|expired\|failed` |
-| `GET /portal-registration` | as `start` | status and this account's registrations |
+| `GET /portal-registration?origin=` | as `start` | status, this account's registrations, and `allowedUrls`: what `start` takes from a page at `origin` (a same-origin GET carries no `Origin` header) |
 | `DELETE /portal-registration?device_id=` | as `start` | 204; without `device_id`, removes them all. The Portal keeps its own list |
 
 **How the phone gets an addressed token.** The pairing screen (`frontend/apps/web/src/pages/DeviceConnectPage/`) signs in to the Portal once, as `ci-server` with redirect `companion://auth/callback`, and holds the authorization code instead of exchanging it. It lists the person's Memories with that unspent code (`POST /api/users/me/apps/by-code?slug=ci-memory`, body `{"code", "code_verifier"}`), which the Portal answers in the `GET /api/users/me/apps` shape without spending the code. When a Memory is picked, the phone exchanges the code with `resource=urn:ci:device:<device id>` (never on `/authorize`). The id_token comes back with `"aud": ["ci-server", "urn:ci:device:<device id>"]`, and that token is the only one the phone sends to the Memory's `POST /api/keys`. A resource the Portal won't honour is 400 `invalid_target`, before the code is spent, and the phone says the Memory isn't one this Companion account can connect to. An expired or spent code (the code lives 10 minutes) is `invalid_grant`, and the phone asks for a new sign-in. An older Portal has no by-code route (404): the phone exchanges the code at once and sends that sign-in's id_token, as before.

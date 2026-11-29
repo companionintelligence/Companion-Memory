@@ -12,7 +12,6 @@ const h = vi.hoisted(() => ({
   openLinkOutsideApp: vi.fn(async (_url: string) => {}),
   tauri: false,
   native: false,
-  apiBase: '',
 }));
 
 vi.mock('@ci/common', async (importOriginal) => ({
@@ -21,7 +20,6 @@ vi.mock('@ci/common', async (importOriginal) => ({
   openLinkOutsideApp: h.openLinkOutsideApp,
   isTauriPlatform: () => h.tauri,
   isNativePlatform: () => h.native,
-  getApiBaseUrl: () => h.apiBase,
 }));
 
 vi.mock('@/hooks', () => ({
@@ -34,7 +32,7 @@ const status = (over: Partial<CompanionRegistrationStatus> = {}): CompanionRegis
   available: true,
   unavailableReason: null,
   portalUrl: 'https://hub.ci.computer',
-  defaultUrl: 'https://memory.example.com',
+  allowedUrls: ['https://memory.example.com'],
   companionAccountConnected: true,
   companionSignInAvailable: true,
   registrations: [],
@@ -67,62 +65,94 @@ const renderSection = () =>
     </MemoryRouter>,
   );
 
-const addressField = () => screen.findByLabelText('Address');
+const ADD = 'Add to my Companion account';
+const addButton = () => screen.findByRole('button', { name: ADD });
+const statusPath = () => `/api/portal-registration?origin=${encodeURIComponent(window.location.origin)}`;
+const sentUrl = () => {
+  const call = h.fetchJson.mock.calls.find(([u]) => u === '/api/portal-registration/start');
+
+  return JSON.parse((call![1] as { body: string }).body).url as string;
+};
 
 beforeEach(() => {
   h.fetchJson.mockReset();
   h.openLinkOutsideApp.mockClear();
   h.tauri = false;
   h.native = false;
-  h.apiBase = '';
   window.history.replaceState(null, '', '/settings/companion-account');
 });
 
 describe('Settings > Companion account', () => {
-  it('starts with the address the server names, and sends the person to the Portal with it', async () => {
+  it('asks with its own address, shows what the server offers and sends it', async () => {
     answer(status());
     renderSection();
 
-    expect(await addressField()).toHaveValue('https://memory.example.com');
-    fireEvent.click(screen.getByRole('button', { name: 'Add to my Companion account' }));
+    const add = await addButton();
+    expect(h.fetchJson).toHaveBeenCalledWith(statusPath(), expect.anything());
+    expect(screen.getByText('https://memory.example.com')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    fireEvent.click(add);
 
     await waitFor(() =>
       expect(h.openLinkOutsideApp).toHaveBeenCalledWith('https://hub.ci.computer/self-hosted/add?state=s'),
     );
-    const [url, init] = h.fetchJson.mock.calls.find(([u]) => u === '/api/portal-registration/start') as [
-      string,
-      { method: string; body: string; headers: Record<string, string> },
-    ];
-    expect(url).toBe('/api/portal-registration/start');
-    expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual({ url: 'https://memory.example.com' });
-    expect(init.headers.Authorization).toBe('Bearer jwt-abc');
-  });
-
-  it('falls back to the address in use, and takes the one typed', async () => {
-    answer(status({ defaultUrl: null }));
-    renderSection();
-
-    const field = await addressField();
-    expect(field).toHaveValue(window.location.origin);
-
-    fireEvent.change(field, { target: { value: 'https://box.tail1.ts.net' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Add to my Companion account' }));
-
-    await waitFor(() => expect(h.openLinkOutsideApp).toHaveBeenCalled());
     const [, init] = h.fetchJson.mock.calls.find(([u]) => u === '/api/portal-registration/start') as [
       string,
-      { body: string },
+      { method: string; headers: Record<string, string> },
     ];
-    expect(JSON.parse(init.body)).toEqual({ url: 'https://box.tail1.ts.net' });
+    expect(init.method).toBe('POST');
+    expect(init.headers.Authorization).toBe('Bearer jwt-abc');
+    expect(sentUrl()).toBe('https://memory.example.com');
+  });
+
+  it.each([
+    ['the one this page is at unless another is chosen', false],
+    ['the other one when chosen', true],
+  ])('offers both addresses and adds %s', async (_label, chooseOther) => {
+    answer(status({ allowedUrls: [window.location.origin, 'https://memory.example.com'] }));
+    renderSection();
+
+    const add = await addButton();
+    const here = screen.getByRole('radio', { name: window.location.origin });
+    const other = screen.getByRole('radio', { name: 'https://memory.example.com' });
+    expect(here).toBeChecked();
+    expect(here).toHaveAccessibleDescription('The address you are using now');
+    expect(other).toHaveAccessibleDescription('From APP_BASE_URL');
+
+    if (chooseOther) {
+      fireEvent.click(other);
+      expect(other).toBeChecked();
+    }
+
+    fireEvent.click(add);
+
+    await waitFor(() => expect(h.openLinkOutsideApp).toHaveBeenCalled());
+    expect(sentUrl()).toBe(chooseOther ? 'https://memory.example.com' : window.location.origin);
+  });
+
+  it('offers nothing to add from an address that cannot be added', async () => {
+    answer(status({ allowedUrls: [] }));
+    renderSection();
+
+    expect(await screen.findByText(/The address you are using cannot be added/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: ADD })).not.toBeInTheDocument();
+  });
+
+  it('does not name its own address from the phone app', async () => {
+    h.native = true;
+    answer(status({ allowedUrls: [] }));
+    renderSection();
+
+    expect(await screen.findByText(/open this page in a browser/)).toBeInTheDocument();
+    expect(h.fetchJson).toHaveBeenCalledWith('/api/portal-registration', expect.anything());
   });
 
   it('can add again after the browser’s Back brings the page back as it was', async () => {
     answer(status());
     renderSection();
 
-    await addressField();
-    const add = screen.getByRole('button', { name: 'Add to my Companion account' });
+    const add = await addButton();
     fireEvent.click(add);
     await waitFor(() => expect(h.openLinkOutsideApp).toHaveBeenCalled());
     expect(add).toBeDisabled();
@@ -134,11 +164,10 @@ describe('Settings > Companion account', () => {
 
   it('says to finish in the browser when the desktop app opens it there', async () => {
     h.tauri = true;
-    answer(status({ defaultUrl: 'http://127.0.0.1:8642' }));
+    answer(status({ allowedUrls: ['http://127.0.0.1:8642'] }));
     renderSection();
 
-    await addressField();
-    fireEvent.click(screen.getByRole('button', { name: 'Add to my Companion account' }));
+    fireEvent.click(await addButton());
 
     expect(
       await screen.findByText('Finish adding it in your browser, then come back here.'),
@@ -160,8 +189,7 @@ describe('Settings > Companion account', () => {
     });
     renderSection();
 
-    await addressField();
-    fireEvent.click(screen.getByRole('button', { name: 'Add to my Companion account' }));
+    fireEvent.click(await addButton());
 
     expect(await screen.findByText('Use a host name instead of an IP address.')).toBeInTheDocument();
     expect(h.openLinkOutsideApp).not.toHaveBeenCalled();
@@ -215,7 +243,7 @@ describe('Settings > Companion account', () => {
     answer(status({ companionSignInAvailable: false }));
     renderSection();
 
-    await addressField();
+    await addButton();
     expect(screen.queryByText(/OIDC_ISSUER_URL/)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Account' })).not.toBeInTheDocument();
   });
@@ -235,6 +263,7 @@ describe('Settings > Companion account', () => {
     renderSection();
 
     expect(await screen.findByText(text)).toBeInTheDocument();
-    expect(screen.queryByLabelText('Address')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: ADD })).not.toBeInTheDocument();
+    expect(screen.queryByText(/The address you are using cannot be added/)).not.toBeInTheDocument();
   });
 });

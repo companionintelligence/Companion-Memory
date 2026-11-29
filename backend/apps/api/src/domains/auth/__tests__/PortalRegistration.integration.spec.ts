@@ -84,9 +84,9 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
     bob = await makeUser();
   });
 
-  /** Start adding `url` for `userId` and return the state the Portal would hand back. */
+  /** Start adding `url`, from a browser at it, and return the state the Portal would hand back. */
   const startFor = async (userId: string, url = 'https://memory.example.com') => {
-    const { redirectUrl } = await service.start(userId, { url, name: 'Home' });
+    const { redirectUrl } = await service.start(userId, { url, name: 'Home' }, url);
 
     return new URL(redirectUrl).searchParams.get('state')!;
   };
@@ -104,7 +104,11 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
     );
 
   it('sends the person to the Portal with the address, a name and a state kept only as its hash', async () => {
-    const { redirectUrl } = await service.start(alice, { url: 'https://Memory.Example.com/' });
+    const { redirectUrl } = await service.start(
+      alice,
+      { url: 'https://Memory.Example.com/' },
+      'https://memory.example.com',
+    );
     const redirect = new URL(redirectUrl);
     const state = redirect.searchParams.get('state')!;
 
@@ -257,7 +261,7 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
       available: true,
       unavailableReason: null,
       portalUrl: 'https://portal.example.test',
-      defaultUrl: 'http://127.0.0.1:8642',
+      allowedUrls: ['http://127.0.0.1:8642'],
       companionAccountConnected: false,
       companionSignInAvailable: true,
       registrations: [
@@ -284,6 +288,63 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
 
     config.auth.oidc.publicBaseUrl = '';
     await expect(service.start(alice, {})).rejects.toThrow(BadRequestException);
+  });
+
+  it('takes the browser’s own address or APP_BASE_URL’s origin', async () => {
+    config.auth.oidc.publicBaseUrl = 'https://Home.example.com/';
+    const browser = 'https://nas.example.net';
+    const added = async (url: string | undefined, origin?: string) =>
+      new URL((await service.start(alice, { url }, origin)).redirectUrl).searchParams.get('url');
+
+    await expect(added(browser, browser)).resolves.toBe(browser);
+    await expect(added('https://home.example.com', browser)).resolves.toBe('https://home.example.com');
+    await expect(added('https://home.example.com')).resolves.toBe('https://home.example.com');
+    await expect(added(undefined, browser)).resolves.toBe('https://home.example.com');
+    await expect(added('http://localhost:8642', 'http://localhost:8642')).resolves.toBe(
+      'http://localhost:8642',
+    );
+  });
+
+  it.each([
+    ['one that is neither', 'https://other.example.com', 'https://nas.example.net'],
+    ['the browser’s host on another port', 'https://nas.example.net:8443', 'https://nas.example.net'],
+    ['the browser’s host over another scheme', 'http://localhost:8642', 'https://localhost:8642'],
+    ['a name under APP_BASE_URL’s', 'https://a.home.example.com', 'https://nas.example.net'],
+    ['the browser’s, from a request without Origin', 'https://nas.example.net', undefined],
+    ['any but APP_BASE_URL’s from an opaque origin', 'https://nas.example.net', 'null'],
+    ['the browser’s, when Origin carries a path', 'https://nas.example.net', 'https://nas.example.net/x'],
+  ])('refuses %s', async (_label, url, origin) => {
+    config.auth.oidc.publicBaseUrl = 'https://home.example.com';
+
+    await expect(service.start(alice, { url }, origin)).rejects.toThrow(
+      'Only the address you are using Memory at now, or the one in APP_BASE_URL, can be added.',
+    );
+    expect(await pendingFor(alice)).toEqual([]);
+  });
+
+  it('refuses every address with neither APP_BASE_URL nor an Origin to match', async () => {
+    await expect(service.start(alice, { url: 'https://memory.example.com' })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(await pendingFor(alice)).toEqual([]);
+  });
+
+  it('offers the browser’s address then APP_BASE_URL’s, each once and only if it can be added', async () => {
+    const offered = async (origin?: string) => (await service.status(alice, origin)).allowedUrls;
+    config.auth.oidc.publicBaseUrl = 'https://home.example.com';
+
+    await expect(offered('https://nas.example.net')).resolves.toEqual([
+      'https://nas.example.net',
+      'https://home.example.com',
+    ]);
+    await expect(offered('https://home.example.com')).resolves.toEqual(['https://home.example.com']);
+    // An IP address cannot be added.
+    await expect(offered('http://192.168.1.20:8642')).resolves.toEqual(['https://home.example.com']);
+    await expect(offered()).resolves.toEqual(['https://home.example.com']);
+
+    config.auth.oidc.publicBaseUrl = '';
+    await expect(offered('http://192.168.1.20:8642')).resolves.toEqual([]);
+    await expect(offered()).resolves.toEqual([]);
   });
 
   it('adds nothing for a Memory a Hub installed, or with Companion sign-in off', async () => {

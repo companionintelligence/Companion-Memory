@@ -13,7 +13,6 @@ import {
   defaultMemoryName,
   parseSelfHostedAddress,
   scopeOfOrigin,
-  type SelfHostedAddress,
   type SelfHostedScope,
 } from '../utils/selfHostedAddress';
 
@@ -48,8 +47,8 @@ export interface PortalRegistrationStatus {
   unavailableReason: RegistrationUnavailableReason | null;
   /** The Portal this Memory adds itself to. */
   portalUrl: string;
-  /** `APP_BASE_URL`, when it is an address that can be added; the form starts with it. */
-  defaultUrl: string | null;
+  /** The addresses `start` takes from the page asking, its own first, then `APP_BASE_URL`. */
+  allowedUrls: string[];
   /** Whether a Companion sign-in is connected to this account, which the apps sign in with. */
   companionAccountConnected: boolean;
   /** Whether this Memory can connect one at all (`OIDC_ISSUER_URL` is set). */
@@ -62,6 +61,20 @@ const UNAVAILABLE_MESSAGES: Record<RegistrationUnavailableReason, string> = {
     'This Memory is installed through a Companion Hub, which already lists it in your Companion account.',
   portal_disabled: 'Companion sign-in is turned off on this Memory (PORTAL_OIDC_ENABLED=false).',
 };
+
+const NOT_THIS_MEMORY =
+  'Only the address you are using Memory at now, or the one in APP_BASE_URL, can be added.';
+
+/** The origin of `APP_BASE_URL`, or the value as it is when it is no URL, for the rules to refuse. */
+function configuredOrigin(): string {
+  const value = config.auth.oidc.publicBaseUrl?.trim() ?? '';
+
+  try {
+    return new URL(value).origin;
+  } catch {
+    return value;
+  }
+}
 
 /**
  * Adding a Memory that no Hub installed to its owner's Companion account.
@@ -95,18 +108,31 @@ export class PortalRegistrationService {
     return config.auth.portal.enabled === true ? null : 'portal_disabled';
   }
 
-  /** `APP_BASE_URL` as an address that can be added, or null. */
-  private defaultAddress(): SelfHostedAddress | null {
-    const parsed = parseSelfHostedAddress(config.auth.oidc.publicBaseUrl ?? '', this.portalOrigin());
+  /**
+   * The origins among `values` that can be added, each once, in the order given. Callers pass the
+   * browser's origin and `APP_BASE_URL`'s: an address this Memory is itself reached at.
+   */
+  private addable(values: Array<string | undefined>): string[] {
+    const portalOrigin = this.portalOrigin();
+    const origins = values.flatMap((value) => {
+      const parsed = parseSelfHostedAddress(value ?? '', portalOrigin);
 
-    return parsed.ok ? parsed.address : null;
+      return parsed.ok ? [parsed.address.origin] : [];
+    });
+
+    return [...new Set(origins)];
   }
 
   /**
    * Begin adding `url` (default: `APP_BASE_URL`) for `userId`, and answer with the Portal page to
-   * send the person to.
+   * send the person to. `url` must be `APP_BASE_URL`'s origin or `browserOrigin`, the request's
+   * `Origin` header.
    */
-  async start(userId: string, input: { url?: string; name?: string }): Promise<{ redirectUrl: string }> {
+  async start(
+    userId: string,
+    input: { url?: string; name?: string },
+    browserOrigin?: string,
+  ): Promise<{ redirectUrl: string }> {
     const unavailable = this.unavailableReason();
 
     if (unavailable) {
@@ -114,16 +140,18 @@ export class PortalRegistrationService {
     }
 
     const portalOrigin = this.portalOrigin();
-    const parsed = parseSelfHostedAddress(
-      input.url?.trim() || (config.auth.oidc.publicBaseUrl ?? ''),
-      portalOrigin,
-    );
+    const parsed = parseSelfHostedAddress(input.url?.trim() || configuredOrigin(), portalOrigin);
 
     if (!parsed.ok) {
       throw new BadRequestException(parsed.reason);
     }
 
     const { address } = parsed;
+
+    if (!this.addable([browserOrigin, configuredOrigin()]).includes(address.origin)) {
+      throw new BadRequestException(NOT_THIS_MEMORY);
+    }
+
     const state = randomBytes(32).toString('base64url');
 
     // Swept here rather than on a schedule: a state lives minutes and nothing else reads it.
@@ -216,7 +244,7 @@ export class PortalRegistrationService {
     return result;
   }
 
-  async status(userId: string): Promise<PortalRegistrationStatus> {
+  async status(userId: string, browserOrigin?: string): Promise<PortalRegistrationStatus> {
     const unavailableReason = this.unavailableReason();
     const companion = await this.federatedIdentityService.listForUser(userId, { oidcOnly: true });
     const rows = await this.dataSource.getRepository(PortalRegistrationEntity).find({
@@ -228,7 +256,7 @@ export class PortalRegistrationService {
       available: unavailableReason === null,
       unavailableReason,
       portalUrl: this.portalOrigin(),
-      defaultUrl: this.defaultAddress()?.origin ?? null,
+      allowedUrls: this.addable([browserOrigin, configuredOrigin()]),
       companionAccountConnected: companion.length > 0,
       companionSignInAvailable: Boolean(config.auth.oidc.issuerUrl),
       registrations: rows.map((row) => ({

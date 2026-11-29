@@ -509,12 +509,12 @@ Class-level `JwtOrApiKeyAuthGuard` (`:56`). Export/import the caller's Memory da
 
 Adds a Memory that no Hub installed to its owner's Companion account (Settings > Companion account). All but the callback take a session, a full Portal bearer, or the app's own sign-in key; other API keys are 403. See [auth-and-conventions.md §1.4](auth-and-conventions.md#14-portal-brokered-bearer-tokens-on-by-default).
 
-| Verb   | Path                            | Purpose                                                                                                   |
-| ------ | ------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| POST   | `/portal-registration/start`    | `{ url?, name? }` → `{ redirectUrl }`, the Portal's confirm page, with a single-use state. **200**.       |
-| GET    | `/portal-registration/callback` | `?state=&device_id=` or `&error=`: records the registration, **302** to `/settings/companion-account`. |
-| GET    | `/portal-registration`          | Whether this Memory can be added, and what this account added.                                            |
-| DELETE | `/portal-registration`          | `?device_id=` removes one, none removes all. **204**.                                                     |
+| Verb   | Path                            | Purpose                                                                                                                                                                     |
+| ------ | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/portal-registration/start`    | `{ url?, name? }` → `{ redirectUrl }`, the Portal's confirm page, with a single-use state. `url`: `APP_BASE_URL`'s origin or the request's `Origin`, else **400**. **200**. |
+| GET    | `/portal-registration/callback` | `?state=&device_id=` or `&error=`: records the registration, **302** to `/settings/companion-account`.                                                                      |
+| GET    | `/portal-registration`          | Whether this Memory can be added, what this account added, and the `allowedUrls` for the page at `?origin=`.                                                                |
+| DELETE | `/portal-registration`          | `?device_id=` removes one, none removes all. **204**.                                                                                                                       |
 
 ### `ConnectController` — `connect` · `domains/auth/controllers/ConnectController.ts:130`
 

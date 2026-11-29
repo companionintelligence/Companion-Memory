@@ -1,14 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 
-import {
-  fetchJson,
-  FetchJsonError,
-  getApiBaseUrl,
-  isNativePlatform,
-  isTauriPlatform,
-  openLinkOutsideApp,
-} from '@ci/common';
-import { Badge, Button, Input } from '@ci/shadcn';
+import { fetchJson, FetchJsonError, isNativePlatform, isTauriPlatform, openLinkOutsideApp } from '@ci/common';
+import { Badge, Button, Label, RadioGroup } from '@ci/shadcn';
 import { Link } from 'react-router-dom';
 
 import { useAuth } from '@/hooks';
@@ -29,7 +22,7 @@ export interface CompanionRegistrationStatus {
   available: boolean;
   unavailableReason: 'hub_managed' | 'portal_disabled' | null;
   portalUrl: string;
-  defaultUrl: string | null;
+  allowedUrls: string[];
   companionAccountConnected: boolean;
   companionSignInAvailable: boolean;
   registrations: CompanionRegistration[];
@@ -60,15 +53,14 @@ const RETURN_MESSAGES: Record<string, Outcome> = {
 /** The apps open the Portal page in the system browser, and come back to this one. */
 const finishesElsewhere = () => isNativePlatform() || isTauriPlatform();
 
-/** The address this app is using Memory at, for when the server names no public address. */
-function addressInUse(): string {
-  try {
-    const url = new URL(getApiBaseUrl() || window.location.origin);
-
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : '';
-  } catch {
-    return '';
-  }
+/**
+ * Where the status is read from, naming this page's own address so the server can offer it. Not
+ * from the phone app: its pages come from the app, and its requests carry no `Origin`.
+ */
+function statusPath(): string {
+  return isNativePlatform()
+    ? '/api/portal-registration'
+    : `/api/portal-registration?origin=${encodeURIComponent(window.location.origin)}`;
 }
 
 function messageOf(error: unknown, fallback: string): string {
@@ -97,6 +89,39 @@ function PortalLink({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
+/** Which of the addresses the server offers to add. */
+function AddressChoice({
+  addresses,
+  value,
+  onChange,
+}: {
+  addresses: string[];
+  value: string;
+  onChange: (address: string) => void;
+}) {
+  return (
+    <RadioGroup value={value} onValueChange={onChange} className="space-y-2" aria-label="Address">
+      {addresses.map((option, index) => (
+        <div key={option} className="flex items-start gap-3">
+          <RadioGroup.Item
+            id={`registrationAddress-${index}`}
+            value={option}
+            aria-describedby={`registrationAddress-${index}-description`}
+          />
+          <div className="grid min-w-0 gap-0.5 text-sm leading-none">
+            <Label htmlFor={`registrationAddress-${index}`} className="cursor-pointer break-all">
+              {option}
+            </Label>
+            <span id={`registrationAddress-${index}-description`} className="text-muted-foreground text-xs">
+              {option === window.location.origin ? 'The address you are using now' : 'From APP_BASE_URL'}
+            </span>
+          </div>
+        </div>
+      ))}
+    </RadioGroup>
+  );
+}
+
 /**
  * Settings > Companion account: add a Memory that no Hub installed to the owner's Companion
  * account, so their apps find it without a typed address. The Portal asks them to confirm, then
@@ -106,15 +131,14 @@ export function CompanionRegistrationSection() {
   const [{ authToken }] = useAuth();
   const [status, setStatus] = useState<CompanionRegistrationStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Until the person edits it, the field follows the server's address or the one in use.
-  const [typedAddress, setTypedAddress] = useState<string | null>(null);
+  const [chosenAddress, setChosenAddress] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [removed, setRemoved] = useState<CompanionRegistration | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const result = await fetchJson<CompanionRegistrationStatus>('/api/portal-registration', {
+      const result = await fetchJson<CompanionRegistrationStatus>(statusPath(), {
         headers: { ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}) },
       });
 
@@ -175,10 +199,17 @@ export function CompanionRegistrationSection() {
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
   }, []);
 
-  const address = typedAddress ?? status?.defaultUrl ?? addressInUse();
+  // Only what the server will take: the address this page is at, then `APP_BASE_URL`.
+  const addresses = status?.allowedUrls ?? [];
+  const address = chosenAddress && addresses.includes(chosenAddress) ? chosenAddress : addresses[0];
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
+
+    if (!address) {
+      return;
+    }
+
     setBusy(true);
     setOutcome(null);
     setRemoved(null);
@@ -190,7 +221,7 @@ export function CompanionRegistrationSection() {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
-        body: JSON.stringify({ url: address.trim() }),
+        body: JSON.stringify({ url: address }),
       });
 
       if (!result?.redirectUrl) {
@@ -282,40 +313,42 @@ export function CompanionRegistrationSection() {
             </SettingsNotice>
           )}
 
-          {status.available ? (
+          {status.available && address ? (
             <SettingsGroup title="This Memory">
               <SettingsForm onSubmit={add}>
                 <SettingsRow
                   label="Address"
-                  htmlFor="registrationAddress"
-                  hint="Where your apps reach this Memory: an https:// address, or http://localhost for this computer only."
+                  hint="Where your apps will reach this Memory. To add it at another address, open this page there."
                 >
-                  <Input
-                    id="registrationAddress"
-                    type="url"
-                    value={address}
-                    onChange={(event) => setTypedAddress(event.target.value)}
-                    placeholder="https://memory.example.com"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    required
-                  />
+                  {addresses.length > 1 ? (
+                    <AddressChoice addresses={addresses} value={address} onChange={setChosenAddress} />
+                  ) : (
+                    <p className="text-sm break-all">{address}</p>
+                  )}
                 </SettingsRow>
                 <SettingsFooter
                   status={
                     outcome ? <SettingsStatus tone={outcome.tone}>{outcome.text}</SettingsStatus> : null
                   }
                 >
-                  <Button type="submit" disabled={busy || address.trim().length === 0}>
+                  <Button type="submit" disabled={busy}>
                     Add to my Companion account
                   </Button>
                 </SettingsFooter>
               </SettingsForm>
             </SettingsGroup>
-          ) : outcome ? (
-            <SettingsStatus tone={outcome.tone}>{outcome.text}</SettingsStatus>
-          ) : null}
+          ) : (
+            <>
+              {status.available ? (
+                <SettingsNotice tone="warning">
+                  {isNativePlatform()
+                    ? 'To add this Memory, open this page in a browser at its https:// address, or set APP_BASE_URL to that address.'
+                    : 'The address you are using cannot be added. Open this page at the https:// address of this Memory (or at http://localhost on its own computer), or set APP_BASE_URL to it.'}
+                </SettingsNotice>
+              ) : null}
+              {outcome ? <SettingsStatus tone={outcome.tone}>{outcome.text}</SettingsStatus> : null}
+            </>
+          )}
 
           {status.registrations.length > 0 ? (
             <SettingsGroup

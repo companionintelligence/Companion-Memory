@@ -29,6 +29,8 @@ const ROOT = process.cwd();
 const DESKTOP_OVERLAY = 'frontend/apps/desktop/src-tauri/resources/docker-compose.desktop.yml';
 /** The three files, in order, that stack_manager.rs's compose_command passes (with the `production` profile). */
 const DESKTOP_STACK = ['docker-compose.yml', 'docker-compose.production.yml', DESKTOP_OVERLAY];
+/** The files `make production` passes (with the `production` profile). */
+const PRODUCTION_STACK = ['docker-compose.yml', 'docker-compose.production.yml'];
 
 interface RenderedPort {
   host_ip?: string;
@@ -141,6 +143,60 @@ test('rendered as the desktop app runs it, the api sends OAuth services back to 
 
   assert.equal(unset.services.api.environment?.OAUTH_CALLBACK_URL, '');
   assert.equal(unset.services.api.environment?.OPENID_CALLBACK_URL, '');
+});
+
+test('rendered as `make production` runs it, the api gets the production issuer and APP_BASE_URL', (t) => {
+  if (!composeAvailable) {
+    t.skip('docker compose is not installed');
+
+    return;
+  }
+
+  // OIDC_ISSUER_URL as the .env `make init` writes has it: a development issuer.
+  const dev = 'http://localhost:8506';
+  const unset = render(t, PRODUCTION_STACK, ['production'], {
+    OIDC_ISSUER_URL: dev,
+    PRODUCTION_OIDC_ISSUER_URL: '',
+    APP_BASE_URL: '',
+  });
+
+  assert.equal(unset.services.api.environment?.OIDC_ISSUER_URL, 'https://hub.ci.computer');
+  assert.equal(unset.services.api.environment?.APP_BASE_URL, '');
+
+  const set = render(t, PRODUCTION_STACK, ['production'], {
+    OIDC_ISSUER_URL: dev,
+    PRODUCTION_OIDC_ISSUER_URL: 'https://issuer.example.test',
+    APP_BASE_URL: 'https://memory.example.com',
+  });
+
+  assert.equal(set.services.api.environment?.OIDC_ISSUER_URL, 'https://issuer.example.test');
+  assert.equal(set.services.api.environment?.APP_BASE_URL, 'https://memory.example.com');
+});
+
+test('rendered as the desktop app runs it, the issuer stays the desktop overlay’s', (t) => {
+  if (!composeAvailable) {
+    t.skip('docker compose is not installed');
+
+    return;
+  }
+
+  // The overlay reads OIDC_ISSUER_URL, which stack_manager.rs writes, whatever production's own
+  // variable says.
+  const apiEnv = (env: NodeJS.ProcessEnv) =>
+    render(t, DESKTOP_STACK, ['production'], {
+      CI_SERVER_IMAGE_TAG: '2026.10.2',
+      PRODUCTION_OIDC_ISSUER_URL: 'https://issuer.example.test',
+      ...env,
+    }).services.api.environment;
+
+  const written = apiEnv({
+    OIDC_ISSUER_URL: 'https://portal.example.test',
+    APP_BASE_URL: 'http://127.0.0.1:8642',
+  });
+
+  assert.equal(written?.OIDC_ISSUER_URL, 'https://portal.example.test');
+  assert.equal(written?.APP_BASE_URL, 'http://127.0.0.1:8642');
+  assert.equal(apiEnv({ OIDC_ISSUER_URL: '' })?.OIDC_ISSUER_URL, 'https://hub.ci.computer');
 });
 
 test('rendered as the desktop app runs it, the api reads the app’s presence file from the compose directory', (t) => {

@@ -125,10 +125,31 @@ describe('/portal-registration', () => {
         .send({ url: 'https://memory.example.com', name: 'Home' })
         .expect(200, { redirectUrl: 'https://portal.example/self-hosted/add' });
 
-      expect(registrations.start).toHaveBeenCalledWith('user-1', {
-        url: 'https://memory.example.com',
-        name: 'Home',
-      });
+      expect(registrations.start).toHaveBeenCalledWith(
+        'user-1',
+        { url: 'https://memory.example.com', name: 'Home' },
+        undefined,
+      );
+    });
+
+    it('hands start the request’s Origin, and status the page’s address', async () => {
+      await request(app.getHttpServer())
+        .post('/portal-registration/start')
+        .set('Authorization', session())
+        .set('Origin', 'https://nas.example.net')
+        .send({ url: 'https://nas.example.net' })
+        .expect(200);
+      await request(app.getHttpServer())
+        .get('/portal-registration?origin=https%3A%2F%2Fnas.example.net')
+        .set('Authorization', session())
+        .expect(200);
+
+      expect(registrations.start).toHaveBeenCalledWith(
+        'user-1',
+        { url: 'https://nas.example.net' },
+        'https://nas.example.net',
+      );
+      expect(registrations.status).toHaveBeenCalledWith('user-1', 'https://nas.example.net');
     });
 
     it('takes the key the desktop or phone app signed in with', async () => {
@@ -137,7 +158,7 @@ describe('/portal-registration', () => {
       }
 
       expect(registrations.start).toHaveBeenCalledTimes(1);
-      expect(registrations.status).toHaveBeenCalledWith('user-1');
+      expect(registrations.status).toHaveBeenCalledWith('user-1', undefined);
       expect(registrations.remove).toHaveBeenCalledWith('user-1', undefined);
     });
 
