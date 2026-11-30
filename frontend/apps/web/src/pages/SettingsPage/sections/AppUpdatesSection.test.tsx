@@ -199,7 +199,30 @@ describe('AppUpdatesSection', () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('start_desktop_update_command', undefined));
   });
 
-  it('checks now, and says when the update server could not be reached', async () => {
+  it('says the update is installed, without Try again, when only the restart failed', async () => {
+    const invoke = desktop(
+      status({
+        update: READY,
+        progress: {
+          version: '2026.11.26',
+          phase: 'restart',
+          doneBytes: 1,
+          totalBytes: 1,
+          error:
+            'Failed to start the new version: no such file. The update is installed: quit Companion Memory from its tray icon and open it again.',
+        },
+      }),
+    );
+    render(<AppUpdatesSection />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent("The update is installed. Memory Desktop didn't restart.");
+    expect(alert).not.toHaveTextContent("The update didn't install");
+    expect(within(alert).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith('start_desktop_update_command', undefined);
+  });
+
+  it('checks now, and says what the check failed with', async () => {
     const check = vi.fn(() => status({ checkError: 'The update feed returned HTTP 503' }));
     const invoke = desktop(status({ lastChecked: null }), { check_desktop_update_command: check });
     render(<AppUpdatesSection />);
@@ -209,7 +232,7 @@ describe('AppUpdatesSection', () => {
 
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('check_desktop_update_command', undefined));
     expect(
-      await screen.findByText("Couldn't reach the update server: The update feed returned HTTP 503"),
+      await screen.findByText('The update check failed: The update feed returned HTTP 503'),
     ).toBeInTheDocument();
     expect(screen.queryByText('This is the newest version.')).not.toBeInTheDocument();
   });

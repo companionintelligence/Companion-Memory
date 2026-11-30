@@ -156,6 +156,23 @@ describe('DesktopUpdateReminder', () => {
     await waitFor(() => expect(screen.queryByTestId('desktop-update-progress')).not.toBeInTheDocument());
   });
 
+  it('says so when Update now is refused, since the reminder is gone by then', async () => {
+    installDesktop(async (command) => {
+      if (command === 'start_desktop_update_command') {
+        throw 'An update is already running.';
+      }
+
+      return status();
+    });
+    renderAt();
+
+    await screen.findByTestId('desktop-update-reminder');
+    fireEvent.click(screen.getByRole('button', { name: 'Update now' }));
+
+    expect(await screen.findByText("Memory Desktop didn't update")).toBeInTheDocument();
+    expect(await screen.findByText('An update is already running.')).toBeInTheDocument();
+  });
+
   it('stays quiet when reminders are off, when it cannot install, and over Settings > App updates', async () => {
     for (const [current, path] of [
       [status({ reminders: false }), '/home'],

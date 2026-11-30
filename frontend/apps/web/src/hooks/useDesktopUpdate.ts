@@ -23,9 +23,10 @@ export interface DesktopUpdate {
   loaded: boolean;
   /** An update is running: started, not finished, not failed. */
   running: boolean;
-  check: () => Promise<void>;
-  start: () => Promise<void>;
-  setReminders: (enabled: boolean) => Promise<void>;
+  /** Each action resolves with what Memory Desktop refused it with, or null when it went through. */
+  check: () => Promise<string | null>;
+  start: () => Promise<string | null>;
+  setReminders: (enabled: boolean) => Promise<string | null>;
   /** What a check, a start or the reminder setting failed with, when Memory Desktop refused. */
   actionError: string | null;
 }
@@ -102,13 +103,18 @@ export function useDesktopUpdate({ onOpenSettings }: { onOpenSettings?: () => vo
     return () => window.clearInterval(timer);
   }, [running]);
 
-  const act = useCallback(async (action: () => Promise<DesktopUpdateStatus>) => {
+  const act = useCallback(async (action: () => Promise<DesktopUpdateStatus>): Promise<string | null> => {
     setActionError(null);
 
     try {
       setStatus(await action());
+
+      return null;
     } catch (error) {
-      setActionError(messageOf(error));
+      const message = messageOf(error);
+      setActionError(message);
+
+      return message;
     }
   }, []);
 

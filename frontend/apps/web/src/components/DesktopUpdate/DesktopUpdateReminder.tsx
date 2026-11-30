@@ -59,6 +59,9 @@ export function DesktopUpdateReminder() {
   const { status, running, start } = useDesktopUpdate({ onOpenSettings: openSettings });
   const onSettingsPage = location.pathname.endsWith(APP_UPDATES_PATH);
   const wasRunning = useRef(false);
+  // The reminder toast outlives the render that raised it, so it reaches the current location through this.
+  const openSettingsRef = useRef(openSettings);
+  openSettingsRef.current = openSettings;
 
   const update = status?.update;
   const remind =
@@ -81,13 +84,22 @@ export function DesktopUpdateReminder() {
           onLater={() => toast.dismiss(id)}
           onUpdate={() => {
             toast.dismiss(id);
-            void start();
+            // The reminder is gone by now, so a refusal (another update already running, a Memory Desktop
+            // that can't be reached) needs a toast of its own or the click looks like it did nothing.
+            void start().then((error) => {
+              if (error) {
+                toast.error(t('DESKTOP_UPDATE_FAILED_TOAST'), {
+                  description: error,
+                  action: { label: t('DESKTOP_UPDATE_OPEN_SETTINGS'), onClick: () => openSettingsRef.current() },
+                });
+              }
+            });
           }}
         />
       ),
       { id: REMINDER_TOAST_ID, duration: Infinity },
     );
-  }, [remind, update, start]);
+  }, [remind, update, start, t]);
 
   const progress = status?.progress;
   const asksForPassword = update?.asksForPassword ?? false;
@@ -109,6 +121,8 @@ export function DesktopUpdateReminder() {
   // Only a failure this window watched happen: an older one stays in the status until the next check, and saying
   // it again on every page load would be noise. Settings > App updates keeps showing it.
   const error = progress?.error ?? null;
+  // A failure at the restart comes after the install: the new version is on disk.
+  const installedNotRestarted = progress?.phase === 'restart';
   useEffect(() => {
     if (running) {
       wasRunning.current = true;
@@ -117,14 +131,14 @@ export function DesktopUpdateReminder() {
     }
 
     if (wasRunning.current && error && !onSettingsPage) {
-      toast.error(t('DESKTOP_UPDATE_FAILED_TOAST'), {
+      toast.error(t(installedNotRestarted ? 'DESKTOP_UPDATE_NOT_RESTARTED_TITLE' : 'DESKTOP_UPDATE_FAILED_TOAST'), {
         description: error,
         action: { label: t('DESKTOP_UPDATE_OPEN_SETTINGS'), onClick: openSettings },
       });
     }
 
     wasRunning.current = false;
-  }, [running, error, onSettingsPage, openSettings, t]);
+  }, [running, error, installedNotRestarted, onSettingsPage, openSettings, t]);
 
   useEffect(
     () => () => {

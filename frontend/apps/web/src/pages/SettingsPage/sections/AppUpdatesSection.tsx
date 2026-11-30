@@ -151,6 +151,9 @@ export function AppUpdatesSection() {
 
   const progress = status.progress;
   const failed = progress?.error != null ? progress : null;
+  // A failure at the restart comes after the install: the new version is on disk, so trying again would only
+  // reinstall it. Opening the app again is what's left, and the error says so.
+  const installedNotRestarted = failed?.phase === 'restart';
   const failedPage = status.update?.releasePage ?? status.releasesPage;
   const upToDate = !status.update && !running && status.lastChecked != null && !status.checkError;
 
@@ -197,9 +200,13 @@ export function AppUpdatesSection() {
             {failed ? (
               <SettingsNotice
                 tone="error"
-                title={t('DESKTOP_UPDATE_FAILED_TITLE')}
+                title={t(
+                  installedNotRestarted
+                    ? 'DESKTOP_UPDATE_NOT_RESTARTED_TITLE'
+                    : 'DESKTOP_UPDATE_FAILED_TITLE',
+                )}
                 action={
-                  status.update?.canInstall ? (
+                  status.update?.canInstall && !installedNotRestarted ? (
                     <Button type="button" variant="outline" onClick={() => void start()}>
                       {t('DESKTOP_UPDATE_TRY_AGAIN')}
                     </Button>
