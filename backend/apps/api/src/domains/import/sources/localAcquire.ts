@@ -1,6 +1,19 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, lstatSync, type Stats } from 'node:fs';
-import { access, chmod, chown, copyFile, cp, link, lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  chown,
+  copyFile,
+  cp,
+  link,
+  lstat,
+  mkdir,
+  readdir,
+  rename,
+  rm,
+  stat,
+} from 'node:fs/promises';
 import path from 'node:path';
 
 import { freeBytesAt } from '../archive/unpack';
@@ -128,25 +141,36 @@ async function whyNotWritable(target: string, mode: number, name: string): Promi
  * The move is transactional per unit, built from two renames through a
  * deterministic temp name:
  *
- *   1. `rename(source, tmp)` — atomic on one filesystem; on EXDEV, a copy
- *      into `tmp` followed by deleting `source` ONLY after the copy completed.
+ *   1. `rename(source, tmp)` — atomic on one filesystem.
  *   2. `rename(tmp, dest)` — same-filesystem, atomic finalize.
  *
- * Both names derive from durable state (the claim's `source_path` and the
+ * On EXDEV the first rename becomes a copy into `copying`, which is renamed to
+ * `copied` once it is whole. Only then is `source` deleted, and the finalize is
+ * `rename(copied, dest)`.
+ *
+ * All the names derive from durable state (the claim's `source_path` and the
  * run's scratch dir), so a retry after any crash can look at the filesystem
  * and finish the story:
  *
  *   - `dest` exists      → a previous attempt finalized; nothing to do.
+ *   - `copied` exists    → the copy finished and the delete may have stopped
+ *                          part way, so this may be the only whole unit:
+ *                          finalize it. What is left of `source` stays.
+ *   - `copying` exists   → a copy died mid-write. With the `source` there, it
+ *                          is intact: scrap `copying` and start over. Without
+ *                          it the stage fails and the partial copy is kept.
  *   - `tmp`, no `source` → the first rename landed and the finalize did not;
  *                          finish the second rename.
- *   - `tmp` AND `source` → a copy fallback died mid-write; the source is
- *                          intact, so scrap `tmp` and start over.
+ *   - `tmp` AND `source` → left by a release that copied under this name.
+ *                          Scrap it only if `source` still has everything in
+ *                          it. Something missing means the delete had started,
+ *                          so the copy was whole: finalize it.
  *
  * A NEW same-named unit dropped into the inbox between a crash and the retry
- * is deliberately left alone when `dest` already exists: this run's bytes are
- * the ones that reached scratch, and the newcomer is a different unit for a
- * later batch. Do not "fix" the dest-exists branch into a re-move — that
- * would import someone's fresh copy under a finished claim.
+ * is deliberately left alone when `dest` or `copied` already exists: this
+ * run's bytes are the ones that reached scratch, and the newcomer is a
+ * different unit for a later batch. Do not "fix" those branches into a re-move
+ * — that would import someone's fresh copy under a finished claim.
  *
  * Defense in depth: the source is re-resolved against the inbox immediately
  * before the mutation, even though the claim already validated it — a
@@ -160,6 +184,8 @@ export async function acquireLocalUnit(
   const name = path.basename(input.sourcePath);
   const destPath = path.join(input.scratchDir, name);
   const tmpPath = path.join(input.scratchDir, `.acquiring-${name}`);
+  const copyingPath = path.join(input.scratchDir, `.copying-${name}`);
+  const copiedPath = path.join(input.scratchDir, `.copied-${name}`);
 
   await mkdir(input.scratchDir, { recursive: true });
 
@@ -169,14 +195,24 @@ export async function acquireLocalUnit(
     return { destPath, method: 'recovered' };
   }
 
+  if (await exists(copiedPath)) {
+    // The copy was whole before the delete of the source began, and that delete
+    // may have stopped part way. Never copy over it from what is left.
+    input.log(`acquire: keeping the finished copy of ${name} from a previous attempt`);
+    await doRename(copiedPath, destPath);
+
+    return { destPath, method: 'recovered' };
+  }
+
   if (await exists(tmpPath)) {
-    if (await exists(input.sourcePath)) {
-      // A copy fallback died mid-write. The source is whole, so the partial
-      // copy is garbage.
+    if (await stillHolds(input.sourcePath, tmpPath)) {
+      // An earlier release's copy that died mid-write. The source has all of
+      // it, so the partial copy is garbage.
       input.log(`acquire: scrapping partial copy of ${name} and starting over`);
       await rm(tmpPath, { recursive: true, force: true });
     } else {
-      // The first rename landed and the finalize did not.
+      // The first rename landed and the finalize did not. Or an earlier release
+      // started deleting the source with the whole copy still under this name.
       input.log(`acquire: finishing interrupted move of ${name}`);
       await doRename(tmpPath, destPath);
 
@@ -189,6 +225,11 @@ export async function acquireLocalUnit(
   // Throws PathOutsideImportRootsError, which fails the stage without
   // touching the filesystem.
   const resolved = await resolveWithinStaging(input.sourcePath);
+
+  // A copy that died mid-write. Nothing is deleted before a copy has been
+  // renamed to `copied`, so the source, which is there, is whole. It goes
+  // before either move, or the parsers would read it beside the unit.
+  await rm(copyingPath, { recursive: true, force: true });
 
   try {
     await doRename(resolved, tmpPath);
@@ -217,7 +258,7 @@ export async function acquireLocalUnit(
 
   // Symlinks are skipped rather than followed: the scan never offers them,
   // and a link inside a unit must not smuggle outside bytes into scratch.
-  await cp(resolved, tmpPath, {
+  await cp(resolved, copyingPath, {
     recursive: true,
     dereference: false,
     filter: (src) => !isSymlink(src),
@@ -228,18 +269,22 @@ export async function acquireLocalUnit(
   // discard copies this file back into the inbox with this owner. Left as
   // root, the host user could not rename or delete it in the sticky inbox.
   if (original.isFile()) {
-    await chown(tmpPath, original.uid, original.gid).catch(() => undefined);
+    await chown(copyingPath, original.uid, original.gid).catch(() => undefined);
   }
 
   // A copy can take minutes, and a cancel in that time releases the claim. The
   // source is then the user's again, so it must not be deleted.
   if (input.stillClaimed != null && !(await input.stillClaimed())) {
-    await rm(tmpPath, { recursive: true, force: true });
+    await rm(copyingPath, { recursive: true, force: true });
     throw new ClaimReleasedDuringCopyError(name);
   }
 
+  // Recorded on disk before anything is deleted. A delete that stops part way
+  // (a crash, an entry the server cannot remove) leaves this the only whole
+  // copy, and under this name no retry scraps it.
+  await doRename(copyingPath, copiedPath);
   await rm(resolved, { recursive: true, force: true });
-  await doRename(tmpPath, destPath);
+  await doRename(copiedPath, destPath);
 
   return { destPath, method: 'copy' };
 }
@@ -247,10 +292,11 @@ export async function acquireLocalUnit(
 /**
  * Where an inbox unit is in its run's scratch, if it is still whole there.
  *
- * `acquireLocalUnit` leaves it at `<scratchDir>/<name>`, or at the temp name
- * when a crash split its two renames. The temp name counts only when the
- * original is gone: with the original still in the inbox, a temp is a copy
- * fallback that died mid-write and the original is the whole unit.
+ * `acquireLocalUnit` leaves it at `<scratchDir>/<name>`. Stopped before that
+ * last rename, it is at the `copied` name or the temp name. Those count only
+ * when the original is gone: only a discard of a file asks, and a file is
+ * deleted in one step, so one still in the inbox is the whole unit. A copy
+ * still being written never counts.
  */
 export async function inboxUnitInScratch(sourcePath: string, scratchDir: string): Promise<string | null> {
   const name = path.basename(sourcePath);
@@ -260,9 +306,19 @@ export async function inboxUnitInScratch(sourcePath: string, scratchDir: string)
     return destPath;
   }
 
+  if (await exists(sourcePath)) {
+    return null;
+  }
+
+  const copiedPath = path.join(scratchDir, `.copied-${name}`);
+
+  if (await exists(copiedPath)) {
+    return copiedPath;
+  }
+
   const tmpPath = path.join(scratchDir, `.acquiring-${name}`);
 
-  return (await exists(tmpPath)) && !(await exists(sourcePath)) ? tmpPath : null;
+  return (await exists(tmpPath)) ? tmpPath : null;
 }
 
 export interface ReturnInboxUnitInput {
@@ -457,6 +513,31 @@ async function linkUnderFreeName(
   }
 
   throw new Error(`No free name for ${name} in ${dir}: ${stem} (2)${ext} to (999) are all taken`);
+}
+
+/**
+ * Whether `source` still has everything `copy` has, by name and kind, so that
+ * deleting `copy` loses nothing. Anything it cannot see counts as missing.
+ */
+async function stillHolds(source: string, copy: string): Promise<boolean> {
+  const original = await lstatOrNull(source);
+  const copied = await lstat(copy);
+
+  if (original == null || original.isDirectory() !== copied.isDirectory()) {
+    return false;
+  }
+
+  if (!copied.isDirectory()) {
+    return true;
+  }
+
+  for (const entry of await readdir(copy)) {
+    if (!(await stillHolds(path.join(source, entry), path.join(copy, entry)))) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /** What is at `target`, a dangling symlink included (which `stat` would miss), or null. */
