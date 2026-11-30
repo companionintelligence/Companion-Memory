@@ -88,8 +88,16 @@ export function InboxPanel() {
       return;
     }
 
+    const partial = pending.filter((unit) => unit.partlyUnreadable).length;
+    const partialWarning =
+      partial === 0
+        ? ''
+        : `${partial} item${partial === 1 ? ' holds' : 's hold'} something the server can't read. ` +
+          'That part will not be imported.\n\n';
+
     const confirmed = window.confirm(
       `Import ${pending.length} item${pending.length === 1 ? '' : 's'} from the inbox?\n\n` +
+        partialWarning +
         'Inbox contents are copies the importer owns: each item is removed from the folder ' +
         'as its import consumes it. Keep your original exports elsewhere.',
     );
@@ -128,6 +136,9 @@ export function InboxPanel() {
       </Alert>
     );
   }
+
+  // Absent from a server older than this screen.
+  const unreadable = scan.unreadable ?? [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -181,10 +192,34 @@ export function InboxPanel() {
         </Alert>
       ) : null}
 
+      {unreadable.length === 0 ? null : (
+        <Alert variant="destructive">
+          <Alert.Title>Some of the inbox could not be read</Alert.Title>
+          <Alert.Description>
+            <p>
+              What the server cannot read is left out of the list, the sizes and any import. It needs
+              permission to read and move these: check their owner and permissions, then rescan.
+            </p>
+            <ul className="w-full list-disc pl-4">
+              {unreadable.map((entry) => (
+                <li key={entry.path}>
+                  <code className="text-xs break-all">{entry.path}</code>: {entry.reason}
+                </li>
+              ))}
+            </ul>
+            {scan.unreadableTruncated ? <p>There are more than are listed here.</p> : null}
+          </Alert.Description>
+        </Alert>
+      )}
+
       {scan.units.length === 0 ? (
         <Card className="text-muted-foreground flex flex-col items-center gap-2 p-8 text-sm">
           <Inbox aria-hidden className="size-8" />
-          <p>The inbox is empty. Anything you move into the folder shows up here.</p>
+          <p>
+            {unreadable.length === 0
+              ? 'The inbox is empty. Anything you move into the folder shows up here.'
+              : 'Nothing in the inbox can be imported yet.'}
+          </p>
         </Card>
       ) : (
         <ul className="flex flex-col gap-2">
@@ -193,52 +228,61 @@ export function InboxPanel() {
 
             return (
               <li key={unit.path}>
-                <Card className="flex flex-row items-center gap-3 p-3">
-                  {unit.kind === 'directory' ? (
-                    <Folder aria-hidden className="text-muted-foreground size-5 shrink-0" />
-                  ) : (
-                    <FileArchive aria-hidden className="text-muted-foreground size-5 shrink-0" />
-                  )}
+                <Card className="flex flex-col gap-1 p-3">
+                  <div className="flex flex-row items-center gap-3">
+                    {unit.kind === 'directory' ? (
+                      <Folder aria-hidden className="text-muted-foreground size-5 shrink-0" />
+                    ) : (
+                      <FileArchive aria-hidden className="text-muted-foreground size-5 shrink-0" />
+                    )}
 
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{unit.path}</p>
-                    <p className="text-muted-foreground text-xs">
-                      {formatBytes(unit.sizeBytes)}
-                      {unit.kind === 'directory' ? ` · ${unit.fileCount} files` : ''}
-                    </p>
-                    {result?.error == null ? null : (
-                      <p className="text-destructive text-xs">{result.error}</p>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">{unit.path}</p>
+                      <p className="text-muted-foreground text-xs">
+                        {formatBytes(unit.sizeBytes)}
+                        {unit.kind === 'directory' ? ` · ${unit.fileCount} files` : ''}
+                      </p>
+                      {result?.error == null ? null : (
+                        <p className="text-destructive text-xs">{result.error}</p>
+                      )}
+                    </div>
+
+                    {/* Titles, not raw importer names — and when recognition saw
+                        nothing (it cannot look inside an archive), the folder's
+                        declared services still say what this will import as. */}
+                    <ServiceBadges
+                      services={
+                        unit.recognized.length > 0
+                          ? unit.recognized.map((recognition) => recognition.title)
+                          : unit.declared
+                      }
+                    />
+
+                    {unit.claimed || result?.runId != null ? (
+                      <span className="text-muted-foreground shrink-0 text-xs">
+                        {unit.activeRunId != null || result?.runId != null
+                          ? 'Importing — see History'
+                          : 'Importing on this appliance'}
+                      </span>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        disabled={busy}
+                        onClick={() => void startUnits([unit.path])}
+                      >
+                        Import
+                      </Button>
                     )}
                   </div>
 
-                  {/* Titles, not raw importer names — and when recognition saw
-                      nothing (it cannot look inside an archive), the folder's
-                      declared services still say what this will import as. */}
-                  <ServiceBadges
-                    services={
-                      unit.recognized.length > 0
-                        ? unit.recognized.map((recognition) => recognition.title)
-                        : unit.declared
-                    }
-                  />
-
-                  {unit.claimed || result?.runId != null ? (
-                    <span className="text-muted-foreground shrink-0 text-xs">
-                      {unit.activeRunId != null || result?.runId != null
-                        ? 'Importing — see History'
-                        : 'Importing on this appliance'}
-                    </span>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="shrink-0"
-                      disabled={busy}
-                      onClick={() => void startUnits([unit.path])}
-                    >
-                      Import
-                    </Button>
-                  )}
+                  {/* Its own line: beside the chips it is squeezed to a word a row on a phone. */}
+                  {unit.partlyUnreadable ? (
+                    <p className="text-destructive pl-8 text-xs">
+                      The server can't read part of this folder.
+                    </p>
+                  ) : null}
                 </Card>
               </li>
             );

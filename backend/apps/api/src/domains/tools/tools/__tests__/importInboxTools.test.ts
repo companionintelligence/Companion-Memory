@@ -31,6 +31,7 @@ describe('ImportScanInboxTool', () => {
       units: [{ path: 'export.zip', kind: 'file' }],
       skippedSymlinks: 0,
       truncated: false,
+      unreadable: [],
     }));
     const tool = new ImportScanInboxTool({ scan } as never, makeLogger() as never);
 
@@ -42,6 +43,27 @@ describe('ImportScanInboxTool', () => {
     expect(scan).toHaveBeenCalledWith({ userId: 'user-1' });
     expect(data.units).toHaveLength(1);
     expect(data.note).toContain('import.import_inbox');
+    expect(data.note).not.toContain('could not be read');
+  });
+
+  it('tells the agent to pass on what the server could not read', async () => {
+    const scan = jest.fn(async () => ({
+      available: true,
+      inboxDir: '/inbox',
+      displayDir: '/inbox',
+      units: [],
+      skippedSymlinks: 0,
+      truncated: false,
+      unreadable: [{ path: 'phone', reason: 'the server does not have permission to read it' }],
+    }));
+    const tool = new ImportScanInboxTool({ scan } as never, makeLogger() as never);
+
+    const result = await tool.execute(ctx, {});
+    const data = result.data as { unreadable: unknown[]; note: string };
+
+    expect(data.unreadable).toHaveLength(1);
+    // An empty unit list alone reads as "the inbox is empty".
+    expect(data.note).toContain('could not be read');
   });
 });
 

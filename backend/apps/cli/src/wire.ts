@@ -280,6 +280,15 @@ export interface InboxUnit {
   claimed: boolean;
   /** Sizing stopped at the walk ceiling: `sizeBytes` and `fileCount` are lower bounds. */
   sizeApproximate: boolean;
+  /** Part of this folder could not be read, so an import would not include it. Absent from older servers. */
+  partlyUnreadable?: boolean;
+}
+
+/** Something in the inbox the server could not read. */
+export interface InboxUnreadable {
+  /** POSIX path relative to the inbox root, spelled as unit paths are. */
+  path: string;
+  reason: string;
 }
 
 export interface InboxScan {
@@ -299,6 +308,10 @@ export interface InboxScan {
   truncated: boolean;
   /** Only CHIPS are missing: recognition ran out of time. Nothing importable is hidden. */
   recognitionPartial: boolean;
+  /** What the server could not read. Absent from older servers. */
+  unreadable?: InboxUnreadable[];
+  /** There are more than `unreadable` names. */
+  unreadableTruncated?: boolean;
 }
 
 export interface InboxUnitResult {

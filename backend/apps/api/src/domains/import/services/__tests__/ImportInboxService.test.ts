@@ -285,22 +285,61 @@ describe('ImportInboxService.scan', () => {
     });
   });
 
-  it('omits a folder whose only files sit deeper than the probe looks', async () => {
+  it('lists an Apple Photos library kept under apple/photos, where its originals sit deep', async () => {
     const inbox = await freshInbox();
+    // The wizard's own layout: the originals are five folders below `apple`.
+    const bucket = path.join(inbox, 'apple', 'photos', 'Photos Library.photoslibrary', 'originals', '0');
 
-    // Files at depth 5 — below FILE_PROBE_DEPTH (4).
-    await mkdir(path.join(inbox, 'deep', 'a', 'b', 'c', 'd'), { recursive: true });
-    await writeFile(path.join(inbox, 'deep', 'a', 'b', 'c', 'd', 'file.txt'), 'x');
-    // Files at depth 4 — exactly at the probe's reach.
-    await mkdir(path.join(inbox, 'reachable', 'a', 'b', 'c'), { recursive: true });
-    await writeFile(path.join(inbox, 'reachable', 'a', 'b', 'c', 'file.txt'), 'x');
+    await mkdir(bucket, { recursive: true });
+    await writeFile(path.join(bucket, 'IMG_0001.heic'), 'x');
 
     const { service } = build();
 
     await withInbox(inbox, async () => {
-      expect((await service.scan(ctx)).units.map((unit) => unit.path)).toEqual(['reachable']);
+      const scan = await service.scan(ctx);
+
+      expect(scan.units.map((unit) => unit.path)).toEqual(['apple']);
+      expect(scan.units[0]).toMatchObject({ kind: 'directory', fileCount: 1 });
     });
   });
+
+  it('lists a folder however deep its files sit, and still hides a deep tree with none', async () => {
+    const inbox = await freshInbox();
+    const levels = Array.from({ length: 12 }, (_, index) => `level-${index}`);
+
+    await mkdir(path.join(inbox, 'deep', ...levels), { recursive: true });
+    await writeFile(path.join(inbox, 'deep', ...levels, 'file.txt'), 'x');
+    await mkdir(path.join(inbox, 'scaffold', ...levels), { recursive: true });
+
+    const { service } = build();
+
+    await withInbox(inbox, async () => {
+      expect((await service.scan(ctx)).units.map((unit) => unit.path)).toEqual(['deep']);
+    });
+  });
+
+  it('offers a folder too big to finish probing, rather than walking all of it', async () => {
+    const inbox = await freshInbox();
+    // More folders than the probe's entry budget, below where a depth limit
+    // would have stopped, and no file anywhere: a probe that walked the whole
+    // tree would answer "empty" and hide it.
+    const wide = path.join(inbox, 'wide', 'a', 'b', 'c', 'd', 'e');
+
+    await mkdir(wide, { recursive: true });
+    for (let offset = 0; offset < 5_100; offset += 128) {
+      await Promise.all(
+        Array.from({ length: Math.min(128, 5_100 - offset) }, (_, index) =>
+          mkdir(path.join(wide, `d${offset + index}`)),
+        ),
+      );
+    }
+
+    const { service } = build();
+
+    await withInbox(inbox, async () => {
+      expect((await service.scan(ctx)).units.map((unit) => unit.path)).toEqual(['wide']);
+    });
+  }, 120_000);
 
   it('never follows symlinks, and counts what it skipped', async () => {
     const inbox = await freshInbox();
@@ -471,7 +510,299 @@ describe('ImportInboxService.scan', () => {
   }, 120_000);
 });
 
+/**
+ * Run `body` with `target` stripped to `mode`, and give the permissions back
+ * whatever happens, so the temp-folder cleanup can still reach inside. Callers
+ * skip under root, which reads everything and so has nothing to observe.
+ */
+async function withMode<T>(target: string, mode: number, body: () => Promise<T>): Promise<T> {
+  await chmod(target, mode);
+
+  try {
+    return await body();
+  } finally {
+    await chmod(target, 0o755);
+  }
+}
+
+const runningAsRoot = process.getuid?.() === 0;
+
+/** The reason a permission failure is reported with. */
+const NO_PERMISSION = 'the server does not have permission to read it';
+
+describe('what the server cannot read', () => {
+  it('reports a folder it cannot read instead of treating it as empty', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+
+    await mkdir(path.join(inbox, 'locked'));
+    await writeFile(path.join(inbox, 'locked', 'export.zip'), 'x');
+    await writeFile(path.join(inbox, 'open.zip'), 'x');
+
+    const { service } = build();
+
+    await withMode(path.join(inbox, 'locked'), 0o000, () =>
+      withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.units.map((unit) => unit.path)).toEqual(['open.zip']);
+        expect(scan.unreadable).toEqual([{ path: 'locked', reason: NO_PERMISSION }]);
+        expect(scan.unreadableTruncated).toBe(false);
+      }),
+    );
+  });
+
+  it('names a folder deep inside one that holds nothing else', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+    const library = path.join(inbox, 'apple', 'photos', 'Library.photoslibrary');
+
+    await mkdir(path.join(library, 'originals'), { recursive: true });
+
+    const { service } = build();
+
+    await withMode(library, 0o000, () =>
+      withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.units).toEqual([]);
+        expect(scan.unreadable).toEqual([
+          { path: 'apple/photos/Library.photoslibrary', reason: NO_PERMISSION },
+        ]);
+      }),
+    );
+  });
+
+  it('lists a folder it can only partly read, and says so on the unit', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+
+    await mkdir(path.join(inbox, 'mix', 'open'), { recursive: true });
+    await mkdir(path.join(inbox, 'mix', 'private'));
+    await writeFile(path.join(inbox, 'mix', 'open', 'a.txt'), 'aa');
+    await writeFile(path.join(inbox, 'mix', 'private', 'b.txt'), 'bbbb');
+    await mkdir(path.join(inbox, 'whole'));
+    await writeFile(path.join(inbox, 'whole', 'c.txt'), 'c');
+
+    const { service } = build();
+
+    await withMode(path.join(inbox, 'mix', 'private'), 0o000, () =>
+      withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.units).toMatchObject([
+          { path: 'mix', fileCount: 1, sizeBytes: 2, partlyUnreadable: true },
+          { path: 'whole', fileCount: 1, partlyUnreadable: false },
+        ]);
+        expect(scan.unreadable).toEqual([{ path: 'mix/private', reason: NO_PERMISSION }]);
+      }),
+    );
+  });
+
+  it('reports a folder it can list but not open, and does not offer it', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+
+    await mkdir(path.join(inbox, 'half'));
+    await writeFile(path.join(inbox, 'half', 'a.txt'), 'aa');
+
+    const { service } = build();
+
+    // Read without search: the names list, but nothing under them can be reached.
+    await withMode(path.join(inbox, 'half'), 0o400, () =>
+      withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.units).toEqual([]);
+        expect(scan.unreadable).toEqual([{ path: 'half', reason: NO_PERMISSION }]);
+      }),
+    );
+  });
+
+  it('reports the entries it cannot look at, instead of failing the whole scan', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+
+    await writeFile(path.join(inbox, 'loose.zip'), 'x');
+
+    const { service } = build();
+
+    await withMode(inbox, 0o400, () =>
+      withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.available).toBe(true);
+        expect(scan.units).toEqual([]);
+        expect(scan.unreadable).toEqual([{ path: 'loose.zip', reason: NO_PERMISSION }]);
+      }),
+    );
+  });
+
+  it('says nothing about hidden and junk folders, which are never imported', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+    const hidden = path.join(inbox, 'drive', '.Trashes');
+    const junk = path.join(inbox, 'drive', '@eaDir');
+
+    await mkdir(hidden, { recursive: true });
+    await mkdir(junk);
+    await writeFile(path.join(inbox, 'drive', 'a.txt'), 'a');
+
+    const { service } = build();
+
+    await withMode(hidden, 0o000, () =>
+      withMode(junk, 0o000, () =>
+        withInbox(inbox, async () => {
+          const scan = await service.scan(ctx);
+
+          expect(scan.units).toMatchObject([{ path: 'drive', partlyUnreadable: false }]);
+          expect(scan.unreadable).toEqual([]);
+        }),
+      ),
+    );
+  });
+
+  it('says nothing about a folder that went away while it was being scanned', async () => {
+    const inbox = await freshInbox();
+
+    await mkdir(path.join(inbox, 'consumed'));
+    await writeFile(path.join(inbox, 'consumed', 'a.txt'), 'a');
+
+    // A run takes a unit by renaming it away, between the listing and the read.
+    const fsPromises = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const realReaddir = fsPromises.readdir;
+    const spy = jest.spyOn(fsPromises, 'readdir').mockImplementation((async (
+      target: Parameters<typeof realReaddir>[0],
+      options: Parameters<typeof realReaddir>[1],
+    ) => {
+      if (String(target).endsWith(`${path.sep}consumed`)) {
+        throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      }
+
+      return realReaddir(target, options as never);
+    }) as never);
+
+    const { service } = build();
+
+    try {
+      await withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(spy).toHaveBeenCalledWith(path.join(inbox, 'consumed'), expect.anything());
+        expect(scan.units).toEqual([]);
+        expect(scan.unreadable).toEqual([]);
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('lists only so many, and says there are more', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+    const folders = Array.from({ length: 55 }, (_, index) =>
+      path.join(inbox, `locked-${String(index).padStart(2, '0')}`),
+    );
+
+    for (const folder of folders) {
+      await mkdir(folder);
+      await chmod(folder, 0o000);
+    }
+
+    const { service } = build();
+
+    try {
+      await withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.unreadable).toHaveLength(50);
+        expect(scan.unreadableTruncated).toBe(true);
+      });
+    } finally {
+      await Promise.all(folders.map((folder) => chmod(folder, 0o755)));
+    }
+  });
+});
+
 describe('ImportInboxService.startBatch', () => {
+  it.each([
+    ['cannot be listed', 0o000],
+    ['lists but cannot be searched', 0o400],
+  ])('refuses a folder that %s, rather than consuming it as an empty one', async (_case, mode) => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+
+    await mkdir(path.join(inbox, 'locked'));
+    await writeFile(path.join(inbox, 'locked', 'export.zip'), 'x');
+
+    const { service, startRun } = build();
+
+    await withMode(path.join(inbox, 'locked'), mode, () =>
+      withInbox(inbox, async () => {
+        const batch = await service.startBatch(ctx, { units: ['locked'], source: 'api' });
+
+        expect(batch.results).toEqual([{ unit: 'locked', error: expect.stringContaining(NO_PERMISSION) }]);
+        expect(startRun).not.toHaveBeenCalled();
+      }),
+    );
+  });
+
+  it('still starts a folder whose file went away while it was being sized', async () => {
+    const inbox = await freshInbox();
+
+    await mkdir(path.join(inbox, 'moving'));
+    await writeFile(path.join(inbox, 'moving', 'part.tmp'), 'x');
+
+    const fsPromises = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const realLstat = fsPromises.lstat;
+    const spy = jest.spyOn(fsPromises, 'lstat').mockImplementation((async (
+      target: Parameters<typeof realLstat>[0],
+    ) => {
+      if (String(target).endsWith(`${path.sep}part.tmp`)) {
+        throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      }
+
+      return realLstat(target);
+    }) as never);
+
+    const { service, startRun } = build();
+
+    try {
+      await withInbox(inbox, async () => {
+        const batch = await service.startBatch(ctx, { units: ['moving'], source: 'api' });
+
+        expect(batch.results[0]).toMatchObject({ unit: 'moving', runId: 'run-1' });
+        expect(startRun).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('starts one run per unit and isolates per-unit failures', async () => {
     const inbox = await freshInbox();
 

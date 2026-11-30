@@ -169,6 +169,7 @@ export type {
   InboxScan,
   InboxUnit,
   InboxUnitResult,
+  InboxUnreadable,
   StartInboxBatchInput,
 } from './services/ImportInboxService';
 export { ImportRunService } from './services/ImportRunService';
