@@ -144,10 +144,12 @@ release later.
 
 ## Testing
 
+From the repository root:
+
 ```bash
-cd frontend/apps/desktop/src-tauri && cargo test        # updater, signature, images, versions
+(cd frontend/apps/desktop/src-tauri && cargo test)        # updater, signature, images, versions
 yarn node --require ./scripts/pnp-tsx-compat.cjs --import tsx --test scripts/desktop-update-manifest.test.ts
-cd frontend/apps/web && yarn vitest run src/pages/SettingsPage src/components/DesktopUpdate
+(cd frontend/apps/web && yarn vitest run src/pages/SettingsPage src/components/DesktopUpdate)
 ```
 
 The Rust tests include a local feed end to end (check, manifest, signature, download, checksum) and
