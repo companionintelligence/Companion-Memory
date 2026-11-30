@@ -66,12 +66,14 @@ export function canTransitionPendingAction(from: PendingActionStatus, to: Pendin
 
 /** Thrown when a pending action is moved along an illegal edge of the lifecycle. */
 export class IllegalPendingActionTransitionError extends Error {
-  constructor(
-    public readonly from: PendingActionStatus,
-    public readonly to: PendingActionStatus,
-  ) {
+  readonly from: PendingActionStatus;
+  readonly to: PendingActionStatus;
+
+  constructor(from: PendingActionStatus, to: PendingActionStatus) {
     super(`Illegal pending action transition: ${from} → ${to}`);
     this.name = 'IllegalPendingActionTransitionError';
+    this.from = from;
+    this.to = to;
   }
 }
 

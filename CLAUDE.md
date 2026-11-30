@@ -287,8 +287,10 @@ This repository keeps its formal and executable specifications in `.agent-config
 | `asks-disclosure-ladder` | lemmascript | conformance | advisory |
 | `asks-grant-match` | lemmascript | conformance | advisory |
 | `tool-capability-policy` | lemmascript | conformance | advisory |
+| `ask-lifecycle` | other | checked | advisory |
+| `pending-actions-tool-gate` | other | checked | advisory |
 
-Planned: `ask-lifecycle` (quint, MEM-1), `capture-outbox-drain` (quint, MEM-4), `pending-actions-tool-gate` (quint, MEM-5), `v1-ingest-envelope` (effect-schema, W13), `harness-tool-contract` (effect-schema, B10), `consent-ask-ui` (storybook, MEM-6).
+Planned: `capture-outbox-drain` (quint, MEM-4), `v1-ingest-envelope` (effect-schema, W13), `harness-tool-contract` (effect-schema, B10), `consent-ask-ui` (storybook, MEM-6).
 
 The registry format, the verification policy and the toolchain recipes are in CI-Agent-Sync's [integrations/verification/](https://github.com/companionintelligence/CI-Agent-Sync/tree/main/integrations/verification). Its skills are in [skills/](https://github.com/companionintelligence/CI-Agent-Sync/tree/main/skills): `npx skills add companionintelligence/CI-Agent-Sync`.
 <!-- agent-sync:specs:end -->
