@@ -1,4 +1,4 @@
-import type { InboxUnit } from '../wire';
+import type { InboxScan, InboxUnit } from '../wire';
 import { CliError, type CliContext } from '../context';
 import { bytes, csv, json, table } from '../output';
 import { followRuns } from '../wait';
@@ -42,6 +42,7 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
   }
 
   const selected = select(scan.units, options);
+  const unreadable = unreadableReport(scan);
 
   if (!options.start) {
     if (options.json) {
@@ -80,9 +81,15 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
                 .map((match) => `${match.dataSource}(${match.confidence.toFixed(2)})`)
                 .join(' '),
           },
-          { header: 'status', value: (unit) => (unit.claimed ? 'importing' : 'ready') },
+          {
+            header: 'status',
+            value: (unit) =>
+              unit.claimed ? 'importing' : unit.partlyUnreadable ? 'ready (part unreadable)' : 'ready',
+          },
         ],
-        `Nothing in ${scan.displayDir}.`,
+        unreadable == null
+          ? `Nothing in ${scan.displayDir}.`
+          : `Nothing the server can read in ${scan.displayDir}.`,
       ),
     );
 
@@ -96,6 +103,10 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
       // Never adjudicated, always reported: the inbox consumes what it imports,
       // so a link reaching out of it points at bytes the importer does not own.
       ctx.term.out(`${scan.skippedSymlinks} symlink(s) skipped — the inbox never follows links.`);
+    }
+
+    if (unreadable != null) {
+      ctx.term.out(unreadable);
     }
 
     if (scan.truncated) {
@@ -133,6 +144,11 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
     }
 
     return;
+  }
+
+  // Before anything is consumed, and on stderr so `--json` stays parseable.
+  if (unreadable != null) {
+    ctx.term.err(unreadable);
   }
 
   const startable = selected.filter((unit) => !unit.claimed);
@@ -185,6 +201,22 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
   if (unfinished != null) {
     throw new CliError(unfinished, 1);
   }
+}
+
+/** What the server could not read, one line each, or null when it read everything. */
+function unreadableReport(scan: InboxScan): string | null {
+  const entries = scan.unreadable ?? [];
+
+  if (entries.length === 0) {
+    return null;
+  }
+
+  return [
+    'The server could not read these, so they are missing from the scan and from any import:',
+    ...entries.map((entry) => `  ${entry.path}: ${entry.reason}`),
+    ...(scan.unreadableTruncated ? ['  …and more.'] : []),
+    'The server needs to read and move them: check their owner and permissions, then run `ci inbox` again.',
+  ].join('\n');
 }
 
 /**

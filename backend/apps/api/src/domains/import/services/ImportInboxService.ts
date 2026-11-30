@@ -25,11 +25,12 @@ import { ImportRunService } from './ImportRunService';
 import { StagedSourceService } from './StagedSourceService';
 
 /**
- * How deep the has-any-file probe looks inside a top-level folder. A folder
- * whose only files sit deeper than this is treated as empty and not offered —
- * the probe exists to hide empty drop folders, not to catalogue archives.
+ * How deep recognition descends inside a unit, for its chips. The has-any-file
+ * probe has no depth limit: "no file this shallow" is not "no file", and an
+ * Apple Photos library under `apple/photos/` keeps its originals five folders
+ * below `apple`. PROBE_ENTRY_BUDGET is what bounds the probe.
  */
-const FILE_PROBE_DEPTH = 4;
+const RECOGNITION_MAX_DEPTH = 4;
 
 /** Walk ceilings. Exceeding one sets `truncated`, never errors. */
 const MAX_ENTRIES = 20_000;
@@ -44,6 +45,9 @@ const MAX_UNITS = 500;
  * only its own answer (an offered folder), and flags nothing.
  */
 const PROBE_ENTRY_BUDGET = 5_000;
+
+/** Unreadable paths one scan names. Past it, `unreadableTruncated` says there are more. */
+const MAX_UNREADABLE_LISTED = 50;
 
 /**
  * Time ceilings on the scan's RECOGNITION work, same contract as the walk
@@ -127,6 +131,37 @@ interface WalkState {
   recognitionPartial: boolean;
   /** Epoch ms after which no further recognition is attempted. */
   recognitionDeadline: number;
+  /** What could not be read: relative path to reason. At most MAX_UNREADABLE_LISTED. */
+  unreadable: Map<string, string>;
+  unreadableTruncated: boolean;
+}
+
+/** Told of each path a pass over the inbox could not read. */
+type OnUnreadable = (target: string, err: unknown) => void;
+
+/** Something in the inbox the server could not read. */
+export interface InboxUnreadable {
+  /** POSIX path relative to the inbox root, spelled as unit paths are. */
+  path: string;
+  /** Why, in words for the person who put it there. */
+  reason: string;
+}
+
+/** Gone or replaced since it was listed (a run took it): not a failure to read. */
+function vanished(err: unknown): boolean {
+  const { code } = err as NodeJS.ErrnoException;
+
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function unreadableReason(err: unknown): string {
+  const { code } = err as NodeJS.ErrnoException;
+
+  if (code === 'EACCES' || code === 'EPERM') {
+    return 'the server does not have permission to read it';
+  }
+
+  return `it could not be read (${code ?? 'unknown error'})`;
 }
 
 export interface InboxUnitRecognition {
@@ -175,6 +210,12 @@ export interface InboxUnit {
    * preview numbers are partial.
    */
   sizeApproximate: boolean;
+  /**
+   * Something inside this folder could not be read: `sizeBytes` and
+   * `fileCount` leave it out, and so would an import. The scan's `unreadable`
+   * names it.
+   */
+  partlyUnreadable: boolean;
 }
 
 export interface InboxScan {
@@ -200,6 +241,13 @@ export interface InboxScan {
    * Deliberately not `truncated` — nothing importable is hidden.
    */
   recognitionPartial: boolean;
+  /**
+   * What the server could not read. A folder with nothing readable in it is
+   * not a unit, so this is the only place it appears.
+   */
+  unreadable: InboxUnreadable[];
+  /** `unreadable` stopped at its ceiling: there are more than it names. */
+  unreadableTruncated: boolean;
 }
 
 export interface InboxUnitResult {
@@ -431,9 +479,10 @@ export class ImportInboxService implements OnModuleInit {
   /**
    * List the inbox's units: its TOP-LEVEL entries, nothing deeper.
    *
-   * A root file is one unit. A root folder holding at least one file within
-   * {@link FILE_PROBE_DEPTH} levels is one unit, whole subtree; a folder with
-   * nothing that shallow (the empty drop folders, above all) is not offered.
+   * A root file is one unit. A root folder holding at least one file, however
+   * deep, is one unit, whole subtree; a folder with no file at all (the empty
+   * drop folders, above all) is not offered. What cannot be read is not the
+   * same as empty, and is reported in `unreadable`.
    * The old algebra — recognition deciding unit vs organization, recursion
    * into the latter — surfaced `discord/discord-package.zip` as a bare file
    * while hiding the folder the user actually dropped it in, and made unit
@@ -461,6 +510,8 @@ export class ImportInboxService implements OnModuleInit {
         skippedSymlinks: 0,
         truncated: false,
         recognitionPartial: false,
+        unreadable: [],
+        unreadableTruncated: false,
       };
     }
 
@@ -470,6 +521,8 @@ export class ImportInboxService implements OnModuleInit {
       truncated: false,
       recognitionPartial: false,
       recognitionDeadline: Date.now() + SCAN_RECOGNITION_TIMING.budgetMs,
+      unreadable: new Map(),
+      unreadableTruncated: false,
     };
     const units: InboxUnit[] = [];
 
@@ -510,6 +563,10 @@ export class ImportInboxService implements OnModuleInit {
       skippedSymlinks: state.symlinks,
       truncated: state.truncated,
       recognitionPartial: state.recognitionPartial,
+      unreadable: [...state.unreadable]
+        .map(([unreadablePath, reason]) => ({ path: unreadablePath, reason }))
+        .sort((a, b) => a.path.localeCompare(b.path)),
+      unreadableTruncated: state.unreadableTruncated,
     };
   }
 
@@ -569,10 +626,7 @@ export class ImportInboxService implements OnModuleInit {
         }
 
         const kind = info.isDirectory() ? 'directory' : 'file';
-        const sizeBytes =
-          kind === 'file'
-            ? info.size
-            : (await this.aggregate(resolved, { entries: 0, exhausted: false })).sizeBytes;
+        const sizeBytes = kind === 'file' ? info.size : await this.sizeForImport(resolved);
 
         prepared.push({ unit, resolved, kind, sizeBytes });
       } catch (err: unknown) {
@@ -725,13 +779,27 @@ export class ImportInboxService implements OnModuleInit {
 
       const fullPath = path.join(inboxDir, entry.name);
 
+      // What either pass over this entry could not read, and whether any of it
+      // was worth telling anyone.
+      let partlyUnreadable = false;
+      const onUnreadable: OnUnreadable = (target, err) => {
+        partlyUnreadable = this.noteUnreadable(state, inboxDir, target, err) || partlyUnreadable;
+      };
+
       if (entry.isFile()) {
-        const info = await lstat(fullPath);
+        let size: number;
+
+        try {
+          size = (await lstat(fullPath)).size;
+        } catch (err: unknown) {
+          onUnreadable(fullPath, err);
+          continue;
+        }
 
         units.push({
           path: entry.name,
           kind: 'file',
-          sizeBytes: info.size,
+          sizeBytes: size,
           fileCount: 1,
           // Recognition is purely advisory — a file that could not be
           // recognized in time is still a unit; hiding bytes that exist
@@ -741,6 +809,7 @@ export class ImportInboxService implements OnModuleInit {
           activeRunId: null,
           claimed: false,
           sizeApproximate: false,
+          partlyUnreadable: false,
         });
         continue;
       }
@@ -749,7 +818,7 @@ export class ImportInboxService implements OnModuleInit {
         continue;
       }
 
-      if (!(await this.hasFileWithin(fullPath, FILE_PROBE_DEPTH, { entries: 0 }))) {
+      if (!(await this.hasFileWithin(fullPath, { entries: 0 }, onUnreadable))) {
         continue;
       }
 
@@ -757,7 +826,13 @@ export class ImportInboxService implements OnModuleInit {
       // walk's discovery budget and strand its siblings. See
       // MAX_UNIT_SIZING_ENTRIES.
       const budget = { entries: 0, exhausted: false };
-      const aggregate = await this.aggregate(fullPath, budget);
+      const aggregate = await this.aggregate(fullPath, budget, onUnreadable);
+
+      // The probe saw names that sizing could not open. Nothing here can be
+      // read, so there is nothing to offer; `unreadable` says why.
+      if (partlyUnreadable && aggregate.fileCount === 0 && !budget.exhausted) {
+        continue;
+      }
 
       units.push({
         path: entry.name,
@@ -769,28 +844,87 @@ export class ImportInboxService implements OnModuleInit {
         activeRunId: null,
         claimed: false,
         sizeApproximate: budget.exhausted,
+        partlyUnreadable,
       });
     }
   }
 
   /**
-   * Does the folder hold at least one regular file, this deep at most?
-   *
-   * The cheap gate that keeps empty drop folders (and a user's empty
-   * scaffolding) out of the listing without any recognition at all. Early
-   * exit on the first file; never follows symlinks. An unreadable subtree
-   * counts as empty — fail closed, same as everywhere else on this surface.
+   * A folder unit's size, as a batch is about to start it. Throws for a folder
+   * the server cannot read anything from: it would size as zero bytes and be
+   * taken into a run that finds nothing in it.
    */
-  private async hasFileWithin(dir: string, depth: number, budget: { entries: number }): Promise<boolean> {
-    if (depth <= 0) {
+  private async sizeForImport(dir: string): Promise<number> {
+    let failure: unknown;
+    const { sizeBytes, fileCount } = await this.aggregate(
+      dir,
+      { entries: 0, exhausted: false },
+      (target, err) => {
+        if (target === dir && !vanished(err)) {
+          failure = err;
+        }
+      },
+    );
+
+    if (failure != null && fileCount === 0) {
+      throw new Error(`Cannot import this folder: ${unreadableReason(failure)}`);
+    }
+
+    return sizeBytes;
+  }
+
+  /**
+   * Record that the scan could not read `target`. False for what is not worth
+   * telling anyone: something that has since vanished, and the hidden and junk
+   * names no import wants anyway — a drive copied from a
+   * Mac or a NAS carries several that only their owner can open.
+   */
+  private noteUnreadable(state: WalkState, inboxDir: string, target: string, err: unknown): boolean {
+    if (vanished(err)) {
       return false;
     }
 
+    const segments = path.relative(inboxDir, target).split(path.sep);
+
+    if (segments.some((segment) => segment.startsWith('.') || JUNK_NAMES.has(segment))) {
+      return false;
+    }
+
+    const relative = segments.join('/');
+
+    if (!state.unreadable.has(relative)) {
+      if (state.unreadable.size >= MAX_UNREADABLE_LISTED) {
+        state.unreadableTruncated = true;
+      } else {
+        state.unreadable.set(relative, unreadableReason(err));
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Does the folder hold at least one regular file?
+   *
+   * The cheap gate that keeps empty drop folders (and a user's empty
+   * scaffolding) out of the listing without any recognition at all. Early
+   * exit on the first file; never follows symlinks; stops at
+   * PROBE_ENTRY_BUDGET entries, however deep they sit. An unreadable subtree
+   * holds nothing that can be offered, so it counts for nothing here — and is
+   * reported, because it is not known to be empty.
+   */
+  private async hasFileWithin(
+    dir: string,
+    budget: { entries: number },
+    onUnreadable: OnUnreadable,
+  ): Promise<boolean> {
     let entries: Dirent[];
 
     try {
       entries = await readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (err: unknown) {
+      onUnreadable(dir, err);
+
       return false;
     }
 
@@ -810,7 +944,10 @@ export class ImportInboxService implements OnModuleInit {
         return true;
       }
 
-      if (entry.isDirectory() && (await this.hasFileWithin(path.join(dir, entry.name), depth - 1, budget))) {
+      if (
+        entry.isDirectory() &&
+        (await this.hasFileWithin(path.join(dir, entry.name), budget, onUnreadable))
+      ) {
         return true;
       }
     }
@@ -879,7 +1016,7 @@ export class ImportInboxService implements OnModuleInit {
           {},
           {
             descend: true,
-            maxDepth: FILE_PROBE_DEPTH,
+            maxDepth: RECOGNITION_MAX_DEPTH,
             maxEntriesPerDir: only == null ? 50 : 200,
             only,
           },
@@ -992,11 +1129,13 @@ export class ImportInboxService implements OnModuleInit {
   /**
    * Recursive size/count for ONE directory unit, bounded by its own entry
    * budget. Advisory: a unit bigger than the budget reports floor values —
-   * never fewer units for the rest of the scan.
+   * never fewer units for the rest of the scan. What it cannot read it leaves
+   * out of the figures and reports to `onUnreadable`.
    */
   private async aggregate(
     dir: string,
     budget: { entries: number; exhausted: boolean },
+    onUnreadable: OnUnreadable = () => undefined,
   ): Promise<{ sizeBytes: number; fileCount: number }> {
     let sizeBytes = 0;
     let fileCount = 0;
@@ -1005,7 +1144,9 @@ export class ImportInboxService implements OnModuleInit {
 
     try {
       entries = await readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (err: unknown) {
+      onUnreadable(dir, err);
+
       return { sizeBytes, fileCount };
     }
 
@@ -1045,8 +1186,11 @@ export class ImportInboxService implements OnModuleInit {
         batch.map(async (fullPath) => {
           try {
             return (await lstat(fullPath)).size;
-          } catch {
-            // Vanished mid-walk; the aggregate is advisory.
+          } catch (err: unknown) {
+            // Vanished mid-walk is fine, the aggregate is advisory. A folder
+            // that lists but cannot be searched is the folder's problem.
+            onUnreadable(dir, err);
+
             return null;
           }
         }),
@@ -1061,7 +1205,7 @@ export class ImportInboxService implements OnModuleInit {
     }
 
     for (const nestedDir of directories) {
-      const nested = await this.aggregate(nestedDir, budget);
+      const nested = await this.aggregate(nestedDir, budget, onUnreadable);
 
       sizeBytes += nested.sizeBytes;
       fileCount += nested.fileCount;

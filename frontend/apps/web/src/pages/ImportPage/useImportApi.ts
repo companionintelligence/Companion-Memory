@@ -314,6 +314,8 @@ export interface InboxUnit {
    * cannot be imported. Another user's run id is never exposed.
    */
   readonly claimed: boolean;
+  /** The server could not read part of this folder, so an import would miss it. Absent from older servers. */
+  readonly partlyUnreadable?: boolean;
 }
 
 export interface InboxScan {
@@ -330,6 +332,10 @@ export interface InboxScan {
   readonly skippedSymlinks: number;
   readonly truncated: boolean;
   readonly recognitionPartial: boolean;
+  /** What the server could not read, and why. Absent from older servers. */
+  readonly unreadable?: readonly { readonly path: string; readonly reason: string }[];
+  /** There are more than `unreadable` names. */
+  readonly unreadableTruncated?: boolean;
 }
 
 export interface InboxUnitResult {
