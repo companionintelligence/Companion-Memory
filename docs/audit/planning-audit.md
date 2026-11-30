@@ -3,7 +3,7 @@
 Audit date **2026-09-03**. Scope: the planning system in CI-Server
 (`backend/apps/api/src/domains/planning/`, `domains/personalization/`, `domains/schedule/`,
 `frontend/apps/web/src/pages/PlanPage/`, `components/TaskSlate/`, `components/HorizonGrid/`)
-measured against the CI-Planning product at `/Users/liam/devel/ci/CI-Planning` (read-only
+measured against the CI-Planning product at `<workspace>/CI-Planning` (read-only
 reference, never modified).
 
 ## How to read this document
@@ -294,7 +294,7 @@ questions. **`docs/prd/` holds no planning PRD** — only `asynchronous-document
 
 ### 1.10 CI-Planning parity surface (read-only reference)
 
-`/Users/liam/devel/ci/CI-Planning/server/src/db/entities/` holds **57 entities**; CI-Server has
+`<workspace>/CI-Planning/server/src/db/entities/` holds **57 entities**; CI-Server has
 ported four (`tasks`, `task_dependencies`, scheduling prefs → `planning_prefs`, blocks →
 `ci.events`). Unported with no CI-Server home at all: objectives, patterns (5 tables), day types and
 assignments, `daily_plan`, `daily_recap`, `flight_plan`, `plan_hints`, `reflections`, `reminders`,

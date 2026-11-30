@@ -107,7 +107,7 @@ curl -c cookies.txt -i https://ci-memory.example.com/api/authenticate/csrf
 CSRF=$(grep csrfToken cookies.txt | awk '{print $7}')
 curl -b cookies.txt -c cookies.txt -H "Content-Type: application/json" \
   -H "X-CSRF-Token: $CSRF" \
-  -d '{"username":"liam@ci.computer","password":"…"}' \
+  -d '{"username":"user@example.com","password":"…"}' \
   https://ci-memory.example.com/api/authenticate
 # → { "accessToken": "eyJ…" }   (sessionToken cookie also set)
 # 3. Use the access token as a Bearer on GraphQL/REST

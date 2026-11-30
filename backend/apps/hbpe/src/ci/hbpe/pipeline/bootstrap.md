@@ -156,12 +156,12 @@ a 102-day night.
 
 The leftovers are taken on subsequent nights, and the set shrinks by one per day
 visited **as long as `serialize_day` writes that day nothing**. That is
-conditional, not structural. A day whose only remaining source were a completed
-labeled task would match neither content branch, so tier C would select it,
-while `serializer._fetch_tokens_for_day` would write its task tokens straight
-back — a permanent purge slot that never converges. Unreachable while nothing
-writes `ci.tasks.l0_class`; see the next section, which a future writer of that
-column has to act on.
+conditional, not structural. A day whose only remaining source is a completed
+labeled task matches neither content branch, so tier C selects it if it holds
+token rows, while `serializer._fetch_tokens_for_day` writes its task tokens
+straight back — a permanent purge slot that never converges. The API's
+`TaskService` writes `ci.tasks.l0_class` on task create, update and completion
+(`classifyTaskL0`), so such a day can exist; see the next section.
 
 The predicate is **source-less**, not "outside the content budget". Those are
 the same set only while the tier competes for the budget's own `LIMIT`, which
@@ -250,18 +250,21 @@ was updated or labeled after the day's last serialization.
 
 ### Why `ci.tasks` is not a source branch
 
-The predicate it would need (`l0_class IS NOT NULL AND l0_class <> 'UNKNOWN'`)
-has no writer anywhere in the repo;
-`data_client._completed_tasks_l0_class_populated()` probes exactly that once per
-process so the always-empty scan stops running.
+The bounds query used to union completed tasks gated on
+`l0_class IS NOT NULL AND l0_class <> 'UNKNOWN'`, and that branch was removed
+while nothing wrote the column. The API's `TaskService` writes it now
+(`classifyTaskL0`, on task create, update and completion), and the query has not
+been changed to match.
 
-Note the asymmetry: the serializer still **consumes** completed labeled tasks
-once a day has been selected (`serializer._fetch_tokens_for_day` →
-`data_client.get_completed_tasks_for_day`). A task therefore contributes tokens
-only on a day some other source already put in the list. A future writer of
-`ci.tasks.l0_class` has to add the selection branch back — to the **content
-tiers and to tier C's exclusions both**, or a task-only day becomes the
-non-converging purge slot described above.
+The serializer still **consumes** completed labeled tasks once a day has been
+selected (`serializer._fetch_tokens_for_day` →
+`data_client.get_completed_tasks_for_day`). That read short-circuits for the rest
+of the process when `data_client._completed_tasks_l0_class_populated()`, probed
+once per process, found no classified completed task. A task therefore
+contributes tokens only on a day some other source already put in the list, and
+a task-only day that already holds token rows becomes the non-converging purge
+slot described above. A task branch added here has to cover **the content tiers
+and tier C's exclusions both**.
 
 ## Summary relationship
 

@@ -3,24 +3,27 @@
 > **Status: Phase 1 of 5. A library, with a route behind a flag that is off by default.** Apart from
 > `IdentikeyModule` and `IdentikeyController`, everything in
 > [`domains/identikey/`](../backend/apps/api/src/domains/identikey/) is pure code and tests, and the domain
-> has no table and no migration. Since Companion-Memory#3439 (merged 2026-11-12, not yet in a
-> release) `IdentikeyModule` is registered with Nest: `POST /auth/identikey/challenge` and
+> has no table and no migration. Since Companion-Memory#3439 (merged 2026-11-12) `IdentikeyModule` is
+> registered with Nest, in releases from v2026.11.19 on: `POST /auth/identikey/challenge` and
 > `POST /auth/identikey/verify` answer `404` unless `auth.identikey` (`ENABLE_AUTH_IDENTIKEY`, default
 > false) is on. Do not turn it on until its security review is done.
-> With it on they keep challenges in the process-local `InMemoryNonceStore` and answer a
-> verified response with the key's fingerprint; they enroll and pin nothing, write nothing to the database
-> and create no session.
+> With it on they keep challenges in the process-local `InMemoryNonceStore`: a challenge lives 300 seconds
+> and allows 3 attempts, at most 10,000 are outstanding (then `challenge` answers `503`), and nothing limits
+> one caller, so a single caller can fill the store. A restart forgets every challenge. A verified response
+> is answered with only `{ ok, fingerprint }`; the routes check a classical signature (a post-quantum one
+> is optional and unpinned), enroll and pin nothing, write nothing to the database and create no session.
 > What it gives the next phases is a verifier
 > that has been through an independent attack-and-fix review by a second AI agent (see
 > [Evidence](#evidence-what-was-checked-and-what-was-not)). No person has reviewed it.
 > Phases 2 to 5 are listed under [What is not built](#what-is-not-built); of Phase 2, only the route exists.
 > Design record: CI-Engineering
-> [ADR-0020](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0020-identikey-protocol-alongside-keri.md).
+> ADR-0020 (CI-Engineering).
 > Tracking: [Companion-Memory #1711](https://github.com/companionintelligence/Companion-Memory/issues/1711).
+<!-- sources: memory-rel:backend/apps/api/src/application.ts:170; memory-rel:backend/apps/api/config/default.json:281; memory-rel:backend/apps/api/src/domains/identikey/IdentikeyController.ts:19-110; memory-rel:backend/apps/api/src/domains/identikey/identity/nonceStore.ts:116-118 -->
 
 [IdentiKey](https://github.com/identikey) is an open protocol suite (Apache-2.0 OR BSD-2-Clause-Patent,
-Rust reference implementation) for four things a personal-AI appliance needs and the peer-federation work
-in [peer-federation.md](peer-federation.md) does not yet have:
+Rust reference implementation) for four things a personal-AI appliance needs. The peer-federation work
+in [peer-federation.md](peer-federation.md) has none of them as a general protocol:
 
 | Layer             | IdentiKey piece                                                        | In this repo               |
 | ----------------- | ---------------------------------------------------------------------- | -------------------------- |
@@ -33,34 +36,37 @@ Custody of the keys themselves (the IKEYW v2 wallet file) belongs with Phase 2.
 
 ## How this sits next to the KERI-shaped identity
 
-A Companion Memory box with a signing key (`peers.signingKeyJwk`, unset by default) signs its peer requests with it,
-using RFC 9421 HTTP message signatures. The `keyid` is the key's RFC 7638 JWK thumbprint, unless the JWK's `kid` is
-the key's own **self-certifying identifier**. A peer that links the box by its Portal OIDC `(iss, sub)` matches the
-thumbprint against the key its link records. The self-certifying forms are `did:keri:D<base64url Ed25519 key>`
+Companion Memory signs its peer requests with RFC 9421 HTTP message signatures. Since v2026.11.26 each person on
+the box signs their own asks and collects with an Ed25519 key of their own, named in the `keyid` as a `did:key`,
+and the box key (`peers.signingKeyJwk`, unset by default) signs Trust Task responses. (v2026.11.19 signs outbound
+peer requests with the box key, when one is set.) A receiver matches a `keyid` that is a key's RFC 7638 JWK thumbprint against the
+key a link records, and also accepts two **self-certifying identifiers**: `did:keri:D<base64url Ed25519 key>`
 ([`peers/sovereignKeyId.ts`](../backend/apps/api/src/domains/peers/sovereignKeyId.ts)) and, since Companion-Memory#3388,
 the W3C `did:key:z6Mk…` form of the same key ([`peers/didKeyId.ts`](../backend/apps/api/src/domains/peers/didKeyId.ts)).
 The Trust Tasks door always presents the `did:keri:D` form, which is KERI-_shaped_, not KERI: there is no key event
 log, no pre-rotation and no CESR.
 The [decentralized-trust design](https://docs.ci.computer/docs/companion-memory/decentralized-trust-keri)
 describes where that is meant to go.
+<!-- sources: memory-rel:backend/apps/api/src/domains/peers/services/PeerIdentityService.ts:32-70,102-132; memory-rel:backend/apps/api/src/domains/peers/services/OutboundAskService.ts:293-340; memory-rel:backend/apps/api/src/domains/peers/selfCertifyingKeyId.ts:43-50; memory-rel:backend/apps/api/src/domains/peers/services/PeerNoticeService.ts:45-52,147-180; memory-rel:backend/apps/api/src/domains/peers/controllers/PeerExchangeController.ts:59-82 -->
 
 IdentiKey does not replace any of that and is not a competing identifier scheme. It is a different
 _ceremony_ over the same kind of key:
 
 |                    | The peer identity that exists                      | IdentiKey `identikey-auth` (this library)                                 |
 | ------------------ | -------------------------------------------------- | ------------------------------------------------------------------------- |
-| What it names      | a box, by its Ed25519 key                          | any key holder: a person, a device, a box                                 |
-| How it proves      | signs each HTTP request (RFC 9421)                 | signs a verifier-issued, single-use challenge                             |
+| What it names      | a person on a box, by their Ed25519 key            | any key holder: a person, a device, a box                                 |
+| How it proves      | signs requests (RFC 9421), and a link challenge    | signs a verifier-issued, single-use challenge                             |
 | Algorithms         | Ed25519 only                                       | Ed25519 or P-256, plus an optional ML-DSA-44/65/87 co-signature           |
 | Replay protection  | `ConsumptionStore.claimOnce` on the signature      | a nonce the verifier issued and spends exactly once                       |
 | Identifier         | the RFC 7638 thumbprint, `did:keri:D<jwk x>` or `did:key:z6Mk…` | `blake3(dCBOR({alg, key}))`, shown as base58                              |
-| Rotation / history | not implemented                                    | not implemented (the reference's PQ state chain is also not built here)   |
+| Rotation / history | a person can replace their key; no key event log   | not implemented (the reference's PQ state chain is also not built here)   |
 
 These identifiers (the thumbprint, `did:keri:D<x>`, `did:key:z6Mk…` and IdentiKey's fingerprint, a BLAKE3 hash)
 are different strings for the same Ed25519 key, and each is computable from the public key alone.
 [`ed25519KeyFromJwk` / `ed25519JwkOf`](../backend/apps/api/src/domains/identikey/identity/keys.ts)
-convert between this library's key type and the JWK that `config.peers.signingKeyJwk` already uses, so a
-box can answer both ways with one key. Phase 2 decides whether it should (see the ADR).
+convert between this library's key type and an Ed25519 public JWK, the form that each person's peer key and the
+box key (`config.peers.signingKeyJwk`) both take, so one key could answer both ways. Phase 2 decides whether it
+should (see the ADR).
 
 ## What is here
 
@@ -263,7 +269,7 @@ order. None changes what an honest signer produces, and the reference fixtures s
   `store-full` for everyone. A refused `issue` is cheap (about 0.2 ms), so a full store is a lockout and not
   an amplifier, but it is a lockout. `ttlSeconds` has no default: every `ChallengeIssuer` must set it.
   Rate-limit per client in front of `issue`, keep `ttlSeconds` short, and size `maxEntries` for it. A
-  shared store needs the same limit.
+  shared store needs the same limit. The route sets `ttlSeconds: 300` and has no limit in front of `issue`.
 - **Share the nonce store between replicas.** `InMemoryNonceStore` is correct for one process. Two API
   replicas need a shared store behind the same `NonceStore` interface (the peer-ask replay cache's
   `claimOnce` is the shape to copy), and its `beginAttempt` must be a single atomic test-and-increment.
@@ -292,7 +298,7 @@ That file passes the empty context explicitly and hedges with 32 random bytes un
 determinism (`extraEntropy: false`).
 
 The suite was run on Node 22.23.4. The repository's `.nvmrc` says 22.15.1 and the production image's
-Dockerfile is on Node 26.13.0; this change was run on neither. ML-DSA and BLAKE3 are pure JavaScript, so
+Dockerfile is on Node 26.13.1 in v2026.11.26; this change was run on neither. ML-DSA and BLAKE3 are pure JavaScript, so
 they do not depend on the Node version's OpenSSL, but Ed25519, P-256 and SHA-256 do use `node:crypto`, and
 a different Node is where a difference would show. Run the suite on the Dockerfile's version before
 relying on this.
@@ -345,7 +351,7 @@ Checked:
 
 - ML-DSA against the Rust `fips204` crate. The upstream repository commits no ML-DSA fixture, and building the
   Rust crates to generate one was not done here.
-- Anything on a Node other than 22.23.4, including the Dockerfile's 26.13.0.
+- Anything on a Node other than 22.23.4, including the Dockerfile's 26.13.1.
 - Any behavior under load or across more than one process.
 - Any review by a person.
 

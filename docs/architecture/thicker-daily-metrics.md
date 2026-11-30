@@ -7,8 +7,8 @@
 > 2026-08-19: `METRIC_KEYS` is 13 keys, ending in `meeting_minutes`,
 > `sleep_minutes`, `time_at_home`; migration
 > `20260817220000_thicker_daily_metrics_and_home_question.sql` is in the tree.
-> Tracker: leftovers from [CI-Engineering #53](https://github.com/companionintelligence/CI-Engineering/issues/53)
-> · epic [#49](https://github.com/companionintelligence/CI-Engineering/issues/49)
+> Tracker: leftovers from CI-Engineering #53
+> · epic CI-Engineering #49
 >
 > Shared schema: one ALTER on `ci_derived.daily_metrics` plus a seeded home
 > question. Enrichment (#51) adds no DDL.

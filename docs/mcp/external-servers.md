@@ -310,13 +310,21 @@ pinned by `providers/__tests__/McpToolProvider.approval.test.ts`:
 
 The provider stamps a uniform pessimistic privacy label on every discovered
 tool — `write`, `sensitive`, `destructive`, `external`, `localCapable: false`
-(`McpToolProvider.ts:134-135`). It looks like a second gate and is not one.
-`apiKeyCapabilityOf` returns `full` whenever `apiKeyScopes === undefined`, which
-is exactly what a JWT/session principal is, and browser chat authenticates by
-JWT. So on the surface where a drifted tool actually lands, that label filters
-nothing (`:35-38`). The approval intersect is the gate. The label is there
-because raw `tools/list` carries no privacy metadata at all, and treating an
-unknown external tool as anything less than the worst case would be guessing.
+(`McpToolProvider.ts:134`). It looks like a second capability gate and is not
+one. `apiKeyCapabilityOf` returns `full` whenever `apiKeyScopes === undefined`,
+which is exactly what a JWT/session principal is, and browser chat authenticates
+by JWT. So on the surface where a drifted tool actually lands, the capability
+check filters nothing (`:35-38`), and the approval intersect is what hides the
+tool. The label is there because raw `tools/list` carries no privacy metadata at
+all, and treating an unknown external tool as anything less than the worst case
+would be guessing.
+
+The same label does count at the confirmation step. A call to one of these tools
+goes to `PendingActionService` as a destructive, outward call, so under the
+default `balanced` trust setting it does not run straight from chat: it waits on
+the **Approvals** page until the owner answers. `cautious` does the same;
+`hands_off`, or `ENABLE_PENDING_ACTIONS=false`, runs it without asking. See
+[server.md](server.md#calls-that-wait-for-the-owner).
 
 ---
 

@@ -18,8 +18,8 @@ It is deployed as a Docker Compose stack and is the **primary backend** that oth
 |---|---|---|
 | [CI-Server](https://github.com/companionintelligence/CI-Server) (this repo) | The "memory" appliance — graph DB, ETL, summarization, prediction, API | The source of truth for personal data |
 | [CI-Hub](https://github.com/companionintelligence/CI-Hub) | App runtime / homeserver (NestJS + Docker Compose + Traefik + an OCI registry client) that hosts CI-Server + 3rd-party apps | Hosts CI-Server as one of many installable apps (marketplace id `ci-memory`) |
-| [CI-Marketplace](https://github.com/companionintelligence/CI-Marketplace) | App catalog: `config.json` + `docker-compose.json` per app, deployed to R2/D1 | Defines and distributes the CI-Server bundle (and sibling apps) to Hubs |
-| [CI-Portal](https://github.com/companionintelligence/CI-Portal) | Cloudflare-hosted proxy & control plane: auth, tenancy, remote access to a user's Hub | Brokers external traffic and identity into the user's CI-Server (public ingress via the Portal Cloudflare tunnel) |
+| CI-Marketplace | App catalog: `config.json` + `docker-compose.json` per app, deployed to R2/D1 | Defines and distributes the CI-Server bundle (and sibling apps) to Hubs |
+| CI-Portal | Cloudflare-hosted proxy & control plane: auth, tenancy, remote access to a user's Hub | Brokers external traffic and identity into the user's CI-Server (public ingress via the Portal Cloudflare tunnel) |
 
 > **CI-Gateway is retired** (repo deleted from the org). Its routing role split: local
 > TLS/routing is the Hub-managed **Traefik** stack (and, for CI-Server development, the
@@ -403,7 +403,7 @@ and the [bulk load runbook](../../backend/apps/api/db/postgres/BULK_LOAD_RUNBOOK
 | Mobile | `frontend/apps/ios`, `frontend/apps/android` | Capacitor shells around the `@ci/fe-web` SPA; native plugins in `frontend/packages/capacitor-*`. `frontend/apps/mobile` is the pointer README left by the iOS/Android split |
 | Capacitor plugins | `frontend/packages/capacitor-local-hub`, `capacitor-speech`, `capacitor-local-llm` | Loopback sidecar + encrypted capture outbox; on-device dictation/synthesis; on-device LiteRT-LM chat with a downloadable, commit-pinned model catalog (Android here — iOS ships the identical JS contract as an in-app Swift plugin; surfaced in Settings → On-device model and the chat page) |
 | Browser ext. | [CI-Browser-Extension](https://github.com/companionintelligence/CI-Browser-Extension) | Talks to `browser-activity` |
-| XR / Spatial | [CI-Spatial](https://github.com/companionintelligence/CI-Spatial), [CI-Spatial-Atlas](https://github.com/companionintelligence/CI-Spatial-Atlas), [CI-Spatial-Web](https://github.com/companionintelligence/CI-Spatial-Web) and siblings | Use `position` + AR relative coordinates; scans arrive as a GLB upload plus one `capture.scan` event |
+| XR / Spatial | [CI-Spatial](https://github.com/companionintelligence/CI-Spatial), [CI-Spatial-Atlas](https://github.com/companionintelligence/CI-Spatial-Atlas), CI-Spatial-Web and siblings | Use `position` + AR relative coordinates; scans arrive as a GLB upload plus one `capture.scan` event |
 | Wearables / IoT | [CI-Pebble](https://github.com/companionintelligence/CI-Pebble), [CI-OMI](https://github.com/companionintelligence/CI-OMI), [CI-Even-Realities](https://github.com/companionintelligence/CI-Even-Realities) | Register in `devices`; readings land on the `/v1/*` ingest lanes (`ci.position`, `ci.events`). The old `sensors`/`measurements` tables were dropped in Feb 2026 |
 | Smart glasses | [CI-Mentra](https://github.com/companionintelligence/CI-Mentra) | Talks to `/memory/{context,recall,turn,write}` (platform `mentra`) with a memory-scoped api key minted by Hub connect as app `ci-mentra` (`memory` scope, `write` capability). Where it registers a device, it uses `device_type: smart_glasses` |
 

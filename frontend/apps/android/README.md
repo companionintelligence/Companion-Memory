@@ -515,7 +515,8 @@ phone through [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) — the r
 [AI Edge Gallery](https://github.com/google-ai-edge/gallery) ships, whose model allowlist and
 `LlmChatModelHelper` this is modelled on. Android implements it in
 `frontend/packages/capacitor-local-llm/android/`; iOS implements the **identical JS contract** in the app
-target (`ios/App/App/LocalLLM/`). Nothing you type leaves the device and it works with no connection.
+target (`ios/App/App/LocalLLM/`). The model runs on the phone and answers with no connection. With **Look things up in
+Memory** on (the default), its tool calls, and the text it passes to them, go to your appliance over `/api/mcp`.
 
 The web layer is `@ci/common`'s `localLlm.ts` (probe / download / load / stream over the runtime
 `window.Capacitor.Plugins.LocalLLM` bridge), `localLlmCatalog.ts` (the model list) and
@@ -631,7 +632,8 @@ the plugin then fetches the intent catalog with `?tier=local` and binds what the
 (`dispatchPolicy.ts`) and publishes it per intent; the phone reads `dispatch.decision` and obeys it.
 Neither Kotlin nor Swift re-derives the policy — `dispatchPolicy.ts` says why ("two copies of a
 security rule are two rules"), and it means a policy change ships with the appliance instead of
-waiting on two app-store releases. Destructive and external intents always queue on-device.
+waiting on two app-store releases. Destructive and external intents are ruled `queue`; the phone does not run them, and it does
+not create an approval card for them.
 
 **A tool's result is bounded before the model sees it.** The appliance answers a tool call with the whole result,
 pretty-printed — 25 hits from `knowledge_search` is ~45 KB — and a small model's context window cannot take that in:

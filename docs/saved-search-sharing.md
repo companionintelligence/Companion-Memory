@@ -6,32 +6,25 @@
 
 ![Saved-search share & edit flow](images/saved-search-flow.svg)
 
-> User-facing docs (with this same set of screenshots): see the **Companion Memory** page
-> at [docs.ci.computer](https://docs.ci.computer/docs/apps-available/first-party-apps/companion-memory-server)
-> (`src/content/docs/apps-available/first-party-apps/companion-memory-server.mdx` in the
-> CI-Docs repo — the older `/docs/first-party-apps/digital-memory-server` slug still 301s
-> there via `public/_redirects`). The
-> screenshots below are captured from the CI-Server Storybook stories via
-> `CI-Docs/scripts/capture-component-screenshots.sh` and committed to both repos so they
-> stay in sync — except the share modal, which is deliberately not committed here (see §3).
+> **Which tree this describes.** What this file says about sharing a link and the consent layer
+> holds in Companion Memory v2026.11.19, v2026.11.26 and `main` (fcb0e9d4). The share modal, the
+> row and the filter editor were re-checked against v2026.11.26 and `main`; the explorer steps and
+> the filter-capture notes were not.
+
+> User-facing docs: see
+> [Install and use Companion Memory](https://docs.ci.computer/docs/companion-memory/install-and-use#sharing-a-saved-search)
+> at docs.ci.computer (`src/content/docs/companion-memory/install-and-use.mdx` in the CI-Docs
+> repo). The screenshots below were captured from this repo's Storybook stories.
 
 ## Screenshots / live UI
 
 All the rendered UI lives as **Storybook** stories under `frontend/apps/web/src/pages/SavedSearchesPage/*.stories.tsx`
-(the reproducible source). To view them live or re-capture screenshots:
+(the reproducible source). To view them live:
 
 ```bash
 yarn workspace @ci/fe-web storybook   # http://localhost:6006
-# Then either browse the "Saved Search" group, or:
-bash ../CI-Docs/scripts/capture-component-screenshots.sh
+# Then browse the "Saved Search" group.
 ```
-
-> **Heads-up (2026-08-19):** the capture script still asks for the story ids
-> `saved-search-card--shared-and-filtered` and `saved-search-card--plain`
-> (`CI-Docs/scripts/capture-component-screenshots.sh:28-29`). `SavedSearch.stories.tsx` is
-> titled `Saved Search/Row` now, so those two ids resolve to nothing — they are
-> `saved-search-row--shared-and-filtered` and `saved-search-row--plain`. The other four
-> lines are still correct. Fix the script before re-capturing.
 
 ---
 
@@ -56,16 +49,19 @@ immediately opens the share modal on it — no trip to the Saved Searches page.
 ### 3. Share modal  ·  story `saved-search-share-modal--link-shared`
 
 > No screenshot here, on purpose: a capture of this story prints the Storybook dev origin into the
-> link and embed fields (`http://localhost:6006/shared/…`, because `shareUrl` in `shareLink.ts`
+> share link (`http://localhost:6006/shared/…`, because `shareUrl` in `shareLink.ts`
 > defaults to the page origin — `getWebOrigin()`, which inside the iOS/Android apps is the
 > Memory server they are paired with, never their own `capacitor://localhost`). Open the
 > story live instead.
 
 - **Visibility** toggle: _Not shared_ / _Link shared_.
 - Turning on **Link shared** mints an unguessable token and shows the **capability link**
-  (`/shared/<token>`), **social** buttons (Email / Message / Facebook / LinkedIn), and an
-  **iframe embed** snippet — each copyable.
-- Turning sharing off, then on again, **rotates** the token (old links die).
+  (`/shared/<token>`) with a copy button, and a **Share via** row: **Email**, **Message** and
+  **QR code**. Anyone opening the link still has to sign in to this Companion.
+- Turning sharing off, then on again, **rotates** the token (old links die). Every
+  `setSavedSearchSharing` call with `isPublic: true` mints a fresh token, so the old link also
+  dies if the mutation is called again while sharing is on. The token is 16 random bytes,
+  written as 32 hex characters.
 
 ### 4–5. Recipient opens the link → read-only viewer  ·  route `/shared/:token`
 
@@ -84,7 +80,7 @@ login (incl. CI-Portal **OIDC**) returns them to the shared link afterward.
 ![Saved-search card](images/saved-search/saved-search-card.jpg)
 
 Each row shows a **“Shared”** badge when public and the **active filter dimensions**
-spelled out (`Who · Where · When · How · Source · Semantic`, from
+spelled out (`Who · Where · When · Activity · How · Direction · Semantic`, from
 `activeFilterDimensions` in `SavedSearch.tsx`) so the captured filters are visible at a
 glance. Buttons: **Edit · Share · Delete** — the Share button and the Shared badge only
 render when the `shared.search` flag is on.
@@ -97,12 +93,14 @@ render when the `shared.search` flag is on.
 
 The Edit modal now has a **Filters** section (below Tags) with a full editor:
 
-| Dimension            | Control                                   |
-| -------------------- | ----------------------------------------- |
-| Who / Where / How / Source | removable chips + free-text add     |
-| When                 | From / To date pickers                    |
-| Sort                 | preset dropdown (Newest, Name A–Z, …)     |
-| Located only / Semantic | toggles                                |
+| Dimension               | Control                                            |
+| ----------------------- | -------------------------------------------------- |
+| Who / Where             | removable chips of name patterns, with suggestions |
+| How / Activity          | removable chips picked from values in your data    |
+| Direction (with Who)    | sent to or received from that person               |
+| When                    | From / To date pickers                             |
+| Sort                    | preset dropdown (Newest, Name A–Z, …)              |
+| Located only / Semantic | toggles                                            |
 
 Editing here keeps the saved search in sync everywhere it runs — the explorer restore
 **and** a shared link.
@@ -183,10 +181,9 @@ What that buys, concretely:
 - **An expiry.** `share_expires_at`, enforced *in SQL* inside `findByShareToken`, so a
   lapsed link is indistinguishable from an unknown one — there is no branch that could
   report which it was.
-- **Per-reader revocation that sticks.** A grant the owner revoked is a **standing denial**,
-  not a gap the next read mints a replacement into. Without that rule "revoke Dana" would
-  last exactly until Dana hit refresh. A `superseded` grant is excluded — that reason marks
-  a row replaced by `GrantService.supersede`, which leaves a live successor.
+- **Per-reader revocation that sticks.** A grant the owner revoked (the **Revoke** button
+  under *Who can ask me what*) is a **standing denial**, not a gap the next read mints a
+  replacement into. Without that rule "revoke Dana" would last exactly until Dana hit refresh.
 - **The capture-at-consent-time rule.** The ceiling is stamped on the reader's grant when it
   is minted and then combined with the share's live ceiling by `narrowestRung`, never
   replaced by it. Read only the live value and an owner who clears the share posture makes
@@ -204,8 +201,29 @@ order to be refused. (Same rule as `PEER_ASK_PENDING` on the federated ask path.
 
 **Not in this change:** a `review`-mode share (first open needs the owner's approval) and
 the UI for setting a ceiling or an expiry. `setSavedSearchSharing` accepts `maxDisclosure`
-and `expiresAt` today; `ShareSavedSearchModal` does not send them yet, so every share
-created through the product still has the pre-existing posture.
+and `expiresAt` today; `ShareSavedSearchModal` sends only `{ id, isPublic }`, so a share made
+in the app has **no ceiling and no expiry**. Only a direct GraphQL call sets either.
+
+### What the owner sees, and what a share does not do
+
+- **Readers must be signed in on your server.** The first read by each reader creates one
+  standing grant (mode `auto`, query type `saved_search`, bound to that one saved search).
+  It is listed under **Who can ask me what** like any other grant. Its row is labelled
+  `saved_search · all classes` and does not name the saved search.
+- **Every read by someone else is written down.** Each time the search runs for a reader,
+  including for a further page, one `auto_answered` row is added to `ci.ask_audit` with no
+  ask id. It shows under **What I've shared**, where the row reads "Asked about:
+  saved_search". The owner's own previews of their link are not recorded.
+- **To cut one person off, revoke their grant.** Turning sharing off ends every link at once.
+- **Editing the saved search changes what every existing link returns.** The filters are read
+  from the stored saved search on each read, so an edit applies to links already handed out.
+  A rolling date range (a preset such as "last 30 days") moves with the clock. The viewer
+  chooses only sort order and paging; a ceiling below `full` stops paging past the first
+  window.
+- **There is no rate limit of its own.** The share path has no limiter, unlike the ask
+  routes.
+- **`ENABLE_SHARED_SEARCH=false`** (the `shared.search` flag, on by default) makes every
+  token resolve to nothing, the same as an unknown token.
 
 ### Where the code lives
 
@@ -236,3 +254,5 @@ created through the product still has the pre-existing posture.
 - Frontend (vitest): the pure builders — `shareLink`, `savedSearchFilters` (capture),
   `savedSearchFiltersEdit` (edit transforms).
 - Stories double as render smoke-tests for the new UI.
+
+<!-- sources: re-verified against memory-rel (v2026.11.26) and memory (main fcb0e9d4): backend/apps/api/src/domains/asks/services/SharedSearchConsentService.ts (authorize, mint, recordRead), domains/asks/searchCeiling.ts (SHARE_DISCLOSURE), domains/graphql/resolvers/SearchResolver.ts (search with shareToken, runSharedSearch, shared.search gate), domains/graphql/resolvers/SavedSearchResolver.ts (setSavedSearchSharing), domains/files/services/SavedSearchService.ts (setSharing, findByShareToken); frontend/apps/web/src/pages/SavedSearchesPage/ShareSavedSearchModal.tsx (handleSetSharing), pages/AsksPage/AsksPage.tsx and askBinding.ts (grantLabel), DisclosureHistory.tsx; config/default.json and custom-environment-variables.json (shared.search); memory-rel: pages/SavedSearchesPage/SavedSearch.tsx (activeFilterDimensions, row actions) and SavedSearchFiltersEditor.tsx -->

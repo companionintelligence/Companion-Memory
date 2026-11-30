@@ -25,6 +25,11 @@
 > (not 2), so the web process registers **40**. The reconciliation *argument*
 > below still holds; the arithmetic in it does not.
 >
+> **Δ 2026-11-27.** The figures in the paragraph above have moved again. In
+> Companion Memory v2026.11.26 and on `main` (fcb0e9d4) there are **63** non-test
+> `@Cron` methods and **17** carry `role: 'worker'`, so a web-only process
+> registers **46**. The current list is in [`jobs-system.md`](jobs-system.md).
+>
 > For the pg-boss half of the jobs system — queues, the worker loop, dead
 > letters — see [`runbooks/jobs-system-review-2026-08.md`](runbooks/jobs-system-review-2026-08.md).
 

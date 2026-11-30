@@ -55,7 +55,7 @@ does not import `@ci/be-api` or NestJS at all any more.
 |---|---|
 | From a checkout | `yarn workspace @ci/cli dev <args>` (tsx, no build) |
 | Built here | `yarn workspace @ci/cli build` → `backend/apps/cli/dist/ci.cjs` |
-| Installed | `ci <args>` — `npm i -g @ci/cli` |
+| Installed | `ci <args>`, from a copy of the built bundle. No workflow in this repository publishes `@ci/cli` to npm |
 
 `build` bundles to **one file** with tsup, `commander` included, so
 `dist/ci.cjs` requires nothing but Node's own built-ins and runs anywhere
@@ -453,7 +453,7 @@ Headless authentication and credential persistence in `~/.config/ci/credentials.
 
 Operates the HBPE behavioral model and LoRA training pipeline over GraphQL (`ForecastResolver`):
 
-- `ci train run`: triggers `triggerHbpe`, enqueuing `hbpe-scheduled` (`fn:nightly:<userId>:manual`) on `hbpe-service` (which automatically executes cold-start `bootstrap` training when no checkpoint exists or the 6-step nightly pipeline + `hbpe-lora-train`).
+- `ci train run`: triggers `triggerHbpe`, which queues function `nightly` for target `hbpe` on the `py-fn-hbpe` queue (singleton key `fn:nightly:<userId>:manual`). `hbpe-service` runs the nightly pipeline, which trains the transformer if no usable model exists. The command's own printed text still names an `hbpe-scheduled` job.
 - `ci train calibration [--limit <n>]`: queries `predictionCalibration(limit)` and renders walk-forward Brier score, Expected Calibration Error (ECE), L0 Top-1 / L1 Top-3 accuracy, coverage, and drift flags.
 - `ci train rebuild-places`: triggers `rebuildPlaces` to re-cluster stay points and recompute recency-decayed Markov transition probabilities.
 
@@ -479,6 +479,11 @@ Provides end-to-end auditability over entity evolution, the enrichment ledger, d
 - `ci audit jobs`: displays pg-boss job counts (pending, active, retry, failed, dead-lettered, completed, cancelled), each queue with its live jobs and retry policy, and every cron schedule with its last run, last success, and state (`GET /jobs/dashboard`).
 
 ---
+
+### `fleet`
+
+`ci fleet` is a developer tool. It lets coding agents that share a checkout record their worktree and claimed files in a local
+state file (`~/.ci/fleet.json` by default). Using Companion Memory does not need it.
 
 ## Peers, grants and asks — the memory surface (GraphQL)
 

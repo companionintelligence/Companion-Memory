@@ -99,13 +99,18 @@ const CLASS_TYPE_HINTS: Readonly<Record<string, readonly string[]>> = {
  * This is the run-as-owner executor: the query executes as
  * `{ userId: responderUserId }`, mirroring how `SearchResolver.runSharedSearch`
  * runs a shared search as its owner. The ask query is asker-supplied (hostile),
- * so ONLY its text (keyword mode — no embedding side effects) and an optional
- * known data-class → entity-type filter are honored; nothing else from the asker
- * reaches search.
+ * so only its text, its query type (which can only turn a topic into a required
+ * name) and a known data class (an entity-type filter) shape the lookup. The
+ * text is matched by `SearchService.searchPrompt`, which is full-text and
+ * computes no embedding. A photo or media ask from a tier allowed to learn
+ * places may be answered by the named-place lookup instead (see
+ * `photosAtNamedPlace` below).
  *
- * Phase 0 returns the raw scoped identifiers for the owner's preview / dogfood.
- * The disclosure filter that turns these into a synthesized, redactable answer
- * for the asker — and the actual cross-person delivery — is Phase 1+.
+ * This service returns scoped identifiers ({@link executeWithMeta} adds the
+ * match total and whether the set was capped), not an answer. Its callers,
+ * `AskResolver.disclose` and `PeerAskService`, build the answer in its form and
+ * clamp it to the tier and grant ceilings; `disclose` also applies the owner's
+ * redactions.
  *
  * ═══ WHY THIS DOES NOT USE `search({ mode: 'keyword' })` ═══
  *

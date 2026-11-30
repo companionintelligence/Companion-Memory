@@ -1411,11 +1411,12 @@ export const ConfigSchema = z.object({
   // peer-discovery API base (handle → Companion endpoint + issuer). Empty
   // disables directory lookups (PeerDirectoryService), which nothing calls yet;
   // it does not affect outbound asks. Those post to the endpoint stored on the
-  // caller's peer link, and need the `ask` flag, an active link, `handle` (a
-  // receiver refuses an empty askerHandle), and a Portal token for the peer or
-  // `signingKeyJwk` (only the box's administrator may send with the key alone).
-  // Inbound peer asks need the `ask` flag plus `audience` (Portal-token asks) or
-  // `memoryEndpoint` (signed did:keri:D<x> or did:key asks).
+  // caller's peer link, need the `ask` flag and an active link, and are signed
+  // with the sender's own key (PeerIdentityService); a Portal token for the
+  // peer is optional.
+  // Inbound peer asks need the `ask` flag. A signed did:keri:D<x> or did:key ask
+  // needs `memoryEndpoint`; a Portal-token ask needs `audience`, and a signed one
+  // (required while `requireHttpSignature` is on) needs `memoryEndpoint` too.
   peers: z.object({
     directoryUrl: z.string().optional(),
     /**
@@ -1427,14 +1428,14 @@ export const ConfigSchema = z.object({
      */
     memoryEndpoint: z.string().optional(),
     /**
-     * The handle this box sends as `askerHandle` on its outbound asks; a receiver refuses an empty
-     * one. Memory does not register it in the CI-Portal directory or check it against the Portal's
-     * handle rules.
+     * The handle this box sends as `askerHandle` on its outbound asks. Empty, the sender's own
+     * name is sent, else `companion` (`OutboundAskService.askerHandle`). Memory does not register
+     * it in the CI-Portal directory or check it against the Portal's handle rules.
      */
     handle: z.string().optional(),
     /**
      * The audience value CI-Portal mints into tokens addressed to THIS box.
-     * Required for the inbound peer surface: without it a token issued for any
+     * Required for inbound Portal-token requests: without it a token issued for any
      * first-party client would be accepted here, so a token minted for another
      * Companion could be replayed against this one.
      */
@@ -1457,10 +1458,9 @@ export const ConfigSchema = z.object({
     /**
      * This box's Ed25519 signing key, as a PRIVATE JWK (JSON string or object).
      *
-     * Absent means this box does not sign; outbound asks go unsigned and a peer
-     * with `requireHttpSignature` on will refuse them. An unusable value
-     * degrades to the same thing rather than failing startup -- see
-     * `PeerSignatureService.signingKey`.
+     * Signs Trust Task responses. Outbound asks are signed with the sender's own
+     * key (`PeerIdentityService`), not with this one. Absent or unusable, Trust
+     * Tasks stay closed (`TrustTasksService`) rather than startup failing.
      *
      * Generate one with:
      *   node -e "const {generateKeyPairSync}=require('node:crypto');
@@ -1944,8 +1944,8 @@ if (parsed.peers.allowCgnatEndpoints) {
  * token alone then authenticates an ask from a peer whose link records no key
  * (a link that records one always needs a signature, see `PeerAskController`), so a leaked token works for its whole
  * lifetime and replay is not detected; only a signature binds the token to one
- * request. The default stays off for interoperability with peers that do not
- * sign yet, so this is surfaced rather than refused.
+ * request. An operator may turn the requirement off for interoperability with
+ * peers that do not sign yet, so this is surfaced rather than refused.
  */
 export function acceptsUnsignedPeerAsks(
   peers: { audience?: string; requireHttpSignature?: boolean } = parsed.peers,

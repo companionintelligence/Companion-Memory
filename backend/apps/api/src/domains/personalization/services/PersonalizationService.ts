@@ -46,6 +46,18 @@ const PLANNING_ACTION_KINDS = new Set<PersonalizationActionKind>([
  * block done) still asks for confirmation in the default trust mode; only
  * hands_off's lower threshold (0.7) auto-applies it.
  *
+ * "Lower" is true of this bar only. Outside `task_complete`, `schedule_accept`
+ * and the graph connection kinds, the defaults in `configuration.ts` run the
+ * other way: balanced is 0.55 and hands_off 0.7, so a balanced profile
+ * auto-applies at a lower confidence than a hands_off one. Within `decide`,
+ * what hands_off adds is the lower `task_complete` bar and auto-applying graph
+ * connections and schedule acceptance, both of which balanced always sends to
+ * review. Tool calls are gated separately
+ * (`PendingActionService.trustForToolCall`): there the hands_off dial also lets
+ * flagged intents run unasked, including ones that remove data or reach outside
+ * the appliance. An installed app's flagged intents can still be queued
+ * (`resolveToolGate`).
+ *
  * `autoPromoteThresholdBalanced` was lowered from 0.85 to 0.55 for the
  * reflection-answer use case (see its schema comment) — completing a task is
  * a different, less reversible action than writing an inferred answer, so it

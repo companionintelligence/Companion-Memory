@@ -81,8 +81,8 @@ export class PeerAskController {
     const identity = await this.authenticate(authorization, request);
     const channel = await this.assertSignature(request, identity);
 
-    // Rate-limit on the verified peer identity, BEFORE the peer-link lookup, so
-    // an unlinked caller cannot hammer the endpoint for free.
+    // Rate-limit on the verified peer identity, after `assertSignature` (which
+    // reads the peer's links) and before the body is parsed and the ask handled.
     await this.rateLimitService.consume(identity);
 
     // As TrustTasksController does, the ask is read from the exact bytes a
@@ -224,7 +224,8 @@ export class PeerAskController {
    * replay is not detected. An unsigned request from a peer whose link DOES
    * record a key is refused whatever the flag says. With the flag on, every
    * request has to carry a valid signature, keyless links included.
-   * The boot-time warning in `configuration.ts` reports the default state.
+   * The boot-time warning in `configuration.ts` is printed only when the
+   * requirement is off and `peers.audience` is set.
    *
    * Making the KEY the primary identity (and the Portal token an optional
    * attestation, per UMA's FLOW.md) is the follow-up; it needs the thumbprint
@@ -260,8 +261,8 @@ export class PeerAskController {
     // Not required and not offered: nothing to check, UNLESS the owner has
     // recorded a key for this peer. A box that has not yet turned the
     // requirement on must keep talking to peers that cannot sign, but a peer
-    // whose key is on its link can, and `PeerAskClient` signs every call once
-    // a key is configured. An unsigned request naming that peer is therefore
+    // whose key is on its link can, and `PeerAskClient` signs every call it has
+    // a key for. An unsigned request naming that peer is therefore
     // a bearer token without the key behind it: refusing it here is what stops
     // a leaked or replayed token from asking as a peer that signs, while the
     // box-wide switch is still off for the peers that do not.

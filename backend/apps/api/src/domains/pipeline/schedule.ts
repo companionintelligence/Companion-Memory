@@ -107,10 +107,12 @@ const DAYS = 24 * HOURS;
  *    user-visible within a day and none of it costs money, so it goes where it
  *    disturbs nobody.
  *  - **WEEKLY, windowed, CAPPED** (`enrich.position_reverse`, `enrich.geocode`,
- *    `enrich.event_reverse`, `enrich.unfurl`). Everything that egresses to a
- *    metered provider. This list is prose and {@link meteredStageIds} is the
- *    executable form; `schedule.spec.ts` asserts the weekly tier and the metered
- *    set are the SAME set, so a fifth arrives in both or in neither.
+ *    `enrich.event_reverse`) **and `enrich.unfurl`, which is windowed and capped
+ *    but DAILY** (`minInterval` is one day; see its entry below). Together these
+ *    four are everything that egresses to a metered provider. This list is
+ *    prose and {@link meteredStageIds} is the executable form;
+ *    `schedule.spec.ts` asserts every metered stage is in the enrichment window,
+ *    capped, and run no more often than weekly (daily for `enrich.unfurl`).
  *
  * ── Batch affinity: why nightly beats continuous for the linkers ───────────
  *
@@ -133,8 +135,9 @@ const DAYS = 24 * HOURS;
  * request as "never", and answering it needs the stage to be startable by a
  * timer again. The cost discipline does not go away, it moves and gets stricter:
  * weekly instead of every five minutes, confined to the enrichment window,
- * capped per sweep, and all three enforced by {@link assertStageSchedules}
- * rather than by a comment.
+ * capped per sweep. Code holds all three, not a comment:
+ * {@link assertStageSchedules} enforces the window and the cap at module load,
+ * and `schedule.spec.ts` pins the interval.
  */
 export const STAGE_SCHEDULES: Record<StageId, StageSchedule> = {
   /**

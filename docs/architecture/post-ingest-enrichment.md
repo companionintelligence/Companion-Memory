@@ -5,8 +5,8 @@
 > 2026-08-17 as [#2032](https://github.com/companionintelligence/CI-Server/pull/2032).
 > Thicker daily metrics (#53 leftovers) is a sibling plan:
 > [thicker-daily-metrics.md](thicker-daily-metrics.md).
-> Tracker: [CI-Engineering #51](https://github.com/companionintelligence/CI-Engineering/issues/51)
-> · epic [#49](https://github.com/companionintelligence/CI-Engineering/issues/49)
+> Tracker: CI-Engineering #51
+> · epic CI-Engineering #49
 >
 > Grounded against `feat/derivation-engines` (`f5031185e`) on 2026-08-17.
 > §2 ("What exists today") therefore describes the tree **before** this plan

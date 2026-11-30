@@ -1,20 +1,32 @@
 # Portable Web Spaces (PWS)
 
-> **Status (2026-11-16): a tested library behind a flag that is off by default.** `backend/apps/api/src/domains/pws/`
+> **Status (2026-11-27): a tested library, and a route behind a flag that is off by default.**
+> `backend/apps/api/src/domains/pws/`
 > implements the W3C Credentials Community Group's
 > [Portable Web Spaces](https://w3c-ccg.github.io/portable-web-spaces-spec/) storage API (draft v0.5,
 > formerly Wallet Attached Storage) and its
 > [Authorization Profile](https://w3c-ccg.github.io/portable-web-spaces-spec/authz-profile/) (v0.1). Since
-> Companion-Memory#3439 (merged 2026-11-12, not yet in a release) `PwsModule` is registered with Nest:
-> `/pws/*` answers `404` unless `pws.storage` (`ENABLE_PWS_STORAGE`, default false) is on, and then serves
-> the handler over the in-memory store, so it writes **no database rows** and keeps nothing across a
-> restart. Do not turn it on until its security review is done. Nothing else in `src` calls the module.
+> Companion-Memory#3439 (merged 2026-11-12) `PwsModule` is registered with Nest, in releases from v2026.11.19
+> on: `/pws/*` answers `404` unless `pws.storage` (`ENABLE_PWS_STORAGE`, default false) is on, and then
+> serves the handler over one in-memory store that every caller shares, so it writes **no database rows** and
+> keeps nothing across a restart. Do not turn it on until its security review is done. Nothing else in `src`
+> calls the module. Two limits apply while it is on:
+>
+> - **No sign-in of Memory's own.** A request is authorized by its signature alone, so anyone who can sign
+>   with a `did:key` can create a Space. Nothing limits storage per person.
+> - **The store is capped for the whole process, not per person.** Since v2026.11.26 it refuses writes with
+>   `507` once it holds 256 MiB of Resource bytes or 100,000 records (Spaces, Collections, Resources and
+>   policies together). A request body is limited to 25 MiB.
+>
 > Against the Interop Alliance's conformance suite it passes 203 of 305
-> checks (55 fail, 47 are skipped). Every failure traces to a feature that is not built (Encrypted
+> checks (55 fail, 47 are skipped) in one run on 2026-11-06, against the development server in
+> `scripts/pws-dev-server.ts` and not against the `/pws` route. Every failure traces to a feature that is
+> not built (Encrypted
 > Collections, pluggable backends and quotas, export/import, `Ed25519Signature2020`); for 17 of them the
 > suite's setup creates an Encrypted Collection first, so the checks never ran. The suite calls that
 > `conformant: false`, and so does this document. The reverse direction (this code's client against
 > `web-spaces-server`) was **not run**. See [Interoperability evidence](#interoperability-evidence).
+<!-- sources: memory-rel:backend/apps/api/src/application.ts:168; memory-rel:backend/apps/api/config/default.json:280; memory-rel:backend/apps/api/src/domains/pws/PwsController.ts:17,80-124; memory-rel:backend/apps/api/src/domains/pws/store.ts:90-110,139-147,222-231; memory-rel:backend/apps/api/src/domains/pws/problems.ts:37 -->
 
 ## What PWS is, in one paragraph
 
@@ -39,7 +51,7 @@ interoperable, and this module must not pretend otherwise.
 | Identifier | `did:keri:D<x>`, Companion Memory's **own convention**, not CESR (`peers/sovereignKeyId.ts`), or, since Companion-Memory#3388, `did:key:z6Mk…` (`peers/didKeyId.ts`) | `did:key` (Ed25519 Multikey); `did:keri` is **refused** |
 | Authority | grant rows in the database (consent ladder, ceilings, `revoked_at`) | zCaps: signed, delegatable, attenuated by target, action and `expires` |
 | Proof | RFC 9421 HTTP message signature | Cavage draft-12 HTTP Signature + `Digest`, `eddsa-jcs-2022` delegation proofs |
-| Revocation | `revoked_at` on the grant | expiry, a key leaving the signer's DID document, and a hook (`isRevoked`); no endpoint yet |
+| Revocation | `revoked_at` on the grant | expiry, a key leaving the signer's DID document, and a hook (`isRevoked`) that the `/pws` route never supplies; no endpoint yet |
 | Interoperable with an outside implementation | No, and says so in its source | Primitives pinned to published vectors; headers, signatures and delegation proofs reproduce the reference stack's byte for byte; 203 of 305 conformance checks pass (see below) |
 
 The Hub froze its in-tree KERI module on 2026-10-30 (`packages/common/src/keri/FROZEN.md` in
@@ -170,7 +182,8 @@ A delegated capability travels in the same header as `zcap capability="<base64ur
    specification's text allows the Space URL "rather than the Collection container URL, the Collection
    Metadata URL, or a Resource URL", so it excludes the Collection URL by name. The conformance suite and the
    reference server accept it, and this implementation follows them. That widens the controller-only rule:
-   the holder of a Collection-scoped write grant can rewrite that Collection's settings. It belongs in the
+   the holder of a Collection-scoped write grant can rewrite that Collection's settings, and a write
+   capability for a Collection also covers that Collection's `/policy` path. It belongs in the
    Hub security review. The specification links to a section `#the-container-rule` five times, and that
    section does not exist in `spec.md` at 2026-10-30 (it went when the authorization profile was extracted).
 2. **Deleting a Space that is absent is `404`, not the specification's idempotent `204`.** There is no
@@ -274,7 +287,10 @@ A delegated capability travels in the same header as `zcap capability="<base64ur
   replayed until `expires` plus the clock-skew allowance (300 s by default), and a replayed `POST` creates
   another object. `If-Match` and `If-None-Match` do not prevent it: the signature does not cover them, so a
   replayer can drop them, and `POST` ignores them. Keep `expires` short. `did:key` never rotates, so a stolen
-  key cannot be withdrawn, only outlived (short `expires`, then `did:webvh`). One DID reused across Spaces
+  key cannot be withdrawn. For a delegate's key, a short `expires` on the capability limits the damage. For a
+  Space's controller key it does not: the controller can update the Space and name any acceptable controller,
+  so whoever holds that key can move the Space to a key of their own, after which the original key controls
+  nothing in it. `did:webvh` controllers are not built. One DID reused across Spaces
   links them. Nothing is encrypted: whoever runs the server can read every Resource and all metadata, and
   `createdBy` and `writerId` are plaintext metadata. `generator` is an unverified assertion by the
   controller. The timing of the authorization path was not measured. The whole authorization path runs
@@ -368,13 +384,13 @@ Collection to run at all.
    it; the forward one is done (the table above). Each specification-versus-suite choice is recorded in
    *Decisions*.
 2. A TypeORM `PwsStore` with serializable transactions, Resource bytes in the existing object store, a
-   migration, and quotas.
+   migration, and per-person quotas (today there is only the process-wide ceiling on the in-memory store).
 3. A `PwsModule` and controller on the handler (`nodeListener` is the model), registered behind a feature
    flag that defaults off, like `solid.protocol`; Hub security review before any route. The module, its
    controller and the flag (`pws.storage`) landed in Companion-Memory#3439, over the in-memory store, and
    Companion-Memory#3442 rewrote that controller: among other changes it reads the raw body itself, up to
-   25 MiB, and the shared body parser skips `/pws`. Neither pull request records a review, so the Hub
-   security review is still to do.
+   25 MiB, and the shared body parser skips `/pws`. Both are in releases from v2026.11.19 on. Neither pull
+   request records a review, so the Hub security review is still to do.
 4. Consent grants issued as zCaps and revoked through `isRevoked`.
 5. Export and import of a user's data to and from a Space, once the Space Archive Format
    ([spec PR #92](https://github.com/w3c-ccg/portable-web-spaces-spec/pull/92)) settles; `domains/portability`
@@ -393,5 +409,5 @@ Collection to run at all.
 - ZCAP: [zcap-spec](https://github.com/w3c-ccg/zcap-spec); [HTTP Signatures draft-cavage-12](https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12)
 - W3C [Data Integrity EdDSA Cryptosuites](https://www.w3.org/TR/vc-di-eddsa/), [did:key](https://w3c-ccg.github.io/did-key-spec/)
 - [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) (JCS), [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) (Ed25519), [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) (problem details)
-- ADR-0013, KERI and ToIP, and [ADR-0019](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0019-portable-web-spaces-alongside-keri.md)
+- ADR-0013, KERI and ToIP, and ADR-0019 (CI-Engineering)
 - [`vtc.md`](vtc.md): the sibling module that takes the same stance towards the KERI code

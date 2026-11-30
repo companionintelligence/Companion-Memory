@@ -423,17 +423,26 @@ Class-level `JwtOrApiKeyAuthGuard` (`:42`) + `@RequireScopes('intents')` (`:43`)
 
 ---
 
-## Model tier routing — `model-routing` · `domains/model-routing/controllers/ModelRoutingController.ts:27`
+## Model tier routing — `model-routing` · `domains/model-routing/controllers/ModelRoutingController.ts:123`
 
-Class-level `JwtOrApiKeyAuthGuard`. Answers "which tier should I run this task
-on?" — **on-device** or **private cloud** — so an agent (CI-Hermes, CI-OpenClaw,
-a client) can ask before the call instead of unconditionally escalating to a
-third-party API. It **decides**, it does not execute: nothing here runs a model.
+Class-level `JwtOrApiKeyAuthGuard`. `tiers` and `plan` answer "which tier should I
+run this task on?" — **on-device** or **private cloud** — so an agent (CI-Hermes,
+CI-OpenClaw, a client) can ask before the call instead of unconditionally
+escalating to a third-party API. They **decide**, they do not execute: neither runs
+a model. `decide`, `rank` and `ingress` are decision calls that can run the local
+embedder. `rank` can also call the HBPE sidecar reranker. With
+`DECISION_GENERATIVE_HANDOFF=true` (off by default), `decide` and `rank` can also
+ask the chat model through the inference backend. The POSTs require capability
+`read`: they only compute.
 
-| Verb | Path                       | Handler            | Purpose                                                                                                                                                                                                                                                                                                                                       |
-| ---- | -------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET  | `/model-routing/tiers` | `getTiers` (`:32`) | The static `TierProfile[]` (on-device vs private-cloud).                                                                                                                                                                                                                                                                                      |
-| POST | `/model-routing/plan`  | `plan` (`:38`)     | Body is zod-validated and **stripped** of unknown keys: `estimatedInputTokens`, `reasoningLevel` (`light`/`moderate`/`deep`), `toolDepth`, `requiresLargeContext`, `localOnly`, `cloudAvailable`, `forceTier` (`on_device`/`private_cloud`) — all optional. Returns a `RoutingDecision`. Invalid body → **400** with the joined zod messages. |
+| Verb | Path                     | Handler                 | Purpose                                                                                                                                                                                                                                                                                                                                                                |
+| ---- | ------------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET  | `/model-routing/tiers`   | `getTiers` (`:132`)     | The static `TierProfile[]` (on-device vs private-cloud).                                                                                                                                                                                                                                                                                                               |
+| POST | `/model-routing/plan`    | `plan` (`:141`)         | Body is zod-validated and **stripped** of unknown keys: `estimatedInputTokens`, `reasoningLevel` (`light`/`moderate`/`deep`), `toolDepth`, `requiresLargeContext`, `onDeviceContextTokens`, `localOnly`, `cloudAvailable`, `forceTier` (`on_device`/`private_cloud`) — all optional. Returns a `RoutingDecision`. Invalid body → **400** with the joined zod messages. |
+| POST | `/model-routing/decide`  | `decide` (`:157`)       | A yes/no (`noul`), pick-one (`choice`) or weighted-criteria (`score`) decision about `state`, selected by `primitive`. May run the embedder, and the chat model when the handoff is on.                                                                                                                                                                                |
+| POST | `/model-routing/rank`    | `rank` (`:203`)         | Ranks `candidates` (`id`, `text`) against `query`; optional `topK`. May run the embedder, the HBPE sidecar reranker, and the chat model when the handoff is on.                                                                                                                                                                                                        |
+| GET  | `/model-routing/arena`   | `getArena` (`:222`)     | `{ size }` of the in-memory cache of candidate embeddings. Runs no model.                                                                                                                                                                                                                                                                                              |
+| POST | `/model-routing/ingress` | `scoreIngress` (`:232`) | Scores whether `text` looks like a commitment. Asks the HBPE sidecar (`/decision/ingress`) first and falls back to the embedder.                                                                                                                                                                                                                                       |
 
 ## Account deletion (privacy) — `users/me` · `domains/privacy/controllers/PrivacyController.ts:31`
 

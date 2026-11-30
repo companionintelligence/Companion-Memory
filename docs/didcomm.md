@@ -1,19 +1,23 @@
 # DIDComm Messaging v2.1
 
-> **Status (2026-11-16): a tested library behind a flag that is off by default.** `backend/apps/api/src/domains/didcomm/`
-> packs and unpacks [DIDComm Messaging v2.1](https://identity.foundation/didcomm-messaging/spec/)
+> **Status (2026-11-27): a tested library, and four routes behind a flag that is off by default.**
+> `backend/apps/api/src/domains/didcomm/` packs and unpacks
+> [DIDComm Messaging v2.1](https://identity.foundation/didcomm-messaging/spec/)
 > envelopes (authcrypt, anoncrypt, signed, and the combinations), routes them through mediators, and
 > speaks the small protocols DIDComm itself defines. Since Companion-Memory#3439, #3442 and #3443 (merged
-> 2026-11-12 and 2026-11-13 UTC, not yet in a release) `DidcommModule` is registered with Nest:
-> `GET /didcomm/did`, `POST /didcomm/oob`, `POST /didcomm/oob/parse` and `POST /didcomm/message` answer
-> `404` unless `didcomm.messaging` (`ENABLE_DIDCOMM_MESSAGING`, default false) is on.
-> Do not turn it on until its security review is done. With it on they use
+> 2026-11-12 and 2026-11-13 UTC) `DidcommModule` is registered with Nest. The routes are in releases from
+> v2026.11.19 on. `GET /didcomm/did`, `POST /didcomm/oob`, `POST /didcomm/oob/parse` and
+> `POST /didcomm/message` answer `404` unless `didcomm.messaging`
+> (`ENABLE_DIDCOMM_MESSAGING`, default false) is on. Beyond that flag the routes have no sign-in
+> of their own. Do not turn it on until its security review is done. With it on they use
 > a `did:peer` identity the process generates at first use, an in-memory replay guard, and a resolver for
 > `did:key` and `did:peer` only. The module writes **no database rows** and makes **no network request**,
-> and nothing else in the API calls it. [What is not built](#what-is-not-built) lists the rest and
+> and nothing else in the API calls it. [What the routes do today](#what-the-routes-do-today) says what
+> a request reaches, [What is not built](#what-is-not-built) lists the rest and
 > [How it is meant to be wired](#how-it-is-meant-to-be-wired) says what connecting it takes.
 > The decision and its history are in
-> [ADR-0018](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0018-didcomm-messaging-alongside-keri.md).
+> ADR-0018 (CI-Engineering).
+<!-- sources: memory-rel:backend/apps/api/src/application.ts:171; memory-rel:backend/apps/api/config/default.json:283; memory-rel:backend/apps/api/src/domains/didcomm/DidcommController.ts:28-174 -->
 
 ## Why it sits next to the KERI design and not on top of it
 
@@ -22,7 +26,7 @@ DIDComm and KERI answer different questions, and the code keeps them apart.
 | | Identifiers and keys | Messages |
 |---|---|---|
 | Question | Who is this, and which keys are theirs? | How do I send them something only they can read, and how do they know it came from me? |
-| KERI / ToIP ([ADR-0013](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0013-keri-toip-decentralized-identity-and-trust-graphs.md)) | Autonomic identifiers, key event logs, pre-rotation. **Design only**: the Hub froze its KERI module on 2026-10-30, and `did:keri:D<x>` here (`peers/sovereignKeyId.ts`) is this service's own spelling of an Ed25519 key, not CESR | Not its job. Peer asks are HTTPS with RFC 9421 signatures |
+| KERI / ToIP (ADR-0013, CI-Engineering) | Autonomic identifiers, key event logs, pre-rotation. **Design only**: the Hub froze its KERI module on 2026-10-30, and `did:keri:D<x>` here (`peers/sovereignKeyId.ts`) is this service's own spelling of an Ed25519 key, not CESR | Not its job. Peer asks are HTTPS with RFC 9421 signatures |
 | This domain | `did:key`, `did:peer:2`, `did:web` resolved from the DID alone or through an injected fetch; **`did:keri` is refused** | Authcrypt and anoncrypt envelopes, signed messages, mediator routing, threads, trust-ping, discover-features, problem reports, out-of-band invitations |
 
 DIDComm never looks at a key event log. It asks a `DidResolver` for the DID document and uses the keys
@@ -164,11 +168,36 @@ const { message, metadata } = await unpack(packed, { resolver, secrets, require:
 | A body that is not a JSON object, an `id` outside printable ASCII, a message already past its `expires_time` and a `from_prior` without `iat` are **refused**, although the reference implementation will pack all four | DIDComm defines the body as an object; the rest are this domain's bounds. Five rows of the interop run pin this strictness |
 | ES256K signatures are written in low-S form (`s` ≤ n/2); either form is accepted | OpenSSL writes `s` or `n - s` at random, and the Rust reference implementation refuses the high form, as libsecp256k1 does. Found by running this domain against it |
 
+## What the routes do today
+
+Everything in this section holds from v2026.11.19 through v2026.11.26, with `didcomm.messaging` on.
+
+- **A throw-away identity.** One `did:peer:2` is generated the first time a route needs it. Its service
+  endpoint is `https://localhost/didcomm/message`, so no remote peer can reach it, and the DID, its keys and
+  the replay memory are new after every restart. An invitation from `POST /didcomm/oob` names this DID.
+- **A resolver with no options.** `did:key` and `did:peer` resolve; `did:web` is off. `did:keri` is refused
+  when a DID is resolved, but `POST /didcomm/oob/parse` resolves nothing, so it reports an invitation from a
+  `did:keri` sender as valid.
+- **`POST /didcomm/message` answers `201` even when it fails** to take a message. A failure is `{ handled: false, error }`, and
+  `error` is the thrown message. A decryption failure is the library's one coarse error, but a replay
+  (`this message was already received`) and a message encrypted to another DID come back as written, so the
+  uniform-error rule under *What it decides* describes the decrypt step and not what this route hides.
+- **What a request reaches.** `receive` unpacks the envelope, applies the replay guard to authenticated
+  senders only (an anoncrypt message is not replay-checked), and runs the built-in handlers. Only a
+  trust-ping request or a discover-features query from a proven sender produces a reply. The reply is packed
+  authcrypt to the sender, and its delivery is worked out and then dropped: the packed reply comes back in
+  the response body under `replies` and nothing is sent anywhere.
+- **What no route reaches.** `send`, `packSigned`, `packPlaintext`, the hidden-sender wrap (`protectSender`),
+  problem reports, `createFromPrior` and `did:web` resolution have no caller outside the tests.
+- **No limits of its own.** There is no per-caller rate limit, and the body cap is the API's 100 kb default.
+- **Replay memory is bounded and in the process.** See *Replays* above.
+<!-- sources: memory-rel:backend/apps/api/src/domains/didcomm/DidcommController.ts:28-174; memory-rel:backend/apps/api/src/domains/didcomm/agent.ts:104-131,190-264; memory-rel:backend/apps/api/src/domains/didcomm/pack.ts:428-470; memory-rel:backend/apps/api/src/domains/didcomm/resolver.ts:38-72; memory-rel:backend/apps/api/src/domains/didcomm/outOfBand.ts:90-128; memory-rel:backend/apps/api/src/common/middleware/BodyParserMiddleware.ts:199-240 -->
+
 ## What is not built
 
 | Not built | Note |
 |---|---|
-| An HTTP transport that follows the binding (`202` with no body) and has a rate limit, a WebSocket listener, outbound delivery | `POST /didcomm/message` exists behind `didcomm.messaging` (see *Status*) and hands its body to `receive`. It answers `201` with a JSON body that says whether the message was handled and carries the agent's packed replies, if any, and its only body cap is the API's 100kb default. `send` returns bytes and an endpoint, and nothing sends them. The agent's `did:peer` gives `https://localhost/didcomm/message` as its service endpoint, not this box's address |
+| An HTTP transport that follows the binding (`202` with no body) and has a rate limit, a WebSocket listener, outbound delivery | `POST /didcomm/message` exists behind `didcomm.messaging` and differs from the binding: [What the routes do today](#what-the-routes-do-today). `send` returns bytes and an endpoint, and nothing sends them |
 | A mediator, and Message Pickup 3.0 | Needed for a Companion behind NAT; who runs the mediator is undecided. Only the sending side of routing exists |
 | Persistent keys, a replay store, an outbound queue | `SecretsResolver` has only an in-memory implementation; the replay guard is per process |
 | `did:peer` numalgo 0, 1, 3, 4; `did:webvh`; a KERI-backed `did:webs` | Refused with `unsupported-did-method`. `did:keri` is refused with the same code, on purpose |
@@ -185,8 +214,8 @@ cover ECDH-ES over X25519, P-256, P-384 and P-521; ECDH-1PU over X25519 and P-25
 XC20P, A256GCM and A256CBC-HS512; EdDSA, ES256 and ES256K; sign-then-encrypt; and the protected-sender
 nesting.
 
-**Verified, both directions, against the reference implementation itself.** On 2026-11-06 this domain
-was run against the `didcomm` npm package (0.4.1, the Rust crate compiled to WebAssembly): 109 rows, each a
+**Verified, both directions, against the reference implementation itself, in one run.** On 2026-11-06 this
+domain, as merged in Companion-Memory#3389 and #3394, was run against the `didcomm` npm package (0.4.1, the Rust crate compiled to WebAssembly): 109 rows, each a
 message packed by one side and unpacked by the other, compared field by field and against what the
 reference reports it opened (cipher, curve, signer, flags). They cover authcrypt and anoncrypt
 (A256CBC-HS512, A256GCM, XC20P) over X25519 and P-256, signed messages and sign-then-encrypt (EdDSA,
@@ -196,7 +225,10 @@ reason. Sixteen defects planted in the compiled library were all caught by it. T
 accepts the ECDH-1PU key derivation this domain writes, whose layout is the one
 draft-madden-jose-ecdh-1pu-04 §2.3 defines (DIDComm's text cites the draft and does not repeat it). The
 harness and the steps to repeat the run are in CI-Engineering,
-`projects/decentralized-trust-graphs/didcomm-interop/`.
+`projects/decentralized-trust-graphs/didcomm-interop/`. The run used the specification's static Alice and
+Bob documents and two `did:key` identities, so `did:peer`, the only identity the routes use, and `did:web`
+were not exercised, and no later run is recorded there.
+<!-- sources: eng:projects/decentralized-trust-graphs/didcomm-interop/README.md:12-19,97-103 -->
 
 It found one bug, fixed here: the reference refused about half of the ES256K signatures (OpenSSL writes
 `s` or `n - s` at random, and Rust's `k256` accepts only the low form), so the domain now writes low-S.
@@ -232,12 +264,12 @@ Gate, in this order, before anything is connected:
 Companion-Memory#3439 registered `DidcommModule` and `POST /didcomm/message` behind gate 5's flag
 (`didcomm.messaging`). #3442 added `GET /didcomm/did` and the packed replies in the `/didcomm/message`
 response, let `/didcomm/*` take `application/didcomm-*+json` bodies, and removed the controller export
-that kept the API from starting. #3443 added `POST /didcomm/oob` and `POST /didcomm/oob/parse`. None of
-the three records a review. The rest of gate 1, gates 2 to 4 and the Hub security review are still open:
-the routes use an identity generated in the process rather than the device key, and a process-local
-replay guard. They have no rate limit, and their body cap is the API's 100kb default.
-`POST /didcomm/message` also differs from the binding above: it answers with a JSON body that carries
-the agent's packed replies, where the binding answers `202` with none.
+that kept the API from starting. #3443 added `POST /didcomm/oob` and `POST /didcomm/oob/parse`. All three
+are in releases from v2026.11.19 on, and none records a review. The rest of gate 1, gates 2 to 4 and the Hub security review
+are still open: the routes use an identity generated in the process rather than the device key, a
+process-local replay guard, no rate limit and the API's 100 kb body cap. `POST /didcomm/message` also
+differs from the binding above: it answers `201` with a JSON body that carries the agent's packed replies,
+where the binding answers `202` with none.
 
 ### Carrying Trust Tasks
 

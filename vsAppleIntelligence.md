@@ -3,7 +3,7 @@
 >
 > Scope: contrasts the **CI platform** (CI-Server memory brain, CI-Hub app runtime, CI-Portal cloud plane) and our **agentic harnesses** (CI-Hermes, CI-OpenClaw) with **Apple Intelligence** — the App Intents framework, App Schema Domains, the Foundation Models framework, and Private Cloud Compute (PCC). Closes with a prioritized list of what we should adopt.
 >
-> Sources are listed at the bottom. Apple facts are drawn from the four developer.apple.com docs + Apple Security Research; CI facts were verified against the live repos under `/Users/liam/devel/ci/`.
+> Sources are listed at the bottom. Apple facts are drawn from the four developer.apple.com docs + Apple Security Research; CI facts were verified against the live repos under `<workspace>/`.
 
 ---
 
@@ -42,11 +42,25 @@
 > 2. **Human-in-the-loop enforcing dispatcher & prompt-injection taint tracking shipped**: `ToolRegistry.executeTool` now gates both capability (`capabilityPolicy.ts`) and interactive approval (`PendingActionService.ts` + `trustForToolCall`). Destructive tools, third-party external calls (`reachesThirdParty(privacy)`), and tainted tool calls (`followsLookup: true` after reading untrusted data in the same agent turn) are intercepted and queued as `PendingActionEntity` rows (`status = 'pending'`), rendered as deterministic approval cards on `/approvals` (`ApprovalsPage.tsx`) alongside the `ToolInvocationLedger` activity log. Installed apps (`principal: 'managed-app'`) are blocked from approving their own queued actions (`refuseManagedApp`).
 > 3. **Dual-Engine System 1 (`<10 ms`) + System 2 (`Ollama`) routing in `domains/model-routing`**: `ContrastiveDecisionService` and `ActionVectorArena` unify with the `ci-hbpe` Python microservice (`/decision/ingress`, `/decision/rerank`, `/decision/l0` backed by Convai Laya 320M, Clef 421M, and Unsloth `Qwen3.5-0.8B` 4-bit QLoRA) to handle fast memory ingress filtering (`scoreIngressCommitment`), candidate passage reranking (`rerankPassages`), and tool routing before escalating to System 2 (`OllamaService`).
 
+> **Δ 2026-11-27** — checked against v2026.11.26 and `main`.
+> 1. The model-tier router that **Δ 2026-08-19** and **Δ 2026-08-26** discuss is in both, registered
+> as `ModelRoutingModule` at `application.ts:147`. It serves six routes:
+> `GET /api/model-routing/tiers` and `/arena`, and `POST /api/model-routing/plan`, `/decide`,
+> `/rank` and `/ingress`. `tiers`, `plan` and `arena` run no model. `decide`, `rank` and `ingress`
+> can run the local embedder, and `ingress` asks the HBPE sidecar first. `rank` can also call the
+> HBPE sidecar reranker. With `DECISION_GENERATIVE_HANDOFF=true` (off by default), `decide` and
+> `rank` can also ask the chat model through the inference backend. `OllamaService.resolveModel`
+> consults `ModelTierRouter` only when `llm.tierRouting.enabled` (`LLM_TIER_ROUTING_ENABLED`) is
+> set; it is off by default.
+> 2. The Status tables, §4, G5, §6 and the closing summary are updated where they still said the
+> router was gone or the human confirmation step was not built. That step shipped (see **Δ 2026-11-12**).
+> The `sensitivity` label does not change its ruling.
+
 **What's still missing:**
 
 1. ~~**The enforcing dispatcher**~~ — **SHIPPED (Δ 2026-11-12):** `ToolRegistry.executeTool` enforces both capability (`read`/`write`/`full`) and human-in-the-loop approval (`PendingActionService` + `followsLookup` taint tracking + `/approvals` UI).
 2. **The uniform `EntityQuery` resolver** — the entity registry shipped; the per-type resolve/disambiguate contract did not.
-3. **A verifiable-transparency cloud tier** (PCC analogue) — the *decision* half now exists and is wired (`ModelTierRouter`, consulted by `OllamaService.resolveModel` behind `llm.tierRouting.enabled`), and peer-to-peer local appliance pooling shipped via **Hub Pool** ([ADR-0010](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0010-hub-pool-tailnet-peer-trust.md)); the **attested cloud compute target** remains deferred by design.
+3. **A verifiable-transparency cloud tier** (PCC analogue) — the *decision* half now exists and is wired (`ModelTierRouter`, consulted by `OllamaService.resolveModel` behind `llm.tierRouting.enabled`), and peer-to-peer local appliance pooling shipped via **Hub Pool** (ADR-0010, CI-Engineering); the **attested cloud compute target** remains deferred by design.
 
 **Top 5 things Apple did that CI now does too (no longer "things to steal"):**
 
@@ -67,7 +81,7 @@ The roadmap below has been implemented across five repos (foundation-first), the
 | Item | Status | PR |
 |---|---|---|
 | **P0** CI Intent Catalog + Schema Domains, exposed via the MCP server | ✅ shipped | [CI-Server #1575](https://github.com/companionintelligence/CI-Server/pull/1575) (consolidates #1570, #1571, #1572) |
-| **P1** On-device ↔ private-cloud model-tier router (privacy-pinning) | 🟡 shipped, opt-in | Removed in `34f6eed5b` (PR #1618), **re-landed in `2a7b85930`** and live on `main`. `ModelTierRouter` + `POST /api/model-routing/plan`, registered at `application.ts:135`; consulted by `OllamaService.resolveModel` behind `llm.tierRouting.enabled` (default off). Escalation target still TBD |
+| **P1** On-device ↔ private-cloud model-tier router (privacy-pinning) | 🟡 shipped, opt-in | Removed in `34f6eed5b` (PR #1618), **re-landed in `2a7b85930`** and live on `main`. `ModelTierRouter` + `POST /api/model-routing/plan`, registered at `application.ts:147`; consulted by `OllamaService.resolveModel` behind `llm.tierRouting.enabled` (default off). Escalation target still TBD |
 | **P1** App-declared intents in the CI-Hub manifest (`agents.intents`) | ✅ shipped | [CI-Hub #813](https://github.com/companionintelligence/CI-Hub/pull/813) |
 | **P2** Intent donation → behavioral signal (HBPE seam) | ✅ shipped | #1575, then reshaped: `ToolRegistry.executeTool` emits `tool.invoked` (`domains/tools/events.ts`), consumed by `ToolInvokedListener` on the `telemetry` queue. The original `IntentDonationService` / `intent.invoked` pair no longer exists |
 | **P2** Entity registry (catalog of the typed content intents operate on) | ✅ shipped | #1575 |
@@ -80,7 +94,7 @@ The roadmap below has been implemented across five repos (foundation-first), the
 |---|---|---|
 | **Intent demotion** — agent-facing tool list prefers curated intents; raw tools they wrap are hidden (`CI_PREFER_INTENTS`, default on) | ⬛ shipped then **removed** | #1575 shipped `ToolRegistry.markSuperseded`; the whole demotion layer (`markSuperseded`, `IntentRegistry.getSupersededToolNames`, `CI_PREFER_INTENTS`) was then deleted because every tool became an intent — there is nothing left to demote. `getAgentFacingTools` now returns the full list (`ToolRegistry.ts:158-164`) |
 | **Per-API-system env feature flags** on both harnesses (`CI_MEMORY_CONTEXT_ENABLED`, `_RECALL_`, `_TURN_`, `_WRITE_`, `CI_INTENTS_ENABLED`) — operators can run e.g. recall-only without code changes | ✅ shipped | [CI-Hermes #26](https://github.com/companionintelligence/CI-Hermes/pull/26), [CI-OpenClaw #30](https://github.com/companionintelligence/CI-OpenClaw/pull/30) |
-| **Harness drift reconciliation** — 8 behavioural drifts catalogued between the two plugins against the same `/api/memory/*` contract; 6 fixed in code, 2 kept by design (full-flush idempotence + fast health probe) | ✅ shipped | [CI-Engineering #41](https://github.com/companionintelligence/CI-Engineering/pull/41) + the harness PRs |
+| **Harness drift reconciliation** — 8 behavioural drifts catalogued between the two plugins against the same `/api/memory/*` contract; 6 fixed in code, 2 kept by design (full-flush idempotence + fast health probe) | ✅ shipped | CI-Engineering #41 + the harness PRs |
 | **Comprehensive memory-path tests** in both harnesses (24 in CI-Hermes, 35 in CI-OpenClaw) covering flag gating, drift fixes, the local-write guard, transport headers, and the `/api/memory/note` 404 fallback | ✅ shipped | the harness PRs |
 
 ### Round 3 + 4 — measurement infrastructure
@@ -96,10 +110,10 @@ The roadmap below has been implemented across five repos (foundation-first), the
 | Item | Status |
 |---|---|
 | **P2** Full `EntityQuery` resolve/disambiguate contract | 🔶 partial — registry + display descriptors shipped; the uniform resolver isn't |
-| **P3** Central dispatcher + confirmation UX (full **enforcement** of the privacy labels) | 🔶 partial — capability enforcement moved *into* `ToolRegistry.executeTool`, so every transport is gated by the caller's authority; a user-facing confirmation/permission prompt remains |
-| **P3** Verifiable-transparency / attested cloud tier (PCC analogue) | ⏳ deferred (infra) — the `external` privacy flag survives on each intent, but the model-router that was to carry tier profiles is gone; attestation is the next strategic build |
+| **P3** Central dispatcher + confirmation UX (full **enforcement** of the privacy labels) | ✅ shipped (Δ 2026-11-12) — capability enforcement is *in* `ToolRegistry.executeTool`, so every transport is gated by the caller's authority, and calls that remove data or reach outside the appliance can be held for the owner on `/approvals`. `sensitivity` does not gate |
+| **P3** Verifiable-transparency / attested cloud tier (PCC analogue) | ⏳ deferred (infra) — the `external` privacy flag is on each intent and the router (`ModelTierRouter`) is in the tree, opt-in; the attested target is not built |
 
-The remaining gaps are infrastructure-level (a dispatcher that actually intercepts destructive/external intents at execution; an attested cloud compute tier). Everything else above either shipped or has its foundations in place.
+The remaining infrastructure-level gap is an attested cloud compute tier. Everything else above either shipped or has its foundations in place.
 
 ---
 
@@ -163,7 +177,7 @@ flowchart TB
 
 > **Δ 2026-08-18** — this diagram used to show `Import-Tools` as a third capture
 > surface alongside the browser extension. CI-Import-Tools is
-> [retired](https://github.com/companionintelligence/ZARCHIVED-CI-Import-Tools/);
+> retired (ZARCHIVED-CI-Import-Tools);
 > archive import is now a **domain inside CI-Server**
 > (`backend/apps/api/src/domains/import/`), reached over REST, the `import.*` MCP
 > tools, and the `ci` CLI — hence its node moved inside the server box.
@@ -279,7 +293,7 @@ Observations:
 - **Duplicated glue.** The same concept (L0 profile block, L1 per-turn recall, turn-sync) is re-implemented twice — `__init__.py` (Python) for Hermes, `index.js` (JS) for OpenClaw — against the same `/api/memory/*` REST endpoints, with slightly different tool names (`memory_get` vs `system_prompt_block`).
 - **The MCP server is bypassed.** CI-Server ships `companion-memory` MCP, but the harnesses talk REST. Hermes *can* register CI-Server as MCP optionally, but its memory path doesn't.
 - **No shared vocabulary.** Each harness defines its own tool names and its own `SKILL.md`. There is no guarantee they expose the same intents, or that an app installed via CI-Hub can add an intent both harnesses see.
-- **Model routing is coarse.** CI-Hub injects one model + context window per instance (`CI_LLM_NUM_CTX`); the per-task difficulty router does exist — `ModelTierRouter` in `domains/model-routing`, registered at `application.ts:135` — but nothing in the chat path consults it beyond its `TIER_PROFILES` context sizes, and there is still no privacy-preserving escalation target for it to escalate to.
+- **Model routing is coarse.** CI-Hub injects one model + context window per instance (`CI_LLM_NUM_CTX`); the per-task difficulty router does exist — `ModelTierRouter` in `domains/model-routing`, registered at `application.ts:147`, consulted for chat turns by `OllamaService.resolveModel` only when `llm.tierRouting.enabled` is set (default off) — and there is still no privacy-preserving escalation target for it to escalate to.
 
 This is precisely the fragmentation Apple's single schema + system runtime eliminates.
 
@@ -293,7 +307,7 @@ This is precisely the fragmentation Apple's single schema + system runtime elimi
 | G2 | **Schema domains** (standardized verbs) | 🔴 → 🟢 **closed** — `memory.*`, `knowledge.*`, `people.*`, `places.*`, `calendar.*`, `media.*`, plus `import.*`, `forecast.*`, `brief.*`, `insights.*`, `anomalies.*`, `suggestions.*` published as the catalog's vocabulary | Both harnesses speak the same verbs against the same contract |
 | G3 | **AppEntity contract** (uniform resolve + display + transfer) | 🟡 → 🟡 **registry shipped; uniform resolver still to come** | "find John" disambiguation isn't yet centralised |
 | G4 | App **registers intents** into the system | 🔴 → 🟢 **closed** — CI-Hub manifest's `agents.intents[]` registers an app's typed intents into the catalog | Installing a marketplace app now grows the agent's vocabulary |
-| G5 | **Central dispatcher** + confirmation/disambiguation UX | 🔴 → 🟡 **partial** — the raw/curated split was *removed* rather than steered around: the camelCase tools (`databaseSearch`, `getFamilyMembers`, …) were rewritten as dotted intents (`knowledge.search`, `people.relationships`, …), so there is no raw path to hide. Authority *is* now enforced centrally: `ToolRegistry.executeTool` checks the caller's `read`/`write`/`full` capability against the intent's privacy label for every transport (MCP, the in-house chat model, the on-device tier), and `capability` is a mandatory field on `ToolInvocationContext` so a new dispatcher cannot execute without stating one. API-key *scopes* are enforced deny-by-default in the auth guards. A *user-facing* confirmation gate on `destructive` / `external` intents is still to come | Enforcement of authority is central; interactive confirmation is not |
+| G5 | **Central dispatcher** + confirmation/disambiguation UX | 🔴 → 🟡 **partial** — the raw/curated split was *removed* rather than steered around: the camelCase tools (`databaseSearch`, `getFamilyMembers`, …) were rewritten as dotted intents (`knowledge.search`, `people.relationships`, …), so there is no raw path to hide. Authority *is* now enforced centrally: `ToolRegistry.executeTool` checks the caller's `read`/`write`/`full` capability against the intent's privacy label for every transport (MCP, the in-house chat model, the on-device tier), and `capability` is a mandatory field on `ToolInvocationContext` so a new dispatcher cannot execute without stating one. API-key *scopes* are enforced deny-by-default in the auth guards. A *user-facing* confirmation gate also shipped (Δ 2026-11-12): calls that remove data or reach outside the appliance can be held for the owner's answer on `/approvals`, subject to the owner's trust setting. The uniform disambiguation step is still to come (see G3) | Authority and confirmation are enforced centrally; disambiguation is not |
 | G6 | **Per-intent privacy labels** | 🔴 → 🟢 **closed** — every intent carries `IntentPrivacy { access, sensitivity, destructive, external }`; published in the manifest and used by the harnesses' UI guidance | A trust model now has somewhere to attach |
 | G7 | **Attested cloud escalation** (PCC) + one-line model swap | 🟡 **half closed** — the decision layer is live: `ModelTierRouter` (tier by context size + reasoning level + tool depth, `localOnly` privacy-pinning, cloud-down fallback) was removed in `34f6eed5b` and **re-landed in `2a7b85930`**, and now has an internal caller — `OllamaService.resolveModel` picks the chat model through it when `llm.tierRouting.enabled` is set. The **attested compute target** remains to be built | The decision layer exists (opt-in); the trustworthy compute target does not |
 | G8 | **Donation loop** intent → prediction | 🔴 → 🟢 **closed** — every tool invocation emits `tool.invoked` (renamed from `intent.invoked`); `ToolInvokedListener` consumes it on the `telemetry` queue as a behavioural signal | The agent-action flywheel is wired |
@@ -314,7 +328,7 @@ Where **CI already leads** Apple — and this list has *grown* since round 1:
 The benchmark suite is genuinely novel insight that didn't exist at round 1. Three implications:
 
 1. **Apple has nothing equivalent in public.** App Intents has no head-to-head test harness because the system runtime is proprietary; you can't write a `MemoryAdapter` for Apple Intelligence and run questions through it. Ours is open, MCP-native, and runs any backend that implements the five-method `MemoryAdapter` contract.
-2. **The harness duplication tension resolved better than the original doc predicted.** Round 1 worried two bespoke memory plugins would drift apart. What actually happened: 8 drifts catalogued in [CI-Engineering #41](https://github.com/companionintelligence/CI-Engineering/pull/41), 6 reconciled, 2 kept by design — and the **benchmark now proves both harnesses behave identically** against the same `/api/memory/*` contract. The duplication stays (two languages, two surfaces); the equivalence is CI-enforced.
+2. **The harness duplication tension resolved better than the original doc predicted.** Round 1 worried two bespoke memory plugins would drift apart. What actually happened: 8 drifts catalogued in CI-Engineering #41, 6 reconciled, 2 kept by design — and the **benchmark now proves both harnesses behave identically** against the same `/api/memory/*` contract. The duplication stays (two languages, two surfaces); the equivalence is CI-enforced.
 3. **The "smart memory vs raw retrieval" claim is now falsifiable.** Round 1 had to *argue* the architectural value; round 4 lets you *measure* it. On the Priya persona, raw retrieval (naive top-K BoW) gets 0/3 on `absence` and is rewarded by the keyword scorer for verbatim-dumping the relational category. Under the LLM judge, that dump no longer wins — which is exactly the cross-architecture comparison the original doc said CI needed.
 
 ---
@@ -327,21 +341,20 @@ The original priority list mapped Apple-idea → CI-recommendation. Most of thos
 |---|---|---|---|---|
 | **P0** | **CI Intent + Entity Schema** | App Intents / App Entity | ✅ shipped (#1575) | — |
 | **P0** | **CI Schema Domains** (verb vocabulary) | App Schema Domains | ✅ shipped (#1575) | — |
-| **P1** | **On-device ↔ private-cloud router** | Foundation Models tiering | ⬛ shipped (#1575/#1613), then **removed** (`34f6eed5b`, PR #1618) | Both halves: the routing decision *and* an attested cloud target — see P3. What replaced it is narrower: `resolveDispatch` decides `appliance` vs `local` **placement of an intent**, not which model tier answers |
+| **P1** | **On-device ↔ private-cloud router** | Foundation Models tiering | 🟡 shipped, opt-in (`llm.tierRouting.enabled`, default off) | An attested cloud target — see P3. Separately, `resolveDispatch` decides `appliance` vs `local` **placement of an intent**, not which model tier answers |
 | **P1** | **App-declared intents** | App registers intents | ✅ shipped ([CI-Hub #813](https://github.com/companionintelligence/CI-Hub/pull/813)) | — |
 | **P2** | **Intent donation → HBPE** | Intent donation | ✅ shipped (#1575) | — |
 | **P2** | **EntityQuery + DisplayRepresentation contract** | AppEntity | 🔶 partial — registry + descriptors shipped | Uniform `resolve(byId \| byName \| disambiguate)` per entity type, so "find John" works the same on every surface |
-| **P3** | **Per-intent privacy labels + dispatcher** | Intent privacy + Siri dispatch | 🔶 partial — labels ✅; capability enforcement inside `ToolRegistry.executeTool` ✅; *user confirmation* ⏳ (the demotion layer that was the first steering move has since been deleted) | A dispatcher that intercepts execution to **ask the human**: confirms `destructive` intents, warns on `external`, and gates by `sensitivity` |
+| **P3** | **Per-intent privacy labels + dispatcher** | Intent privacy + Siri dispatch | ✅ shipped — labels; capability enforcement inside `ToolRegistry.executeTool`; *user confirmation* on `/approvals` (Δ 2026-11-12). The demotion layer that was the first steering move has since been deleted | Gating by `sensitivity` |
 | **P3** | **Verifiable-transparency cloud tier** | PCC transparency | ⏳ deferred (infra) | A stateless, attested compute target. The routing layer that would point at it already exists (`ModelTierRouter`, wired into `OllamaService.resolveModel` behind `llm.tierRouting.enabled`); what is missing is the target itself — published images, dual roots of trust, non-targetability |
 | **NEW** | **Memory benchmark suite** as ongoing CI gate | (no Apple analogue) | ✅ shipped ([CI-Server #1587](https://github.com/companionintelligence/CI-Server/pull/1587)) | Adopt it as the regression bar — every change touching `domains/memory/**` should re-baseline naive on Jordan/Priya and surface deltas on smart adapters (mem0, hindsight, ci_server) when run live |
 
 ### What to do next, in priority order
 
-Three things matter, in this order:
+Two things matter, in this order (the enforcing dispatcher that headed this list shipped, see Δ 2026-11-12):
 
-1. **Build the enforcing dispatcher** (closes the last 50% of G5). The labels are in place and `ToolRegistry.executeTool` already gates on the caller's *capability*. What's missing is the **human** in that gate — a step that confirms `destructive` intents and warns on `external` before execution, and emits an audit event. Mid-effort, high-leverage, doesn't depend on anything else.
-2. **Land the uniform `EntityQuery` resolver** (closes G3). The entity registry shipped; the resolver lets `people.find("John")` use the same disambiguation logic everywhere. Medium-effort, removes per-surface inconsistency.
-3. **Design the attested cloud tier** (closes G7). This is the genuinely large one. Pre-requisite for ever offloading sensitive context to a heavier model without breaking the data-ownership pitch. Since the model-router prototype was deleted, this now includes rebuilding the routing decision itself; the per-intent `external` flag is still the gate it should read.
+1. **Land the uniform `EntityQuery` resolver** (closes G3). The entity registry shipped; the resolver lets `people.find("John")` use the same disambiguation logic everywhere. Medium-effort, removes per-surface inconsistency.
+2. **Design the attested cloud tier** (closes G7). This is the genuinely large one. Pre-requisite for ever offloading sensitive context to a heavier model without breaking the data-ownership pitch. The routing decision exists (`ModelTierRouter`, opt-in); the per-intent `external` flag is still the gate it should read.
 
 The doc no longer needs a "what to adopt" pitch for items P0–P2 — they shipped. What's left is the longer half.
 
@@ -411,12 +424,12 @@ Give every CI entity a uniform `resolve(byId | byName | disambiguate)` + `displa
 
 - **Architecturally**, Apple is top-down (system owns the schema, apps conform, one runtime dispatches) and CI is bottom-up (many surfaces expose capabilities, the LLM stitches them). Apple's model yields reliability and interop; CI's yields openness and breadth.
 - **CI's durable advantages** — model-agnostic + MCP-native, a cross-source whole-life memory graph, full local data ownership, a behavioral forecaster, and now a **public head-to-head benchmark** — are real and worth protecting. Don't trade them away chasing parity.
-- **The "missing 20%" from round 1 has shipped almost entirely.** The semantic layer — curated intent/entity catalog, standardized schema-domain vocabulary, MCP surfacing, app-declared intents from CI-Hub, tool-invocation donation → HBPE, and per-intent privacy labels — is in place across five PRs. The harness duplication has been catalogued, reconciled (6 of 8 drifts fixed), and the remaining duplication is now CI-enforced to behave equivalently. Two items in the earlier version of this list have since been withdrawn rather than delivered: **model-tier routing with privacy-pinning** (prototype removed) and **intent demotion** (unnecessary once every tool became an intent).
-- **What remains** is the longer half: the *human-confirmation* half of the dispatcher, the uniform `EntityQuery` resolver, and a verifiable-transparency cloud tier (PCC analogue) together with the routing decision in front of it. Each is bounded, well-scoped, and now sits on top of a foundation that's been built and measured.
+- **The "missing 20%" from round 1 has shipped almost entirely.** The semantic layer — curated intent/entity catalog, standardized schema-domain vocabulary, MCP surfacing, app-declared intents from CI-Hub, tool-invocation donation → HBPE, and per-intent privacy labels — is in place across five PRs. The harness duplication has been catalogued, reconciled (6 of 8 drifts fixed), and the remaining duplication is now CI-enforced to behave equivalently. One item in the earlier version of this list has since been withdrawn rather than delivered: **intent demotion** (unnecessary once every tool became an intent). **Model-tier routing with privacy-pinning** is in the tree and opt-in.
+- **What remains** is the longer half: the uniform `EntityQuery` resolver and a verifiable-transparency cloud tier (PCC analogue). Both are bounded, well-scoped, and now sit on top of a foundation that's been built and measured.
 
 **The benchmark suite changes how this comparison ages.** Round 1 had to argue the architectural advantage; rounds 3–4 let us measure it. The naive-baseline floor (65 % on Jordan, 38 % on Priya, **0 % on absence**) is the signal-to-noise threshold smart memory must beat — and it runs in CI on every PR. Apple doesn't have an analogue because App Intents has no open backend to point a head-to-head harness at. That asymmetry is *durable*: even if Apple shipped a public benchmark tomorrow, it'd only cover their own apps. CI's runs against anything that implements a five-method `MemoryAdapter` contract.
 
-**Recommended next step (revised):** build the **enforcing dispatcher** that intercepts intent execution and gates by privacy label. The labels are in place, the catalog is consumed by both harnesses, and machine authority is already checked centrally in `ToolRegistry.executeTool` — the last move is putting the human in that gate. Mid-effort, high-leverage, and it closes the last 50 % of G5 (the gap the original doc called out as the single biggest one).
+**Recommended next step (revised):** land the uniform `EntityQuery` resolver, which closes G3. The enforcing dispatcher that this paragraph used to name has shipped (Δ 2026-11-12): the labels are in place, the catalog is consumed by both harnesses, machine authority is checked centrally in `ToolRegistry.executeTool`, and the owner can be asked before a call that removes data or reaches outside the appliance runs.
 
 ---
 

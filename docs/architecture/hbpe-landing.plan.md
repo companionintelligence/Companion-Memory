@@ -35,6 +35,20 @@ isProject: false
 > `model/trainer.py`, whose docstring now reads "No more hard-coded weight of 1.0").
 > For current state read [hbpe-landing.md](hbpe-landing.md), not this file.
 >
+> **Status 2026-11-27.** The text below is the plan as written, so its numbers
+> are the numbers of August 2026. Four of them have changed in the code, which is
+> identical in Companion Memory `main` and in v2026.11.26, the latest release: the grid is 15 minutes
+> and 96 slots per day, not 30 minutes and 48 (`buckets.py`, migration
+> `20260828120000`); the transformer is `D_MODEL = 256` with 6 layers, not 64 and
+> 2 (`model/transformer.py`); the D3 gate is led by Brier score with a 0.02
+> margin and a 0.02 ECE tolerance, and the "+5 pp top-1" branch is gone
+> (`pipeline/serve.py`); and the `l2-head-gated` todo was completed as a
+> documented skip, so no L2 head exists and `l2_probs` is always `{}`. The
+> `cache_invalidation` nightly step is still a stub. A supervised logistic head
+> that is not in this plan is preferred whenever it fits. The current picture, with
+> sources, is in [hbpe-landing.md](hbpe-landing.md), section "What changed after
+> the landing".
+>
 > One mechanical note: the Python package was re-rooted from `ci.*` to
 > `ci.hbpe.*`, and the paths here use the post-re-root spelling.
 >

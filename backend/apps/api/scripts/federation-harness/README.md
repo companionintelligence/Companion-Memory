@@ -186,8 +186,7 @@ This is the part to read carefully.
 
 ### The archive is read-only. Always.
 
-`/Users/liam/devel/liam-test-data-export` is 308GB of irreplaceable personal
-history. CI-Server's own `scripts/import-local-sources.sh` opens with the reason
+`<personal-export>` is an irreplaceable personal archive. CI-Server's own `scripts/import-local-sources.sh` opens with the reason
 this matters:
 
 > THE INBOX CONSUMES WHAT IT IMPORTS, by rename.
