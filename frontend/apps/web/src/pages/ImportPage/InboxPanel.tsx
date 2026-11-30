@@ -137,8 +137,9 @@ export function InboxPanel() {
     );
   }
 
-  // Absent from a server older than this screen.
+  // Both absent from a server older than this screen.
   const unreadable = scan.unreadable ?? [];
+  const unmovable = scan.unmovable ?? [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -200,14 +201,21 @@ export function InboxPanel() {
               What the server cannot read is left out of the list, the sizes and any import. It needs
               permission to read and move these: check their owner and permissions, then rescan.
             </p>
-            <ul className="w-full list-disc pl-4">
-              {unreadable.map((entry) => (
-                <li key={entry.path}>
-                  <code className="text-xs break-all">{entry.path}</code>: {entry.reason}
-                </li>
-              ))}
-            </ul>
+            <PathReasons entries={unreadable} />
             {scan.unreadableTruncated ? <p>There are more than are listed here.</p> : null}
+          </Alert.Description>
+        </Alert>
+      )}
+
+      {unmovable.length === 0 ? null : (
+        <Alert variant="destructive">
+          <Alert.Title>Some of the inbox cannot be imported</Alert.Title>
+          <Alert.Description>
+            <p>
+              An import moves each item out of the inbox, and the server cannot move these, so they are not
+              offered. Check their owner and permissions, then rescan.
+            </p>
+            <PathReasons entries={unmovable} />
           </Alert.Description>
         </Alert>
       )}
@@ -216,7 +224,7 @@ export function InboxPanel() {
         <Card className="text-muted-foreground flex flex-col items-center gap-2 p-8 text-sm">
           <Inbox aria-hidden className="size-8" />
           <p>
-            {unreadable.length === 0
+            {unreadable.length === 0 && unmovable.length === 0
               ? 'The inbox is empty. Anything you move into the folder shows up here.'
               : 'Nothing in the inbox can be imported yet.'}
           </p>
@@ -290,6 +298,23 @@ export function InboxPanel() {
         </ul>
       )}
     </div>
+  );
+}
+
+/** Paths in the inbox the server has a problem with, each with why. */
+function PathReasons({
+  entries,
+}: {
+  entries: readonly { readonly path: string; readonly reason: string }[];
+}) {
+  return (
+    <ul className="w-full list-disc pl-4">
+      {entries.map((entry) => (
+        <li key={entry.path}>
+          <code className="text-xs break-all">{entry.path}</code>: {entry.reason}
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -38,6 +38,7 @@ export class ImportInboxTool extends BaseTool<ImportInboxInput, unknown> {
     description:
       'Start one import run per unit waiting in the import inbox. Pass relative paths from ' +
       'import.scan_inbox as units, or omit units to import everything not already running. ' +
+      'What the server cannot read or move is left out; import.scan_inbox names it. ' +
       'Inbox contents are copies the importer owns: each unit is REMOVED from the folder as its ' +
       'run consumes it (kept for retry if the run fails). Runs continue in the background — ' +
       'follow them with import.run_status.',

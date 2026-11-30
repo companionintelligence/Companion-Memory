@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, lstatSync, type Stats } from 'node:fs';
-import { chmod, chown, copyFile, cp, link, lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
+import { access, chmod, chown, copyFile, cp, link, lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { freeBytesAt } from '../archive/unpack';
@@ -49,6 +49,74 @@ export class InsufficientScratchSpaceError extends Error {
         `Free space and retry the stage.`,
     );
     this.name = 'InsufficientScratchSpaceError';
+  }
+}
+
+/** The mode bit `fs.constants` does not name: in such a folder only an owner may move an entry. */
+const STICKY_BIT = 0o1000;
+
+/**
+ * Why the `rename` in {@link acquireLocalUnit} could not take this unit out of
+ * its folder, in words for the person who put it there, or null when it can.
+ *
+ * Asked before a unit is offered or started. The API runs as an unprivileged
+ * user, so a folder copied in by another owner can be readable and still not
+ * movable. A `rename` needs:
+ *
+ *  - write and search permission on the folder the unit is leaving;
+ *  - in a sticky folder, as the inbox's own folders are, that the server owns
+ *    the unit or the folder, a rule `access` does not apply;
+ *  - for a directory, write permission on the directory itself, whose `..`
+ *    entry changes. A file's own mode does not matter.
+ */
+export async function whyUnitCannotMove(unitPath: string): Promise<string | null> {
+  const parent = path.dirname(unitPath);
+  const blocked = await whyNotWritable(parent, fsConstants.W_OK | fsConstants.X_OK, 'the folder it is in');
+
+  if (blocked != null) {
+    return blocked;
+  }
+
+  const unit = await lstatOrNull(unitPath);
+  const folder = await stat(parent).catch(() => null);
+
+  // Gone since it was listed: nothing to say, and the start finds that out.
+  if (unit == null || folder == null) {
+    return null;
+  }
+
+  const user = process.geteuid?.();
+  const sticky = (folder.mode & STICKY_BIT) !== 0;
+
+  if (sticky && user != null && user !== 0 && unit.uid !== user && folder.uid !== user) {
+    return 'it belongs to another user, and only its owner can move it out of that folder';
+  }
+
+  return unit.isDirectory() ? whyNotWritable(unitPath, fsConstants.W_OK, 'it') : null;
+}
+
+/** Null when `target` may be written to or has gone, otherwise why not, calling it `name`. */
+async function whyNotWritable(target: string, mode: number, name: string): Promise<string | null> {
+  try {
+    await access(target, mode);
+
+    return null;
+  } catch (err: unknown) {
+    const { code } = err as NodeJS.ErrnoException;
+
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null;
+    }
+
+    if (code === 'EROFS') {
+      return 'it is on a read-only drive';
+    }
+
+    if (code === 'EACCES' || code === 'EPERM') {
+      return `the server does not have permission to write to ${name}`;
+    }
+
+    return `it cannot be moved (${code ?? 'unknown error'})`;
   }
 }
 

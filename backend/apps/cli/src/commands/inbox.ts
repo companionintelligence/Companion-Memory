@@ -41,14 +41,31 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
     );
   }
 
+  // Named but not offered: say why, not only that the scan does not hold it.
+  const named = csv(options.units);
+  const refused = (scan.unmovable ?? []).filter((entry) => named?.includes(entry.path));
+
+  if (refused.length > 0) {
+    throw new CliError(refused.map((entry) => `Cannot import ${entry.path}: ${entry.reason}`).join('\n'));
+  }
+
   const selected = select(scan.units, options);
   const unreadable = unreadableReport(scan);
+  const unmovable = unmovableReport(scan);
 
   if (!options.start) {
     if (options.json) {
       json(ctx.term, { ...scan, units: selected });
 
       return;
+    }
+
+    let nothing = `Nothing in ${scan.displayDir}.`;
+
+    if (unmovable != null) {
+      nothing = `Nothing the server can import from ${scan.displayDir}.`;
+    } else if (unreadable != null) {
+      nothing = `Nothing the server can read in ${scan.displayDir}.`;
     }
 
     ctx.term.out(
@@ -87,9 +104,7 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
               unit.claimed ? 'importing' : unit.partlyUnreadable ? 'ready (part unreadable)' : 'ready',
           },
         ],
-        unreadable == null
-          ? `Nothing in ${scan.displayDir}.`
-          : `Nothing the server can read in ${scan.displayDir}.`,
+        nothing,
       ),
     );
 
@@ -107,6 +122,10 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
 
     if (unreadable != null) {
       ctx.term.out(unreadable);
+    }
+
+    if (unmovable != null) {
+      ctx.term.out(unmovable);
     }
 
     if (scan.truncated) {
@@ -149,6 +168,10 @@ export async function inboxCommand(ctx: CliContext, options: InboxOptions = {}):
   // Before anything is consumed, and on stderr so `--json` stays parseable.
   if (unreadable != null) {
     ctx.term.err(unreadable);
+  }
+
+  if (unmovable != null) {
+    ctx.term.err(unmovable);
   }
 
   const startable = selected.filter((unit) => !unit.claimed);
@@ -216,6 +239,21 @@ function unreadableReport(scan: InboxScan): string | null {
     ...entries.map((entry) => `  ${entry.path}: ${entry.reason}`),
     ...(scan.unreadableTruncated ? ['  …and more.'] : []),
     'The server needs to read and move them: check their owner and permissions, then run `ci inbox` again.',
+  ].join('\n');
+}
+
+/** What the server cannot move out of the inbox, one line each, or null when it can move everything. */
+function unmovableReport(scan: InboxScan): string | null {
+  const entries = scan.unmovable ?? [];
+
+  if (entries.length === 0) {
+    return null;
+  }
+
+  return [
+    'The server cannot move these out of the inbox, so they cannot be imported:',
+    ...entries.map((entry) => `  ${entry.path}: ${entry.reason}`),
+    'An import moves what it takes: check their owner and permissions, then run `ci inbox` again.',
   ].join('\n');
 }
 

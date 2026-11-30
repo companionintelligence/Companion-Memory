@@ -30,8 +30,8 @@ export class ImportScanInboxTool extends BaseTool<Record<string, never>, unknown
     description:
       'List what is waiting in the import inbox folder: files and recognized export directories, ' +
       'each with size, recognition, and whether an import is already running for it, plus anything ' +
-      'the server could not read. The returned relative paths are the units import.import_inbox ' +
-      'accepts. Reads only; imports nothing.',
+      'the server could not read or cannot move. The returned relative paths are the units ' +
+      'import.import_inbox accepts. Reads only; imports nothing.',
     category: 'database',
     parameters: { type: 'object', properties: {} },
   };
@@ -61,9 +61,15 @@ export class ImportScanInboxTool extends BaseTool<Record<string, never>, unknown
           'from the units or from their figures: tell the person what and why.'
         : '';
 
+    const unmoved =
+      scan.unmovable.length > 0
+        ? ' Some of the inbox cannot be moved by the server (see `unmovable`), so it is not among the ' +
+          'units and cannot be imported: tell the person what and why.'
+        : '';
+
     return {
       ...scan,
-      note: `Import these with import.import_inbox, passing the relative paths as units.${unread}`,
+      note: `Import these with import.import_inbox, passing the relative paths as units.${unread}${unmoved}`,
     };
   }
 }

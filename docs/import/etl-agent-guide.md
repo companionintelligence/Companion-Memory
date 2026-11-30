@@ -1002,6 +1002,15 @@ in with another owner's private permissions cannot be listed; the scan names it,
 with why, in `unreadable`, and sets `partlyUnreadable` on a unit that has such a
 folder inside. The inbox panel, `ci inbox` and `import.scan_inbox` all pass it on.
 
+Readable is not movable. `unpack` takes a unit by `rename`, which needs write
+permission on the folder it leaves and, for a directory, on the directory itself:
+another owner's `0755` folder reads fine and fails with `EACCES`. In a sticky
+folder, as the inbox's are, only the owner of the entry or of the folder may move
+it, which `access(2)` does not check. The scan asks `whyUnitCannotMove` and lists
+such an entry in `unmovable`, with why, instead of offering it, and a batch that
+names it gets that reason as its per-unit error. A unit a run already holds stays
+listed.
+
 **What to do:** when a budget is exhausted, degrade the *thing being measured*,
 never the enumeration. And make the degradation visible on the item, not as a
 single top-level `truncated` boolean — a caller must be able to name what it

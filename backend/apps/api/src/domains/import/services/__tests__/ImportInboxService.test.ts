@@ -4,6 +4,7 @@ import path from 'node:path';
 import config from '@ci/configuration';
 
 import { tempDirsRemovedAfterEach } from '../../__tests__/support/tempDirs';
+import { acquireLocalUnit } from '../../sources/localAcquire';
 import { ImportInboxService, MAX_INBOX_BATCH_UNITS, SCAN_RECOGNITION_TIMING } from '../ImportInboxService';
 
 /**
@@ -551,6 +552,7 @@ describe('what the server cannot read', () => {
         expect(scan.units.map((unit) => unit.path)).toEqual(['open.zip']);
         expect(scan.unreadable).toEqual([{ path: 'locked', reason: NO_PERMISSION }]);
         expect(scan.unreadableTruncated).toBe(false);
+        expect(scan.unmovable).toEqual([]);
       }),
     );
   });
@@ -742,6 +744,241 @@ describe('what the server cannot read', () => {
     } finally {
       await Promise.all(folders.map((folder) => chmod(folder, 0o755)));
     }
+  });
+});
+
+/** The reasons a unit the server cannot move is reported with. */
+const NOT_WRITABLE = 'the server does not have permission to write to it';
+const FOLDER_NOT_WRITABLE = 'the server does not have permission to write to the folder it is in';
+const ANOTHER_OWNERS = 'it belongs to another user, and only its owner can move it out of that folder';
+
+/** `mine/` the server can write, `theirs/` it can only read: a folder another owner copied in at 0755. */
+async function inboxWithTheirs(): Promise<string> {
+  const inbox = await freshInbox();
+
+  await mkdir(path.join(inbox, 'mine'));
+  await writeFile(path.join(inbox, 'mine', 'a.txt'), 'a');
+  await mkdir(path.join(inbox, 'theirs'));
+  await writeFile(path.join(inbox, 'theirs', 'b.txt'), 'bb');
+
+  return inbox;
+}
+
+/** Take a unit the way the unpack stage does. */
+async function acquire(inbox: string, unit: string, scratchDir: string) {
+  return acquireLocalUnit({
+    sourcePath: path.join(inbox, unit),
+    scratchDir,
+    sizeBytes: null,
+    log: () => undefined,
+  });
+}
+
+describe('what the server cannot move', () => {
+  it('offers nothing that unpack then fails to take out of the inbox', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await inboxWithTheirs();
+    const scratchDir = await tempDir('ci-inbox-scratch-');
+    const { service } = build();
+
+    await withMode(path.join(inbox, 'theirs'), 0o555, () =>
+      withInbox(inbox, async () => {
+        const { units } = await service.scan(ctx);
+
+        for (const unit of units) {
+          await expect(acquire(inbox, unit.path, scratchDir)).resolves.toMatchObject({ method: 'rename' });
+        }
+      }),
+    );
+  });
+
+  it('names a folder it can read but not write, with why, instead of offering it', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await inboxWithTheirs();
+    const { service } = build();
+
+    await withMode(path.join(inbox, 'theirs'), 0o555, () =>
+      withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.units.map((unit) => unit.path)).toEqual(['mine']);
+        expect(scan.unmovable).toEqual([{ path: 'theirs', reason: NOT_WRITABLE }]);
+        expect(scan.unreadable).toEqual([]);
+      }),
+    );
+  });
+
+  it('still offers a file it cannot write, because a move does not write to it', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+    const scratchDir = await tempDir('ci-inbox-scratch-');
+
+    await writeFile(path.join(inbox, 'loose.zip'), 'x');
+
+    const { service } = build();
+
+    await chmod(path.join(inbox, 'loose.zip'), 0o444);
+    await withInbox(inbox, async () => {
+      const scan = await service.scan(ctx);
+
+      expect(scan.units.map((unit) => unit.path)).toEqual(['loose.zip']);
+      expect(scan.unmovable).toEqual([]);
+      await expect(acquire(inbox, 'loose.zip', scratchDir)).resolves.toMatchObject({ method: 'rename' });
+    });
+  });
+
+  it('offers nothing while the folder the items are in cannot be written', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+
+    await writeFile(path.join(inbox, 'a.zip'), 'x');
+    await mkdir(path.join(inbox, 'b'));
+    await writeFile(path.join(inbox, 'b', 'c.txt'), 'c');
+
+    const { service } = build();
+
+    await withMode(inbox, 0o555, () =>
+      withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.units).toEqual([]);
+        expect(scan.unmovable).toEqual([
+          { path: 'a.zip', reason: FOLDER_NOT_WRITABLE },
+          { path: 'b', reason: FOLDER_NOT_WRITABLE },
+        ]);
+      }),
+    );
+  });
+
+  it('knows that in a sticky folder only the owner may move an entry', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+
+    await writeFile(path.join(inbox, 'a.zip'), 'x');
+
+    const { service } = build();
+
+    // The inbox's own mode. access(2) knows nothing of the sticky rule, so the owners are compared.
+    await withMode(inbox, 0o1777, () =>
+      withInbox(inbox, async () => {
+        expect((await service.scan(ctx)).units.map((unit) => unit.path)).toEqual(['a.zip']);
+
+        // Run as someone who owns neither the file nor the folder.
+        const other = jest.spyOn(process, 'geteuid').mockReturnValue((process.getuid?.() ?? 0) + 1);
+
+        try {
+          const scan = await service.scan(ctx);
+
+          expect(scan.units).toEqual([]);
+          expect(scan.unmovable).toEqual([{ path: 'a.zip', reason: ANOTHER_OWNERS }]);
+        } finally {
+          other.mockRestore();
+        }
+      }),
+    );
+  });
+
+  it('keeps listing a unit a run already holds', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await inboxWithTheirs();
+    const claim = await claimedPath(inbox, 'theirs');
+    const { service } = build({
+      findActiveByPaths: jest.fn(async () => [{ sourcePath: claim, userId: ctx.userId, runId: 'run-7' }]),
+    });
+
+    // A run that failed to move it still holds it, and its page is where it is retried or discarded.
+    await withMode(path.join(inbox, 'theirs'), 0o555, () =>
+      withInbox(inbox, async () => {
+        const scan = await service.scan(ctx);
+
+        expect(scan.units).toMatchObject([
+          { path: 'mine', claimed: false },
+          { path: 'theirs', claimed: true, activeRunId: 'run-7' },
+        ]);
+        expect(scan.unmovable).toEqual([]);
+      }),
+    );
+  });
+
+  it('refuses to start one by name, with why, and starts the rest', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await inboxWithTheirs();
+    const { service, startRun } = build();
+
+    await withMode(path.join(inbox, 'theirs'), 0o555, () =>
+      withInbox(inbox, async () => {
+        const batch = await service.startBatch(ctx, { units: ['theirs', 'mine'], source: 'api' });
+
+        expect(batch.results).toEqual([
+          { unit: 'theirs', error: `Cannot import this folder: ${NOT_WRITABLE}` },
+          { unit: 'mine', runId: 'run-1', label: 'x' },
+        ]);
+        expect(startRun).toHaveBeenCalledTimes(1);
+      }),
+    );
+  });
+
+  it('refuses a file in a folder it cannot write, by name', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await freshInbox();
+
+    await mkdir(path.join(inbox, 'spotify'));
+    await writeFile(path.join(inbox, 'spotify', 'export.zip'), 'x');
+
+    const { service, startRun } = build();
+
+    await withMode(path.join(inbox, 'spotify'), 0o555, () =>
+      withInbox(inbox, async () => {
+        const batch = await service.startBatch(ctx, { units: ['spotify/export.zip'], source: 'api' });
+
+        expect(batch.results).toEqual([
+          { unit: 'spotify/export.zip', error: `Cannot import this file: ${FOLDER_NOT_WRITABLE}` },
+        ]);
+        expect(startRun).not.toHaveBeenCalled();
+      }),
+    );
+  });
+
+  it('leaves them out of an import of everything', async () => {
+    if (runningAsRoot) {
+      return;
+    }
+
+    const inbox = await inboxWithTheirs();
+    const { service, startRun } = build();
+
+    await withMode(path.join(inbox, 'theirs'), 0o555, () =>
+      withInbox(inbox, async () => {
+        const batch = await service.startBatch(ctx, { source: 'api' });
+
+        expect(batch.results.map((result) => result.unit)).toEqual(['mine']);
+        expect(startRun).toHaveBeenCalledTimes(1);
+      }),
+    );
   });
 });
 
