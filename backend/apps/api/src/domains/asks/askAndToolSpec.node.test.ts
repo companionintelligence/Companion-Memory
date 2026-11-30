@@ -1,16 +1,10 @@
 // spec/asks/index.md, "Terminal ask states are absorbing and answering can expire"
 // spec/tools/index.md, "Approved actions execute at most once"
 
+// Runs under the backend's jest, like every other `*.test.ts` here. Through `node:test` it passed
+// inside jest's run while jest failed the file for holding no tests of its own.
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import {
-  ASK_TRANSITIONS,
-  TERMINAL_ASK_STATUSES,
-  assertAskTransition,
-  canTransitionAsk,
-  isAnswerable,
-  isTerminalAskStatus,
-} from './askStatus.ts';
+
 import {
   PENDING_ACTION_TRANSITIONS,
   TERMINAL_PENDING_ACTION_STATUSES,
@@ -18,7 +12,16 @@ import {
   authorisesExecution,
   canTransitionPendingAction,
   isTerminalPendingActionStatus,
-} from '../tools/pendingActionStatus.ts';
+} from '../tools';
+
+import {
+  ASK_TRANSITIONS,
+  TERMINAL_ASK_STATUSES,
+  assertAskTransition,
+  canTransitionAsk,
+  isAnswerable,
+  isTerminalAskStatus,
+} from './askStatus';
 
 test('ask lifecycle keeps terminal states absorbing and allows answering -> expired', () => {
   for (const terminal of TERMINAL_ASK_STATUSES) {
@@ -27,6 +30,7 @@ test('ask lifecycle keeps terminal states absorbing and allows answering -> expi
     assert.equal(canTransitionAsk(terminal, 'delivered'), false);
     assert.throws(() => assertAskTransition(terminal, 'answering'));
   }
+
   assert.equal(canTransitionAsk('answering', 'expired'), true);
   assert.equal(canTransitionAsk('answering', 'answered'), true);
   assert.equal(isAnswerable('answering', null), true);
