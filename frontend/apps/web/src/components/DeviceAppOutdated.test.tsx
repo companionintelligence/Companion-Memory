@@ -126,4 +126,32 @@ describe('a signed-in app that cannot be handed tokens', () => {
 
     expect(logout).toHaveBeenCalledTimes(1);
   });
+
+  it('says it is signing out while sign-out runs, and comes back if sign-out stops to ask', async () => {
+    let settle: () => void = () => {};
+
+    logout.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    await act(async () => {
+      await startDeviceAccessTokens(async () => legacy('memory'));
+    });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(screen.getByTestId('device-app-outdated-sign-out')).toHaveTextContent('Signing out…');
+    expect(screen.getByTestId('device-app-outdated-sign-out')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeDisabled();
+
+    // The unsent-captures question was answered with Cancel: still signed in, on this card.
+    await act(async () => {
+      settle();
+    });
+
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeEnabled();
+  });
 });

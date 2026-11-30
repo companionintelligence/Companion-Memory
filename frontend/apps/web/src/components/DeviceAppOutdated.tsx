@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { isNativePlatform, refreshDeviceAccessToken, type DeviceAppOutdated as Outdated } from '@ci/common';
-import { Button, Card } from '@ci/shadcn';
+import { Button, Card, LoadingButton } from '@ci/shadcn';
 
 import { useAuth } from '@/hooks';
 
@@ -39,7 +39,16 @@ export const DEVICE_APP_OUTDATED_COPY: Record<Outdated, { title: string; body: s
 export function DeviceAppOutdated({ outdated }: { outdated: Outdated }) {
   const [, { logout }] = useAuth();
   const [checking, setChecking] = useState(false);
+  // Sign-out first gives queued captures a last chance to upload and asks Memory to revoke the key,
+  // which takes a few seconds. The card stays up meanwhile, so the button says it is working.
+  const [signingOut, setSigningOut] = useState(false);
   const copy = DEVICE_APP_OUTDATED_COPY[outdated];
+
+  const signOut = () => {
+    setSigningOut(true);
+    // Settles without signing out when it asks about unsent captures first: the button comes back.
+    void logout().finally(() => setSigningOut(false));
+  };
 
   const checkAgain = () => {
     setChecking(true);
@@ -59,14 +68,20 @@ export function DeviceAppOutdated({ outdated }: { outdated: Outdated }) {
           <p className="text-muted-foreground">{copy.body}</p>
           <div className="flex flex-col items-center gap-2">
             {outdated === 'memory' && (
-              <Button variant="outline" onClick={checkAgain} disabled={checking}>
+              <Button variant="outline" onClick={checkAgain} disabled={checking || signingOut}>
                 {checking ? 'Checking…' : 'Check again'}
               </Button>
             )}
             {/* The desktop app has its own Memory, so there is no other one to pick there. */}
-            <Button variant="ghost" onClick={() => void logout()} data-testid="device-app-outdated-sign-out">
-              {isNativePlatform() ? 'Use another Memory Server' : 'Sign out'}
-            </Button>
+            <LoadingButton
+              variant="ghost"
+              onClick={signOut}
+              loading={signingOut}
+              disabled={checking}
+              data-testid="device-app-outdated-sign-out"
+            >
+              {signingOut ? 'Signing out…' : isNativePlatform() ? 'Use another Memory Server' : 'Sign out'}
+            </LoadingButton>
           </div>
         </Card.Content>
       </Card>
