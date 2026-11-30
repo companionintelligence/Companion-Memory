@@ -28,11 +28,11 @@ pub(crate) const SIGNED_MESSAGE_PREFIX: &[u8] = b"companion-memory desktop updat
 
 /// Ed25519 public keys (32 bytes, hex) that sign production releases (`dl.ci.computer/memory`).
 pub(crate) const PRODUCTION_UPDATE_KEYS: &[&str] =
-    &["ecfa8946edb9ead68efddb93a6e8e3d6fd06e1b16f019bfb431a5ebfc5f27447"];
+    &["15a4b9185e0a348228056ba7cc806e59fc60f489ef83604ab6047d67fa9253b7"];
 
 /// Ed25519 public keys (32 bytes, hex) that sign dev releases (`dl-dev.ci.computer/memory`).
 pub(crate) const DEV_UPDATE_KEYS: &[&str] =
-    &["ccba86a866a8b63ca77d7ff84fcadd0dca4f9c82c1a7b44ead00261a9cef5ac7"];
+    &["1068b46c3313f6283bee2645ae445ab0c62c6230f726692448b6af629df295ba"];
 
 /// Debug builds only: a key to accept as well, for a local update server
 /// (`CI_MEMORY_UPDATE_BASE_URL`).
