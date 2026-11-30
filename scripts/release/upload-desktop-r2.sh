@@ -18,6 +18,8 @@
 # Optional env:
 #   R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY  S3 credentials to use as they are, instead of deriving
 #                                           them from CLOUDFLARE_API_TOKEN (see r2_credentials)
+#   ALLOW_FEED_ROLLBACK                     true to move latest.json back to an older version than
+#                                           the live one (desktop-release.yml's allow_feed_rollback)
 #
 # Uploads go through R2's S3 endpoint, not `wrangler r2 object put`: the S3 endpoint honours
 # bucket-scoped tokens, which keeps the dev token from writing to dl-prod.
@@ -28,7 +30,19 @@
 #   - on production, the manifest has every platform in REQUIRED_PLATFORMS, so a partial run (a lane
 #     skipped for missing signing secrets) leaves production on the previous version.
 # Otherwise the per-version files stay up and latest.json is left alone.
+#
+# The live latest.json decides two things before anything is uploaded:
+#   - when it already names this version, the run stops: installed apps may be downloading those very
+#     files. A re-cut gets a new version (2026.11.26.1). A version that isn't live (a run that stopped
+#     part way) can be uploaded again.
+#   - when it names a newer version, latest.json stays where it is, so the feed never moves backward
+#     by accident. ALLOW_FEED_ROLLBACK=true moves it back on purpose. Apps that took the newer version
+#     keep it either way: they only ever update to a newer one.
+# Versions compare as the app compares them (release-plan.mjs compareVersions, the rules of
+# frontend/apps/desktop/src-tauri/src/updater/version.rs).
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 R2_PREFIX="memory"
 REQUIRED_PLATFORMS=(darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64)
@@ -87,6 +101,53 @@ for (const [platform, formats] of Object.entries(manifest.platforms || {})) {
 if (planned.size === 0) fail('manifest.json names no installer');
 for (const [key, file] of planned) console.log(`${file}\t${key}`);
 NODE
+
+# -1, 0 or 1: $1 against $2, by the rules the app uses. The module's path goes in through the
+# environment: as the first argument it would read as the script node runs, and release-plan.mjs runs
+# its own command line when it is that script.
+version_order() {
+  RELEASE_PLAN="${SCRIPT_DIR}/release-plan.mjs" node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [left, right] = process.argv.slice(1);
+    const { compareVersions } = await import(pathToFileURL(process.env.RELEASE_PLAN).href);
+    console.log(compareVersions(left, right));
+  ' "$1" "$2"
+}
+
+# The version installed apps follow now: empty when the feed has no latest.json yet (404). Any other
+# answer stops the run, since then nobody knows what is live. The query string, new on every run,
+# gets past a copy the CDN may hold.
+LIVE_JSON="$(mktemp)"
+live_status="$(curl -sS -o "${LIVE_JSON}" -w '%{http_code}' "${DOWNLOAD_BASE_URL}/latest.json?upload=$(date +%s)-$$")" ||
+  live_status="${live_status:-000}"
+case "${live_status}" in
+  200)
+    LIVE_VERSION="$(node -e '
+      const { version } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      if (typeof version !== "string" || !version.trim()) process.exit(1);
+      console.log(version.trim().replace(/^(desktop-)?v/, ""));
+    ' "${LIVE_JSON}")" || { echo "::error::${DOWNLOAD_BASE_URL}/latest.json names no version"; exit 1; }
+    ;;
+  404) LIVE_VERSION="" ;;
+  *) echo "::error::${DOWNLOAD_BASE_URL}/latest.json answered HTTP ${live_status}, so the live version is unknown. Nothing was uploaded."; exit 1 ;;
+esac
+rm -f "${LIVE_JSON}"
+
+MOVE_LATEST=true
+if [ -n "${LIVE_VERSION}" ]; then
+  order="$(version_order "${VERSION}" "${LIVE_VERSION}")"
+  if [ "${order}" = "0" ]; then
+    echo "::error::${VERSION} is live: ${DOWNLOAD_BASE_URL}/latest.json names it, and installed apps may be downloading its files now. Nothing was uploaded. Re-cut the release under a new version (a new .N) instead."
+    exit 1
+  elif [ "${order}" = "-1" ]; then
+    if [ "${ALLOW_FEED_ROLLBACK:-false}" = "true" ]; then
+      echo "::warning::ALLOW_FEED_ROLLBACK is set: moving ${R2_PREFIX}/latest.json back from ${LIVE_VERSION} to ${VERSION}. Apps already on ${LIVE_VERSION} keep it; only older ones are offered ${VERSION}."
+    else
+      echo "::warning::The feed is on ${LIVE_VERSION}, newer than ${VERSION}. Uploading ${VERSION}'s files but leaving ${R2_PREFIX}/latest.json on ${LIVE_VERSION}. Dispatch with allow_feed_rollback to move it back."
+      MOVE_LATEST=false
+    fi
+  fi
+fi
 
 # An API token's S3 credentials are its id (the access key) and the SHA-256 of its value (the secret):
 # https://developers.cloudflare.com/r2/api/tokens/ ("Get S3 API credentials from an API token")
@@ -170,6 +231,8 @@ if [ -n "${missing_images}" ]; then
 elif [ -n "${missing_platforms}" ]; then
   echo "::warning::Not moving production ${R2_PREFIX}/latest.json to ${VERSION}; the manifest is missing: ${missing_platforms}"
   echo "The per-version manifest is at ${DOWNLOAD_BASE_URL}/v${VERSION}/manifest.json; ${DOWNLOAD_BASE_URL}/latest.json is unchanged."
+elif [ "${MOVE_LATEST}" != "true" ]; then
+  echo "The per-version manifest is at ${DOWNLOAD_BASE_URL}/v${VERSION}/manifest.json; ${DOWNLOAD_BASE_URL}/latest.json stays on ${LIVE_VERSION}."
 else
   LATEST="$(mktemp)"
   printf '{"version":"%s","date":"%s"}\n' "${VERSION}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${LATEST}"

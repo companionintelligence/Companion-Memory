@@ -426,7 +426,10 @@ describe('upload-desktop-r2.sh', () => {
    * tokens/verify and a `docker` that finds every image but `missingImage` and returns the R2
    * paths plus the credentials and endpoint `aws` was handed.
    */
-  function upload(env: Record<string, string> = {}, { verifyStatus = 'active', missingImage = '' } = {}) {
+  function upload(
+    env: Record<string, string> = {},
+    { verifyStatus = 'active', missingImage = '', liveVersion = '', liveStatus = 0 } = {},
+  ) {
     const bin = path.join(dir, 'bin');
     const log = path.join(dir, 'aws.log');
     const creds = path.join(dir, 'aws.creds');
@@ -445,6 +448,16 @@ echo "$AWS_ACCESS_KEY_ID $AWS_SECRET_ACCESS_KEY $AWS_DEFAULT_REGION $ep" > "${cr
     fs.writeFileSync(
       path.join(bin, 'curl'),
       `#!/bin/sh
+case "$*" in
+  *"/latest.json"*)
+    # The live feed: the version given, or 404 when none; liveStatus stands in for a server that fails.
+    echo "$*" >> "${path.join(dir, 'curl.log')}"
+    out=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+    if [ "${liveStatus}" != "0" ]; then echo 'oops' > "$out"; printf '${liveStatus}'
+    elif [ -n "${liveVersion}" ]; then echo '{"version":"${liveVersion}","date":"2026-11-20T00:00:00Z"}' > "$out"; printf 200
+    else echo 'not found' > "$out"; printf 404; fi
+    exit 0;;
+esac
 case "$*" in *"Bearer ${TOKEN}"*"/accounts/acct123/tokens/verify"*) ;; *) exit 22;; esac
 echo '{"success":true,"result":{"id":"${TOKEN_ID}","status":"${verifyStatus}"}}'
 `,
@@ -578,6 +591,73 @@ echo '{}'
     writeArtifact('release-linux/deb/Companion Memory_2026.11.26_amd64.deb', 'deb bytes');
     fs.writeFileSync(`${buildOk()}.sig`, `${'ab'.repeat(64)}\n`);
     assert.equal(upload().paths.at(-1), 'dl-dev/memory/latest.json');
+  });
+
+  test('reads the live latest.json past the CDN, and moves it forward from an older version', () => {
+    signedRelease();
+
+    const { result, paths } = upload({}, { liveVersion: '2026.11.19' });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(paths.at(-1), 'dl-dev/memory/latest.json');
+    const asked = fs.readFileSync(path.join(dir, 'curl.log'), 'utf8');
+    assert.match(asked, /https:\/\/dl-dev\.ci\.computer\/memory\/latest\.json\?upload=\d+-\d+/);
+  });
+
+  test('moves the feed to a re-cut of the live version', () => {
+    writeFullRelease();
+    fs.writeFileSync(`${buildOk(BASE, '2026.11.26.1')}.sig`, `${'ab'.repeat(64)}\n`);
+
+    const { result, paths } = upload({ RELEASE_VERSION: '2026.11.26.1' }, { liveVersion: '2026.11.26' });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(paths.at(-1), 'dl-dev/memory/latest.json');
+  });
+
+  test('uploads nothing over the version that is live', () => {
+    signedRelease();
+
+    for (const live of ['2026.11.26', 'v2026.11.26', '2026.11.26.0']) {
+      const { result, paths } = upload({}, { liveVersion: live });
+      assert.equal(result.status, 1, live);
+      assert.match(result.stdout, /2026\.11\.26 is live/);
+      assert.match(result.stdout, /new \.N/);
+      assert.deepEqual(paths, [], live);
+    }
+  });
+
+  test('never moves latest.json backward unless the rollback is asked for', () => {
+    signedRelease();
+
+    const kept = upload({}, { liveVersion: '2026.12.3' });
+    assert.equal(kept.result.status, 0, kept.result.stderr);
+    assert.match(kept.result.stdout, /::warning::The feed is on 2026\.12\.3, newer than 2026\.11\.26/);
+    // The version's own files still go up, so a later rollback finds them.
+    assert.ok(kept.paths.includes('dl-dev/memory/v2026.11.26/manifest.json'));
+    assert.ok(!kept.paths.includes('dl-dev/memory/latest.json'));
+
+    // 2026.11.26.1 is newer than 2026.11.26, the way the app reads it.
+    const recut = upload({}, { liveVersion: '2026.11.26.1' });
+    assert.ok(!recut.paths.includes('dl-dev/memory/latest.json'));
+
+    const off = upload({ ALLOW_FEED_ROLLBACK: 'false' }, { liveVersion: '2026.12.3' });
+    assert.ok(!off.paths.includes('dl-dev/memory/latest.json'));
+
+    const rolledBack = upload({ ALLOW_FEED_ROLLBACK: 'true' }, { liveVersion: '2026.12.3' });
+    assert.equal(rolledBack.result.status, 0, rolledBack.result.stderr);
+    assert.match(rolledBack.result.stdout, /::warning::ALLOW_FEED_ROLLBACK is set/);
+    assert.equal(rolledBack.paths.at(-1), 'dl-dev/memory/latest.json');
+  });
+
+  test('uploads nothing when the live feed answers anything but the version or a 404', () => {
+    signedRelease();
+
+    for (const liveStatus of [500, 503, 403]) {
+      const { result, paths } = upload({}, { liveStatus });
+      assert.equal(result.status, 1, String(liveStatus));
+      assert.match(result.stdout, new RegExp(`answered HTTP ${liveStatus}`));
+      assert.deepEqual(paths, []);
+    }
   });
 
   test("writes through R2's S3 endpoint with the token's S3 credentials, its secret masked", () => {

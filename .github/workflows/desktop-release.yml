@@ -113,6 +113,11 @@ name: Desktop Release
 #           - production
 #           - dev
 #         default: production
+#       allow_feed_rollback:
+#         description: 'Move the update feed back to this version when it names a newer one. Off, a newer live version stays.'
+#         type: boolean
+#         default: false
+#         required: false
 #       # Same escape hatch, same name, same accountability requirements as
 #       # publish.yml's input of this name — the two release lanes are operated
 #       # by the same people and must not need two different mental models.
@@ -171,6 +176,14 @@ on:
           - production
           - dev
         default: production
+      # upload-desktop-r2.sh never moves memory/latest.json to an older version
+      # than the live one unless this is set. Apps already on the newer version
+      # keep it either way.
+      allow_feed_rollback:
+        description: 'Move the update feed back to this version when it names a newer one. Off, a newer live version stays.'
+        type: boolean
+        default: false
+        required: false
       # Same escape hatch, same name, same accountability requirements as
       # publish.yml's input of this name — the two release lanes are operated
       # by the same people and must not need two different mental models.
@@ -1305,4 +1318,5 @@ jobs:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           MANIFEST_DIR: update-manifest
           ARTIFACTS_DIR: artifacts
+          ALLOW_FEED_ROLLBACK: ${{ inputs.allow_feed_rollback }}
         run: bash scripts/release/upload-desktop-r2.sh
