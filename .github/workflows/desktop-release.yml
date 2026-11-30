@@ -107,7 +107,7 @@ name: Desktop Release
 #         type: string
 #         required: false
 #       update_feed:
-#         description: 'Which update feed this release goes on: production (dl.ci.computer/memory) or dev (dl-dev.ci.computer/memory). The builds read the same one.'
+#         description: 'Which update feed this release goes on: production (dl.ci.computer/memory, with a GitHub Release) or dev (dl-dev.ci.computer/memory only, no GitHub Release). The builds read the same one.'
 #         type: choice
 #         options:
 #           - production
@@ -159,9 +159,13 @@ on:
         required: false
       # Which update feed this release goes on. Its builds read the same one
       # (CI_MEMORY_ENVIRONMENT, see the `version` job). release.yml leaves it at
-      # production. A dev run updates only desktops built by another dev run.
+      # production. A dev run updates only desktops built by another dev run,
+      # and publishes no GitHub Release: its installers follow dl-dev and trust
+      # only the dev key, so they must never land on desktop-v<version>, where
+      # `gh release upload --clobber` would replace the production ones. Testers
+      # download them from dl-dev.ci.computer/memory/v<version>/.
       update_feed:
-        description: 'Which update feed this release goes on: production (dl.ci.computer/memory) or dev (dl-dev.ci.computer/memory). The builds read the same one.'
+        description: 'Which update feed this release goes on: production (dl.ci.computer/memory, with a GitHub Release) or dev (dl-dev.ci.computer/memory only, no GitHub Release). The builds read the same one.'
         type: choice
         options:
           - production
@@ -953,6 +957,10 @@ jobs:
     # explicit clause. (`success` covers both gate outcomes that are allowed
     # to proceed — a green desktop-build.yml run was found, or the documented
     # skip_test_gate bypass exited 0 after printing its warning.)
+    #
+    # Production feed only. A dev run's installers follow dl-dev and trust only
+    # the dev key, so they never go on the public desktop-v<version> Release
+    # (see the update_feed input).
     if: >-
       always()
       && needs.verify-desktop-build-passed.result == 'success'
@@ -960,6 +968,7 @@ jobs:
       && needs.linux.result == 'success'
       && needs.macos.result != 'failure'
       && needs.windows.result != 'failure'
+      && needs.version.outputs.update_feed == 'production'
     runs-on: ubuntu-latest
     # The only job that writes: it makes sure the desktop-v* tag exists and
     # creates the Release.
@@ -1083,17 +1092,32 @@ jobs:
   # Memory Desktop updates itself from https://dl.ci.computer/memory/
   # (dl-dev.ci.computer/memory/ for update_feed=dev); see
   # frontend/apps/desktop/SELF-UPDATE.md. These two jobs put this release
-  # there once the GitHub Release exists. They change nothing about it: when a
-  # secret they need is missing they say so and stop, which leaves the release
-  # as it is.
+  # there, on production once the GitHub Release exists. They change nothing
+  # about it: when a secret they need is missing they say so and stop, which
+  # leaves the release as it is. A dev run has no GitHub Release; these jobs
+  # are its only output.
   #
   # Split like Companion Hub's sign-manifest and upload-r2. The job with the
   # signing key has no R2 token. The job with the token never sees the key. The
   # app checks the signature, so a token alone can't make it install anything.
   update-manifest:
     name: Build and sign the update manifest
-    needs: [version, release]
-    if: always() && needs.release.result == 'success'
+    # Production: once the GitHub Release is out. Dev: there is none (see the
+    # release job), so after the same build gate the release job applies.
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, linux, release]
+    if: >-
+      always()
+      && (
+        needs.release.result == 'success'
+        || (
+          needs.version.outputs.update_feed == 'dev'
+          && needs.verify-desktop-build-passed.result == 'success'
+          && needs.signing.result == 'success'
+          && needs.linux.result == 'success'
+          && needs.macos.result != 'failure'
+          && needs.windows.result != 'failure'
+        )
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1217,7 +1241,7 @@ jobs:
 
   update-feed:
     name: Put the release on the update feed
-    needs: [version, release, update-manifest]
+    needs: [version, update-manifest]
     if: always() && needs.update-manifest.result == 'success' && needs.update-manifest.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
