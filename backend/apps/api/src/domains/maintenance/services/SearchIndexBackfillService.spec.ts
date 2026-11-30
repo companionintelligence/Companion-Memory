@@ -345,7 +345,11 @@ describe('SearchIndexBackfillService', () => {
       person: [['p1'], []],
     });
 
-    await service.backfill({ entityTypes: ['content', 'communication', 'person'], batchSize: 100, userId: 'user-1' });
+    await service.backfill({
+      entityTypes: ['content', 'communication', 'person'],
+      batchSize: 100,
+      userId: 'user-1',
+    });
 
     expect(ds.calls.every((call) => call.owner === 'user-1')).toBe(true);
     expect(ds.embeddedProbes.map((probe) => probe.owner)).toEqual(['user-1', 'user-1', 'user-1']);
