@@ -1,7 +1,9 @@
 import { useState } from 'react';
 
-import { refreshDeviceAccessToken, type DeviceAppOutdated as Outdated } from '@ci/common';
+import { isNativePlatform, refreshDeviceAccessToken, type DeviceAppOutdated as Outdated } from '@ci/common';
 import { Button, Card } from '@ci/shadcn';
+
+import { useAuth } from '@/hooks';
 
 export const DEVICE_APP_OUTDATED_COPY: Record<Outdated, { title: string; body: string }> = {
   memory: {
@@ -28,16 +30,14 @@ export const DEVICE_APP_OUTDATED_COPY: Record<Outdated, { title: string; body: s
  * is revoked, in reach of any script that ran in the page. Now it has nothing to send, so rather
  * than let every page fail on its own terms (or send a signed-in person to sign in again, which
  * would mint a key the same Memory cannot trade either), it says what to update. Nothing is signed
- * out and the queue is untouched.
+ * out and the queue is untouched unless the person asks.
+ *
+ * Signing out is always on offer. The person may not be able to update that Memory at all (it is
+ * someone else's Hub), and a phone that could only check again stayed on this card for good, even
+ * across restarts. Sign-out asks first when captures have not uploaded.
  */
-export function DeviceAppOutdated({
-  outdated,
-  onSignOut,
-}: {
-  outdated: Outdated;
-  /** Offered where the person is choosing a Memory Server: sign out and pick another one. */
-  onSignOut?: () => void;
-}) {
+export function DeviceAppOutdated({ outdated }: { outdated: Outdated }) {
+  const [, { logout }] = useAuth();
   const [checking, setChecking] = useState(false);
   const copy = DEVICE_APP_OUTDATED_COPY[outdated];
 
@@ -57,20 +57,17 @@ export function DeviceAppOutdated({
         </Card.Header>
         <Card.Content className="space-y-4 text-center">
           <p className="text-muted-foreground">{copy.body}</p>
-          {outdated === 'memory' || onSignOut ? (
-            <div className="flex flex-col items-center gap-2">
-              {outdated === 'memory' && (
-                <Button variant="outline" onClick={checkAgain} disabled={checking}>
-                  {checking ? 'Checking…' : 'Check again'}
-                </Button>
-              )}
-              {onSignOut ? (
-                <Button variant="ghost" onClick={onSignOut} data-testid="device-app-outdated-sign-out">
-                  Use another Memory Server
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
+          <div className="flex flex-col items-center gap-2">
+            {outdated === 'memory' && (
+              <Button variant="outline" onClick={checkAgain} disabled={checking}>
+                {checking ? 'Checking…' : 'Check again'}
+              </Button>
+            )}
+            {/* The desktop app has its own Memory, so there is no other one to pick there. */}
+            <Button variant="ghost" onClick={() => void logout()} data-testid="device-app-outdated-sign-out">
+              {isNativePlatform() ? 'Use another Memory Server' : 'Sign out'}
+            </Button>
+          </div>
         </Card.Content>
       </Card>
     </div>

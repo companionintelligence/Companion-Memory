@@ -72,7 +72,7 @@ function portalUnreachableMessage(portalUrl: string): string {
  */
 export function DeviceConnectPage() {
   const navigate = useNavigate();
-  const [{ authenticated, initializing, signInEnded }, { completePortalMemoryConnect, logout }] = useAuth();
+  const [{ authenticated, initializing, signInEnded }, { completePortalMemoryConnect }] = useAuth();
   const { user, loading: userLoading, error: userError, refetch } = useCurrentUser();
   // The picked Memory took the sign-in, but it (or this app) is too old to trade the key for the
   // tokens requests carry. Nothing can load from it until it is updated.
@@ -562,7 +562,7 @@ export function DeviceConnectPage() {
 
   // Ahead of "Finishing sign-in…": the profile it waits for never loads without a credential.
   if (outdated) {
-    return <DeviceAppOutdated outdated={outdated} onSignOut={() => void logout()} />;
+    return <DeviceAppOutdated outdated={outdated} />;
   }
 
   if (finishingSignIn) {
