@@ -1739,7 +1739,9 @@ describe('useAuth', () => {
 
       await waitFor(() => expect(getLaunchUrl).toHaveBeenCalled());
       await waitFor(() =>
-        expect((result.current[0].error as Error | null)?.message).toMatch(/This Memory needs an update/),
+        expect((result.current[0].error as Error | null)?.message).toMatch(
+          /This Memory Server needs an update/,
+        ),
       );
       expect(exchanged(fetchMock)).toBe(false);
     });

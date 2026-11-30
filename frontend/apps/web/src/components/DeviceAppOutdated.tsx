@@ -5,17 +5,17 @@ import { Button, Card } from '@ci/shadcn';
 
 export const DEVICE_APP_OUTDATED_COPY: Record<Outdated, { title: string; body: string }> = {
   memory: {
-    title: 'Memory needs an update',
+    title: 'Memory Server needs an update',
     body:
-      'This app signs in to Memory with short-lived passes, and the Memory it is connected to is too old to ' +
-      'give them out. Update Memory (on a Hub, update the Companion Memory app), then check again. You are ' +
-      'still signed in, and anything waiting to upload is kept.',
+      'This app signs in with short-lived passes. The Memory Server it is connected to is too old to give ' +
+      'them out. Update it (on a Hub, update the Companion Memory app), then check again. You are still ' +
+      'signed in and anything waiting to upload is kept.',
   },
   app: {
     title: 'Update this app',
     body:
-      'This version of the app is older than the Memory it is connected to and cannot sign in to it safely. ' +
-      'Update the app to keep using it. You are still signed in, and anything waiting to upload is kept.',
+      'This version of the app is older than the Memory Server it is connected to and cannot sign in to it ' +
+      'safely. Update the app to keep using it. You are still signed in and anything waiting to upload is kept.',
   },
 };
 

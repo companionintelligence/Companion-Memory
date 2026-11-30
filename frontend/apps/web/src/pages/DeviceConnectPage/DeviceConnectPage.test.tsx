@@ -585,7 +585,7 @@ describe('DeviceConnectPage', () => {
     // The key is stored, but Memory has nothing to trade it for, so requests go out with no
     // credential. A Hub answers those with its sign-in page, which the page used to wait for as the
     // profile and then report as "Unexpected token '<'".
-    it('says the picked Memory needs an update when it is too old to hand out tokens', async () => {
+    it('says the picked Memory Server needs an update when it is too old to hand out tokens', async () => {
       h.completePortalMemoryConnect.mockImplementation(async () => {
         await startDeviceAccessTokens(async () => MEMORY_TOO_OLD);
 
@@ -596,7 +596,9 @@ describe('DeviceConnectPage', () => {
 
       await tapHome();
 
-      expect(await screen.findByTestId('device-app-outdated')).toHaveTextContent('Memory needs an update');
+      expect(await screen.findByTestId('device-app-outdated')).toHaveTextContent(
+        'Memory Server needs an update',
+      );
       expect(h.refetch).not.toHaveBeenCalled();
       expect(screen.queryByTestId('connect-signin-error')).not.toBeInTheDocument();
       expect(screen.queryByText('Finishing sign-in…')).not.toBeInTheDocument();

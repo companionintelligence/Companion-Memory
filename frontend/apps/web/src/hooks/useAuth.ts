@@ -186,7 +186,7 @@ const CSRF_COOKIE_NAME = 'csrfToken';
 
 /** Shown when the appliance is too old to bind a native sign-in to this app (see handleUrl). */
 const SERVER_UPDATE_REQUIRED =
-  'This Memory needs an update before the app can sign in with your Companion account. Sign in with your email and password instead.';
+  'This Memory Server needs an update before the app can sign in with your Companion account. Sign in with your email and password instead.';
 
 // Native clients run in a cross-origin webview and can neither read nor send the
 // SameSite=Strict CSRF cookie, so they capture the token from the
