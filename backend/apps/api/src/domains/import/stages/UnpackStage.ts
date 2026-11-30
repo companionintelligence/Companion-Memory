@@ -12,7 +12,7 @@ import { extractUploadedArchive, isExtractableArchive } from '../archive/extract
 import { freeBytesAt, unpackArchives, type RejectedArchive } from '../archive/unpack';
 import { StagedSourceService } from '../services/StagedSourceService';
 import { resolveWithinStaging } from '../sources/importRoots';
-import { acquireLocalUnit } from '../sources/localAcquire';
+import { acquireLocalUnit, type LeftInSource } from '../sources/localAcquire';
 import { lockUnit, sealTree } from '../sources/sealTree';
 import {
   DATABASE_FREE_FLOOR_BYTES,
@@ -73,7 +73,7 @@ export class UnpackStage implements ImportStageRunner {
       );
     }
 
-    const { localPath, filename } = await this.acquire(context);
+    const { localPath, filename, leftInInbox } = await this.acquire(context);
 
     // Before anything reads or writes in it: an extraction would write through a link.
     const arrived = await sealTree(localPath);
@@ -202,6 +202,9 @@ export class UnpackStage implements ImportStageRunner {
         nestedFiles,
         symlinksRemoved,
         extractionLoss,
+        // What a move across filesystems copied but could not delete. Not a
+        // loss, so it does not make the run `partial`.
+        leftInInbox,
         // Both volumes, named, so "did this import have room?" is answerable
         // from the run rather than from a shell on the appliance. The scratch
         // figure is what the archive preflight measured; the database figure is
@@ -275,9 +278,12 @@ export class UnpackStage implements ImportStageRunner {
    * `acquireLocalUnit`'s recovery protocol makes a retry after any crash
    * finish it rather than repeat it. Marking the row `moved` after the
    * filesystem work is covered by the same protocol: a crash between the two
-   * re-enters through recovery.
+   * re-enters through recovery. Across filesystems, whatever cannot be deleted
+   * from the inbox stays there and the run goes on with its copy.
    */
-  private async acquire(context: StageRunContext): Promise<{ localPath: string; filename: string | null }> {
+  private async acquire(
+    context: StageRunContext,
+  ): Promise<{ localPath: string; filename: string | null; leftInInbox: LeftInSource | null }> {
     const source = await this.stagedSources.findByRunId(context.userId, context.runId);
 
     if (source == null) {
@@ -305,7 +311,13 @@ export class UnpackStage implements ImportStageRunner {
       throw err;
     }
 
-    const { destPath, method } = acquired;
+    const { destPath, method, leftInSource } = acquired;
+
+    // What could not be deleted is still its owner's to clear away, so it gets
+    // its modes back. The run parses its own copy.
+    if (leftInSource != null) {
+      await unlock();
+    }
 
     await this.stagedSources.markMoved(source.id);
     // The upload's <dropId>/ wrapper is empty now that its file has moved;
@@ -315,9 +327,19 @@ export class UnpackStage implements ImportStageRunner {
 
     this.logger.log('Acquired staged source', { runId: context.runId, origin: source.origin, method });
 
+    if (leftInSource != null) {
+      this.logger.warn('Copied the staged source but could not delete all of it', {
+        runId: context.runId,
+        origin: source.origin,
+        ...leftInSource,
+      });
+    }
+
     return {
       localPath: destPath,
       filename: source.originalFilename ?? path.basename(source.sourcePath),
+      // An upload's leftovers are the server's to sweep, not the user's.
+      leftInInbox: source.origin === 'inbox' ? (leftInSource ?? null) : null,
     };
   }
 }

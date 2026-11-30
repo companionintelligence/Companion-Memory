@@ -1020,6 +1020,13 @@ the unit is moved. Control is judged by whether `chmod` works, not by comparing
 uids, because a Mac's bind mount reports its own owner for every folder. A
 person whose copied folder is refused can import it as a `.zip` instead.
 
+When inbox and scratch are on different filesystems, `unpack` copies the unit and
+then deletes it. A delete that fails (a folder with no write permission) does not
+fail the stage, because the copy is whole: the run goes on with it, what stayed
+gets its modes back, and the unpack stage's `detail.leftInInbox` names the entry
+and why. A discard that finds the same file already in the inbox adds no second
+copy.
+
 **What to do:** when a budget is exhausted, degrade the *thing being measured*,
 never the enumeration. And make the degradation visible on the item, not as a
 single top-level `truncated` boolean — a caller must be able to name what it
