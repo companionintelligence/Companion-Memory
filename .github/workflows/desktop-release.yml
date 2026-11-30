@@ -67,13 +67,14 @@
 #   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_SUBSCRIPTION_ID,
 #   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_CERTIFICATE_PROFILE
 #
-# The update feed (frontend/apps/desktop/SELF-UPDATE.md). Repository secrets; when the
-# signing key or the R2 values are missing, the `update-manifest` / `update-feed` jobs skip
-# with a warning and the GitHub Release goes out as before:
-#   MEMORY_DESKTOP_UPDATE_SIGNING_KEY      Ed25519 private key (PKCS#8 PEM) for update_feed=production
-#   MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV  the same for update_feed=dev
-#   CF_R2_DL_API_TOKEN                     Cloudflare token with R2 object write on dl-prod / dl-dev
-#   CF_ACCOUNT_ID                          the Cloudflare account that owns those buckets
+# The update feed (frontend/apps/desktop/SELF-UPDATE.md). Environment secrets, laid out as
+# Companion-Hub's are, so a run only ever reaches its own feed's key and bucket. When one is
+# missing, the `update-manifest` / `update-feed` jobs skip with a warning and the GitHub Release
+# goes out as before:
+#   production-update-signing  MEMORY_DESKTOP_UPDATE_SIGNING_KEY      Ed25519 private key (PKCS#8 PEM)
+#   dev-update-signing         MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV  the same for update_feed=dev
+#   production                 CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-prod only
+#   dev                        CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-dev only
 #
 # The six Azure values are configured on the `production` Environment. The
 # four macOS-specific values still need repository secrets; APPLE_TEAM_ID is
@@ -1131,6 +1132,8 @@ jobs:
           && needs.windows.result != 'failure'
         )
       )
+    # The signing key lives on its own Environment per feed, as Companion-Hub's does.
+    environment: ${{ needs.version.outputs.update_feed }}-update-signing
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1169,11 +1172,11 @@ jobs:
           secret=MEMORY_DESKTOP_UPDATE_SIGNING_KEY
           if [ "${FEED}" = "dev" ]; then secret=MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV; fi
           echo "ready=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::${secret} is not set, so this release is not on the ${FEED} update feed. Installed Memory Desktops won't offer it; the GitHub Release is unaffected. See frontend/apps/desktop/SELF-UPDATE.md."
+          echo "::warning::${secret} is not set on the ${FEED}-update-signing Environment, so this release is not on the ${FEED} update feed. Installed Memory Desktops won't offer it; the GitHub Release is unaffected. See frontend/apps/desktop/SELF-UPDATE.md."
           {
             echo "## Update feed skipped"
             echo
-            echo "\`${secret}\` is not set, so Memory Desktop ${VERSION} is not on the ${FEED} update feed."
+            echo "\`${secret}\` is not set on the \`${FEED}-update-signing\` Environment, so Memory Desktop ${VERSION} is not on the ${FEED} update feed."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Tags: sync-compose-resources.cjs takes the compose files from the
@@ -1256,6 +1259,8 @@ jobs:
     name: Put the release on the update feed
     needs: [version, update-manifest]
     if: always() && needs.update-manifest.result == 'success' && needs.update-manifest.outputs.ready == 'true'
+    # The `dev` Environment's token writes dl-dev only, `production`'s dl-prod only.
+    environment: ${{ needs.version.outputs.update_feed }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1277,7 +1282,7 @@ jobs:
             exit 0
           fi
           echo "ready=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::Not set:${missing}. The signed manifest is built, but this release is not on the ${FEED} update feed; the GitHub Release is unaffected."
+          echo "::warning::Not set on the ${FEED} Environment:${missing}. The signed manifest is built, but this release is not on the ${FEED} update feed; the GitHub Release is unaffected."
           {
             echo "## Update feed skipped"
             echo

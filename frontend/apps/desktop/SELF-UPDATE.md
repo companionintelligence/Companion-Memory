@@ -196,14 +196,16 @@ The upload reads the live `latest.json` first:
 - Any answer other than a version or a 404 (no feed yet) stops the run ("uploads nothing when the
   live feed answers anything but the version or a 404").
 
-Secrets, all repository secrets:
+Secrets live on GitHub Environments, laid out as Companion-Hub's are, so a run only ever reaches
+its own feed's key and bucket:
 
-| Secret | What |
-| --- | --- |
-| `MEMORY_DESKTOP_UPDATE_SIGNING_KEY` | Ed25519 private key, PKCS#8 PEM, for the production feed |
-| `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV` | the same for the dev feed |
-| `CF_R2_DL_API_TOKEN` | Cloudflare API token with object write on `dl-prod` and `dl-dev` (the Hub's) |
-| `CF_ACCOUNT_ID` | the Cloudflare account that owns them (the Hub's) |
+| Environment | Secret | What |
+| --- | --- | --- |
+| `production-update-signing` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY` | Ed25519 private key, PKCS#8 PEM, for the production feed |
+| `dev-update-signing` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV` | the same for the dev feed |
+| `production` | `CF_R2_DL_API_TOKEN` | Cloudflare R2 API token, Object Read & Write on `dl-prod` only |
+| `dev` | `CF_R2_DL_API_TOKEN` | the same on `dl-dev` only |
+| `production` and `dev` | `CF_ACCOUNT_ID` | the Cloudflare account that owns the buckets |
 
 Without them the two feed jobs skip with a warning on the run page and a production run's GitHub
 Release goes out as before.
