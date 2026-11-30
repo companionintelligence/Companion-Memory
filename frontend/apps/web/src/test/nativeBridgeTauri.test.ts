@@ -1,5 +1,13 @@
 import { isTauriPlatform } from '@ci/common/src/utils/apiBase';
-import { addAppUrlOpenListener, openExternalUrl } from '@ci/common/src/utils/nativeBridge';
+import {
+  addAppUrlOpenListener,
+  checkDesktopUpdate,
+  getDesktopUpdate,
+  onDesktopUpdate,
+  openExternalUrl,
+  setDesktopUpdateReminders,
+  startDesktopUpdate,
+} from '@ci/common/src/utils/nativeBridge';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Tauri (desktop) is detected via `window.__TAURI_INTERNALS__`, the same runtime-only
@@ -218,5 +226,54 @@ describe('addAppUrlOpenListener — Tauri branch', () => {
 
     expect(handler).not.toHaveBeenCalled();
     expect(() => unsubscribe()).not.toThrow();
+  });
+});
+
+describe('Memory Desktop updates', () => {
+  const answer = { currentVersion: '2026.11.19', update: null, progress: null, reminders: true };
+
+  it('reads nothing outside Memory Desktop, or from one that cannot update itself', async () => {
+    expect(await getDesktopUpdate()).toBeNull();
+
+    window.__TAURI_INTERNALS__ = {
+      invoke: vi.fn().mockRejectedValue(new Error('command get_desktop_update_command not found')),
+    };
+    expect(await getDesktopUpdate()).toBeNull();
+  });
+
+  it('calls the four update commands, none of which lets the page choose what is installed', async () => {
+    const invoke = vi.fn().mockResolvedValue(answer);
+    window.__TAURI_INTERNALS__ = { invoke };
+
+    expect(await getDesktopUpdate()).toEqual(answer);
+    await checkDesktopUpdate();
+    await startDesktopUpdate();
+    await setDesktopUpdateReminders(false);
+
+    expect(invoke.mock.calls).toEqual([
+      ['get_desktop_update_command', undefined],
+      ['check_desktop_update_command', undefined],
+      ['start_desktop_update_command', undefined],
+      ['set_desktop_update_reminders_command', { enabled: false }],
+    ]);
+  });
+
+  it('passes on the status Memory Desktop sends, and stops when unsubscribed', () => {
+    const handler = vi.fn();
+    const unsubscribe = onDesktopUpdate(handler);
+
+    window.dispatchEvent(
+      new CustomEvent('companion-desktop-update', { detail: { status: answer, openSettings: true } }),
+    );
+    window.dispatchEvent(new CustomEvent('companion-desktop-update', { detail: { status: answer } }));
+    // Not a status: ignored.
+    window.dispatchEvent(new CustomEvent('companion-desktop-update', { detail: 'garbage' }));
+    unsubscribe();
+    window.dispatchEvent(new CustomEvent('companion-desktop-update', { detail: { status: answer } }));
+
+    expect(handler.mock.calls).toEqual([
+      [answer, true],
+      [answer, false],
+    ]);
   });
 });

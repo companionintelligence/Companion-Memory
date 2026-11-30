@@ -4,11 +4,13 @@ import { SETTINGS_SECTIONS, settingsPathToProfile, visibleSettingsSections } fro
 
 const isIosPlatform = vi.hoisted(() => vi.fn(() => false));
 const isNativePlatform = vi.hoisted(() => vi.fn(() => false));
+const isTauriPlatform = vi.hoisted(() => vi.fn(() => false));
 
 vi.mock('@ci/common', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ci/common')>()),
   isIosPlatform: () => isIosPlatform(),
   isNativePlatform: () => isNativePlatform(),
+  isTauriPlatform: () => isTauriPlatform(),
 }));
 
 describe('settingsPathToProfile', () => {
@@ -27,6 +29,7 @@ describe('SETTINGS_SECTIONS', () => {
   beforeEach(() => {
     isIosPlatform.mockReturnValue(false);
     isNativePlatform.mockReturnValue(false);
+    isTauriPlatform.mockReturnValue(false);
   });
 
   it('starts with appearance', () => {
@@ -64,5 +67,17 @@ describe('SETTINGS_SECTIONS', () => {
     expect(visibleSettingsSections().some((section) => section.id === 'status')).toBe(true);
     isNativePlatform.mockReturnValue(true);
     expect(visibleSettingsSections().some((section) => section.id === 'status')).toBe(true);
+  });
+
+  it('offers App updates in Memory Desktop only, right after System status', () => {
+    expect(visibleSettingsSections().some((section) => section.id === 'app-updates')).toBe(false);
+    // A phone app is native but not Memory Desktop: it updates through its store.
+    isNativePlatform.mockReturnValue(true);
+    expect(visibleSettingsSections().some((section) => section.id === 'app-updates')).toBe(false);
+
+    isNativePlatform.mockReturnValue(false);
+    isTauriPlatform.mockReturnValue(true);
+    const ids = visibleSettingsSections().map((section) => section.id);
+    expect(ids.indexOf('app-updates')).toBe(ids.indexOf('status') + 1);
   });
 });

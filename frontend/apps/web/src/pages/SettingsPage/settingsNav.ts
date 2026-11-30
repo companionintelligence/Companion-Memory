@@ -1,4 +1,4 @@
-import { isIosPlatform, isNativePlatform } from '@ci/common';
+import { isIosPlatform, isNativePlatform, isTauriPlatform } from '@ci/common';
 import type { LucideIcon } from '@ci/shadcn/icons';
 import {
   Bot,
@@ -19,6 +19,7 @@ import {
   Smartphone,
   LockKeyhole,
   Activity,
+  RefreshCw,
 } from '@ci/shadcn/icons';
 
 export interface SettingsSection {
@@ -29,6 +30,8 @@ export interface SettingsSection {
   readonly iosOnly?: boolean;
   /** Needs the native iOS/Android shell — the on-device model engine does not exist in a browser. */
   readonly nativeOnly?: boolean;
+  /** Only inside Memory Desktop (the Tauri shell): it is about the desktop app itself, which a browser tab doesn't run in. */
+  readonly desktopOnly?: boolean;
 }
 
 /**
@@ -57,11 +60,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: 'protocols', label: 'Trust & protocols', icon: ShieldCheck },
   { id: 'data', label: 'Your data', icon: HardDrive },
   { id: 'status', label: 'System status', icon: Activity },
+  { id: 'app-updates', label: 'App updates', icon: RefreshCw, desktopOnly: true },
 ];
 
 export function visibleSettingsSections(): SettingsSection[] {
   return SETTINGS_SECTIONS.filter(
-    (section) => (!section.iosOnly || isIosPlatform()) && (!section.nativeOnly || isNativePlatform()),
+    (section) =>
+      (!section.iosOnly || isIosPlatform()) &&
+      (!section.nativeOnly || isNativePlatform()) &&
+      (!section.desktopOnly || isTauriPlatform()),
   );
 }
 

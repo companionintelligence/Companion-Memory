@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-desktop-update-reminders-command"
+description = "Enables the set_desktop_update_reminders_command command without any pre-configured scope."
+commands.allow = ["set_desktop_update_reminders_command"]
+
+[[permission]]
+identifier = "deny-set-desktop-update-reminders-command"
+description = "Denies the set_desktop_update_reminders_command command without any pre-configured scope."
+commands.deny = ["set_desktop_update_reminders_command"]

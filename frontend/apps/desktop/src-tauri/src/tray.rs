@@ -2,6 +2,10 @@
 //! live status label, and a link to the desktop log file. No watchdog
 //! auto-restart of a crashed stack in v1 — this loop only reports status and
 //! offers manual controls.
+//!
+//! While a new version is ready, the menu also has "Update to <version>"
+//! right under Show (app_update.rs decides when; `set_update_item` puts it
+//! there and takes it away).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -12,7 +16,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::{local_model, presence, stack_manager, StackPathsState};
+use crate::{app_update, local_model, presence, stack_manager, StackPathsState};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(9);
 
@@ -21,8 +25,22 @@ const POLL_INTERVAL: Duration = Duration::from_secs(9);
 /// app exits.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
+/// The menu item id of "Update to <version>".
+const UPDATE_ITEM_ID: &str = "update";
+
+/// Where "Update to <version>" goes: right under "Show Companion Memory".
+const UPDATE_ITEM_POSITION: usize = 1;
+
+/// The tray menu and its update item, which is in the menu only while there is something to say.
+pub struct TrayUpdateItem {
+    menu: Menu<tauri::Wry>,
+    item: MenuItem<tauri::Wry>,
+    shown: AtomicBool,
+}
+
 pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Show Companion Memory", true, None::<&str>)?;
+    let update = MenuItem::with_id(app, UPDATE_ITEM_ID, "Update", false, None::<&str>)?;
     let start = MenuItem::with_id(app, "start", "Start Stack", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", "Stop Stack", true, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "View Logs", true, None::<&str>)?;
@@ -50,6 +68,12 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
         .cloned()
         .expect("bundle.icon must be configured in tauri.conf.json");
 
+    app.manage(TrayUpdateItem {
+        menu: menu.clone(),
+        item: update,
+        shown: AtomicBool::new(false),
+    });
+
     TrayIconBuilder::new()
         .icon(icon)
         .menu(&menu)
@@ -60,6 +84,47 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     spawn_status_loop(app.clone(), status, start, stop);
 
     Ok(())
+}
+
+/// Shows `label` as the update item (clickable when `enabled`), or takes the item out of the menu.
+///
+/// Called from background threads only. A menu change made off the main thread waits for the main
+/// thread, so no lock is held across one.
+pub fn set_update_item(app: &AppHandle, label: Option<(String, bool)>) {
+    let Some(tray) = app.try_state::<TrayUpdateItem>() else {
+        return;
+    };
+    match label {
+        Some((text, enabled)) => {
+            let _ = tray.item.set_text(text);
+            let _ = tray.item.set_enabled(enabled);
+            if !tray.shown.swap(true, Ordering::SeqCst)
+                && tray.menu.insert(&tray.item, UPDATE_ITEM_POSITION).is_err()
+            {
+                tray.shown.store(false, Ordering::SeqCst);
+            }
+        }
+        None => {
+            if tray.shown.swap(false, Ordering::SeqCst) && tray.menu.remove(&tray.item).is_err() {
+                tray.shown.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Quits the app as the tray's Quit does: the containers keep running, the
+/// model processes this app runs stop and Memory is told the app is closed.
+/// Also how an update closes the old version once the new one is installed.
+/// Only the first call does anything.
+pub fn quit(app: &AppHandle, why: &str) {
+    if QUITTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    stack_manager::refuse_new_starts();
+    log::info!("Quit ({why}): marking this app closed for Memory; the containers keep running");
+    app.state::<Arc<presence::Presence>>().mark_closed();
+    app.state::<local_model::LocalModelHandles>().shutdown();
+    app.exit(0);
 }
 
 fn handle_menu_event(app: &AppHandle, id: &str) {
@@ -96,6 +161,10 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 .opener()
                 .open_path(state.0.logs_dir.to_string_lossy().to_string(), None::<String>);
         }
+        UPDATE_ITEM_ID => {
+            let handle = app.clone();
+            std::thread::spawn(move || app_update::start_from_tray(&handle));
+        }
         "quit" => {
             // Docker containers deliberately outlive the app (see main.rs's
             // hide-to-tray close handler) — a real appliance server should
@@ -110,12 +179,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             // so: it reads "closed" from here on, and the web app and MCP tell
             // people that chat, search and summaries come back when the app is
             // opened again. Nothing here waits on Docker, so Quit cannot hang.
-            QUITTING.store(true, Ordering::SeqCst);
-            stack_manager::refuse_new_starts();
-            log::info!("Quit: marking this app closed for Memory; the containers keep running");
-            app.state::<Arc<presence::Presence>>().mark_closed();
-            app.state::<local_model::LocalModelHandles>().shutdown();
-            app.exit(0);
+            quit(app, "tray");
         }
         _ => {}
     }
