@@ -1,3 +1,4 @@
+import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { Injectable, NotFoundException } from '@nestjs/common';
@@ -8,9 +9,11 @@ import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 
 import { extractUploadedArchive, isExtractableArchive } from '../archive/extract';
-import { freeBytesAt, stripSymlinks, unpackArchives, type RejectedArchive } from '../archive/unpack';
+import { freeBytesAt, unpackArchives, type RejectedArchive } from '../archive/unpack';
 import { StagedSourceService } from '../services/StagedSourceService';
+import { resolveWithinStaging } from '../sources/importRoots';
 import { acquireLocalUnit } from '../sources/localAcquire';
+import { lockUnit, sealTree } from '../sources/sealTree';
 import {
   DATABASE_FREE_FLOOR_BYTES,
   DatabaseVolumeFullError,
@@ -71,6 +74,9 @@ export class UnpackStage implements ImportStageRunner {
     }
 
     const { localPath, filename } = await this.acquire(context);
+
+    // Before anything reads or writes in it: an extraction would write through a link.
+    const arrived = await sealTree(localPath);
 
     const rejected: RejectedArchive[] = [];
     let extractedFiles: number;
@@ -166,11 +172,14 @@ export class UnpackStage implements ImportStageRunner {
     // Last thing before the tree is handed to the parsers, and after every
     // extraction and flatten has finished creating entries. A symlink here is a
     // way to make the later stages read, move or delete a path the user never
-    // offered — see stripSymlinks. Counted into the stage detail so a tree that
-    // contained them is visible rather than silently altered.
-    const symlinksRemoved = stripSymlinks(context.scratchDir, (message) =>
-      this.logger.warn(message, { runId: context.runId }),
-    );
+    // offered, so the stage fails rather than leave one — see sealTree. Counted
+    // into the stage detail so a tree that contained them is visible rather than
+    // silently altered.
+    const symlinksRemoved = arrived.links + (await sealTree(context.scratchDir)).links;
+
+    if (symlinksRemoved > 0) {
+      this.logger.warn(`removed ${symlinksRemoved} symlink(s) from the tree`, { runId: context.runId });
+    }
 
     await context.progress({
       processed: Math.max(1, nested.length),
@@ -231,6 +240,27 @@ export class UnpackStage implements ImportStageRunner {
   }
 
   /**
+   * Before the unit is moved, while a refusal still leaves it where its owner
+   * can change it: check that it is the thing that was claimed and that the
+   * server controls every folder in it, and lock them. Returns how to undo the
+   * lock. Does nothing for a retry whose move already began (the run's folder
+   * is in use) or a source that has gone, which the acquire deals with.
+   */
+  private async lockSource(sourcePath: string, scratchDir: string): Promise<() => Promise<void>> {
+    const nothing = async () => undefined;
+    const begun = await readdir(scratchDir).then(
+      (names) => names.length > 0,
+      () => false,
+    );
+    const there = await lstat(sourcePath).then(
+      () => true,
+      () => false,
+    );
+
+    return begun || !there ? nothing : lockUnit(await resolveWithinStaging(sourcePath));
+  }
+
+  /**
    * Move the run's claimed source into scratch.
    *
    * The source is read by `run_id` from the registry — and only while its
@@ -256,16 +286,26 @@ export class UnpackStage implements ImportStageRunner {
 
     await context.progress({ processed: 0, total: 1, phase: 'acquiring' });
 
-    const { destPath, method } = await acquireLocalUnit({
-      sourcePath: source.sourcePath,
-      scratchDir: context.scratchDir,
-      sizeBytes: source.sizeBytes,
-      log: (message) => this.logger.debug(message, { runId: context.runId }),
-      // A cancel releases an inbox claim and re-stages an upload. Either way
-      // the source is no longer this run's to delete.
-      stillClaimed: async () =>
-        (await this.stagedSources.findByRunId(context.userId, context.runId))?.status === 'claimed',
-    });
+    const unlock = await this.lockSource(source.sourcePath, context.scratchDir);
+    let acquired: Awaited<ReturnType<typeof acquireLocalUnit>>;
+
+    try {
+      acquired = await acquireLocalUnit({
+        sourcePath: source.sourcePath,
+        scratchDir: context.scratchDir,
+        sizeBytes: source.sizeBytes,
+        log: (message) => this.logger.debug(message, { runId: context.runId }),
+        // A cancel releases an inbox claim and re-stages an upload. Either way
+        // the source is no longer this run's to delete.
+        stillClaimed: async () =>
+          (await this.stagedSources.findByRunId(context.userId, context.runId))?.status === 'claimed',
+      });
+    } catch (err) {
+      await unlock();
+      throw err;
+    }
+
+    const { destPath, method } = acquired;
 
     await this.stagedSources.markMoved(source.id);
     // The upload's <dropId>/ wrapper is empty now that its file has moved;

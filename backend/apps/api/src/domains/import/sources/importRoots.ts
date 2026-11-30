@@ -1,9 +1,10 @@
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import config from '@ci/configuration';
 
 import { sanitizeFilename } from './sanitizeFilename';
+import { setModeOfOwnFolder } from './sealTree';
 
 /**
  * Where a caller is allowed to point the path-based import tools.
@@ -280,12 +281,66 @@ export async function resolveWithinUserInbox(requested: string, userId: string):
   return resolveWithinRoots(requested, [userInboxDir(userId)]);
 }
 
+/** Raised when the path to a claimed unit has changed since it was claimed. */
+export class StagedPathChangedError extends Error {
+  constructor(requested: string) {
+    super(`${requested} is no longer what was claimed: part of its path is now a link. Import it again.`);
+    this.name = 'StagedPathChangedError';
+  }
+}
+
 /**
  * The mutation-site resolver: the two staging areas the importer OWNS — the
  * inbox and the uploads directory. `localAcquire` re-validates through this
  * immediately before moving or deleting, so nothing under the user's own
  * roots can ever be consumed, whichever registry row claims it.
+ *
+ * Being somewhere inside them is not enough. One account's unit and another's
+ * are both inside, the inbox is writable on the host, and a claim can wait in
+ * the queue. So below the staging root nothing may be a link: the path must
+ * lead exactly where it is spelled. And the server must control each folder
+ * above the unit, or its owner could swap one for a link after this check.
  */
 export async function resolveWithinStaging(requested: string): Promise<string> {
-  return resolveWithinRoots(requested, [inboxRoot(), uploadsRoot()]);
+  const roots = [inboxRoot(), uploadsRoot()];
+  const resolved = await resolveWithinRoots(requested, roots);
+  const wanted = path.resolve(requested);
+
+  for (const root of roots) {
+    const realRoot = await realpath(root).catch(() => null);
+
+    if (realRoot == null) {
+      continue;
+    }
+
+    // A claim may spell the root as configured or as it resolves.
+    for (const base of [root, realRoot]) {
+      const below = path.relative(base, wanted);
+
+      if (below === '' || below.startsWith('..') || path.isAbsolute(below)) {
+        continue;
+      }
+
+      if (resolved === path.join(realRoot, below)) {
+        await assertControlsFoldersAbove(realRoot, below);
+
+        return resolved;
+      }
+    }
+  }
+
+  throw new StagedPathChangedError(requested);
+}
+
+/** The folders between a staging root and a unit, checked without changing them. */
+async function assertControlsFoldersAbove(root: string, below: string): Promise<void> {
+  const names = below.split(path.sep).slice(0, -1);
+  let dir = root;
+
+  for (const name of names) {
+    dir = path.join(dir, name);
+    const stats = await lstat(dir);
+
+    await setModeOfOwnFolder(dir, stats.mode & 0o7777, stats.uid, name);
+  }
 }

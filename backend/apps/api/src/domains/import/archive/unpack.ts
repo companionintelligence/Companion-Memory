@@ -352,7 +352,7 @@ export function stripSymlinks(root: string, log?: (msg: string) => void): number
           fs.unlinkSync(full);
           removed += 1;
         } catch {
-          /* already gone, or a permission we do not have — nothing to undo */
+          /* already gone, or left for the unpack stage's sealTree, which fails the run over it */
         }
 
         continue;

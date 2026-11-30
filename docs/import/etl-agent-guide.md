@@ -1011,6 +1011,15 @@ such an entry in `unmovable`, with why, instead of offering it, and a batch that
 names it gets that reason as its per-unit error. A unit a run already holds stays
 listed.
 
+Movable is not safe to parse. The parsers open files by name, so `unpack` takes a
+unit only by the exact path that was claimed (nothing below the staging root may
+be a link), and parses it only if the server controls every folder in it. It
+takes group and world write off those folders and removes links, pipes, sockets
+and devices; a folder it does not control, or cannot list, fails the stage before
+the unit is moved. Control is judged by whether `chmod` works, not by comparing
+uids, because a Mac's bind mount reports its own owner for every folder. A
+person whose copied folder is refused can import it as a `.zip` instead.
+
 **What to do:** when a budget is exhausted, degrade the *thing being measured*,
 never the enumeration. And make the degradation visible on the item, not as a
 single top-level `truncated` boolean — a caller must be able to name what it
