@@ -220,8 +220,11 @@ function StageDetail({
   const excludedEntities = Math.max(skippedEntities - unresolvedCount, 0);
   const deduped = typeof detail.deduped === 'number' ? detail.deduped : 0;
   const failed = typeof detail.failed === 'number' ? detail.failed : 0;
+  // UnpackStage's note that it copied the inbox unit but could not delete it.
+  const leftInInbox = isRecord(detail.leftInInbox) ? detail.leftInInbox : null;
 
   if (
+    !leftInInbox &&
     !recognized.length &&
     !rejected.length &&
     !destinations &&
@@ -236,6 +239,15 @@ function StageDetail({
 
   return (
     <div className="space-y-1 pt-1 text-xs text-muted-foreground">
+      {/* Nothing was lost, so not styled as an error. It does need doing: the
+          inbox offers what is left there again once this run has finished. */}
+      {leftInInbox ? (
+        <p>
+          {String(leftInInbox.entry)} is still in your inbox: {String(leftInInbox.reason)}. This import took a
+          full copy first, so you can delete what is left there once it has finished.
+        </p>
+      ) : null}
+
       {/* One entry per recognized FILE, so a Takeout lists `google_my_activity`
           thirty times — and as the importer's id, not its name. Said once each,
           in the catalogue's words. */}

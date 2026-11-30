@@ -844,11 +844,14 @@ export class ImportRetentionService {
    * by an earlier discard or by a cancel):
    *
    *  - the file is still whole in scratch (a failed unpack, or a file that is
-   *    not an archive): put it back, then take the tree;
+   *    not an archive): put it back, then take the tree. If the acquire could
+   *    not delete the original, it is already there (see returnInboxUnit);
    *  - it is not in scratch but IS in the inbox (the claim never moved it, or
    *    an earlier discard already put it back): the tree holds nothing of it
-   *    and can go. Not for a `moved` row, whose file left the inbox for sure:
-   *    a file there now is someone else's under the same name;
+   *    and can go. Not for a `moved` row: a file there now is not proof of
+   *    that. It is someone else's under the same name, or an original the
+   *    acquire could not delete, which this cannot tell apart once the copy
+   *    is unpacked;
    *  - it is in neither: `'unpacked'`, refused by the caller, because the
    *    tree is then the only copy of whatever the file became;
    *  - anything else: `null`, the general scratch-tree refusal. That covers no
@@ -890,10 +893,11 @@ export class ImportRetentionService {
       this.scratch.dirFor(candidate.userId, candidate.id),
     );
 
-    // `moved` is only ever set after the acquire took the file out of the
-    // inbox. An earlier discard leaves the row `released`. So for a `moved`
-    // row, a file under the old name is a newcomer that happens to share it
-    // and says nothing about what the tree holds.
+    // `moved` is only ever set once the acquire has the whole file in scratch.
+    // An earlier discard leaves the row `released`. So for a `moved` row, a
+    // file under the old name (a newcomer that happens to share it, or an
+    // original the acquire could not delete) says nothing about what the tree
+    // holds.
     //
     // A `released` row is still trusted here. A cancel during a copy across
     // filesystems leaves the file in the inbox (the acquire checks the claim

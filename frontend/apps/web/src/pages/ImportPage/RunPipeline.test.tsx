@@ -154,6 +154,30 @@ describe('RunPipeline stage detail', () => {
 
     expect(screen.getAllByText(/Imported, with some items skipped/i).length).toBeGreaterThan(0);
   });
+
+  it('says what a copied import could not remove from the inbox', () => {
+    // Nothing else here: an unpack whose only news is the leftover must still say it.
+    render(
+      <RunPipeline
+        run={runWith({
+          leftInInbox: {
+            entry: 'takeout/locked/photo.jpg',
+            reason: 'the server does not have permission to remove it',
+          },
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByText(/takeout\/locked\/photo\.jpg is still in your inbox: the server does not have/i),
+    ).toBeInTheDocument();
+  });
+
+  it('says nothing about the inbox when everything was removed', () => {
+    render(<RunPipeline run={runWith({ leftInInbox: null, recognized: ['gmail'] })} />);
+
+    expect(screen.queryByText(/in your inbox/i)).not.toBeInTheDocument();
+  });
 });
 
 describe('RunPipeline close', () => {
