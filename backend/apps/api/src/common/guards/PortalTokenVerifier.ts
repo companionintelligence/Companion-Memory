@@ -21,6 +21,8 @@ export const PORTAL_TOKEN_VERIFIER = 'PORTAL_TOKEN_VERIFIER';
  * - `credentialRoutes` false refuses it at `JwtOrPortalAuthGuard`: no key minting, no MCP server
  *   configuration.
  * - `admin` false refuses it at `AdminOnlyGuard` and `ApplianceAdminGuard`, whatever the user's role.
+ * - `mintsCaptureKeys` lets it through `KeyMintAuthGuard` alone (`POST /keys`), where the key it
+ *   gets is confined to the capture scope.
  */
 export interface PortalPrincipal {
   /**
@@ -32,11 +34,14 @@ export interface PortalPrincipal {
   limits: { scopes: string[]; capability: ApiKeyCapability } | null;
   credentialRoutes: boolean;
   admin: boolean;
+  /** Set on a capture client's token addressed to this appliance: it may mint a capture key. */
+  mintsCaptureKeys?: boolean;
 }
 
 /** What the guards leave on the request for a Portal principal, for the admin guards to read. */
 export interface PortalPrincipalMarker {
-  portalPrincipal?: { admin: boolean };
+  /** `captureKeysOnly`: a key this principal mints must be confined to the capture scope. */
+  portalPrincipal?: { admin: boolean; captureKeysOnly?: boolean };
 }
 
 export interface PortalTokenVerifier {

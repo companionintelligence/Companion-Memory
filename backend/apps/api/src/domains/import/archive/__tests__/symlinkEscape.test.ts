@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { stripListedSymlinks } from '../containment';
 import { stripSymlinks, unpackArchives } from '../unpack';
 
 /**
@@ -65,6 +66,25 @@ describe('symlink containment in the staged tree', () => {
     // Real content is untouched, and so is the target the links pointed at.
     expect(fs.readFileSync(path.join(staged, 'Photos', 'real.jpg'), 'utf8')).toBe('jpeg');
     expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('keep me');
+
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
+  it('removes a link an archive left in a folder it made read-only', () => {
+    if (process.getuid?.() === 0) {
+      return;
+    }
+
+    const work = scratch();
+    const folder = path.join(work, 'ro');
+    fs.mkdirSync(folder);
+    fs.symlinkSync('/etc/hosts', path.join(folder, 'link'));
+    // As an archive that stores the folder as read-only leaves it. The next
+    // archive in the pass would write through the link.
+    fs.chmodSync(folder, 0o555);
+
+    expect(stripListedSymlinks(work, ['ro/', 'ro/link'])).toBe(1);
+    expect(fs.readdirSync(folder)).toEqual([]);
 
     fs.rmSync(work, { recursive: true, force: true });
   });

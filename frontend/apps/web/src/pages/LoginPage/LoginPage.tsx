@@ -32,6 +32,23 @@ function oidcErrorMessage(code: string): string {
   }
 }
 
+/**
+ * What to say when the sign-in is all that stands between a Companion account callback
+ * (`?registration=`) and its settings page: the browser the Portal sends the person back to is
+ * often not signed in here, as for Memory Desktop.
+ */
+function registrationNotice(from: string | undefined): string | null {
+  const match = /^\/settings\/companion-account\?(?:.*&)?registration=([a-z]+)/.exec(from ?? '');
+
+  if (!match) {
+    return null;
+  }
+
+  return match[1] === 'added'
+    ? 'This Memory was added to your Companion account. Sign in to see it, or return to the app you started from.'
+    : 'This Memory was not added to your Companion account. Sign in to try again.';
+}
+
 export function LoginPage() {
   const [{ error }, { login }] = useAuth();
   const navigate = useNavigate();
@@ -51,6 +68,7 @@ export function LoginPage() {
   // OIDC sign-in is a full-page navigation that discards router state, so carry
   // the destination through as a query param the callback can return to.
   const from = (location.state as { from?: string } | null)?.from;
+  const registration = registrationNotice(from);
   // CI Portal (OIDC) is the primary sign-in path. Email/password is kept behind
   // an opt-in toggle rather than shown as the default, so it isn't the first
   // thing users try where it isn't the configured method.
@@ -82,6 +100,12 @@ export function LoginPage() {
           {oidcError && error == null && (
             <p role="alert" className="text-destructive mb-4 text-center text-sm">
               {oidcErrorMessage(oidcError)}
+            </p>
+          )}
+
+          {registration && (
+            <p role="status" className="mb-4 text-center text-sm text-muted-foreground">
+              {registration}
             </p>
           )}
 

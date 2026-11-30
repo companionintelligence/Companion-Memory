@@ -11,6 +11,7 @@ export type {
   SourceLedgerOptions,
   SourceTriple,
 } from './bulkUpsert';
+export { boundSourceId, MAX_SOURCE_ID_BYTES } from './boundSourceId';
 export { countAffected } from './countAffected';
 export { summarizeDatabaseError } from './databaseErrorSummary';
 export type { DatabaseErrorSummary } from './databaseErrorSummary';

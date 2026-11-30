@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   isChunkLoadError,
+  keepBreadcrumb,
   scrubBrowserEvent,
   scrubServerOrigin,
   scrubString,
@@ -243,6 +244,81 @@ describe('scrubBreadcrumb — sensitive keys, not just values', () => {
 
     expect(data.url).toBe('/api/search');
     expect((data.meta as Record<string, unknown>).path).toBe('~/x');
+  });
+});
+
+// tests/egress runs the real SDK and reads what reaches the ingest host; these pin each rule it relies on.
+describe('what an error event may not carry', () => {
+  const id = '5f0c1b9e-7d3a-4c2e-9a51-2b6f8e0d4a17';
+
+  it.each([
+    [
+      'a relative address',
+      'GET /api/graph/search?q=oncology%20biopsy failed',
+      'GET /api/graph/search failed',
+    ],
+    [
+      'an absolute one with a hash',
+      'at https://box.example/memory#note=private',
+      'at https://box.example/memory',
+    ],
+    ['an address in brackets', 'failed (/memory?areas=-122.4,37.7)', 'failed (/memory'],
+    ['a record id', `Could not open /memory/places/${id}`, 'Could not open /memory/places/[id]'],
+    ['no address at all', 'C# and #tags, why? because?', 'C# and #tags, why? because?'],
+  ])('scrubs %s in a string', (_name, input, expected) => {
+    expect(scrubString(input)).toBe(expected);
+  });
+
+  it('replaces the server host under another scheme and on its own', () => {
+    const origin = 'https://box.tail0f0f.ts.net';
+
+    expect(scrubServerOrigin('wss://box.tail0f0f.ts.net/sync', origin)).toBe('wss://[server]/sync');
+    expect(scrubServerOrigin('Unable to resolve host "box.tail0f0f.ts.net"', origin)).toBe(
+      'Unable to resolve host "[server]"',
+    );
+    expect(scrubServerOrigin('connect to 10.0.0.4 port 3000', 'http://10.0.0.4:3000')).toBe(
+      'connect to [server] port 3000',
+    );
+  });
+
+  it('leaves ordinary words alone when the server has a one-word name', () => {
+    expect(scrubServerOrigin('memory sync failed: ws://memory:3030/x', 'http://memory:3030')).toBe(
+      'memory sync failed: ws://[server]/x',
+    );
+  });
+
+  it('records no console or click breadcrumbs, and keeps requests and navigation', () => {
+    for (const category of ['console', 'ui.click', 'ui.input']) {
+      expect(keepBreadcrumb({ category })).toBeNull();
+    }
+
+    for (const category of ['fetch', 'xhr', 'navigation', 'sentry.event', undefined]) {
+      expect(keepBreadcrumb({ category })).toEqual({ category });
+    }
+  });
+
+  it('drops the objects the SDK copies in, and keeps the rest of extra', () => {
+    const scrubbed = scrubBrowserEvent(
+      event({
+        message: 'boom',
+        extra: {
+          __serialized__: { answer: 'private' },
+          arguments: [{ target: 'button[title="Ann"]' }],
+          retries: 2,
+        },
+      }),
+    );
+
+    expect(scrubbed!.extra).toEqual({ retries: 2 });
+  });
+
+  it('scrubs record ids from the page address and the route name', () => {
+    const scrubbed = scrubBrowserEvent(
+      event({ transaction: `/memory/places/${id}`, request: { url: `https://box.example/notes/${id}?q=x` } }),
+    );
+
+    expect(scrubbed!.transaction).toBe('/memory/places/[id]');
+    expect(scrubbed!.request!.url).toBe('https://box.example/notes/[id]');
   });
 });
 

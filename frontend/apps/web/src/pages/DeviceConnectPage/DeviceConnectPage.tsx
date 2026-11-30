@@ -119,7 +119,7 @@ function readStoredPortalAuth(): PortalAuth | null {
  */
 export function DeviceConnectPage() {
   const navigate = useNavigate();
-  const [{ authenticated, initializing }, { completePortalMemoryConnect }] = useAuth();
+  const [{ authenticated, initializing, signInEnded }, { completePortalMemoryConnect }] = useAuth();
   const { user, loading: userLoading, error: userError, refetch } = useCurrentUser();
 
   // Do not leave this page until Memory has accepted the minted key and `me`
@@ -168,10 +168,12 @@ export function DeviceConnectPage() {
     // answered and accepted a key; redirecting on the stale profile alone
     // bounces straight back to the offline screen and makes reconnection
     // impossible.
-    if (!needsNativeCloudConnect() && !initializing && authenticated && user) {
+    // Nor while Memory refuses this device's key: the profile on hand is the one remembered for an
+    // outage, and the person came here to sign in again (`MemorySignInEndedBanner`).
+    if (!needsNativeCloudConnect() && !initializing && authenticated && user && !signInEnded) {
       navigate('/', { replace: true });
     }
-  }, [authenticated, initializing, navigate, user]);
+  }, [authenticated, initializing, navigate, signInEnded, user]);
 
   useEffect(() => {
     if (
@@ -559,13 +561,17 @@ export function DeviceConnectPage() {
       void refetch();
     } catch (err) {
       const unauthorized = /unauthorized/i.test(err instanceof Error ? err.message : '');
+      // A self-hosted Memory takes this sign-in only from the account that added it, connected there.
+      const refusal = device.selfHosted
+        ? 'This Memory did not accept your Companion account. On it, check that it is still listed under Settings > Companion account and that your Companion account is connected, then sign in again.'
+        : 'This Memory Server is online, but it did not accept your Companion account. Sign in again.';
       const message =
         err instanceof Error && err.name === 'AbortError'
           ? 'Could not reach your Companion Memory (timed out).'
           : /load failed|failed to fetch/i.test(err instanceof Error ? err.message : '')
             ? 'Could not reach this Memory Server from the phone (webview blocked the request). Retry after the app reloads native HTTP.'
             : unauthorized
-              ? 'This Memory Server is online, but it did not accept your Companion account. Sign in again.'
+              ? refusal
               : `Could not sign in to ${device.memoryUrl}. ${err instanceof Error ? err.message : ''}`.trim();
 
       setConnectingId(null);
@@ -683,12 +689,14 @@ export function DeviceConnectPage() {
               <div className="flex flex-col gap-3">
                 {devices.length === 0 ? (
                   <p className="text-muted-foreground py-6 text-center text-sm">
-                    No Memory Servers on this account. Install Companion Memory on your Hub, then Refresh.
+                    No Memory Servers on this account. Install Companion Memory on your Hub, or add one you
+                    run yourself from its Settings, then Refresh.
                   </p>
                 ) : (
                   devices.map((device) => {
-                    const reachable = Boolean(device.memoryUrl);
-                    const active = reachable && device.status === 'active';
+                    const reachable = Boolean(device.memoryUrl) && !device.unavailable;
+                    // The Portal knows nothing of whether a self-hosted one is up.
+                    const active = reachable && device.status === 'active' && !device.selfHosted;
 
                     return (
                       // Not while a list is in flight: one that lands after the pick spent the code
@@ -703,18 +711,26 @@ export function DeviceConnectPage() {
                       >
                         <div className="min-w-0">
                           <div className="truncate font-medium">{device.name}</div>
-                          <div className="text-muted-foreground truncate text-xs">
+                          {/* A self-hosted address is shown whole: it is what the person chooses by. */}
+                          <div
+                            className={`text-muted-foreground text-xs ${device.selfHosted ? 'break-all' : 'truncate'}`}
+                          >
                             {device.memoryUrl ?? 'No address published'}
                           </div>
+                          {device.unavailable ? (
+                            <div className="text-muted-foreground text-xs">{device.unavailable}</div>
+                          ) : null}
                         </div>
                         <span
                           className={`shrink-0 rounded-full px-2 py-0.5 text-sm ${active ? 'bg-green-500/15 text-green-600 dark:text-green-400' : 'bg-muted text-foreground/80'}`}
                         >
                           {connectingId === device.id
                             ? 'Connecting…'
-                            : reachable
-                              ? device.status
-                              : 'unreachable'}
+                            : device.selfHosted
+                              ? 'Self-hosted'
+                              : reachable
+                                ? device.status
+                                : 'unreachable'}
                         </span>
                       </button>
                     );

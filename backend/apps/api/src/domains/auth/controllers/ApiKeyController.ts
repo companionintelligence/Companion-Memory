@@ -28,7 +28,13 @@ import {
   READ_CAPABILITY,
   RequireCapability,
 } from '@ci/common/decorators';
-import { ApiKeyGuard, type ApiKeyScopedRequest, JwtOrPortalAuthGuard } from '@ci/common/guards';
+import {
+  ApiKeyGuard,
+  type ApiKeyScopedRequest,
+  JwtOrPortalAuthGuard,
+  KeyMintAuthGuard,
+} from '@ci/common/guards';
+import type { PortalPrincipalMarker } from '@ci/common/guards/PortalTokenVerifier';
 import { ValidationPipe } from '@ci/common/pipes';
 
 import { ApiKeyService } from '../services/ApiKeyService';
@@ -36,11 +42,14 @@ import { extractApiKey } from '../services/ApiKeyStrategy';
 import {
   CONNECT_KEY_NAME_PREFIX,
   type CreateApiKeyDto,
+  type DeviceAccessTokenResponse,
   isManagedAppPrincipal,
   PHONE_KEY_NAME,
   SIGN_IN_PROVENANCE,
   type UpdateApiKeyDto,
 } from '../types';
+import { captureKeyRequest } from '../utils/captureKeyRequest';
+import { DEVICE_ACCESS_TOKEN_TTL_SECONDS, mintDeviceAccessToken } from '../utils/deviceAccessToken';
 
 /**
  * `app:` is reserved for connection keys minted by the consent flow
@@ -103,27 +112,35 @@ export const updateApiKeySchema = z.object({
  * Guarded by {@link JwtOrPortalAuthGuard}: a session JWT (settings UI) or a
  * Portal bearer that carries the user's authority here (a phone pairing with a
  * token addressed to this Memory exchanges it for a durable key). Never an api
- * key, so a leaked key cannot mint successors that outlive its revocation, and
- * never a capture client's Portal token, which stays confined to the capture
- * scope instead of becoming a key.
+ * key, so a leaked key cannot mint successors that outlive its revocation.
+ *
+ * Creating a key alone also takes a capture client's Portal token addressed to
+ * this appliance ({@link KeyMintAuthGuard}), and gives it a capture key only. A
+ * capture client's token addressed elsewhere, or nowhere, mints nothing, and no
+ * capture client's token lists, changes or revokes keys.
  */
 @Controller('keys')
 export class ApiKeyController {
   constructor(private readonly apiKeyService: ApiKeyService) {}
 
-  @UseGuards(JwtOrPortalAuthGuard)
+  @UseGuards(KeyMintAuthGuard)
   @Post()
   async create(
     @Context() context: RequestContext,
+    @Req() req: PortalPrincipalMarker,
     @Body(new ValidationPipe(createApiKeySchema)) input: CreateApiKeyDto,
   ) {
     const serviceContext = toServiceContext(context);
+    const captureOnly = req.portalPrincipal?.captureKeysOnly === true;
+    const request = captureOnly ? captureKeyRequest(input) : input;
 
     // App builds from before `sign_in` existed send only the key's name, so the name alone tags it
-    // too: the same rule migration 20261006065846 applied to the keys already on disk.
-    const signIn = input.sign_in === true || PHONE_KEY_NAME.test(input.name);
+    // too: the same rule migration 20261006065846 applied to the keys already on disk. A capture
+    // client's key is a signed-in device whatever it says: a password change and "Sign out
+    // everywhere" revoke it.
+    const signIn = captureOnly || request.sign_in === true || PHONE_KEY_NAME.test(request.name);
 
-    return this.apiKeyService.create(serviceContext, input, signIn ? SIGN_IN_PROVENANCE : null);
+    return this.apiKeyService.create(serviceContext, request, signIn ? SIGN_IN_PROVENANCE : null);
   }
 
   /**
@@ -144,9 +161,51 @@ export class ApiKeyController {
   async check(@Req() req: Request): Promise<void> {
     const raw = extractApiKey(req);
 
-    if (!raw || !(await this.apiKeyService.validateKey(raw))) {
+    // A short-lived access token for a key counts as that key: the phone apps send those now.
+    if (!raw || !(await this.apiKeyService.validateCredential(raw))) {
       throw new UnauthorizedException();
     }
+  }
+
+  /**
+   * Trade this device's key for a short-lived access token (`utils/deviceAccessToken.ts`).
+   *
+   * The phone and desktop apps' native side keeps the key and calls this; the web page inside the
+   * app is handed only the token, so a script in the page can no longer carry off a key that works
+   * for good. The token stands for the key: same scopes, capability and provenance, and it stops
+   * working when the key is revoked.
+   *
+   * Only the key may ask. A token asking would let one stolen token renew itself for as long as
+   * the key lives. A scope-limited key never gets here (the guard's scope rule): what it may do is
+   * already confined, and the apps' keys carry no scopes.
+   *
+   * Declared before `:id` routes, like `check` and `current`.
+   */
+  @UseGuards(ApiKeyGuard)
+  @RequireCapability(READ_CAPABILITY)
+  @Post('access-token')
+  @HttpCode(HttpStatus.OK)
+  async accessToken(
+    @Context() context: RequestContext,
+    @Req() req: ApiKeyScopedRequest,
+  ): Promise<DeviceAccessTokenResponse> {
+    const { userId } = toServiceContext(context);
+
+    if (!req.apiKeyId || typeof userId !== 'string') {
+      throw new UnauthorizedException();
+    }
+
+    if (req.apiKeyAccessTokenExpiresAt !== undefined) {
+      throw new ForbiddenException('An access token cannot be traded for another. Ask with the device key.');
+    }
+
+    const { token, expiresAtMs } = await mintDeviceAccessToken({ keyId: req.apiKeyId, userId });
+
+    return {
+      token,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresIn: DEVICE_ACCESS_TOKEN_TTL_SECONDS,
+    };
   }
 
   /**

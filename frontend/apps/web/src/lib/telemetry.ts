@@ -5,10 +5,14 @@
  * nothing initialises and the bundle makes no request to Sentry. `initTelemetry`
  * is safe to call more than once and safe to call when reporting is disabled.
  *
- * Nothing user-identifying is sent — `dataCollection` turns off user info, cookies
- * and bodies, and `beforeSend`
- * strips the URL query string and any hash, both of which routinely carry the
- * user's own search terms over their memories.
+ * Errors only: no performance tracing, session replay, logs or metrics. None of
+ * those passes through `beforeSend`, and on this app they carry the user's own
+ * searches, places and records (see `initTelemetry`).
+ *
+ * An error event is cut down before it leaves. `keepBreadcrumb` drops console
+ * and click breadcrumbs; `beforeSend` removes query strings, hashes, record ids,
+ * the server's address and the objects the SDK copies in; `dataCollection` turns
+ * off user info, cookies and bodies. The error's own message is still free text.
  */
 
 import { buildApiUrl, getApiBaseUrl, isNativePlatform } from '@ci/common';
@@ -135,8 +139,64 @@ export function scrubServerOrigin(value: string, serverOrigin: string): string {
     return value;
   }
 
-  return value.split(serverOrigin).join('[server]');
+  let scrubbed = value.split(serverOrigin).join('[server]');
+
+  for (const [form, placeholder] of serverHostForms(serverOrigin)) {
+    scrubbed = scrubbed.split(form).join(placeholder);
+  }
+
+  return scrubbed;
 }
+
+/**
+ * The server's host as it turns up without the origin as typed: under another
+ * scheme (a `wss://` socket) or bare (Android's "Unable to resolve host"). A
+ * one-word name such as `memory` would take ordinary words with it, so it is
+ * only replaced after `//`.
+ */
+function serverHostForms(serverOrigin: string): [string, string][] {
+  let url: URL;
+
+  try {
+    url = new URL(serverOrigin);
+  } catch {
+    return [];
+  }
+
+  const { host, hostname } = url;
+
+  if (!/[.:]/.test(hostname)) {
+    return [[`//${host}`, '//[server]']];
+  }
+
+  // `host` first: it is `hostname` with the port, which the reverse order would strand.
+  return [
+    [host, '[server]'],
+    [hostname, '[server]'],
+  ];
+}
+
+/** A run of text with no space or quote in it: what an address in a sentence looks like. */
+const TOKEN_PATTERN = /[^\s"'<>`]+/g;
+
+/**
+ * Cut the query and hash off every address inside a string. Here they hold search
+ * terms and map areas, and an address also turns up in an error message or an
+ * extra value, where `scrubUrl` never looks. Only a token with a `/` ahead of
+ * its `?` or `#` counts, so "C#" and "#tag" are left alone. Split into tokens
+ * first: one pattern over the whole string backtracks quadratically on a long
+ * run without spaces.
+ */
+function scrubAddresses(value: string): string {
+  return value.replace(TOKEN_PATTERN, (token) => {
+    const cut = token.search(/[?#]/);
+
+    return cut > 0 && token.lastIndexOf('/', cut) !== -1 ? token.slice(0, cut) : token;
+  });
+}
+
+/** Every row is keyed by a UUID, and routes and API paths carry it as it is. */
+const RECORD_ID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 export function scrubString(value: string, serverOrigin = ''): string {
   let scrubbed = scrubServerOrigin(value, serverOrigin);
@@ -148,6 +208,10 @@ export function scrubString(value: string, serverOrigin = ''): string {
   for (const pattern of SECRET_PATTERNS) {
     scrubbed = scrubbed.replace(pattern, '[Filtered]');
   }
+
+  // Browser-only, like the server origin: after the secrets, so a password holding
+  // `?` is already gone before an address is cut there.
+  scrubbed = scrubAddresses(scrubbed).replace(RECORD_ID_PATTERN, '[id]');
 
   if (scrubbed.length > MAX_STRING_LENGTH) {
     return `${scrubbed.slice(0, MAX_STRING_LENGTH)}… [truncated]`;
@@ -189,13 +253,24 @@ const URL_VALUED_KEYS = new Set(['url', 'from', 'to']);
 const URL_VALUED_HEADERS = ['referer', 'referrer', 'location'];
 
 /**
+ * Console and DOM breadcrumbs are not recorded at all. Both are free text that no
+ * rule can tell apart from the user's data: a console line carries its arguments
+ * (the Reflections page logs the answers it fetched), and a click or key press
+ * carries the element's `aria-label`, `title`, `alt` and `name`, which here are
+ * people, file names and search terms. Request and navigation breadcrumbs stay.
+ */
+export function keepBreadcrumb(breadcrumb: Sentry.Breadcrumb): Sentry.Breadcrumb | null {
+  const category = breadcrumb.category ?? '';
+
+  return category === 'console' || category.startsWith('ui.') ? null : breadcrumb;
+}
+
+/**
  * Scrub one breadcrumb in place.
  *
- * The default `breadcrumbsIntegration` records fetch, xhr, console and dom
- * crumbs. fetch/xhr carry `data.url` with the full query string — and on this
- * app the query string IS the user's memory search — while console crumbs carry
- * the joined `message` plus the raw `data.arguments`. Handling only navigation
- * `from`/`to` left all of that untouched.
+ * fetch/xhr crumbs carry `data.url` with the full query string — and on this app
+ * the query string IS the user's memory search. Handling only navigation
+ * `from`/`to` left that untouched.
  */
 function scrubBreadcrumb(breadcrumb: Sentry.Breadcrumb, serverOrigin = ''): void {
   if (typeof breadcrumb.message === 'string') {
@@ -236,12 +311,21 @@ export function scrubBrowserEvent(event: Sentry.ErrorEvent, serverOrigin = ''): 
     }
   }
 
+  if (event.transaction) {
+    event.transaction = scrubString(event.transaction, serverOrigin);
+  }
+
   if (event.extra) {
+    // The SDK's own copies of whatever was in hand: a thrown or rejected plain
+    // object, and the arguments of a listener or timer that threw (an element
+    // among them is written out with its attributes).
+    delete event.extra.__serialized__;
+    delete event.extra.arguments;
     event.extra = scrubValue(event.extra, 0, serverOrigin) as Record<string, unknown>;
   }
 
   if (event.request?.url) {
-    event.request.url = scrubUrl(event.request.url);
+    event.request.url = scrubString(scrubUrl(event.request.url), serverOrigin);
   }
 
   delete event.request?.cookies;
@@ -371,17 +455,16 @@ export async function initTelemetry(): Promise<void> {
     environment: import.meta.env.VITE_CI_SERVER_ENVIRONMENT?.trim() || import.meta.env.MODE,
     release: import.meta.env.VITE_SENTRY_RELEASE?.trim() || undefined,
     enabled: true,
-    integrations: [
-      Sentry.browserTracingIntegration(),
-      Sentry.replayIntegration({ maskAllText: true, blockAllMedia: true }),
-    ],
-    tracesSampleRate: Number(import.meta.env.VITE_SENTRY_TRACES_SAMPLE_RATE ?? 0.1),
-    replaysSessionSampleRate: Number(import.meta.env.VITE_SENTRY_REPLAYS_SESSION_SAMPLE_RATE ?? 0.1),
-    replaysOnErrorSampleRate: Number(import.meta.env.VITE_SENTRY_REPLAYS_ON_ERROR_SAMPLE_RATE ?? 1),
-    // Sentry 11 has no enableMetrics switch, so the env flag drops metrics before they are sent.
-    beforeSendMetric: (metric) => (import.meta.env.VITE_SENTRY_ENABLE_METRICS !== 'false' ? metric : null),
-    // Likewise for logs: the env flag drops them before they are sent.
-    beforeSendLog: (log) => (import.meta.env.VITE_SENTRY_ENABLE_LOGS !== 'false' ? log : null),
+    // Errors only, fixed here rather than read from the build. A trace carries the
+    // page address and every request address, map tiles and media among them; a
+    // replay records the address, the page and the console. Neither passes through
+    // `beforeSend`, so no rule above could reach them: no tracing or replay
+    // integration, and logs and metrics, which have no scrubber either, are
+    // dropped (Sentry 11 has no switch for them). `yarn test:egress` holds this.
+    tracesSampleRate: 0,
+    beforeSendLog: () => null,
+    beforeSendMetric: () => null,
+    beforeBreadcrumb: keepBreadcrumb,
     // Sentry 11 replaced sendDefaultPii with dataCollection, and its defaults collect user
     // info, cookies, request bodies and query strings. Each is turned off explicitly.
     dataCollection: {

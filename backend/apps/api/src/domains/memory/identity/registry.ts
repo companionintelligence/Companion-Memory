@@ -1,3 +1,5 @@
+import { boundSourceId } from '@ci/common/persistence';
+
 import { asSourceId, asSourceSystem, type SourceId, type SourceIdentity, type SourceSystem } from './types';
 
 /**
@@ -225,16 +227,19 @@ export function canonicalSystem(raw: string): SourceSystem {
  * platform's native id. The workhorse constructor for every record kind that
  * has no interchange-standard key. `parts` are joined with `:` — use a leading
  * kind tag when one platform has several record kinds sharing a namespace,
- * e.g. `platformIdentity('reddit', 'comment', 't1_abc')`.
+ * e.g. `platformIdentity('reddit', 'comment', 't1_abc')`. A joined id too long
+ * to index is shortened ({@link boundSourceId}).
  */
 export function platformIdentity(system: string, ...parts: [string, ...string[]]): SourceIdentity {
-  return { system: canonicalSystem(system), id: asSourceId(parts.join(':')) };
+  return { system: canonicalSystem(system), id: asSourceId(boundSourceId(parts.join(':'))) };
 }
 
 /**
  * Adopt an identity that crosses the API boundary already formed (bulk ingest,
  * capture callbacks, GraphQL mutations). External producers own their
- * namespace; we canonicalize the system spelling and take the id verbatim.
+ * namespace; we canonicalize the system spelling and take the id verbatim,
+ * except one too long to index, which is shortened the way our own producers'
+ * ids are ({@link boundSourceId}) so the two still converge.
  * This is the ONE constructor for out-of-process input — internal code calls
  * a specific builder instead.
  */
@@ -244,7 +249,7 @@ export function adoptIngestIdentity(
 ): Partial<SourceIdentity> {
   return {
     system: system != null ? canonicalSystem(system) : undefined,
-    id: id != null ? asSourceId(id) : undefined,
+    id: id != null ? asSourceId(boundSourceId(id)) : undefined,
   };
 }
 

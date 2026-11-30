@@ -96,6 +96,37 @@ export function assertParentInside(destDir: string, target: string): void {
 }
 
 /**
+ * Unlink a link, first opening our own folder under `destDir` when the archive
+ * made it read-only: the next archive would write through a link left behind.
+ * False when it cannot be done, which the unpack stage's `sealTree` fails over.
+ */
+function unlinkLink(destDir: string, target: string): boolean {
+  try {
+    fs.unlinkSync(target);
+
+    return true;
+  } catch {
+    // Opened below, but only where the folder really is inside the extraction dir.
+  }
+
+  try {
+    const root = fs.realpathSync(destDir);
+    const parent = fs.realpathSync(path.dirname(target));
+
+    if (parent !== root && !parent.startsWith(root + path.sep)) {
+      return false;
+    }
+
+    fs.chmodSync(parent, fs.statSync(parent).mode | 0o200);
+    fs.unlinkSync(target);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Remove the symlinks among a just-extracted archive's own entries.
  *
  * The system extractors recreate a symlink entry as a real link, and the
@@ -121,12 +152,15 @@ export function stripListedSymlinks(
     }
 
     try {
-      if (fs.lstatSync(target).isSymbolicLink()) {
-        fs.unlinkSync(target);
-        removed += 1;
+      if (!fs.lstatSync(target).isSymbolicLink()) {
+        continue;
       }
     } catch {
-      /* not extracted, or already gone */
+      continue; // not extracted, or already gone
+    }
+
+    if (unlinkLink(destDir, target)) {
+      removed += 1;
     }
   }
 

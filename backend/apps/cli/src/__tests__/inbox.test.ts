@@ -1,3 +1,5 @@
+import { vi } from 'vitest';
+
 import type { InboxUnit } from '../wire';
 import { inboxCommand, select } from '../commands/inbox';
 import { CliError } from '../context';
@@ -44,6 +46,97 @@ describe('ci inbox', () => {
     await inboxCommand(ctx);
 
     expect(ctx.term.text()).toContain('3 symlink(s) skipped');
+  });
+
+  describe('what the server could not read', () => {
+    const unreadable = [{ path: 'phone', reason: 'the server does not have permission to read it' }];
+
+    it('is named with the reason, so an inbox it cannot read does not look empty', async () => {
+      const ctx = harness({ scanInbox: async () => ({ ...scan([]), unreadable }) });
+
+      await inboxCommand(ctx);
+
+      expect(ctx.term.text()).toContain('phone: the server does not have permission to read it');
+      expect(ctx.term.text()).toContain('Nothing the server can read in');
+      expect(ctx.term.text()).not.toContain('Nothing in /var/lib/ci-import/inbox.');
+    });
+
+    it('marks a unit it only partly read, and says when there is more than it lists', async () => {
+      const ctx = harness({
+        scanInbox: async () => ({
+          ...scan([unit({ path: 'takeout', partlyUnreadable: true })]),
+          unreadable,
+          unreadableTruncated: true,
+        }),
+      });
+
+      await inboxCommand(ctx);
+
+      expect(ctx.term.text()).toContain('part unreadable');
+      expect(ctx.term.text()).toContain('and more');
+    });
+
+    it('is warned about before --start imports around it', async () => {
+      const ctx = harness({
+        scanInbox: async () => ({ ...scan([unit()]), unreadable }),
+        startInboxRuns: async (units: string[]) => ({
+          results: units.map((u) => ({ unit: u, runId: 'run-1' })),
+        }),
+      });
+
+      await inboxCommand(ctx, { start: true });
+
+      expect(ctx.term.errorText()).toContain('phone: the server does not have permission to read it');
+    });
+
+    it('says nothing for a server that reads everything, or is too old to report', async () => {
+      const ctx = harness({ scanInbox: async () => scan([unit()]) });
+
+      await inboxCommand(ctx);
+
+      expect(ctx.term.text()).not.toContain('could not read');
+      expect(ctx.term.text()).not.toContain('part unreadable');
+    });
+  });
+
+  describe('what the server cannot move', () => {
+    const unmovable = [{ path: 'takeout', reason: 'the server does not have permission to write to it' }];
+
+    it('is named with the reason, so an inbox of nothing movable does not look empty', async () => {
+      const ctx = harness({ scanInbox: async () => ({ ...scan([]), unmovable }) });
+
+      await inboxCommand(ctx);
+
+      expect(ctx.term.text()).toContain('takeout: the server does not have permission to write to it');
+      expect(ctx.term.text()).toContain('Nothing the server can import from');
+      expect(ctx.term.text()).not.toContain('Nothing in /var/lib/ci-import/inbox.');
+    });
+
+    it('is warned about before --start imports around it', async () => {
+      const ctx = harness({
+        scanInbox: async () => ({ ...scan([unit()]), unmovable }),
+        startInboxRuns: async (units: string[]) => ({
+          results: units.map((u) => ({ unit: u, runId: 'run-1' })),
+        }),
+      });
+
+      await inboxCommand(ctx, { start: true });
+
+      expect(ctx.term.errorText()).toContain('takeout: the server does not have permission to write to it');
+    });
+
+    it('says why when --units names one, and starts nothing', async () => {
+      const startInboxRuns = vi.fn();
+      const ctx = harness({
+        scanInbox: async () => ({ ...scan([unit()]), unmovable }),
+        startInboxRuns,
+      });
+
+      await expect(inboxCommand(ctx, { start: true, units: 'takeout.zip,takeout' })).rejects.toThrow(
+        'Cannot import takeout: the server does not have permission to write to it',
+      );
+      expect(startInboxRuns).not.toHaveBeenCalled();
+    });
   });
 
   it('starts one run per ready unit with --start', async () => {

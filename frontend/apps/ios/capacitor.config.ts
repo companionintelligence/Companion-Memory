@@ -26,6 +26,9 @@ const config: CapacitorConfig = {
     // Patch window.fetch / XHR onto URLSession. WKWebView fetch is CORS-bound;
     // Memory (core3) answers /api/health without Access-Control-Allow-Origin, which
     // the webview reports as TypeError "Load failed".
+    // A patched POST also settles only when its response ends, and ignores abort signals,
+    // so anything that streams has to use the web view's own fetch (`streamingFetch`;
+    // the PowerSync stream, `syncStreamFetch.ts`).
     CapacitorHttp: {
       enabled: true,
     },

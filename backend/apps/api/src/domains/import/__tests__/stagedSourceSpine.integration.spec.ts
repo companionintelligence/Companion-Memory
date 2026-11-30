@@ -1,4 +1,15 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -34,6 +45,13 @@ if (!importDatabase.available) {
 }
 
 jest.setTimeout(60_000);
+
+// Pass-through, so a test can make the inbox and scratch look like two filesystems.
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+
+  return { ...actual, rename: jest.fn(actual.rename) };
+});
 
 describeWithDatabase(`staged source runs (${importDatabase.target})`, () => {
   let harness: StagingHarness;
@@ -346,6 +364,80 @@ describeWithDatabase(`staged source runs (${importDatabase.target})`, () => {
           progress: async () => undefined,
         }),
       ).rejects.toThrow(/no claimed source/);
+    });
+  });
+
+  describe('a move across filesystems that cannot remove the whole unit', () => {
+    it('goes on with the finished copy, and says what stayed in the inbox', async () => {
+      // Root ignores the folder mode, so the removal cannot be made to fail.
+      if (process.getuid?.() === 0) {
+        return;
+      }
+
+      const source = path.join(inbox, 'part-locked');
+      const locked = path.join(source, 'locked');
+
+      await mkdir(locked, { recursive: true });
+      await writeFile(path.join(source, 'mail.mbox'), 'mail');
+      await writeFile(path.join(locked, 'photo.jpg'), 'photo');
+
+      const { run, stages } = await startInbox(source, 'directory');
+      const scratchDir = path.join(scratchParent, run.id);
+
+      // The server can read this folder and cannot remove anything from it.
+      await chmod(locked, 0o555);
+      // Writable by the host user, which the stage takes away while it works.
+      await chmod(source, 0o777);
+
+      // Two filesystems: renaming the unit out of the inbox fails.
+      const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+      const realSource = await realpath(source);
+
+      jest.mocked(rename).mockImplementation(async (from, to) => {
+        if (from === realSource) {
+          throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+        }
+
+        return actual.rename(from, to);
+      });
+
+      try {
+        const outcome = await makeUnpackStage().run({
+          userId,
+          runId: run.id,
+          stageId: stages[0].id,
+          scratchDir,
+          progress: async () => undefined,
+        });
+
+        expect(outcome.detail).toMatchObject({
+          leftInInbox: {
+            entry: 'part-locked/locked/photo.jpg',
+            reason: 'the server does not have permission to remove it',
+          },
+        });
+        // The whole unit is in scratch for the parse, with no temp beside it...
+        expect(await readdir(scratchDir)).toEqual(['part-locked']);
+        expect(await readFile(path.join(scratchDir, 'part-locked', 'mail.mbox'), 'utf8')).toBe('mail');
+        expect(await readFile(path.join(scratchDir, 'part-locked', 'locked', 'photo.jpg'), 'utf8')).toBe(
+          'photo',
+        );
+        // ...and what could not be removed is still in the inbox, with the
+        // mode it had, so its owner can clear it away.
+        expect(await readFile(path.join(locked, 'photo.jpg'), 'utf8')).toBe('photo');
+        expect((await stat(source)).mode & 0o777).toBe(0o777);
+        expect((await rowByRunId(run.id))?.status).toBe('moved');
+      } finally {
+        jest.mocked(rename).mockImplementation(actual.rename);
+        await chmod(locked, 0o755);
+
+        // The copy keeps the folder's mode, under whichever name the move left it.
+        for (const name of ['part-locked', '.copied-part-locked']) {
+          await chmod(path.join(scratchDir, name, 'locked'), 0o755).catch(() => undefined);
+        }
+
+        await rm(scratchDir, { recursive: true, force: true });
+      }
     });
   });
 

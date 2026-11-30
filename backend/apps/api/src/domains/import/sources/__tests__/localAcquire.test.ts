@@ -6,6 +6,7 @@ import {
   readFile,
   realpath,
   rename,
+  rm,
   stat,
   symlink,
   writeFile,
@@ -187,6 +188,258 @@ describe('acquireLocalUnit', () => {
     });
   });
 
+  it('keeps a finished copy when the delete of the source stopped part way', async () => {
+    // Root ignores the folder mode, so the delete cannot be made to fail.
+    if (process.getuid?.() === 0) {
+      return;
+    }
+
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'takeout');
+    const locked = path.join(source, 'locked');
+
+    await mkdir(locked, { recursive: true });
+    await writeFile(path.join(source, 'mail.mbox'), 'mail');
+    await writeFile(path.join(locked, 'photo.jpg'), 'photo');
+
+    const crossDevice: typeof rename = async (from, to) => {
+      if (from === source) {
+        throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+      }
+
+      return rename(from, to);
+    };
+
+    const input = { sourcePath: source, scratchDir: scratch, sizeBytes: 9, log, renameImpl: crossDevice };
+
+    await withInbox(inbox, async () => {
+      try {
+        await expect(
+          acquireLocalUnit({
+            ...input,
+            // The attempt stops before its last rename, as a crash in the
+            // delete would leave it.
+            renameImpl: async (from, to) => {
+              if (to === path.join(scratch, 'takeout')) {
+                throw Object.assign(new Error('input/output error'), { code: 'EIO' });
+              }
+
+              return crossDevice(from, to);
+            },
+            // Asked once the copy is whole and before the delete. What follows
+            // is a delete that took one file and could not take the other.
+            stillClaimed: async () => {
+              await rm(path.join(source, 'mail.mbox'));
+              await chmod(locked, 0o555);
+
+              return true;
+            },
+          }),
+        ).rejects.toMatchObject({ code: 'EIO' });
+      } finally {
+        await chmod(locked, 0o755);
+      }
+
+      const result = await acquireLocalUnit(input);
+
+      expect(await readFile(path.join(result.destPath, 'mail.mbox'), 'utf8')).toBe('mail');
+      expect(await readFile(path.join(result.destPath, 'locked', 'photo.jpg'), 'utf8')).toBe('photo');
+      expect(result.method).toBe('recovered');
+      expect(await readdir(scratch)).toEqual(['takeout']);
+      // What the delete left is not deleted by the retry.
+      expect(await readFile(path.join(locked, 'photo.jpg'), 'utf8')).toBe('photo');
+    });
+  });
+
+  it('goes on with the finished copy of a folder it cannot delete all of, and says what stayed', async () => {
+    // Root ignores the folder mode, so the delete cannot be made to fail.
+    if (process.getuid?.() === 0) {
+      return;
+    }
+
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'takeout');
+    const locked = path.join(source, 'locked');
+
+    await mkdir(locked, { recursive: true });
+    await writeFile(path.join(source, 'mail.mbox'), 'mail');
+    await writeFile(path.join(locked, 'photo.jpg'), 'photo');
+
+    await withInbox(inbox, async () => {
+      try {
+        const result = await acquireLocalUnit({
+          sourcePath: source,
+          scratchDir: scratch,
+          sizeBytes: 9,
+          log,
+          renameImpl: async (from, to) => {
+            if (from === source) {
+              throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+            }
+
+            return rename(from, to);
+          },
+          // Asked once the copy is whole, so the copy keeps a writable folder.
+          stillClaimed: async () => {
+            await chmod(locked, 0o555);
+
+            return true;
+          },
+        });
+
+        expect(result).toEqual({
+          destPath: path.join(scratch, 'takeout'),
+          method: 'copy',
+          leftInSource: {
+            entry: path.join('takeout', 'locked', 'photo.jpg'),
+            reason: 'the server does not have permission to remove it',
+          },
+        });
+        expect(await readFile(path.join(result.destPath, 'mail.mbox'), 'utf8')).toBe('mail');
+        expect(await readFile(path.join(result.destPath, 'locked', 'photo.jpg'), 'utf8')).toBe('photo');
+        expect(await readdir(scratch)).toEqual(['takeout']);
+        expect(await readFile(path.join(locked, 'photo.jpg'), 'utf8')).toBe('photo');
+      } finally {
+        await chmod(locked, 0o755);
+      }
+    });
+  });
+
+  it('goes on with the copy of a file it cannot delete, which stays whole in the inbox', async () => {
+    // Root ignores the folder mode, so the delete cannot be made to fail.
+    if (process.getuid?.() === 0) {
+      return;
+    }
+
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+
+    await writeFile(source, 'bytes');
+
+    await withInbox(inbox, async () => {
+      try {
+        const result = await acquireLocalUnit({
+          sourcePath: source,
+          scratchDir: scratch,
+          sizeBytes: 5,
+          log,
+          renameImpl: async (from, to) => {
+            if (from === source) {
+              throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+            }
+
+            return rename(from, to);
+          },
+          stillClaimed: async () => {
+            await chmod(inbox, 0o555);
+
+            return true;
+          },
+        });
+
+        expect(result.leftInSource?.entry).toBe('export.zip');
+        expect(await readFile(result.destPath, 'utf8')).toBe('bytes');
+        expect(await readFile(source, 'utf8')).toBe('bytes');
+        // A discard still finds the unit, and the return then finds the original.
+        expect(await inboxUnitInScratch(source, scratch)).toBe(result.destPath);
+      } finally {
+        await chmod(inbox, 0o755);
+      }
+    });
+  });
+
+  it('keeps an unmarked temp copy that holds something the source no longer does', async () => {
+    // What an earlier release left when its delete of the source stopped part
+    // way: the whole unit under the temp name, and part of it still in the inbox.
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'takeout');
+    const tmp = path.join(scratch, '.acquiring-takeout');
+
+    await mkdir(path.join(source, 'Photos'), { recursive: true });
+    await mkdir(path.join(tmp, 'Photos'), { recursive: true });
+    await writeFile(path.join(source, 'Photos', 'two.jpg'), 'two');
+    await writeFile(path.join(tmp, 'Photos', 'one.jpg'), 'one');
+    await writeFile(path.join(tmp, 'Photos', 'two.jpg'), 'two');
+
+    await withInbox(inbox, async () => {
+      const result = await acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 6, log });
+
+      expect(await readdir(path.join(result.destPath, 'Photos'))).toEqual(['one.jpg', 'two.jpg']);
+      expect(result.method).toBe('recovered');
+      expect(await readdir(path.join(source, 'Photos'))).toEqual(['two.jpg']);
+    });
+  });
+
+  it('scraps a partial copy of a folder while the source still holds all of it', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'takeout');
+    const tmp = path.join(scratch, '.acquiring-takeout');
+
+    await mkdir(path.join(source, 'Photos'), { recursive: true });
+    await mkdir(path.join(tmp, 'Photos'), { recursive: true });
+    await writeFile(path.join(source, 'Photos', 'one.jpg'), 'one');
+    await writeFile(path.join(source, 'Photos', 'two.jpg'), 'two');
+    await writeFile(path.join(tmp, 'Photos', 'one.jpg'), 'o');
+
+    await withInbox(inbox, async () => {
+      const result = await acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 6, log });
+
+      expect(result.method).toBe('rename');
+      expect(await readFile(path.join(result.destPath, 'Photos', 'one.jpg'), 'utf8')).toBe('one');
+      expect(await readFile(path.join(result.destPath, 'Photos', 'two.jpg'), 'utf8')).toBe('two');
+      expect(await readdir(scratch)).toEqual(['takeout']);
+    });
+  });
+
+  it('copies again over a copy that died mid-write, whatever that holds', async () => {
+    // Nothing was deleted from the source yet, so even an entry the source does
+    // not have (a NAS indexer's folder, say) does not make the copy whole.
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'takeout');
+    const copying = path.join(scratch, '.copying-takeout');
+
+    await mkdir(source);
+    await mkdir(path.join(copying, '@eaDir'), { recursive: true });
+    await writeFile(path.join(source, 'one.jpg'), 'one');
+    await writeFile(path.join(source, 'two.jpg'), 'two');
+    await writeFile(path.join(copying, 'one.jpg'), 'o');
+
+    await withInbox(inbox, async () => {
+      const result = await acquireLocalUnit({
+        sourcePath: source,
+        scratchDir: scratch,
+        sizeBytes: 6,
+        log,
+        renameImpl: async (from, to) => {
+          if (from === source) {
+            throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+          }
+
+          return rename(from, to);
+        },
+      });
+
+      expect(result.method).toBe('copy');
+      expect((await readdir(result.destPath)).sort()).toEqual(['one.jpg', 'two.jpg']);
+      expect(await readFile(path.join(result.destPath, 'one.jpg'), 'utf8')).toBe('one');
+      expect(await readdir(scratch)).toEqual(['takeout']);
+    });
+  });
+
+  it('keeps a half-written copy, and fails, when the source has gone', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+
+    await writeFile(path.join(scratch, '.copying-export.zip'), 'by');
+
+    await withInbox(inbox, async () => {
+      await expect(
+        acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 5, log }),
+      ).rejects.toBeInstanceOf(PathOutsideImportRootsError);
+      expect(await readdir(scratch)).toEqual(['.copying-export.zip']);
+    });
+  });
+
   it('leaves the source in place when the claim was released while it was copied', async () => {
     const { inbox, scratch } = await fixture();
     const source = path.join(inbox, 'export.zip');
@@ -280,6 +533,52 @@ describe('returnInboxUnit', () => {
     expect(path.basename(returned)).toBe('mail (3).tar.gz');
     expect(await readFile(returned, 'utf8')).toBe('original');
     expect(await readFile(path.join(inbox, 'mail.tar.gz'), 'utf8')).toBe('newer');
+  });
+
+  it('adds no second copy when the inbox already holds the same bytes under that name', async () => {
+    // An acquire across filesystems that could not delete the original.
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+    const unit = path.join(scratch, 'export.zip');
+
+    await writeFile(source, 'bytes');
+    await writeFile(unit, 'bytes');
+
+    const returned = await returnInboxUnit({ unitPath: unit, sourcePath: source, inboxDir: inbox, log });
+
+    expect(returned).toBe(source);
+    expect(await readdir(inbox)).toEqual(['export.zip']);
+    await expect(stat(unit)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps both when the file under that name only has the same size', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+    const unit = path.join(scratch, 'export.zip');
+
+    await writeFile(source, 'BYTES');
+    await writeFile(unit, 'bytes');
+
+    const returned = await returnInboxUnit({ unitPath: unit, sourcePath: source, inboxDir: inbox, log });
+
+    expect(path.basename(returned)).toBe('export (2).zip');
+    expect(await readFile(returned, 'utf8')).toBe('bytes');
+    expect(await readFile(source, 'utf8')).toBe('BYTES');
+  });
+
+  it('does not take a link under that name for the file itself', async () => {
+    // Counting it as returned would delete the only bytes the link points at.
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+    const unit = path.join(scratch, 'export.zip');
+
+    await writeFile(unit, 'bytes');
+    await symlink(unit, source);
+
+    const returned = await returnInboxUnit({ unitPath: unit, sourcePath: source, inboxDir: inbox, log });
+
+    expect(path.basename(returned)).toBe('export (2).zip');
+    expect(await readFile(returned, 'utf8')).toBe('bytes');
   });
 
   it('recreates the folder a unit came from, with the inbox folder mode', async () => {
@@ -539,6 +838,52 @@ describe('inboxUnitInScratch', () => {
     expect(await inboxUnitInScratch(path.join(inbox, 'export.zip'), scratch)).toBe(
       path.join(scratch, '.acquiring-export.zip'),
     );
+  });
+
+  it('finds the copy a split-mount acquire made when its last rename failed', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+
+    await writeFile(source, 'bytes');
+
+    await withInbox(inbox, async () => {
+      await expect(
+        acquireLocalUnit({
+          sourcePath: source,
+          scratchDir: scratch,
+          sizeBytes: 5,
+          log,
+          renameImpl: async (from, to) => {
+            if (from === source) {
+              throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+            }
+
+            if (to === path.join(scratch, 'export.zip')) {
+              throw Object.assign(new Error('input/output error'), { code: 'EIO' });
+            }
+
+            return rename(from, to);
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'EIO' });
+    });
+
+    // The delete of the source had already run, so this is the only copy. A
+    // discard has to find it to put it back.
+    await expect(stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const held = await inboxUnitInScratch(source, scratch);
+
+    expect(held).not.toBeNull();
+    expect(await readFile(held!, 'utf8')).toBe('bytes');
+  });
+
+  it('never counts a copy that was still being written', async () => {
+    const { inbox, scratch } = await fixture();
+
+    await writeFile(path.join(scratch, '.copying-export.zip'), 'by');
+
+    expect(await inboxUnitInScratch(path.join(inbox, 'export.zip'), scratch)).toBeNull();
   });
 
   it('does not count a dead copy fallback while the original is still in the inbox', async () => {

@@ -1040,6 +1040,24 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       expect(await readFile(path.join(userInboxDir(userId), 'clash (2).zip'), 'utf8')).toBe('the only copy');
     });
 
+    it('adds no second copy when the acquire could not delete the original', async () => {
+      // A move across filesystems that stopped at the delete leaves the file
+      // in the inbox with the run's copy in the tree.
+      const { runId, sourcePath, dir } = await failedInboxRun('left-behind.json');
+
+      await writeFile(sourcePath, 'the export');
+      await writeFile(path.join(dir, 'left-behind.json'), 'the export');
+
+      expect(await retention.discardRun({ userId }, runId)).toMatchObject({
+        scratchTreeReclaimed: true,
+        returnedToInbox: 'left-behind.json',
+      });
+      expect(await readFile(sourcePath, 'utf8')).toBe('the export');
+      expect(await readdir(userInboxDir(userId))).not.toContain('left-behind (2).json');
+      expect(await scratch.exists(userId, runId)).toBe(false);
+      expect(await runStatus(runId)).toBeNull();
+    });
+
     it('refuses once the archive was unpacked, since the unpacked files are the only copy now', async () => {
       const { runId, sourcePath, dir } = await failedInboxRun('unpacked.zip');
 

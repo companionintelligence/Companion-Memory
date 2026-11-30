@@ -191,6 +191,97 @@ describe('InboxPanel', () => {
     expect(screen.queryByText('/var/lib/ci-import/inbox/kyle_lifescope.io')).not.toBeInTheDocument();
   });
 
+  const scanned = (overrides: Partial<import('./useImportApi').InboxScan>) => ({
+    available: true,
+    inboxDir: '/inbox/u',
+    displayDir: '/inbox/u',
+    units: [],
+    skippedSymlinks: 0,
+    truncated: false,
+    recognitionPartial: false,
+    ...overrides,
+  });
+
+  describe('what the server could not read', () => {
+    const NO_PERMISSION = 'the server does not have permission to read it';
+
+    it('names it and says why, and does not call the inbox empty', async () => {
+      scanInbox.mockResolvedValueOnce(
+        scanned({ unreadable: [{ path: 'phone-backup', reason: NO_PERMISSION }] }),
+      );
+
+      render(<InboxPanel />);
+
+      expect(await screen.findByText('Some of the inbox could not be read')).toBeInTheDocument();
+      expect(screen.getByText('phone-backup')).toBeInTheDocument();
+      expect(screen.getByText(new RegExp(NO_PERMISSION))).toBeInTheDocument();
+      expect(screen.queryByText(/the inbox is empty/i)).not.toBeInTheDocument();
+      expect(screen.getByText('Nothing in the inbox can be imported yet.')).toBeInTheDocument();
+    });
+
+    it('says there is more when the list was cut off', async () => {
+      scanInbox.mockResolvedValueOnce(
+        scanned({
+          unreadable: [{ path: 'phone-backup', reason: NO_PERMISSION }],
+          unreadableTruncated: true,
+        }),
+      );
+
+      render(<InboxPanel />);
+
+      expect(await screen.findByText(/there are more than are listed here/i)).toBeInTheDocument();
+    });
+
+    it('marks a unit it can only partly read, and warns before importing it all', async () => {
+      scanInbox.mockResolvedValueOnce(
+        scanned({
+          units: [{ ...UNITS[0], partlyUnreadable: true }],
+          unreadable: [{ path: 'takeout/private', reason: NO_PERMISSION }],
+        }),
+      );
+      vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+      render(<InboxPanel />);
+
+      expect(await screen.findByText(/can't read part of this folder/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Import all' }));
+
+      expect(window.confirm).toHaveBeenCalledWith(
+        expect.stringMatching(/1 item holds something the server can't read.*will not be imported/s),
+      );
+      expect(importInbox).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('what the server cannot move', () => {
+    const NOT_WRITABLE = 'the server does not have permission to write to it';
+    const unmovable = [{ path: 'photos-backup', reason: NOT_WRITABLE }];
+
+    it('names it and says why before anything is pressed, and does not call the inbox empty', async () => {
+      scanInbox.mockResolvedValueOnce(scanned({ unmovable }));
+
+      render(<InboxPanel />);
+
+      expect(await screen.findByText('Some of the inbox cannot be imported')).toBeInTheDocument();
+      expect(screen.getByText('photos-backup')).toBeInTheDocument();
+      expect(screen.getByText(new RegExp(NOT_WRITABLE))).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Import all' })).toBeDisabled();
+      expect(screen.queryByText(/the inbox is empty/i)).not.toBeInTheDocument();
+      expect(screen.getByText('Nothing in the inbox can be imported yet.')).toBeInTheDocument();
+    });
+
+    it('still offers what it can move', async () => {
+      scanInbox.mockResolvedValueOnce(scanned({ units: [UNITS[0]], unmovable }));
+
+      render(<InboxPanel />);
+
+      expect(await screen.findByText('Some of the inbox cannot be imported')).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Import' })).toHaveLength(1);
+      expect(screen.getByRole('button', { name: 'Import all' })).toBeEnabled();
+    });
+  });
+
   it('reports an unavailable inbox rather than an empty one', async () => {
     scanInbox.mockResolvedValueOnce({
       available: false,

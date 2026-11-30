@@ -1,3 +1,4 @@
+import { boundSourceId, MAX_SOURCE_ID_BYTES } from '@ci/common/persistence';
 import { normalizePhone } from '@ci/domains/graph';
 
 import type { Entity, Item } from '../../datasources/timeline';
@@ -678,6 +679,14 @@ describe('hashItem', () => {
 
   it('prefers the parser own id when it has one', () => {
     expect(hashItem({ id: 'gmail-msg-1', classification: 'email' }, 'gmail')).toBe('gmail-msg-1');
+  });
+
+  it('shortens a parser id too long to index, such as one built around a link', () => {
+    const id = `tiktok:watch:https://example.com/${'a'.repeat(4000)}`;
+    const hashed = hashItem({ id, classification: 'watch' }, 'tiktok');
+
+    expect(Buffer.byteLength(hashed)).toBeLessThanOrEqual(MAX_SOURCE_ID_BYTES);
+    expect(hashed).toBe(boundSourceId(id));
   });
 
   it('distinguishes items by coordinates when nothing else differs', () => {

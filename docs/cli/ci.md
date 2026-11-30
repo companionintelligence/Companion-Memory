@@ -267,6 +267,18 @@ biggest unit can come back with an **empty** parser list — which then matches 
 asked for. That case gets its own line naming the units. Both lines are silent
 when nothing was truncated.
 
+**What the server cannot read is named, not skipped.** A folder it may not open
+(typically one copied in with another user's private permissions) is listed with
+the reason, and a unit with one inside shows `ready (part unreadable)`. With
+`--start` the same list goes to stderr first.
+
+**What it cannot move is named, not offered.** An import takes a unit out of the
+inbox, which needs write permission on the folder the unit is in and, for a
+folder unit, on that folder itself. A folder another user copied in as `0755`
+reads fine and fails this. It is listed with the reason instead of as a unit,
+naming it in `--units` fails with the same reason, and with `--start` the list
+goes to stderr first.
+
 The inbox is namespaced per user: `CI_IMPORT_INBOX_DIR` is a root, and each
 account owns one subtree under it, named after its account id
 (`<root>/<account id>/`), and reads and writes nothing else. Older versions named

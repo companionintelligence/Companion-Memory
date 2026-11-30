@@ -104,8 +104,18 @@ services:
     # checks the result.
     ports: !override
       - 127.0.0.1:8642:8642
+    # The DNS-rebinding guard (infrastructure/gateway/entrypoint.sh). Loopback is
+    # not enough on its own: a page on any site can point its own name at
+    # 127.0.0.1 and then reach this gateway same-origin under that name, and
+    # before the owner's first sign-in it could claim the appliance. With a list
+    # set, IP addresses, localhost names and single-label names pass and every
+    # other Host gets 421.
+    environment:
+      GATEWAY_ALLOWED_HOSTS: localhost
   object-store:
     image: ghcr.io/companionintelligence/companion/object-store:${CI_SERVER_IMAGE_TAG}
+  document-parser:
+    image: ghcr.io/companionintelligence/companion/summary-service:${CI_SERVER_IMAGE_TAG}
   summary-service:
     image: ghcr.io/companionintelligence/companion/summary-service:${CI_SERVER_IMAGE_TAG}
     # The model this app runs (or the user's own Ollama) answers on the host's

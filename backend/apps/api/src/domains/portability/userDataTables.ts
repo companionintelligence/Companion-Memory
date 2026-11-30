@@ -11,12 +11,24 @@ import type { UserColumn, UserScopedTable } from './types';
  * act, which only its own screen (and that screen's checks) may create:
  *
  * - credentials: sessions, api keys, connect and signup codes, the account row;
+ * - `ci.account_recovery_codes`: digests of the single-use codes that set a new
+ *   password on the account. Only the owner's own request makes or replaces
+ *   them, and a used one stays used;
  * - `ci.federated_identities`: an (issuer, subject) bound here signs that
  *   identity into this account on its next CI-Portal or OIDC sign-in;
+ * - `ci.portal_registrations`: a row makes a CI-Portal token addressed to its
+ *   device id a sign-in to this account;
+ * - `ci.portal_registration_states`: an unspent state becomes such a row, for
+ *   this account, from whoever presents it;
  * - `ci.mcp_server_configs`: a stdio config is a command the server runs, which
  *   Settings > MCP servers reserves for an administrator;
  * - `ci.peer_links`, `ci.ask_grants`, `ci.household_tiers`: who may ask this
  *   account what, and at which tier;
+ * - `ci.peer_invites`: a waiting invite makes a peer link for whoever presents
+ *   its secret;
+ * - `ci.peer_identity_keys`: the key this person signs peer requests with. This
+ *   appliance makes and rotates it, and its private half is encrypted with the
+ *   appliance's own field key;
  * - `ci.push_subscriptions`: an outside URL the server posts notifications to,
  *   bound to one browser and this appliance's push keys;
  * - `ci.pending_actions`: queued tool calls that run as the owner on approval;
@@ -29,18 +41,26 @@ import type { UserColumn, UserScopedTable } from './types';
  *   control of that Mac's iMessage) and the secret in this appliance's webhook
  *   URL. Restored, an archive would also point the server's message sync at a
  *   host and password of the archive author's choosing.
+ *
+ * `__tests__/userDataTables.classification.integration.spec.ts` fails when a
+ * carried table has a column named like a credential that nobody has classified.
  */
 export const EXCLUDED_TABLES = new Set([
   'ci.sessions',
   'ci.api_keys',
   'ci.connect_codes',
-  'ci.signup_codes',
+  'ci.signup_code',
   'ci.users',
+  'ci.account_recovery_codes',
   'ci.federated_identities',
+  'ci.portal_registrations',
+  'ci.portal_registration_states',
   'ci.mcp_server_configs',
   'ci.peer_links',
   'ci.ask_grants',
   'ci.household_tiers',
+  'ci.peer_invites',
+  'ci.peer_identity_keys',
   'ci.push_subscriptions',
   'ci.pending_actions',
   'ci.pipeline_dead_letters',
@@ -119,7 +139,16 @@ export const DISCOVER_USER_TABLES_SQL = `
             WHERE i.indrelid = format('%I.%I', c.table_schema, c.table_name)::regclass
               AND i.indisprimary
               AND i.indnkeyatts = 1
-         ) AS primary_key
+         ) AS primary_key,
+         (
+           SELECT json_agg(json_build_object('column', a.attname, 'type', format_type(a.atttypid, a.atttypmod)) ORDER BY k.position)
+             FROM pg_index i
+            CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, position)
+             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+            WHERE i.indrelid = format('%I.%I', c.table_schema, c.table_name)::regclass
+              AND i.indisprimary
+              AND k.position <= i.indnkeyatts
+         ) AS key_columns
   FROM information_schema.columns c
   JOIN information_schema.tables t
     ON t.table_schema = c.table_schema AND t.table_name = c.table_name
@@ -170,6 +199,8 @@ export interface DiscoveredUserColumn {
   nullable_references?: Array<{ column: string; parent: string; key: string }> | null;
   /** The table's primary key when it is one column. */
   primary_key?: string | null;
+  /** Every column of the table's primary key, in key order, with its SQL type; null when it has none. */
+  key_columns?: Array<{ column: string; type: string }> | null;
 }
 
 /**
@@ -235,6 +266,7 @@ export function groupUserTables(rows: readonly DiscoveredUserColumn[]): UserScop
       selfReferences: Array.isArray(row.self_references) ? row.self_references : [],
       laterReferences: [],
       primaryKey: row.primary_key ?? null,
+      keyColumns: Array.isArray(row.key_columns) ? row.key_columns : [],
     });
   }
 

@@ -966,16 +966,18 @@ a lower bound is still fully importable; only the preview numbers are partial.
 **Why it recurs:** two loops sharing one counter is invisible in a diff, and the
 symptom is *absence* — a source that never appears looks like a source you do not
 have. The lesson has since been applied twice more in the same file, so the
-budget list is six separate ceilings, not one. All in `ImportInboxService.ts`,
-verified on `93fc6d8a9` — an earlier revision of this table listed a `MAX_DEPTH`
-that no longer exists:
+budget list is seven separate ceilings, not one. All in `ImportInboxService.ts`
+(an earlier revision of this table listed a `MAX_DEPTH` that no longer exists,
+and the has-any-file probe has no depth limit either: one hid an Apple Photos
+library under `apple/photos/`):
 
 | Constant | Value | Governs | Exhaustion means |
 |---|---|---|---|
 | `MAX_ENTRIES` | 20,000 | **discovery** — the walk | `truncated: true` on the scan |
 | `MAX_UNITS` | 500 | units a scan will report | `truncated: true` on the scan |
 | `MAX_UNIT_SIZING_ENTRIES` | 50,000 | **per-unit sizing** (`aggregate`) | `sizeApproximate` on that unit |
-| `FILE_PROBE_DEPTH` / `PROBE_ENTRY_BUDGET` | 4 / 5,000 | the has-any-file probe that hides empty drop folders | that folder is not offered; nothing is flagged |
+| `PROBE_ENTRY_BUDGET` | 5,000 | the has-any-file probe that hides empty drop folders | the folder is offered as it stands; nothing is flagged |
+| `MAX_UNREADABLE_LISTED` | 50 | unreadable paths one scan names | `unreadableTruncated: true` |
 | `SCAN_RECOGNITION_TIMING` | 10,000 ms total, 3,000 ms per call | recognition, the scan's only unbounded cost | `recognitionPartial: true` — **never** `truncated`; a timed-out recognition is never cached, so the next scan retries it |
 | `MAX_INBOX_BATCH_UNITS` | 100 | units one batch may start | the request is **rejected**, not truncated |
 
@@ -994,6 +996,36 @@ listed and importable, some just carry fewer (or no) recognitions than a rescan
 would show. That is the milder failure but not a harmless one, because a unit
 listed with **no** parsers matches no `--only <source>` and the run then reports
 success over a smaller corpus than was asked for (§5.4).
+
+Unreadable is not empty. The API runs as an unprivileged user, so a folder copied
+in with another owner's private permissions cannot be listed; the scan names it,
+with why, in `unreadable`, and sets `partlyUnreadable` on a unit that has such a
+folder inside. The inbox panel, `ci inbox` and `import.scan_inbox` all pass it on.
+
+Readable is not movable. `unpack` takes a unit by `rename`, which needs write
+permission on the folder it leaves and, for a directory, on the directory itself:
+another owner's `0755` folder reads fine and fails with `EACCES`. In a sticky
+folder, as the inbox's are, only the owner of the entry or of the folder may move
+it, which `access(2)` does not check. The scan asks `whyUnitCannotMove` and lists
+such an entry in `unmovable`, with why, instead of offering it, and a batch that
+names it gets that reason as its per-unit error. A unit a run already holds stays
+listed.
+
+Movable is not safe to parse. The parsers open files by name, so `unpack` takes a
+unit only by the exact path that was claimed (nothing below the staging root may
+be a link), and parses it only if the server controls every folder in it. It
+takes group and world write off those folders and removes links, pipes, sockets
+and devices; a folder it does not control, or cannot list, fails the stage before
+the unit is moved. Control is judged by whether `chmod` works, not by comparing
+uids, because a Mac's bind mount reports its own owner for every folder. A
+person whose copied folder is refused can import it as a `.zip` instead.
+
+When inbox and scratch are on different filesystems, `unpack` copies the unit and
+then deletes it. A delete that fails (a folder with no write permission) does not
+fail the stage, because the copy is whole: the run goes on with it, what stayed
+gets its modes back, and the unpack stage's `detail.leftInInbox` names the entry
+and why. A discard that finds the same file already in the inbox adds no second
+copy.
 
 **What to do:** when a budget is exhausted, degrade the *thing being measured*,
 never the enumeration. And make the degradation visible on the item, not as a

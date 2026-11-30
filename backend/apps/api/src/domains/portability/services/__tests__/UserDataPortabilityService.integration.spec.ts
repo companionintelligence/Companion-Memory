@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 
 import { DataSource } from 'typeorm';
@@ -113,6 +113,7 @@ describeWithDatabase(
       const users = [testUserId, otherUserId];
 
       await dataSource.query('DELETE FROM ci.notes WHERE user_id = ANY($1::uuid[])', [users]);
+      await dataSource.query('DELETE FROM ci.position WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.objects WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.receipts WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.product_models WHERE user_id = ANY($1::uuid[])', [users]);
@@ -121,6 +122,11 @@ describeWithDatabase(
       await dataSource.query('DELETE FROM ci.bluebubbles_config WHERE owner_user_id = ANY($1::uuid[])', [
         users,
       ]);
+      await dataSource.query('DELETE FROM ci.account_recovery_codes WHERE user_id = ANY($1::uuid[])', [
+        users,
+      ]);
+      await dataSource.query('DELETE FROM ci.peer_invites WHERE owner_user_id = ANY($1::uuid[])', [users]);
+      await dataSource.query('DELETE FROM ci.peer_identity_keys WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.messages WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.threads WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.relationships WHERE owner_user_id = ANY($1::uuid[])', [users]);
@@ -444,6 +450,95 @@ describeWithDatabase(
     });
 
     // Its password is BlueBubbles' own, in plain text: full control of that Mac's iMessage.
+    /**
+     * Run a streamed export for the test account, calling `onRow` as each row record goes out. When it
+     * returns a promise, no more of the archive is taken until that settles, so the export waits.
+     */
+    const exportRecords = async (onRow?: (index: number) => Promise<unknown> | undefined) => {
+      noopServices.userService.findById = jest.fn().mockResolvedValue(null);
+      const res = Object.assign(new PassThrough(), { setHeader: () => undefined });
+      let text = '';
+      let rows = 0;
+
+      res.on('data', (chunk: Buffer) => {
+        const piece = chunk.toString();
+
+        for (const line of piece.split('\n')) {
+          if (line.includes('"type":"row"')) {
+            const held = onRow?.(rows);
+            rows += 1;
+
+            if (held) {
+              res.pause();
+              void held.finally(() => res.resume());
+            }
+          }
+        }
+
+        text += piece;
+      });
+      await service.writeExportStream({ userId: testUserId } as never, res as never);
+
+      return text
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { type: string; table?: string; row?: Record<string, unknown> });
+    };
+
+    // Paged with LIMIT/OFFSET and no order, a table longer than one page could come out with rows
+    // twice and others missing, worst while rows were being edited: an edit moves a row in storage.
+    it('lists every row of a table several pages long exactly once, though rows change as it runs', async () => {
+      const ids = Array.from({ length: 1203 }, () => randomUUID());
+
+      await dataSource.query(
+        `INSERT INTO ci.notes (id, title, user_id)
+              SELECT id, 'paged', $2::uuid FROM unnest($1::uuid[]) AS id`,
+        [ids, testUserId],
+      );
+
+      let editing: Promise<unknown> | undefined;
+      const records = await exportRecords((index) => {
+        // Once the export is under way, rewrite every note, which moves each one in storage, and hold
+        // the download until that has committed, so the later pages are read after it.
+        if (index !== 1) {
+          return undefined;
+        }
+
+        editing = dataSource.query(`UPDATE ci.notes SET title = 'edited' WHERE user_id = $1::uuid`, [
+          testUserId,
+        ]);
+
+        return editing;
+      });
+      await editing;
+
+      const notes = records.filter((record) => record.table === 'ci.notes').map((record) => record.row!);
+
+      expect(notes).toHaveLength(ids.length);
+      expect(new Set(notes.map((row) => row.id))).toEqual(new Set(ids));
+      // One moment's account: what was there when the export began, not a mix.
+      expect(new Set(notes.map((row) => row.title))).toEqual(new Set(['paged']));
+      expect(notes.some((row) => '__ci_export_key' in row)).toBe(false);
+    });
+
+    // A position's key is its time, to the microsecond. Handed back through a JavaScript Date, the next
+    // page would start at the millisecond and list again the rows inside it.
+    it('pages a table keyed on a timestamp without repeating rows that share a millisecond', async () => {
+      await dataSource.query(
+        `INSERT INTO ci.position (time, user_id, source, location)
+              SELECT timestamptz '2026-11-27 12:00:00+00' + n * interval '1 microsecond', $1::uuid, 'gps',
+                     ST_SetSRID(ST_MakePoint(-122.4, 37.8), 4326)::geography
+                FROM generate_series(0, 1099) AS n`,
+        [testUserId],
+      );
+
+      const positions = (await exportRecords()).filter((record) => record.table === 'ci.position');
+
+      // Each of the 1,100 exactly once: the pages resumed after a row's own microsecond, not before it.
+      // (The archive itself still writes a timestamp through a Date, to the millisecond.)
+      expect(positions).toHaveLength(1100);
+    });
+
     it("neither exports BlueBubbles' password nor restores a BlueBubbles connection from an archive", async () => {
       await dataSource.query(
         `INSERT INTO ci.bluebubbles_config (host, port, password, webhook_secret, owner_user_id)
@@ -499,6 +594,140 @@ describeWithDatabase(
 
       expect(configs.n).toBe(0);
       expect(await notesFor()).toEqual([{ id: noteId, title: 'kept' }]);
+    });
+
+    // Rows that let someone into the account, or speak for it. Only their own screens make them.
+    describe('recovery codes, peer invites and peer signing keys', () => {
+      const secret = () => randomBytes(32).toString('base64url');
+      const didKey = () => `did:key:z6Mk${randomBytes(24).toString('hex').replace(/0/g, 'x')}`;
+      const tables = ['ci.account_recovery_codes', 'ci.peer_invites', 'ci.peer_identity_keys'];
+
+      // One code still good and one used, a waiting invite, and a live key.
+      let unusedDigest: string;
+      let usedCodeId: string;
+      let usedDigest: string;
+      let inviteHash: string;
+      let privateJwk: string;
+
+      beforeEach(async () => {
+        unusedDigest = secret();
+        usedCodeId = randomUUID();
+        usedDigest = secret();
+        inviteHash = secret();
+        privateJwk = `enc:v1:${secret()}`;
+
+        await dataSource.query(
+          `INSERT INTO ci.account_recovery_codes (id, user_id, code_digest, consumed_at)
+                VALUES (gen_random_uuid(), $1::uuid, $2, NULL), ($3::uuid, $1::uuid, $4, now())`,
+          [testUserId, unusedDigest, usedCodeId, usedDigest],
+        );
+        await dataSource.query(
+          `INSERT INTO ci.peer_invites (owner_user_id, secret_hash, inviter_did_key, inviter_name, expires_at)
+                VALUES ($1::uuid, $2, $3, 'Jane', now() + interval '1 day')`,
+          [testUserId, inviteHash, didKey()],
+        );
+        await dataSource.query(
+          `INSERT INTO ci.peer_identity_keys (user_id, did_key, public_jwk, private_jwk)
+                VALUES ($1::uuid, $2, '{}', $3)`,
+          [testUserId, didKey(), privateJwk],
+        );
+      });
+
+      const held = async () => ({
+        codes: (await dataSource.query(
+          `SELECT code_digest, consumed_at IS NOT NULL AS used
+             FROM ci.account_recovery_codes WHERE user_id = $1::uuid ORDER BY code_digest`,
+          [testUserId],
+        )) as unknown[],
+        invites: (await dataSource.query(
+          'SELECT secret_hash FROM ci.peer_invites WHERE owner_user_id = $1::uuid',
+          [testUserId],
+        )) as unknown[],
+        keys: (await dataSource.query(
+          'SELECT private_jwk, status FROM ci.peer_identity_keys WHERE user_id = $1::uuid',
+          [testUserId],
+        )) as unknown[],
+      });
+
+      it('exports none of them, in either format', async () => {
+        noopServices.userService.findById = jest.fn().mockResolvedValue(null);
+
+        const res = Object.assign(new PassThrough(), { setHeader: () => undefined });
+        let streamed = '';
+
+        res.on('data', (chunk: Buffer) => {
+          streamed += chunk.toString();
+        });
+        await service.writeExportStream({ userId: testUserId } as never, res as never);
+
+        const json = await service.exportArchive({ userId: testUserId } as never);
+        const text = `${streamed}\n${JSON.stringify(json)}`;
+
+        for (const absent of [...tables, unusedDigest, usedDigest, inviteHash, privateJwk]) {
+          expect(text).not.toContain(absent);
+        }
+      });
+
+      it('keeps what the account has and takes none from an archive, on either import path', async () => {
+        noopServices.userService.findById = jest.fn().mockResolvedValue({ email: 'jane@example.com' });
+
+        const before = await held();
+        // A new code and the used one marked unused again, a new invite, a new live key.
+        const archived: Record<string, Array<Record<string, unknown>>> = {
+          'ci.account_recovery_codes': [
+            { id: randomUUID(), user_id: testUserId, code_digest: secret(), consumed_at: null },
+            { id: usedCodeId, user_id: testUserId, code_digest: usedDigest, consumed_at: null },
+          ],
+          'ci.peer_invites': [
+            {
+              id: randomUUID(),
+              owner_user_id: testUserId,
+              secret_hash: secret(),
+              inviter_did_key: didKey(),
+              inviter_name: 'Someone else',
+              expires_at: '2999-01-01T00:00:00Z',
+            },
+          ],
+          'ci.peer_identity_keys': [
+            {
+              id: randomUUID(),
+              user_id: testUserId,
+              did_key: didKey(),
+              public_jwk: {},
+              private_jwk: `enc:v1:${secret()}`,
+              status: 'active',
+            },
+          ],
+        };
+        const noteId = randomUUID();
+
+        // An archive written before these were left out, or by hand: their rows are dropped, the rest imports.
+        await service.importNdjsonStream(
+          { userId: testUserId } as never,
+          streamOf([
+            manifest(),
+            ...Object.entries(archived).flatMap(([table, rows]) =>
+              rows.map((row) => ({ type: 'row', table, row })),
+            ),
+            { type: 'row', table: 'ci.notes', row: { id: noteId, title: 'kept', user_id: testUserId } },
+          ]),
+          'jane@example.com',
+        );
+
+        expect(await held()).toEqual(before);
+        expect(await notesFor()).toEqual([{ id: noteId, title: 'kept' }]);
+
+        await service.importArchive({ userId: testUserId } as never, {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          userId: testUserId,
+          profile: null,
+          tables: archived,
+          fileBlobs: [],
+        });
+
+        expect(await held()).toEqual(before);
+      });
     });
 
     it('restores a row before the rows that reference it, though they sort first', async () => {

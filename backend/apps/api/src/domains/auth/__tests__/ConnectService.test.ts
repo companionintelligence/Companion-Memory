@@ -374,7 +374,15 @@ describe('scopesForApp (two-tier least-privilege)', () => {
   it('SECURITY: gives the agent-jobs plane to the chat agents only', () => {
     // A job's ask is run by the harness with the harness's own key (intents, MCP, full). Under
     // `memory`, every memory-only app could have the chat agent act for it and read the result.
-    for (const appName of ['ci-mentra', 'ci-ha-voice', 'ci-glasses-bridge', 'ci-capture', 'ci-web-xr-scan']) {
+    for (const appName of [
+      'ci-mentra',
+      'ci-ha-voice',
+      'ci-glasses-bridge',
+      'ci-spatial-companion-webxr',
+      'ci-avatar-companion',
+      'ci-capture',
+      'ci-web-xr-scan',
+    ]) {
       expect(scopesForApp(`${appName}:ci-marketplace`)).not.toContain('agent-jobs');
     }
 
@@ -397,6 +405,17 @@ describe('scopesForApp (two-tier least-privilege)', () => {
     expect(capabilityForApp('ci-ha-voice:ci-marketplace')).toBe('write');
   });
 
+  it.each(['ci-spatial-companion-webxr', 'ci-avatar-companion'])(
+    'confines the 3D avatar app %s to memory alone',
+    (appName) => {
+      // Context and recall before a reply, /memory/turn after it; no intents, MCP or data plane.
+      expect(scopesForApp(`${appName}:ci-marketplace`)).toEqual(['memory']);
+      expect(scopesForApp(`${appName}:some-other-store`)).toEqual(['memory']);
+      // write, because /memory/turn is @RequireCapability(write); never full.
+      expect(capabilityForApp(`${appName}:ci-marketplace`)).toBe('write');
+    },
+  );
+
   it('SECURITY: confines an app it has no specific knowledge of to the same tier — never full access', () => {
     // The default used to be an EMPTY scope list, which the guards read as
     // "not scope-limited": every route, files, bulk ingest, the whole-account
@@ -417,13 +436,14 @@ describe('scopesForApp (two-tier least-privilege)', () => {
   });
 
   /**
-   * Every CI-Marketplace app that declares `hub_integration.memory`, and the
-   * scopes the routes it calls need. A change here is a change to a key those
-   * apps ALREADY hold: CI-Hub rotates connected keys on a timer and
-   * `rotateByApp` re-derives from `scopesForApp`, so a wrong entry breaks a
-   * working connection silently at its next rotation. That is how Companion
-   * Scan lost `capture` when the default became the chat-agent tier. Adding an
-   * app to the marketplace with a memory integration means adding a row here.
+   * Every CI-Marketplace app that declares `hub_integration.memory`, plus the
+   * apps reviewed ahead of declaring it, and the scopes the routes they call
+   * need. A change here is a change to a key those apps ALREADY hold: CI-Hub
+   * rotates connected keys on a timer and `rotateByApp` re-derives from
+   * `scopesForApp`, so a wrong entry breaks a working connection silently at its
+   * next rotation. That is how Companion Scan lost `capture` when the default
+   * became the chat-agent tier. Adding an app to the marketplace with a memory
+   * integration means adding a row here.
    */
   const MARKETPLACE_MEMORY_CONSUMERS: Record<string, string[]> = {
     // /memory/*, /v1/agent/jobs (packet + checkpoint), /intents (+ execute), /mcp
@@ -436,6 +456,10 @@ describe('scopesForApp (two-tier least-privilege)', () => {
     'ci-capture': ['capture'],
     // POST /memory/recall + POST /memory/turn (CI-Even-Realities agent-hub)
     'ci-glasses-bridge': ['memory'],
+    // GET /memory/context, POST /memory/recall + /memory/turn (companion-avatar proxy). Neither
+    // listing declares the integration yet.
+    'ci-spatial-companion-webxr': ['memory'],
+    'ci-avatar-companion': ['memory'],
     // Nothing reads the token yet; the default tier (no agent-jobs).
     'hermes-agent': ['memory', 'intents', 'mcp'],
   };

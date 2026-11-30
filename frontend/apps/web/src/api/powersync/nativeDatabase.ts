@@ -44,9 +44,15 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite';
 import { CapacitorSQLiteAdapter, CapacitorSQLiteOpenFactory, PowerSyncDatabase } from '@powersync/capacitor';
+import type {
+  PowerSyncBackendConnector,
+  RequiredAdditionalConnectionOptions,
+  StreamingSyncImplementation,
+} from '@powersync/web';
 
 import { ReplicaLockedError, isDatabaseLockedError } from './replicaErrors';
 import { AppSchema } from './schema';
+import { syncServiceFetch } from './syncStreamFetch';
 
 export const NATIVE_DB_FILENAME = 'ci-powersync.db';
 
@@ -275,8 +281,34 @@ export class EncryptedCapacitorSQLiteOpenFactory extends CapacitorSQLiteOpenFact
   }
 }
 
+/**
+ * The adapter's database, whose sync client reads its stream as it arrives (`syncServiceFetch`).
+ *
+ * The SDK has no option for the fetch and exports neither the remote nor the sync implementation
+ * class, so it is set on the remote the base class has just built. `syncStreamFetch.test.ts`
+ * drives the real classes: an SDK upgrade that moves any of this fails there.
+ */
+class ReplicaPowerSyncDatabase extends PowerSyncDatabase {
+  protected override generateSyncStreamImplementation(
+    connector: PowerSyncBackendConnector,
+    options: RequiredAdditionalConnectionOptions,
+  ): StreamingSyncImplementation {
+    const implementation = super.generateSyncStreamImplementation(connector, options);
+    const { remote } = (implementation as unknown as SyncImplementationInternals).options;
+
+    remote.options.fetchImplementation = syncServiceFetch;
+
+    return implementation;
+  }
+}
+
+/** The protected state the override above writes, named so it typechecks. */
+interface SyncImplementationInternals {
+  options: { remote: { options: { fetchImplementation: typeof fetch } } };
+}
+
 export function openNativePowerSyncDatabase(): PowerSyncDatabase {
-  return new PowerSyncDatabase({
+  return new ReplicaPowerSyncDatabase({
     schema: AppSchema,
     database: new EncryptedCapacitorSQLiteOpenFactory({
       dbFilename: NATIVE_DB_FILENAME,

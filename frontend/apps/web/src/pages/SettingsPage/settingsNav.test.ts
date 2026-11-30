@@ -50,6 +50,12 @@ describe('SETTINGS_SECTIONS', () => {
     expect(visibleSettingsSections().some((section) => section.id === 'account')).toBe(false);
   });
 
+  it('offers Companion account everywhere, the desktop and phone apps included', () => {
+    expect(visibleSettingsSections().some((section) => section.id === 'companion-account')).toBe(true);
+    isNativePlatform.mockReturnValue(true);
+    expect(visibleSettingsSections().some((section) => section.id === 'companion-account')).toBe(true);
+  });
+
   it('exposes Trust & protocols section in visible settings destinations', () => {
     expect(visibleSettingsSections().some((section) => section.id === 'protocols')).toBe(true);
   });

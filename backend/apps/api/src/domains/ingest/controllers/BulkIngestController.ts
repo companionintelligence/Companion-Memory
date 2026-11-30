@@ -5,7 +5,7 @@ import { DataSource } from 'typeorm';
 import { Context, type RequestContext, toServiceContext, type UserServiceContext } from '@ci/common/context';
 import { CAPTURE_SCOPE, RequireCapability, RequireScopes, WRITE_CAPABILITY } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
-import { summarizeDatabaseError } from '@ci/common/persistence';
+import { boundSourceId, summarizeDatabaseError } from '@ci/common/persistence';
 import { ValidationPipe } from '@ci/common/pipes';
 import { BrowserActivityService } from '@ci/domains/browser-activity';
 import {
@@ -415,7 +415,10 @@ export class BulkIngestController {
     let duplicate = 0;
     const seen = new Set<string>();
     records.forEach((r, index) => {
-      const triple = opts.tripleOf(r);
+      const sent = opts.tripleOf(r);
+      // The log indexes the id too, and the materialized row carries it bounded
+      // (adoptIngestIdentity), which is what the LINK step below matches on.
+      const triple = { ...sent, sourceId: sent.sourceId && boundSourceId(sent.sourceId) };
       if (!hasFullTriple(triple)) {
         direct.push({ r, index });
 
