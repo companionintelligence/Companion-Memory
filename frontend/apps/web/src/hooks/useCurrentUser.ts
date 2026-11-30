@@ -1,7 +1,13 @@
 import { useEffect, useSyncExternalStore } from 'react';
 
 import { useQuery } from '@apollo/client/react';
-import { getApiBaseUrl, isNativePlatform, subscribeApiBaseUrl } from '@ci/common';
+import {
+  deviceAppOutdated,
+  getApiBaseUrl,
+  isNativePlatform,
+  subscribeApiBaseUrl,
+  subscribeApiKey,
+} from '@ci/common';
 
 import { gql } from '@/graphql';
 
@@ -41,9 +47,13 @@ export function useCurrentUser() {
   // query runs (and gates "logged in") under either credential.
   const [{ authenticated }] = useAuth();
   const origin = useSyncExternalStore(subscribeApiBaseUrl, getApiBaseUrl, getApiBaseUrl);
+  // Signed in with a key Memory (or this app) is too old to trade for tokens: there is nothing to
+  // send, and a Hub answers a request without a credential with its own sign-in page, which the
+  // profile query reported as "Unexpected token '<'". The pages show what to update instead.
+  const outdated = useSyncExternalStore(subscribeApiKey, deviceAppOutdated, deviceAppOutdated);
   // Native CapacitorHttp rejects relative `/api/graphql`. A restored API key with
   // no Memory origin (cleared WebView storage, mid cloud-connect) must not fire.
-  const skip = !authenticated || (isNativePlatform() && !origin);
+  const skip = !authenticated || (isNativePlatform() && !origin) || outdated != null;
 
   const { data, loading, error, refetch } = useQuery(USER_DATA_QUERY, {
     skip,

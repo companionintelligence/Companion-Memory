@@ -30,7 +30,14 @@ export const DEVICE_APP_OUTDATED_COPY: Record<Outdated, { title: string; body: s
  * would mint a key the same Memory cannot trade either), it says what to update. Nothing is signed
  * out and the queue is untouched.
  */
-export function DeviceAppOutdated({ outdated }: { outdated: Outdated }) {
+export function DeviceAppOutdated({
+  outdated,
+  onSignOut,
+}: {
+  outdated: Outdated;
+  /** Offered where the person is choosing a Memory Server: sign out and pick another one. */
+  onSignOut?: () => void;
+}) {
   const [checking, setChecking] = useState(false);
   const copy = DEVICE_APP_OUTDATED_COPY[outdated];
 
@@ -50,13 +57,20 @@ export function DeviceAppOutdated({ outdated }: { outdated: Outdated }) {
         </Card.Header>
         <Card.Content className="space-y-4 text-center">
           <p className="text-muted-foreground">{copy.body}</p>
-          {outdated === 'memory' && (
+          {outdated === 'memory' || onSignOut ? (
             <div className="flex flex-col items-center gap-2">
-              <Button variant="outline" onClick={checkAgain} disabled={checking}>
-                {checking ? 'Checking…' : 'Check again'}
-              </Button>
+              {outdated === 'memory' && (
+                <Button variant="outline" onClick={checkAgain} disabled={checking}>
+                  {checking ? 'Checking…' : 'Check again'}
+                </Button>
+              )}
+              {onSignOut ? (
+                <Button variant="ghost" onClick={onSignOut} data-testid="device-app-outdated-sign-out">
+                  Use another Memory Server
+                </Button>
+              ) : null}
             </div>
-          )}
+          ) : null}
         </Card.Content>
       </Card>
     </div>
