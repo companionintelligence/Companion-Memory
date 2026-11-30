@@ -99,6 +99,28 @@ Produces the platform's native bundle(s) via `cargo tauri build` (dmg/app on
 macOS, msi/nsis on Windows, deb/rpm on Linux locally — AppImage is added only
 in CI where `linuxdeploy` is installed, via `-b deb,rpm,appimage`).
 
+## Updates
+
+Memory Desktop updates itself. It asks `https://dl.ci.computer/memory/latest.json`
+when it starts and every 4 hours. When a newer version is ready it says so in
+Settings > App updates, in a reminder when the app opens and in the tray menu
+("Update to <version>"). It installs nothing until you click.
+
+An update first downloads the new version's server images with Docker while
+Memory keeps running on the current ones. Then it downloads the installer,
+checks its signature and checksum, installs it (Linux asks for your password)
+and restarts into the new version, which recreates the containers in seconds.
+Your memories, sources and settings stay in their Docker volumes. If anything
+fails before the install, the version you have keeps running.
+
+**Installs from before the first release with the updater need one manual
+update.** Download the newest `desktop-v*` release from
+[GitHub](https://github.com/companionintelligence/CI-Server/releases) and
+install it over the old one. Updates after that come through the app.
+
+How it works, what it trusts, the release side and how to test it:
+[SELF-UPDATE.md](SELF-UPDATE.md).
+
 ## Icon
 
 `src-tauri/icons/app-icon-source.png` is the Companion Memory store icon (2048×2048) as a
@@ -285,8 +307,6 @@ Not silently missing — just out of scope for this first pass:
 - GPU-variant (CUDA/ROCm) image selection — always pulls the CPU-built
   `hbpe-service` image, with GPU device passthrough explicitly disabled (see
   above).
-- A custom self-updater / in-app auto-update. Reinstall from a new release to
-  upgrade.
 - A watchdog that auto-restarts a crashed stack — the tray shows live status
   and offers manual Start/Stop only.
 - mDNS discovery of other appliances on the LAN (not applicable — this app
@@ -308,3 +328,8 @@ Not silently missing — just out of scope for this first pass:
   secrets are provisioned — see that workflow's header comment for the exact
   secret names needed. The Linux lane always runs unsigned (no signing
   convention exists for `.deb`/`.rpm` in this repo).
+  After the GitHub Release it puts the release on the update feed
+  (`update-manifest` and `update-feed`, see [SELF-UPDATE.md](SELF-UPDATE.md)).
+  Those two jobs skip with a warning when their secrets
+  (`MEMORY_DESKTOP_UPDATE_SIGNING_KEY`, `CF_R2_DL_API_TOKEN`, `CF_ACCOUNT_ID`)
+  are missing.
