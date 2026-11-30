@@ -1,10 +1,10 @@
 import type { DesktopUpdateStatus } from '@ci/common';
-import { Toaster } from '@ci/shadcn';
+import { toast, Toaster } from '@ci/shadcn';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DesktopUpdateReminder, REMINDED_VERSION_KEY } from './DesktopUpdateReminder';
+import { DesktopUpdateReminder, PROGRESS_TOAST_ID, REMINDED_VERSION_KEY } from './DesktopUpdateReminder';
 
 vi.mock('@ci/common', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ci/common')>()),
@@ -77,6 +77,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  // Sonner keeps its toasts in one store for the whole file, and the next test's Toaster would show them.
+  toast.dismiss();
 });
 
 describe('DesktopUpdateReminder', () => {
@@ -154,6 +156,54 @@ describe('DesktopUpdateReminder', () => {
     );
     expect(await screen.findByText("Memory Desktop didn't update")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByTestId('desktop-update-progress')).not.toBeInTheDocument());
+  });
+
+  it('keeps the progress card of an update already running when the window opens', async () => {
+    // The status arrives in the frame the window mounts in. A dismiss from that mount (sonner runs it on the next
+    // frame) used to take the card it had just raised away again, until the next poll a second later.
+    installDesktop(async () =>
+      status({
+        progress: {
+          version: '2026.11.26',
+          phase: 'images',
+          doneBytes: 1 * GB,
+          totalBytes: 3 * GB,
+          error: null,
+        },
+      }),
+    );
+    renderAt();
+
+    expect(await screen.findByTestId('desktop-update-progress')).toHaveTextContent(
+      'Getting 2026.11.26 ready',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(screen.getByTestId('desktop-update-progress')).toBeInTheDocument();
+  });
+
+  it('takes away only a progress card it showed', async () => {
+    const dismiss = vi.spyOn(toast, 'dismiss');
+    let current = status({ update: null });
+    installDesktop(async () => current);
+    const { unmount } = renderAt();
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/home'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Nothing ran, so nothing of its own to dismiss: not on mount, not on later renders.
+    expect(dismiss).not.toHaveBeenCalledWith(PROGRESS_TOAST_ID);
+
+    current = status({
+      progress: { version: '2026.11.26', phase: 'images', doneBytes: 1, totalBytes: 2, error: null },
+    });
+    send(current);
+    await screen.findByTestId('desktop-update-progress');
+    send(status({ progress: { ...current.progress!, error: 'docker pull failed' } }));
+    await waitFor(() => expect(dismiss).toHaveBeenCalledWith(PROGRESS_TOAST_ID));
+    expect(dismiss.mock.calls.filter(([id]) => id === PROGRESS_TOAST_ID)).toHaveLength(1);
+
+    unmount();
+    // Already taken away: unmounting doesn't dismiss it again.
+    expect(dismiss.mock.calls.filter(([id]) => id === PROGRESS_TOAST_ID)).toHaveLength(1);
+    dismiss.mockRestore();
   });
 
   it('says so when Update now is refused, since the reminder is gone by then', async () => {

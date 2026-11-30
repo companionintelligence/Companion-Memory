@@ -90,7 +90,10 @@ export function DesktopUpdateReminder() {
               if (error) {
                 toast.error(t('DESKTOP_UPDATE_FAILED_TOAST'), {
                   description: error,
-                  action: { label: t('DESKTOP_UPDATE_OPEN_SETTINGS'), onClick: () => openSettingsRef.current() },
+                  action: {
+                    label: t('DESKTOP_UPDATE_OPEN_SETTINGS'),
+                    onClick: () => openSettingsRef.current(),
+                  },
                 });
               }
             });
@@ -104,8 +107,13 @@ export function DesktopUpdateReminder() {
   const progress = status?.progress;
   const asksForPassword = update?.asksForPassword ?? false;
 
+  // Whether the progress card on screen is this component's. Only then does it take it away: a dismiss on mount,
+  // before the status has arrived, could otherwise race the card the status raises a moment later.
+  const progressShown = useRef(false);
+
   useEffect(() => {
     if (running && progress && !onSettingsPage) {
+      progressShown.current = true;
       toast.custom(
         () => <DesktopUpdateProgressCard progress={progress} asksForPassword={asksForPassword} />,
         {
@@ -113,7 +121,8 @@ export function DesktopUpdateReminder() {
           duration: Infinity,
         },
       );
-    } else {
+    } else if (progressShown.current) {
+      progressShown.current = false;
       toast.dismiss(PROGRESS_TOAST_ID);
     }
   }, [running, progress, asksForPassword, onSettingsPage]);
@@ -131,10 +140,13 @@ export function DesktopUpdateReminder() {
     }
 
     if (wasRunning.current && error && !onSettingsPage) {
-      toast.error(t(installedNotRestarted ? 'DESKTOP_UPDATE_NOT_RESTARTED_TITLE' : 'DESKTOP_UPDATE_FAILED_TOAST'), {
-        description: error,
-        action: { label: t('DESKTOP_UPDATE_OPEN_SETTINGS'), onClick: openSettings },
-      });
+      toast.error(
+        t(installedNotRestarted ? 'DESKTOP_UPDATE_NOT_RESTARTED_TITLE' : 'DESKTOP_UPDATE_FAILED_TOAST'),
+        {
+          description: error,
+          action: { label: t('DESKTOP_UPDATE_OPEN_SETTINGS'), onClick: openSettings },
+        },
+      );
     }
 
     wasRunning.current = false;
@@ -142,7 +154,10 @@ export function DesktopUpdateReminder() {
 
   useEffect(
     () => () => {
-      toast.dismiss(PROGRESS_TOAST_ID);
+      if (progressShown.current) {
+        progressShown.current = false;
+        toast.dismiss(PROGRESS_TOAST_ID);
+      }
     },
     [],
   );
