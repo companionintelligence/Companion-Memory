@@ -1,0 +1,12 @@
+{
+  "mode": "typescript",
+  "spec": {
+    "dir": "spec",
+    "exclude": ["lemmascript"],
+    "owners": {
+      "asks": "backend/apps/api",
+      "tools": "backend/packages/tool-core"
+    }
+  },
+  "cacheDir": ".spec-cache"
+}

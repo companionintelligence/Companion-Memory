@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "specs": {
+    "spec/asks/index.md": {
+      "@document": "e24d5a7654f9e23919652585a669d7b491ecba3e96dd3e74e93d7b2f224d9f8e",
+      "## Story: Ask state machine and terminal states": "3b9ebcb44640e5a71543c882c54ffeb3031072badae5721c81aab64414f44495",
+      "Story: Ask state machine and terminal states / Terminal ask states are absorbing and answering can expire": {
+        "prose": "7f7f0037a8724d5d69e076d450872d4686581a0e60b2c74fbc7f2a44ae04833f",
+        "quint": "021166ce348e11e1de74a04a641b22db240a76ea00e62c4559b4a9dc039401ed"
+      }
+    },
+    "spec/index.md": {
+      "@document": "fca2cc07e6e1a9d0f792107aee81166b6763057d2bc3a8dcb5b702a31437faa8"
+    },
+    "spec/tools/index.md": {
+      "@document": "604829cdc64816b7e75920ad77546625a46d925099513b24c086da1a3abbf905",
+      "## Story: Tool execution requires owner approval and runs at most once": "da85f50806afb47d6625b6e61b4ea417ac6a834b0ca59583d8f8e6fb868945cf",
+      "Story: Tool execution requires owner approval and runs at most once / Approved actions execute at most once": {
+        "prose": "c564589f415abec773ff7cb838c1b19b7dd7e80039d30c7229acc2625f745cdf",
+        "quint": "e6a9bebc953d91d771a651b1ffbadb2f0bcb67e0a81fcdda9e2f28bd167bebbe"
+      }
+    }
+  },
+  "contracts": {
+    "backend/apps/api/src/domains/asks/grantMatch.ts": "28a9ec4dc3f2460cf93c37a8f85525c60cd614d2ab22f0142d830dedfd98cd21",
+    "backend/apps/api/src/domains/asks/policy.ts": "dea7beba59e30dc3838b03baa7ed799afdee18f542f070b08720af2a866e1d90",
+    "backend/packages/tool-core/src/policy/capabilityPolicy.ts": "b63e880102d464e6226e6b4433102c64096999df3eff3d9082bb98e24d917c66"
+  },
+  "unproved": {}
+}
