@@ -109,13 +109,21 @@ pub(crate) fn staged_installer_name(download_url: &str) -> String {
     }
 }
 
-/// Downloads `url` to `dest`, reporting the bytes written so far.
+/// Downloads `url` to `dest`, reporting the bytes written so far. Stops once the body passes
+/// `max_bytes`, the size the signed manifest gives: the download server is not trusted and a body
+/// that never ends would otherwise fill the disk before the checksum could refuse it.
 pub(crate) fn download_file(
     url: &str,
     dest: &Path,
     source: &UpdateSource,
+    max_bytes: u64,
     on_bytes: &mut dyn FnMut(u64),
 ) -> Result<(), String> {
+    let too_large = || {
+        format!(
+            "The download is larger than the release says ({max_bytes} bytes), so it was stopped"
+        )
+    };
     let client = source.http_client(std::time::Duration::from_secs(600))?;
     let mut response = client
         .get(url)
@@ -123,6 +131,12 @@ pub(crate) fn download_file(
         .map_err(|e| format!("Download failed: {e}"))?;
     if !response.status().is_success() {
         return Err(format!("Download returned HTTP {}", response.status()));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
+        return Err(too_large());
     }
     let mut file = std::fs::File::create(dest)
         .map_err(|e| format!("Failed to create the download file: {e}"))?;
@@ -134,6 +148,9 @@ pub(crate) fn download_file(
             .map_err(|e| format!("Download read error: {e}"))?;
         if read == 0 {
             break;
+        }
+        if written + read as u64 > max_bytes {
+            return Err(too_large());
         }
         file.write_all(&buffer[..read])
             .map_err(|e| format!("Failed to write the download: {e}"))?;

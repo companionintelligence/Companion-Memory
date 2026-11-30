@@ -19,6 +19,7 @@
 //! Any failure before the install leaves the old version running as it was.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -526,13 +527,23 @@ fn fetch_bytes(
     if !response.status().is_success() {
         return Err(format!("The {what} returned HTTP {}", response.status()));
     }
-    let bytes = response
-        .bytes()
+    // Read no more than the cap: the download server is not trusted (update_signature.rs), and
+    // reading the whole body first would let it fill memory before the size is checked.
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_METADATA_BYTES as u64)
+    {
+        return Err(format!("The {what} is too large"));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_METADATA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Could not read the {what}: {e}"))?;
     if bytes.len() > MAX_METADATA_BYTES {
         return Err(format!("The {what} is too large"));
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 fn fetch_latest_version(
@@ -779,6 +790,7 @@ impl install::UpdateSteps for LiveUpdate<'_> {
             &self.installer.url,
             &self.staged,
             self.source,
+            self.installer.size,
             &mut |written| report(UpdatePhase::Download, images_done + written, total),
         )?;
         report(UpdatePhase::Verify, total.unwrap_or(0), total);
@@ -1391,11 +1403,24 @@ mod tests {
             .path()
             .join(install::staged_installer_name(&installer.url));
         let mut seen = Vec::new();
-        install::download_file(&installer.url, &dest, &source, &mut |n| seen.push(n))
-            .expect("download");
+        install::download_file(&installer.url, &dest, &source, installer.size, &mut |n| {
+            seen.push(n)
+        })
+        .expect("download");
         assert_eq!(seen.last(), Some(&(release.installer.len() as u64)));
         install::verify_downloaded_artifact(&dest, installer.size, &installer.sha256)
             .expect("verify");
+
+        // A body longer than the signed manifest says stops the download instead of filling the disk.
+        let error = install::download_file(
+            &installer.url,
+            &dest,
+            &source,
+            installer.size - 1,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(error.contains("larger than the release says"), "{error}");
 
         std::fs::write(&dest, b"tampered-bytes-here!").expect("tamper");
         assert!(
