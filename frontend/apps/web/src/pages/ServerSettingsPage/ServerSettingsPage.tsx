@@ -6,7 +6,9 @@ import { useNavigate } from 'react-router-dom';
 
 import { RecoveryForm } from '@/components/RecoveryForm';
 import { useAuth } from '@/hooks';
+import { forgetPortalSignIn } from '@/pages/DeviceConnectPage/oidc';
 import {
+  clearStoredPortalAuth,
   persistPortalUrl,
   readPersistedPortalUrl,
   DEFAULT_PORTAL_URL,
@@ -40,7 +42,16 @@ export function ServerSettingsPage() {
 
   const handleSavePortal = (event: FormEvent) => {
     event.preventDefault();
-    persistPortalUrl(portalUrl);
+    const before = readPersistedPortalUrl();
+    const saved = persistPortalUrl(portalUrl);
+
+    // A sign-in belongs to the Companion server that issued it. Kept, Log in picks it up again
+    // and lists that server's Memory Servers, with no way to sign in to the new one.
+    if (saved !== before) {
+      clearStoredPortalAuth();
+      void forgetPortalSignIn();
+    }
+
     navigate('/device-connect');
   };
 

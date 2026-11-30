@@ -36,6 +36,9 @@ import {
   probeMemoryOrigin,
   probePortalOrigin,
   readPersistedPortalUrl,
+  clearStoredPortalAuth,
+  readStoredPortalAuth,
+  writePortalAuth,
   type MemoryServerDevice,
   type PortalAuth,
 } from './portal-client';
@@ -43,7 +46,6 @@ import {
 type Step = 'sign-in' | 'pick';
 
 const TOUCH = 'min-h-[44px]';
-const PORTAL_AUTH_KEY = 'ci.deviceConnect.portalAuth';
 
 /**
  * What Log in says when the Companion server does not answer. The two cases
@@ -54,58 +56,6 @@ function portalUnreachableMessage(portalUrl: string): string {
   return portalUrl === DEFAULT_PORTAL_URL
     ? `Could not reach the Companion server (${portalUrl}). Check your connection and try again.`
     : `Could not reach the Companion server at ${portalUrl}. Check the Companion URL under Advanced.`;
-}
-
-function writePortalAuth(auth: PortalAuth): void {
-  const raw = JSON.stringify(auth);
-
-  try {
-    sessionStorage.setItem(PORTAL_AUTH_KEY, raw);
-  } catch {
-    /* ignore */
-  }
-
-  // sessionStorage dies when iOS reclaims the webview. The Portal token has to
-  // outlive that, or the next launch forgets who just signed in.
-  try {
-    localStorage.setItem(PORTAL_AUTH_KEY, raw);
-  } catch {
-    /* ignore */
-  }
-}
-
-function clearStoredPortalAuth(): void {
-  try {
-    sessionStorage.removeItem(PORTAL_AUTH_KEY);
-  } catch {
-    /* ignore */
-  }
-
-  try {
-    localStorage.removeItem(PORTAL_AUTH_KEY);
-  } catch {
-    /* ignore */
-  }
-}
-
-function readStoredPortalAuth(): PortalAuth | null {
-  try {
-    const raw = sessionStorage.getItem(PORTAL_AUTH_KEY) ?? localStorage.getItem(PORTAL_AUTH_KEY);
-
-    if (!raw) {
-      return null;
-    }
-
-    const parsed = JSON.parse(raw) as PortalAuth;
-
-    if (parsed.kind === 'oauth' && (parsed.token || parsed.idToken)) {
-      return parsed;
-    }
-
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 /**
