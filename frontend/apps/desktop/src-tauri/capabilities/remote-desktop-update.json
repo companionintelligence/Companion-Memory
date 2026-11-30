@@ -1,0 +1,20 @@
+{
+  "identifier": "remote-desktop-update",
+  "description": "Lets the real CI-Server web app (served remotely at http://127.0.0.1:8642 / http://localhost:8642 after the bootstrap page's window.location.replace()) show Settings > App updates and the update reminder: get_desktop_update_command reads what the last check found and how a running update is going, check_desktop_update_command asks the update feed again, start_desktop_update_command starts the update to the newest version and set_desktop_update_reminders_command turns the reminder on or off. None of them takes a URL, a version or a file: what is pulled, downloaded and installed comes only from the release manifest that update_signature.rs verifies. See src-tauri/src/app_update.rs and src-tauri/src/updater/.",
+  "windows": [
+    "main"
+  ],
+  "local": false,
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:8642",
+      "http://localhost:8642"
+    ]
+  },
+  "permissions": [
+    "allow-get-desktop-update-command",
+    "allow-check-desktop-update-command",
+    "allow-start-desktop-update-command",
+    "allow-set-desktop-update-reminders-command"
+  ]
+}

@@ -1,11 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_update;
 mod device_key;
+mod installer_signature;
 mod local_model;
 mod port_check;
 mod presence;
 mod stack_manager;
 mod tray;
+mod update_signature;
+mod updater;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -375,6 +379,20 @@ fn main() {
     tauri::Builder::default()
         .manage(PendingDeepLink::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // The updated version started while this, the old one, was still closing for the
+            // update: it handed its launch here instead of running. Start it again once this one
+            // has exited, then exit (see updater::install::prepare_self_restart_for_update).
+            if args
+                .iter()
+                .any(|arg| arg == updater::RELAUNCH_AFTER_UPDATE_FLAG)
+            {
+                match updater::prepare_self_restart_for_update() {
+                    Ok(()) => tray::quit(app, "restarting onto the updated app"),
+                    Err(e) => log::error!("could not restart onto the updated app: {e}"),
+                }
+                return;
+            }
+
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -414,7 +432,7 @@ fn main() {
             stack_manager::append_desktop_log(
                 &paths,
                 "launch",
-                &format!("v{} starting", env!("CARGO_PKG_VERSION")),
+                &format!("v{} starting", updater::running_version()),
             );
             app.manage(StackPathsState(paths.clone()));
             // The device key stays here; the page gets short-lived tokens (device_key.rs).
@@ -430,6 +448,10 @@ fn main() {
             app.manage(BundledImageTag(bundled_tag));
 
             tray::create_tray(app.handle())?;
+
+            // Looks for a new version now and every four hours; installs nothing by itself.
+            app.manage(app_update::AppUpdate::new(&data_dir));
+            app_update::spawn_checks(app.handle().clone());
 
             // Before the first `compose up`: the api reads this file from its
             // first request on (see presence.rs). The first beat is written
@@ -526,6 +548,10 @@ fn main() {
             forget_stale_frontend_command,
             device_secure_get_command,
             device_access_token_command,
+            get_desktop_update_command,
+            check_desktop_update_command,
+            start_desktop_update_command,
+            set_desktop_update_reminders_command,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Companion Memory desktop app");
@@ -898,6 +924,53 @@ async fn device_access_token_command(
     Ok(tokens
         .resolve(auth.inner().clone(), refresh.unwrap_or(false), device_key::now_ms())
         .await)
+}
+
+/// Settings > App updates: this version, the last check's answer and any update running. Asks
+/// nothing of the network. See app_update.rs.
+///
+/// These four are async so they never run on the main thread: they update the tray menu and a
+/// menu change from another thread waits for the main thread.
+#[tauri::command]
+async fn get_desktop_update_command(
+    app: tauri::AppHandle,
+) -> Result<app_update::DesktopUpdateStatus, String> {
+    tokio::task::spawn_blocking(move || app.state::<app_update::AppUpdate>().status())
+        .await
+        .map_err(|e| format!("Task join error: {e}"))
+}
+
+/// "Check now": asks the update feed and returns what it said.
+#[tauri::command]
+async fn check_desktop_update_command(
+    app: tauri::AppHandle,
+) -> Result<app_update::DesktopUpdateStatus, String> {
+    tokio::task::spawn_blocking(move || app_update::check_now(&app))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))
+}
+
+/// "Update and restart": starts the update to the newest version and returns at once. Takes no
+/// argument, so the page cannot choose what is downloaded: the version, the installer and the images
+/// all come from the signed release manifest. The page follows it with get_desktop_update_command.
+#[tauri::command]
+async fn start_desktop_update_command(
+    app: tauri::AppHandle,
+) -> Result<app_update::DesktopUpdateStatus, String> {
+    tokio::task::spawn_blocking(move || app_update::start(&app))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+/// "Tell me when an update is ready", kept in this app's data folder so the tray follows it too.
+#[tauri::command]
+async fn set_desktop_update_reminders_command(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<app_update::DesktopUpdateStatus, String> {
+    tokio::task::spawn_blocking(move || app_update::set_reminders(&app, enabled))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
 }
 
 /// What serves chat, once this launch's local-model resolution has finished.

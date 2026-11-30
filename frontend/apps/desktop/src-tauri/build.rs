@@ -36,6 +36,12 @@ const APP_COMMANDS: &[&str] = &[
     // keychain reads that never return the key, and short-lived tokens for it.
     "device_secure_get_command",
     "device_access_token_command",
+    // Remote CI-Server web app, Settings > App updates and its update reminder
+    // (capabilities/remote-desktop-update.json).
+    "get_desktop_update_command",
+    "check_desktop_update_command",
+    "start_desktop_update_command",
+    "set_desktop_update_reminders_command",
 ];
 
 fn main() {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-desktop-update-command"
+description = "Enables the start_desktop_update_command command without any pre-configured scope."
+commands.allow = ["start_desktop_update_command"]
+
+[[permission]]
+identifier = "deny-start-desktop-update-command"
+description = "Denies the start_desktop_update_command command without any pre-configured scope."
+commands.deny = ["start_desktop_update_command"]
