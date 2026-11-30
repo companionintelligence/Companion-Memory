@@ -89,7 +89,7 @@ describe('DesktopUpdateReminder', () => {
     expect(screen.queryByTestId('desktop-update-reminder')).not.toBeInTheDocument();
   });
 
-  it('reminds once per version, and Later puts it away', async () => {
+  it('reminds once per version and Later puts it away', async () => {
     installDesktop(async () => status());
     const { unmount } = renderAt();
 
@@ -223,7 +223,7 @@ describe('DesktopUpdateReminder', () => {
     expect(await screen.findByText('An update is already running.')).toBeInTheDocument();
   });
 
-  it('stays quiet when reminders are off, when it cannot install, and over Settings > App updates', async () => {
+  it('stays quiet when reminders are off, when it cannot install and over Settings > App updates', async () => {
     for (const [current, path] of [
       [status({ reminders: false }), '/home'],
       [status({ update: { ...READY, canInstall: false } }), '/home'],

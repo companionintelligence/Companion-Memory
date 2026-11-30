@@ -222,7 +222,7 @@ describe('AppUpdatesSection', () => {
     expect(invoke).not.toHaveBeenCalledWith('start_desktop_update_command', undefined);
   });
 
-  it('checks now, and says what the check failed with', async () => {
+  it('checks now and says what the check failed with', async () => {
     const check = vi.fn(() => status({ checkError: 'The update feed returned HTTP 503' }));
     const invoke = desktop(status({ lastChecked: null }), { check_desktop_update_command: check });
     render(<AppUpdatesSection />);

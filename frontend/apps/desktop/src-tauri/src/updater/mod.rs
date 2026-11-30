@@ -1472,6 +1472,68 @@ mod tests {
         assert!(error.contains("no Memory server images"), "{error}");
     }
 
+    /// Serves `/memory/v1/inside.bin` as a redirect within the Memory folder, `/memory/v1/outside.bin`
+    /// as one out of it, and the two targets.
+    fn serve_redirects() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let origin = format!(
+            "http://127.0.0.1:{}",
+            listener.local_addr().expect("addr").port()
+        );
+        let to = origin.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let response = match path.as_str() {
+                    "/memory/v1/inside.bin" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {to}/memory/v1/target.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    "/memory/v1/outside.bin" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {to}/v0.3.16/hub.deb\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    "/memory/v1/target.bin" | "/v0.3.16/hub.deb" => {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody".to_string()
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        format!("{origin}/memory")
+    }
+
+    #[test]
+    fn a_redirect_is_followed_only_within_the_memory_folder() {
+        let base = serve_redirects();
+        let source = UpdateSource::from_base(&base).expect("source");
+        let staging = tempfile::tempdir().expect("staging");
+        let dest = staging.path().join("download.bin");
+
+        install::download_file(
+            &format!("{base}/v1/inside.bin"),
+            &dest,
+            &source,
+            4,
+            &mut |_| {},
+        )
+        .expect("a redirect inside the folder is followed");
+        assert_eq!(std::fs::read(&dest).expect("read"), b"body");
+
+        let error = install::download_file(
+            &format!("{base}/v1/outside.bin"),
+            &dest,
+            &source,
+            4,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(error.contains("302"), "{error}");
+    }
+
     #[test]
     fn a_feed_naming_a_version_it_has_no_manifest_for_fails_the_check() {
         let base = serve(|_| {

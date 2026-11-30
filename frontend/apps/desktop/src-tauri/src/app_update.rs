@@ -599,7 +599,8 @@ mod tests {
     }
 
     #[test]
-    fn the_checks_run_every_four_hours() {
+    fn the_first_check_waits_20_seconds_and_the_rest_come_every_four_hours() {
+        assert_eq!(FIRST_CHECK_DELAY, Duration::from_secs(20));
         assert_eq!(CHECK_INTERVAL, Duration::from_secs(14_400));
     }
 }
