@@ -335,6 +335,10 @@ fn resolve_macos_install_target(source_app: &Path) -> Result<PathBuf, String> {
 /// Running the installer from the app itself does not work: a Windows installer cannot replace a
 /// running program.
 ///
+/// It waits on `app_pid` itself (up to two minutes), not a fixed delay: an app that takes longer to
+/// close than the delay still holds its program file, and the MSI then leaves the new one for the
+/// next reboot (`/norestart`) while the script starts the old one again.
+///
 /// The MSI runs with `/passive`, not the Hub's `/qn`. Tauri's MSI installs for every user of the
 /// computer, so it needs Windows' elevation prompt and `/qn` suppresses that prompt and fails.
 /// `/passive` shows a progress bar and lets the prompt appear. The NSIS installer installs for
@@ -343,6 +347,7 @@ fn resolve_macos_install_target(source_app: &Path) -> Result<PathBuf, String> {
 pub(crate) fn windows_update_script(
     installer: &Path,
     app_exe: &Path,
+    app_pid: u32,
     relaunch_args: &[&str],
 ) -> String {
     // `%` starts a variable in a batch file, quotes or not and `%%` is a literal one.
@@ -367,11 +372,20 @@ pub(crate) fn windows_update_script(
         .unwrap_or_default();
     // cmd reads the script in the console's OEM code page, so a user name such as `José` would
     // name a folder that doesn't exist; `chcp 65001` switches it to UTF-8. `ping` stands in for
-    // sleep: `timeout` needs an interactive console. The last line is the batch self-delete.
+    // sleep: `timeout` needs an interactive console. `tasklist` prints the app's row, with the
+    // PID between spaces, until it has exited. The last line is the batch self-delete.
     format!(
         "@echo off\r\n\
          chcp 65001 >nul\r\n\
-         ping -n 3 127.0.0.1 >nul\r\n\
+         set /a waited=0\r\n\
+         :wait_for_app\r\n\
+         tasklist /FI \"PID eq {app_pid}\" /NH 2>nul | find \" {app_pid} \" >nul || goto install\r\n\
+         set /a waited+=1\r\n\
+         if %waited% geq 120 goto install\r\n\
+         ping -n 2 127.0.0.1 >nul\r\n\
+         goto wait_for_app\r\n\
+         :install\r\n\
+         ping -n 2 127.0.0.1 >nul\r\n\
          {install_line}\r\n\
          start \"\" \"{exe_str}\"{args}\r\n\
          del \"{installer_str}\" >nul 2>&1\r\n\
@@ -384,7 +398,12 @@ pub(crate) fn install_windows(installer: &Path) -> Result<(), String> {
     // Checked here, not by the helper script: once the script starts, this app has quit.
     crate::installer_signature::verify_windows_installer(installer)?;
     let app_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let script = windows_update_script(installer, &app_exe, &[RELAUNCH_AFTER_UPDATE_FLAG]);
+    let script = windows_update_script(
+        installer,
+        &app_exe,
+        std::process::id(),
+        &[RELAUNCH_AFTER_UPDATE_FLAG],
+    );
     let script_path = installer.with_file_name("companion-memory-update.cmd");
     std::fs::write(&script_path, script)
         .map_err(|e| format!("Failed to write the update script: {e}"))?;
@@ -761,6 +780,7 @@ mod tests {
         let msi = windows_update_script(
             Path::new(r"C:\staging\Companion.Memory_2026.11.26_x64_en-US.msi"),
             Path::new(r"C:\Program Files\Companion Memory\ci-server-desktop.exe"),
+            4242,
             &[RELAUNCH_AFTER_UPDATE_FLAG],
         );
         assert!(msi.contains(
@@ -769,12 +789,20 @@ mod tests {
         assert!(msi.contains(
             r#"start "" "C:\Program Files\Companion Memory\ci-server-desktop.exe" --relaunch-after-update"#
         ));
-        assert!(msi.contains("ping -n 3"));
         assert!(msi.contains(r#"del "%~f0""#));
+        // The installer runs only once this app's process is gone, or after two minutes of waiting.
+        let wait = msi.find(":wait_for_app").expect("wait loop");
+        let install = msi.find("msiexec").expect("install line");
+        assert!(wait < install, "{msi}");
+        assert!(msi.contains(
+            r#"tasklist /FI "PID eq 4242" /NH 2>nul | find " 4242 " >nul || goto install"#
+        ));
+        assert!(msi.contains("if %waited% geq 120 goto install"));
 
         let nsis = windows_update_script(
             Path::new(r"C:\staging\Companion.Memory_2026.11.26_x64-setup.exe"),
             Path::new(r"C:\Users\a\AppData\Local\Companion Memory\ci-server-desktop.exe"),
+            4242,
             &[RELAUNCH_AFTER_UPDATE_FLAG],
         );
         assert!(nsis.contains(r#""C:\staging\Companion.Memory_2026.11.26_x64-setup.exe" /S"#));
@@ -785,6 +813,7 @@ mod tests {
         let script = windows_update_script(
             Path::new(r"C:\Users\José 100%\AppData\Local\Temp\companion-memory-update-x\setup.exe"),
             Path::new(r"C:\Users\José 100%\AppData\Local\Companion Memory\ci-server-desktop.exe"),
+            7,
             &[RELAUNCH_AFTER_UPDATE_FLAG],
         );
         assert!(script.starts_with("@echo off\r\nchcp 65001 >nul\r\n"));
