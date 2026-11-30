@@ -169,6 +169,7 @@ export type {
   InboxScan,
   InboxUnit,
   InboxUnitResult,
+  InboxUnmovable,
   InboxUnreadable,
   StartInboxBatchInput,
 } from './services/ImportInboxService';

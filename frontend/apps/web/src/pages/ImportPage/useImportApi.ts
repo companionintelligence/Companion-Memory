@@ -336,6 +336,8 @@ export interface InboxScan {
   readonly unreadable?: readonly { readonly path: string; readonly reason: string }[];
   /** There are more than `unreadable` names. */
   readonly unreadableTruncated?: boolean;
+  /** What the server cannot move out of the inbox, so cannot import, and why. Absent from older servers. */
+  readonly unmovable?: readonly { readonly path: string; readonly reason: string }[];
 }
 
 export interface InboxUnitResult {

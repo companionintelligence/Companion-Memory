@@ -20,6 +20,7 @@ import {
   userInboxDisplayDir,
 } from '../sources/importRoots';
 import { declaredSourcesForInboxUnit, serviceInboxFolders } from '../sources/inboxFolders';
+import { whyUnitCannotMove } from '../sources/localAcquire';
 
 import { ImportRunService } from './ImportRunService';
 import { StagedSourceService } from './StagedSourceService';
@@ -147,6 +148,14 @@ export interface InboxUnreadable {
   reason: string;
 }
 
+/** Something waiting in the inbox that the server cannot move out of it, so cannot import. */
+export interface InboxUnmovable {
+  /** POSIX path relative to the inbox root, spelled as unit paths are. */
+  path: string;
+  /** Why, in words for the person who put it there. */
+  reason: string;
+}
+
 /** Gone or replaced since it was listed (a run took it): not a failure to read. */
 function vanished(err: unknown): boolean {
   const { code } = err as NodeJS.ErrnoException;
@@ -248,6 +257,11 @@ export interface InboxScan {
   unreadable: InboxUnreadable[];
   /** `unreadable` stopped at its ceiling: there are more than it names. */
   unreadableTruncated: boolean;
+  /**
+   * What would be a unit but cannot be moved out of the inbox, which an import
+   * has to do. Listed here instead of in `units`.
+   */
+  unmovable: InboxUnmovable[];
 }
 
 export interface InboxUnitResult {
@@ -482,7 +496,9 @@ export class ImportInboxService implements OnModuleInit {
    * A root file is one unit. A root folder holding at least one file, however
    * deep, is one unit, whole subtree; a folder with no file at all (the empty
    * drop folders, above all) is not offered. What cannot be read is not the
-   * same as empty, and is reported in `unreadable`.
+   * same as empty, and is reported in `unreadable`. What can be read but not
+   * moved out of the inbox is not offered either, and is reported in
+   * `unmovable`.
    * The old algebra — recognition deciding unit vs organization, recursion
    * into the latter — surfaced `discord/discord-package.zip` as a bare file
    * while hiding the folder the user actually dropped it in, and made unit
@@ -512,6 +528,7 @@ export class ImportInboxService implements OnModuleInit {
         recognitionPartial: false,
         unreadable: [],
         unreadableTruncated: false,
+        unmovable: [],
       };
     }
 
@@ -544,22 +561,35 @@ export class ImportInboxService implements OnModuleInit {
       units.map((unit) => path.join(claimRoot, unit.path)),
     );
     const claimedBy = new Map(active.map((row) => [row.sourcePath, row]));
+    const offered: InboxUnit[] = [];
+    const unmovable: InboxUnmovable[] = [];
 
     for (const unit of units) {
-      const claim = claimedBy.get(path.join(claimRoot, unit.path));
+      const unitPath = path.join(claimRoot, unit.path);
+      const claim = claimedBy.get(unitPath);
 
       unit.claimed = claim != null;
       // The run id only when it is theirs to look at. A client uses it to open
       // the run; another user's would 404 there and disclose that the run
       // exists on the way.
       unit.activeRunId = claim != null && claim.userId === ctx.userId ? claim.runId : null;
+
+      // Starting it would fail at unpack, so it is not offered. A held unit stays
+      // listed: its run is where it is retried or discarded.
+      const reason = unit.claimed ? null : await whyUnitCannotMove(unitPath);
+
+      if (reason == null) {
+        offered.push(unit);
+      } else {
+        unmovable.push({ path: unit.path, reason });
+      }
     }
 
     return {
       available: true,
       inboxDir,
       displayDir,
-      units,
+      units: offered,
       skippedSymlinks: state.symlinks,
       truncated: state.truncated,
       recognitionPartial: state.recognitionPartial,
@@ -567,6 +597,7 @@ export class ImportInboxService implements OnModuleInit {
         .map(([unreadablePath, reason]) => ({ path: unreadablePath, reason }))
         .sort((a, b) => a.path.localeCompare(b.path)),
       unreadableTruncated: state.unreadableTruncated,
+      unmovable,
     };
   }
 
@@ -627,6 +658,12 @@ export class ImportInboxService implements OnModuleInit {
 
         const kind = info.isDirectory() ? 'directory' : 'file';
         const sizeBytes = kind === 'file' ? info.size : await this.sizeForImport(resolved);
+        // Said now, rather than by a run that fails when unpack tries to move it.
+        const unmovable = await whyUnitCannotMove(resolved);
+
+        if (unmovable != null) {
+          throw new Error(`Cannot import this ${kind === 'file' ? 'file' : 'folder'}: ${unmovable}`);
+        }
 
         prepared.push({ unit, resolved, kind, sizeBytes });
       } catch (err: unknown) {

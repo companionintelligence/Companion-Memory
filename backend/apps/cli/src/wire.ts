@@ -291,6 +291,13 @@ export interface InboxUnreadable {
   reason: string;
 }
 
+/** Something in the inbox the server cannot move out of it, so cannot import. */
+export interface InboxUnmovable {
+  /** POSIX path relative to the inbox root, spelled as unit paths are. */
+  path: string;
+  reason: string;
+}
+
 export interface InboxScan {
   available: boolean;
   reason?: string;
@@ -312,6 +319,8 @@ export interface InboxScan {
   unreadable?: InboxUnreadable[];
   /** There are more than `unreadable` names. */
   unreadableTruncated?: boolean;
+  /** What the server cannot move, so does not list in `units`. Absent from older servers. */
+  unmovable?: InboxUnmovable[];
 }
 
 export interface InboxUnitResult {
