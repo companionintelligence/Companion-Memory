@@ -276,7 +276,10 @@ pub(crate) fn replace_app_bundle(
         .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
     let staged = parent.join(format!(".{name}.update-{}", std::process::id()));
     let previous = parent.join(format!(".{name}.previous-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staged);
+    // This one's own staging folder from an earlier try is among them.
+    for leftover in leftover_staged_bundles(parent, &name) {
+        let _ = std::fs::remove_dir_all(&leftover);
+    }
     let _ = std::fs::remove_dir_all(&previous);
 
     if let Err(err) = copy(new_bundle, &staged) {
@@ -301,6 +304,30 @@ pub(crate) fn replace_app_bundle(
         let _ = std::fs::remove_dir_all(&previous);
     }
     Ok(())
+}
+
+/// The staging folders earlier updates left beside the app, `.<name>.update-<pid>`. A Quit or a crash
+/// during the copy leaves one behind, as large as the whole app, and nothing else ever removes it.
+/// Only folders right in `parent` whose name is exactly that pattern, with a process id after the
+/// dash: never a symlink (`DirEntry::file_type` doesn't follow one), a file or another app's folder.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn leftover_staged_bundles(parent: &Path, name: &str) -> Vec<PathBuf> {
+    let prefix = format!(".{name}.update-");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let file_name = entry.file_name();
+            let pid = file_name
+                .to_str()
+                .and_then(|file_name| file_name.strip_prefix(&prefix));
+            pid.is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -910,6 +937,82 @@ mod tests {
             Some("/Volumes/Companion Memory")
         );
         assert_eq!(find_dmg_mount_point("<string>/dev/disk4</string>"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_apps_staging_folders_count_as_leftovers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let applications = dir.path().join("Applications");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&applications).expect("mkdir");
+        std::fs::create_dir_all(&outside).expect("mkdir");
+        let name = "Companion Memory.app";
+        let make_dir = |file: &str| {
+            std::fs::create_dir_all(applications.join(file)).expect("mkdir");
+        };
+        // Leftovers: an earlier update's staging folders.
+        make_dir(".Companion Memory.app.update-123");
+        make_dir(".Companion Memory.app.update-98765");
+        // Not leftovers: the app itself, another app's, other suffixes, a file, a symlink.
+        make_dir("Companion Memory.app");
+        make_dir(".Companion Hub.app.update-123");
+        make_dir(".Companion Memory.app.update-");
+        make_dir(".Companion Memory.app.update-12a");
+        make_dir(".Companion Memory.app.previous-123");
+        make_dir("Companion Memory.app.update-123");
+        std::fs::write(
+            applications.join(".Companion Memory.app.update-456"),
+            "a file",
+        )
+        .expect("write");
+        std::os::unix::fs::symlink(
+            &outside,
+            applications.join(".Companion Memory.app.update-789"),
+        )
+        .expect("symlink");
+        // Nested deeper: not in the app's own folder.
+        make_dir("nested/.Companion Memory.app.update-321");
+
+        let mut found: Vec<String> = leftover_staged_bundles(&applications, name)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ".Companion Memory.app.update-123",
+                ".Companion Memory.app.update-98765"
+            ]
+        );
+        assert!(leftover_staged_bundles(&dir.path().join("missing"), name).is_empty());
+
+        // The update clears them, and leaves the symlink's target alone.
+        std::fs::write(outside.join("keep"), "keep").expect("write");
+        let new_bundle = dir.path().join("mounted").join(name);
+        std::fs::create_dir_all(&new_bundle).expect("mkdir");
+        replace_app_bundle(&new_bundle, &applications.join(name), |_, dest| {
+            std::fs::create_dir_all(dest).map_err(|e| e.to_string())
+        })
+        .expect("replace");
+        assert!(!applications
+            .join(".Companion Memory.app.update-123")
+            .exists());
+        assert!(!applications
+            .join(".Companion Memory.app.update-98765")
+            .exists());
+        assert!(applications
+            .join(".Companion Memory.app.update-12a")
+            .exists());
+        assert!(applications.join(".Companion Hub.app.update-123").exists());
+        assert!(applications
+            .join(".Companion Memory.app.update-456")
+            .is_file());
+        assert!(applications
+            .join(".Companion Memory.app.update-789")
+            .is_symlink());
+        assert!(outside.join("keep").exists());
     }
 
     #[test]
