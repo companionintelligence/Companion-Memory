@@ -40,6 +40,7 @@ beforeEach(() => {
   h.completeMemoryPasswordConnect.mockResolvedValue(true);
   navigate.mockReset();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 describe('ServerSettingsPage', () => {
@@ -76,6 +77,61 @@ describe('ServerSettingsPage', () => {
     );
     expect(navigate).toHaveBeenCalledWith('/device-connect');
     expect(h.persistApiBaseUrl).not.toHaveBeenCalled();
+  });
+
+  // What a sign-in at hub.ci.computer leaves while its Memory list is on screen: the sign-in held
+  // for the pick (with the callback that carries its code), and an older Portal's tokens.
+  function signInAtProduction(): void {
+    const pending = JSON.stringify({
+      verifier: 'v'.repeat(43),
+      state: 'state-1',
+      portal: 'https://hub.ci.computer',
+      startedAt: Date.now(),
+    });
+    const callback = 'companion://auth/callback?code=auth-code-1&state=state-1';
+    const tokens = JSON.stringify({ token: 'oidc-at', idToken: 'id', cookie: null, kind: 'oauth' });
+
+    for (const storage of [localStorage, sessionStorage]) {
+      storage.setItem('ci-memory.oidc.pending', pending);
+      storage.setItem('ci-memory.oidc.callback', callback);
+      storage.setItem('ci.deviceConnect.portalAuth', tokens);
+    }
+  }
+
+  const signInKeys = ['ci-memory.oidc.pending', 'ci-memory.oidc.callback', 'ci.deviceConnect.portalAuth'];
+
+  it('forgets the sign-in at the old Companion server when the URL changes', () => {
+    signInAtProduction();
+    render(<ServerSettingsPage />);
+
+    fireEvent.change(screen.getByLabelText('Companion URL'), {
+      target: { value: 'https://hub.companionintelligence.com' },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: /^save url$/i }).closest('form')!);
+
+    // Left in place, Log in found the hub.ci.computer sign-in again and listed its Memory Servers.
+    for (const key of signInKeys) {
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(sessionStorage.getItem(key)).toBeNull();
+    }
+
+    expect(navigate).toHaveBeenCalledWith('/device-connect');
+  });
+
+  it('keeps the sign-in when Save URL leaves the Companion server as it was', () => {
+    signInAtProduction();
+    render(<ServerSettingsPage />);
+
+    fireEvent.change(screen.getByLabelText('Companion URL'), {
+      target: { value: 'https://hub.ci.computer/' },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: /^save url$/i }).closest('form')!);
+
+    for (const key of signInKeys) {
+      expect(localStorage.getItem(key)).not.toBeNull();
+    }
+
+    expect(navigate).toHaveBeenCalledWith('/device-connect');
   });
 
   it('does not offer a Memory URL field that pretends to connect the phone', () => {

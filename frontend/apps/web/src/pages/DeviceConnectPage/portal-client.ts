@@ -75,6 +75,61 @@ export interface PortalAuth {
   idToken?: string | null;
 }
 
+/** An older Portal's sign-in, kept so a relaunch can list with it again (DeviceConnectPage). */
+const PORTAL_AUTH_KEY = 'ci.deviceConnect.portalAuth';
+
+export function writePortalAuth(auth: PortalAuth): void {
+  const raw = JSON.stringify(auth);
+
+  try {
+    sessionStorage.setItem(PORTAL_AUTH_KEY, raw);
+  } catch {
+    /* ignore */
+  }
+
+  // sessionStorage dies when iOS reclaims the webview. The Portal token has to
+  // outlive that, or the next launch forgets who just signed in.
+  try {
+    localStorage.setItem(PORTAL_AUTH_KEY, raw);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearStoredPortalAuth(): void {
+  try {
+    sessionStorage.removeItem(PORTAL_AUTH_KEY);
+  } catch {
+    /* ignore */
+  }
+
+  try {
+    localStorage.removeItem(PORTAL_AUTH_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function readStoredPortalAuth(): PortalAuth | null {
+  try {
+    const raw = sessionStorage.getItem(PORTAL_AUTH_KEY) ?? localStorage.getItem(PORTAL_AUTH_KEY);
+
+    if (!raw) {
+      return null;
+    }
+
+    const parsed = JSON.parse(raw) as PortalAuth;
+
+    if (parsed.kind === 'oauth' && (parsed.token || parsed.idToken)) {
+      return parsed;
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export interface MemoryServerDevice {
   id: string;
   name: string;
