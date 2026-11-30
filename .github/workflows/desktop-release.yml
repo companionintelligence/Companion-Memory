@@ -67,6 +67,14 @@
 #   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_SUBSCRIPTION_ID,
 #   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_CERTIFICATE_PROFILE
 #
+# The update feed (frontend/apps/desktop/SELF-UPDATE.md). Repository secrets; when the
+# signing key or the R2 values are missing, the `update-manifest` / `update-feed` jobs skip
+# with a warning and the GitHub Release goes out as before:
+#   MEMORY_DESKTOP_UPDATE_SIGNING_KEY      Ed25519 private key (PKCS#8 PEM) for update_feed=production
+#   MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV  the same for update_feed=dev
+#   CF_R2_DL_API_TOKEN                     Cloudflare token with R2 object write on dl-prod / dl-dev
+#   CF_ACCOUNT_ID                          the Cloudflare account that owns those buckets
+#
 # The six Azure values are configured on the `production` Environment. The
 # four macOS-specific values still need repository secrets; APPLE_TEAM_ID is
 # shared with the iOS lane. The `signing` job checks both sets. A lane whose
@@ -98,6 +106,13 @@ name: Desktop Release
 #         description: 'Optional: pin the bundled CI-Server image tag (e.g. 2026.9.5). Leave blank to let sync-compose-resources.cjs resolve a verified, fully-published release.'
 #         type: string
 #         required: false
+#       update_feed:
+#         description: 'Which update feed this release goes on: production (dl.ci.computer/memory) or dev (dl-dev.ci.computer/memory). The builds read the same one.'
+#         type: choice
+#         options:
+#           - production
+#           - dev
+#         default: production
 #       # Same escape hatch, same name, same accountability requirements as
 #       # publish.yml's input of this name — the two release lanes are operated
 #       # by the same people and must not need two different mental models.
@@ -142,6 +157,16 @@ on:
         description: 'Optional: pin the bundled CI-Server image tag (e.g. 2026.9.5). Leave blank to let sync-compose-resources.cjs resolve a verified, fully-published release.'
         type: string
         required: false
+      # Which update feed this release goes on. Its builds read the same one
+      # (CI_MEMORY_ENVIRONMENT, see the `version` job). release.yml leaves it at
+      # production. A dev run updates only desktops built by another dev run.
+      update_feed:
+        description: 'Which update feed this release goes on: production (dl.ci.computer/memory) or dev (dl-dev.ci.computer/memory). The builds read the same one.'
+        type: choice
+        options:
+          - production
+          - dev
+        default: production
       # Same escape hatch, same name, same accountability requirements as
       # publish.yml's input of this name — the two release lanes are operated
       # by the same people and must not need two different mental models.
@@ -287,6 +312,8 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       windows_version: ${{ steps.v.outputs.windows_version }}
       server_image_tag: ${{ steps.image.outputs.tag }}
+      build_date: ${{ steps.stamp.outputs.build_date }}
+      update_feed: ${{ steps.stamp.outputs.update_feed }}
     steps:
       # Full history + tags: sync-compose-resources.cjs resolves the image tag
       # by walking ancestor release tags (`git tag --merged HEAD`), and a
@@ -319,6 +346,23 @@ jobs:
             NAME="0.1.0"
           fi
           node scripts/release/release-plan.mjs desktop "${NAME}" | tee -a "$GITHUB_OUTPUT"
+
+      # What the updater compiles in (frontend/apps/desktop/src-tauri/src/updater):
+      # CI_MEMORY_BUILD_VERSION is `version`, the full one, because the version
+      # Tauri builds with drops a re-cut's fourth number. CI_MEMORY_BUILD_DATE is
+      # this moment, before any build, so the manifest that update-manifest signs
+      # afterwards is never dated earlier than the builds it lists. The app refuses
+      # an earlier one as a replay. CI_MEMORY_ENVIRONMENT picks the feed and the
+      # signing key the app trusts.
+      - id: stamp
+        env:
+          UPDATE_FEED: ${{ inputs.update_feed }}
+        run: |
+          set -euo pipefail
+          feed="${UPDATE_FEED:-production}"
+          case "$feed" in production|dev) ;; *) echo "::error::update_feed must be production or dev, not $feed"; exit 1 ;; esac
+          echo "update_feed=$feed" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       # THE SERVER IMAGE TAG IS RESOLVED HERE, ONCE, AND ONLY HERE.
       #
@@ -572,6 +616,9 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           REQUIRE_SIGNED_APPLE_BRIDGE: 'true'
+          CI_MEMORY_ENVIRONMENT: ${{ needs.version.outputs.update_feed }}
+          CI_MEMORY_BUILD_VERSION: ${{ needs.version.outputs.version }}
+          CI_MEMORY_BUILD_DATE: ${{ needs.version.outputs.build_date }}
         run: |
           yarn tauri build \
             --target universal-apple-darwin \
@@ -718,6 +765,9 @@ jobs:
           # Set when the app version doesn't fit an MSI version (2026.11.17
           # becomes 26.11.17); see the Version section of this file's header.
           WINDOWS_VERSION: ${{ needs.version.outputs.windows_version }}
+          CI_MEMORY_ENVIRONMENT: ${{ needs.version.outputs.update_feed }}
+          CI_MEMORY_BUILD_VERSION: ${{ needs.version.outputs.version }}
+          CI_MEMORY_BUILD_DATE: ${{ needs.version.outputs.build_date }}
         run: |
           set -euo pipefail
           CONFIG='{"bundle":{"createUpdaterArtifacts":false}}'
@@ -857,6 +907,10 @@ jobs:
       # to the smaller, faster-to-produce set.
       - name: Build
         working-directory: frontend/apps/desktop
+        env:
+          CI_MEMORY_ENVIRONMENT: ${{ needs.version.outputs.update_feed }}
+          CI_MEMORY_BUILD_VERSION: ${{ needs.version.outputs.version }}
+          CI_MEMORY_BUILD_DATE: ${{ needs.version.outputs.build_date }}
         run: |
           yarn tauri build --target x86_64-unknown-linux-gnu \
             -c '{"bundle":{"createUpdaterArtifacts":false}}' -b deb,rpm
@@ -1024,3 +1078,207 @@ jobs:
             args+=(--notes-start-tag "${previous}")
           fi
           gh release create "${TAG}" "${args[@]}" "${files[@]}"
+
+  # ── The update feed ─────────────────────────────────────────────────────
+  # Memory Desktop updates itself from https://dl.ci.computer/memory/
+  # (dl-dev.ci.computer/memory/ for update_feed=dev); see
+  # frontend/apps/desktop/SELF-UPDATE.md. These two jobs put this release
+  # there once the GitHub Release exists. They change nothing about it: when a
+  # secret they need is missing they say so and stop, which leaves the release
+  # as it is.
+  #
+  # Split like Companion Hub's sign-manifest and upload-r2. The job with the
+  # signing key has no R2 token. The job with the token never sees the key. The
+  # app checks the signature, so a token alone can't make it install anything.
+  update-manifest:
+    name: Build and sign the update manifest
+    needs: [version, release]
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.key.outputs.ready }}
+    steps:
+      # One step per feed, so a run only ever has its own feed's key.
+      - name: Check the production signing key
+        if: needs.version.outputs.update_feed == 'production'
+        id: production_key
+        env:
+          KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -n "${KEY}" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Check the dev signing key
+        if: needs.version.outputs.update_feed == 'dev'
+        id: dev_key
+        env:
+          KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV }}
+        run: |
+          if [ -n "${KEY}" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Decide
+        id: key
+        env:
+          FEED: ${{ needs.version.outputs.update_feed }}
+          VERSION: ${{ needs.version.outputs.version }}
+          READY: ${{ steps.production_key.outputs.ready || steps.dev_key.outputs.ready }}
+        run: |
+          if [ "${READY}" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          secret=MEMORY_DESKTOP_UPDATE_SIGNING_KEY
+          if [ "${FEED}" = "dev" ]; then secret=MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV; fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::${secret} is not set, so this release is not on the ${FEED} update feed. Installed Memory Desktops won't offer it; the GitHub Release is unaffected. See frontend/apps/desktop/SELF-UPDATE.md."
+          {
+            echo "## Update feed skipped"
+            echo
+            echo "\`${secret}\` is not set, so Memory Desktop ${VERSION} is not on the ${FEED} update feed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Tags: sync-compose-resources.cjs takes the compose files from the
+      # release tag the image tag names, as the platform jobs did.
+      - name: Checkout
+        if: steps.key.outputs.ready == 'true'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Node.js
+        if: steps.key.outputs.ready == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      # The same compose files and tag the installers bundle, so the image list
+      # is what the new version's `docker compose up` pulls. The empty-string
+      # guard is the platform jobs', for the same reason.
+      - name: Sync compose resources
+        if: steps.key.outputs.ready == 'true'
+        working-directory: frontend/apps/desktop
+        env:
+          CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CI_SERVER_IMAGE_TAG}" ]; then
+            echo "::error::The version job produced no server_image_tag."
+            exit 1
+          fi
+          node scripts/sync-compose-resources.cjs
+
+      - name: List the server images
+        if: steps.key.outputs.ready == 'true'
+        env:
+          IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p update-manifest
+          node scripts/release/desktop-server-images.mjs \
+            frontend/apps/desktop/src-tauri/resources "${IMAGE_TAG}" server-images.json
+
+      - name: Download the installers
+        if: steps.key.outputs.ready == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: release-*
+
+      - name: Build the manifest
+        if: steps.key.outputs.ready == 'true'
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          DOWNLOAD_BASE_URL: ${{ needs.version.outputs.update_feed == 'production' && 'https://dl.ci.computer/memory' || 'https://dl-dev.ci.computer/memory' }}
+        run: node scripts/release/build-desktop-manifest.mjs artifacts server-images.json update-manifest/manifest.json
+
+      - name: Sign the manifest (production)
+        if: steps.key.outputs.ready == 'true' && needs.version.outputs.update_feed == 'production'
+        env:
+          MEMORY_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY }}
+        run: node scripts/release/sign-desktop-manifest.mjs update-manifest/manifest.json production
+
+      - name: Sign the manifest (dev)
+        if: steps.key.outputs.ready == 'true' && needs.version.outputs.update_feed == 'dev'
+        env:
+          MEMORY_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV }}
+        run: node scripts/release/sign-desktop-manifest.mjs update-manifest/manifest.json dev
+
+      - name: Keep the signed manifest for the upload
+        if: steps.key.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 7
+          name: desktop-update-manifest
+          path: update-manifest/
+          if-no-files-found: error
+
+  update-feed:
+    name: Put the release on the update feed
+    needs: [version, release, update-manifest]
+    if: always() && needs.update-manifest.result == 'success' && needs.update-manifest.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check the upload secrets
+        id: secrets
+        env:
+          CF_R2_DL_API_TOKEN: ${{ secrets.CF_R2_DL_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          FEED: ${{ needs.version.outputs.update_feed }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          missing=""
+          [ -n "${CF_R2_DL_API_TOKEN}" ] || missing="${missing} CF_R2_DL_API_TOKEN"
+          [ -n "${CF_ACCOUNT_ID}" ] || missing="${missing} CF_ACCOUNT_ID"
+          if [ -z "${missing}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::Not set:${missing}. The signed manifest is built, but this release is not on the ${FEED} update feed; the GitHub Release is unaffected."
+          {
+            echo "## Update feed skipped"
+            echo
+            echo "Not set:${missing}. Memory Desktop ${VERSION} is not on the ${FEED} update feed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout the release scripts
+        if: steps.secrets.outputs.ready == 'true'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/release
+
+      - name: Download the installers
+        if: steps.secrets.outputs.ready == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: release-*
+
+      - name: Download the signed manifest
+        if: steps.secrets.outputs.ready == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-update-manifest
+          path: update-manifest
+
+      # Writes under memory/ only. It moves memory/latest.json last, once every
+      # installer is up and every server image is in its registry. The bucket
+      # also holds Companion Hub's files; see the script's header. It uses the
+      # AWS CLI ubuntu-latest ships, through R2's S3 endpoint.
+      - name: Upload to R2
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_R2_DL_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          R2_BUCKET: ${{ needs.version.outputs.update_feed == 'production' && 'dl-prod' || 'dl-dev' }}
+          DOWNLOAD_BASE_URL: ${{ needs.version.outputs.update_feed == 'production' && 'https://dl.ci.computer/memory' || 'https://dl-dev.ci.computer/memory' }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          MANIFEST_DIR: update-manifest
+          ARTIFACTS_DIR: artifacts
+        run: bash scripts/release/upload-desktop-r2.sh
