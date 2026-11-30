@@ -460,7 +460,11 @@ describe('MaintenanceOrchestratorService', () => {
       windowLimit: 100,
       onProgress: expect.any(Function),
     });
-    expect(searchIndex.backfill).toHaveBeenCalledWith({ batchSize: 500, entityTypes: ['communication'], userId: USER_ID });
+    expect(searchIndex.backfill).toHaveBeenCalledWith({
+      batchSize: 500,
+      entityTypes: ['communication'],
+      userId: USER_ID,
+    });
   });
 
   it('geocode legs are enqueue-and-return: candidate count capped at limit, one job on the geocode queue', async () => {

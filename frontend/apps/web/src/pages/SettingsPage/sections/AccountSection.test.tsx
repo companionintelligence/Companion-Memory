@@ -422,7 +422,11 @@ describe('AccountSection — change email', () => {
     fireEvent.change(screen.getByLabelText('New email'), { target: { value: 'new@example.com' } });
     fireEvent.click(screen.getByRole('button', { name: 'Update email' }));
 
-    expect(await screen.findByText('Log out and back in, then come back here within 10 minutes to make this change.')).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'Log out and back in, then come back here within 10 minutes to make this change.',
+      ),
+    ).toBeInTheDocument();
     expect(h.refetch).not.toHaveBeenCalled();
   });
 

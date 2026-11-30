@@ -393,7 +393,12 @@ export class SearchIndexBackfillService {
     let enqueued = 0;
 
     for (const entityType of types) {
-      const { count, error } = await this.backfillType(entityType, batchSize, options.limitPerType, options.userId);
+      const { count, error } = await this.backfillType(
+        entityType,
+        batchSize,
+        options.limitPerType,
+        options.userId,
+      );
       perType[entityType] = count;
       enqueued += count;
 
@@ -411,7 +416,11 @@ export class SearchIndexBackfillService {
     // Sample drain progress AFTER the enqueue so `embedded` reflects what has
     // actually been indexed by the time the response is built.
     const { embedded, embeddedPerType } = await this.embeddedCounts(types, options.userId);
-    this.logger.log('Search-index backfill: sweep complete', { enqueued, embedded, scoped: options.userId != null });
+    this.logger.log('Search-index backfill: sweep complete', {
+      enqueued,
+      embedded,
+      scoped: options.userId != null,
+    });
 
     const base: SearchIndexBackfillResult = { enqueued, perType, embedded, embeddedPerType };
 
