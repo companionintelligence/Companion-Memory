@@ -6,7 +6,7 @@
 
 Architecture: `CI-Engineering/architecture/architecture.md`
 Roadmap: `CI-Engineering/architecture/roadmap.md`
-Issues: <https://github.com/companionintelligence/CI-Engineering/issues>
+Issues: CI-Engineering (private repo)
 
 ## What this repo does
 

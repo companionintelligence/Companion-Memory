@@ -859,7 +859,7 @@ Two rules the components are built around, both in `consentProvenance.ts`:
 
 `ci.ask_audit` does **not** carry channel provenance, so a Disclosure History row says the channel was *not recorded* rather than rendering a null as "unsigned" — asserting a fact nobody checked. Carrying it into the audit is the follow-up.
 
-Full protocol reference, with the verification-order chart and the threat table: [`CI-Engineering/projects/decentralized-trust-graphs/SIGNATURES.md`](https://github.com/companionintelligence/CI-Engineering/blob/main/projects/decentralized-trust-graphs/SIGNATURES.md). User-facing guide: [Asking Other Companions](https://docs.ci.computer/docs/companion-memory/asking-other-companions).
+Full protocol reference, with the verification-order chart and the threat table: `CI-Engineering/projects/decentralized-trust-graphs/SIGNATURES.md`. User-facing guide: [Asking Other Companions](https://docs.ci.computer/docs/companion-memory/asking-other-companions).
 
 **Not yet:** for a Portal-token ask the key is a *second factor*, not the identity, and only when a signature is offered or `peers.requireHttpSignature` is on (the switch is on by default from v2026.11.26). Downstream routing still resolves a link by `(issuer, subject)`. Making the thumbprint primary and the Portal token an optional attestation — UMA's `FLOW.md` result, that the owner's policy is identical under every identity regime — needs the thumbprint threaded through `PeerAskService`, and is the follow-up. Our consent code already agrees with that direction: nothing in `grantMatch.ts` or `policy.ts` mentions an issuer.
 
@@ -885,7 +885,7 @@ Still open (that list is the 2026-09-07 one; from v2026.11.26 the collect button
   model in full, the ask lifecycle with the tables written at each step, the deliberate
   privacy properties and their reasoning, how to run everything, and the current gap list.
 
-- Design: [`CI-Engineering/projects/decentralized-trust-graphs/`](https://github.com/companionintelligence/CI-Engineering/tree/main/projects/decentralized-trust-graphs) (PRD · ARCHITECTURE · ROADMAP · USE-CASES · UX)
+- Design: `CI-Engineering/projects/decentralized-trust-graphs/` (PRD · ARCHITECTURE · ROADMAP · USE-CASES · UX)
 - A second door onto this pipeline, authenticated by an in-band proof instead of an HTTP signature: [`trust-tasks.md`](trust-tasks.md)
 - The intra-box ask this inverts: [`saved-search-sharing.md`](saved-search-sharing.md)
 

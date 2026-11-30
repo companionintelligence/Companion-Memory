@@ -7,9 +7,9 @@
 > `['api/intents', 'api/agent/intents']` with `POST :name/execute`, `PlacesNextTool`
 > registers `places.next`, and `grounded.prompts` / `derivation.engines` both ship
 > `true` in `config/default.json`.
-> Tracker: leftovers from [CI-Engineering #59](https://github.com/companionintelligence/CI-Engineering/issues/59)
-> and [#63](https://github.com/companionintelligence/CI-Engineering/issues/63)
-> · epic [#49](https://github.com/companionintelligence/CI-Engineering/issues/49)
+> Tracker: leftovers from CI-Engineering #59
+> and CI-Engineering #63
+> · epic CI-Engineering #49
 >
 > Sibling: [correlation-anomaly-suggestions.md](correlation-anomaly-suggestions.md)
 > (engines + registered tools). HBPE kernel / HMM / baseline gate:

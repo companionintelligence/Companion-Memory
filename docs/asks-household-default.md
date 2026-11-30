@@ -52,7 +52,7 @@ Three populations, and they want opposite defaults:
 | **A household with one administrator** — one adult sets up the appliance for another, a parent for a teenager, an adult child for an aging parent | Convenience for the administrator | The administered person's health, financial, location and credential data is readable by the administrator, automatically, with no record they would think to look at |
 | **A household where one person is afraid of another** | — | Everything. The person who shares the appliance is by construction the most privileged asker |
 
-The second row is not an edge case. It is [F8](https://github.com/companionintelligence/CI-Engineering/blob/main/projects/decentralized-trust-graphs/USE-CASES.md) — *"did Dad take his meds / leave the house today?"* — which the use-case catalog calls **"the poster child for scoped grants."** It is a use case we want, and it is the same shape as the risk.
+The second row is not an edge case. It is F8 (CI-Engineering) — *"did Dad take his meds / leave the house today?"* — which the use-case catalog calls **"the poster child for scoped grants."** It is a use case we want, and it is the same shape as the risk.
 
 ---
 
@@ -114,7 +114,7 @@ And the threat model's own §12 note stands: **if this ships to households where
 
 - [`asks-threat-model.md`](asks-threat-model.md) — T1, T6, D6, and §12
 - [`asks-system-guide.md`](asks-system-guide.md) §2.5, §2.6, §9 (G6)
-- [`USE-CASES.md`](https://github.com/companionintelligence/CI-Engineering/blob/main/projects/decentralized-trust-graphs/USE-CASES.md) §2.1 — F8 is the use case this decision most directly shapes
+- `USE-CASES.md` (CI-Engineering) §2.1 — F8 is the use case this decision most directly shapes
 
 ---
 

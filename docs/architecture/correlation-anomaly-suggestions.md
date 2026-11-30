@@ -5,9 +5,9 @@
 > (PR #2029) reached `main` on 2026-08-17 inside
 > [#2032](https://github.com/companionintelligence/CI-Server/pull/2032). Later
 > workstreams in §10 stay out of scope.
-> Tracker: [CI-Engineering #55](https://github.com/companionintelligence/CI-Engineering/issues/55)
-> · epic [#49](https://github.com/companionintelligence/CI-Engineering/issues/49)
-> · ADRs [0006–0008](https://github.com/companionintelligence/CI-Engineering/pull/56).
+> Tracker: CI-Engineering #55
+> · epic CI-Engineering #49
+> · ADRs 0006–0008 (CI-Engineering).
 >
 > Grounded against `origin/main` on 2026-08-17. Path citations spot-checked
 > against `main` on 2026-08-19 and still resolve; the numbers and prose below
@@ -29,7 +29,7 @@ answers "how many conversations did I have this week?" by aggregating those
 scalars and phrasing the number.
 
 None of that can answer the motivating question on
-[#54](https://github.com/companionintelligence/CI-Engineering/issues/54):
+CI-Engineering #54:
 
 > How much did exercise change my mood this quarter?
 
@@ -76,7 +76,7 @@ n_messages, n_conversations, n_unique_contacts, outbound_ratio, avg_sentiment,
 n_places, km_traveled, screen_minutes, n_domains, spend_total
 ```
 
-Named in [#53](https://github.com/companionintelligence/CI-Engineering/issues/53)
+Named in CI-Engineering #53
 and **not yet columns**: `sleep_*`, `deep_work_minutes`, `meeting_minutes`,
 `time_at_home`, `mood_index` / `stress_proxy`, `top_topic`. Body / Mind / Time
 catalog cells that point at those keys must remain N/A until the thicker-metrics
@@ -127,7 +127,7 @@ has `title`, `text`, `priority`, `metadata jsonb`, `seen`, `dismissed`. No
 ordered by priority. `BriefListTool` dumps the lot next to LLM-invented
 summary anomalies.
 
-[#63](https://github.com/companionintelligence/CI-Engineering/issues/63) owns the
+CI-Engineering #63 owns the
 full provenance discriminator. **A minimal `source` column is load-bearing for
 this work** — without it, computed suggestions are indistinguishable from
 onboarding stubs and free-LLM actions, and `suggestions.list` / `anomalies.recent`
@@ -537,7 +537,7 @@ style budget:
 - `catalogAnswers(analyticType, date): [DescriptiveAnswerType]` — reuse the
   egress type; provenance already has room if we add optional `evidence` JSON.
 
-No new page. `/predictions` is [#57](https://github.com/companionintelligence/CI-Engineering/issues/57).
+No new page. `/predictions` is CI-Engineering #57.
 Brief already exists. Stats visualizations are a different track.
 
 ### 8.2 Tools (the #59 leftover we *do* take)
@@ -638,7 +638,7 @@ exist. Estimate: A is the largest (math + FDR + migration).
 
 ## 12. Acceptance (the workstream, once A–D land)
 
-From [#55](https://github.com/companionintelligence/CI-Engineering/issues/55),
+From CI-Engineering #55,
 translated onto this tree:
 
 - [x] Pairwise + lagged (0/1/2/7) Pearson/Spearman across `METRIC_KEYS`, coverage-gated.

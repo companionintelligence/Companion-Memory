@@ -3,7 +3,7 @@
 >
 > Scope: contrasts the **CI platform** (CI-Server memory brain, CI-Hub app runtime, CI-Portal cloud plane) and our **agentic harnesses** (CI-Hermes, CI-OpenClaw) with **Apple Intelligence** — the App Intents framework, App Schema Domains, the Foundation Models framework, and Private Cloud Compute (PCC). Closes with a prioritized list of what we should adopt.
 >
-> Sources are listed at the bottom. Apple facts are drawn from the four developer.apple.com docs + Apple Security Research; CI facts were verified against the live repos under `/Users/liam/devel/ci/`.
+> Sources are listed at the bottom. Apple facts are drawn from the four developer.apple.com docs + Apple Security Research; CI facts were verified against the live repos under `<workspace>/`.
 
 ---
 
@@ -60,7 +60,7 @@
 
 1. ~~**The enforcing dispatcher**~~ — **SHIPPED (Δ 2026-11-12):** `ToolRegistry.executeTool` enforces both capability (`read`/`write`/`full`) and human-in-the-loop approval (`PendingActionService` + `followsLookup` taint tracking + `/approvals` UI).
 2. **The uniform `EntityQuery` resolver** — the entity registry shipped; the per-type resolve/disambiguate contract did not.
-3. **A verifiable-transparency cloud tier** (PCC analogue) — the *decision* half now exists and is wired (`ModelTierRouter`, consulted by `OllamaService.resolveModel` behind `llm.tierRouting.enabled`), and peer-to-peer local appliance pooling shipped via **Hub Pool** ([ADR-0010](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0010-hub-pool-tailnet-peer-trust.md)); the **attested cloud compute target** remains deferred by design.
+3. **A verifiable-transparency cloud tier** (PCC analogue) — the *decision* half now exists and is wired (`ModelTierRouter`, consulted by `OllamaService.resolveModel` behind `llm.tierRouting.enabled`), and peer-to-peer local appliance pooling shipped via **Hub Pool** (ADR-0010, CI-Engineering); the **attested cloud compute target** remains deferred by design.
 
 **Top 5 things Apple did that CI now does too (no longer "things to steal"):**
 
@@ -94,7 +94,7 @@ The roadmap below has been implemented across five repos (foundation-first), the
 |---|---|---|
 | **Intent demotion** — agent-facing tool list prefers curated intents; raw tools they wrap are hidden (`CI_PREFER_INTENTS`, default on) | ⬛ shipped then **removed** | #1575 shipped `ToolRegistry.markSuperseded`; the whole demotion layer (`markSuperseded`, `IntentRegistry.getSupersededToolNames`, `CI_PREFER_INTENTS`) was then deleted because every tool became an intent — there is nothing left to demote. `getAgentFacingTools` now returns the full list (`ToolRegistry.ts:158-164`) |
 | **Per-API-system env feature flags** on both harnesses (`CI_MEMORY_CONTEXT_ENABLED`, `_RECALL_`, `_TURN_`, `_WRITE_`, `CI_INTENTS_ENABLED`) — operators can run e.g. recall-only without code changes | ✅ shipped | [CI-Hermes #26](https://github.com/companionintelligence/CI-Hermes/pull/26), [CI-OpenClaw #30](https://github.com/companionintelligence/CI-OpenClaw/pull/30) |
-| **Harness drift reconciliation** — 8 behavioural drifts catalogued between the two plugins against the same `/api/memory/*` contract; 6 fixed in code, 2 kept by design (full-flush idempotence + fast health probe) | ✅ shipped | [CI-Engineering #41](https://github.com/companionintelligence/CI-Engineering/pull/41) + the harness PRs |
+| **Harness drift reconciliation** — 8 behavioural drifts catalogued between the two plugins against the same `/api/memory/*` contract; 6 fixed in code, 2 kept by design (full-flush idempotence + fast health probe) | ✅ shipped | CI-Engineering #41 + the harness PRs |
 | **Comprehensive memory-path tests** in both harnesses (24 in CI-Hermes, 35 in CI-OpenClaw) covering flag gating, drift fixes, the local-write guard, transport headers, and the `/api/memory/note` 404 fallback | ✅ shipped | the harness PRs |
 
 ### Round 3 + 4 — measurement infrastructure
@@ -177,7 +177,7 @@ flowchart TB
 
 > **Δ 2026-08-18** — this diagram used to show `Import-Tools` as a third capture
 > surface alongside the browser extension. CI-Import-Tools is
-> [retired](https://github.com/companionintelligence/ZARCHIVED-CI-Import-Tools/);
+> retired (ZARCHIVED-CI-Import-Tools);
 > archive import is now a **domain inside CI-Server**
 > (`backend/apps/api/src/domains/import/`), reached over REST, the `import.*` MCP
 > tools, and the `ci` CLI — hence its node moved inside the server box.
@@ -328,7 +328,7 @@ Where **CI already leads** Apple — and this list has *grown* since round 1:
 The benchmark suite is genuinely novel insight that didn't exist at round 1. Three implications:
 
 1. **Apple has nothing equivalent in public.** App Intents has no head-to-head test harness because the system runtime is proprietary; you can't write a `MemoryAdapter` for Apple Intelligence and run questions through it. Ours is open, MCP-native, and runs any backend that implements the five-method `MemoryAdapter` contract.
-2. **The harness duplication tension resolved better than the original doc predicted.** Round 1 worried two bespoke memory plugins would drift apart. What actually happened: 8 drifts catalogued in [CI-Engineering #41](https://github.com/companionintelligence/CI-Engineering/pull/41), 6 reconciled, 2 kept by design — and the **benchmark now proves both harnesses behave identically** against the same `/api/memory/*` contract. The duplication stays (two languages, two surfaces); the equivalence is CI-enforced.
+2. **The harness duplication tension resolved better than the original doc predicted.** Round 1 worried two bespoke memory plugins would drift apart. What actually happened: 8 drifts catalogued in CI-Engineering #41, 6 reconciled, 2 kept by design — and the **benchmark now proves both harnesses behave identically** against the same `/api/memory/*` contract. The duplication stays (two languages, two surfaces); the equivalence is CI-enforced.
 3. **The "smart memory vs raw retrieval" claim is now falsifiable.** Round 1 had to *argue* the architectural value; round 4 lets you *measure* it. On the Priya persona, raw retrieval (naive top-K BoW) gets 0/3 on `absence` and is rewarded by the keyword scorer for verbatim-dumping the relational category. Under the LLM judge, that dump no longer wins — which is exactly the cross-architecture comparison the original doc said CI needed.
 
 ---

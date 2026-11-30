@@ -17,7 +17,7 @@
 > [Evidence](#evidence-what-was-checked-and-what-was-not)). No person has reviewed it.
 > Phases 2 to 5 are listed under [What is not built](#what-is-not-built); of Phase 2, only the route exists.
 > Design record: CI-Engineering
-> [ADR-0020](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0020-identikey-protocol-alongside-keri.md).
+> ADR-0020 (CI-Engineering).
 > Tracking: [Companion-Memory #1711](https://github.com/companionintelligence/Companion-Memory/issues/1711).
 <!-- sources: memory-rel:backend/apps/api/src/application.ts:170; memory-rel:backend/apps/api/config/default.json:281; memory-rel:backend/apps/api/src/domains/identikey/IdentikeyController.ts:19-110; memory-rel:backend/apps/api/src/domains/identikey/identity/nonceStore.ts:116-118 -->
 

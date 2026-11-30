@@ -490,7 +490,7 @@ confusing.
 `out/` is **not** committed, and the MP4s are not stored anywhere else either — no artifacts, no
 release assets. Re-render when you need one.
 
-See [CI-Engineering `projects/product-video-pipeline/`](https://github.com/companionintelligence/CI-Engineering/tree/main/projects/product-video-pipeline)
+See CI-Engineering `projects/product-video-pipeline/`
 for the full contract.
 
 ## The `tools/stages.json` entry
@@ -536,7 +536,7 @@ kit: video-kit 0.15.0 — CI-Common working tree: on main
 ```
 
 That line is deliberately the same shape as the one CI-Engineering's `tools/` prints (`kitLabel` in
-[`tools/lib/workspace.mjs`](https://github.com/companionintelligence/CI-Engineering/blob/main/tools/lib/workspace.mjs)),
+`tools/lib/workspace.mjs`, CI-Engineering),
 so both halves of the pipeline report identically and a single grep for `^kit:` finds either.
 
 **Until 2026-08-08 this repo was the exception**, and it is worth knowing what that cost, because

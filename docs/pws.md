@@ -409,5 +409,5 @@ Collection to run at all.
 - ZCAP: [zcap-spec](https://github.com/w3c-ccg/zcap-spec); [HTTP Signatures draft-cavage-12](https://datatracker.ietf.org/doc/html/draft-cavage-http-signatures-12)
 - W3C [Data Integrity EdDSA Cryptosuites](https://www.w3.org/TR/vc-di-eddsa/), [did:key](https://w3c-ccg.github.io/did-key-spec/)
 - [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) (JCS), [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) (Ed25519), [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) (problem details)
-- ADR-0013, KERI and ToIP, and [ADR-0019](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0019-portable-web-spaces-alongside-keri.md)
+- ADR-0013, KERI and ToIP, and ADR-0019 (CI-Engineering)
 - [`vtc.md`](vtc.md): the sibling module that takes the same stance towards the KERI code

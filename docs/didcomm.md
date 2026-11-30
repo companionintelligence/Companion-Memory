@@ -16,7 +16,7 @@
 > a request reaches, [What is not built](#what-is-not-built) lists the rest and
 > [How it is meant to be wired](#how-it-is-meant-to-be-wired) says what connecting it takes.
 > The decision and its history are in
-> [ADR-0018](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0018-didcomm-messaging-alongside-keri.md).
+> ADR-0018 (CI-Engineering).
 <!-- sources: memory-rel:backend/apps/api/src/application.ts:171; memory-rel:backend/apps/api/config/default.json:283; memory-rel:backend/apps/api/src/domains/didcomm/DidcommController.ts:28-174 -->
 
 ## Why it sits next to the KERI design and not on top of it
@@ -26,7 +26,7 @@ DIDComm and KERI answer different questions, and the code keeps them apart.
 | | Identifiers and keys | Messages |
 |---|---|---|
 | Question | Who is this, and which keys are theirs? | How do I send them something only they can read, and how do they know it came from me? |
-| KERI / ToIP ([ADR-0013](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0013-keri-toip-decentralized-identity-and-trust-graphs.md)) | Autonomic identifiers, key event logs, pre-rotation. **Design only**: the Hub froze its KERI module on 2026-10-30, and `did:keri:D<x>` here (`peers/sovereignKeyId.ts`) is this service's own spelling of an Ed25519 key, not CESR | Not its job. Peer asks are HTTPS with RFC 9421 signatures |
+| KERI / ToIP (ADR-0013, CI-Engineering) | Autonomic identifiers, key event logs, pre-rotation. **Design only**: the Hub froze its KERI module on 2026-10-30, and `did:keri:D<x>` here (`peers/sovereignKeyId.ts`) is this service's own spelling of an Ed25519 key, not CESR | Not its job. Peer asks are HTTPS with RFC 9421 signatures |
 | This domain | `did:key`, `did:peer:2`, `did:web` resolved from the DID alone or through an injected fetch; **`did:keri` is refused** | Authcrypt and anoncrypt envelopes, signed messages, mediator routing, threads, trust-ping, discover-features, problem reports, out-of-band invitations |
 
 DIDComm never looks at a key event log. It asks a `DidResolver` for the DID document and uses the keys

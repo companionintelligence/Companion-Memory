@@ -42,7 +42,7 @@ an operator can turn it off without a rebuild:
 | Variable | Effect |
 |---|---|
 | `CI_TELEMETRY=off` | Explicit opt-out (also `false`, `0`, `no`, `disabled`). |
-| `CI_LOCAL_ONLY=true` | Local-only mode means zero phone-home. See [local-only-mode](https://github.com/companionintelligence/CI-Engineering/blob/main/proposals/local-only-mode.md). |
+| `CI_LOCAL_ONLY=true` | Local-only mode means zero phone-home. See local-only-mode (CI-Engineering). |
 
 `CI_LOCAL_ONLY` takes precedence over `CI_TELEMETRY`, which takes precedence
 over the DSN.
@@ -111,7 +111,7 @@ One project per component, matching the CI-Hub convention:
 CI-Server reports into the **`ci-memory`** project in the `companion-intelligence`
 org, named for the marketplace app id. The convention was set alongside
 `ci-import-tools`, whose marketplace app is no longer published — the tool is
-[retired](https://github.com/companionintelligence/ZARCHIVED-CI-Import-Tools/)
+retired (ZARCHIVED-CI-Import-Tools)
 and its import functionality now lives natively in CI-Server — so `ci-memory` is
 the only project still following it. CI-Hub's `hub-backend` / `hub-frontend` /
 `hub-desktop` predate the convention.
@@ -218,4 +218,4 @@ To confirm reporting is genuinely inert without a DSN, start the API with no
   pattern to copy.
 - **Consent UI.** Reporting is currently an operator-level switch, not a
   user-facing one — the same gap tracked for CI-Hub in
-  [security-trust-and-ops](https://github.com/companionintelligence/CI-Engineering/blob/main/architecture/subsystems/security-trust-and-ops.md) (P2).
+  security-trust-and-ops (CI-Engineering) (P2).

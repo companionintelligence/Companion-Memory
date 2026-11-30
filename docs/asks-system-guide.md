@@ -1055,7 +1055,7 @@ Two invariants live in `consentProvenance.ts` and are pinned by `consentProvenan
 - **Weakest wins** — `consentLockState` returns `pending` for an undecided ask *even when the signature verified*. A signature proves who asked, not that they were allowed to.
 - **Unrecorded ≠ unsigned** — `ci.ask_audit` has no channel columns, so `DisclosureHistory` passes `channelRecorded: false` and the modal says so. Rendering a null as "arrived unsigned" would assert a fact nobody checked.
 
-Protocol reference: [`SIGNATURES.md`](https://github.com/companionintelligence/CI-Engineering/blob/main/projects/decentralized-trust-graphs/SIGNATURES.md) in CI-Engineering.
+Protocol reference: `SIGNATURES.md` in CI-Engineering.
 
 ### The disclosure history, by relationship
 

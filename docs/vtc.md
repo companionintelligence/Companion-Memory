@@ -9,7 +9,7 @@
 > in `/vtc/verify`. Companion-Memory#3442 (merged 2026-11-13 UTC) changed `/vtc/verify` too: it refuses an
 > array credential and checks `validFrom` and `validUntil`. All three are in releases from v2026.11.19 on.
 > None of them records a review, so the Hub security review that
-> [ADR-0017](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0017-openvtc-verifiable-trust-community-alongside-keri.md)
+> ADR-0017 (CI-Engineering)
 > asks for before anything here is wired to a route is still to do. Both routes answer `404` unless `vtc.credentials`
 > (`ENABLE_VTC_CREDENTIALS`, default false) is on. Beyond that flag the routes have no sign-in of their own.
 > Do not turn it on until its security review is done. They check a credential and a status list that the caller
@@ -64,7 +64,7 @@ Two trust stacks live in this service and are kept apart on purpose.
 |---|---|---|
 | Question it answers | "Is this the Companion I paired with?" | "Is this DID a current member of a community I recognise?" |
 | Identifier | `did:keri:D<x>`, Companion Memory's **own convention**, not CESR (`peers/sovereignKeyId.ts`), or, since Companion-Memory#3388, a W3C CCG `did:key:z6Mk…` (`peers/didKeyId.ts`) | `did:key` and pinned community DIDs; `did:keri` issuers and keys are **refused**, and a member's DID is compared as a string, never resolved |
-| Credential | none yet (grants are database rows; the ACDC/TEL design is [ADR-0013](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/0013-keri-toip-decentralized-identity-and-trust-graphs.md)) | W3C VC 2.0 + DTG Credentials v1 |
+| Credential | none yet (grants are database rows; the ACDC/TEL design is ADR-0013, CI-Engineering) | W3C VC 2.0 + DTG Credentials v1 |
 | Proof | RFC 9421 HTTP message signature | Data Integrity `eddsa-jcs-2022` |
 | Revocation | grant row (`revoked_at`) | Bitstring Status List |
 | Interoperable with an outside implementation | No, and says so in its source | Not yet run against one. The canonical JSON, base58, `did:key` and proof code reproduce published test vectors and the status-list reader expands the specification's own example; the rest has unit tests only |
@@ -156,9 +156,9 @@ Properties the caller must supply:
   as); without it the result says `subjectBound: false` and must not be read as "this is who is asking".
 - **`reason` is for the operator's log, never for the presenter.** It names the check to work around.
   The two routes do not follow this: they return the reason to the caller.
-  An ask's visible status stays `answered` or `delivered` ([Asks ADR-0001](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/Asks/0001-asker-sees-only-answered-or-delivered.md)).
+  An ask's visible status stays `answered` or `delivered` (Asks ADR-0001, CI-Engineering).
 - **`fetchStatusList` must be the box's hardened egress**: no redirects, DNS pinned at connect time
-  ([Asks ADR-0004](https://github.com/companionintelligence/CI-Engineering/blob/main/adr/Asks/0004-zero-redirect-hops-on-peer-egress.md)),
+  (Asks ADR-0004, CI-Engineering),
   with a response size cap. The module makes no network call itself.
 - **A replayed status list can hide a revocation, but only for a bounded time:** until the list's
   `validUntil`, or `statusListMaxAgeMs` after its `validFrom` (24 hours by default), whichever comes
@@ -213,7 +213,7 @@ issuing for longer needs verifiers configured to match.
 
 The page at <https://first.openvtc.net/> describes a whole community service. This module is its
 credential core. Not built, and tracked in
-[`CI-Engineering/projects/decentralized-trust-graphs/OPENVTC-VTC.md`](https://github.com/companionintelligence/CI-Engineering/blob/main/projects/decentralized-trust-graphs/OPENVTC-VTC.md):
+`CI-Engineering/projects/decentralized-trust-graphs/OPENVTC-VTC.md`:
 
 - the join request, admin review and member sign-in (passkey or wallet) flows, and an HTTP surface for
   them (the only routes are `POST /vtc/verify` and `POST /vtc/status-list/evaluate`, behind
