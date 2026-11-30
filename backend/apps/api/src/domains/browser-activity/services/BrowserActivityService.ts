@@ -7,6 +7,7 @@ import { SYSTEM_USER, UserServiceContext, type ServiceContext } from '@ci/common
 import { HbpeNotifyService } from '@ci/common/hbpe';
 import { LoggerService } from '@ci/common/logging';
 import {
+  boundSourceId,
   type BulkInsertResult,
   bulkInsertIdempotent,
   INGEST_MERGE_KINDS,
@@ -29,6 +30,13 @@ import {
   BrowserActivityRemovedEvent,
 } from '../events';
 import type { CreateBrowserActivityDto, UpdateBrowserActivityDto } from '../types';
+
+/**
+ * The id as it can be indexed. Done where the row is written because the REST
+ * routes hand over the producer's id as sent, and a browser's holds the URL.
+ */
+const indexableSourceId = (id: string | null | undefined): string | null =>
+  id == null ? null : boundSourceId(id);
 
 interface Options {
   limit?: number;
@@ -87,7 +95,7 @@ export class BrowserActivityService {
           contains_sensitive: item.contains_sensitive ?? false,
           source_type: item.source_type ?? null,
           source_system: item.source_system ?? null,
-          source_id: item.source_id ?? null,
+          source_id: indexableSourceId(item.source_id),
         });
 
         const result = await this.browserActivityRepository.save(browserActivity);
@@ -158,7 +166,7 @@ export class BrowserActivityService {
         contains_sensitive: item.contains_sensitive ?? false,
         source_type: item.source_type ?? null,
         source_system: item.source_system ?? null,
-        source_id: item.source_id ?? null,
+        source_id: indexableSourceId(item.source_id),
       }),
     );
 

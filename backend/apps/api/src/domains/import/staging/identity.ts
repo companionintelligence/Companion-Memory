@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 
+import { boundSourceId } from '@ci/common/persistence';
 import { hasPhoneExtension, normalizeEmail, normalizePhone } from '@ci/domains/graph';
 import { tokenizePersonName } from '@ci/domains/memory';
 
@@ -935,7 +936,10 @@ function degenerateDiscriminator(item: Item, contentDigest: string | null | unde
  */
 export function hashItem(item: Item, dataSource: string, contentDigest?: string | null): string {
   if (item.id) {
-    return item.id;
+    // Indexed as it stands here and again as the pushed row's source_id. Not
+    // every importer mints through the identity module (some put a link in the
+    // id), so a parser's id is bounded here too.
+    return boundSourceId(item.id);
   }
 
   const hash = createHash('sha1');
