@@ -84,7 +84,12 @@ pub struct DesktopUpdateStatus {
 #[derive(Default)]
 struct State {
     last_checked: Option<chrono::DateTime<chrono::Utc>>,
-    checking: bool,
+    /// Checks under way: the launch's timer and Check now can overlap, and the first to finish
+    /// must not say the other is done.
+    checks_running: u32,
+    /// How many updates have started. A check that began before the latest one must not clear
+    /// that update's failure.
+    update_runs: u64,
     check_error: Option<String>,
     check: Option<UpdateCheck>,
     /// The server images' size for this computer's Docker, worked out at the check.
@@ -111,8 +116,10 @@ impl AppUpdate {
     }
 
     pub fn status(&self) -> DesktopUpdateStatus {
+        // Before the lock: the first current_host() asks the package database (dpkg-query, rpm).
+        let (version, host) = (updater::running_version(), updater::current_host());
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        status_of(&state, &updater::running_version(), updater::current_host())
+        status_of(&state, &version, host)
     }
 
     fn with_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
@@ -145,7 +152,7 @@ fn status_of(
     DesktopUpdateStatus {
         current_version: current_version.to_string(),
         last_checked: state.last_checked.map(|at| at.to_rfc3339()),
-        checking: state.checking,
+        checking: state.checks_running > 0,
         check_error: state.check_error.clone(),
         update,
         progress: state.progress.clone(),
@@ -219,8 +226,15 @@ fn notify_webview(app: &AppHandle, status: &DesktopUpdateStatus, open_settings: 
     ));
 }
 
+/// One publish at a time. Each reads the state and then changes the tray, so two at once could
+/// apply an older status after a newer one (an "Update to" left in the menu after reminders were
+/// turned off). Held across the tray change, which waits for the main thread: safe, because the
+/// main thread never publishes (tray clicks start a thread, the commands run in spawn_blocking).
+static PUBLISHING: Mutex<()> = Mutex::new(());
+
 /// Brings the tray item and the page up to date with the state.
 fn publish(app: &AppHandle, open_settings: bool) {
+    let _one_at_a_time = PUBLISHING.lock().unwrap_or_else(|p| p.into_inner());
     let status = app.state::<AppUpdate>().status();
     tray::set_update_item(app, tray_item(&status));
     notify_webview(app, &status, open_settings);
@@ -232,7 +246,10 @@ pub(crate) fn check_now(app: &AppHandle) -> DesktopUpdateStatus {
     if updater::update_in_progress() {
         return update.status();
     }
-    update.with_state(|state| state.checking = true);
+    let runs_before = update.with_state(|state| {
+        state.checks_running += 1;
+        state.update_runs
+    });
     publish(app, false);
 
     let result = updater::check_for_update(&updater::running_version());
@@ -242,15 +259,18 @@ pub(crate) fn check_now(app: &AppHandle) -> DesktopUpdateStatus {
         .and_then(|check| check.server.as_ref())
         .and_then(|server| server.download_size(&images::daemon_platform()));
     update.with_state(|state| {
-        state.checking = false;
+        state.checks_running = state.checks_running.saturating_sub(1);
         match result {
             Ok(check) => {
                 state.last_checked = Some(chrono::Utc::now());
                 state.check_error = None;
                 state.check = Some(check);
                 state.server_size = server_size;
-                // A failure from an earlier try is old news once the feed answers again.
-                if state.progress.as_ref().is_some_and(|p| p.error.is_some()) {
+                // A failure from an earlier try is old news once the feed answers again. Not one
+                // from an update that started while this check was under way.
+                if state.update_runs == runs_before
+                    && state.progress.as_ref().is_some_and(|p| p.error.is_some())
+                {
                     state.progress = None;
                 }
             }
@@ -295,6 +315,7 @@ pub(crate) fn start(app: &AppHandle) -> Result<DesktopUpdateStatus, String> {
             .filter(|check| check.update_available)
             .map(|check| check.latest_version.clone())
             .unwrap_or_default();
+        state.update_runs += 1;
         state.progress = Some(UpdateProgress {
             version: version.clone(),
             phase: UpdatePhase::Preparing,
@@ -320,7 +341,14 @@ pub(crate) fn start(app: &AppHandle) -> Result<DesktopUpdateStatus, String> {
     let app = app.clone();
     std::thread::spawn(move || {
         let _guard = guard;
-        match run(&app) {
+        // A panic would otherwise end the thread with the progress still "running": the page and
+        // the tray would say the update is getting ready until the app restarts. The panic itself
+        // is in the desktop log (main.rs's panic hook).
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&app)))
+            .unwrap_or_else(|_| {
+                Err("The update stopped unexpectedly. The desktop log says why.".to_string())
+            });
+        match outcome {
             Ok(version) => {
                 log(
                     &app,
@@ -555,6 +583,19 @@ mod tests {
         write_reminders(dir.path(), true).expect("on twice");
         assert!(reminders_on(dir.path()));
         assert!(AppUpdate::new(dir.path()).status().reminders);
+    }
+
+    #[test]
+    fn it_says_checking_while_any_check_is_under_way() {
+        let mut state = State {
+            checks_running: 2,
+            ..State::default()
+        };
+        assert!(status_of(&state, "2026.11.19", DEB).checking);
+        state.checks_running = 1;
+        assert!(status_of(&state, "2026.11.19", DEB).checking);
+        state.checks_running = 0;
+        assert!(!status_of(&state, "2026.11.19", DEB).checking);
     }
 
     #[test]
