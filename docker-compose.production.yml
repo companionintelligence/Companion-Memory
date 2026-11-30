@@ -26,6 +26,17 @@ services:
       # heavy queues. Remove the worker service and set this to `all` to run
       # single-process.
       CI_ROLE: web
+      # The issuer "Sign in with CI-Portal" uses, and where Settings > Companion
+      # account adds this Memory. Its own variable, not OIDC_ISSUER_URL: the
+      # .env `make init` writes points that at a development issuer.
+      OIDC_ISSUER_URL: ${PRODUCTION_OIDC_ISSUER_URL:-https://hub.ci.computer}
+      # Where people reach this Memory, such as https://memory.example.com.
+      # Sign-in returns there. Empty is unset: it then returns to the address
+      # the browser used.
+      APP_BASE_URL: ${APP_BASE_URL:-}
+      # For a Memory added by hand in the Portal, which shows the value to set
+      # (Settings > Companion account needs nothing here). Empty is unset.
+      PORTAL_APPLIANCE_AUDIENCE: ${PORTAL_APPLIANCE_AUDIENCE:-}
       ENABLE_HBPE: ${ENABLE_HBPE:-true}
       # Off /var/tmp deliberately, and load-bearing: scratch must share the
       # inbox's filesystem for the rename above, and living on the mount means

@@ -22,7 +22,9 @@ import {
   APPLIANCE_BINDING_CLAIM,
   applianceAudienceFor,
   isApplianceAudience,
+  isSelfHostedDeviceId,
   mintedByAddressingPortal,
+  selfHostedDeviceIdOf,
   thisApplianceAudience,
 } from './applianceAudience';
 
@@ -73,6 +75,19 @@ describe('appliance audience contract', () => {
     expect(isApplianceAudience('urn:ci:device:')).toBe(false);
     expect(isApplianceAudience('ci-server')).toBe(false);
     expect(isApplianceAudience('https://hub.ci.computer')).toBe(false);
+  });
+
+  it('tells a self-hosted id (sh-<uuid>) from a Hub device id', () => {
+    const id = 'sh-0193f2a0-1111-7222-8333-944455556666';
+
+    expect(isSelfHostedDeviceId(id)).toBe(true);
+    expect(selfHostedDeviceIdOf(`urn:ci:device:${id}`)).toBe(id);
+    expect(selfHostedDeviceIdOf(id)).toBeNull();
+    expect(selfHostedDeviceIdOf('urn:ci:device:3f2b9c1e')).toBeNull();
+    expect(selfHostedDeviceIdOf('urn:ci:device:sh-short')).toBeNull();
+    expect(selfHostedDeviceIdOf(`urn:ci:device:${id}x`)).toBeNull();
+    expect(selfHostedDeviceIdOf(`urn:ci:device:${id.toUpperCase()}`)).toBeNull();
+    expect(selfHostedDeviceIdOf('ci-server')).toBeNull();
   });
 
   it('reads the binding stamp only as a version number of at least 1', () => {

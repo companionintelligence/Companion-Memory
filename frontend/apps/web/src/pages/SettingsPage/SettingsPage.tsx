@@ -63,7 +63,8 @@ export function SettingsPage() {
   }
 
   if (isMobile) {
-    return <Navigate to={settingsPathToProfile(location.pathname)} replace />;
+    // The query comes along: a callback's result (`?registration=`) arrives this way.
+    return <Navigate to={settingsPathToProfile(location.pathname) + location.search} replace />;
   }
 
   return (

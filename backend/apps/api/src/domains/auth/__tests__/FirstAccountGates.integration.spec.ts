@@ -232,6 +232,8 @@ describeWithDatabase(`first-account gates, against real Postgres (${availability
       userService,
       federatedIdentityService,
       quietLogger() as never,
+      // No token here is addressed to a self-hosted id.
+      { isRegistered: async () => false, isRegisteredBy: async () => false } as never,
     );
     signupController = new SignupController(
       userService,

@@ -3,7 +3,7 @@ import { AuthGuard } from '@nestjs/passport';
 
 import { requestFromContext, userOrUnauthorized } from './guardRequest';
 import { acceptPortalBearer, bindPortalPrincipal } from './portalBearer';
-import { PORTAL_TOKEN_VERIFIER, type PortalTokenVerifier } from './PortalTokenVerifier';
+import { PORTAL_TOKEN_VERIFIER, type PortalPrincipal, type PortalTokenVerifier } from './PortalTokenVerifier';
 
 /**
  * Accepts a CI-Server session JWT or a portal-issued OIDC bearer — and,
@@ -35,11 +35,7 @@ export class JwtOrPortalAuthGuard extends AuthGuard('jwt') {
     const principal = await acceptPortalBearer(this.portalTokenVerifier, request);
 
     if (principal) {
-      // Minting a key turns an hour-long token into a credential that never expires, and
-      // the MCP routes behind this guard can run commands. Only a token that carries the
-      // user's full authority here may do either. This guard runs no scope enforcement, so a
-      // principal with limits is refused here too rather than let in unconfined.
-      if (!principal.credentialRoutes || principal.limits) {
+      if (!this.admits(principal)) {
         throw new ForbiddenException(
           'This Companion sign-in cannot manage keys on this Memory. Sign in to this Memory directly, or connect again from an up-to-date app.',
         );
@@ -51,6 +47,16 @@ export class JwtOrPortalAuthGuard extends AuthGuard('jwt') {
     }
 
     return (await super.canActivate(context)) as boolean;
+  }
+
+  /**
+   * Minting a key turns an hour-long token into a credential that never expires, and the MCP
+   * routes behind this guard can run commands. Only a token that carries the user's full
+   * authority here may do either. This guard runs no scope enforcement, so a principal with
+   * limits is refused here too rather than let in unconfined.
+   */
+  protected admits(principal: PortalPrincipal): boolean {
+    return principal.credentialRoutes && !principal.limits;
   }
 
   getRequest(context: ExecutionContext) {

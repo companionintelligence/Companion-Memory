@@ -2,6 +2,7 @@ import { isIosPlatform, isNativePlatform } from '@ci/common';
 import type { LucideIcon } from '@ci/shadcn/icons';
 import {
   Bot,
+  CircleUser,
   Compass,
   Cpu,
   Globe,
@@ -49,6 +50,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: 'bluebubbles', label: 'BlueBubbles', icon: MessageCircle },
   { id: 'mcp', label: 'MCP servers', icon: Plug },
   { id: 'agents', label: 'Agents', icon: Bot },
+  { id: 'companion-account', label: 'Companion account', icon: CircleUser },
   { id: 'api-keys', label: 'API keys', icon: KeyRound },
   { id: 'oauth', label: 'OAuth credentials', icon: Key },
   { id: 'privacy', label: 'Privacy', icon: Lock },

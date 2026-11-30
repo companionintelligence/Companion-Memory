@@ -35,6 +35,11 @@ const AgentHarnessesSection = lazy(() =>
 const ApiKeysSection = lazy(() =>
   import('./sections/ApiKeysSection').then((m) => ({ default: m.ApiKeysSection })),
 );
+const CompanionRegistrationSection = lazy(() =>
+  import('./sections/CompanionRegistrationSection').then((m) => ({
+    default: m.CompanionRegistrationSection,
+  })),
+);
 const OAuthSection = lazy(() => import('./sections/OAuthSection').then((m) => ({ default: m.OAuthSection })));
 const PrivacySection = lazy(() =>
   import('./sections/PrivacySection').then((m) => ({ default: m.PrivacySection })),
@@ -73,6 +78,8 @@ function sectionElement(section: string): ReactNode {
       return <McpSection />;
     case 'agents':
       return <AgentHarnessesSection />;
+    case 'companion-account':
+      return <CompanionRegistrationSection />;
     case 'api-keys':
       return <ApiKeysSection />;
     case 'oauth':

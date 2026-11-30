@@ -29,10 +29,13 @@ export async function acceptPortalBearer(
 
 /**
  * Make the Portal principal the request's user: the request context, the
- * `user` the handlers read, and the marker the admin guards read.
+ * `user` the handlers read, and the marker the admin guards (and key minting) read.
  */
 export function bindPortalPrincipal(request: GuardedRequest, principal: PortalPrincipal): void {
   ContextService.set({ userId: principal.user.id });
   request.user = principal.user;
-  request.portalPrincipal = { admin: principal.admin };
+  request.portalPrincipal = {
+    admin: principal.admin,
+    ...(principal.mintsCaptureKeys && { captureKeysOnly: true }),
+  };
 }

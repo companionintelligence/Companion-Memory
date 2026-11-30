@@ -16,6 +16,10 @@ import type { UserColumn, UserScopedTable } from './types';
  *   them, and a used one stays used;
  * - `ci.federated_identities`: an (issuer, subject) bound here signs that
  *   identity into this account on its next CI-Portal or OIDC sign-in;
+ * - `ci.portal_registrations`: a row makes a CI-Portal token addressed to its
+ *   device id a sign-in to this account;
+ * - `ci.portal_registration_states`: an unspent state becomes such a row, for
+ *   this account, from whoever presents it;
  * - `ci.mcp_server_configs`: a stdio config is a command the server runs, which
  *   Settings > MCP servers reserves for an administrator;
  * - `ci.peer_links`, `ci.ask_grants`, `ci.household_tiers`: who may ask this
@@ -49,6 +53,8 @@ export const EXCLUDED_TABLES = new Set([
   'ci.users',
   'ci.account_recovery_codes',
   'ci.federated_identities',
+  'ci.portal_registrations',
+  'ci.portal_registration_states',
   'ci.mcp_server_configs',
   'ci.peer_links',
   'ci.ask_grants',

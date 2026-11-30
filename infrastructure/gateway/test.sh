@@ -176,6 +176,13 @@ printf '%s\n' "$blocks" | grep -F '    location /api/ {' | tr -s ' ' \
   | grep -Fq ' location ~* ^/api/authenticate/oidc(?:/|$) { error_log /var/log/nginx/error.log crit; proxy_pass http://api; rewrite ^/api/(.*)$ /$1 break; }' \
   || fail "the sign-in routes' request lines reach the error log"
 
+# The Companion account callback's state, the same way in both logs.
+grep -Fxq '    "~*^(?:/api)?/portal-registration/callback\b"   0;' "$nginx_conf" \
+  || fail "the Companion account callback is logged again"
+printf '%s\n' "$blocks" | grep -F '    location /api/ {' | tr -s ' ' \
+  | grep -Fq ' location ~* ^/api/portal-registration/callback(?:/|$) { error_log /var/log/nginx/error.log crit; proxy_pass http://api; rewrite ^/api/(.*)$ /$1 break; }' \
+  || fail "the Companion account callback's request line reaches the error log"
+
 # ── GATEWAY_ALLOWED_HOSTS: the DNS-rebinding guard (entrypoint.sh)
 hosts="$work/allowed-hosts.conf"
 run_hosts() { ALLOWED_HOSTS_CONF="$hosts" TRUSTED_PROXIES_CONF="$conf" GATEWAY_ALLOWED_HOSTS="${1-}" sh "$here/entrypoint.sh" true 2>"$work/stderr"; }

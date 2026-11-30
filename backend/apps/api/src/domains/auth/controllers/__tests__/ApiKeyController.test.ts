@@ -537,3 +537,116 @@ describe('ApiKeyController (real guard + real JwtStrategy)', () => {
     });
   });
 });
+
+/** A Portal bearer at the real guard, as `PortalTokenService` describes each kind. */
+describe('POST /keys with a Portal token', () => {
+  let app: INestApplication;
+
+  /** A capture client's token; `mintsCaptureKeys` once it is addressed to this appliance. */
+  const capturePrincipal = (extra: Record<string, unknown> = {}) => ({
+    user: AUTH_USER,
+    limits: { scopes: ['capture'], capability: 'write' },
+    credentialRoutes: false,
+    admin: false,
+    ...extra,
+  });
+
+  const send = (method: 'get' | 'post' | 'patch' | 'delete', path: string) =>
+    request(app.getHttpServer())[method](path).set('Authorization', 'Bearer portal-token');
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [TestModule] }).compile();
+
+    app = module.createNestApplication({ bodyParser: true, logger: false });
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPortalTokenVerifier.enabled = true;
+    mockApiKeyService.create.mockResolvedValue({ id: 'k1', key: 'raw' });
+  });
+
+  afterEach(() => {
+    mockPortalTokenVerifier.enabled = false;
+    mockPortalTokenVerifier.verifyAndProvision.mockReset();
+  });
+
+  it('mints a capture key, tagged as a sign-in, for a capture client addressed here', async () => {
+    mockPortalTokenVerifier.verifyAndProvision.mockResolvedValue(
+      capturePrincipal({ mintsCaptureKeys: true }),
+    );
+
+    // What Companion Capture sends: a name and nothing else.
+    await send('post', '/keys').send({ name: 'Companion Capture (box)' }).expect(201);
+
+    expect(mockApiKeyService.create).toHaveBeenCalledWith(
+      { userId: AUTH_USER.id },
+      { name: 'Companion Capture (box)', scopes: ['capture'], capability: 'write' },
+      SIGN_IN_PROVENANCE,
+    );
+  });
+
+  it.each([
+    [{ name: 'k', scopes: ['memory'] }],
+    [{ name: 'k', scopes: ['capture', 'mcp'] }],
+    [{ name: 'k', capability: 'full' }],
+  ])('refuses that token a key that does more (%j)', async (body) => {
+    mockPortalTokenVerifier.verifyAndProvision.mockResolvedValue(
+      capturePrincipal({ mintsCaptureKeys: true }),
+    );
+
+    await send('post', '/keys').send(body).expect(403);
+
+    expect(mockApiKeyService.create).not.toHaveBeenCalled();
+  });
+
+  it('mints nothing for a capture client not addressed here', async () => {
+    mockPortalTokenVerifier.verifyAndProvision.mockResolvedValue(capturePrincipal());
+
+    await send('post', '/keys')
+      .send({ name: 'k', scopes: ['capture'] })
+      .expect(403);
+
+    expect(mockApiKeyService.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['get', '/keys'],
+    ['get', '/keys/key-1'],
+    ['patch', '/keys/key-1'],
+    ['delete', '/keys/key-1'],
+  ] as const)('never lets a capture client %s %s', async (method, path) => {
+    mockPortalTokenVerifier.verifyAndProvision.mockResolvedValue(
+      capturePrincipal({ mintsCaptureKeys: true }),
+    );
+
+    await send(method, path).send({}).expect(403);
+
+    expect(mockApiKeyService.findAllByUser).not.toHaveBeenCalled();
+    expect(mockApiKeyService.findOneByUser).not.toHaveBeenCalled();
+    expect(mockApiKeyService.update).not.toHaveBeenCalled();
+    expect(mockApiKeyService.remove).not.toHaveBeenCalled();
+  });
+
+  it('leaves the key a full Portal sign-in asks for as it is', async () => {
+    mockPortalTokenVerifier.verifyAndProvision.mockResolvedValue({
+      user: AUTH_USER,
+      limits: null,
+      credentialRoutes: true,
+      admin: true,
+    });
+
+    await send('post', '/keys').send({ name: 'phone', capability: 'full' }).expect(201);
+
+    expect(mockApiKeyService.create).toHaveBeenCalledWith(
+      { userId: AUTH_USER.id },
+      { name: 'phone', capability: 'full' },
+      null,
+    );
+  });
+});

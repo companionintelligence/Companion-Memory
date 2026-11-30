@@ -1,4 +1,4 @@
-import { apiFetch } from '@ci/common';
+import { apiFetch, isIosPlatform, isNativePlatform } from '@ci/common';
 
 /**
  * Portal client for the native `/device-connect` flow. Signs into CI-Portal, then
@@ -87,6 +87,13 @@ export interface MemoryServerDevice {
    * Absent from an older Portal.
    */
   resource?: string;
+  /**
+   * A Memory the person added to their account themselves, not one a Hub
+   * published. The picker shows its address and never picks it for them.
+   */
+  selfHosted?: boolean;
+  /** Why this device cannot use it: the picker says so instead of connecting. */
+  unavailable?: string;
 }
 
 /** The Portal no longer takes the sign-in's code: unknown, expired (10 minutes) or already spent. */
@@ -239,28 +246,123 @@ export async function signInToPortal(
   return { token, cookie, kind: 'session' };
 }
 
+interface MyApp {
+  slug?: string;
+  url?: string;
+  deviceName?: string;
+  deviceSlug?: string;
+  resource?: unknown;
+  /** `self-hosted` for an entry the person added (`include=self-hosted`). */
+  source?: unknown;
+  /** `this-computer` on a self-hosted entry whose address is a loopback one. */
+  scope?: unknown;
+}
+
 interface MyAppsBody {
-  apps?: Array<{
-    slug?: string;
-    url?: string;
-    deviceName?: string;
-    deviceSlug?: string;
-    resource?: unknown;
-  }>;
+  apps?: MyApp[];
+}
+
+/** A self-hosted entry is addressed by an id of its own kind, never a Hub's. */
+const SELF_HOSTED_RESOURCE = /^urn:ci:device:sh-[0-9a-f-]{36}$/;
+
+/**
+ * A self-hosted address, checked again by the rules the Portal holds it to: only
+ * an origin, https with a host name, or this computer's loopback address.
+ */
+function selfHostedAddress(value: string): { origin: string; thisComputer: boolean } | null {
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+
+  if (
+    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  ) {
+    return null;
+  }
+
+  const host = url.hostname;
+
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return { origin: url.origin, thisComputer: true };
+  }
+
+  const ipLiteral = host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host);
+
+  return url.protocol === 'https:' && !ipLiteral
+    ? { origin: url.origin, thisComputer: host.endsWith('.localhost') }
+    : null;
 }
 
 /**
- * Walk the Memory slugs until one lists something, turning each app into a
- * picker row. `fetchSlug` answers one slug's `{ apps }`.
+ * A self-hosted entry as a picker row, or null when this device must not offer
+ * it: an address that breaks the rules, no self-hosted resource to address the
+ * sign-in to, or a "this computer" address on a phone, which would name the
+ * phone itself.
  */
-async function listBySlug(fetchSlug: (slug: string) => Promise<MyAppsBody>): Promise<MemoryServerDevice[]> {
+function selfHostedRow(app: MyApp): MemoryServerDevice | null {
+  const address = typeof app.url === 'string' ? selfHostedAddress(app.url) : null;
+  const resource = typeof app.resource === 'string' ? app.resource : '';
+
+  if (!address || !SELF_HOSTED_RESOURCE.test(resource)) {
+    return null;
+  }
+
+  if (isNativePlatform() && (address.thisComputer || app.scope === 'this-computer')) {
+    return null;
+  }
+
+  // The iPhone app does not stay paired to a .local address (`needsNativeCloudConnect`
+  // sends it back to this picker), so connecting to one would only loop.
+  const loops = isIosPlatform() && new URL(address.origin).hostname.endsWith('.local');
+
+  return {
+    id: `self-hosted:${app.deviceSlug || address.origin}`,
+    name: app.deviceName || address.origin,
+    status: 'active',
+    memoryUrl: address.origin,
+    resource,
+    selfHosted: true,
+    ...(loops && { unavailable: 'The iPhone app cannot stay connected to a .local address.' }),
+  };
+}
+
+/**
+ * Walk the Memory slugs until one lists a Hub's Memory, turning each app into a
+ * picker row. `fetchSlug` answers one slug's `{ apps }`. Self-hosted entries
+ * are rows only with `offerSelfHosted`; they come with every Memory slug, so
+ * they do not end the walk, and are listed once each, after the Hub's.
+ */
+async function listBySlug(
+  fetchSlug: (slug: string) => Promise<MyAppsBody>,
+  { offerSelfHosted = false }: { offerSelfHosted?: boolean } = {},
+): Promise<MemoryServerDevice[]> {
   const seen = new Set<string>();
   const devices: MemoryServerDevice[] = [];
+  const selfHosted = new Map<string, MemoryServerDevice>();
 
   for (const slug of MEMORY_SLUGS) {
     const body = await fetchSlug(slug);
 
     for (const app of body.apps ?? []) {
+      if (app.source === 'self-hosted') {
+        const row = offerSelfHosted ? selfHostedRow(app) : null;
+
+        if (row?.resource) {
+          selfHosted.set(row.resource, row);
+        }
+
+        continue;
+      }
+
       const key = app.url || app.deviceSlug || app.deviceName;
 
       if (!key || seen.has(key)) {
@@ -282,7 +384,7 @@ async function listBySlug(fetchSlug: (slug: string) => Promise<MyAppsBody>): Pro
     }
   }
 
-  return devices;
+  return [...devices, ...selfHosted.values()];
 }
 
 async function listMemoryWithOauthToken(auth: PortalAuth, portal: string): Promise<MemoryServerDevice[]> {
@@ -315,6 +417,9 @@ class ByCodeUnsupported extends Error {}
  * verifier and leaves the code exchangeable, so the phone holds no Portal token
  * while the person picks. Returns null from an older Portal, which answers 404;
  * throws {@link PortalSignInExpiredError} when the Portal no longer takes the code.
+ *
+ * Only this list asks for self-hosted entries (`include=self-hosted`): picking
+ * one needs a token addressed to it, which only the unspent code can still get.
  */
 export async function listMemoryServersByCode(
   signIn: { code: string; verifier: string },
@@ -323,8 +428,9 @@ export async function listMemoryServersByCode(
   const portal = normalizePortalUrl(portalUrl);
 
   try {
-    return await listBySlug(async (slug) => {
-      const res = await portalFetch(`${portal}/api/users/me/apps/by-code?slug=${encodeURIComponent(slug)}`, {
+    const fetchSlug = async (slug: string) => {
+      const query = `slug=${encodeURIComponent(slug)}&include=self-hosted`;
+      const res = await portalFetch(`${portal}/api/users/me/apps/by-code?${query}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -357,7 +463,9 @@ export async function listMemoryServersByCode(
       }
 
       return (await res.json()) as MyAppsBody;
-    });
+    };
+
+    return await listBySlug(fetchSlug, { offerSelfHosted: true });
   } catch (err) {
     if (err instanceof ByCodeUnsupported) {
       return null;
