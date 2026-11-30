@@ -458,6 +458,7 @@ const NOTICE_TONES: Record<NoticeTone, { box: string; icon: typeof Info }> = {
 /** A message about the whole section or card: why something is off, what failed, what to do. */
 export function SettingsNotice({
   tone = 'info',
+  icon,
   title,
   action,
   children,
@@ -465,13 +466,16 @@ export function SettingsNotice({
   role,
 }: {
   tone?: NoticeTone;
+  /** Another icon than the tone's own, for a notice that isn't a plain outcome (an update that is ready). */
+  icon?: typeof Info;
   title?: ReactNode;
   action?: ReactNode;
   children?: ReactNode;
   className?: string;
   role?: string;
 }) {
-  const { box, icon: Icon } = NOTICE_TONES[tone];
+  const { box, icon: toneIcon } = NOTICE_TONES[tone];
+  const Icon = icon ?? toneIcon;
 
   return (
     <div

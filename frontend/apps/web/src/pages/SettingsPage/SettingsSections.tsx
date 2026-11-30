@@ -53,6 +53,9 @@ const DataPortabilitySection = lazy(() =>
 const SystemStatusSection = lazy(() =>
   import('./sections/SystemStatusSection').then((m) => ({ default: m.SystemStatusSection })),
 );
+const AppUpdatesSection = lazy(() =>
+  import('./sections/AppUpdatesSection').then((m) => ({ default: m.AppUpdatesSection })),
+);
 
 function sectionElement(section: string): ReactNode {
   switch (section) {
@@ -92,6 +95,8 @@ function sectionElement(section: string): ReactNode {
       return <DataPortabilitySection />;
     case 'status':
       return <SystemStatusSection />;
+    case 'app-updates':
+      return <AppUpdatesSection />;
     default:
       return null;
   }

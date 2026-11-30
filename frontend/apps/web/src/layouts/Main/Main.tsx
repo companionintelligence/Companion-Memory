@@ -7,6 +7,7 @@ import { AnimatedBackground } from '@/components/AnimatedBackground';
 import { AppErrorBoundary } from '@/components/AppErrorBoundary';
 import { AppToaster } from '@/components/AppToaster';
 import { DesktopAppClosedBanner } from '@/components/DesktopAppClosed/DesktopAppClosedBanner';
+import { DesktopUpdateReminder } from '@/components/DesktopUpdate/DesktopUpdateReminder';
 import { GettingStartedBanner } from '@/components/GettingStarted/GettingStartedBanner';
 import { MemoryContractStrip } from '@/components/MemoryContractStrip/MemoryContractStrip';
 import { MemorySignInEndedBanner } from '@/components/MemorySignInEnded/MemorySignInEndedBanner';
@@ -41,6 +42,7 @@ export function Main() {
             drawer (z-index 999999999) but cannot be hit — so a tap on it fell
             through to the drawer row beneath. Out here it stays tappable. */}
         <AppToaster />
+        <DesktopUpdateReminder />
         {/* Top padding is the status-bar tap target (see useStatusBarScrollToTop). */}
         <div className="flex h-[var(--vv-height,100dvh)] max-h-[var(--vv-height,100dvh)] flex-col pt-[var(--safe-area-top)]">
           <MobileTopBar />
@@ -98,6 +100,8 @@ export function Main() {
           placement did nothing. Same shape as the phone layout above, whose
           toaster is a sibling of its column for a related reason (inert). */}
       <AppToaster />
+      {/* Memory Desktop's update reminder and progress, raised as toasts. Nothing outside the desktop app. */}
+      <DesktopUpdateReminder />
       <div className="relative z-10 grid h-lvh min-h-0 grid-cols-[auto_1fr] grid-rows-[auto_1fr]">
         {/* Left-aligned so the mark stays put when the rail widens. Centering
             it here walks the logo to the middle of the expanded column. */}

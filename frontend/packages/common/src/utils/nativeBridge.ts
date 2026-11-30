@@ -1356,6 +1356,115 @@ export async function downloadDesktopRecommendedModel(): Promise<DesktopRecommen
   return tauriInvoke<DesktopRecommendedModel>('download_recommended_model_command');
 }
 
+/** What Memory Desktop is doing to update itself (`frontend/apps/desktop/src-tauri/src/updater`). */
+export type DesktopUpdatePhase = 'preparing' | 'images' | 'download' | 'verify' | 'install' | 'restart';
+
+/** A newer Memory Desktop, as `frontend/apps/desktop/src-tauri/src/app_update.rs` describes it. */
+export interface DesktopAvailableUpdate {
+  version: string;
+  /** The installer's size, when the release has one for this computer. */
+  appSize: number | null;
+  /** What the new server images come to for this computer's Docker, when the release says. */
+  serverSize: number | null;
+  imageCount: number;
+  /** False when the release has no installer this app can use here: then it is downloaded by hand. */
+  canInstall: boolean;
+  /** Installing asks for the computer's password (Linux packages, the Windows MSI). */
+  asksForPassword: boolean;
+  /** The GitHub release, for "What's new" and for downloading it by hand. */
+  releasePage: string;
+}
+
+/** An update that is running, or the one that failed last. */
+export interface DesktopUpdateProgress {
+  /** Empty until Memory Desktop has checked the release again. */
+  version: string;
+  phase: DesktopUpdatePhase;
+  doneBytes: number;
+  totalBytes: number | null;
+  /** Set when it failed. This version keeps running. */
+  error: string | null;
+}
+
+/** Everything Settings > App updates and the update reminder show. */
+export interface DesktopUpdateStatus {
+  currentVersion: string;
+  /** When the update feed last answered (RFC 3339). */
+  lastChecked: string | null;
+  checking: boolean;
+  checkError: string | null;
+  update: DesktopAvailableUpdate | null;
+  progress: DesktopUpdateProgress | null;
+  /** "Tell me when an update is ready". */
+  reminders: boolean;
+  /** Where every release can be downloaded by hand. */
+  releasesPage: string;
+}
+
+/** The DOM event Memory Desktop sends the page whenever its update status changes. */
+export const DESKTOP_UPDATE_EVENT = 'companion-desktop-update';
+
+/**
+ * Memory Desktop's update status, or null when there is none to ask for: not inside Memory Desktop,
+ * or a Memory Desktop from before it could update itself (the command is unknown to it, or not
+ * granted to this page). Asks nothing of the network.
+ */
+export async function getDesktopUpdate(): Promise<DesktopUpdateStatus | null> {
+  if (!isTauriPlatform()) {
+    return null;
+  }
+
+  try {
+    return await tauriInvoke<DesktopUpdateStatus>('get_desktop_update_command');
+  } catch {
+    return null;
+  }
+}
+
+/** Has Memory Desktop ask its update feed now. Resolves with what it found. */
+export async function checkDesktopUpdate(): Promise<DesktopUpdateStatus> {
+  return tauriInvoke<DesktopUpdateStatus>('check_desktop_update_command');
+}
+
+/**
+ * Starts the update to the newest version: Memory Desktop downloads the new Memory parts and the
+ * app, installs it and restarts. Resolves once it has started; follow it with
+ * {@link getDesktopUpdate}. Rejects with Memory Desktop's own message when it cannot start.
+ */
+export async function startDesktopUpdate(): Promise<DesktopUpdateStatus> {
+  return tauriInvoke<DesktopUpdateStatus>('start_desktop_update_command');
+}
+
+/** Turns "Tell me when an update is ready" on or off. Memory Desktop keeps it, for its tray too. */
+export async function setDesktopUpdateReminders(enabled: boolean): Promise<DesktopUpdateStatus> {
+  return tauriInvoke<DesktopUpdateStatus>('set_desktop_update_reminders_command', { enabled });
+}
+
+/**
+ * Calls `handler` each time Memory Desktop says its update status changed. `openSettings` is true
+ * when the person chose "Update to" in the tray, which asks the page to show Settings > App updates.
+ * Returns the unsubscribe. Outside Memory Desktop nothing ever arrives.
+ */
+export function onDesktopUpdate(
+  handler: (status: DesktopUpdateStatus, openSettings: boolean) => void,
+): () => void {
+  if (typeof window === 'undefined') {
+    return noop;
+  }
+
+  const listener = (event: Event) => {
+    const detail = (event as CustomEvent<{ status?: DesktopUpdateStatus; openSettings?: boolean }>).detail;
+
+    if (detail?.status) {
+      handler(detail.status, detail.openSettings === true);
+    }
+  };
+
+  window.addEventListener(DESKTOP_UPDATE_EVENT, listener);
+
+  return () => window.removeEventListener(DESKTOP_UPDATE_EVENT, listener);
+}
+
 /** Quit the native app (Android). No-op on web/iOS (iOS has no programmatic exit). */
 export async function exitApp(): Promise<void> {
   const app = plugins()?.App;
