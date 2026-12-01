@@ -3,6 +3,7 @@ import { Args, Float, ID, Info, Int, Mutation, Parent, Query, ResolveField, Reso
 import type { GraphQLResolveInfo } from 'graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
+import { HISTORY_SCOPE, READ_CAPABILITY, RequireCapability, RequireScopes } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { isUuidInput, quotedId } from '@ci/common/persistence';
 import { MaxArraySizePipe } from '@ci/common/pipes';
@@ -336,6 +337,8 @@ export class EventResolver {
     return entity ? EventType.toType(entity) : null;
   }
 
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => EventConnection)
   async events(
     @Context() context: RequestContext,
@@ -519,6 +522,8 @@ export class EventResolver {
     return this.eventService.getDistinctEventSources(serviceContext);
   }
 
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => EventType, { nullable: true })
   async event(
     @Context() context: RequestContext,

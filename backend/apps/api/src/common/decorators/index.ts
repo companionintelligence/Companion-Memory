@@ -7,6 +7,7 @@ export {
   MCP_SCOPE,
   CAPTURE_SCOPE,
   AGENT_JOBS_SCOPE,
+  HISTORY_SCOPE,
 } from './RequireScopes';
 export {
   API_KEY_CAPABILITIES,

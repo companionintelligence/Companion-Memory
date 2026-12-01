@@ -2,6 +2,7 @@ import { BadRequestException, UseGuards } from '@nestjs/common';
 import { Args, ID, Mutation, Parent, Query, ResolveField, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
+import { HISTORY_SCOPE, READ_CAPABILITY, RequireCapability, RequireScopes } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { FileService } from '@ci/domains/files';
 
@@ -96,6 +97,8 @@ export class FileResolver {
    * caller's. The web app calls it when an image or video fails on a cached link, instead of
    * re-running whatever query first handed the link out. See FileService.resignLinks.
    */
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => [String], { nullable: 'items' })
   async refreshMediaUrls(
     @Context() context: RequestContext,

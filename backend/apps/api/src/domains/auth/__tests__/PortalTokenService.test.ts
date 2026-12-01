@@ -5,6 +5,7 @@ const portalConfig = {
   jwksUri: 'https://hub.test/api/auth/jwks',
   audience: 'ci-server,ci-import-tools,ci-even',
   captureClients: 'ci-import-tools,ci-even',
+  deviceReadClients: '',
   serviceClients: '',
   applianceAudience: 'urn:ci:device:this-box',
 };
@@ -692,6 +693,91 @@ describe('PortalTokenService', () => {
         await expect(service.verifyAndProvision(TOKEN)).rejects.toThrow(MEMORY_SIGN_IN_REFUSED_MESSAGE);
       });
     });
+
+    /**
+     * Companion Compass, Scan and Avatar on a headset or a phone: signed in through the Portal's
+     * device grant, and addressed to the Memory the person picked (CI-Portal deviceAccessToken.ts).
+     * They read history and nothing else, whatever the address says.
+     */
+    describe("a device app's token (auth.portal.deviceReadClients)", () => {
+      const COMPASS = 'companion-unity-compass';
+      const HISTORY = {
+        user: OWNER,
+        limits: { scopes: ['history'], capability: 'read' },
+        credentialRoutes: false,
+        admin: false,
+      };
+      const addressedTo = (device: string) => ({
+        aud: [COMPASS, `urn:ci:device:${device}`],
+        azp: COMPASS,
+        ci_appliance_binding: 2,
+      });
+
+      beforeEach(() => {
+        portalConfig.audience = `ci-server,ci-import-tools,ci-even,${COMPASS}`;
+        portalConfig.deviceReadClients = COMPASS;
+      });
+
+      it('reads history, and only history, when addressed to this appliance', async () => {
+        signedInAs(addressedTo('this-box'));
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(HISTORY);
+      });
+
+      it('never gets the full authority an addressed token of another client would', async () => {
+        signedInAs(addressedTo('this-box'));
+
+        const principal = await service.verifyAndProvision(TOKEN);
+
+        expect(principal?.limits).not.toBeNull();
+        expect(principal?.credentialRoutes).toBe(false);
+        expect(principal?.admin).toBe(false);
+        expect(principal?.mintsCaptureKeys).toBeUndefined();
+      });
+
+      it.each([
+        ['addressed to no appliance, stamped', { aud: COMPASS, azp: COMPASS, ci_appliance_binding: 2 }],
+        ['addressed to no appliance, unstamped', { aud: COMPASS, azp: COMPASS }],
+        ['addressed to a different appliance', addressedTo('other-box')],
+      ])('is refused %s, without looking anyone up', async (_label, claims) => {
+        signedInAs(claims);
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+        expect(federatedIdentityService.findUserId).not.toHaveBeenCalled();
+        expect(userService.findAccountByEmail).not.toHaveBeenCalled();
+      });
+
+      it("reads history at a self-hosted Memory the person added, and is refused at someone else's", async () => {
+        const DEVICE_ID = 'sh-0193f2a0-1111-7222-8333-944455556677';
+
+        portalConfig.applianceAudience = '';
+        registrations.isRegistered.mockImplementation(async (ids: string[]) => ids.includes(DEVICE_ID));
+        registrations.isRegisteredBy.mockImplementation(
+          async (who: string, ids: string[]) => who === 'u-owner' && ids.includes(DEVICE_ID),
+        );
+        signedInAs(addressedTo(DEVICE_ID));
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(HISTORY);
+
+        registrations.isRegisteredBy.mockResolvedValue(false);
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+      });
+
+      it('is decided as a device app before the capture list', async () => {
+        portalConfig.captureClients = `ci-import-tools,ci-even,${COMPASS}`;
+        signedInAs(addressedTo('this-box'));
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(HISTORY);
+      });
+
+      it('is refused outright when this Memory does not accept the client', async () => {
+        portalConfig.audience = 'ci-server,ci-import-tools,ci-even';
+        signedInAs(addressedTo('this-box'));
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+      });
+    });
   });
 
   describe('verifyClaims', () => {
@@ -751,6 +837,19 @@ describe('PortalTokenService', () => {
 // there that writes to a Memory must be accepted here or it can authenticate
 // but not write. The exception is ci-hub, whose tokens no Memory accepts.
 describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
+  it('ships the three device apps as device read clients, and none of them as a capture client', () => {
+    const raw = readFileSync(resolvePath(__dirname, '../../../../config/default.json'), 'utf8');
+    const { portal } = (
+      JSON.parse(raw) as { auth: { portal: { captureClients: string; deviceReadClients: string } } }
+    ).auth;
+    const deviceRead = portal.deviceReadClients.split(',');
+
+    expect(deviceRead.sort()).toEqual(
+      ['companion-unity-avatar', 'companion-unity-compass', 'companion-unity-scan'].sort(),
+    );
+    expect(portal.captureClients.split(',').filter((client) => deviceRead.includes(client))).toEqual([]);
+  });
+
   it('accepts every first-party client that CI-Portal can issue tokens for', () => {
     // Read rather than import: the api workspace's tsconfig has no
     // resolveJsonModule, so a JSON import passes jest (swc) but fails typecheck.
@@ -770,6 +869,11 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
     expect(audiences).toContain('companion-atlas');
     // Companion Scan Quest, the Quest 3 room scanner. A capture client, so its tokens are capture-only here.
     expect(audiences).toContain('ci-meta');
+    // Companion's apps for headsets and phones, signed in with the Portal's device grant. Device
+    // read clients, so their tokens read history here, and only when addressed to this Memory.
+    expect(audiences).toEqual(
+      expect.arrayContaining(['companion-unity-compass', 'companion-unity-scan', 'companion-unity-avatar']),
+    );
 
     expect(new Set(audiences).size).toBe(audiences.length);
     expect(audiences.every((a) => a.length > 0)).toBe(true);

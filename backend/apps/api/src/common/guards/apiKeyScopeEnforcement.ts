@@ -6,6 +6,7 @@ import type { Request } from 'express';
 import {
   type ApiKeyCapability,
   FULL_CAPABILITY,
+  HISTORY_SCOPE,
   READ_CAPABILITY,
   REQUIRE_CAPABILITY_KEY,
   REQUIRE_SCOPES_KEY,
@@ -13,6 +14,8 @@ import {
   capabilitySatisfies,
   coerceApiKeyCapability,
 } from '@ci/common/decorators';
+
+import { enforceHistoryScope } from './historyScope';
 
 /**
  * Request augmentation set by {@link ApiKeyStrategy} once an api-key has been
@@ -109,6 +112,9 @@ export function isScopeLimitedApiKey(request: ApiKeyScopedRequest): boolean {
  *   carry every required scope, else 403. A scoped key on an un-annotated route
  *   is denied (this is what confines e.g. a memory-scoped chat-agent key to the
  *   memory endpoints and off `/graphql`, `/files`, `/v1`, …).
+ * - a `history` principal (a device app's Portal token) that reaches a GraphQL root field this
+ *   way is also held, at every depth of the request, to the fields `historyScope.ts` lists, since
+ *   the field resolvers under a root field run no guard.
  */
 export function enforceApiKeyScopes(
   reflector: Reflector,
@@ -138,6 +144,10 @@ export function enforceApiKeyScopes(
 
   if (missing.length > 0) {
     throw new ForbiddenException(`API key is missing required scope(s): ${missing.join(', ')}`);
+  }
+
+  if (scopes.includes(HISTORY_SCOPE)) {
+    enforceHistoryScope(context);
   }
 }
 

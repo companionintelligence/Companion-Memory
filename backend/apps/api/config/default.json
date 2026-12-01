@@ -86,11 +86,12 @@
       "enabled": true,
       "issuer": "https://hub.ci.computer",
       "jwksUri": "https://hub.ci.computer/api/auth/jwks",
-      "audience": "ci-server,ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta",
+      "audience": "ci-server,ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta,companion-unity-compass,companion-unity-scan,companion-unity-avatar",
       "pushRelayUrl": "",
       "serviceClients": "",
       "applianceAudience": "",
-      "captureClients": "ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta"
+      "captureClients": "ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta",
+      "deviceReadClients": "companion-unity-compass,companion-unity-scan,companion-unity-avatar"
     },
     "hubForwardAuth": {
       "enabled": false,

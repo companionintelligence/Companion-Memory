@@ -3,6 +3,7 @@ import { Args, Float, ID, Info, Int, Mutation, Parent, Query, Resolver, ResolveF
 import type { GraphQLResolveInfo } from 'graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
+import { HISTORY_SCOPE, READ_CAPABILITY, RequireCapability, RequireScopes } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { MaxArraySizePipe } from '@ci/common/pipes';
 import {
@@ -406,6 +407,8 @@ export class PlaceResolver {
     };
   }
 
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => PlaceConnection)
   async places(
     @Context() context: RequestContext,
@@ -449,6 +452,8 @@ export class PlaceResolver {
     };
   }
 
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => PlaceType, { nullable: true })
   async place(
     @Context() context: RequestContext,
@@ -467,6 +472,8 @@ export class PlaceResolver {
    * Places within radiusMeters of a point, nearest first — runs on the
    * location_point GIST index (issue #1811 GIS lookups).
    */
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => [PlaceNearType])
   async placesNear(
     @Context() context: RequestContext,
@@ -496,6 +503,8 @@ export class PlaceResolver {
    * that carry a boundary can match; a place known as a bare point is not a
    * container.
    */
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => [PlaceType])
   async placesContaining(
     @Context() context: RequestContext,

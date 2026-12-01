@@ -4,9 +4,11 @@ import { createRemoteJWKSet, decodeProtectedHeader, jwtVerify, type JWTPayload }
 import { SYSTEM_USER } from '@ci/common/context';
 import {
   CAPTURE_SCOPE,
+  HISTORY_SCOPE,
   INTENTS_SCOPE,
   MCP_SCOPE,
   MEMORY_SCOPE,
+  READ_CAPABILITY,
   WRITE_CAPABILITY,
 } from '@ci/common/decorators';
 import type { PortalPrincipal, PortalTokenVerifier } from '@ci/common/guards/PortalTokenVerifier';
@@ -101,6 +103,19 @@ const CAPTURE_ONLY = {
 const CAPTURE_ADDRESSED_HERE = {
   ...CAPTURE_ONLY,
   mintsCaptureKeys: true,
+} as const satisfies Omit<PortalPrincipal, 'user'>;
+
+/**
+ * A device app's token addressed to this appliance (`auth.portal.deviceReadClients`): Companion
+ * Compass, Scan or Avatar on a headset or a phone, signed in through the Portal's device grant for
+ * the Memory the person picked. It reads history, places, the location trail and photos, at `read`
+ * (the `history` scope, held to `historyScope.ts` in GraphQL), and nothing else: never the
+ * credential or admin routes, never a key of its own. Being addressed here never gives it more.
+ */
+const DEVICE_READ_ADDRESSED_HERE = {
+  limits: { scopes: [HISTORY_SCOPE], capability: READ_CAPABILITY },
+  credentialRoutes: false,
+  admin: false,
 } as const satisfies Omit<PortalPrincipal, 'user'>;
 
 /** The user's full authority, as a session has it. Only for a token addressed to this appliance. */
@@ -239,6 +254,14 @@ export class PortalTokenService implements PortalTokenVerifier {
   }
 
   /**
+   * Clients that are device apps reading the person's history (`auth.portal.deviceReadClients`):
+   * the `history` scope, read, and only when addressed to this appliance.
+   */
+  private deviceReadClients(): string[] {
+    return parseClientIds(config.auth.portal.deviceReadClients);
+  }
+
+  /**
    * Who a verified token was issued to and whether it is addressed to this appliance, or null when
    * it must be refused: it names another appliance, or its client cannot be told.
    *
@@ -281,6 +304,8 @@ export class PortalTokenService implements PortalTokenVerifier {
    *
    * | token                                                             | authority                    |
    * |-------------------------------------------------------------------|------------------------------|
+   * | issued to a device read client, addressed to this appliance       | history scope, read          |
+   * | issued to a device read client, addressed to no appliance         | refused                      |
    * | issued to a capture client                                        | capture scope, write         |
    * | the same, addressed to this appliance                             | and may mint a capture key   |
    * | addressed to this appliance                                       | full                         |
@@ -309,9 +334,26 @@ export class PortalTokenService implements PortalTokenVerifier {
    * Confining it to the capture scope still let that Hub add captures, upload files and register
    * devices in the person's own Memory for the token's lifetime. A client whose tokens are meant to
    * record captures here is listed in `auth.portal.captureClients` instead.
+   *
+   * A device read client (`auth.portal.deviceReadClients`) is decided first, and its token is
+   * never more than {@link DEVICE_READ_ADDRESSED_HERE}: the Portal addresses it to the one Memory
+   * the person picked when they approved the device, and the app on the headset only shows history.
+   * Unaddressed, it is refused whatever the stamp says: no Portal from before addressing issued one.
    */
   private authorityFor(address: TokenAddress, payload: JWTPayload): Omit<PortalPrincipal, 'user'> | null {
     const addressedHere = address.toThisAppliance || address.selfHostedIds.length > 0;
+
+    if (this.deviceReadClients().includes(address.client)) {
+      if (addressedHere) {
+        return DEVICE_READ_ADDRESSED_HERE;
+      }
+
+      this.logger.debug('Portal token refused: a device app token addressed to no appliance', {
+        client: address.client,
+      });
+
+      return null;
+    }
 
     if (this.captureClients().includes(address.client)) {
       return addressedHere ? CAPTURE_ADDRESSED_HERE : CAPTURE_ONLY;

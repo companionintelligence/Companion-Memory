@@ -2,6 +2,7 @@ import { UseGuards } from '@nestjs/common';
 import { Args, Mutation, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
+import { HISTORY_SCOPE, READ_CAPABILITY, RequireCapability, RequireScopes } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { isGeocodingConfigured } from '@ci/configuration';
 import { DailyMetricsService } from '@ci/domains/daily-metrics';
@@ -32,6 +33,8 @@ export class KnownPlacesResolver {
   ) {}
 
   /** The user's confirmed known places (LIVES_IN/WORKS_AT/VISITED), optionally filtered by kind. */
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => [KnownPlaceType])
   async knownPlaces(
     @Context() context: RequestContext,
