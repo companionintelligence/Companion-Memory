@@ -1,6 +1,12 @@
 import { useQuery } from '@apollo/client/react';
-import { setApiBaseUrl } from '@ci/common';
-import { renderHook } from '@testing-library/react';
+import {
+  refreshDeviceAccessToken,
+  setApiBaseUrl,
+  startDeviceAccessTokens,
+  stopDeviceAccessTokens,
+  type DeviceAccessTokenResult,
+} from '@ci/common';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { graphQLFailure, httpFailure, transportFailure } from '@/test/apolloErrors';
@@ -36,7 +42,10 @@ beforeEach(() => {
   h.authToken = 'tok';
 });
 
-afterEach(() => mockedUseQuery.mockReset());
+afterEach(() => {
+  mockedUseQuery.mockReset();
+  stopDeviceAccessTokens();
+});
 
 describe('useCurrentUser', () => {
   it('returns the current user from the query', () => {
@@ -66,6 +75,49 @@ describe('useCurrentUser', () => {
     const options = mockedUseQuery.mock.calls.at(-1)?.[1] as { skip: boolean };
     expect(options.skip).toBe(true);
     expect(result.current.user).toBeNull();
+  });
+
+  // A Memory from before tokens: the key is stored but nothing can be sent with it, and a Hub
+  // answers a request without a credential with its sign-in page.
+  it('skips the profile while the key cannot be traded for tokens, and asks once it can', async () => {
+    const legacy: DeviceAccessTokenResult = {
+      status: 'legacy',
+      outdated: 'memory',
+      token: null,
+      expiresAt: null,
+      keyId: 'key-1',
+      ownerStamp: null,
+    };
+    const answers = [
+      legacy,
+      {
+        ...legacy,
+        status: 'ok' as const,
+        outdated: undefined,
+        token: 'tok-1',
+        expiresAt: Date.now() + 600_000,
+      },
+    ];
+    await startDeviceAccessTokens(async () => answers.shift() ?? legacy);
+    mockedUseQuery.mockReturnValue({
+      data: undefined,
+      loading: false,
+      error: undefined,
+    } as unknown as ReturnType<typeof useQuery>);
+
+    const { result } = renderHook(() => useCurrentUser());
+
+    const before = mockedUseQuery.mock.calls.at(-1)?.[1] as { skip: boolean };
+    expect(before.skip).toBe(true);
+    expect(result.current.loading).toBe(false);
+
+    // Memory was updated and "Check again" asked for a token.
+    await act(async () => {
+      await refreshDeviceAccessToken(null);
+    });
+
+    const after = mockedUseQuery.mock.calls.at(-1)?.[1] as { skip: boolean };
+    expect(after.skip).toBe(false);
   });
 
   it('gives the profile query a deadline, so a Memory that never answers still ends in an error', () => {

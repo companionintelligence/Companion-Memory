@@ -1,5 +1,6 @@
+import { type DeviceAccessTokenResult, startDeviceAccessTokens, stopDeviceAccessTokens } from '@ci/common';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DeviceConnectPage } from './DeviceConnectPage';
 import {
@@ -93,6 +94,8 @@ const h = vi.hoisted(() => ({
   resumePendingOidcLogin: vi.fn(async (): Promise<import('./oidc').ResumedOidcLogin | null> => null),
   completePortalMemoryConnect: vi.fn(async () => false),
   completeMemoryPasswordConnect: vi.fn(async () => false),
+  logout: vi.fn(async (): Promise<void> => {}),
+  refetch: vi.fn(async () => ({})),
   authenticated: false,
   signInEnded: false,
   profileUser: undefined as { id: string; onboarded: boolean } | null | undefined,
@@ -123,6 +126,7 @@ vi.mock('@/hooks', () => ({
     {
       completePortalMemoryConnect: h.completePortalMemoryConnect,
       completeMemoryPasswordConnect: h.completeMemoryPasswordConnect,
+      logout: h.logout,
     },
   ],
   useCurrentUser: () => ({
@@ -130,7 +134,7 @@ vi.mock('@/hooks', () => ({
       h.profileUser !== undefined ? h.profileUser : h.authenticated ? { id: 'u1', onboarded: true } : null,
     loading: h.profileLoading,
     error: h.profileError,
-    refetch: vi.fn(async () => ({})),
+    refetch: h.refetch,
   }),
 }));
 
@@ -198,6 +202,11 @@ beforeEach(() => {
   h.completePortalMemoryConnect.mockResolvedValue(false);
   h.completeMemoryPasswordConnect.mockReset();
   h.completeMemoryPasswordConnect.mockResolvedValue(false);
+  h.logout.mockReset();
+  h.logout.mockResolvedValue(undefined);
+  h.refetch.mockReset();
+  h.refetch.mockResolvedValue({});
+  stopDeviceAccessTokens();
   h.authenticated = false;
   h.signInEnded = false;
   h.profileUser = undefined;
@@ -209,6 +218,21 @@ beforeEach(() => {
   localStorage.removeItem('ci.deviceConnect.portalAuth');
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })));
 });
+
+afterEach(() => {
+  // Drops the recheck timer a `legacy` answer schedules.
+  stopDeviceAccessTokens();
+});
+
+/** What the native side answers for a key whose Memory has no `/keys/access-token` (before 2026-11-27). */
+const MEMORY_TOO_OLD: DeviceAccessTokenResult = {
+  status: 'legacy',
+  outdated: 'memory',
+  token: null,
+  expiresAt: null,
+  keyId: 'key-1',
+  ownerStamp: null,
+};
 
 /** An older Portal: no by-code route, so the code is exchanged at once and listed with the access token. */
 function olderPortal(tokens: OidcTokens, servers: MemoryServerDevice[]) {
@@ -556,6 +580,32 @@ describe('DeviceConnectPage', () => {
       expect(h.signInWithPortalOidc).toHaveBeenCalledTimes(1);
       expect(h.completePortalMemoryConnect).toHaveBeenCalledTimes(1);
       expect(h.persistApiBaseUrl).toHaveBeenCalledWith('https://memory.example.com');
+    });
+
+    // The key is stored, but Memory has nothing to trade it for, so requests go out with no
+    // credential. A Hub answers those with its sign-in page, which the page used to wait for as the
+    // profile and then report as "Unexpected token '<'".
+    it('says the picked Memory Server needs an update when it is too old to hand out tokens', async () => {
+      h.completePortalMemoryConnect.mockImplementation(async () => {
+        await startDeviceAccessTokens(async () => MEMORY_TOO_OLD);
+
+        return true;
+      });
+      await signInAndList();
+      h.exchangePortalSignIn.mockResolvedValueOnce(PICK_TOKENS);
+
+      await tapHome();
+
+      expect(await screen.findByTestId('device-app-outdated')).toHaveTextContent(
+        'Memory Server needs an update',
+      );
+      expect(h.refetch).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('connect-signin-error')).not.toBeInTheDocument();
+      expect(screen.queryByText('Finishing sign-in…')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('device-app-outdated-sign-out'));
+
+      expect(h.logout).toHaveBeenCalledTimes(1);
     });
 
     it('sends nothing when the id_token is not addressed to the picked Memory, and asks for a new sign-in', async () => {
@@ -939,6 +989,17 @@ describe('DeviceConnectPage', () => {
         'Could not load your profile.',
       );
       expect(screen.getByTestId('oidc-login-btn')).toBeInTheDocument();
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('says what to update, not Log in, when the new key cannot be traded for tokens', async () => {
+      await startDeviceAccessTokens(async () => MEMORY_TOO_OLD);
+      h.authenticated = true;
+      h.profileUser = null;
+      render(<DeviceConnectPage />);
+
+      expect(screen.getByTestId('device-app-outdated')).toBeInTheDocument();
+      expect(screen.queryByTestId('oidc-login-btn')).not.toBeInTheDocument();
       expect(navigate).not.toHaveBeenCalled();
     });
 

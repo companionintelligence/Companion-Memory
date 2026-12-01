@@ -1,15 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import {
+  deviceAppOutdated,
   isIosPlatform,
   LoadingPage,
   needsNativeCloudConnect,
   persistApiBaseUrl,
   resolveHttpOrigin,
+  subscribeApiKey,
 } from '@ci/common';
 import { Button, Card, LoadingButton } from '@ci/shadcn';
 import { useNavigate } from 'react-router-dom';
 
+import { DeviceAppOutdated } from '@/components/DeviceAppOutdated';
 import { ThemeToggle } from '@/components/ThemePicker';
 import { useAuth, useCurrentUser } from '@/hooks';
 import { BrainMark, CONNECT_MARK_SIZE, Reveal, SplashShell } from '@/pages/SplashPage/SplashChrome';
@@ -71,6 +74,9 @@ export function DeviceConnectPage() {
   const navigate = useNavigate();
   const [{ authenticated, initializing, signInEnded }, { completePortalMemoryConnect }] = useAuth();
   const { user, loading: userLoading, error: userError, refetch } = useCurrentUser();
+  // The picked Memory took the sign-in, but it (or this app) is too old to trade the key for the
+  // tokens requests carry. Nothing can load from it until it is updated.
+  const outdated = useSyncExternalStore(subscribeApiKey, deviceAppOutdated, deviceAppOutdated);
 
   // Do not leave this page until Memory has accepted the minted key and `me`
   // resolved. Navigating to `/` earlier makes RedirectKnownUser treat a missing
@@ -507,6 +513,14 @@ export function DeviceConnectPage() {
       // only — a leftover origin with no key used to skip cloud-connect.
       await completePortalMemoryConnect(bearer, origin);
       persistApiBaseUrl(origin);
+
+      // No profile is coming: there is nothing to ask for it with. The page says what to update.
+      if (deviceAppOutdated()) {
+        setConnectingId(null);
+
+        return;
+      }
+
       setAwaitingProfile(true);
       void refetch();
     } catch (err) {
@@ -545,6 +559,11 @@ export function DeviceConnectPage() {
     void handleConnect(resumedPick.device, resumedPick.signIn);
     // handleConnect is rebuilt every render; this runs once per resumed pick.
   }, [resumedPick]);
+
+  // Ahead of "Finishing sign-in…": the profile it waits for never loads without a credential.
+  if (outdated) {
+    return <DeviceAppOutdated outdated={outdated} />;
+  }
 
   if (finishingSignIn) {
     return <LoadingPage message="Finishing sign-in…" />;
