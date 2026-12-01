@@ -126,7 +126,10 @@ which server it was built from. A re-cut such as 2026.11.17.1 ships apps
 numbered 2026.11.17, because Apple allows three numbers at most; its desktop
 Release is still tagged `desktop-v2026.11.17.1`. Windows installers can't hold
 2026 (MSI caps the first two numbers at 255), so the MSI version is 26.11.17,
-or 26.11.17.1 for that re-cut. Phone build numbers are the minutes since
+or 26.11.17.1 for that re-cut. The re-cut's Linux packages carry it too: its
+.deb says 2026.11.17.1 (`scripts/release/deb-set-version.sh` rewrites the one
+Tauri built) and its .rpm is 2026.11.17-2, the second build of 2026.11.17. The
+installer file names keep Tauri's three numbers. Phone build numbers are the minutes since
 2026-01-01 UTC. The stores never take a lower version, so the move from the
 old 0.1.x desktop and 1.0.x phone numbers can't be undone.
 `scripts/release/release-plan.mjs` holds these rules and

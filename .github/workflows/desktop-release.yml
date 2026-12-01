@@ -44,7 +44,10 @@
 # turns version_name into what each installer accepts, through
 # scripts/release/release-plan.mjs: Tauri gets at most three numbers
 # (2026.11.17.1 builds as 2026.11.17), and the Windows MSI, which caps the
-# first two numbers at 255, gets 26.11.17 (26.11.17.1 for that re-cut).
+# first two numbers at 255, gets 26.11.17 (26.11.17.1 for that re-cut). A
+# re-cut's Linux packages carry it too: the .deb says 2026.11.17.1
+# (scripts/release/deb-set-version.sh rewrites what Tauri built) and the .rpm
+# is 2026.11.17-2, its second build. Installer file names stay Tauri's.
 # Older desktop-v0.1.x tags keep working unchanged.
 #
 # The SERVER images the bundled compose file pulls are resolved ONCE, in the
@@ -329,6 +332,8 @@ jobs:
       name: ${{ steps.v.outputs.name }}
       tag: ${{ steps.v.outputs.tag }}
       windows_version: ${{ steps.v.outputs.windows_version }}
+      deb_version: ${{ steps.v.outputs.deb_version }}
+      rpm_release: ${{ steps.v.outputs.rpm_release }}
       server_image_tag: ${{ steps.image.outputs.tag }}
       build_date: ${{ steps.stamp.outputs.build_date }}
       update_feed: ${{ steps.stamp.outputs.update_feed }}
@@ -349,7 +354,8 @@ jobs:
           node-version: '22'
 
       # name: what Tauri builds with; tag: the Release's tag; windows_version:
-      # the MSI version when `name` doesn't fit one (empty otherwise). See the
+      # the MSI version when `name` doesn't fit one (empty otherwise);
+      # deb_version and rpm_release: the Linux packages' versions. See the
       # Version section of this file's header.
       - id: v
         env:
@@ -929,9 +935,43 @@ jobs:
           CI_MEMORY_ENVIRONMENT: ${{ needs.version.outputs.update_feed }}
           CI_MEMORY_BUILD_VERSION: ${{ needs.version.outputs.version }}
           CI_MEMORY_BUILD_DATE: ${{ needs.version.outputs.build_date }}
+          # 1 for a release, 2 for its first re-cut: release-plan.mjs's linuxPackage.
+          RPM_RELEASE: ${{ needs.version.outputs.rpm_release }}
         run: |
+          set -euo pipefail
+          if [[ ! "${RPM_RELEASE}" =~ ^[0-9]+$ ]]; then
+            echo "::error::The version job gave no usable rpm_release (got '${RPM_RELEASE}')."
+            exit 1
+          fi
           yarn tauri build --target x86_64-unknown-linux-gnu \
-            -c '{"bundle":{"createUpdaterArtifacts":false}}' -b deb,rpm
+            -c "{\"bundle\":{\"createUpdaterArtifacts\":false,\"linux\":{\"rpm\":{\"release\":\"${RPM_RELEASE}\"}}}}" \
+            -b deb,rpm
+          # Tauri names the .rpm by its release. If a Tauri upgrade stops reading the override, a
+          # re-cut would ship release 1 again, the same package as the release it replaces.
+          shopt -s nullglob
+          rpms=(src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/rpm/*-"${RPM_RELEASE}".x86_64.rpm)
+          if [ "${#rpms[@]}" -ne 1 ]; then
+            echo "::error::Expected one .rpm of release ${RPM_RELEASE} from the build, found ${#rpms[@]}."
+            exit 1
+          fi
+
+      # Tauri builds the .deb with at most three numbers, so a re-cut's says the
+      # version of the release it replaces and dpkg can't tell them apart. This
+      # rewrites it to the full number (2026.11.17.1), before anything is
+      # uploaded, hashed or listed in the update manifest.
+      - name: Give a re-cut's .deb its full version
+        if: needs.version.outputs.deb_version != needs.version.outputs.name
+        env:
+          DEB_VERSION: ${{ needs.version.outputs.deb_version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(frontend/apps/desktop/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::Expected one .deb from the build, found ${#debs[@]}."
+            exit 1
+          fi
+          scripts/release/deb-set-version.sh "${debs[0]}" "${DEB_VERSION}"
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v7

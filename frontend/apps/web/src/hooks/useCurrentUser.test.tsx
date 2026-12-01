@@ -1,6 +1,6 @@
 import { useQuery } from '@apollo/client/react';
 import {
-  refreshDeviceAccessToken,
+  checkDeviceAccessTokenNow,
   setApiBaseUrl,
   startDeviceAccessTokens,
   stopDeviceAccessTokens,
@@ -113,7 +113,7 @@ describe('useCurrentUser', () => {
 
     // Memory was updated and "Check again" asked for a token.
     await act(async () => {
-      await refreshDeviceAccessToken(null);
+      await checkDeviceAccessTokenNow();
     });
 
     const after = mockedUseQuery.mock.calls.at(-1)?.[1] as { skip: boolean };
