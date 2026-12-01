@@ -7,6 +7,7 @@ import {
   decidePhones,
   desktopPlan,
   lastPhoneTag,
+  linuxPackage,
   PHONE_PATHS,
   phonesPlan,
   windowsVersion,
@@ -33,19 +34,34 @@ test('desktop plan: Tauri version, release tag and Windows version', () => {
     name: '2026.11.17',
     tag: 'desktop-v2026.11.17.1',
     windows_version: '26.11.17.1',
+    deb_version: '2026.11.17.1',
+    rpm_release: '2',
   });
   assert.deepEqual(desktopPlan('0.1.11'), {
     version: '0.1.11',
     name: '0.1.11',
     tag: 'desktop-v0.1.11',
     windows_version: '',
+    deb_version: '0.1.11',
+    rpm_release: '1',
   });
   assert.deepEqual(desktopPlan('0.2.0-beta'), {
     version: '0.2.0-beta',
     name: '0.2.0-beta',
     tag: 'desktop-v0.2.0-beta',
     windows_version: '',
+    deb_version: '0.2.0-beta',
+    rpm_release: '1',
   });
+});
+
+test("Linux packages: a re-cut's .deb takes the full number and its .rpm counts builds", () => {
+  assert.deepEqual(linuxPackage('v2026.11.17'), { deb_version: '2026.11.17', rpm_release: '1' });
+  assert.deepEqual(linuxPackage('2026.11.17.1'), { deb_version: '2026.11.17.1', rpm_release: '2' });
+  assert.deepEqual(linuxPackage('2026.11.17.3'), { deb_version: '2026.11.17.3', rpm_release: '4' });
+  // As Tauri builds an ordinary release, so nothing about it changes.
+  assert.deepEqual(linuxPackage('2026.11'), { deb_version: '2026.11.0', rpm_release: '1' });
+  assert.deepEqual(linuxPackage('0.2.0-beta'), { deb_version: '0.2.0-beta', rpm_release: '1' });
 });
 
 test('last phone tag ignores the old numbering and newer releases', () => {
