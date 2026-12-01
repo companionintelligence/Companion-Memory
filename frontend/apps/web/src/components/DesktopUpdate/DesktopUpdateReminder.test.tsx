@@ -1,10 +1,17 @@
 import type { DesktopUpdateStatus } from '@ci/common';
 import { toast, Toaster } from '@ci/shadcn';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, type Location } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DesktopUpdateReminder, PROGRESS_TOAST_ID, REMINDED_VERSION_KEY } from './DesktopUpdateReminder';
+import { ForegroundLocationProvider } from '@/hooks/useForegroundLocation';
+
+import {
+  DesktopUpdateReminder,
+  PROGRESS_TOAST_ID,
+  REMINDED_VERSION_KEY,
+  REMINDER_TOAST_ID,
+} from './DesktopUpdateReminder';
 
 vi.mock('@ci/common', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ci/common')>()),
@@ -60,6 +67,20 @@ function renderAt(path = '/home') {
         <Route path="*" element={<Where />} />
       </Routes>
     </MemoryRouter>,
+  );
+}
+
+/** Shaped like App: Settings opens over the page. That page keeps its own location. */
+function ModalApp() {
+  const location = useLocation();
+  const background = (location.state as { backgroundLocation?: Location } | null)?.backgroundLocation;
+
+  return (
+    <ForegroundLocationProvider location={location}>
+      <Routes location={background ?? location}>
+        <Route path="*" element={<DesktopUpdateReminder />} />
+      </Routes>
+    </ForegroundLocationProvider>
   );
 }
 
@@ -237,6 +258,82 @@ describe('DesktopUpdateReminder', () => {
     }
 
     expect(window.localStorage.getItem(REMINDED_VERSION_KEY)).toBeNull();
+  });
+
+  it('takes the reminder away when Settings > App updates opens', async () => {
+    installDesktop(async () => status());
+    renderAt('/home');
+    await screen.findByTestId('desktop-update-reminder');
+
+    // The tray's Update to is one way there; the sidebar is another.
+    send(status(), true);
+
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/app-updates'));
+    await waitFor(() => expect(screen.queryByTestId('desktop-update-reminder')).not.toBeInTheDocument());
+  });
+
+  // As in the app: the page behind Settings is routed with its own location, so useLocation() there never said
+  // App updates was open.
+  it('takes the reminder away when Settings > App updates opens over the page', async () => {
+    installDesktop(async () => status());
+    render(
+      <MemoryRouter initialEntries={['/home']}>
+        <Toaster />
+        <ModalApp />
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('desktop-update-reminder');
+
+    // The tray's Update to opens Settings > App updates over /home.
+    send(status(), true);
+
+    await waitFor(() => expect(screen.queryByTestId('desktop-update-reminder')).not.toBeInTheDocument());
+  });
+
+  it('takes the reminder away once a later check no longer offers the update', async () => {
+    installDesktop(async () => status());
+    renderAt('/home');
+    await screen.findByTestId('desktop-update-reminder');
+
+    send(
+      status({
+        update: null,
+        checkError:
+          'The release manifest is not signed by Companion Intelligence, so the update was refused.',
+      }),
+    );
+
+    await waitFor(() => expect(screen.queryByTestId('desktop-update-reminder')).not.toBeInTheDocument());
+  });
+
+  it('takes away a reminder raised before the layout mounted it again', async () => {
+    installDesktop(async () => status());
+    const { unmount } = renderAt('/home');
+    await screen.findByTestId('desktop-update-reminder');
+
+    // The window crossed the phone width: Main swaps trees. The toast stays in sonner's store.
+    unmount();
+    renderAt('/home');
+    await screen.findByTestId('desktop-update-reminder');
+
+    send(status({ update: null, checkError: 'offline' }));
+
+    await waitFor(() => expect(screen.queryByTestId('desktop-update-reminder')).not.toBeInTheDocument());
+  });
+
+  it('takes away only a reminder it showed', async () => {
+    const dismiss = vi.spyOn(toast, 'dismiss');
+
+    try {
+      const invoke = installDesktop(async () => status({ reminders: false }));
+      renderAt('/home');
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('get_desktop_update_command', undefined));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(dismiss).not.toHaveBeenCalledWith(REMINDER_TOAST_ID);
+    } finally {
+      dismiss.mockRestore();
+    }
   });
 
   it("opens Settings > App updates when the tray's Update to asks", async () => {

@@ -47,6 +47,7 @@ import {
   useStatusBarScrollToTop,
 } from '@/hooks';
 import { DateTimeFormatProvider } from '@/hooks/useDateTimeFormat';
+import { ForegroundLocationProvider } from '@/hooks/useForegroundLocation';
 import { Centered as CenteredLayout, Main as MainLayout } from '@/layouts';
 import { CHAT_BASE, chatThreadPath } from '@/pages/ChatPage/chatPaths';
 import DesktopSignInPage from '@/pages/DesktopSignInPage';
@@ -273,7 +274,8 @@ function AppRoutes() {
   }, [location.pathname, navigate]);
 
   return (
-    <>
+    // The page behind an open Settings is routed with its own location; this says where the app really is.
+    <ForegroundLocationProvider location={location}>
       <WidgetDeepLinkRouter />
       <Routes location={backgroundLocation ?? location}>
         <Route
@@ -957,7 +959,7 @@ function AppRoutes() {
           />
         </Routes>
       )}
-    </>
+    </ForegroundLocationProvider>
   );
 }
 

@@ -90,6 +90,11 @@ struct State {
     /// How many updates have started. A check that began before the latest one must not clear
     /// that update's failure.
     update_runs: u64,
+    /// How many checks have started, an update's own included. Numbers them, so an answer that
+    /// comes back after a later check's doesn't replace it.
+    checks_started: u64,
+    /// The number of the check whose answer `check` and `check_error` hold.
+    answered_check: u64,
     check_error: Option<String>,
     check: Option<UpdateCheck>,
     /// The server images' size for this computer's Docker, worked out at the check.
@@ -246,9 +251,13 @@ pub(crate) fn check_now(app: &AppHandle) -> DesktopUpdateStatus {
     if updater::update_in_progress() {
         return update.status();
     }
-    let runs_before = update.with_state(|state| {
+    let started = update.with_state(|state| {
         state.checks_running += 1;
-        state.update_runs
+        state.checks_started += 1;
+        CheckStart {
+            number: state.checks_started,
+            update_runs: state.update_runs,
+        }
     });
     publish(app, false);
 
@@ -258,30 +267,62 @@ pub(crate) fn check_now(app: &AppHandle) -> DesktopUpdateStatus {
         .ok()
         .and_then(|check| check.server.as_ref())
         .and_then(|server| server.download_size(&images::daemon_platform()));
-    update.with_state(|state| {
-        state.checks_running = state.checks_running.saturating_sub(1);
-        match result {
-            Ok(check) => {
-                state.last_checked = Some(chrono::Utc::now());
-                state.check_error = None;
-                state.check = Some(check);
-                state.server_size = server_size;
-                // A failure from an earlier try is old news once the feed answers again. Not one
-                // from an update that started while this check was under way.
-                if state.update_runs == runs_before
-                    && state.progress.as_ref().is_some_and(|p| p.error.is_some())
-                {
-                    state.progress = None;
-                }
-            }
-            Err(error) => state.check_error = Some(error),
-        }
-    });
+    update
+        .with_state(|state| record_check(state, started, result, server_size, chrono::Utc::now()));
     if let Some(error) = update.status().check_error {
         log(app, &format!("Update check failed: {error}"));
     }
     publish(app, false);
     update.status()
+}
+
+/// What the state was when a check began.
+#[derive(Debug, Clone, Copy)]
+struct CheckStart {
+    /// The check's place in `State::checks_started`.
+    number: u64,
+    /// How many updates had started.
+    update_runs: u64,
+}
+
+/// Keeps what a check found.
+///
+/// The newest answer replaces everything an earlier one left. A failed check offers nothing
+/// rather than the release an earlier check found, which the feed may now be refusing. An
+/// earlier failed update is old news either way, but not one from an update that started while
+/// this check was under way. Newest means started last: a check that began earlier and answers
+/// later leaves the later check's answer alone. The launch's timer and Check now can overlap.
+/// A failure can take 30 seconds to come.
+fn record_check(
+    state: &mut State,
+    started: CheckStart,
+    result: Result<UpdateCheck, String>,
+    server_size: Option<u64>,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    state.checks_running = state.checks_running.saturating_sub(1);
+    if started.number < state.answered_check {
+        return;
+    }
+    state.answered_check = started.number;
+    if state.update_runs == started.update_runs
+        && state.progress.as_ref().is_some_and(|p| p.error.is_some())
+    {
+        state.progress = None;
+    }
+    match result {
+        Ok(check) => {
+            state.last_checked = Some(now);
+            state.check_error = None;
+            state.check = Some(check);
+            state.server_size = server_size;
+        }
+        Err(error) => {
+            state.check_error = Some(error);
+            state.check = None;
+            state.server_size = None;
+        }
+    }
 }
 
 /// Asks the feed at launch and every [`CHECK_INTERVAL`] after.
@@ -392,6 +433,9 @@ fn run(app: &AppHandle) -> Result<String, String> {
     let update = app.state::<AppUpdate>();
     let version = check.latest_version.clone();
     update.with_state(|state| {
+        // The newest answer: a check that began before this update doesn't replace it.
+        state.checks_started += 1;
+        state.answered_check = state.checks_started;
         state.check = Some(check.clone());
         if let Some(progress) = state.progress.as_mut() {
             progress.version = version.clone();
@@ -596,6 +640,131 @@ mod tests {
         assert!(status_of(&state, "2026.11.19", DEB).checking);
         state.checks_running = 0;
         assert!(!status_of(&state, "2026.11.19", DEB).checking);
+    }
+
+    fn failed_update() -> UpdateProgress {
+        UpdateProgress {
+            version: "2026.11.26".to_string(),
+            phase: UpdatePhase::Download,
+            done_bytes: 0,
+            total_bytes: None,
+            error: Some("The download is larger than the release says".to_string()),
+        }
+    }
+
+    fn now() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339("2026-12-01T09:14:00Z")
+            .unwrap()
+            .into()
+    }
+
+    fn started(number: u64, update_runs: u64) -> CheckStart {
+        CheckStart {
+            number,
+            update_runs,
+        }
+    }
+
+    #[test]
+    fn a_failed_check_stops_offering_what_an_earlier_check_found() {
+        let mut state = State {
+            checks_running: 1,
+            check: Some(check("2026.11.26", true)),
+            server_size: Some(3_100_000_000),
+            reminders: true,
+            ..State::default()
+        };
+        assert!(status_of(&state, "2026.11.19", DEB).update.is_some());
+
+        let refused = "The release manifest is not signed by Companion Intelligence".to_string();
+        record_check(&mut state, started(1, 0), Err(refused.clone()), None, now());
+
+        let status = status_of(&state, "2026.11.19", DEB);
+        assert!(status.update.is_none());
+        assert_eq!(status.check_error, Some(refused));
+        assert_eq!(tray_item(&status), None);
+        assert_eq!(state.server_size, None);
+        assert_eq!(state.checks_running, 0);
+    }
+
+    #[test]
+    fn the_newest_check_clears_an_earlier_failed_update_whatever_it_found() {
+        for result in [Ok(check("2026.11.26", true)), Err("offline".to_string())] {
+            let mut state = State {
+                checks_running: 1,
+                update_runs: 1,
+                progress: Some(failed_update()),
+                ..State::default()
+            };
+            record_check(&mut state, started(1, 1), result, None, now());
+            assert_eq!(state.progress, None);
+        }
+    }
+
+    #[test]
+    fn a_check_keeps_the_failure_of_an_update_that_started_while_it_ran() {
+        for result in [Ok(check("2026.11.26", true)), Err("offline".to_string())] {
+            let mut state = State {
+                checks_running: 1,
+                update_runs: 2,
+                progress: Some(failed_update()),
+                ..State::default()
+            };
+            record_check(&mut state, started(1, 1), result, None, now());
+            assert_eq!(state.progress, Some(failed_update()));
+        }
+    }
+
+    #[test]
+    fn a_check_that_answers_offers_its_update_and_forgets_the_last_error() {
+        let mut state = State {
+            checks_running: 1,
+            check_error: Some("offline".to_string()),
+            ..State::default()
+        };
+        record_check(
+            &mut state,
+            started(1, 0),
+            Ok(check("2026.11.26", true)),
+            Some(42),
+            now(),
+        );
+        let status = status_of(&state, "2026.11.19", DEB);
+        assert_eq!(status.check_error, None);
+        assert_eq!(status.update.expect("update").server_size, Some(42));
+        assert_eq!(
+            status.last_checked.as_deref(),
+            Some("2026-12-01T09:14:00+00:00")
+        );
+    }
+
+    #[test]
+    fn a_check_that_answers_late_leaves_a_later_checks_answer_alone() {
+        let mut state = State {
+            checks_running: 2,
+            checks_started: 2,
+            ..State::default()
+        };
+        // Check now (the second) answers first; the launch's timer (the first) times out after.
+        record_check(
+            &mut state,
+            started(2, 0),
+            Ok(check("2026.11.26", true)),
+            Some(42),
+            now(),
+        );
+        record_check(
+            &mut state,
+            started(1, 0),
+            Err("timed out".to_string()),
+            None,
+            now(),
+        );
+
+        let status = status_of(&state, "2026.11.19", DEB);
+        assert_eq!(status.update.expect("update").version, "2026.11.26");
+        assert_eq!(status.check_error, None);
+        assert!(!status.checking);
     }
 
     #[test]

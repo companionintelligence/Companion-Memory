@@ -188,6 +188,16 @@ export function AppUpdatesSection() {
             {status.checkError ? (
               <SettingsStatus tone="error">
                 {t('DESKTOP_UPDATE_CHECK_FAILED', { error: status.checkError })}
+                {/* A failed check offers no update, so this is the way to a release left on the page. A failed
+                    update's card below has its own link. */}
+                {failed ? null : (
+                  <>
+                    {' '}
+                    <OutsideLink href={status.releasesPage}>
+                      {t('DESKTOP_UPDATE_DOWNLOAD_BY_HAND')}
+                    </OutsideLink>
+                  </>
+                )}
               </SettingsStatus>
             ) : null}
             {running && progress ? (
