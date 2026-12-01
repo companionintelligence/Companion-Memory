@@ -475,8 +475,9 @@ fn spawn_detached_cmd(script: &Path) -> Result<(), String> {
 
 /// The commands that install `package`, tried in order: `pkexec` (the desktop's password prompt),
 /// then `sudo -n`, which succeeds only where no password is needed and never waits for one.
-/// `rpm -U --replacepkgs` because a re-cut (2026.11.26.1) builds an `.rpm` with the same version as
-/// the release it re-cuts and plain `rpm -U` refuses a package that is already installed.
+/// `rpm -U --replacepkgs` because plain `rpm -U` refuses a package that is already installed. A
+/// re-cut (2026.11.26.1) is release 2 of the same `.rpm` version (2026.11.26-2), an upgrade, but a
+/// re-cut built before desktop-release.yml set that release is still 2026.11.26-1.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn linux_install_commands(package: &Path) -> Result<Vec<Vec<String>>, String> {
     let path = package.to_string_lossy().into_owned();

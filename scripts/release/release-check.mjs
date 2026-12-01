@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
-import { appVersion, compareVersions, phonesPlan, stripPrefix } from './release-plan.mjs';
+import { appVersion, compareVersions, linuxPackage, phonesPlan, stripPrefix } from './release-plan.mjs';
 
 export { compareVersions };
 
@@ -53,11 +53,12 @@ const FIREFOX_ADDON_SLUG = 'companion-intelligence';
 
 // One row per platform. A release that lacks any file in a row has not shipped that platform.
 // `{v}` is the version Tauri builds with, so a leftover file from an older build doesn't count.
+// `{r}` is the .rpm's release: 1, or 2 for a first re-cut (linuxPackage in release-plan.mjs).
 /** @type {Array<[label: string, patterns: string[]]>} */
 export const DESKTOP_INSTALLERS = [
   ['macOS (universal)', ['_{v}_universal.dmg']],
   ['Windows x64', ['_{v}_x64_en-US.msi', '_{v}_x64-setup.exe']],
-  ['Linux x64', ['_{v}_amd64.deb', '-{v}-1.x86_64.rpm']],
+  ['Linux x64', ['_{v}_amd64.deb', '-{v}-{r}.x86_64.rpm']],
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -111,9 +112,9 @@ export function maxVersion(values) {
     .reduce((best, v) => (best == null || compareVersions(v, best) > 0 ? v : best), null);
 }
 
-export function missingFiles(assetNames, patterns, version) {
+export function missingFiles(assetNames, patterns, version, rpmRelease = '1') {
   return patterns
-    .map((p) => p.replaceAll('{v}', version))
+    .map((p) => p.replaceAll('{v}', version).replaceAll('{r}', rpmRelease))
     .filter((suffix) => !assetNames.some((name) => name.endsWith(suffix)));
 }
 
@@ -565,8 +566,9 @@ async function checkMemory(requested) {
     rows.version('Desktop release', version, desktop, `published ${release.published_at.slice(0, 10)}`);
     const names = release.assets.map((a) => a.name);
     const built = isReleaseVersion(desktop) ? appVersion(desktop) : desktop;
+    const { rpm_release: rpmRelease } = linuxPackage(desktop);
     for (const [label, patterns] of DESKTOP_INSTALLERS) {
-      const missing = missingFiles(names, patterns, built);
+      const missing = missingFiles(names, patterns, built, rpmRelease);
       rows.add(
         `Desktop: ${label}`,
         desktop,
