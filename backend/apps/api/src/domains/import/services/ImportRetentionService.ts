@@ -11,7 +11,7 @@ import config from '@ci/configuration';
 
 import { FILE_CLASSIFICATIONS } from '../push/canonical';
 import { realUserInboxDir } from '../sources/importRoots';
-import { inboxUnitInScratch, returnInboxUnit } from '../sources/localAcquire';
+import { inboxStillHolds, inboxUnitInScratch, returnInboxUnit } from '../sources/localAcquire';
 
 import { pushableRunSql, unstoredMediaExistsSql } from './ImportRunService';
 import { ImportScratchService } from './ImportScratchService';
@@ -632,9 +632,15 @@ export class ImportRetentionService {
    * Move a discarded run's inbox unit back into its owner's inbox. Its claim
    * row was marked `released` by the claim and goes with the run like any
    * released claim. Returns the unit's new path, relative to the inbox, for
-   * the reply.
+   * the reply, or null when the inbox already has all of a copy the acquire
+   * stopped on, which then goes with the tree.
    */
-  private async returnToInbox(candidate: ClaimedDiscard, unit: InboxUnitToReturn): Promise<string> {
+  private async returnToInbox(candidate: ClaimedDiscard, unit: InboxUnitToReturn): Promise<string | null> {
+    // Asked here and not under the claim's row lock, because it reads the files.
+    if (await inboxStillHolds(unit.sourcePath, unit.unitPath)) {
+      return null;
+    }
+
     const inboxDir = await realUserInboxDir(candidate.userId);
     let returned: string;
 
@@ -843,9 +849,11 @@ export class ImportRetentionService {
    * the run took and never finished with (`claimed`, `moved`, or `released`
    * by an earlier discard or by a cancel):
    *
-   *  - the file is still whole in scratch (a failed unpack, or a file that is
-   *    not an archive): put it back, then take the tree. If the acquire could
-   *    not delete the original, it is already there (see returnInboxUnit);
+   *  - the file is still whole in scratch (a failed unpack, a file that is not
+   *    an archive, or an acquire that stopped before its last rename): put it
+   *    back, then take the tree. If the inbox already has it, because the
+   *    acquire did not or could not delete the original, nothing is added (see
+   *    returnToInbox and returnInboxUnit);
    *  - it is not in scratch but IS in the inbox (the claim never moved it, or
    *    an earlier discard already put it back): the tree holds nothing of it
    *    and can go. Not for a `moved` row: a file there now is not proof of
@@ -891,13 +899,14 @@ export class ImportRetentionService {
     const unitPath = await inboxUnitInScratch(
       source.sourcePath,
       this.scratch.dirFor(candidate.userId, candidate.id),
+      { moved: source.status === 'moved' },
     );
 
-    // `moved` is only ever set once the acquire has the whole file in scratch.
-    // An earlier discard leaves the row `released`. So for a `moved` row, a
-    // file under the old name (a newcomer that happens to share it, or an
-    // original the acquire could not delete) says nothing about what the tree
-    // holds.
+    // `moved` is only ever set once the acquire has the whole file in scratch
+    // under its own name. An earlier discard leaves the row `released`. So for
+    // a `moved` row, a file under the old name (a newcomer that happens to
+    // share it, or an original the acquire could not delete) says nothing about
+    // what the tree holds, and neither does a temp name in the tree.
     //
     // A `released` row is still trusted here. A cancel during a copy across
     // filesystems leaves the file in the inbox (the acquire checks the claim

@@ -9,10 +9,13 @@ import {
   link,
   lstat,
   mkdir,
+  open,
   readdir,
+  readlink,
   rename,
   rm,
   stat,
+  type FileHandle,
 } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -37,6 +40,12 @@ export interface AcquireLocalUnitInput {
   sizeBytes: number | null;
   log: (message: string) => void;
   /**
+   * Whether the claim already says `moved`. The unit is then in scratch, and
+   * whatever has the source's name now is something else: nothing is taken
+   * from the staging areas.
+   */
+  moved?: boolean;
+  /**
    * Whether the run still holds its claim, asked after a cross-filesystem copy
    * and before the source is deleted. A cancel releases the claim while the
    * copy runs, and a released unit is the user's again: it stays where it is
@@ -60,6 +69,17 @@ export class ClaimReleasedDuringCopyError extends Error {
   constructor(name: string) {
     super(`The import was cancelled while ${name} was being copied, so it was left where it was.`);
     this.name = 'ClaimReleasedDuringCopyError';
+  }
+}
+
+/** The claim says `moved`, and the unit is no longer in scratch under its own name. */
+export class UnitAlreadyTakenError extends Error {
+  constructor(name: string) {
+    super(
+      `This import already took ${name} into its working files, where it is no longer whole. ` +
+        `Anything with that name now was left alone: rename it to import it.`,
+    );
+    this.name = 'UnitAlreadyTakenError';
   }
 }
 
@@ -164,6 +184,9 @@ async function whyNotWritable(target: string, mode: number, name: string): Promi
  * and finish the story:
  *
  *   - `dest` exists      → a previous attempt finalized; nothing to do.
+ *   - claim `moved`      → and no `dest`: the unit was taken and then unpacked.
+ *                          Fail, taking nothing: what has the source's name now
+ *                          would be unpacked over what came out of the first.
  *   - `copied` exists    → the copy finished and the delete may have stopped
  *                          part way, so this may be the only whole unit:
  *                          finalize it. What is left of `source` stays.
@@ -172,16 +195,18 @@ async function whyNotWritable(target: string, mode: number, name: string): Promi
  *                          it the stage fails and the partial copy is kept.
  *   - `tmp`, no `source` → the first rename landed and the finalize did not;
  *                          finish the second rename.
- *   - `tmp` AND `source` → left by a release that copied under this name.
- *                          Scrap it only if `source` still has everything in
- *                          it. Something missing means the delete had started,
- *                          so the copy was whole: finalize it.
+ *   - `tmp` AND `source` → a release that copied under this name left it, or
+ *                          the first rename landed and something new has the
+ *                          name since. Scrap it only if `source` has every
+ *                          byte in it. Otherwise it may be the only whole
+ *                          copy: finalize it.
  *
  * A NEW same-named unit dropped into the inbox between a crash and the retry
- * is deliberately left alone when `dest` or `copied` already exists: this
- * run's bytes are the ones that reached scratch, and the newcomer is a
- * different unit for a later batch. Do not "fix" those branches into a re-move
- * — that would import someone's fresh copy under a finished claim.
+ * is deliberately left alone when `dest` or `copied` already exists, or when it
+ * lacks any byte `tmp` has: this run's bytes are the ones that reached scratch,
+ * and the newcomer is a different unit for a later batch. Do not "fix" those
+ * branches into a re-move — that would import someone's fresh copy under a
+ * finished claim.
  *
  * Defense in depth: the source is re-resolved against the inbox immediately
  * before the mutation, even though the claim already validated it — a
@@ -204,6 +229,10 @@ export async function acquireLocalUnit(
     input.log(`acquire: ${name} already in scratch from a previous attempt`);
 
     return { destPath, method: 'recovered' };
+  }
+
+  if (input.moved) {
+    throw new UnitAlreadyTakenError(name);
   }
 
   if (await exists(copiedPath)) {
@@ -326,36 +355,47 @@ function whatStayed(unitPath: string, err: unknown): LeftInSource {
 }
 
 /**
- * Where an inbox unit is in its run's scratch, if it is still whole there.
+ * Where an inbox unit is in its run's scratch, if it may be whole there.
  *
  * `acquireLocalUnit` leaves it at `<scratchDir>/<name>`, even when it could not
  * delete the original, which {@link returnInboxUnit} then finds in the inbox.
  * Stopped before that last rename, the unit is at the `copied` name or the temp
- * name. Those count only when the original is gone: only a discard of a file
- * asks, and a file is deleted in one step, so one still in the inbox is the
- * whole unit. A copy still being written never counts.
+ * name: ask {@link inboxStillHolds} about one of those. Something merely having
+ * the unit's name in the inbox says nothing, since it may have arrived later. A
+ * copy still being written never counts. For a claim that says `moved`, only
+ * the first name does: a retry took whatever is under the others.
  */
-export async function inboxUnitInScratch(sourcePath: string, scratchDir: string): Promise<string | null> {
+export async function inboxUnitInScratch(
+  sourcePath: string,
+  scratchDir: string,
+  { moved = false }: { moved?: boolean } = {},
+): Promise<string | null> {
   const name = path.basename(sourcePath);
-  const destPath = path.join(scratchDir, name);
 
-  if (await exists(destPath)) {
-    return destPath;
+  for (const held of moved ? [name] : [name, `.copied-${name}`, `.acquiring-${name}`]) {
+    const heldPath = path.join(scratchDir, held);
+
+    if (await exists(heldPath)) {
+      return heldPath;
+    }
   }
 
-  if (await exists(sourcePath)) {
-    return null;
+  return null;
+}
+
+/**
+ * Whether the inbox already has all of a unit found under a temp name, so there
+ * is nothing to put back: the original was never deleted, or the copy stopped
+ * part way. Another item that has taken the name does not have all of it. Reads
+ * both, which for a large unit takes a while.
+ */
+export async function inboxStillHolds(sourcePath: string, unitPath: string): Promise<boolean> {
+  if (path.basename(unitPath) === path.basename(sourcePath)) {
+    return false;
   }
 
-  const copiedPath = path.join(scratchDir, `.copied-${name}`);
-
-  if (await exists(copiedPath)) {
-    return copiedPath;
-  }
-
-  const tmpPath = path.join(scratchDir, `.acquiring-${name}`);
-
-  return (await exists(tmpPath)) ? tmpPath : null;
+  // When it cannot tell, the unit goes back, beside whatever is there.
+  return stillHolds(sourcePath, unitPath).catch(() => false);
 }
 
 export interface ReturnInboxUnitInput {
@@ -582,28 +622,117 @@ async function linkUnderFreeName(
 }
 
 /**
- * Whether `source` still has everything `copy` has, by name and kind, so that
- * deleting `copy` loses nothing. Anything it cannot see counts as missing.
+ * Whether `source` has everything `copy` has, so that deleting `copy` loses
+ * nothing: the same names and kinds, the same link targets, and every byte of
+ * each file from its start. So a copy that stopped part way passes, as does
+ * anything that only adds to one; a missing entry or a different byte does
+ * not. Throws when something there cannot be read.
  */
 async function stillHolds(source: string, copy: string): Promise<boolean> {
-  const original = await lstatOrNull(source);
+  const original = await lstatIfThere(source);
   const copied = await lstat(copy);
 
-  if (original == null || original.isDirectory() !== copied.isDirectory()) {
+  if (original == null || (original.mode & fsConstants.S_IFMT) !== (copied.mode & fsConstants.S_IFMT)) {
     return false;
   }
 
-  if (!copied.isDirectory()) {
+  // One file under two names, which needs no reading.
+  if (original.dev === copied.dev && original.ino === copied.ino) {
     return true;
   }
 
-  for (const entry of await readdir(copy)) {
-    if (!(await stillHolds(path.join(source, entry), path.join(copy, entry)))) {
+  if (copied.isDirectory()) {
+    for (const entry of await readdir(copy)) {
+      if (!(await stillHolds(path.join(source, entry), path.join(copy, entry)))) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  if (copied.isSymbolicLink()) {
+    return (await readlink(source)) === (await readlink(copy));
+  }
+
+  if (!copied.isFile()) {
+    return true;
+  }
+
+  return original.size >= copied.size && (await startsWith(source, copy, copied.size));
+}
+
+const COMPARE_CHUNK_BYTES = 1024 * 1024;
+
+/** Whether the file `whole` begins with the `length` bytes of the file `part`. Stops at a difference. */
+async function startsWith(whole: string, part: string, length: number): Promise<boolean> {
+  // A link put at the name since it was looked at must not stand in for the file.
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+  const wholeFile = await open(whole, flags);
+
+  try {
+    const partFile = await open(part, flags);
+
+    try {
+      const expected = Buffer.allocUnsafe(Math.min(COMPARE_CHUNK_BYTES, length));
+      const actual = Buffer.allocUnsafe(expected.length);
+
+      for (let position = 0; position < length; position += expected.length) {
+        const wanted = Math.min(expected.length, length - position);
+
+        if (
+          !(await readExactly(partFile, expected, wanted, position)) ||
+          !(await readExactly(wholeFile, actual, wanted, position)) ||
+          !actual.subarray(0, wanted).equals(expected.subarray(0, wanted))
+        ) {
+          return false;
+        }
+      }
+
+      return true;
+    } finally {
+      await partFile.close();
+    }
+  } finally {
+    await wholeFile.close();
+  }
+}
+
+/** Read `length` bytes of `file` from `position` into `buffer`. False when the file ends first. */
+async function readExactly(
+  file: FileHandle,
+  buffer: Buffer,
+  length: number,
+  position: number,
+): Promise<boolean> {
+  let filled = 0;
+
+  while (filled < length) {
+    const { bytesRead } = await file.read(buffer, filled, length - filled, position + filled);
+
+    if (bytesRead === 0) {
       return false;
     }
+
+    filled += bytesRead;
   }
 
   return true;
+}
+
+/** What is at `target`, or null when nothing is. Throws when that cannot be told. */
+async function lstatIfThere(target: string): Promise<Stats | null> {
+  try {
+    return await lstat(target);
+  } catch (err: unknown) {
+    const { code } = err as NodeJS.ErrnoException;
+
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null;
+    }
+
+    throw err;
+  }
 }
 
 /** What is at `target`, a dangling symlink included (which `stat` would miss), or null. */

@@ -279,7 +279,8 @@ export class UnpackStage implements ImportStageRunner {
    * finish it rather than repeat it. Marking the row `moved` after the
    * filesystem work is covered by the same protocol: a crash between the two
    * re-enters through recovery. Across filesystems, whatever cannot be deleted
-   * from the inbox stays there and the run goes on with its copy.
+   * from the inbox stays there and the run goes on with its copy. Once the row
+   * says `moved`, nothing more is taken from where the unit was.
    */
   private async acquire(
     context: StageRunContext,
@@ -301,6 +302,7 @@ export class UnpackStage implements ImportStageRunner {
         scratchDir: context.scratchDir,
         sizeBytes: source.sizeBytes,
         log: (message) => this.logger.debug(message, { runId: context.runId }),
+        moved: source.status === 'moved',
         // A cancel releases an inbox claim and re-stages an upload. Either way
         // the source is no longer this run's to delete.
         stillClaimed: async () =>
