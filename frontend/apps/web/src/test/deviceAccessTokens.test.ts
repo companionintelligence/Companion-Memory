@@ -1,6 +1,7 @@
 import {
   apiFetch,
   apiKeyHeaders,
+  checkDeviceAccessTokenNow,
   deviceAccessTokensActive,
   deviceAppOutdated,
   deviceKeyId,
@@ -308,6 +309,98 @@ describe('device access tokens: a token Memory refused', () => {
     setApiKey('typed-in-key');
 
     await expect(refreshDeviceAccessToken('typed-in-key')).resolves.toBeNull();
+  });
+});
+
+describe('device access tokens: the update notice asking again', () => {
+  // "Check again" on the update notice. It used to share the 401 retry's ten-second gap, so a
+  // second click did nothing at all.
+  it('asks Memory every time (even within the gap a burst of 401s keeps) and says what it found', async () => {
+    const legacy = { ...unreachable, status: 'legacy' as const };
+    const source = nativeSide(legacy, legacy, legacy, ok('token-1'));
+
+    await startDeviceAccessTokens(source);
+
+    await expect(checkDeviceAccessTokenNow()).resolves.toBe('legacy');
+    await expect(checkDeviceAccessTokenNow()).resolves.toBe('legacy');
+    expect(source).toHaveBeenCalledTimes(3);
+    expect(source).toHaveBeenLastCalledWith({ refresh: true });
+
+    await expect(checkDeviceAccessTokenNow()).resolves.toBe('ok');
+    expect(deviceAppOutdated()).toBeNull();
+    expect(getApiKey()).toBe('token-1');
+  });
+
+  it('counts as the forced refresh, so a 401 right after it does not ask again', async () => {
+    const source = nativeSide(ok('token-1'));
+
+    await startDeviceAccessTokens(source);
+    await checkDeviceAccessTokenNow();
+
+    await expect(refreshDeviceAccessToken('token-1')).resolves.toBeNull();
+    expect(source).toHaveBeenCalledTimes(2);
+  });
+
+  it('has nothing to ask when no tokens are running', async () => {
+    await expect(checkDeviceAccessTokenNow()).resolves.toBeNull();
+  });
+
+  it('reports nothing for an answer to a session that stopped while it was out', async () => {
+    let answer: (result: DeviceAccessTokenResult) => void = () => {};
+
+    const legacy = { ...unreachable, status: 'legacy' as const };
+    const source = vi
+      .fn<(options: { refresh: boolean }) => Promise<DeviceAccessTokenResult>>()
+      .mockResolvedValueOnce(legacy)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+
+    await startDeviceAccessTokens(source);
+    const checked = checkDeviceAccessTokenNow();
+
+    stopDeviceAccessTokens();
+    answer(legacy);
+
+    await expect(checked).resolves.toBeNull();
+  });
+
+  it('keeps a new session one question at a time after an older question settles', async () => {
+    let answerOld: (result: DeviceAccessTokenResult) => void = () => {};
+
+    let answerNew: (result: DeviceAccessTokenResult) => void = () => {};
+
+    const source = vi
+      .fn<(options: { refresh: boolean }) => Promise<DeviceAccessTokenResult>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answerOld = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answerNew = resolve;
+          }),
+      )
+      .mockResolvedValue(ok('token-3'));
+
+    void startDeviceAccessTokens(source);
+    void startDeviceAccessTokens(source);
+    answerOld(ok('token-1'));
+    await advance(0);
+
+    // The new session's first question is still out: share it rather than send another.
+    const checked = checkDeviceAccessTokenNow();
+
+    expect(source).toHaveBeenCalledTimes(2);
+    answerNew(ok('token-2'));
+    await expect(checked).resolves.toBe('ok');
+    expect(getApiKey()).toBe('token-2');
   });
 });
 

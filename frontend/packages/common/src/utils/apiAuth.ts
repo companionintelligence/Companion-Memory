@@ -186,7 +186,7 @@ function ask(refresh: boolean): Promise<DeviceAccessTokenResult> {
   const asked = generation;
   const from = source;
 
-  inFlight = from({ refresh })
+  const pending = from({ refresh })
     .catch((): DeviceAccessTokenResult => ({
       status: 'unreachable',
       token: null,
@@ -202,10 +202,15 @@ function ask(refresh: boolean): Promise<DeviceAccessTokenResult> {
       return result;
     })
     .finally(() => {
-      inFlight = null;
+      // A question from before a stop and start must not clear the new session's.
+      if (inFlight === pending) {
+        inFlight = null;
+      }
     });
 
-  return inFlight;
+  inFlight = pending;
+
+  return pending;
 }
 
 /**
@@ -274,6 +279,28 @@ export async function refreshDeviceAccessToken(refused: string | null): Promise<
   await ask(true);
 
   return credential && credential !== refused ? credential : null;
+}
+
+/**
+ * Ask Memory again now because the person asked (the update notice's "Check again"). Resolves
+ * with what the native side answered, or null when no tokens are running or they were stopped or
+ * restarted before the answer came. Unlike {@link refreshDeviceAccessToken} it skips the gap that
+ * makes a burst of 401s ask once, because a click within it would otherwise do nothing at all.
+ * A question already out (the half-hourly recheck, the app coming back into view) is shared
+ * rather than sent twice.
+ */
+export async function checkDeviceAccessTokenNow(): Promise<DeviceAccessTokenStatus | null> {
+  if (!source) {
+    return null;
+  }
+
+  const asked = generation;
+
+  lastForcedAt = Date.now();
+  const result = await ask(true);
+
+  // An answer for a session that has since stopped was never applied: it says nothing about now.
+  return asked === generation ? result.status : null;
 }
 
 /**

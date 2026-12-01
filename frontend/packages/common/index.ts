@@ -20,6 +20,7 @@ export type { DeviceSizeClass, ScrollOverflow } from './src/hooks';
 export { GlobalUID } from './src/utils/GlobalUID';
 export {
   apiKeyHeaders,
+  checkDeviceAccessTokenNow,
   deviceAccessTokensActive,
   deviceAppOutdated,
   deviceKeyId,
