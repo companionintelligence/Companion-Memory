@@ -1,9 +1,11 @@
 import { useState } from 'react';
 
-import { isNativePlatform, refreshDeviceAccessToken, type DeviceAppOutdated as Outdated } from '@ci/common';
+import { checkDeviceAccessTokenNow, isNativePlatform, type DeviceAppOutdated as Outdated } from '@ci/common';
 import { Button, Card, LoadingButton } from '@ci/shadcn';
 
 import { useAuth } from '@/hooks';
+import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
+import { HOUR_MINUTE } from '@/lib/dateTimeFormat';
 
 export const DEVICE_APP_OUTDATED_COPY: Record<Outdated, { title: string; body: string }> = {
   memory: {
@@ -20,6 +22,18 @@ export const DEVICE_APP_OUTDATED_COPY: Record<Outdated, { title: string; body: s
       'safely. Update the app to keep using it. You are still signed in and anything waiting to upload is kept.',
   },
 };
+
+/**
+ * "Checking…" stays up at least this long. Against a Memory on the same computer the answer comes
+ * back within a frame. A label that never shows reads as a button that did nothing.
+ */
+export const MIN_CHECKING_MS = 600;
+
+/**
+ * Said under "Check again" when Memory is still too old. Every other answer takes this card away:
+ * a token lets the app in. No answer at all leaves it to the pages' own offline handling.
+ */
+export const stillOutdatedCopy = (time: string) => `Still needs an update. Checked at ${time}.`;
 
 /**
  * Shown in place of every signed-in page while the native side answers `legacy`
@@ -39,6 +53,9 @@ export const DEVICE_APP_OUTDATED_COPY: Record<Outdated, { title: string; body: s
 export function DeviceAppOutdated({ outdated }: { outdated: Outdated }) {
   const [, { logout }] = useAuth();
   const [checking, setChecking] = useState(false);
+  // When the last "Check again" found Memory still too old, said under the button.
+  const [stillOutdatedAt, setStillOutdatedAt] = useState<Date | null>(null);
+  const fmt = useDateTimeFormat();
   // Sign-out first gives queued captures a last chance to upload and asks Memory to revoke the key,
   // which takes a few seconds. The card stays up meanwhile, so the button says it is working.
   const [signingOut, setSigningOut] = useState(false);
@@ -51,8 +68,26 @@ export function DeviceAppOutdated({ outdated }: { outdated: Outdated }) {
   };
 
   const checkAgain = () => {
+    if (checking) {
+      return;
+    }
+
     setChecking(true);
-    void refreshDeviceAccessToken(null).finally(() => setChecking(false));
+    // Monotonic: a wall clock set back mid-check would keep "Checking…" (and sign-out) held that long.
+    const started = performance.now();
+    void checkDeviceAccessTokenNow()
+      .then(async (status) => {
+        const left = MIN_CHECKING_MS - (performance.now() - started);
+
+        if (left > 0) {
+          await new Promise((resolve) => setTimeout(resolve, left));
+        }
+
+        if (status === 'legacy') {
+          setStillOutdatedAt(new Date());
+        }
+      })
+      .finally(() => setChecking(false));
   };
 
   return (
@@ -68,9 +103,30 @@ export function DeviceAppOutdated({ outdated }: { outdated: Outdated }) {
           <p className="text-muted-foreground">{copy.body}</p>
           <div className="flex flex-col items-center gap-2">
             {outdated === 'memory' && (
-              <Button variant="outline" onClick={checkAgain} disabled={checking || signingOut}>
+              <Button
+                variant="outline"
+                onClick={checkAgain}
+                // aria-disabled, not disabled, while it checks: a disabled button drops keyboard focus to the
+                // page, and "Checking…" now stays up long enough for that to lose the person's place.
+                aria-disabled={checking || undefined}
+                className="aria-disabled:opacity-50"
+                disabled={signingOut}
+              >
                 {checking ? 'Checking…' : 'Check again'}
               </Button>
+            )}
+            {outdated === 'memory' && (
+              // The line keeps its height while empty, so the centred card does not jump each time
+              // the note is cleared for a check and comes back.
+              <p
+                className="min-h-5 text-sm text-muted-foreground"
+                aria-live="polite"
+                data-testid="device-app-outdated-result"
+              >
+                {!checking && stillOutdatedAt
+                  ? stillOutdatedCopy(fmt.time(stillOutdatedAt, HOUR_MINUTE))
+                  : ''}
+              </p>
             )}
             {/* The desktop app has its own Memory, so there is no other one to pick there. */}
             <LoadingButton
