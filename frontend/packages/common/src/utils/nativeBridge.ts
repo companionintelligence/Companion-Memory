@@ -1364,7 +1364,10 @@ export interface DesktopAvailableUpdate {
   version: string;
   /** The installer's size, when the release has one for this computer. */
   appSize: number | null;
-  /** What the new server images come to for this computer's Docker, when the release says. */
+  /**
+   * What is left to download of the new server images for this computer's Docker, when the release says.
+   * 0 when they are all here already.
+   */
   serverSize: number | null;
   imageCount: number;
   /** False when the release has no installer this app can use here: then it is downloaded by hand. */

@@ -111,6 +111,18 @@ describe('AppUpdatesSection', () => {
     expect(screen.queryByRole('button', { name: 'Update and restart' })).not.toBeInTheDocument();
   });
 
+  it('says nothing has to download when every Memory part is here already', async () => {
+    desktop(status({ update: { ...READY, serverSize: 0 } }));
+    render(<AppUpdatesSection />);
+
+    expect(
+      await screen.findByText('The app is 4 MB. The Memory parts it needs are already on this computer.', {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/download first/)).not.toBeInTheDocument();
+  });
+
   it('leaves out the password line where installing asks for none', async () => {
     desktop(status({ update: { ...READY, asksForPassword: false } }));
     render(<AppUpdatesSection />);

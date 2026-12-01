@@ -231,6 +231,7 @@
   "DESKTOP_UPDATE_READY_TITLE": "Version {{version}} is ready",
   "DESKTOP_UPDATE_READY_SIZES": "The app is {{appSize}}. The new Memory parts, {{serverSize}}, download first while this version keeps running.",
   "DESKTOP_UPDATE_READY_NO_SIZES": "The new Memory parts download first while this version keeps running.",
+  "DESKTOP_UPDATE_READY_APP_ONLY": "The app is {{appSize}}. The Memory parts it needs are already on this computer.",
   "DESKTOP_UPDATE_WHATS_NEW": "What's new",
   "DESKTOP_UPDATE_UPDATE_AND_RESTART": "Update and restart",
   "DESKTOP_UPDATE_PASSWORD_HINT": "Your computer may ask for your password to install it.",
