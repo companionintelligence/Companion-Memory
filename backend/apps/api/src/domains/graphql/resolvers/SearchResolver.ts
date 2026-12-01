@@ -4,6 +4,7 @@ import { type FindOptionsOrder } from 'typeorm';
 
 import { Context, type RequestContext, type UserServiceContext, toServiceContext } from '@ci/common/context';
 import { FeatureService } from '@ci/common/feature';
+import { HISTORY_SCOPE, READ_CAPABILITY, RequireCapability, RequireScopes } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { SHARE_DISCLOSURE, SharedSearchConsentService, applySearchCeiling } from '@ci/domains/asks';
 import { BrowserActivityEntity, BrowserActivityService } from '@ci/domains/browser-activity';
@@ -467,6 +468,8 @@ export class SearchResolver {
     private readonly featureService: FeatureService,
   ) {}
 
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => SearchResultConnection)
   async search(
     @Context() context: RequestContext,

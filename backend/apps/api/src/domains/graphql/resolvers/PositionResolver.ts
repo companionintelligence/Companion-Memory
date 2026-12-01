@@ -2,6 +2,7 @@ import { UseGuards } from '@nestjs/common';
 import { Args, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
+import { HISTORY_SCOPE, READ_CAPABILITY, RequireCapability, RequireScopes } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { PositionService } from '@ci/domains/position';
 
@@ -38,6 +39,8 @@ export class PositionResolver {
    * shares memories the owner chose, and nobody has ever chosen to share
    * thirteen years of raw GPS.
    */
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => PositionTrackType, {
     description:
       "The signed-in user's location history (ci.position) as a downsampled, keyset-paged " +
@@ -71,6 +74,8 @@ export class PositionResolver {
    * zeroed extent when the user has no position history at all, so a caller
    * can tell "no track" from "a track starting at the epoch".
    */
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => PositionTrackExtentType, {
     nullable: true,
     description: "The signed-in user's whole ci.position history (first fix, last fix, count), unpaged.",

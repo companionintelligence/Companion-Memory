@@ -34,12 +34,21 @@ export const REQUIRE_SCOPES_KEY = 'require_scopes';
  *   `full`): under `memory` it reached every memory-only app (a voice speaker,
  *   a glasses bridge), each of which could then have the chat agent act for it
  *   and read the result back. Granted to the chat-agent tier only.
+ * - `history`: read-only GraphQL for an app that shows the person's history on a headset or a
+ *   phone (Companion Compass, Scan and Avatar): days with activity, events with a location, places,
+ *   the location trail, and their photos. A device app's Portal token addressed to this appliance
+ *   gets it, at `read` (`PortalTokenService.authorityFor`, `auth.portal.deviceReadClients`). The
+ *   resolvers that grant it say so with `@RequireScopes(HISTORY_SCOPE)`, and because GraphQL guards
+ *   run only on root fields, `historyScope.ts` also holds every field such a request selects, at
+ *   any depth, to a fixed list (no messages, people, tags, contents or metadata). It is not a scope
+ *   an api key can be minted with.
  */
 export const MEMORY_SCOPE = 'memory';
 export const INTENTS_SCOPE = 'intents';
 export const MCP_SCOPE = 'mcp';
 export const CAPTURE_SCOPE = 'capture';
 export const AGENT_JOBS_SCOPE = 'agent-jobs';
+export const HISTORY_SCOPE = 'history';
 
 /**
  * Declares the API-key scopes a route grants to scope-limited keys.

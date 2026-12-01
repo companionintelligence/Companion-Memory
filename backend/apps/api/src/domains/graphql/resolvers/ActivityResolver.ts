@@ -2,6 +2,7 @@ import { UseGuards } from '@nestjs/common';
 import { Args, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
+import { HISTORY_SCOPE, READ_CAPABILITY, RequireCapability, RequireScopes } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { ActivityTimelineService } from '@ci/domains/activity';
 import type { IndexableEntity } from '@ci/domains/search-next';
@@ -14,6 +15,8 @@ import { ActivityTimelineFiltersInput } from '../types/ActivityTimelineFiltersIn
 export class ActivityResolver {
   constructor(private readonly activityTimelineService: ActivityTimelineService) {}
 
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => [ActivityBucketType], {
     description:
       'Precomputed activity counts per local calendar day, with day boundaries in the user profile timezone. Eventually consistent: refreshed from the source tables every 15 minutes. When filters are supplied, counts reflect the same Memory explorer constraints as the search results.',

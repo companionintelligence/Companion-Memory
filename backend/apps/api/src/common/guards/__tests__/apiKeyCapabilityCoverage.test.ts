@@ -22,6 +22,13 @@ import { JobsController } from '../../../domains/events/controllers/JobsControll
 import { FilesController } from '../../../domains/files/controllers/FilesController';
 import { BulkIngestController } from '../../../domains/ingest/controllers/BulkIngestController';
 import { IngestLifecycleController } from '../../../domains/ingest/controllers/IngestLifecycleController';
+import { ActivityResolver } from '../../../domains/graphql/resolvers/ActivityResolver';
+import { EventResolver } from '../../../domains/graphql/resolvers/EventResolver';
+import { FileResolver } from '../../../domains/graphql/resolvers/FileResolver';
+import { KnownPlacesResolver } from '../../../domains/graphql/resolvers/KnownPlacesResolver';
+import { PlaceResolver } from '../../../domains/graphql/resolvers/PlaceResolver';
+import { PositionResolver } from '../../../domains/graphql/resolvers/PositionResolver';
+import { SearchResolver } from '../../../domains/graphql/resolvers/SearchResolver';
 import { MaintenanceController } from '../../../domains/maintenance/controllers/MaintenanceController';
 import { McpController } from '../../../domains/mcp/controllers/McpController';
 import { DESTRUCTIVE_MUTATION_PREFIXES } from '../../../domains/mcp/services/GraphQLToolAdapter';
@@ -69,6 +76,15 @@ const SCOPED_CONTROLLERS = [
   // Added by #2558; every route already declared a capability, only this
   // hand-maintained mirror had not caught up.
   AgentJobsController,
+  // The `history` tier: the read-only GraphQL queries a device app's Portal token may run
+  // (historyScope.ts holds the fields under them).
+  SearchResolver,
+  ActivityResolver,
+  EventResolver,
+  PlaceResolver,
+  KnownPlacesResolver,
+  PositionResolver,
+  FileResolver,
 ];
 
 /** Every own method on a controller prototype (route handlers and helpers alike). */
