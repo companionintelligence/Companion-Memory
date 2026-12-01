@@ -79,13 +79,16 @@ function ReadyCard({ status, onUpdate }: { status: DesktopUpdateStatus; onUpdate
     );
   }
 
+  // serverSize is what is still to download, so 0 means every Memory part is here already.
   const sizes =
-    update.appSize != null && update.serverSize != null
-      ? t('DESKTOP_UPDATE_READY_SIZES', {
-          appSize: formatModelBytes(update.appSize),
-          serverSize: formatModelBytes(update.serverSize),
-        })
-      : t('DESKTOP_UPDATE_READY_NO_SIZES');
+    update.appSize != null && update.serverSize === 0
+      ? t('DESKTOP_UPDATE_READY_APP_ONLY', { appSize: formatModelBytes(update.appSize) })
+      : update.appSize != null && update.serverSize != null
+        ? t('DESKTOP_UPDATE_READY_SIZES', {
+            appSize: formatModelBytes(update.appSize),
+            serverSize: formatModelBytes(update.serverSize),
+          })
+        : t('DESKTOP_UPDATE_READY_NO_SIZES');
 
   return (
     <div className="space-y-2">

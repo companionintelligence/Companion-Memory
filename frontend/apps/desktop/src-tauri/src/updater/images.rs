@@ -82,9 +82,22 @@ impl ServerImages {
     }
 
     /// What the images come to for `platform`, or None when the manifest doesn't say for one of them.
+    /// Only the tests want the whole sum: the check and the pulls count what is missing.
+    #[cfg(test)]
     pub(crate) fn download_size(&self, platform: &str) -> Option<u64> {
         self.unique()
             .iter()
+            .map(|image| image.platforms.get(platform).map(|p| p.size))
+            .sum()
+    }
+
+    /// What is left to download for `platform`: the images `engine` doesn't have yet, which is
+    /// what [`pull_images`] pulls. Zero when every one is here. None when the manifest doesn't say
+    /// for one of the missing ones.
+    pub(crate) fn missing_size(&self, platform: &str, engine: &mut dyn ImageEngine) -> Option<u64> {
+        self.unique()
+            .iter()
+            .filter(|image| !engine.has_image(&image.reference))
             .map(|image| image.platforms.get(platform).map(|p| p.size))
             .sum()
     }
@@ -161,7 +174,8 @@ pub(crate) trait ImageEngine {
 }
 
 /// Pulls every image in `server` that isn't here yet, reporting progress as layers finish.
-/// Stops at the first failure.
+/// The total is what is left to download, as [`ServerImages::missing_size`] says at the check:
+/// an image Docker already has counts for nothing. Stops at the first failure.
 pub(crate) fn pull_images(
     server: &ServerImages,
     platform: &str,
@@ -169,7 +183,16 @@ pub(crate) fn pull_images(
     on_progress: &mut dyn FnMut(PullProgress),
 ) -> Result<(), String> {
     let images = server.unique();
-    let total = server.download_size(platform);
+    let here: Vec<bool> = images
+        .iter()
+        .map(|image| engine.has_image(&image.reference))
+        .collect();
+    let total: Option<u64> = images
+        .iter()
+        .zip(&here)
+        .filter(|(_, here)| !**here)
+        .map(|(image, _)| image.platforms.get(platform).map(|p| p.size))
+        .sum();
     let mut done = 0u64;
 
     for (index, image) in images.iter().enumerate() {
@@ -183,9 +206,7 @@ pub(crate) fn pull_images(
         };
         on_progress(report(done));
 
-        if engine.has_image(&image.reference) {
-            done += image_size;
-            on_progress(report(done));
+        if here[index] {
             continue;
         }
 
@@ -417,6 +438,29 @@ mod tests {
     }
 
     #[test]
+    fn counts_only_the_images_still_to_download() {
+        let server = release();
+        let mut docker = FakeDocker::default();
+        assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(475));
+
+        docker.present = vec!["ghcr.io/companionintelligence/companion/api:2026.11.26"];
+        assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(75));
+
+        docker.present = vec![
+            "ghcr.io/companionintelligence/companion/api:2026.11.26",
+            "ghcr.io/companionintelligence/companion/gateway:2026.11.26",
+            "journeyapps/powersync-service:1.23.0",
+        ];
+        assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(0));
+        // Nothing missing, so no size is unknown either.
+        assert_eq!(server.missing_size("linux/arm64", &mut docker), Some(0));
+
+        docker.present.clear();
+        assert_eq!(server.missing_size("linux/arm64", &mut docker), None);
+        assert!(docker.pulled.is_empty());
+    }
+
+    #[test]
     fn pulls_only_the_missing_images_and_counts_finished_layers() {
         let server = release();
         let mut docker = FakeDocker {
@@ -447,13 +491,35 @@ mod tests {
             ]
         );
         let done: Vec<u64> = seen.iter().map(|p| p.done_bytes).collect();
-        // 100 then 400 from the api layers, 450 once the gateway counts as here, 475 at the end.
+        // 100 then 400 from the api layers and 425 at the end. The gateway is here already, so its
+        // 50 are in neither the total nor the bytes done.
         assert!(done.windows(2).all(|pair| pair[0] <= pair[1]), "{done:?}");
-        assert!(done.contains(&100) && done.contains(&400) && done.contains(&450));
+        assert!(done.contains(&100) && done.contains(&400));
+        assert!(seen.iter().all(|p| p.total_bytes == Some(425)), "{seen:?}");
         assert_eq!(
             seen.last().map(|p| (p.done_bytes, p.total_bytes)),
-            Some((475, Some(475)))
+            Some((425, Some(425)))
         );
+        assert_eq!(seen.last().map(|p| (p.image, p.images)), Some((3, 3)));
+    }
+
+    #[test]
+    fn with_every_image_here_there_is_nothing_to_download() {
+        let server = release();
+        let mut docker = FakeDocker {
+            present: vec![
+                "ghcr.io/companionintelligence/companion/api:2026.11.26",
+                "ghcr.io/companionintelligence/companion/gateway:2026.11.26",
+                "journeyapps/powersync-service:1.23.0",
+            ],
+            ..FakeDocker::default()
+        };
+        let mut seen = Vec::new();
+        pull_images(&server, "linux/amd64", &mut docker, &mut |p| seen.push(p)).expect("pulls");
+        assert!(docker.pulled.is_empty());
+        assert!(seen
+            .iter()
+            .all(|p| p.done_bytes == 0 && p.total_bytes == Some(0)));
         assert_eq!(seen.last().map(|p| (p.image, p.images)), Some((3, 3)));
     }
 

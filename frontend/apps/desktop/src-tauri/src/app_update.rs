@@ -38,7 +38,8 @@ pub struct AvailableUpdate {
     pub version: String,
     /// The installer's size, when the release has one for this computer.
     pub app_size: Option<u64>,
-    /// What the new server images come to for this computer's Docker, when the manifest says.
+    /// What is left to download of the new server images for this computer's Docker (zero when
+    /// they are all here already), when the manifest says.
     pub server_size: Option<u64>,
     pub image_count: usize,
     /// Whether the app can install it itself. Not when the release has no installer in the format
@@ -92,7 +93,8 @@ struct State {
     update_runs: u64,
     check_error: Option<String>,
     check: Option<UpdateCheck>,
-    /// The server images' size for this computer's Docker, worked out at the check.
+    /// What is left to download of the server images for this computer's Docker, worked out at
+    /// the check.
     server_size: Option<u64>,
     progress: Option<UpdateProgress>,
     reminders: bool,
@@ -257,7 +259,14 @@ pub(crate) fn check_now(app: &AppHandle) -> DesktopUpdateStatus {
         .as_ref()
         .ok()
         .and_then(|check| check.server.as_ref())
-        .and_then(|server| server.download_size(&images::daemon_platform()));
+        .and_then(|server| {
+            // Only what is not here yet. A release that keeps the server images of the one
+            // installed downloads none of them, so saying 3.5 GB would put people off for nothing.
+            // With Docker not answering (still starting at login, say) nothing is known about what
+            // is here: no size, rather than every image counted as missing.
+            crate::stack_manager::is_docker_available()
+                .then(|| server.missing_size(&images::daemon_platform(), &mut images::DockerCli))?
+        });
     update.with_state(|state| {
         state.checks_running = state.checks_running.saturating_sub(1);
         match result {

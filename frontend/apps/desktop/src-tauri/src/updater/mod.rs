@@ -752,16 +752,14 @@ struct LiveUpdate<'a> {
     staged: PathBuf,
     report: Report<'a>,
     log: &'a dyn Fn(&str),
+    /// What the images had left to download when the pulls started: the images Docker didn't
+    /// have yet, as Settings showed it. None until then, or when the manifest doesn't say.
+    images_total: Option<u64>,
 }
 
 impl LiveUpdate<'_> {
-    fn images_total(&self) -> Option<u64> {
-        self.server.download_size(&self.platform)
-    }
-
     fn total(&self) -> Option<u64> {
-        self.images_total()
-            .map(|images| images + self.installer.size)
+        self.images_total.map(|images| images + self.installer.size)
     }
 }
 
@@ -770,19 +768,30 @@ impl install::UpdateSteps for LiveUpdate<'_> {
         if !crate::stack_manager::is_docker_available() {
             return Err("Docker isn't running, so the new Memory parts can't be downloaded. Start Docker and try again.".to_string());
         }
-        let total = self.total();
-        (self.report)(UpdatePhase::Images, 0, total);
         let report = self.report;
-        images::pull_images(
+        let installer_size = self.installer.size;
+        // No total until the pulls know which images are here already.
+        report(UpdatePhase::Images, 0, None);
+        let mut images_total = None;
+        let pulled = images::pull_images(
             self.server,
             &self.platform,
             &mut images::DockerCli,
-            &mut |progress| report(UpdatePhase::Images, progress.done_bytes, total),
-        )
+            &mut |progress| {
+                images_total = progress.total_bytes;
+                report(
+                    UpdatePhase::Images,
+                    progress.done_bytes,
+                    progress.total_bytes.map(|images| images + installer_size),
+                );
+            },
+        );
+        self.images_total = images_total;
+        pulled
     }
 
     fn download_and_verify(&mut self) -> Result<(), String> {
-        let images_done = self.images_total().unwrap_or(0);
+        let images_done = self.images_total.unwrap_or(0);
         let total = self.total();
         let report = self.report;
         report(UpdatePhase::Download, images_done, total);
@@ -858,6 +867,7 @@ pub(crate) fn perform_update(
             .join(install::staged_installer_name(&installer.url)),
         report,
         log,
+        images_total: None,
     };
     install::run_update(&mut steps, outcome)?;
     if outcome == install::InstallOutcome::DetachedInstallerWillRelaunch {
