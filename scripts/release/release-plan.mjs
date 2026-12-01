@@ -78,8 +78,9 @@ export function compareVersions(a, b) {
 }
 
 // The version an app shows. Apple allows at most three numbers in an app version and Tauri
-// needs semver, so a re-cut such as 2026.11.17.1 ships as 2026.11.17. The phone build number
-// and the Windows installer version (below) still tell the two builds apart.
+// needs semver, so a re-cut such as 2026.11.17.1 ships as 2026.11.17. The phone build number,
+// the Windows installer version and the Linux package versions (below) still tell the two
+// builds apart.
 export function appVersion(version) {
   const parts = stripPrefix(version).split('.');
   while (parts.length < 3) {
@@ -107,13 +108,34 @@ export function windowsVersion(version) {
   return [major - 2000, minor, patch, ...(recut ? [recut] : [])].join('.');
 }
 
+// Linux packages have no second number to tell a re-cut apart, so their own versions carry it. The .deb takes the
+// full release number: a Debian version takes any number of parts and 2026.11.17.1 sorts after 2026.11.17.
+// Tauri builds it with three; scripts/release/deb-set-version.sh rewrites it. The .rpm's version comes from
+// Tauri, so it counts builds in its release instead, as RPM does: 2026.11.17-2 is the second build of 2026.11.17.
+// An ordinary release builds exactly as it always has, the .deb as `name` and the .rpm as release 1.
+export function linuxPackage(version) {
+  const v = stripPrefix(version);
+  const recut = isNumericVersion(v) ? Number(v.split('.')[3] ?? 0) : 0;
+  if (!recut) {
+    return { deb_version: isNumericVersion(v) ? appVersion(v) : v, rpm_release: '1' };
+  }
+
+  return { deb_version: v, rpm_release: String(recut + 1) };
+}
+
 export function desktopPlan(version) {
   const v = stripPrefix(version);
   if (!isNumericVersion(v)) {
-    return { version: v, name: v, tag: `desktop-v${v}`, windows_version: '' };
+    return { version: v, name: v, tag: `desktop-v${v}`, windows_version: '', ...linuxPackage(v) };
   }
 
-  return { version: v, name: appVersion(v), tag: `desktop-v${v}`, windows_version: windowsVersion(v) };
+  return {
+    version: v,
+    name: appVersion(v),
+    tag: `desktop-v${v}`,
+    windows_version: windowsVersion(v),
+    ...linuxPackage(v),
+  };
 }
 
 // The newest phone release at or before `version`. Older mobile-v tags (mobile-v0.1.0-...) used

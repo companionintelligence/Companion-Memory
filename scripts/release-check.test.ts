@@ -77,6 +77,16 @@ test('desktop installer names use the version Tauri built with', () => {
   ]);
 });
 
+test("a re-cut's .rpm is its release's second build", () => {
+  const assets = ['Companion.Memory_2026.11.17_amd64.deb', 'Companion.Memory-2026.11.17-2.x86_64.rpm'];
+  assert.deepEqual(missingFiles(assets, installerPatterns('Linux'), '2026.11.17', '2'), []);
+  // The first build's .rpm doesn't count for the re-cut.
+  assert.deepEqual(
+    missingFiles(['Companion.Memory-2026.11.17-1.x86_64.rpm'], installerPatterns('Linux'), '2026.11.17', '2'),
+    ['_2026.11.17_amd64.deb', '-2026.11.17-2.x86_64.rpm'],
+  );
+});
+
 test('parseCaskVersion', () => {
   assert.equal(parseCaskVersion('cask "companion-memory" do\n  version "0.1.10"\n'), '0.1.10');
   assert.equal(parseCaskVersion('cask "x" do\nend\n'), null);

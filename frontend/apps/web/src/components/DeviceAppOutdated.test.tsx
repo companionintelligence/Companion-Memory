@@ -1,9 +1,9 @@
 import { startDeviceAccessTokens, stopDeviceAccessTokens, type DeviceAccessTokenResult } from '@ci/common';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DEVICE_APP_OUTDATED_COPY } from './DeviceAppOutdated';
+import { DEVICE_APP_OUTDATED_COPY, MIN_CHECKING_MS } from './DeviceAppOutdated';
 import { ProtectedRoute } from './ProtectedRoute';
 import { RedirectKnownUser } from './RedirectKnownUser';
 
@@ -91,6 +91,75 @@ describe('a signed-in app that cannot be handed tokens', () => {
     renderPage();
 
     expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument();
+  });
+
+  // Against a Memory on the same computer the answer came back within a frame: the button never
+  // visibly changed and the card stayed as it was. A second click within ten seconds asked nothing.
+  it('keeps saying it is checking long enough to read, then says Memory is still too old', async () => {
+    const source = vi.fn(async () => legacy('memory'));
+
+    await act(async () => {
+      await startDeviceAccessTokens(source);
+    });
+
+    renderPage();
+    const clicked = performance.now();
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+
+    // The answer is in once the promises settle. The label stays up regardless.
+    await act(async () => {});
+    expect(source).toHaveBeenLastCalledWith({ refresh: true });
+    // Still focusable, so a keyboard user keeps their place, but a second press asks nothing.
+    const button = screen.getByRole('button', { name: 'Checking…' });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
+    button.focus();
+    fireEvent.click(button);
+    expect(source).toHaveBeenCalledTimes(2);
+    expect(button).toHaveFocus();
+
+    expect(await screen.findByText(/^Still needs an update\. Checked at .+\.$/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled();
+    // Timers round to the millisecond, hence the slack.
+    expect(performance.now() - clicked).toBeGreaterThanOrEqual(MIN_CHECKING_MS - 5);
+  });
+
+  it('asks Memory on every click', async () => {
+    const source = vi.fn(async () => legacy('memory'));
+
+    await act(async () => {
+      await startDeviceAccessTokens(source);
+    });
+
+    renderPage();
+    for (let click = 0; click < 2; click += 1) {
+      fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+      await screen.findByRole('button', { name: 'Check again' }, { timeout: MIN_CHECKING_MS * 3 });
+    }
+
+    // The launch's question, then one for each click.
+    expect(source).toHaveBeenCalledTimes(3);
+  });
+
+  it('takes the card away once the updated Memory hands out a token', async () => {
+    const source = vi
+      .fn<() => Promise<DeviceAccessTokenResult>>()
+      .mockResolvedValueOnce(legacy('memory'))
+      .mockResolvedValue({
+        ...legacy('memory'),
+        status: 'ok',
+        token: 'token-1',
+        expiresAt: Date.now() + 300_000,
+      });
+
+    await act(async () => {
+      await startDeviceAccessTokens(source);
+    });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+
+    await waitFor(() => expect(screen.queryByTestId('device-app-outdated')).not.toBeInTheDocument());
   });
 
   // Updating that Memory may not be up to the person, and the card used to be the only screen the

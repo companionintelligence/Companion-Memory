@@ -244,9 +244,13 @@ describe('AppUpdatesSection', () => {
 
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('check_desktop_update_command', undefined));
     expect(
-      await screen.findByText('The update check failed: The update feed returned HTTP 503'),
+      await screen.findByText('The update check failed: The update feed returned HTTP 503', { exact: false }),
     ).toBeInTheDocument();
     expect(screen.queryByText('This is the newest version.')).not.toBeInTheDocument();
+
+    // A failed check offers no update, so the releases are linked from the error.
+    fireEvent.click(screen.getByRole('link', { name: 'Download it by hand' }));
+    expect(h.openLinkOutsideApp).toHaveBeenCalledWith(status().releasesPage);
   });
 
   it('turns the reminder off and on through Memory Desktop, which keeps it for the tray too', async () => {

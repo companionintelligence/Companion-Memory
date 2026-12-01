@@ -3,9 +3,10 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useDeviceLayout } from '@ci/common';
 import { toast } from '@ci/shadcn';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 
 import { APP_UPDATES_PATH, useDesktopUpdate } from '@/hooks/useDesktopUpdate';
+import { useForegroundLocation } from '@/hooks/useForegroundLocation';
 import { settingsSectionTarget } from '@/layouts/Main/SecondaryNavigation/selfSections';
 
 import { DesktopUpdateProgressCard, DesktopUpdateReminderCard } from './DesktopUpdateCards';
@@ -24,6 +25,11 @@ function remindedVersion(): string | null {
   }
 }
 
+/** Whether a reminder is up, whichever mount of the component raised it. Only this component raises one. */
+function reminderOnScreen(): boolean {
+  return toast.getToasts().some((shown) => shown.id === REMINDER_TOAST_ID);
+}
+
 function rememberReminded(version: string): void {
   try {
     window.localStorage.setItem(REMINDED_VERSION_KEY, version);
@@ -38,12 +44,15 @@ function rememberReminded(version: string): void {
  * updates when the person chose "Update to" in the tray. Renders nothing itself: it raises toasts, and does nothing
  * outside Memory Desktop.
  *
- * Settings > App updates shows the same things, so none of them shows over that page.
+ * Settings > App updates shows the same things, so none of them shows over that page: a reminder already up when the
+ * person opens it goes away, as it does once the update is no longer on offer.
  */
 export function DesktopUpdateReminder() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
+  // Not useLocation(): Main, where this is mounted, is the page Settings opens over and is routed with that page's
+  // location. Settings > App updates would never be the page it saw.
+  const location = useForegroundLocation();
   const { isMobile } = useDeviceLayout();
   const openSettings = useCallback(() => {
     // Already in Settings: switch section and keep the page behind it, as the section links do.
@@ -71,8 +80,22 @@ export function DesktopUpdateReminder() {
     status.progress == null &&
     !onSettingsPage;
 
+  // Until the status has arrived, nothing says the reminder stopped applying.
+  const statusKnown = status != null;
+
   useEffect(() => {
-    if (!remind || !update || remindedVersion() === update.version) {
+    // Raised on another page, it outlived the moment it stopped applying: over Settings > App updates (which says
+    // the same) and after a later check took the update off offer. Sonner's store says whether one is up, not a ref.
+    // Main mounts this component again when the window crosses the phone width. The toast outlives that.
+    if (!remind) {
+      if (statusKnown && reminderOnScreen()) {
+        toast.dismiss(REMINDER_TOAST_ID);
+      }
+
+      return;
+    }
+
+    if (!update || remindedVersion() === update.version) {
       return;
     }
 
@@ -102,7 +125,7 @@ export function DesktopUpdateReminder() {
       ),
       { id: REMINDER_TOAST_ID, duration: Infinity },
     );
-  }, [remind, update, start, t]);
+  }, [remind, statusKnown, update, start, t]);
 
   const progress = status?.progress;
   const asksForPassword = update?.asksForPassword ?? false;
