@@ -40,7 +40,7 @@ import path from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import AdmZip from 'adm-zip';
-import { Parser as TarParser, type ReadEntry, Unpack as TarUnpack } from 'tar';
+import { extract as tarExtract, list as tarList, type ReadEntry } from 'tar';
 
 import {
   ArchiveEscapeError,
@@ -378,41 +378,9 @@ const MAX_TAR_DEPTH = 1024;
  * truncated archive rejects rather than yielding the entries before the damage.
  */
 function readTarHeaders(archivePath: string, onEntry: (entry: ReadEntry) => void): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const settle = (err?: unknown) => {
-      if (settled) {
-        return;
-      }
-
-      settled = true;
-      source.destroy();
-      if (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
-      } else {
-        resolve();
-      }
-    };
-
-    const source = fs.createReadStream(archivePath);
-    const parser = new TarParser({
-      strict: true,
-      onReadEntry: (entry) => {
-        try {
-          onEntry(entry);
-        } catch (err) {
-          parser.abort(err as Error);
-        }
-
-        entry.resume();
-      },
-    });
-
-    parser.on('error', (err: unknown) => settle(err));
-    parser.on('end', () => settle());
-    source.on('error', (err) => settle(err));
-    source.pipe(parser);
-  });
+  // A stream rather than `file:`, here and in the write pass: tar reads a file
+  // into a plain Uint8Array, which the FileHandle of Yarn PnP refuses.
+  return tarList({ input: fs.createReadStream(archivePath), strict: true, onEntry });
 }
 
 /**
@@ -545,52 +513,46 @@ async function extractViaTar(
 }
 
 /**
- * The write pass. `tar.extract` rejects on the first error but its unpacker
- * keeps reading and writing every entry after it, so a failed stage would
- * still be filling the destination while a retry or the run's cleanup works
- * on the same tree. This aborts the unpacker and closes the file on the first
- * error instead.
+ * `fs.promises` for tar's writer, with one repair. Yarn PnP (dev and the tests)
+ * replaces `node:fs`, and its `FileHandle.utimes` throws "Method not
+ * implemented" where a rejected promise belongs, which failed every file of a
+ * tarball. From an async function the throw is a rejection, and tar then sets
+ * the times by path. Node's own handle, as in the production image, passes
+ * straight through.
+ */
+const tarWriteFs = {
+  ...fs.promises,
+  async open(file: string, flags: string | number, mode: number) {
+    const handle = await fs.promises.open(file, flags, mode);
+    const utimes = handle.utimes.bind(handle);
+    handle.utimes = async (atime, mtime) => utimes(atime, mtime);
+
+    return handle;
+  },
+};
+
+/**
+ * The write pass. A failed stage must not still be filling the destination
+ * while a retry or the run's cleanup works on the same tree: strict `extract`
+ * stops at the first error and rejects only once the writes it started are
+ * done. `jobs: 1` writes one entry at a time (the default is 16 at once), so
+ * no entry after the one that failed is written, at the price of speed on an
+ * archive of many small files.
  */
 function writeTarEntries(archivePath: string, destDir: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let failed = false;
-    const source = fs.createReadStream(archivePath);
-    const unpack = new TarUnpack({
-      cwd: destDir,
-      strict: true,
-      preserveOwner: false,
-      filter: (_p, entry) => TAR_WRITTEN_TYPES.has((entry as ReadEntry).type),
-      onReadEntry: (entry) => {
-        // Plain permissions whatever the archive says: no setuid bits, and no
-        // 000 file the parsers could not open.
-        entry.mode = entry.type === 'Directory' ? 0o755 : 0o644;
-      },
-    });
-
-    const fail = (err: unknown) => {
-      if (failed) {
-        return;
-      }
-
-      failed = true;
-      source.destroy();
-      const error = err instanceof Error ? err : new Error(String(err));
-      // Abort stops the parse, but entries it already queued would still be
-      // written. Every path is deeper than -1, so the path check skips them.
-      // Both raise errors of their own, which `failed` swallows.
-      unpack.maxDepth = -1;
-      unpack.abort(error);
-      reject(error);
-    };
-
-    unpack.on('error', fail);
-    unpack.on('close', () => {
-      if (!failed) {
-        resolve();
-      }
-    });
-    source.on('error', fail);
-    source.pipe(unpack);
+  return tarExtract({
+    input: fs.createReadStream(archivePath),
+    fs: tarWriteFs,
+    cwd: destDir,
+    strict: true,
+    preserveOwner: false,
+    jobs: 1,
+    filter: (_p, entry) => TAR_WRITTEN_TYPES.has(entry.type),
+    onEntry: (entry) => {
+      // Plain permissions whatever the archive says: no setuid bits, and no
+      // 000 file the parsers could not open.
+      entry.mode = entry.type === 'Directory' ? 0o755 : 0o644;
+    },
   });
 }
 
