@@ -15,6 +15,9 @@ name: Product safety
 #             test-db` fails when a suite cannot reach its database or skips, so
 #             a green run is not a silent skip.
 #
+# Both jobs find their tests by name. scripts/product-safety-gate.test.ts, one of
+# ci.yml's root tests, fails if a name here stops matching a test file.
+#
 # This is a REQUIRED release gate: publish.yml's GATED_WORKFLOWS list names it,
 # so a release stops unless a run of this workflow succeeded at the commit being
 # released. Dispatch it there first, on main before it moves or on the tag.
