@@ -3,7 +3,11 @@ import { GqlExecutionContext } from '@nestjs/graphql';
 import {
   type DocumentNode,
   type FragmentDefinitionNode,
+  getNamedType,
+  type GraphQLInputType,
   type GraphQLResolveInfo,
+  type GraphQLSchema,
+  isInputObjectType,
   Kind,
   type OperationDefinitionNode,
   TypeInfo,
@@ -23,9 +27,9 @@ import {
  * operation and in every fragment, is listed here.
  *
  * What it allows, and nothing else:
- * - `search` (only with `hasLocation: true`, see {@link historyArgumentRefusal}) and `events` /
- *   `event`: events with their time, place, source and media links, without description,
- *   metadata, people, contents or tags;
+ * - `search` (only with the inputs {@link HISTORY_GRAPHQL_ARGUMENTS} lists, and `hasLocation:
+ *   true`, see {@link historyArgumentRefusal}) and `events` / `event`: events with their time,
+ *   place, source and media links, without description, metadata, people, contents or tags;
  * - `activityTimeline`: counts per day, of events only;
  * - `places`, `place`, `placesNear`, `placesContaining`, `knownPlaces`: where places are, their
  *   visit statistics and parents, without free-form properties, tags or relationships;
@@ -154,6 +158,92 @@ export const HISTORY_GRAPHQL_FIELDS: ReadonlySet<string> = new Set([
   'PositionTrackExtentType.count',
 ]);
 
+/**
+ * Every input a `history`-scoped caller may set, as a schema coordinate: `Query.field(argument:)`
+ * for an argument of a root query, `Input.field` for a field of an input object. A request that
+ * sets any other input is refused, even when it sets it to null.
+ *
+ * {@link HISTORY_GRAPHQL_FIELDS} decides what a request may select, but a filter reads too: the
+ * rows it lets through say what matched. `search` takes `people` (participant and organizer names,
+ * matched with `ILIKE '%…%'`, so `%` and `_` are wildcards), `tags`, and `query`, `semantic` and
+ * `prefix`, which run the search index over an event's description and camera details and over the
+ * file and content rows of its media. `activityTimeline` takes the same filters and counts what
+ * they match per day. One value at a time, they would spell out participants, tags and the words
+ * of descriptions, none of which the caller may select.
+ *
+ * So the list names only inputs that match on what the caller may select anyway, and on `search`
+ * and `activityTimeline` only those Companion Compass uses (companion-unity's `MemoryHistory.cs`
+ * and `CiServerMemories.cs`):
+ * - `search`: located events (`hasLocation`, `includeTypes`, whose values
+ *   {@link historyArgumentRefusal} checks) in a box (`bbox`), a time range (`startTime`,
+ *   `endTime`) and kinds (`eventTypes`), paged (`first`, `after`) and sorted (`sortBy`,
+ *   `sortOrder`); and `places`, which matches the event's location name and its place's name, both
+ *   fields the caller may select, so its wildcards reach nothing more;
+ * - `activityTimeline`: a range of days, counting events (`filters.includeTypes`);
+ * - every argument of the other root queries, none of which filters on anything the caller may
+ *   not select (`places(query:)` matches a place's name).
+ *
+ * No field below the root that {@link HISTORY_GRAPHQL_FIELDS} lists takes an argument, so a root
+ * query's own arguments are all the inputs a request has.
+ */
+export const HISTORY_GRAPHQL_ARGUMENTS: ReadonlySet<string> = new Set([
+  // search: located events in a box, a time range and kinds, by place name, paged and sorted.
+  'Query.search(input:)',
+  'SearchInput.hasLocation',
+  'SearchInput.includeTypes',
+  'SearchInput.bbox',
+  'SearchInput.startTime',
+  'SearchInput.endTime',
+  'SearchInput.eventTypes',
+  'SearchInput.places',
+  'SearchInput.first',
+  'SearchInput.after',
+  'SearchInput.sortBy',
+  'SearchInput.sortOrder',
+
+  // activityTimeline: events counted per day.
+  'Query.activityTimeline(start:)',
+  'Query.activityTimeline(end:)',
+  'Query.activityTimeline(filters:)',
+  'ActivityTimelineFiltersInput.includeTypes',
+
+  // events / event.
+  'Query.events(first:)',
+  'Query.events(after:)',
+  'Query.events(last:)',
+  'Query.events(before:)',
+  'Query.event(id:)',
+
+  // Places.
+  'Query.places(first:)',
+  'Query.places(after:)',
+  'Query.places(last:)',
+  'Query.places(before:)',
+  'Query.places(query:)',
+  'Query.place(id:)',
+  'Query.placesNear(latitude:)',
+  'Query.placesNear(longitude:)',
+  'Query.placesNear(radiusMeters:)',
+  'Query.placesNear(limit:)',
+  'Query.placesContaining(latitude:)',
+  'Query.placesContaining(longitude:)',
+  'Query.placesContaining(limit:)',
+  'Query.knownPlaces(kind:)',
+
+  // The location trail.
+  'Query.positionTrack(input:)',
+  'Query.positionTrackExtent(input:)',
+  'PositionTrackInput.startTime',
+  'PositionTrackInput.endTime',
+  'PositionTrackInput.bbox',
+  'PositionTrackInput.maxPoints',
+  'PositionTrackInput.first',
+  'PositionTrackInput.after',
+
+  // Re-signing media links.
+  'Query.refreshMediaUrls(urls:)',
+]);
+
 /** The parts of a resolve info this check reads. */
 export type HistoryDocument = Pick<GraphQLResolveInfo, 'schema' | 'operation' | 'fragments'>;
 
@@ -199,32 +289,101 @@ export function historyDocumentRefusals(document: HistoryDocument): string[] {
 }
 
 /**
- * What a `history`-scoped caller's arguments to a root query must say, or null when they may run:
+ * The inputs a call to the root query `fieldName` sets that {@link HISTORY_GRAPHQL_ARGUMENTS} does
+ * not list, as coordinates: its arguments, and the fields of the input objects among them, at any
+ * depth. `args` are the call's arguments as its resolver gets them, variables already in place. An
+ * input left out is not set; one sent as null is. Empty when the call may run.
+ */
+export function historyInputRefusals(
+  schema: GraphQLSchema,
+  fieldName: string,
+  args: Record<string, unknown>,
+): string[] {
+  const refused = new Set<string>();
+  const field = schema.getQueryType()?.getFields()[fieldName];
+
+  for (const [name, value] of Object.entries(args)) {
+    if (value === undefined) {
+      continue;
+    }
+
+    const coordinate = `Query.${fieldName}(${name}:)`;
+    const argument = field?.args.find((candidate) => candidate.name === name);
+
+    if (!argument || !HISTORY_GRAPHQL_ARGUMENTS.has(coordinate)) {
+      refused.add(coordinate);
+    } else {
+      collectInputRefusals(argument.type, value, refused);
+    }
+  }
+
+  return [...refused];
+}
+
+/** Adds to `refused` every field `value`, an input of `type`, sets that the list does not name. */
+function collectInputRefusals(type: GraphQLInputType, value: unknown, refused: Set<string>): void {
+  const named = getNamedType(type);
+
+  if (!isInputObjectType(named) || value === null || typeof value !== 'object') {
+    return;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectInputRefusals(named, item, refused);
+    }
+
+    return;
+  }
+
+  const fields = named.getFields();
+
+  for (const [name, fieldValue] of Object.entries(value)) {
+    if (fieldValue === undefined) {
+      continue;
+    }
+
+    const coordinate = `${named.name}.${name}`;
+    const inputField = Object.hasOwn(fields, name) ? fields[name] : undefined;
+
+    if (!inputField || !HISTORY_GRAPHQL_ARGUMENTS.has(coordinate)) {
+      refused.add(coordinate);
+    } else {
+      collectInputRefusals(inputField.type, fieldValue, refused);
+    }
+  }
+}
+
+/** Whether a list of kinds names events and nothing else. */
+const isEventsOnly = (types: unknown): boolean =>
+  Array.isArray(types) && types.length === 1 && types[0] === 'event';
+
+/**
+ * What the inputs {@link HISTORY_GRAPHQL_ARGUMENTS} lets a `history`-scoped caller set must say, or
+ * null when they may run:
  *
  * - `search` must ask for located things only (`hasLocation: true`), which also keeps its results
- *   to events, and must not run someone's shared saved search (`shareToken`), which ignores the
- *   caller's filters;
+ *   to events, and may name no other kind (`includeTypes` left out, or `["event"]`);
  * - `activityTimeline` must count events only (`filters.includeTypes: ["event"]`): its default
  *   counts every kind, messages included.
  */
 export function historyArgumentRefusal(fieldName: string, args: Record<string, unknown>): string | null {
   if (fieldName === 'search') {
-    const input = (args.input ?? {}) as { hasLocation?: unknown; shareToken?: unknown };
-
-    if (input.shareToken != null && input.shareToken !== '') {
-      return 'This sign-in cannot open a shared search';
-    }
+    const input = (args.input ?? {}) as { hasLocation?: unknown; includeTypes?: unknown };
 
     if (input.hasLocation !== true) {
       return 'This sign-in can search only for things with a location: set hasLocation to true';
+    }
+
+    if (input.includeTypes != null && !isEventsOnly(input.includeTypes)) {
+      return 'This sign-in can search events only: leave out includeTypes or set it to ["event"]';
     }
   }
 
   if (fieldName === 'activityTimeline') {
     const filters = (args.filters ?? {}) as { includeTypes?: unknown };
-    const types = Array.isArray(filters.includeTypes) ? filters.includeTypes : [];
 
-    if (types.length !== 1 || types[0] !== 'event') {
+    if (!isEventsOnly(filters.includeTypes)) {
       return 'This sign-in can count events only: set filters.includeTypes to ["event"]';
     }
   }
@@ -233,10 +392,10 @@ export function historyArgumentRefusal(fieldName: string, args: Record<string, u
 }
 
 /**
- * Holds a `history`-scoped caller's GraphQL request to {@link HISTORY_GRAPHQL_FIELDS} and
- * {@link historyArgumentRefusal}; 403 otherwise. Run by `enforceApiKeyScopes` once the root field
- * has been found to grant the scope. Not a GraphQL request: nothing to add, the scope check has
- * already decided.
+ * Holds a `history`-scoped caller's GraphQL request to {@link HISTORY_GRAPHQL_FIELDS},
+ * {@link HISTORY_GRAPHQL_ARGUMENTS} and {@link historyArgumentRefusal}; 403 otherwise. Run by
+ * `enforceApiKeyScopes` once the root field has been found to grant the scope. Not a GraphQL
+ * request: nothing to add, the scope check has already decided.
  */
 export function enforceHistoryScope(context: ExecutionContext): void {
   if (context.getType<string>() !== 'graphql') {
@@ -258,10 +417,16 @@ export function enforceHistoryScope(context: ExecutionContext): void {
     );
   }
 
-  const argumentRefusal = historyArgumentRefusal(
-    info.fieldName,
-    gql.getArgs<Record<string, unknown>>() ?? {},
-  );
+  const args = gql.getArgs<Record<string, unknown>>() ?? {};
+  const unlisted = historyInputRefusals(info.schema, info.fieldName, args);
+
+  if (unlisted.length > 0) {
+    throw new ForbiddenException(
+      `This sign-in can narrow history only by area, place name, time and kind, not by ${unlisted.slice(0, 5).join(', ')}`,
+    );
+  }
+
+  const argumentRefusal = historyArgumentRefusal(info.fieldName, args);
 
   if (argumentRefusal) {
     throw new ForbiddenException(argumentRefusal);
