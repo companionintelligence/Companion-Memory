@@ -323,10 +323,10 @@ const COMPASS_EVENT_FIELDS =
   'previewUrl mediaUrl mediaContentType mediaWidth mediaHeight';
 
 /**
- * Compass's own requests to Memory, document and variables, as companion-unity's main (854d062)
+ * Compass's own requests to Memory, document and variables, as companion-unity's main (6661f9f)
  * builds them in `MemoryHistory.cs` and `CiServerMemories.cs`. Its other two are outside the scope
- * from the start: `eventTypes` (the Filters page's kinds) and `mapPins` (its pins), and the Search
- * page's request is below.
+ * from the start: `eventTypes` (the Filters page's kinds) and `mapPins` (its pins, which come from
+ * `search` instead when `mapPins` is refused). The Search page's request is below.
  */
 const COMPASS_REQUESTS: Record<string, [string, Record<string, unknown>]> = {
   'History: the days with events (BuildActivityDaysRequest)': [
@@ -395,7 +395,7 @@ const COMPASS_REQUESTS: Record<string, [string, Record<string, unknown>]> = {
       input: {
         startTime: '2026-12-01T00:00:00Z',
         endTime: '2026-12-02T00:00:00Z',
-        maxPoints: 2000,
+        maxPoints: 1999,
         first: 2000,
       },
     },
@@ -412,9 +412,43 @@ const COMPASS_REQUESTS: Record<string, [string, Record<string, unknown>]> = {
     'query CompanionCompassRefreshMedia($urls: [String!]!) { refreshMediaUrls(urls: $urls) }',
     { urls: ['/static/photo.jpg?signature=old'] },
   ],
+  'Pins: the places the user knows around (BuildPlacesRequest)': [
+    `query CompanionCompassPlaces($lat: Float!, $lon: Float!, $radiusMeters: Float!, $placeLimit: Int!) {
+      places: placesNear(latitude: $lat, longitude: $lon, radiusMeters: $radiusMeters, limit: $placeLimit) {
+        distanceMeters
+        place { id name latitude longitude placeKind }
+      }
+    }`,
+    { lat: 51.5, lon: -0.12, radiusMeters: 5000, placeLimit: 100 },
+  ],
+  'Pins, when mapPins is refused: the located events in a box (BuildPinsSearchRequest)': [
+    `query CompanionCompassPinsSearch($input: SearchInput!) {
+      search(input: $input) {
+        totalCount
+        pageInfo { hasNextPage }
+        edges { node { ... on EventType { id title startTime endTime eventType locationName locationCoordinates timeSource } } }
+      }
+    }`,
+    {
+      input: {
+        includeTypes: ['event'],
+        hasLocation: true,
+        bbox: [-0.19, 51.47, -0.05, 51.53],
+        startTime: '2026-11-25T00:00:00Z',
+        endTime: '2026-12-02T00:00:00Z',
+        eventTypes: ['photo'],
+        sortBy: 'time',
+        sortOrder: 'desc',
+        first: 100,
+      },
+    },
+  ],
 };
 
-/** Compass's Search page (BuildSearchRequest), but for how it matches the words typed. */
+/**
+ * Compass's Search page (BuildSearchRequest): as main 6661f9f sends it, but for how it matches the
+ * words typed, and as companionintelligence/companion-unity#41 sends it.
+ */
 const COMPASS_SEARCH = `query CompanionCompassSearch($input: SearchInput!) {
   search(input: $input) {
     totalCount
@@ -544,7 +578,7 @@ describe('historyInputRefusals', () => {
     expect(refusalsOfRequest(source, variables)).toEqual([]);
   });
 
-  it("refuses Compass's Search page as it is: its words run the search index, descriptions and photo contents included", () => {
+  it("refuses Compass's Search page as main 6661f9f sends it: its words run the search index, descriptions and photo contents included", () => {
     expect(
       refusalsOfRequest(COMPASS_SEARCH, {
         input: { query: 'pala', prefix: true, ...COMPASS_SEARCH_INPUT },
@@ -552,9 +586,22 @@ describe('historyInputRefusals', () => {
     ).toEqual(['SearchInput.prefix', 'SearchInput.query']);
   });
 
-  it('runs that search by place name instead, which matches only names the caller may read', () => {
+  it('runs the Search page as Compass now sends it: the words as a place name, which matches only names the caller may read', () => {
+    // No box: Memory takes an event by its place's name OR inside a box, so Compass keeps its radius itself.
     expect(
-      refusalsOfRequest(COMPASS_SEARCH, { input: { places: ['pala'], ...COMPASS_SEARCH_INPUT } }),
+      refusalsOfRequest(COMPASS_SEARCH, {
+        input: {
+          places: ['pala'],
+          includeTypes: ['event'],
+          hasLocation: true,
+          startTime: '2025-12-01T00:00:00Z',
+          endTime: '2026-12-02T00:00:00Z',
+          eventTypes: ['photo', 'visited'],
+          sortBy: 'time',
+          sortOrder: 'desc',
+          first: 100,
+        },
+      }),
     ).toEqual([]);
   });
 
