@@ -47,6 +47,7 @@ export function canTransitionAsk(from: AskStatus, to: AskStatus): boolean {
 /** Thrown when an ask is moved along an illegal edge of the lifecycle. */
 export class IllegalAskTransitionError extends Error {
   readonly from: AskStatus;
+
   readonly to: AskStatus;
 
   constructor(from: AskStatus, to: AskStatus) {

@@ -67,6 +67,7 @@ export function canTransitionPendingAction(from: PendingActionStatus, to: Pendin
 /** Thrown when a pending action is moved along an illegal edge of the lifecycle. */
 export class IllegalPendingActionTransitionError extends Error {
   readonly from: PendingActionStatus;
+
   readonly to: PendingActionStatus;
 
   constructor(from: PendingActionStatus, to: PendingActionStatus) {
