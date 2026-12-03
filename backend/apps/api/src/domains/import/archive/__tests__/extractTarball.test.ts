@@ -196,6 +196,16 @@ describe('extractUploadedArchive on a tarball', () => {
     expect(fs.readFileSync(path.join(res.destDir, 'locked.json'), 'utf8')).toBe('{}');
   });
 
+  // Importers record a file's time as `File Modified`, and `fileTimestamp()`
+  // dates a file by it where the filesystem has no creation time.
+  it('keeps the modification time each file had in the archive', async () => {
+    const { archive } = write('dated.tar.gz', [{ name: 'notes/a.txt', body: 'x' }]);
+
+    const res = await extractUploadedArchive(archive);
+
+    expect(fs.statSync(path.join(res.destDir, 'notes', 'a.txt')).mtimeMs).toBe(1_790_000_000_000);
+  });
+
   it('enforces the entry-count cap before writing anything', async () => {
     const { dir, archive } = write('many.tar.gz', [
       { name: 'a.json', body: '{}' },
