@@ -837,7 +837,7 @@ describe('PortalTokenService', () => {
 // there that writes to a Memory must be accepted here or it can authenticate
 // but not write. The exception is ci-hub, whose tokens no Memory accepts.
 describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
-  it('ships the three device apps as device read clients, and none of them as a capture client', () => {
+  it('ships the four device apps as device read clients, and none of them as a capture client', () => {
     const raw = readFileSync(resolvePath(__dirname, '../../../../config/default.json'), 'utf8');
     const { portal } = (
       JSON.parse(raw) as { auth: { portal: { captureClients: string; deviceReadClients: string } } }
@@ -845,7 +845,12 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
     const deviceRead = portal.deviceReadClients.split(',');
 
     expect(deviceRead.sort()).toEqual(
-      ['companion-unity-avatar', 'companion-unity-compass', 'companion-unity-scan'].sort(),
+      [
+        'companion-unity-avatar',
+        'companion-unity-compass',
+        'companion-unity-scan',
+        'companion-ios-compass',
+      ].sort(),
     );
     expect(portal.captureClients.split(',').filter((client) => deviceRead.includes(client))).toEqual([]);
   });
@@ -869,10 +874,16 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
     expect(audiences).toContain('companion-atlas');
     // Companion Scan Quest, the Quest 3 room scanner. A capture client, so its tokens are capture-only here.
     expect(audiences).toContain('ci-meta');
-    // Companion's apps for headsets and phones, signed in with the Portal's device grant. Device
-    // read clients, so their tokens read history here, and only when addressed to this Memory.
+    // Companion's apps for headsets and phones, signed in with the Portal's device grant: the
+    // companion-unity apps, and Compass Native for iPhone (Companion-Compass-iOS). Device read
+    // clients, so their tokens read history here, and only when addressed to this Memory.
     expect(audiences).toEqual(
-      expect.arrayContaining(['companion-unity-compass', 'companion-unity-scan', 'companion-unity-avatar']),
+      expect.arrayContaining([
+        'companion-unity-compass',
+        'companion-unity-scan',
+        'companion-unity-avatar',
+        'companion-ios-compass',
+      ]),
     );
 
     expect(new Set(audiences).size).toBe(audiences.length);

@@ -188,11 +188,11 @@ export const ConfigSchema = z.object({
       captureClients: z.string().default(''),
       /**
        * Comma-separated client ids that are Companion's apps for headsets, glasses and phones
-       * (companion-unity: Compass, Scan, Avatar). They sign in with the Portal's device grant, and
-       * the person picks the Memory each one may read. A token of theirs is accepted only when it is
-       * addressed to this appliance, and then only with the `history` scope at `read`: history,
-       * places, the location trail and photos, never the person's full authority. Unaddressed, or
-       * addressed elsewhere, it is refused.
+       * (companion-unity: Compass, Scan, Avatar; Companion-Compass-iOS: Compass Native). They sign in
+       * with the Portal's device grant, and the person picks the Memory each one may read. A token of
+       * theirs is accepted only when it is addressed to this appliance, and then only with the
+       * `history` scope at `read`: history, places, the location trail and photos, never the
+       * person's full authority. Unaddressed, or addressed elsewhere, it is refused.
        */
       deviceReadClients: z.string().default(''),
     }),
