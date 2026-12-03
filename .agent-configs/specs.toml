@@ -138,9 +138,9 @@ covers = [
 ]
 docs = ["spec/asks/index.md", "docs/asks-system-guide.md"]
 requires = ["node"]
-check = ["node", "--experimental-strip-types", "--test", "backend/apps/api/src/domains/asks/askLifecycleSpec.node.test.ts"]
+check = ["yarn", "--cwd", "backend/apps/api", "test", "--", "src/domains/asks/askLifecycleSpec.node.test.ts"]
 target = "MEM-1"
-notes = "Literate Quint spec in spec/asks/index.md and story-cited Node check in askLifecycleSpec.node.test.ts verifying askStatus.ts transitions, absorbing terminal states, answering expiry, and isAnswerable."
+notes = "Literate Quint spec in spec/asks/index.md and story-cited Jest check in askLifecycleSpec.node.test.ts verifying askStatus.ts transitions, absorbing terminal states, answering expiry, and isAnswerable."
 
 [[spec]]
 id = "capture-outbox-drain"
@@ -181,9 +181,9 @@ covers = [
 ]
 docs = ["spec/tools/index.md"]
 requires = ["node"]
-check = ["node", "--experimental-strip-types", "--test", "backend/apps/api/src/domains/tools/pendingActionsSpec.node.test.ts"]
+check = ["yarn", "--cwd", "backend/apps/api", "test", "--", "src/domains/tools/pendingActionsSpec.node.test.ts"]
 target = "MEM-5"
-notes = "Literate Quint spec in spec/tools/index.md and story-cited Node check in pendingActionsSpec.node.test.ts verifying pendingActionStatus.ts transitions: proposed goes to approved, declined, or expired; approved goes only to executed and authorises execution at most once."
+notes = "Literate Quint spec in spec/tools/index.md and story-cited Jest check in pendingActionsSpec.node.test.ts verifying pendingActionStatus.ts transitions: proposed goes to approved, declined, or expired; approved goes only to executed and authorises execution at most once."
 
 [[spec]]
 id = "v1-ingest-envelope"
