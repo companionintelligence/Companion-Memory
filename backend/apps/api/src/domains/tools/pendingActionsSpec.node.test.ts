@@ -1,8 +1,10 @@
 // spec/tools/index.md
 // Story: Tool execution requires owner approval and runs at most once / Approved actions execute at most once
 
+// Runs under the backend's jest, like every other `*.test.ts` here. Through `node:test` it passed
+// inside jest's run while jest failed the file for holding no tests of its own.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+
 import {
   IllegalPendingActionTransitionError,
   PENDING_ACTION_STATUSES,
@@ -13,7 +15,7 @@ import {
   canTransitionPendingAction,
   isTerminalPendingActionStatus,
   type PendingActionStatus,
-} from './pendingActionStatus.ts';
+} from './pendingActionStatus';
 
 const EXPECTED_EDGES: Readonly<Record<PendingActionStatus, readonly PendingActionStatus[]>> = {
   proposed: ['approved', 'declined', 'expired'],
@@ -24,18 +26,11 @@ const EXPECTED_EDGES: Readonly<Record<PendingActionStatus, readonly PendingActio
 };
 
 test('pending action lifecycle matches the exact documented transition matrix with no self-loops', () => {
-  assert.deepEqual(
-    Object.keys(PENDING_ACTION_TRANSITIONS).sort(),
-    [...PENDING_ACTION_STATUSES].sort(),
-  );
+  assert.deepEqual(Object.keys(PENDING_ACTION_TRANSITIONS).sort(), [...PENDING_ACTION_STATUSES].sort());
 
   for (const from of PENDING_ACTION_STATUSES) {
     assert.deepEqual(PENDING_ACTION_TRANSITIONS[from], EXPECTED_EDGES[from]);
-    assert.equal(
-      canTransitionPendingAction(from, from),
-      false,
-      `self-loop should be disallowed for ${from}`,
-    );
+    assert.equal(canTransitionPendingAction(from, from), false, `self-loop should be disallowed for ${from}`);
 
     for (const to of PENDING_ACTION_STATUSES) {
       const expected = EXPECTED_EDGES[from].includes(to);
@@ -55,6 +50,7 @@ test('pending action lifecycle matches the exact documented transition matrix wi
             assert.equal(err.from, from);
             assert.equal(err.to, to);
             assert.match(err.message, new RegExp(`${from}.*${to}`));
+
             return true;
           },
         );
@@ -80,10 +76,7 @@ test('approved actions cannot be declined, expired, or un-approved, and execute 
 });
 
 test('only approved authorises execution and terminal states stay absorbing', () => {
-  assert.deepEqual(
-    [...TERMINAL_PENDING_ACTION_STATUSES].sort(),
-    ['declined', 'executed', 'expired'],
-  );
+  assert.deepEqual([...TERMINAL_PENDING_ACTION_STATUSES].sort(), ['declined', 'executed', 'expired']);
 
   const authorising = PENDING_ACTION_STATUSES.filter(authorisesExecution);
   assert.deepEqual(authorising, ['approved']);
