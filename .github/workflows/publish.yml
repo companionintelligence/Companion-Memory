@@ -35,8 +35,8 @@ on:
         default: ''
         required: false
   # release.yml calls this as its first lane. A called workflow runs on the caller's ref, so the
-  # tag guard below works the same way, and the gate still looks for standalone ci.yml and
-  # migration-integrity-check.yml runs at the tagged commit.
+  # tag guard below works the same way, and the gate still looks for standalone runs of the
+  # workflows in GATED_WORKFLOWS at the tagged commit.
   workflow_call:
     inputs:
       skip_test_gate:
@@ -123,6 +123,10 @@ jobs:
           #                                   check on db/postgres/migrations.
           #                                   Cheap, and a collision here breaks
           #                                   `migrate` for every appliance.
+          #   product-safety.yml            — appliance restore drill, then account
+          #                                   erasure, reminder delivery, recovery
+          #                                   codes and memory compaction against
+          #                                   a real Postgres.
           #
           # e2e.yml is ADVISORY, deliberately, and this is the line to change:
           # it is the only full-stack suite we have, but it has had no green run
@@ -137,6 +141,7 @@ jobs:
           GATED_WORKFLOWS: |
             ci.yml:required
             migration-integrity-check.yml:required
+            product-safety.yml:required
             e2e.yml:advisory
         run: |
           if [[ "${SKIP_TEST_GATE}" == "true" ]]; then

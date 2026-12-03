@@ -17,9 +17,10 @@
 # is tagged mobile-v<server version>, which is how the next run knows what changed.
 #
 # To cut a release:
-#   1. Run the test workflows on main and wait for all three to pass:
+#   1. Run the test workflows on main and wait for all four to pass:
 #        gh workflow run ci.yml --ref main
 #        gh workflow run migration-integrity-check.yml --ref main
+#        gh workflow run product-safety.yml --ref main
 #        gh workflow run desktop-build.yml --ref main
 #   2. Tag that commit and push the tag:
 #        git tag v2026.11.17 <sha> && git push origin v2026.11.17

@@ -15,9 +15,9 @@ name: Product safety
 #             test-db` fails when a suite cannot reach its database or skips, so
 #             a green run is not a silent skip.
 #
-# This is NOT a release gate. publish.yml's GATED_WORKFLOWS list decides what
-# blocks a release; add `product-safety.yml:required` there once a dispatch has
-# gone green on the commit you intend to ship.
+# This is a REQUIRED release gate: publish.yml's GATED_WORKFLOWS list names it,
+# so a release stops unless a run of this workflow succeeded at the commit being
+# released. Dispatch it there first, on main before it moves or on the tag.
 
 on:
   workflow_dispatch:

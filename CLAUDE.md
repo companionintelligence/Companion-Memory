@@ -155,8 +155,8 @@ any time, run `node scripts/release/release-check.mjs`.
 
 **The release gate is a LIST now, not just `ci.yml`.** `verify-ci-passed` loops
 over a `GATED_WORKFLOWS` env block in `publish.yml` (`<workflow>:<required|advisory>`
-per line) and fails closed on a malformed entry. Required today: `ci.yml` and
-`migration-integrity-check.yml`; `e2e.yml` is **advisory** — it only warns, because
+per line) and fails closed on a malformed entry. Required today: `ci.yml`,
+`migration-integrity-check.yml` and `product-safety.yml`; `e2e.yml` is **advisory** — it only warns, because
 its last green run predates its gating to `workflow_dispatch`, so until someone
 flips that one word the gate does NOT prove the app works end to end at the
 published commit. `skip_test_gate=true` now REFUSES a blank `bypass_reason` and
@@ -238,7 +238,7 @@ SDL carries counts. `v2026.9.23` was blocked by a single reworded `/** ... */` c
 regenerate.
 
 **Nothing will catch this before the release tag.** Per the CI section above, no workflow runs
-on a PR or on a push to `main`, and this job is one of the two `required` gates in
+on a PR or on a push to `main`, and this job is in `ci.yml`, one of the `required` gates in
 `publish.yml`. So uncommitted codegen merges green, sits in `main`, and first surfaces as a
 failed release — burning the tag, since a pushed tag is not moved onto the fix but re-cut as
 `vYYYY.M.D.N`.

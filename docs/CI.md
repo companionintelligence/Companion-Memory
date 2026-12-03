@@ -50,11 +50,11 @@ that directory to `PATH`.
 >
 > What the generated block cannot tell you is which gates must be green first.
 > `verify-ci-passed` loops over a `GATED_WORKFLOWS` list in `publish.yml`, and a
-> REQUIRED entry with no green run **at that commit** fails the job. Two are
-> required today (`ci.yml`, `migration-integrity-check.yml`); `e2e.yml` is
-> advisory, so a missing e2e run only warns — which means a green gate does not
-> prove the app works end to end. Re-derive the list rather than trusting this
-> paragraph; it is one env block:
+> REQUIRED entry with no green run **at that commit** fails the job. Three are
+> required today (`ci.yml`, `migration-integrity-check.yml`,
+> `product-safety.yml`); `e2e.yml` is advisory, so a missing e2e run only warns,
+> which means a green gate does not prove the app works end to end. Re-derive
+> the list rather than trusting this paragraph; it is one env block:
 > `sed -n '/GATED_WORKFLOWS:/,/^        run:/p' .github/workflows/publish.yml`.
 >
 > ```bash
@@ -62,6 +62,7 @@ that directory to `PATH`.
 > # Every REQUIRED gate, dispatched on the tag ref and green before the next line.
 > gh workflow run ci.yml --repo companionintelligence/CI-Server --ref v2026.7.27
 > gh workflow run migration-integrity-check.yml --repo companionintelligence/CI-Server --ref v2026.7.27
+> gh workflow run product-safety.yml --repo companionintelligence/CI-Server --ref v2026.7.27
 > # Advisory today, but dispatch it too — it is the only full-stack proof there is.
 > gh workflow run e2e.yml --repo companionintelligence/CI-Server --ref v2026.7.27
 > gh workflow run publish.yml --repo companionintelligence/CI-Server --ref v2026.7.27
@@ -104,11 +105,13 @@ only warns, and the next `phones=auto` run then rebuilds the phones.
 
 ```bash
 # 1. Test the commit you will tag and wait for these to pass: the gates that
-#    publish.yml's GATED_WORKFLOWS marks required (ci.yml and
-#    migration-integrity-check.yml today) plus desktop-build.yml. The gates
-#    match runs by commit, so main works as long as it hasn't moved.
+#    publish.yml's GATED_WORKFLOWS marks required (ci.yml,
+#    migration-integrity-check.yml and product-safety.yml today) plus
+#    desktop-build.yml. The gates match runs by commit, so main works as long
+#    as it hasn't moved.
 gh workflow run ci.yml --repo companionintelligence/CI-Server --ref main
 gh workflow run migration-integrity-check.yml --repo companionintelligence/CI-Server --ref main
+gh workflow run product-safety.yml --repo companionintelligence/CI-Server --ref main
 gh workflow run desktop-build.yml --repo companionintelligence/CI-Server --ref main
 # 2. Tag that commit, then run the release on the tag.
 git tag v2026.11.17 <sha> && git push origin v2026.11.17
@@ -241,7 +244,7 @@ section below the second `---`; this is what a trigger alone doesn't tell you):
 | `mobile-build.yml` | Debug APK + iOS Simulator `.app`. The Android job checks the APK against Play's 16 KB page-size rule with `scripts/check-android-16kb.mjs` (ELF `p_align` and 16 KiB zip offsets of every `arm64-v8a` / `x86_64` library) straight after `assembleDebug` and before anything is uploaded. Then it also runs the Android JVM unit tests (`./gradlew testDebugUnitTest` — `:app` plus the three `:ci-capacitor-*` plugin modules; Robolectric, no emulator), and uploads the HTML/XML reports as `android-unit-test-reports` on failure only. Locally: `make test-android`, and `node scripts/check-android-16kb.mjs <file.apk>`. |
 | `desktop-build.yml` | Unsigned dmg/deb/rpm/AppImage/msi — the desktop local-orchestrator app (`frontend/apps/desktop`). Each host-native matrix entry also runs `cargo test` before bundling (skipped for `x86_64-apple-darwin`, the one cross-compiled entry — `macos-latest` is arm64), uploading the captured log on failure only. This workflow is `desktop-release.yml`'s test gate — deleting or permanently `if:`-disabling that test step turns the desktop release gate into a rubber stamp. Locally: `make test-desktop`. |
 | `desktop-e2e.yml` | Playwright against the desktop appliance: published images, empty database, no seeded account (`tests/desktop`). The deliberate opposite of `e2e.yml` (locally built, migrated, seeded), so neither substitutes for the other. A release gate to dispatch before a `v*` tag, not a merge gate. |
-| `product-safety.yml` | Restore, erasure and delivery checks that need real services: a Docker restore drill that brings a database record, an uploaded file and the master key back in disposable projects (`make test-recovery-docker`), and the account-erasure, reminder-delivery, recovery-code and memory-compaction suites against a throwaway Postgres (`make test-db`, which fails instead of skipping). `gh workflow run product-safety.yml --ref <branch>`. Not a release gate: `publish.yml` does not list it, so a release does not wait for it. |
+| `product-safety.yml` | Restore, erasure and delivery checks that need real services: a Docker restore drill that brings a database record, an uploaded file and the master key back in disposable projects (`make test-recovery-docker`), and the account-erasure, reminder-delivery, recovery-code and memory-compaction suites against a throwaway Postgres (`make test-db`, which fails instead of skipping). `gh workflow run product-safety.yml --ref <branch>`. A **required** release gate: `publish.yml` lists it, so a release needs a successful run at its commit. |
 
 **This table is the one place these trigger facts are maintained.** `CLAUDE.md`,
 `README.md`, `docs/qa/release-qa-program.md` and `docs/qa/ci-gate-proposal.md`
