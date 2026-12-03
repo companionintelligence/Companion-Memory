@@ -12,9 +12,11 @@ import type { ImportStageKindName } from '../constants';
 import { ImportRetentionService } from '../services/ImportRetentionService';
 import { ImportScratchService } from '../services/ImportScratchService';
 import { userInboxDir } from '../sources/importRoots';
+import { UnpackStage } from '../stages/UnpackStage';
 import { StagedWriter } from '../staging/StagedWriter';
 
 import { createStagingHarness, importDatabase, type StagingHarness } from './support/stagingHarness';
+import { acquireStoppedBeforeLastRename } from './support/stoppedAcquire';
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
@@ -1103,6 +1105,106 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
 
       await expect(retention.discardRun({ userId }, runId)).rejects.toThrow(/no longer whole/);
       expect(await readdir(dir)).toEqual(['all.mbox']);
+
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it.each([
+      { stopped: 'between the acquire’s two renames', splitMounts: false },
+      { stopped: 'after its copy across filesystems', splitMounts: true },
+    ])(
+      'returns the only copy of a file after a stop $stopped, though another file has its name now',
+      async ({ splitMounts }) => {
+        // Never marked `moved`: the stop came first, and the failure released the claim.
+        const name = splitMounts ? 'stopped-split.zip' : 'stopped-same.zip';
+        const { runId, sourcePath, dir } = await failedInboxRun(name, 'released');
+
+        await writeFile(sourcePath, 'the first export');
+        await acquireStoppedBeforeLastRename(sourcePath, dir, { splitMounts });
+        await writeFile(sourcePath, 'a later export');
+
+        const returned = name.replace('.zip', ' (2).zip');
+
+        expect(await retention.discardRun({ userId }, runId)).toMatchObject({
+          scratchTreeReclaimed: true,
+          returnedToInbox: returned,
+        });
+        expect(await readFile(path.join(userInboxDir(userId), returned), 'utf8')).toBe('the first export');
+        expect(await readFile(sourcePath, 'utf8')).toBe('a later export');
+        expect(await scratch.exists(userId, runId)).toBe(false);
+        expect(await runStatus(runId)).toBeNull();
+      },
+    );
+
+    it('adds no second copy when a copy across filesystems stopped before deleting the original', async () => {
+      const { runId, sourcePath, dir } = await failedInboxRun('copied.zip', 'released');
+
+      await writeFile(sourcePath, 'the export');
+      await writeFile(path.join(dir, '.copied-copied.zip'), 'the export');
+
+      expect(await retention.discardRun({ userId }, runId)).toMatchObject({
+        scratchTreeReclaimed: true,
+        returnedToInbox: null,
+      });
+      expect(await readFile(sourcePath, 'utf8')).toBe('the export');
+      expect(await readdir(userInboxDir(userId))).not.toContain('copied (2).zip');
+    });
+
+    it('refuses a folder whose delete stopped part way, keeping both halves', async () => {
+      // A folder is never returned to the inbox, so there is nothing to compare or move.
+      const { runId, sourcePath, dir } = await failedInboxRun('Export', 'released', 'directory');
+      const copy = path.join(dir, '.copied-Export');
+
+      await mkdir(copy);
+      await writeFile(path.join(copy, 'a.txt'), 'a');
+      await writeFile(path.join(copy, 'b.txt'), 'b');
+      await mkdir(sourcePath);
+      await writeFile(path.join(sourcePath, 'b.txt'), 'b');
+
+      await expect(retention.discardRun({ userId }, runId)).rejects.toThrow(/still owns a scratch tree/);
+      expect((await readdir(copy)).sort()).toEqual(['a.txt', 'b.txt']);
+      expect(await readdir(sourcePath)).toEqual(['b.txt']);
+
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it('keeps the unpacked tree when a retry left another file under a temp name', async () => {
+      // What a retry that took a newcomer for a `moved` claim could leave.
+      const { runId, sourcePath, dir } = await failedInboxRun('retaken.zip');
+
+      await writeFile(path.join(dir, 'all.mbox'), 'mail');
+      await writeFile(path.join(dir, '.acquiring-retaken.zip'), 'a later export');
+      await writeFile(sourcePath, 'a still later export');
+
+      await expect(retention.discardRun({ userId }, runId)).rejects.toThrow(/no longer whole/);
+      expect((await readdir(dir)).sort()).toEqual(['.acquiring-retaken.zip', 'all.mbox']);
+
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it('takes nothing more from the inbox when an unpack is retried after the archive went', async () => {
+      const { runId, sourcePath, dir } = await failedInboxRun('retried.zip');
+
+      await writeFile(path.join(dir, 'all.mbox'), 'mail');
+      await writeFile(sourcePath, 'a later export');
+
+      const unpack = new UnpackStage(dataSource, harness.stagedSources, stubLogger() as never);
+      const retried = await unpack
+        .run({ userId, runId, stageId: randomUUID(), scratchDir: dir, progress: async () => undefined })
+        .then(
+          () => null,
+          (err: Error) => err,
+        );
+      const discarded = await retention.discardRun({ userId }, runId).then(
+        () => null,
+        (err: Error) => err,
+      );
+
+      // What came out of the first file is still there, and the newcomer was left alone.
+      expect(await readFile(path.join(dir, 'all.mbox'), 'utf8')).toBe('mail');
+      expect(await readFile(sourcePath, 'utf8')).toBe('a later export');
+      expect(retried?.message).toMatch(/already took retried\.zip/);
+      expect(discarded?.message).toMatch(/no longer whole/);
 
       await rm(dir, { recursive: true, force: true });
     });

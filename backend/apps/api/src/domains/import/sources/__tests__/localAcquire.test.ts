@@ -15,13 +15,16 @@ import path from 'node:path';
 
 import config from '@ci/configuration';
 
+import { acquireStoppedBeforeLastRename } from '../../__tests__/support/stoppedAcquire';
 import { tempDirsRemovedAfterEach } from '../../__tests__/support/tempDirs';
 import { PathOutsideImportRootsError } from '../importRoots';
 import {
   acquireLocalUnit,
   ClaimReleasedDuringCopyError,
+  inboxStillHolds,
   inboxUnitInScratch,
   returnInboxUnit,
+  UnitAlreadyTakenError,
 } from '../localAcquire';
 
 /**
@@ -139,13 +142,31 @@ describe('acquireLocalUnit', () => {
     const source = path.join(inbox, 'export.zip');
 
     await writeFile(source, 'bytes');
-    await writeFile(path.join(scratch, '.acquiring-export.zip'), 'partial');
+    await writeFile(path.join(scratch, '.acquiring-export.zip'), 'byt');
 
     await withInbox(inbox, async () => {
       const result = await acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 5, log });
 
       expect(result.method).toBe('rename');
       expect(await readFile(result.destPath, 'utf8')).toBe('bytes');
+    });
+  });
+
+  it('finalizes a temp copy the source does not hold, and leaves the source', async () => {
+    // It may be the only copy of something, so it is never scrapped on a guess. An earlier
+    // release's half-written copy of a source changed since reads the same way.
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+
+    await writeFile(source, 'bytes');
+    await writeFile(path.join(scratch, '.acquiring-export.zip'), 'partial');
+
+    await withInbox(inbox, async () => {
+      const result = await acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 5, log });
+
+      expect(result.method).toBe('recovered');
+      expect(await readFile(result.destPath, 'utf8')).toBe('partial');
+      expect(await readFile(source, 'utf8')).toBe('bytes');
     });
   });
 
@@ -886,13 +907,26 @@ describe('inboxUnitInScratch', () => {
     expect(await inboxUnitInScratch(path.join(inbox, 'export.zip'), scratch)).toBeNull();
   });
 
-  it('does not count a dead copy fallback while the original is still in the inbox', async () => {
+  it('adds nothing from a dead copy fallback while the original is still in the inbox', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+    const copy = path.join(scratch, '.acquiring-export.zip');
+
+    await writeFile(source, 'bytes');
+    await writeFile(copy, 'by');
+
+    expect(await inboxUnitInScratch(source, scratch)).toBe(copy);
+    expect(await inboxStillHolds(source, copy)).toBe(true);
+  });
+
+  it('counts only the unit’s own name for a claim that says moved', async () => {
+    // A temp name there was taken by a later retry, so it is not this unit.
     const { inbox, scratch } = await fixture();
 
-    await writeFile(path.join(inbox, 'export.zip'), 'bytes');
-    await writeFile(path.join(scratch, '.acquiring-export.zip'), 'by');
+    await writeFile(path.join(scratch, '.acquiring-export.zip'), 'a later export');
+    await writeFile(path.join(scratch, '.copied-export.zip'), 'a later export');
 
-    expect(await inboxUnitInScratch(path.join(inbox, 'export.zip'), scratch)).toBeNull();
+    expect(await inboxUnitInScratch(path.join(inbox, 'export.zip'), scratch, { moved: true })).toBeNull();
   });
 
   it('finds nothing once an archive was unpacked and deleted', async () => {
@@ -901,5 +935,166 @@ describe('inboxUnitInScratch', () => {
     await writeFile(path.join(scratch, 'all.mbox'), 'mbox');
 
     expect(await inboxUnitInScratch(path.join(inbox, 'export.zip'), scratch)).toBeNull();
+  });
+});
+
+/**
+ * An acquire that stopped short of its last rename, then a different item under the same name in the
+ * inbox. The copy in scratch is the only one left of the first item, and the new one is not it.
+ */
+describe('a stopped acquire, with another item under the name since', () => {
+  it('keeps a file moved before the stop, and leaves the new file for a later run', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+
+    await withInbox(inbox, async () => {
+      await writeFile(source, 'export AAAA');
+      await acquireStoppedBeforeLastRename(source, scratch);
+      // The same name and size, other bytes.
+      await writeFile(source, 'export BBBB');
+
+      const result = await acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 11, log });
+
+      expect(result.method).toBe('recovered');
+      expect(await readFile(result.destPath, 'utf8')).toBe('export AAAA');
+      expect(await readFile(source, 'utf8')).toBe('export BBBB');
+    });
+  });
+
+  it('keeps a folder moved before the stop, though the new folder has the same names', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'takeout');
+
+    await withInbox(inbox, async () => {
+      await mkdir(path.join(source, 'Mail'), { recursive: true });
+      await writeFile(path.join(source, 'Mail', 'all.mbox'), 'mail of 2025');
+      await acquireStoppedBeforeLastRename(source, scratch);
+      await mkdir(path.join(source, 'Mail'), { recursive: true });
+      await writeFile(path.join(source, 'Mail', 'all.mbox'), 'mail of 2026');
+
+      const result = await acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 12, log });
+
+      expect(await readFile(path.join(result.destPath, 'Mail', 'all.mbox'), 'utf8')).toBe('mail of 2025');
+      expect(await readFile(path.join(source, 'Mail', 'all.mbox'), 'utf8')).toBe('mail of 2026');
+    });
+  });
+
+  it('compares a large file to its last byte', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+    // Past a whole number of blocks, so the last one read is short.
+    const first = Buffer.alloc(3 * 1024 * 1024 + 5, 1);
+    const later = Buffer.from(first);
+
+    later[later.length - 1] = 2;
+
+    await withInbox(inbox, async () => {
+      await writeFile(source, first);
+      await acquireStoppedBeforeLastRename(source, scratch);
+      await writeFile(source, later);
+
+      const result = await acquireLocalUnit({
+        sourcePath: source,
+        scratchDir: scratch,
+        sizeBytes: null,
+        log,
+      });
+
+      expect((await readFile(result.destPath)).equals(first)).toBe(true);
+      expect((await readFile(source)).equals(later)).toBe(true);
+    });
+  });
+
+  it('still scraps a large copy that stopped part way, with the whole file in the inbox', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+    const whole = Buffer.alloc(3 * 1024 * 1024, 1);
+
+    await writeFile(source, whole);
+    await writeFile(path.join(scratch, '.acquiring-export.zip'), whole.subarray(0, 1.5 * 1024 * 1024));
+
+    await withInbox(inbox, async () => {
+      expect(await inboxStillHolds(source, path.join(scratch, '.acquiring-export.zip'))).toBe(true);
+
+      const result = await acquireLocalUnit({
+        sourcePath: source,
+        scratchDir: scratch,
+        sizeBytes: null,
+        log,
+      });
+
+      expect(result.method).toBe('rename');
+      expect((await readFile(result.destPath)).equals(whole)).toBe(true);
+    });
+  });
+
+  it.each([
+    { stopped: 'between the two renames', splitMounts: false, name: '.acquiring-export.zip' },
+    { stopped: 'after copying across filesystems', splitMounts: true, name: '.copied-export.zip' },
+  ])('finds the only copy for a discard after a stop $stopped', async ({ splitMounts, name }) => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+
+    await withInbox(inbox, async () => {
+      await writeFile(source, 'the first export');
+      await acquireStoppedBeforeLastRename(source, scratch, { splitMounts });
+      await writeFile(source, 'a later export');
+
+      expect(await inboxUnitInScratch(source, scratch)).toBe(path.join(scratch, name));
+      expect(await inboxStillHolds(source, path.join(scratch, name))).toBe(false);
+    });
+  });
+
+  it('does not take a link under the name for the file itself', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+    const unit = path.join(scratch, '.acquiring-export.zip');
+
+    await writeFile(unit, 'the only copy');
+    await symlink(unit, source);
+
+    expect(await inboxStillHolds(source, unit)).toBe(false);
+  });
+
+  it('stops, keeping both, when it cannot read what has the name now', async () => {
+    // Root reads any file, so this cannot be set up for it.
+    if (process.getuid?.() === 0) {
+      return;
+    }
+
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+    const copy = path.join(scratch, '.acquiring-export.zip');
+
+    await writeFile(copy, 'bytes');
+    await writeFile(source, 'bytes and more');
+    await chmod(source, 0o000);
+
+    await withInbox(inbox, async () => {
+      await expect(
+        acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 5, log }),
+      ).rejects.toMatchObject({ code: 'EACCES' });
+    });
+
+    expect(await readFile(copy, 'utf8')).toBe('bytes');
+    // A discard cannot tell either, so it puts the copy back.
+    expect(await inboxStillHolds(source, copy)).toBe(false);
+  });
+
+  it('takes nothing for a claim that says moved, once its unit was unpacked', async () => {
+    const { inbox, scratch } = await fixture();
+    const source = path.join(inbox, 'export.zip');
+
+    await writeFile(path.join(scratch, 'all.mbox'), 'mail');
+    await writeFile(source, 'a later export');
+
+    await withInbox(inbox, async () => {
+      await expect(
+        acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 5, log, moved: true }),
+      ).rejects.toBeInstanceOf(UnitAlreadyTakenError);
+    });
+
+    expect(await readFile(source, 'utf8')).toBe('a later export');
+    expect(await readdir(scratch)).toEqual(['all.mbox']);
   });
 });
