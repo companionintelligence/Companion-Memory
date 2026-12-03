@@ -5,9 +5,14 @@ import { type ExecutionContext, ForbiddenException } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
 import {
   buildSchema,
+  type FieldNode,
   type FragmentDefinitionNode,
+  getArgumentValues,
   getNamedType,
+  type GraphQLInputType,
   type GraphQLSchema,
+  getVariableValues,
+  isInputObjectType,
   isObjectType,
   Kind,
   type OperationDefinitionNode,
@@ -20,10 +25,12 @@ import { HISTORY_SCOPE, REQUIRE_SCOPES_KEY } from '@ci/common/decorators';
 import { type ApiKeyScopedRequest, enforceApiKeyScopes } from '../apiKeyScopeEnforcement';
 import {
   enforceHistoryScope,
+  HISTORY_GRAPHQL_ARGUMENTS,
   HISTORY_GRAPHQL_FIELDS,
   type HistoryDocument,
   historyArgumentRefusal,
   historyDocumentRefusals,
+  historyInputRefusals,
 } from '../historyScope';
 
 /**
@@ -265,15 +272,404 @@ describe('the history scope, against the committed schema', () => {
   });
 });
 
+/** The root queries the scope opens, by name. */
+const HISTORY_ROOTS = [...HISTORY_GRAPHQL_FIELDS]
+  .filter((coordinate) => coordinate.startsWith('Query.'))
+  .map((coordinate) => coordinate.slice('Query.'.length));
+
+/**
+ * Each root query a request calls and the arguments its resolver gets, variables in place, worked
+ * out as graphql-js does when it runs the request.
+ */
+function rootCallsOf(source: string, variables: Record<string, unknown> = {}) {
+  const { operation } = documentOf(source);
+  const coerced = getVariableValues(schema, operation.variableDefinitions ?? [], variables);
+
+  if (coerced.errors) {
+    throw new Error(coerced.errors.map((error) => error.message).join('; '));
+  }
+
+  const queries = schema.getQueryType()!.getFields();
+
+  return operation.selectionSet.selections
+    .filter((selection): selection is FieldNode => selection.kind === Kind.FIELD)
+    .filter((field) => field.name.value !== '__typename')
+    .map((field) => ({
+      fieldName: field.name.value,
+      args: getArgumentValues(queries[field.name.value]!, field, coerced.coerced),
+    }));
+}
+
+/** Everything the guard refuses in a request with these variables, for any root query it calls. */
+function refusalsOfRequest(source: string, variables?: Record<string, unknown>): string[] {
+  const refused = historyDocumentRefusals(documentOf(source));
+
+  for (const { fieldName, args } of rootCallsOf(source, variables)) {
+    refused.push(...historyInputRefusals(schema, fieldName, args));
+
+    const refusal = historyArgumentRefusal(fieldName, args);
+
+    if (refusal) {
+      refused.push(refusal);
+    }
+  }
+
+  return refused;
+}
+
+/** The event fields every Compass document selects (companion-unity's `MemoryHistory.EventFields`). */
+const COMPASS_EVENT_FIELDS =
+  'id title startTime endTime eventType sourceSystem locationName locationCoordinates timeSource ' +
+  'previewUrl mediaUrl mediaContentType mediaWidth mediaHeight';
+
+/**
+ * Compass's own requests to Memory, document and variables, as companion-unity's main (854d062)
+ * builds them in `MemoryHistory.cs` and `CiServerMemories.cs`. Its other two are outside the scope
+ * from the start: `eventTypes` (the Filters page's kinds) and `mapPins` (its pins), and the Search
+ * page's request is below.
+ */
+const COMPASS_REQUESTS: Record<string, [string, Record<string, unknown>]> = {
+  'History: the days with events (BuildActivityDaysRequest)': [
+    `query CompanionCompassActivityDays($start: String!, $end: String!, $filters: ActivityTimelineFiltersInput) {
+      activityTimeline(start: $start, end: $end, filters: $filters) { date count }
+    }`,
+    { start: '2026-11-02', end: '2026-12-01', filters: { includeTypes: ['event'] } },
+  ],
+  "History: a day's located events, a page at a time (BuildDayEventsRequest)": [
+    `query CompanionCompassEvents($input: SearchInput!) {
+      search(input: $input) {
+        totalCount
+        pageInfo { endCursor hasNextPage }
+        edges { node { ... on EventType { ${COMPASS_EVENT_FIELDS} } } }
+      }
+    }`,
+    {
+      input: {
+        includeTypes: ['event'],
+        hasLocation: true,
+        startTime: '2026-12-01T08:00:00Z',
+        endTime: '2026-12-02T08:00:00Z',
+        sortBy: 'time',
+        sortOrder: 'asc',
+        first: 30,
+        after: 'cursor',
+      },
+    },
+  ],
+  'Here, before: events and known places around (BuildHereBeforeRequest)': [
+    `query CompanionCompassHereBefore($input: SearchInput!, $lat: Float!, $lon: Float!, $radiusMeters: Float!, $placeLimit: Int!) {
+      search(input: $input) {
+        totalCount
+        pageInfo { endCursor hasNextPage }
+        edges { node { ... on EventType { ${COMPASS_EVENT_FIELDS} } } }
+      }
+      places: placesNear(latitude: $lat, longitude: $lon, radiusMeters: $radiusMeters, limit: $placeLimit) {
+        distanceMeters
+        place { id name latitude longitude placeKind }
+      }
+    }`,
+    {
+      input: {
+        includeTypes: ['event'],
+        hasLocation: true,
+        bbox: [-0.1229, 51.4982, -0.1171, 51.5018],
+        sortBy: 'time',
+        sortOrder: 'desc',
+        first: 30,
+      },
+      lat: 51.5,
+      lon: -0.12,
+      radiusMeters: 200,
+      placeLimit: 10,
+    },
+  ],
+  'an event in the card and the photo viewer (BuildEventRequest)': [
+    `query CompanionCompassEvent($id: ID!) { event(id: $id) { ${COMPASS_EVENT_FIELDS} } }`,
+    { id: 'event-1' },
+  ],
+  'the trail over a window (BuildTrailRequest)': [
+    `query CompanionCompassTrail($input: PositionTrackInput) {
+      positionTrack(input: $input) { points { latitude longitude startTime endTime } totalCount hasNextPage bucketSeconds }
+    }`,
+    {
+      input: {
+        startTime: '2026-12-01T00:00:00Z',
+        endTime: '2026-12-02T00:00:00Z',
+        maxPoints: 2000,
+        first: 2000,
+      },
+    },
+  ],
+  "a headset's position from the phone's trail (BuildLatestPositionRequest)": [
+    `query CompanionCompassLatestPosition($startTime: String, $maxPoints: Int) {
+      positionTrack(input: { startTime: $startTime, maxPoints: $maxPoints }) {
+        points { latitude longitude startTime endTime fixCount }
+      }
+    }`,
+    { startTime: '2026-12-01T00:00:00Z', maxPoints: 50 },
+  ],
+  'fresh links for photos (BuildRefreshMediaRequest)': [
+    'query CompanionCompassRefreshMedia($urls: [String!]!) { refreshMediaUrls(urls: $urls) }',
+    { urls: ['/static/photo.jpg?signature=old'] },
+  ],
+};
+
+/** Compass's Search page (BuildSearchRequest), but for how it matches the words typed. */
+const COMPASS_SEARCH = `query CompanionCompassSearch($input: SearchInput!) {
+  search(input: $input) {
+    totalCount
+    pageInfo { endCursor hasNextPage }
+    edges { node { ... on EventType { ${COMPASS_EVENT_FIELDS} } } }
+  }
+}`;
+const COMPASS_SEARCH_INPUT = {
+  includeTypes: ['event'],
+  hasLocation: true,
+  bbox: [-0.19, 51.47, -0.05, 51.53],
+  startTime: '2025-12-01T00:00:00Z',
+  endTime: '2026-12-02T00:00:00Z',
+  eventTypes: ['photo', 'visited'],
+  sortBy: 'relevance',
+  first: 20,
+};
+
+/** What the guard refuses in a located search that also sets `input`. */
+const searchRefusals = (input: Record<string, unknown>) =>
+  historyInputRefusals(schema, 'search', { input: { hasLocation: true, ...input } });
+
+/** What the guard refuses in a count of events per day that also sets `filters`. */
+const dayCountRefusals = (filters: Record<string, unknown>) =>
+  historyInputRefusals(schema, 'activityTimeline', {
+    start: '2026-11-01',
+    end: '2026-11-30',
+    filters: { includeTypes: ['event'], ...filters },
+  });
+
+describe('the inputs the history scope lets a caller set, against the committed schema', () => {
+  /** Whether a `Query.field(argument:)` or `Input.field` coordinate names something in the schema. */
+  function exists(coordinate: string): boolean {
+    const argument = /^Query\.(\w+)\((\w+):\)$/.exec(coordinate);
+
+    if (argument) {
+      const field = schema.getQueryType()!.getFields()[argument[1]!];
+
+      return field?.args.some((candidate) => candidate.name === argument[2]) ?? false;
+    }
+
+    const [typeName, fieldName] = coordinate.split('.');
+    const type = schema.getType(typeName!);
+
+    return isInputObjectType(type) && Object.hasOwn(type.getFields(), fieldName!);
+  }
+
+  it('names only inputs that exist, so a rename fails here and not on a headset', () => {
+    for (const coordinate of HISTORY_GRAPHQL_ARGUMENTS) {
+      expect({ coordinate, exists: exists(coordinate) }).toEqual({ coordinate, exists: true });
+    }
+  });
+
+  it('names arguments only of the queries the scope opens', () => {
+    const queries = [...HISTORY_GRAPHQL_ARGUMENTS]
+      .map((coordinate) => /^Query\.(\w+)\(/.exec(coordinate)?.[1])
+      .filter((name): name is string => name != null);
+
+    expect(queries.filter((name) => !HISTORY_ROOTS.includes(name))).toEqual([]);
+  });
+
+  it('has nothing to check below the root: no field the scope lists past it takes an argument', () => {
+    const withArguments = [...HISTORY_GRAPHQL_FIELDS]
+      .filter((coordinate) => !coordinate.startsWith('Query.'))
+      .filter((coordinate) => {
+        const [typeName, fieldName] = coordinate.split('.');
+        const type = schema.getType(typeName!);
+
+        return isObjectType(type) && type.getFields()[fieldName!]!.args.length > 0;
+      });
+
+    expect(withArguments).toEqual([]);
+  });
+
+  it('decides every input of the queries it opens: these, and only these, are refused', () => {
+    const inputs = new Set<string>();
+    const walked = new Set<string>();
+    const walk = (type: GraphQLInputType) => {
+      const named = getNamedType(type);
+
+      if (!isInputObjectType(named) || walked.has(named.name)) {
+        return;
+      }
+
+      walked.add(named.name);
+
+      for (const field of Object.values(named.getFields())) {
+        inputs.add(`${named.name}.${field.name}`);
+        walk(field.type);
+      }
+    };
+
+    for (const root of HISTORY_ROOTS) {
+      for (const argument of schema.getQueryType()!.getFields()[root]!.args) {
+        inputs.add(`Query.${root}(${argument.name}:)`);
+        walk(argument.type);
+      }
+    }
+
+    // A new input on one of these queries lands here, refused until someone lists it on purpose.
+    expect([...inputs].filter((coordinate) => !HISTORY_GRAPHQL_ARGUMENTS.has(coordinate)).sort()).toEqual([
+      'ActivityTimelineFiltersInput.connectors',
+      'ActivityTimelineFiltersInput.eventTypes',
+      'ActivityTimelineFiltersInput.excludeTypes',
+      'ActivityTimelineFiltersInput.people',
+      'ActivityTimelineFiltersInput.places',
+      'ActivityTimelineFiltersInput.query',
+      'ActivityTimelineFiltersInput.tags',
+      'SearchInput.areas',
+      'SearchInput.connectors',
+      'SearchInput.direction',
+      'SearchInput.excludeTypes',
+      'SearchInput.fileKinds',
+      'SearchInput.includeFiles',
+      'SearchInput.people',
+      'SearchInput.prefix',
+      'SearchInput.query',
+      'SearchInput.semantic',
+      'SearchInput.shareToken',
+      'SearchInput.tags',
+    ]);
+  });
+});
+
+describe('historyInputRefusals', () => {
+  it.each(Object.entries(COMPASS_REQUESTS))('runs what Compass sends: %s', (_label, [source, variables]) => {
+    expect(refusalsOfRequest(source, variables)).toEqual([]);
+  });
+
+  it("refuses Compass's Search page as it is: its words run the search index, descriptions and photo contents included", () => {
+    expect(
+      refusalsOfRequest(COMPASS_SEARCH, {
+        input: { query: 'pala', prefix: true, ...COMPASS_SEARCH_INPUT },
+      }).sort(),
+    ).toEqual(['SearchInput.prefix', 'SearchInput.query']);
+  });
+
+  it('runs that search by place name instead, which matches only names the caller may read', () => {
+    expect(
+      refusalsOfRequest(COMPASS_SEARCH, { input: { places: ['pala'], ...COMPASS_SEARCH_INPUT } }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['who was there', { people: ['Alice'] }, 'SearchInput.people'],
+    ['who was there, by wildcard', { people: ['%'] }, 'SearchInput.people'],
+    ['a name a letter at a time', { people: ['a_%'] }, 'SearchInput.people'],
+    ['tags', { tags: ['therapy'] }, 'SearchInput.tags'],
+    ['tags, by wildcard', { tags: ['%'] }, 'SearchInput.tags'],
+    ['words of descriptions and photos', { query: 'diagnosis' }, 'SearchInput.query'],
+    ['a word by its start, a letter at a time', { query: 'd', prefix: true }, 'SearchInput.query'],
+    ['search as you type, alone', { prefix: true }, 'SearchInput.prefix'],
+    ['meaning', { query: 'illness', semantic: true }, 'SearchInput.semantic'],
+    ['meaning, alone', { semantic: true }, 'SearchInput.semantic'],
+    [
+      "someone's shared search, which ignores every other input",
+      { shareToken: 'token' },
+      'SearchInput.shareToken',
+    ],
+    ['the source of a message', { connectors: ['gmail'] }, 'SearchInput.connectors'],
+    ['messages sent or received', { direction: 'inbound' }, 'SearchInput.direction'],
+    ['the kinds left out', { excludeTypes: ['communication'] }, 'SearchInput.excludeTypes'],
+    ['files', { includeFiles: true }, 'SearchInput.includeFiles'],
+    ['kinds of file', { fileKinds: ['document'] }, 'SearchInput.fileKinds'],
+    ['drawn areas, which Compass does not use', { areas: [[0, 0, 1, 1]] }, 'SearchInput.areas'],
+  ])('refuses a search by %s', (_label, input, coordinate) => {
+    expect(searchRefusals(input)).toContain(coordinate);
+  });
+
+  it.each([
+    ['who was there', { people: ['%'] }, 'ActivityTimelineFiltersInput.people'],
+    ['tags', { tags: ['%'] }, 'ActivityTimelineFiltersInput.tags'],
+    ['words of descriptions', { query: 'diagnosis' }, 'ActivityTimelineFiltersInput.query'],
+    [
+      'place names, which Compass does not count by',
+      { places: ['Clinic'] },
+      'ActivityTimelineFiltersInput.places',
+    ],
+    ['kinds of event', { eventTypes: ['photo'] }, 'ActivityTimelineFiltersInput.eventTypes'],
+    ['the source of a message', { connectors: ['gmail'] }, 'ActivityTimelineFiltersInput.connectors'],
+    ['the kinds left out', { excludeTypes: ['communication'] }, 'ActivityTimelineFiltersInput.excludeTypes'],
+  ])('refuses a count of days by %s', (_label, filters, coordinate) => {
+    expect(dayCountRefusals(filters)).toEqual([coordinate]);
+  });
+
+  it('sees a wildcard sent in a variable as the resolver will', () => {
+    const source =
+      'query Who($who: [String!], $words: String) { search(input: { hasLocation: true, people: $who, query: $words }) { totalCount } }';
+
+    expect(refusalsOfRequest(source, { who: ['%'], words: '%' }).sort()).toEqual([
+      'SearchInput.people',
+      'SearchInput.query',
+    ]);
+  });
+
+  it('takes an input that is left out as not set, through a variable nobody gave too', () => {
+    const source =
+      'query Who($who: [String!]) { search(input: { hasLocation: true, people: $who }) { totalCount } }';
+
+    expect(refusalsOfRequest(source, {})).toEqual([]);
+    expect(searchRefusals({ people: undefined })).toEqual([]);
+  });
+
+  it('refuses an input it does not list even when it is null, and lets a listed one be null', () => {
+    expect(searchRefusals({ people: null })).toEqual(['SearchInput.people']);
+    expect(searchRefusals({ after: null, startTime: null, places: null })).toEqual([]);
+  });
+
+  it('takes a place name with its wildcards: it matches only names the caller may select', () => {
+    // `places` matches the event's locationName and its location's name, both on the field list.
+    expect(searchRefusals({ places: ['%'] })).toEqual([]);
+    expect(searchRefusals({ places: ['_a%'] })).toEqual([]);
+  });
+
+  it('refuses an argument the schema does not have', () => {
+    expect(historyInputRefusals(schema, 'events', { first: 10, filter: { query: 'x' } })).toEqual([
+      'Query.events(filter:)',
+    ]);
+    expect(historyInputRefusals(schema, 'communications', { first: 1 })).toEqual([
+      'Query.communications(first:)',
+    ]);
+  });
+
+  it('lets every other query it opens run with all its arguments', () => {
+    expect(historyInputRefusals(schema, 'events', { first: 10, after: 'a', last: 5, before: 'b' })).toEqual(
+      [],
+    );
+    expect(historyInputRefusals(schema, 'places', { first: 50, query: 'park' })).toEqual([]);
+    expect(
+      historyInputRefusals(schema, 'placesNear', { latitude: 1, longitude: 2, radiusMeters: 50, limit: 5 }),
+    ).toEqual([]);
+    expect(
+      historyInputRefusals(schema, 'positionTrackExtent', {
+        input: { startTime: 's', endTime: 'e', bbox: [0, 0, 1, 1], first: 1, after: 'a', maxPoints: 2 },
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe('historyArgumentRefusal', () => {
-  it('lets search run only for located things, and never a shared search', () => {
+  it('lets search run only for located things, of no kind but events', () => {
     expect(historyArgumentRefusal('search', { input: { hasLocation: true, bbox: [0, 0, 1, 1] } })).toBeNull();
+    expect(
+      historyArgumentRefusal('search', { input: { hasLocation: true, includeTypes: ['event'] } }),
+    ).toBeNull();
+    expect(historyArgumentRefusal('search', { input: { hasLocation: true, includeTypes: null } })).toBeNull();
     expect(historyArgumentRefusal('search', { input: {} })).toMatch(/location/);
     expect(historyArgumentRefusal('search', { input: { hasLocation: false } })).toMatch(/location/);
-    expect(historyArgumentRefusal('search', { input: { query: 'party' } })).toMatch(/location/);
-    expect(historyArgumentRefusal('search', { input: { hasLocation: true, shareToken: 'tok' } })).toMatch(
-      /shared search/,
-    );
+    expect(historyArgumentRefusal('search', { input: { places: ['Home'] } })).toMatch(/location/);
+    expect(
+      historyArgumentRefusal('search', { input: { hasLocation: true, includeTypes: ['communication'] } }),
+    ).toMatch(/events only/);
+    expect(
+      historyArgumentRefusal('search', { input: { hasLocation: true, includeTypes: ['event', 'person'] } }),
+    ).toMatch(/events only/);
   });
 
   it('lets activityTimeline count events only', () => {
@@ -331,15 +727,42 @@ describe('enforceHistoryScope and enforceApiKeyScopes', () => {
   });
 
   it('refuses it a search that is not held to located things', () => {
-    const source = 'query { search(input: { query: "x" }) { totalCount } }';
+    const source = 'query { search(input: { startTime: "2026-12-01" }) { totalCount } }';
 
     expect(() =>
       enforceApiKeyScopes(
         historyRoute,
-        graphqlContext(source, 'search', { input: { query: 'x' } }),
+        graphqlContext(source, 'search', { input: { startTime: '2026-12-01' } }),
         request(),
       ),
     ).toThrow(/location/);
+  });
+
+  it('refuses it a located search by who was there, wildcards and all, with a 403', () => {
+    const source = 'query { search(input: { hasLocation: true, people: ["%"] }) { totalCount } }';
+    const call = () =>
+      enforceApiKeyScopes(
+        historyRoute,
+        graphqlContext(source, 'search', { input: { hasLocation: true, people: ['%'] } }),
+        request(),
+      );
+
+    expect(call).toThrow(ForbiddenException);
+    expect(call).toThrow(/not by SearchInput\.people/);
+  });
+
+  it('refuses it a count of days by tag', () => {
+    const source =
+      'query { activityTimeline(start: "2026-11-01", end: "2026-11-30", filters: { includeTypes: ["event"], tags: ["%"] }) { date count } }';
+    const args = {
+      start: '2026-11-01',
+      end: '2026-11-30',
+      filters: { includeTypes: ['event'], tags: ['%'] },
+    };
+
+    expect(() =>
+      enforceApiKeyScopes(historyRoute, graphqlContext(source, 'activityTimeline', args), request()),
+    ).toThrow(/not by ActivityTimelineFiltersInput\.tags/);
   });
 
   it('leaves every other principal alone', () => {

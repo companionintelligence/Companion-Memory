@@ -168,12 +168,25 @@ describe('JwtOrApiKeyAuthGuard with a device app token', () => {
     const { context } = rootField(
       SearchResolver,
       'search',
-      'query { search(input: { query: "x" }) { totalCount } }',
+      'query { search(input: { startTime: "2026-12-01" }) { totalCount } }',
       {
-        input: { query: 'x' },
+        input: { startTime: '2026-12-01' },
       },
     );
 
     await expect(guard().canActivate(context)).rejects.toThrow(/location/);
+  });
+
+  it('refuses it a search by words, though it asks for located things: they reach descriptions', async () => {
+    const { context } = rootField(
+      SearchResolver,
+      'search',
+      'query { search(input: { hasLocation: true, query: "x" }) { totalCount } }',
+      {
+        input: { hasLocation: true, query: 'x' },
+      },
+    );
+
+    await expect(guard().canActivate(context)).rejects.toThrow(/not by SearchInput\.query/);
   });
 });

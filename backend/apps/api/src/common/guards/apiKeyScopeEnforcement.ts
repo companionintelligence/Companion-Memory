@@ -114,7 +114,8 @@ export function isScopeLimitedApiKey(request: ApiKeyScopedRequest): boolean {
  *   memory endpoints and off `/graphql`, `/files`, `/v1`, …).
  * - a `history` principal (a device app's Portal token) that reaches a GraphQL root field this
  *   way is also held, at every depth of the request, to the fields `historyScope.ts` lists, since
- *   the field resolvers under a root field run no guard.
+ *   the field resolvers under a root field run no guard, and to the arguments it lists, since a
+ *   filter on a field it may not select would tell it what that field holds.
  */
 export function enforceApiKeyScopes(
   reflector: Reflector,
