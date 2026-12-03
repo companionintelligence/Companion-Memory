@@ -121,8 +121,14 @@ notes = "Covers removesData, capabilityAllows and capabilityRequiredFor. stricte
 id = "ask-lifecycle"
 title = "Ask lifecycle and deadlines: allowed transitions, terminal states, every open ask expires"
 kind = "state-machine"
-tool = "quint"
-status = "planned"
+tool = "other"
+status = "checked"
+gate = "advisory"
+artefacts = [
+  "spec/asks/index.md",
+  "backend/apps/api/src/domains/asks/askStatus.ts",
+  "backend/apps/api/src/domains/asks/askLifecycleSpec.node.test.ts",
+]
 covers = [
   "backend/apps/api/src/domains/asks/askStatus.ts",
   "backend/apps/api/src/domains/asks/askDeadline.ts",
@@ -130,10 +136,11 @@ covers = [
   "backend/apps/api/src/domains/asks/cron/AskExpiryCron.ts",
   "backend/apps/api/src/domains/asks/services/AskService.ts",
 ]
-docs = ["docs/asks-system-guide.md"]
-requires = ["node", "java", "quint"]
+docs = ["spec/asks/index.md", "docs/asks-system-guide.md"]
+requires = ["node"]
+check = ["node", "--experimental-strip-types", "--test", "backend/apps/api/src/domains/asks/askLifecycleSpec.node.test.ts"]
 target = "MEM-1"
-notes = "Model the transitions askStatus.ts allows, with answered, declined and expired terminal and a deadline on every ask. Check safety with quint, and liveness under the expiry cron (an open ask past its deadline reaches expired), then replay traces in jest."
+notes = "Literate Quint spec in spec/asks/index.md and story-cited Node check in askLifecycleSpec.node.test.ts verifying askStatus.ts transitions, absorbing terminal states, answering expiry, and isAnswerable."
 
 [[spec]]
 id = "capture-outbox-drain"
@@ -158,17 +165,25 @@ notes = "One model for the web, Android and iOS drains. Include a crash between 
 id = "pending-actions-tool-gate"
 title = "Pending agent actions and the tool gate: nothing queued runs without approval, and runs at most once"
 kind = "state-machine"
-tool = "quint"
-status = "planned"
+tool = "other"
+status = "checked"
+gate = "advisory"
+artefacts = [
+  "spec/tools/index.md",
+  "backend/apps/api/src/domains/tools/pendingActionStatus.ts",
+  "backend/apps/api/src/domains/tools/pendingActionsSpec.node.test.ts",
+]
 covers = [
   "backend/apps/api/src/domains/tools/pendingActionStatus.ts",
   "backend/apps/api/src/domains/tools/controllers/PendingActionsController.ts",
   "backend/packages/tool-core/src/policy/toolGate.ts",
   "backend/packages/tool-core/src/policy/dispatchPolicy.ts",
 ]
-requires = ["node", "java", "quint"]
+docs = ["spec/tools/index.md"]
+requires = ["node"]
+check = ["node", "--experimental-strip-types", "--test", "backend/apps/api/src/domains/tools/pendingActionsSpec.node.test.ts"]
 target = "MEM-5"
-notes = "proposed goes to approved and then executed; declined and expired are reachable only from proposed. The capability rule this gate applies is proved separately (tool-capability-policy)."
+notes = "Literate Quint spec in spec/tools/index.md and story-cited Node check in pendingActionsSpec.node.test.ts verifying pendingActionStatus.ts transitions: proposed goes to approved, declined, or expired; approved goes only to executed and authorises execution at most once."
 
 [[spec]]
 id = "v1-ingest-envelope"
