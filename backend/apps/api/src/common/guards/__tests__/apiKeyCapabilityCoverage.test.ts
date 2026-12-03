@@ -20,8 +20,6 @@ import { AccountDataController } from '../../../domains/auth/controllers/Account
 import { DeviceController } from '../../../domains/devices/controllers/DeviceController';
 import { JobsController } from '../../../domains/events/controllers/JobsController';
 import { FilesController } from '../../../domains/files/controllers/FilesController';
-import { BulkIngestController } from '../../../domains/ingest/controllers/BulkIngestController';
-import { IngestLifecycleController } from '../../../domains/ingest/controllers/IngestLifecycleController';
 import { ActivityResolver } from '../../../domains/graphql/resolvers/ActivityResolver';
 import { EventResolver } from '../../../domains/graphql/resolvers/EventResolver';
 import { FileResolver } from '../../../domains/graphql/resolvers/FileResolver';
@@ -29,6 +27,8 @@ import { KnownPlacesResolver } from '../../../domains/graphql/resolvers/KnownPla
 import { PlaceResolver } from '../../../domains/graphql/resolvers/PlaceResolver';
 import { PositionResolver } from '../../../domains/graphql/resolvers/PositionResolver';
 import { SearchResolver } from '../../../domains/graphql/resolvers/SearchResolver';
+import { BulkIngestController } from '../../../domains/ingest/controllers/BulkIngestController';
+import { IngestLifecycleController } from '../../../domains/ingest/controllers/IngestLifecycleController';
 import { MaintenanceController } from '../../../domains/maintenance/controllers/MaintenanceController';
 import { McpController } from '../../../domains/mcp/controllers/McpController';
 import { DESTRUCTIVE_MUTATION_PREFIXES } from '../../../domains/mcp/services/GraphQLToolAdapter';
