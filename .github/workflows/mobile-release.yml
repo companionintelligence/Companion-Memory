@@ -67,12 +67,9 @@ name: Mobile Release
 #                               it on both App IDs in the Apple Developer portal, then
 #                               regenerate the profiles). The signing step checks for
 #                               it and says which profile lacks it.
-#   CI_BROWSER_EXTENSION_DEPLOY_KEY
-#                               read-only SSH deploy key for the private
-#                               companionintelligence/CI-Browser-Extension repo.
-#                               The archive builds its pinned Safari source locally,
-#                               avoiding a cross-repo release download the runner
-#                               cannot authorize.
+# The Safari extension itself needs no secret: the archive builds it from the public
+# companionintelligence/CI-Browser-Extension at the commit frontend/apps/ios/safari-extension.env
+# pins.
 # Android:
 #   ANDROID_KEYSTORE_BASE64     base64 of the upload .jks
 #   ANDROID_KEYSTORE_PASSWORD
@@ -88,9 +85,8 @@ name: Mobile Release
 # nothing.) When some but not all of a lane's secrets are set the `version` job FAILS
 # immediately and names the missing ones: a half-configured lane is a configuration
 # mistake, and letting it run means dying an hour later, after an archive that has
-# already burned a build number. The Safari extension profile and source-read key are
-# included in the iOS lane's required-secret gate; both are necessary for a shippable
-# archive.
+# already burned a build number. The Safari extension profile is included in the iOS
+# lane's required-secret gate; a shippable archive needs it.
 #
 # release.yml calls this workflow (workflow_call) with dry_run=false, platform=both and
 # the server's version, so the phone apps carry the server version they were built from.
@@ -152,8 +148,6 @@ name: Mobile Release
 #       IOS_EXTENSION_PROVISIONING_PROFILE_BASE64:
 #         required: false
 #       IOS_WIDGETS_PROVISIONING_PROFILE_BASE64:
-#         required: false
-#       CI_BROWSER_EXTENSION_DEPLOY_KEY:
 #         required: false
 #       ANDROID_KEYSTORE_BASE64:
 #         required: false
@@ -232,8 +226,6 @@ on:
         required: false
       IOS_WIDGETS_PROVISIONING_PROFILE_BASE64:
         required: false
-      CI_BROWSER_EXTENSION_DEPLOY_KEY:
-        required: false
       ANDROID_KEYSTORE_BASE64:
         required: false
       ANDROID_KEYSTORE_PASSWORD:
@@ -270,7 +262,6 @@ concurrency:
 
 env:
   NODE_VERSION: '22'
-  CI_BROWSER_EXTENSION_VERSION: '1.6.2'
   VITE_DISABLE_PWA: 'true'
   # Phone cloud-connect talks to production Portal, not the internal Hub appliance host.
   VITE_CI_CLOUD_URL: 'https://hub.ci.computer'
@@ -321,7 +312,6 @@ jobs:
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           IOS_EXTENSION_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_EXTENSION_PROVISIONING_PROFILE_BASE64 }}
           IOS_WIDGETS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_WIDGETS_PROVISIONING_PROFILE_BASE64 }}
-          CI_BROWSER_EXTENSION_DEPLOY_KEY: ${{ secrets.CI_BROWSER_EXTENSION_DEPLOY_KEY }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -346,8 +336,7 @@ jobs:
           }
           check_lane ios APPSTORE_ISSUER_ID APPSTORE_KEY_ID APPSTORE_PRIVATE_KEY APPLE_TEAM_ID \
             IOS_DIST_CERT_P12_BASE64 IOS_DIST_CERT_PASSWORD IOS_PROVISIONING_PROFILE_BASE64 \
-            IOS_EXTENSION_PROVISIONING_PROFILE_BASE64 IOS_WIDGETS_PROVISIONING_PROFILE_BASE64 \
-            CI_BROWSER_EXTENSION_DEPLOY_KEY
+            IOS_EXTENSION_PROVISIONING_PROFILE_BASE64 IOS_WIDGETS_PROVISIONING_PROFILE_BASE64
           check_lane android ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS \
             ANDROID_KEY_PASSWORD PLAY_SERVICE_ACCOUNT_JSON
 
@@ -460,22 +449,33 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - run: corepack enable
 
-      # The iOS archive needs the private Safari extension source. The main repo's
-      # GITHUB_TOKEN cannot read a second private repository, and the extension
-      # release asset is not a reliable source for this build. Check out the
-      # immutable source revision with a read-only deploy key and build it locally.
+      # The archive embeds the Safari extension, built from the public CI-Browser-Extension
+      # at the immutable commit frontend/apps/ios/safari-extension.env pins.
+      - name: Read the Safari extension pin
+        id: safari
+        run: |
+          set -euo pipefail
+          pin=frontend/apps/ios/safari-extension.env
+          version="$(sed -n 's/^CI_BROWSER_EXTENSION_VERSION=//p' "$pin")"
+          ref="$(sed -n 's/^CI_BROWSER_EXTENSION_REF=//p' "$pin")"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::$pin must set CI_BROWSER_EXTENSION_VERSION=x.y.z and CI_BROWSER_EXTENSION_REF=<commit>"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - name: Checkout pinned Safari extension source
         uses: actions/checkout@v7
         with:
           repository: companionintelligence/CI-Browser-Extension
-          ref: 99acfb48451d47b66f80641e4ff45c2e05b294ed
+          ref: ${{ steps.safari.outputs.ref }}
           path: CI-Browser-Extension
-          ssh-key: ${{ secrets.CI_BROWSER_EXTENSION_DEPLOY_KEY }}
           persist-credentials: false
 
       - name: Verify pinned Safari extension source
         env:
-          EXPECTED_EXTENSION_VERSION: ${{ env.CI_BROWSER_EXTENSION_VERSION }}
+          EXPECTED_EXTENSION_VERSION: ${{ steps.safari.outputs.version }}
         run: |
           set -euo pipefail
           actual="$(node -p "require('./CI-Browser-Extension/package.json').version")"
@@ -639,7 +639,6 @@ jobs:
         working-directory: frontend/apps/ios/ios/App
         env:
           CI_BROWSER_EXTENSION_DIR: ${{ github.workspace }}/CI-Browser-Extension
-          CI_BROWSER_EXTENSION_VERSION: '1.6.2'
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |

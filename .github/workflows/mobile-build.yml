@@ -194,6 +194,61 @@ jobs:
         working-directory: frontend/apps/ios/ios/App
         run: ./Frameworks/fetch-clitertlm-xcframework.sh
 
+      # The .app embeds the Safari extension, built from the public CI-Browser-Extension
+      # at the commit frontend/apps/ios/safari-extension.env pins, as the release does.
+      - name: Read the Safari extension pin
+        id: safari
+        run: |
+          set -euo pipefail
+          pin=frontend/apps/ios/safari-extension.env
+          version="$(sed -n 's/^CI_BROWSER_EXTENSION_VERSION=//p' "$pin")"
+          ref="$(sed -n 's/^CI_BROWSER_EXTENSION_REF=//p' "$pin")"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::$pin must set CI_BROWSER_EXTENSION_VERSION=x.y.z and CI_BROWSER_EXTENSION_REF=<commit>"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned Safari extension source
+        uses: actions/checkout@v7
+        with:
+          repository: companionintelligence/CI-Browser-Extension
+          ref: ${{ steps.safari.outputs.ref }}
+          path: CI-Browser-Extension
+          persist-credentials: false
+
+      # A simulator .app can't ship, so a source that fails to build only warns here:
+      # the .app then carries SAFARI_EXTENSION_MISSING.txt. A version that differs from
+      # the pin fails, because then the pin itself is wrong.
+      - name: Build the Safari extension from the pinned source
+        env:
+          CI_BROWSER_EXTENSION_DIR: ${{ github.workspace }}/CI-Browser-Extension
+          EXPECTED_EXTENSION_VERSION: ${{ steps.safari.outputs.version }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SAFARI_EXTENSION_KEEP_PATH: '1'
+          SAFARI_EXTENSION_OPTIONAL: '1'
+        run: |
+          set -euo pipefail
+          actual="$(node -p "require('./CI-Browser-Extension/package.json').version")"
+          if [[ "$actual" != "$EXPECTED_EXTENSION_VERSION" ]]; then
+            echo "::error::Pinned Safari extension source is version $actual; expected $EXPECTED_EXTENSION_VERSION."
+            exit 1
+          fi
+          bash frontend/apps/ios/scripts/sync-safari-extension.sh
+          manifest=frontend/apps/ios/ios/App/SafariWebExtension/Resources/manifest.json
+          if [[ ! -f "$manifest" ]]; then
+            echo "::warning::The simulator .app has no Safari extension: building it from the pinned source failed."
+            echo "Safari extension: **missing** from this simulator .app." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          built="$(node -p "require('./$manifest').version")"
+          if [[ "$built" != "$EXPECTED_EXTENSION_VERSION" ]]; then
+            echo "::error::The built Safari extension says version $built; expected $EXPECTED_EXTENSION_VERSION."
+            exit 1
+          fi
+          echo "Safari extension: $built, from the pinned source." >> "$GITHUB_STEP_SUMMARY"
+
       # Unsigned Simulator build — validates the project and produces a runnable .app
       # without any Apple Developer credentials. For a device-installable, signed .ipa,
       # swap this for `xcodebuild archive … -exportArchive` gated on the signing secrets
