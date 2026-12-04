@@ -5,11 +5,14 @@
  *   1. The readers: `readElf` and `readZip` against hand-built bytes, including the case the
  *      whole zip rule rests on (the data offset comes from the LOCAL header, which zipalign pads).
  *   2. The verdicts: each way a library can fail (4 KiB ELF alignment, a stored .so off a 16 KiB
- *      boundary), the ways it cannot (a deflated .so has no offset rule, a bundle has no zip rule),
- *      and the packages that must not pass by looking at nothing.
+ *      boundary, RELRO sharing a page with writable data), the ways it cannot (a deflated .so has
+ *      no offset rule, a bundle has no zip rule), and the packages that must not pass by looking at
+ *      nothing. The RELRO rule is held to the worked examples of Google's page-size guide.
  *   3. The wiring: mobile-build.yml and mobile-release.yml must run the check after the Gradle
- *      step and before anything is uploaded, on the file that is uploaded. Nothing else notices if
- *      someone reorders the steps, because no workflow runs on its own.
+ *      step and before anything is uploaded, on the file that is uploaded; the release also reads
+ *      the bundle's zip-alignment request with bundletool, and the debug APK goes through the SDK's
+ *      zipalign. Nothing else notices if someone reorders the steps, because no workflow runs on its
+ *      own.
  *
  * The zip rule is held to the verdicts of the real `zipalign -c -P 16 4`, recorded in a table below
  * so the test needs no Android SDK. When the SDK is on the machine (ANDROID_HOME, or zipalign on
@@ -42,6 +45,12 @@ const SCRIPT = join(ROOT, 'scripts', 'check-android-16kb.mjs');
 
 const PT_LOAD = 1;
 const PT_GNU_STACK = 0x6474e551;
+const PT_GNU_RELRO = 0x6474e552;
+const SHT_PROGBITS = 1;
+const SHT_NOBITS = 8;
+const SHF_WRITE = 0x1;
+const SHF_ALLOC = 0x2;
+const SHF_TLS = 0x400;
 const AARCH64 = 0xb7;
 const X86_64 = 0x3e;
 const ARM = 0x28;
@@ -100,6 +109,79 @@ function elf(
 
   aligns.forEach((align, index) => header(index, PT_LOAD, align));
   header(aligns.length, PT_GNU_STACK, 0x10);
+
+  return out;
+}
+
+interface Load {
+  vaddr: number;
+  memsz: number;
+}
+
+interface Section {
+  addr: number;
+  size: number;
+  type?: number;
+  flags?: number;
+}
+
+/**
+ * An AArch64 ELF with the given PT_LOAD segments (p_align 0x4000), PT_GNU_RELRO segments and, when
+ * `sections` is given, a section header table that starts with the usual null entry.
+ */
+function layout({
+  loads,
+  relros = [],
+  sections,
+  bits = 64,
+}: {
+  loads: Load[];
+  relros?: Load[];
+  sections?: Section[];
+  bits?: 32 | 64;
+}): Buffer {
+  const headerSize = bits === 64 ? 64 : 52;
+  const entrySize = bits === 64 ? 56 : 32;
+  const sectionSize = bits === 64 ? 64 : 40;
+  const programs = [
+    ...loads.map((load) => ({ type: PT_LOAD, ...load, align: 0x4000 })),
+    ...relros.map((relro) => ({ type: PT_GNU_RELRO, ...relro, align: 1 })),
+  ];
+  const sectionOffset = headerSize + entrySize * programs.length;
+  const table = sections ? [{ addr: 0, size: 0, type: 0, flags: 0 }, ...sections] : [];
+  const out = Buffer.alloc(sectionOffset + sectionSize * table.length);
+  const u16 = (value: number, at: number) => out.writeUInt16LE(value, at);
+  const u32 = (value: number, at: number) => out.writeUInt32LE(value, at);
+  const word = (value: number, at64: number, at32: number) =>
+    bits === 64 ? out.writeBigUInt64LE(BigInt(value), at64) : out.writeUInt32LE(value, at32);
+
+  out.set([0x7f, 0x45, 0x4c, 0x46, bits === 64 ? 2 : 1, 1, 1]);
+  u16(3, 16);
+  u16(bits === 64 ? AARCH64 : ARM, 18);
+  word(headerSize, 32, 28);
+  u16(entrySize, bits === 64 ? 54 : 42);
+  u16(programs.length, bits === 64 ? 56 : 44);
+  if (sections) {
+    word(sectionOffset, 40, 32);
+    u16(sectionSize, bits === 64 ? 58 : 46);
+    u16(table.length, bits === 64 ? 60 : 48);
+  }
+
+  programs.forEach((program, index) => {
+    const at = headerSize + index * entrySize;
+    u32(program.type, at);
+    word(program.vaddr, at + 16, at + 8);
+    word(program.memsz, at + 40, at + 20);
+    word(program.align, at + 48, at + 28);
+  });
+
+  table.forEach((section, index) => {
+    const at = sectionOffset + index * sectionSize;
+    u32(section.type ?? SHT_PROGBITS, at + 4);
+    word(section.flags ?? SHF_ALLOC | SHF_WRITE, at + 8, at + 8);
+    word(section.addr, at + 16, at + 12);
+    word(section.size, at + 32, at + 20);
+  });
 
   return out;
 }
@@ -186,6 +268,8 @@ const lib = (name: string, data: Buffer, extra: Partial<ZipFile> = {}): ZipFile 
   ...extra,
 });
 
+const alignsOf = (parsed: ReturnType<typeof readElf>) => parsed.loads.map((segment) => segment.align);
+
 function problemsOf(report: ReturnType<typeof checkPackage>): Record<string, string[]> {
   return Object.fromEntries(report.libraries.map((library) => [library.name, library.problems]));
 }
@@ -223,18 +307,38 @@ test('readElf reads the p_align of every PT_LOAD and ignores the other program h
 
   assert.equal(parsed.bits, 64);
   assert.equal(parsed.machine, AARCH64);
-  assert.deepEqual(
-    parsed.loads.map((segment) => segment.align),
-    [0x4000n, 0x10000n],
-  );
+  assert.deepEqual(alignsOf(parsed), [0x4000n, 0x10000n]);
+  assert.deepEqual(parsed.relros, []);
+  assert.equal(parsed.sections, null);
 });
 
 test('readElf handles 32-bit, big-endian and wider-than-32-bit alignments', () => {
-  assert.deepEqual(readElf(elf([0x1000], { bits: 32, machine: ARM })).loads, [{ align: 0x1000n }]);
+  assert.deepEqual(alignsOf(readElf(elf([0x1000], { bits: 32, machine: ARM }))), [0x1000n]);
   assert.equal(readElf(elf([0x1000], { bits: 32, machine: ARM })).bits, 32);
-  assert.deepEqual(readElf(elf([0x4000], { bigEndian: true })).loads, [{ align: 0x4000n }]);
-  assert.deepEqual(readElf(elf([0x4000], { bits: 32, bigEndian: true })).loads, [{ align: 0x4000n }]);
-  assert.deepEqual(readElf(elf([2n ** 40n])).loads, [{ align: 2n ** 40n }]);
+  assert.deepEqual(alignsOf(readElf(elf([0x4000], { bigEndian: true }))), [0x4000n]);
+  assert.deepEqual(alignsOf(readElf(elf([0x4000], { bits: 32, bigEndian: true }))), [0x4000n]);
+  assert.deepEqual(alignsOf(readElf(elf([2n ** 40n]))), [2n ** 40n]);
+});
+
+test('readElf reads PT_LOAD addresses, PT_GNU_RELRO and the section headers, 64- and 32-bit', () => {
+  for (const bits of [64, 32] as const) {
+    const parsed = readElf(
+      layout({
+        bits,
+        loads: [{ vaddr: 0x4680, memsz: 0x980 }],
+        relros: [{ vaddr: 0x4680, memsz: 0x180 }],
+        sections: [{ addr: 0x4680, size: 0x180, type: SHT_NOBITS, flags: SHF_ALLOC }],
+      }),
+    );
+
+    assert.deepEqual(parsed.loads, [{ align: 0x4000n, vaddr: 0x4680n, memsz: 0x980n }], `${bits}-bit`);
+    assert.deepEqual(parsed.relros, [{ vaddr: 0x4680n, memsz: 0x180n }], `${bits}-bit`);
+    assert.deepEqual(parsed.sections?.[1], { type: SHT_NOBITS, flags: 0x2n, addr: 0x4680n, size: 0x180n });
+    assert.equal(parsed.sections?.length, 2);
+  }
+
+  const cut = layout({ loads: [{ vaddr: 0, memsz: 0x100 }], sections: [{ addr: 0, size: 0x100 }] });
+  assert.throws(() => readElf(cut.subarray(0, cut.length - 1)), /section header table is truncated/);
 });
 
 test('readElf rejects what is not an ELF file, and an ELF whose program headers are cut off', () => {
@@ -432,6 +536,184 @@ test('a package with no library to check says so instead of passing', () => {
 
   assert.deepEqual(empty.libraries, []);
   assert.deepEqual(checkPackage(apk(lib('lib/armeabi-v7a/libold.so', OLD_ELF))).libraries, []);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The verdicts, RELRO
+// ---------------------------------------------------------------------------------------------
+
+const checkOne = (library: Buffer) =>
+  checkPackage(apk(lib('lib/arm64-v8a/librelro.so', library))).libraries[0];
+
+// The four worked examples of https://developer.android.com/guide/practices/page-sizes#relro, as
+// llvm-readelf prints them (VirtAddr, MemSiz). None carries section headers.
+const GUIDE_EXAMPLES = [
+  {
+    title: 'a RELRO ending at 0xe1000 inside a PT_LOAD that runs to 0xe4000',
+    loads: [
+      { vaddr: 0, memsz: 0xcfaf0 },
+      { vaddr: 0xdfaf0, memsz: 0x4510 },
+    ],
+    relros: [{ vaddr: 0xdfaf0, memsz: 0x1510 }],
+    compliant: false,
+  },
+  {
+    title: 'a RELRO ending on the boundary 0xe0000',
+    loads: [
+      { vaddr: 0, memsz: 0xcfaf0 },
+      { vaddr: 0xdfaf0, memsz: 0x3510 },
+    ],
+    relros: [{ vaddr: 0xdfaf0, memsz: 0x510 }],
+    compliant: true,
+  },
+  {
+    title: 'no RELRO at all',
+    loads: [
+      { vaddr: 0, memsz: 0x680 },
+      { vaddr: 0x4680, memsz: 0x1d8 },
+    ],
+    relros: [],
+    compliant: true,
+  },
+  {
+    title: 'a RELRO that is the whole of its PT_LOAD',
+    loads: [
+      { vaddr: 0, memsz: 0x680 },
+      { vaddr: 0x4680, memsz: 0x980 },
+    ],
+    relros: [{ vaddr: 0x4680, memsz: 0x980 }],
+    compliant: true,
+  },
+];
+
+test('the RELRO rule gives the verdicts of the worked examples in the page-size guide', () => {
+  for (const { title, loads, relros, compliant } of GUIDE_EXAMPLES) {
+    const library = checkOne(layout({ loads, relros }));
+
+    assert.equal(library.problems.length === 0, compliant, `${title}: ${library.problems.join()}`);
+    assert.deepEqual(library.warnings, [], title);
+  }
+
+  assert.match(
+    checkOne(layout(GUIDE_EXAMPLES[0])).problems.join(),
+    /RELRO ends at 0xe1000, not on a 16 KiB boundary or at the end of its PT_LOAD \(0xe4000\); there are no section headers/,
+  );
+});
+
+test('with section headers, writable data after an unaligned RELRO fails and padding alone warns', () => {
+  const { loads, relros } = GUIDE_EXAMPLES[0];
+  const relroSection = { addr: 0xdfaf0, size: 0x1510 };
+  const withData = checkOne(
+    layout({ loads, relros, sections: [relroSection, { addr: 0xe1000, size: 0x100 }] }),
+  );
+  const withBss = checkOne(
+    layout({ loads, relros, sections: [relroSection, { addr: 0xe3000, size: 0x800, type: SHT_NOBITS }] }),
+  );
+
+  assert.match(withData.problems.join(), /RELRO ends at 0xe1000.*with writable data after it/);
+  assert.match(withBss.problems.join(), /with writable data after it/);
+
+  // What occupies no memory after the RELRO changes nothing: .tbss, a section that is not
+  // allocated, and an empty one.
+  const padded = checkOne(
+    layout({
+      loads,
+      relros,
+      sections: [
+        relroSection,
+        { addr: 0xe1000, size: 0x40, type: SHT_NOBITS, flags: SHF_ALLOC | SHF_WRITE | SHF_TLS },
+        { addr: 0xe1000, size: 0x40, flags: 0 },
+        { addr: 0xe2000, size: 0 },
+      ],
+    }),
+  );
+
+  assert.deepEqual(padded.problems, []);
+  assert.match(padded.warnings.join(), /RELRO ends at 0xe1000.*only padding shares that page/);
+});
+
+test('a RELRO that runs into the next PT_LOAD, starts mid-segment or sits in none of them fails', () => {
+  const overlapping = checkOne(
+    layout({
+      loads: [
+        { vaddr: 0x10000, memsz: 0x2000 },
+        { vaddr: 0x12000, memsz: 0x1000 },
+      ],
+      relros: [{ vaddr: 0x10000, memsz: 0x4000 }],
+    }),
+  );
+  assert.match(overlapping.problems.join(), /RELRO ends at 0x14000, inside the next PT_LOAD at 0x12000/);
+
+  const midStart = checkOne(
+    layout({
+      loads: [{ vaddr: 0x10000, memsz: 0x4000 }],
+      relros: [{ vaddr: 0x10100, memsz: 0x3f00 }],
+      sections: [
+        { addr: 0x10000, size: 0x100 },
+        { addr: 0x10100, size: 0x3f00 },
+      ],
+    }),
+  );
+  assert.match(
+    midStart.problems.join(),
+    /RELRO starts at 0x10100, not on a 16 KiB boundary, after other data/,
+  );
+
+  const outside = checkOne(
+    layout({ loads: [{ vaddr: 0x10000, memsz: 0x1000 }], relros: [{ vaddr: 0x100, memsz: 0x100 }] }),
+  );
+  assert.match(outside.problems.join(), /PT_GNU_RELRO at 0x100 is in no PT_LOAD segment/);
+});
+
+test('a RELRO rounded past the end of its PT_LOAD, as older linkers wrote it, warns', () => {
+  // The shape of sqlcipher 4.17.0's libsqlcipher.so: the RELRO ends on a 4 KiB boundary just past
+  // its PT_LOAD, and the next PT_LOAD starts on a later 16 KiB page.
+  const library = checkOne(
+    layout({
+      loads: [
+        { vaddr: 0x1f0000, memsz: 0x10b60 },
+        { vaddr: 0x204b60, memsz: 0x800 },
+      ],
+      relros: [{ vaddr: 0x1f0000, memsz: 0x11000 }],
+    }),
+  );
+
+  assert.deepEqual(library.problems, []);
+  assert.match(
+    library.warnings.join(),
+    /RELRO ends at 0x201000.*\(0x200b60\); nothing of the segment follows it/,
+  );
+});
+
+test('the RELRO rule is about 64-bit libraries: a 32-bit one is not held to it', () => {
+  const { loads, relros } = GUIDE_EXAMPLES[0];
+  const report = checkPackage(apk(lib('lib/armeabi-v7a/librelro.so', layout({ bits: 32, loads, relros }))), {
+    abis: ['all'],
+  });
+
+  assert.deepEqual(report.libraries[0].problems, []);
+});
+
+test('runCli prints WARN without failing, and annotates it as a warning inside GitHub Actions', (t) => {
+  const write = files(t);
+  const { loads, relros } = GUIDE_EXAMPLES[0];
+  const file = write(
+    'app.apk',
+    apk(
+      lib(
+        'lib/arm64-v8a/libpadded.so',
+        layout({ loads, relros, sections: [{ addr: 0xdfaf0, size: 0x1510 }] }),
+      ),
+    ),
+  );
+  const { code, out } = run([file], { GITHUB_ACTIONS: 'true' });
+
+  assert.equal(code, 0);
+  assert.match(out, /^WARN {2}lib\/arm64-v8a\/libpadded\.so/m);
+  assert.match(out, /^ {8}! RELRO ends at 0xe1000/m);
+  assert.match(out, /^::warning title=16 KB page size::app\.apk: lib\/arm64-v8a\/libpadded\.so: RELRO/m);
+  assert.doesNotMatch(out, /::error/);
+  assert.match(out, /^OK: 1 native libraries in app\.apk are 16 KB compatible$/m);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -699,6 +981,7 @@ interface Step {
   if?: string;
   uses?: string;
   run?: string;
+  env?: Record<string, string>;
   'continue-on-error'?: boolean;
   with?: Record<string, string>;
 }
@@ -736,11 +1019,23 @@ test('mobile-release.yml checks the .aab after bundleRelease and before it is up
 
   assert.ok(build >= 0, 'no bundleRelease step');
   assert.ok(index > build, 'the check must come after the bundle is built');
-  assert.ok(uploads.length >= 3, 'expected the artifact upload and both Play steps');
+  assert.ok(uploads.length >= 2, 'expected the artifact upload and the Play upload');
   assert.ok(
     uploads.every((at) => at > index),
     'every upload and submission must come after the check',
   );
+
+  const config = steps.findIndex((step) => /bundletool\.jar" dump config/.test(step.run ?? ''));
+  assert.ok(config > build, 'the bundle config must be read after the bundle is built');
+  assert.ok(
+    uploads.every((at) => at > config),
+    'every upload must come after the bundle config check',
+  );
+  assert.equal(steps[config].if, undefined, 'the bundle config check must not be conditional');
+  assert.notEqual(steps[config]['continue-on-error'], true);
+  assert.equal(steps[config].env?.AAB, target);
+  assert.match(steps[config].env?.BUNDLETOOL_SHA256 ?? '', /^[0-9a-f]{64}$/);
+  assert.match(steps[config].run ?? '', /sha256sum -c -[\s\S]*PAGE_ALIGNMENT_16K[\s\S]*exit 1/);
 
   // ...and it reads the file those steps send, not some other one.
   assert.match(target, /\/outputs\/bundle\/release\/app-release\.aab$/);
@@ -764,6 +1059,16 @@ test('mobile-build.yml checks the debug APK after assembleDebug and before any a
     uploads.length > 0 && uploads.every((at) => at > index),
     'every upload must come after the check',
   );
+
+  const zipalign = steps.findIndex((step) => /zipalign" -c -P 16 -v 4 /.test(step.run ?? ''));
+  assert.ok(zipalign > build, 'zipalign must run after the APK is built');
+  assert.ok(
+    uploads.every((at) => at > zipalign),
+    'every upload must come after zipalign',
+  );
+  assert.equal(steps[zipalign].if, undefined, 'the zipalign check must not be conditional');
+  assert.notEqual(steps[zipalign]['continue-on-error'], true);
+  assert.equal(steps[zipalign].env?.APK, target);
 
   // The upload takes `outputs/apk/**/*.apk`; the checked file has to be one of those.
   assert.match(target, /\/outputs\/apk\/debug\/app-debug\.apk$/);

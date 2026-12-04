@@ -836,11 +836,32 @@ jobs:
       # dependency bump can break it with no change here, so the bundle that was just built is
       # read BEFORE it is stored as an artifact or sent to Play, and a failure stops the lane.
       # Every arm64-v8a and x86_64 library needs ELF p_align >= 0x4000. An .aab has no zip-offset
-      # rule: Play cuts the APKs from it. Node only, which setup-node above already installed.
+      # rule: Play cuts the APKs from it (the next step checks that it is asked to align them).
+      # 64-bit libraries must also keep PT_GNU_RELRO off the writable data's last 16 KiB page.
+      # Node only, which setup-node above already installed.
       # Locally: node scripts/check-android-16kb.mjs <file.aab>. See
       # frontend/apps/android/DELIVERY.md, the "edge-to-edge + 16 KB page size" item.
       - name: Check 16 KB page-size support (.aab)
         run: node scripts/check-android-16kb.mjs frontend/apps/android/android/app/build/outputs/bundle/release/app-release.aab
+
+      # Whether Play zip-aligns native libraries on 16 KiB boundaries in the APKs it cuts from the
+      # bundle is set in BundleConfig.pb (AGP 8.5.1+ writes PAGE_ALIGNMENT_16K). Google's own
+      # bundletool reads it; the jar is pinned by version and SHA-256.
+      - name: Check 16 KB zip alignment in the bundle config (.aab)
+        env:
+          AAB: frontend/apps/android/android/app/build/outputs/bundle/release/app-release.aab
+          BUNDLETOOL_URL: https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bundletool.jar" "$BUNDLETOOL_URL"
+          echo "$BUNDLETOOL_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          config="$(java -jar "$RUNNER_TEMP/bundletool.jar" dump config --bundle="$AAB")"
+          if ! grep -q 'PAGE_ALIGNMENT_16K' <<<"$config"; then
+            echo "::error title=16 KB page size::BundleConfig.pb does not ask for PAGE_ALIGNMENT_16K, so the APKs Play cuts would not align native libraries to 16 KiB. Build with AGP 8.5.1 or newer."
+            exit 1
+          fi
+          grep 'PAGE_ALIGNMENT_16K' <<<"$config"
 
       - name: Upload .aab artifact
         uses: actions/upload-artifact@v7
