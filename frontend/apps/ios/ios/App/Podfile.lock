@@ -181,8 +181,8 @@ SPEC CHECKSUMS:
   CapacitorSecureStoragePlugin: 2906a5fe9d33fdf2cb8dd5313bde457851020c0c
   CapacitorSplashScreen: 7bf61c2001557ff9e195e601c6b87344480d3c65
   CapacitorStatusBar: ff844df1f126da6c4fbc4028272425fa3a91e7e3
-  CiCapacitorAppLock: 5f016286369522c4f28afdefb00f155f9ef5a33d
-  CiCapacitorLocalHub: 40e922d93a2b687d5c541ab0a3b1013c42e6cd9d
+  CiCapacitorAppLock: 211fa139fd3f62f16380b3ad55e60ec755dfd11a
+  CiCapacitorLocalHub: 958616888ffc9906263af12ef447450871c80408
   CiCapacitorSpeech: c186847fc27adaf0d5f574734cfe0423357e6ece
   GCDWebServer: 2c156a56c8226e2d5c0c3f208a3621ccffbe3ce4
   GoogleDataTransport: a24e58982ab3ba2f64d79613e027fe7f57e88539

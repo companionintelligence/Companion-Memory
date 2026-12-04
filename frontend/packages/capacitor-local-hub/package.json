@@ -14,6 +14,7 @@
     "android/src/androidTest/",
     "android/build.gradle",
     "ios/Sources",
+    "ios/PrivacyInfo.xcprivacy",
     "CiCapacitorLocalHub.podspec",
     "src/"
   ],

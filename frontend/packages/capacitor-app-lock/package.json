@@ -13,6 +13,7 @@
     "android/src/main/",
     "android/build.gradle",
     "ios/Sources",
+    "ios/PrivacyInfo.xcprivacy",
     "CiCapacitorAppLock.podspec",
     "src/"
   ],
