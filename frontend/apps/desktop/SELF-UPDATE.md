@@ -156,7 +156,9 @@ its Cargo version, `0.1.0`, so every release counts as newer (test:
 ## The release side
 
 `desktop-release.yml` stamps `CI_MEMORY_ENVIRONMENT`, `CI_MEMORY_BUILD_VERSION` and
-`CI_MEMORY_BUILD_DATE` into all three builds. Then:
+`CI_MEMORY_BUILD_DATE` into all three builds. A dispatch is a dry run unless it passes
+`dry_run=false`; a dry run keeps its builds as run artifacts and publishes no release or feed.
+With `dry_run=false`:
 
 - On the production feed (`update_feed=production`, what `release.yml` runs) the `release` job
   publishes the GitHub Release `desktop-v<version>` and the feed jobs below run after it.
@@ -255,6 +257,6 @@ A dev app uses the same data folder and compose project (`ci-server-desktop`) as
 Memory Desktop, so do this on a computer whose Memory you can restart.
 
 Before a release goes to production, run it on the dev feed first: dispatch `desktop-release.yml`
-with `update_feed=dev`, then update a dev build of the previous version on Linux (`.deb` and `.rpm`),
-macOS and Windows. Afterwards your memories, sources and settings should all be there. A broken
-download or a bad signature should leave the old version running.
+with `-f update_feed=dev -f dry_run=false`, then update a dev build of the previous version on Linux
+(`.deb` and `.rpm`), macOS and Windows. Afterwards your memories, sources and settings should all be
+there. A broken download or a bad signature should leave the old version running.

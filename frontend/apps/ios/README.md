@@ -127,6 +127,7 @@ List sims with `xcrun simctl list devices available`.
 >
 > ```bash
 > gh workflow run mobile-build.yml --ref <branch-or-tag>
+> gh workflow run mobile-build.yml --ref <branch-or-tag> -f xcode_version=27.1
 > ```
 >
 > or from **Actions → Mobile Build → Run workflow**.
@@ -136,12 +137,14 @@ Two jobs run in parallel and upload their output as run artifacts:
 | Job | Runner | Artifact | Installable on |
 |-----|--------|----------|----------------|
 | **Android (APK)** | `ubuntu-latest` | `companion-android-apk` (debug APK) | any device via `adb install` / sideload |
-| **iOS (Simulator .app)** | `macos-latest` | `companion-ios-simulator-app` (zipped `.app`) | iOS Simulator only |
+| **iOS (Simulator .app)** | `macos-26` (`xcode-27` for a 27.x `xcode_version`) | `companion-ios-simulator-app` (zipped `.app`) | iOS Simulator only |
 
 Each job runs: root `yarn install` → `yarn workspace @ci/fe-web build` (PWA disabled via
 the `VITE_DISABLE_PWA` env) → mobile `yarn install` → `cap sync` → native build
-(`gradlew assembleDebug` / `xcodebuild -sdk iphonesimulator`) → `upload-artifact`.
-Download the artifacts from the run's summary page, then:
+(`gradlew assembleDebug` / `xcodebuild -sdk iphonesimulator`) → `upload-artifact`. The iOS
+job also builds the Safari extension from its [pinned source](#safari-extension-pin); if
+that fails it warns, and the `.app` carries no extension. Download the artifacts from the
+run's summary page, then:
 
 ```bash
 # Android — unzip the artifact, then:
@@ -155,50 +158,66 @@ xcrun simctl launch booted com.companionintelligence.app
 ## Store releases (`.github/workflows/mobile-release.yml`)
 
 `mobile-build.yml` above is the **credential-free** lane — unsigned artifacts, no secrets.
-`mobile-release.yml` is the **only** store lane: a signed `.ipa` to TestFlight and a
-signed `.aab` to Play's internal track.
-
-The iOS release lane also needs `CI_BROWSER_EXTENSION_DEPLOY_KEY`: a read-only SSH
-deploy key registered on the private `CI-Browser-Extension` repository and stored as a
-secret on `Companion-Memory`. The workflow checks out an immutable extension-source
-revision, verifies its version, and builds the Safari bundle during the archive. This
-keeps the signed app independent of a cross-repository release-asset download.
+`mobile-release.yml` is the **only** store lane: TestFlight and Play's internal track.
+**Every dispatch is a dry run unless it says `-f dry_run=false`.**
 
 ```bash
-# Rehearsal: build + sign + validate with Apple, submit nothing.
-# Always dispatch on a BRANCH. dry_run defaults to true; platform defaults to ios.
-gh workflow run mobile-release.yml --ref main -f dry_run=true -f platform=ios
+# Build only: an unsigned .xcarchive, kept as an artifact. No signing or store secret reaches it.
+gh workflow run mobile-release.yml --ref main -f platform=ios
 
-# The real thing — tag the commit you want, then push the tag.
-git tag -a ios-v1.0.0 -m "iOS 1.0.0"
-git push origin ios-v1.0.0
+# Rehearsal: sign, export and validate with App Store Connect. Uploads nothing.
+gh workflow run mobile-release.yml --ref main -f platform=ios -f sign=true
+
+# The real thing: tag the commit, then dispatch on the tag.
+git tag -a ios-v2026.12.1 -m "iOS 2026.12.1" && git push origin ios-v2026.12.1
+gh workflow run mobile-release.yml --ref ios-v2026.12.1 -f platform=ios -f dry_run=false
+
+# Then give the testers the build (release.yml does this itself).
+gh workflow run testflight-distribute.yml -f build_number=<build number from the run summary>
 ```
 
-Tag prefixes pick the lane:
-
-| Tag | What submits |
-|---|---|
-| `ios-v1.0.0` | TestFlight only |
-| `android-v1.0.0` | Play internal only |
-| `mobile-release-v1.0.0` | both |
-
-A tag **push** always submits. A manual dispatch honours `dry_run` even if `--ref`
-points at a tag. Marketing version comes from the tag suffix (or `version_name`);
-the build number is `github.run_number`.
+A tag push runs nothing; an `ios-v*`, `android-v*` or `mobile-release-v*` tag only names
+the version, and `-f platform` (`ios`, the default, `android` or `both`) picks the lanes.
+App Store review and Play's production track stay manual, in the stores' consoles.
 
 > GitHub only exposes a `workflow_dispatch` workflow that exists on the default branch,
 > so a copy living only on a feature branch answers
 > `HTTP 404: workflow not found on the default branch` — even with `--ref`. Both mobile
 > workflows are on `main` today; this matters only when editing them on a branch.
 
-**Always do a `dry_run: true` run first.** Both stores permanently consume a build number
+**Rehearse with `-f sign=true` first.** Both stores permanently consume a build number
 on upload, so a failed submission *after* a successful one still costs you that number.
-The dry run exercises the whole chain — keychain import, archive, export, and
+The rehearsal exercises the iOS chain — keychain import, archive, export and
 `altool --validate-app`, which catches most rejections (missing icons, bad entitlements,
-a build number already used) — and stops short of submitting.
+a build number already used) — and stops short of uploading. A dry run never calls Play:
+any commit there spends the version code and, by default, cancels a change that is in
+review.
 
-Each platform **skips rather than fails** when its secrets are missing, so you can wire up
-one store before the other.
+A lane with none of its signing secrets still builds: an unsigned iOS `.xcarchive`, or an
+`.aab` signed with a throwaway key that Play would refuse, each named so in the artifact,
+and nothing is uploaded. A lane with only some of them fails the first job of a run that
+would sign.
+
+Artifacts are named by build number and attempt: `companion-ios-ipa-<build>-attempt-<n>`
+or `companion-ios-xcarchive-UNSIGNED-<build>-attempt-<n>`, and
+`companion-android-aab-upload-key-…` or `companion-android-aab-THROWAWAY-SIGNED-…`.
+
+### Xcode version and the April 2027 requirements
+
+`xcode_version` (default `26.6`) picks the Xcode of both mobile workflows: 26.x runs on
+`macos-26`, 27.x on the `xcode-27` runner. App Store Connect requires the iOS 26 SDK today.
+[From April 2027](https://developer.apple.com/news/?id=k1mtkt1k) uploads need the iOS 27
+SDK and a deployment target of iOS 15 or later, and apps built with the 27.1 SDK or later
+need iPhone Duo screenshots. The app already has a launch screen and the UIScene life
+cycle, which builds with the 27 SDK require, and targets iOS 15.5. Not done yet: a build
+with Xcode 27.
+
+### Safari extension pin
+
+[`safari-extension.env`](safari-extension.env) pins the extension by version and commit of
+the public `companionintelligence/CI-Browser-Extension`, and is the only place the pin is
+written. The iOS jobs check that commit out, without any key, and refuse it if its version
+differs. To move the pin, change both lines together.
 
 ### Required secrets
 
@@ -213,13 +232,12 @@ one store before the other.
 | `IOS_PROVISIONING_PROFILE_BASE64` | base64 of the App Store `.mobileprovision` for `com.companionintelligence.app` |
 | `IOS_EXTENSION_PROVISIONING_PROFILE_BASE64` | base64 of the App Store `.mobileprovision` for `com.companionintelligence.app.SafariWebExtension` |
 | `IOS_WIDGETS_PROVISIONING_PROFILE_BASE64` | base64 of the App Store `.mobileprovision` for `com.companionintelligence.app.CompanionWidgets`. This profile and the app's both need the App Groups capability for `group.com.companionintelligence.memory.widgets` |
-| `CI_BROWSER_EXTENSION_DEPLOY_KEY` | read-only SSH deploy key for the private `CI-Browser-Extension` repo, so the archive can build the Safari extension from its pinned source |
 | `ANDROID_KEYSTORE_BASE64` | base64 of the upload `.jks` |
 | `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | keystore credentials |
 | `PLAY_SERVICE_ACCOUNT_JSON` | Play service account with *Release to testing tracks* |
 
 An App Store Connect **API key** is used rather than an Apple ID so CI never faces a 2FA
-prompt.
+prompt. The Safari extension needs no secret.
 
 ### Version numbers are stamped by CI, not committed
 
@@ -227,10 +245,10 @@ prompt.
 `CURRENT_PROJECT_VERSION` in the Xcode project are **local-dev fallbacks only**. The
 release workflow resolves one version per run and hands identical numbers to both stores:
 the marketing version comes from the `version_name` dispatch input, falling back to an
-`ios-v*` / `android-v*` / `mobile-release-v*` tag suffix and then to `0.1.0`; the build
-number comes from `github.run_number` (monotonic per workflow, which is exactly the
-"never repeats, always increases" rule both stores enforce). Don't hand-bump the
-literals expecting them to reach a store.
+`ios-v*` / `android-v*` / `mobile-release-v*` tag suffix and then to `0.1.0` (an iOS
+version is two or three numbers); the build number is the minutes since 2026-01-01 UTC,
+so it always increases, as both stores require. Don't hand-bump the literals expecting
+them to reach a store.
 
 Android's local release-build rules live in the Android package —
 [`frontend/apps/android/README.md`](../android/README.md#local-release-builds).

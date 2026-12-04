@@ -701,9 +701,9 @@ gated to dispatch-only the same day.
 `desktop-release.yml` (`desktop-v*`) used to submit to TestFlight/Play, or
 build the signed desktop lanes, the moment a matching tag was pushed — that
 auto-submit is gone along with every other automatic trigger. Tag, then
-dispatch the workflow on that tag; see `docs/CI.md` for the exact commands
-(mobile's dispatch defaults `dry_run: true`, so a real release needs
-`-f dry_run=false`).
+dispatch the workflow on that tag; see `docs/CI.md` for the exact commands.
+`release.yml`, `mobile-release.yml` and `desktop-release.yml` are dry runs
+unless dispatched with `-f dry_run=false`.
 
 **[`docs/CI.md`](docs/CI.md) carries the maintained per-workflow trigger table,
 and is the only place it is maintained** — the full list is deliberately not

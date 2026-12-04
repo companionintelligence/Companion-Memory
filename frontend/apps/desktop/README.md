@@ -314,21 +314,28 @@ Not silently missing — just out of scope for this first pass:
 - Deep-link pairing like the Hub's (not applicable, for the same reason). The
   `companion://` scheme itself is used, for sign-in; see above.
 - Sentry crash reporting for the desktop shell itself.
-- ARM Linux and Windows-ARM build legs (`desktop-build.yml`/
-  `desktop-release.yml` currently build x86_64 Linux/Windows and both macOS
-  architectures only).
+- ARM Linux and Windows-ARM releases. `desktop-build.yml` builds them on
+  request (`-f arm=true`, experimental); `desktop-release.yml` releases
+  x86_64 Linux and Windows and the universal macOS app only.
 - Persisted window geometry across relaunches.
 
 ## CI
 
 - **`desktop-build.yml`** — `workflow_dispatch` only, unsigned. Produces
   downloadable dmg/deb/rpm/appimage/msi artifacts for verification.
-- **`desktop-release.yml`** — tag-triggered (`desktop-v*`) + dispatch, signed.
-  The macOS and Windows lanes **skip (not fail)** until Apple/Windows signing
-  secrets are provisioned — see that workflow's header comment for the exact
-  secret names needed. The Linux lane always runs unsigned (no signing
-  convention exists for `.deb`/`.rpm` in this repo).
-  After the GitHub Release it puts the release on the update feed
+  `-f arm=true` adds Linux ARM64 (deb, rpm) and Windows ARM64 (NSIS) legs;
+  they are experimental, and a failure there leaves the run green.
+- **`desktop-release.yml`** — `workflow_dispatch` only; a `desktop-v*` tag only
+  names the version. Every dispatch is a **dry run** unless it passes
+  `dry_run=false`: it builds macOS, Windows and Linux, keeps them as run
+  artifacts and publishes no GitHub Release, tag or update feed. macOS and
+  Windows are signed only on a release or with `sign=true`. A platform with
+  none of its signing secrets builds unsigned, says why and is left out of the
+  release; a partial configuration fails a run that signs. The workflow's
+  header comment names the secrets. The Linux packages are always unsigned (no
+  signing convention exists for `.deb`/`.rpm` in this repo).
+  A release needs a green `desktop-build.yml` run for the same commit. After
+  the GitHub Release it puts the release on the update feed
   (`update-manifest` and `update-feed`, see [SELF-UPDATE.md](SELF-UPDATE.md)).
   Those two jobs skip with a warning when their secrets
   (`MEMORY_DESKTOP_UPDATE_SIGNING_KEY`, `CF_R2_DL_API_TOKEN`, `CF_ACCOUNT_ID`)
