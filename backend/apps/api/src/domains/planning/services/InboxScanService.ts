@@ -532,8 +532,9 @@ export class InboxScanService {
 
   /**
    * System 1 `<10 ms` pre-filter (`ContrastiveDecisionService.scoreIngressCommitment`).
-   * Drops unmistakable non-commitments (automated OTP codes, marketing blasts, or
-   * low-probability chatter) before spending a 60-second System 2 LLM call.
+   * Drops automated one-time-code messages before spending a 60-second System 2 LLM
+   * call and, once the user switches the scan filter on, marketing blasts and
+   * low-probability chatter too.
    */
   private async isSystem1NonActionable(
     context: UserServiceContext,
@@ -553,7 +554,7 @@ export class InboxScanService {
         const score = await this.decisionService.scoreIngressCommitment(text, {
           userId: context.userId,
           threshold: PLANNING_COMMITMENT_THRESHOLD,
-          requireExplicitOptIn: true,
+          forScan: true,
         });
 
         return !score.isCommitment;

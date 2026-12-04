@@ -63,6 +63,7 @@ describe('PersonalizationController & ChatModelPreferenceService — Memory Gove
     expect(initialDec).toEqual({
       contrastiveDecisionEnabled: true,
       generativeDecisionEnabled: true,
+      scanFilterEnabled: false,
     });
 
     const updatedDec = await controller.updateDecisionEngine(ctx, {
@@ -72,6 +73,26 @@ describe('PersonalizationController & ChatModelPreferenceService — Memory Gove
     expect(updatedDec).toEqual({
       contrastiveDecisionEnabled: true,
       generativeDecisionEnabled: false,
+      scanFilterEnabled: false,
     });
+  });
+
+  it('keeps the scan filter off until it is switched on, and stores it apart from the engines', async () => {
+    const { controller, plannerBag } = makeController();
+    const ctx = { userId: 'user-1' } as RequestContext;
+
+    // Switching an engine on is not switching the scan filter on.
+    await controller.updateDecisionEngine(ctx, { contrastiveDecisionEnabled: true });
+    expect(plannerBag.scan_filter_enabled).toBeUndefined();
+
+    expect(await controller.updateDecisionEngine(ctx, { scanFilterEnabled: true })).toEqual(
+      expect.objectContaining({ contrastiveDecisionEnabled: true, scanFilterEnabled: true }),
+    );
+    expect(plannerBag.scan_filter_enabled).toBe(true);
+
+    expect(await controller.updateDecisionEngine(ctx, { scanFilterEnabled: false })).toEqual(
+      expect.objectContaining({ scanFilterEnabled: false }),
+    );
+    expect(plannerBag.scan_filter_enabled).toBe(false);
   });
 });

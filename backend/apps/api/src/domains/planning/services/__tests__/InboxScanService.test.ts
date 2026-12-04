@@ -1243,7 +1243,7 @@ describe('InboxScanService System 1 pre-filter (ContrastiveDecisionService)', ()
       id: 'task-1',
       ...dto,
     }));
-    const decisionService = decisionServiceWithPlanner({ contrastive_decision_enabled: true });
+    const decisionService = decisionServiceWithPlanner({ scan_filter_enabled: true });
 
     const service = new InboxScanService(
       makeCommunicationRepository([
@@ -1295,7 +1295,7 @@ describe('InboxScanService System 1 pre-filter (ContrastiveDecisionService)', ()
     expect(classifyPromptSent).not.toContain('Unsubscribe from these emails');
   });
 
-  it('drops nothing when the user has no planner preference: the OTP and marketing messages reach the LLM', async () => {
+  it('skips only the one-time code when the user has no planner preference: the marketing message reaches the LLM', async () => {
     const ollamaService = makeOllamaService([
       { title: 'Pay the Friday invoice', confidence: 0.9, sourceIndex: 1 },
     ]);
@@ -1338,7 +1338,7 @@ describe('InboxScanService System 1 pre-filter (ContrastiveDecisionService)', ()
     const promptsSent = (ollamaService.chat as jest.Mock).mock.calls
       .map((call) => (call[1] as Array<{ content?: string }>)[0]?.content ?? '')
       .join('\n');
-    expect(promptsSent).toContain('482910');
+    expect(promptsSent).not.toContain('482910');
     expect(promptsSent).toContain('Unsubscribe from these emails');
     expect(promptsSent).toContain('Invoice due Friday');
   });

@@ -441,7 +441,7 @@ function decisionServiceWithPlanner(planner: Record<string, unknown>): Contrasti
 describe('TodoScanService System 1 pre-filter (ContrastiveDecisionService)', () => {
   it('skips the 60s System 2 LLM entirely when all memory hits are non-actionable OTP/marketing noise', async () => {
     const ollamaService = makeOllamaService([{ title: 'Should not run', confidence: 0.9 }]);
-    const decisionService = decisionServiceWithPlanner({ contrastive_decision_enabled: true });
+    const decisionService = decisionServiceWithPlanner({ scan_filter_enabled: true });
 
     const service = new TodoScanService(
       {
@@ -476,8 +476,9 @@ describe('TodoScanService System 1 pre-filter (ContrastiveDecisionService)', () 
     expect(result.created).toBe(0);
   });
 
-  it('drops nothing when the user has no planner preference: the OTP hit reaches the LLM', async () => {
-    const ollamaService = makeOllamaService([{ title: 'Enter the security code', confidence: 0.9 }]);
+  it('skips only the one-time code when the user has no planner preference: the marketing hit reaches the LLM', async () => {
+    const MARKETING_ID = '22222222-2222-7222-8222-222222222222';
+    const ollamaService = makeOllamaService([{ title: 'Look at the spring sale', confidence: 0.9 }]);
 
     const service = new TodoScanService(
       {
@@ -486,7 +487,12 @@ describe('TodoScanService System 1 pre-filter (ContrastiveDecisionService)', () 
         findByTitleMatch: jest.fn(async () => null),
         create: jest.fn(),
       } as unknown as TaskService,
-      makeSearchService(),
+      {
+        search: jest.fn(async () => [
+          { id: HIT_ID, type: 'communication' },
+          { id: MARKETING_ID, type: 'communication' },
+        ]),
+      } as unknown as SearchService,
       ollamaService,
       { decideAction: jest.fn() } as unknown as PersonalizationService,
       { tryPlaceAfterOpen: jest.fn() } as unknown as PlannedBlockService,
@@ -498,6 +504,12 @@ describe('TodoScanService System 1 pre-filter (ContrastiveDecisionService)', () 
             name: 'Security Code',
             snippet: 'Your verification code is 918273.',
           },
+          {
+            id: MARKETING_ID,
+            entity_type: 'communication',
+            name: 'Spring sale',
+            snippet: 'Unsubscribe from these emails anytime.',
+          },
         ]),
       } as never,
       makeProposedReconcile(),
@@ -507,9 +519,10 @@ describe('TodoScanService System 1 pre-filter (ContrastiveDecisionService)', () 
 
     await service.runForUser(USER_ID);
 
-    const promptsSent = (ollamaService.chat as jest.Mock).mock.calls.map(
-      (call) => (call[1] as Array<{ content?: string }>)[0]?.content ?? '',
-    );
-    expect(promptsSent.join('\n')).toContain('918273');
+    const promptsSent = (ollamaService.chat as jest.Mock).mock.calls
+      .map((call) => (call[1] as Array<{ content?: string }>)[0]?.content ?? '')
+      .join('\n');
+    expect(promptsSent).toContain('Unsubscribe from these emails');
+    expect(promptsSent).not.toContain('918273');
   });
 });

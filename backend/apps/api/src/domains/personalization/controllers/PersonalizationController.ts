@@ -44,6 +44,7 @@ export const decisionEngineSchema = z
   .object({
     contrastiveDecisionEnabled: z.boolean().optional(),
     generativeDecisionEnabled: z.boolean().optional(),
+    scanFilterEnabled: z.boolean().optional(),
   })
   .strip();
 
@@ -230,7 +231,7 @@ export class PersonalizationController {
    * Settings → Model "Decision engines" (`CLM` Contrastive System 1 +
    * Generative System 2): lets the user toggle the fast embedding-geometry
    * contrastive decision layer and the generative LLM decision layer
-   * independently.
+   * independently, and the inbox and to-do scans' message filter.
    */
   @Get('decision-engine')
   async getDecisionEngine(@Context() context: RequestContext) {
@@ -241,7 +242,11 @@ export class PersonalizationController {
   async updateDecisionEngine(
     @Context() context: RequestContext,
     @Body(new ValidationPipe(decisionEngineSchema))
-    body: { contrastiveDecisionEnabled?: boolean; generativeDecisionEnabled?: boolean },
+    body: {
+      contrastiveDecisionEnabled?: boolean;
+      generativeDecisionEnabled?: boolean;
+      scanFilterEnabled?: boolean;
+    },
   ) {
     const serviceContext = toServiceContext(context);
     if (body.contrastiveDecisionEnabled !== undefined) {
@@ -256,6 +261,10 @@ export class PersonalizationController {
         serviceContext,
         body.generativeDecisionEnabled,
       );
+    }
+
+    if (body.scanFilterEnabled !== undefined) {
+      await this.chatModelPreference.setScanFilterEnabled(serviceContext, body.scanFilterEnabled);
     }
 
     return this.chatModelPreference.getDecisionEnginePreferences(context.userId!);

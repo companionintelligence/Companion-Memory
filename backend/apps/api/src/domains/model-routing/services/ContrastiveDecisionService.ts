@@ -693,21 +693,26 @@ export class ContrastiveDecisionService {
    *  3. In-process Contrastive `noul` (`ActionVectorArena`) + commitment cue boost
    *     fallback when offline.
    *
-   * `requireExplicitOptIn` (set by the inbox and to-do scans): the pre-filter runs only
-   * when the user has set `planner.contrastive_decision_enabled` to `true`. An unset
-   * preference reports `disabled` with `isCommitment: true`, so the scan drops nothing.
-   * Other callers keep the default described in `readUserEnginePrefs`.
+   * `forScan` (set by the inbox and to-do scans): the one-time-code rule applies as it does
+   * for any caller, but the marketing rule and the score-based verdict apply only when the
+   * user has set `planner.scan_filter_enabled` to `true`. Without that, every other item
+   * reports `disabled` with `isCommitment: true`, so the scan keeps it. Other callers get
+   * the whole pre-filter, under the engine preferences described in `readUserEnginePrefs`.
    */
   async scoreIngressCommitment(
     text: string,
-    options: { userId?: string; threshold?: number; requireExplicitOptIn?: boolean } = {},
+    options: { userId?: string; threshold?: number; forScan?: boolean } = {},
   ): Promise<IngressCommitmentScore> {
     const startedAt = Date.now();
     const threshold = options.threshold ?? 0.25;
     const trimmed = text.trim();
 
     // Checked before the empty-text rule below, which would otherwise reject the item.
-    if (options.requireExplicitOptIn && !(await this.hasExplicitContrastiveOptIn(options.userId))) {
+    if (
+      options.forScan &&
+      detectAutomatedNonActionable(trimmed) !== 'automated_otp' &&
+      !(await this.hasScanFilterOptIn(options.userId))
+    ) {
       return {
         isCommitment: true,
         probability: 0.5,
@@ -911,11 +916,11 @@ export class ContrastiveDecisionService {
   }
 
   /**
-   * True only when the user has explicitly stored `planner.contrastive_decision_enabled`
-   * as `true`. A missing user, missing services, no self identity, an unset preference
-   * or a read error all count as no opt-in.
+   * True only when the user has stored `planner.scan_filter_enabled` as `true`. A missing
+   * user, missing services, no self identity, an unset preference or a read error all
+   * count as off.
    */
-  private async hasExplicitContrastiveOptIn(userId: string | undefined): Promise<boolean> {
+  private async hasScanFilterOptIn(userId: string | undefined): Promise<boolean> {
     if (!userId || !this.userContextService || !this.personService) {
       return false;
     }
@@ -929,7 +934,7 @@ export class ContrastiveDecisionService {
       const self = await this.personService.findById({ userId }, selfIdentity.entityId);
       const planner = (self?.properties?.planner ?? {}) as Record<string, unknown>;
 
-      return planner.contrastive_decision_enabled === true;
+      return planner.scan_filter_enabled === true;
     } catch {
       return false;
     }

@@ -437,7 +437,7 @@ export class TodoScanService {
         const score = await this.decisionService.scoreIngressCommitment(text, {
           userId: context.userId,
           threshold: PLANNING_COMMITMENT_THRESHOLD,
-          requireExplicitOptIn: true,
+          forScan: true,
         });
 
         return score.isCommitment;

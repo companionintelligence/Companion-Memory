@@ -24,6 +24,13 @@ import { RecommendedModelCard } from './RecommendedModelCard';
 
 type BackendPreset = 'ollama' | 'lemonade' | 'openai_compatible';
 
+/** What `GET` and `POST /api/personalization/decision-engine` answer. */
+interface DecisionEngineSettings {
+  contrastiveDecisionEnabled: boolean;
+  generativeDecisionEnabled: boolean;
+  scanFilterEnabled: boolean;
+}
+
 /**
  * What the Backend picker offers. Two of the three are the same wire protocol (`openai_compatible`)
  * with different defaults: Lemonade mounts its OpenAI routes at `/api/v1` on 13305, everything else
@@ -132,6 +139,7 @@ export function ModelSection() {
   const [memoryRecencyDecayEnabled, setMemoryRecencyDecayEnabled] = useState(true);
   const [contrastiveDecisionEnabled, setContrastiveDecisionEnabled] = useState(true);
   const [generativeDecisionEnabled, setGenerativeDecisionEnabled] = useState(true);
+  const [scanFilterEnabled, setScanFilterEnabled] = useState(false);
   const [governanceLoading, setGovernanceLoading] = useState(true);
   const [governanceSaving, setGovernanceSaving] = useState(false);
   const [governanceError, setGovernanceError] = useState<string | null>(null);
@@ -207,10 +215,7 @@ export function ModelSection() {
         '/api/personalization/memory-governance',
         { headers },
       ),
-      fetchJson<{ contrastiveDecisionEnabled: boolean; generativeDecisionEnabled: boolean }>(
-        '/api/personalization/decision-engine',
-        { headers },
-      ),
+      fetchJson<DecisionEngineSettings>('/api/personalization/decision-engine', { headers }),
     ])
       .then(([gov, dec]) => {
         if (!cancelled) {
@@ -218,6 +223,7 @@ export function ModelSection() {
           setMemoryRecencyDecayEnabled(gov?.memoryRecencyDecayEnabled !== false);
           setContrastiveDecisionEnabled(dec?.contrastiveDecisionEnabled !== false);
           setGenerativeDecisionEnabled(dec?.generativeDecisionEnabled !== false);
+          setScanFilterEnabled(dec?.scanFilterEnabled === true);
         }
       })
       .catch(() => {
@@ -373,16 +379,14 @@ export function ModelSection() {
     }
   };
 
-  const handleDecisionEngineUpdate = async (patch: {
-    contrastiveDecisionEnabled?: boolean;
-    generativeDecisionEnabled?: boolean;
-  }) => {
+  const handleDecisionEngineUpdate = async (patch: Partial<DecisionEngineSettings>) => {
     if (!ready) {
       return;
     }
 
     const prevContrastive = contrastiveDecisionEnabled;
     const prevGenerative = generativeDecisionEnabled;
+    const prevScanFilter = scanFilterEnabled;
     if (patch.contrastiveDecisionEnabled !== undefined) {
       setContrastiveDecisionEnabled(patch.contrastiveDecisionEnabled);
     }
@@ -391,14 +395,15 @@ export function ModelSection() {
       setGenerativeDecisionEnabled(patch.generativeDecisionEnabled);
     }
 
+    if (patch.scanFilterEnabled !== undefined) {
+      setScanFilterEnabled(patch.scanFilterEnabled);
+    }
+
     setGovernanceSaving(true);
     setGovernanceError(null);
 
     try {
-      const payload = await fetchJson<{
-        contrastiveDecisionEnabled: boolean;
-        generativeDecisionEnabled: boolean;
-      }>('/api/personalization/decision-engine', {
+      const payload = await fetchJson<DecisionEngineSettings>('/api/personalization/decision-engine', {
         method: 'POST',
         headers: {
           ...headers,
@@ -408,9 +413,11 @@ export function ModelSection() {
       });
       setContrastiveDecisionEnabled(payload?.contrastiveDecisionEnabled !== false);
       setGenerativeDecisionEnabled(payload?.generativeDecisionEnabled !== false);
+      setScanFilterEnabled(payload?.scanFilterEnabled === true);
     } catch {
       setContrastiveDecisionEnabled(prevContrastive);
       setGenerativeDecisionEnabled(prevGenerative);
+      setScanFilterEnabled(prevScanFilter);
       setGovernanceError('Could not save decision engine setting.');
     } finally {
       setGovernanceSaving(false);
@@ -756,6 +763,21 @@ export function ModelSection() {
               onCheckedChange={(checked) =>
                 void handleDecisionEngineUpdate({ generativeDecisionEnabled: checked })
               }
+              disabled={governanceLoading || governanceSaving || !ready}
+            />
+          }
+        />
+
+        <SettingsRow
+          label="Skip marketing and low-scoring messages"
+          htmlFor="model-scan-filter"
+          hint="Leave them out of the inbox and to-do scans before the model reads them. One-time-code messages are skipped even with this off."
+          help="Off by default. Turning off both decision switches above stops all scan filtering, including the one-time-code rule."
+          control={
+            <Switch
+              id="model-scan-filter"
+              checked={scanFilterEnabled}
+              onCheckedChange={(checked) => void handleDecisionEngineUpdate({ scanFilterEnabled: checked })}
               disabled={governanceLoading || governanceSaving || !ready}
             />
           }
