@@ -63,11 +63,11 @@ function labeledPlace(overrides: Partial<StagedItem> = {}): CanonicalRecord {
   return recordFor({
     classification: 'place',
     occurredAt: null,
-    latitude: 33.5,
-    longitude: -117.7,
+    latitude: 35.0,
+    longitude: -116.0,
     metadata: {
       Title: 'Home',
-      Address: '30872 Calle Moraga, Laguna Niguel, CA 92677, USA',
+      Address: '220 Sample Street, Exampleville, CA 00000, USA',
       Kind: 'labeled_place',
       Source: 'Google Maps',
     },

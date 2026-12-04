@@ -47,8 +47,8 @@ window.YTD.tweets.part0 = [
       "full_text" : "photo and clip https://t.co/pic",
       "favorite_count" : "5",
       "retweet_count" : "0",
-      "geo" : { "type" : "Point", "coordinates" : [ "33.514774", "-117.7217729" ] },
-      "coordinates" : { "type" : "Point", "coordinates" : [ "-117.7217729", "33.514774" ] },
+      "geo" : { "type" : "Point", "coordinates" : [ "35.004774", "-116.0017729" ] },
+      "coordinates" : { "type" : "Point", "coordinates" : [ "-116.0017729", "35.004774" ] },
       "entities" : { "urls" : [ ], "user_mentions" : [ ] },
       "extended_entities" : {
         "media" : [

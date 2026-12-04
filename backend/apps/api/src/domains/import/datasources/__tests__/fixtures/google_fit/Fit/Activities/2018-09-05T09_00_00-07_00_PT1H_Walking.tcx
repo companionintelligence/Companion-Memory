@@ -10,16 +10,16 @@
                     <Trackpoint>
                         <Time>2018-09-05T16:00:38.775Z</Time>
                         <Position>
-                            <LatitudeDegrees>33.5159276</LatitudeDegrees>
-                            <LongitudeDegrees>-117.7219496</LongitudeDegrees>
+                            <LatitudeDegrees>35.0059276</LatitudeDegrees>
+                            <LongitudeDegrees>-116.0019496</LongitudeDegrees>
                         </Position>
                         <AltitudeMeters>113.29999542236328</AltitudeMeters>
                     </Trackpoint>
                     <Trackpoint>
                         <Time>2018-09-05T16:01:12.500Z</Time>
                         <Position>
-                            <LatitudeDegrees>33.5161</LatitudeDegrees>
-                            <LongitudeDegrees>-117.7221</LongitudeDegrees>
+                            <LatitudeDegrees>35.0061</LatitudeDegrees>
+                            <LongitudeDegrees>-116.0021</LongitudeDegrees>
                         </Position>
                     </Trackpoint>
                     <!-- No fix: trackpoint without <Position> is silently skipped. -->
@@ -43,16 +43,16 @@
             <Name>Ridge Loop</Name>
             <Lap>
                 <BeginPosition>
-                    <LatitudeDegrees>33.51</LatitudeDegrees>
-                    <LongitudeDegrees>-117.71</LongitudeDegrees>
+                    <LatitudeDegrees>35.00</LatitudeDegrees>
+                    <LongitudeDegrees>-115.99</LongitudeDegrees>
                 </BeginPosition>
             </Lap>
             <CoursePoint>
                 <Name>Summit</Name>
                 <Time>2018-09-05T16:20:00.000Z</Time>
                 <Position>
-                    <LatitudeDegrees>33.52</LatitudeDegrees>
-                    <LongitudeDegrees>-117.73</LongitudeDegrees>
+                    <LatitudeDegrees>35.01</LatitudeDegrees>
+                    <LongitudeDegrees>-116.01</LongitudeDegrees>
                 </Position>
                 <PointType>Summit</PointType>
                 <Notes>Top of the ridge</Notes>
@@ -62,8 +62,8 @@
                 <Name>Water</Name>
                 <Time>2018-09-05T16:25:30.250Z</Time>
                 <Position>
-                    <LatitudeDegrees>33.5165</LatitudeDegrees>
-                    <LongitudeDegrees>-117.7225</LongitudeDegrees>
+                    <LatitudeDegrees>35.0065</LatitudeDegrees>
+                    <LongitudeDegrees>-116.0025</LongitudeDegrees>
                 </Position>
             </CoursePoint>
             <CoursePoint>
@@ -71,14 +71,14 @@
                 <Time>2018-09-05T16:30:00.000Z</Time>
                 <Position>
                     <LatitudeDegrees></LatitudeDegrees>
-                    <LongitudeDegrees>-117.72</LongitudeDegrees>
+                    <LongitudeDegrees>-116.00</LongitudeDegrees>
                 </Position>
             </CoursePoint>
             <CoursePoint>
                 <Name>Untimed</Name>
                 <Position>
-                    <LatitudeDegrees>33.517</LatitudeDegrees>
-                    <LongitudeDegrees>-117.723</LongitudeDegrees>
+                    <LatitudeDegrees>35.007</LatitudeDegrees>
+                    <LongitudeDegrees>-116.003</LongitudeDegrees>
                 </Position>
             </CoursePoint>
         </Course>

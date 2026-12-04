@@ -210,7 +210,7 @@ describe('Twitter archive datasource', () => {
     const { byId, items } = await runImport({ mediaStoreDir: storeDir });
     // `geo` is [lat, lon] and arrives as strings — a swap here would put the
     // tweet in the wrong hemisphere.
-    expect(byId('twitter:tweet:3').location).toEqual({ latitude: 33.514774, longitude: -117.7217729 });
+    expect(byId('twitter:tweet:3').location).toEqual({ latitude: 35.004774, longitude: -116.0017729 });
     expect(items.filter((i) => i.location).length).toBe(1);
   });
 

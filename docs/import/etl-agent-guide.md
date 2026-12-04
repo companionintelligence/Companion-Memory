@@ -816,7 +816,7 @@ Four separate variants, four separate fixes, all in August 2026:
 | Variant | Evidence | Fix |
 |---|---|---|
 | A meeting-join URL (`https://…zoom.us/j/…`, `altspace://…`) in `events.location_name` | 79 calendar rows | `isUriLocation` (`domains/geocode/util/virtualLocations.ts`), gated in `toEventInput` **and** the Google/Outlook calendar transform services; migration `20260818215813` nulls 78 of them (the 79th pairs a Zoom link with a real room designation and is deliberately excluded). Commit `b53f8d52f`, PR #2078 |
-| A bare coordinate pair, then a **labelled** one (`Location 33.51469, -117.72169`) | three registered datasources minted the labelled form | `isCoordinateText` widened to tolerate one generic geo noun; `google_location.ts` / `kmlgx.ts` / `nmea.ts` stopped minting the pseudo-name at all; migrations `20260818212254` then `20260818235752`. Commit `3099044e6`, PR #2087 |
+| A bare coordinate pair, then a **labelled** one (`Location 35.00469, -116.00169`) | three registered datasources minted the labelled form | `isCoordinateText` widened to tolerate one generic geo noun; `google_location.ts` / `kmlgx.ts` / `nmea.ts` stopped minting the pseudo-name at all; migrations `20260818212254` then `20260818235752`. Commit `3099044e6`, PR #2087 |
 | A media filename (`IMG_0139.JPG`, `A20CEAAC-…_3.mov`) | **2,085 rows** on a real appliance | `isMediaFilename` (media extension, or a bare UUID stem with Apple's `_N` burst suffix). Same PR |
 | The record's **title** — a clipped tweet body, an Uber ride narration | **44 of 203** named positions, and 7 of 118 `Location` entities | `isTitleText`: a trailing clip ellipsis (U+2026 is `clip`'s truncation mark, so the value is a *prefix* of longer text), a `!` or `?` (a name neither exclaims nor asks), or more than `MAX_PLACE_NAME_WORDS = 14` words. Commit `5e1de45b5` |
 
@@ -2018,7 +2018,7 @@ Sanity-check any predicate you write here against known-bad *and* known-good
 strings before trusting a zero:
 
 ```sql
-with samples(v) as (values ('33.51469, -117.72169'), ('Location 33.51469, -117.72169'),
+with samples(v) as (values ('35.00469, -116.00169'), ('Location 35.00469, -116.00169'),
   ('Cafe 40.7, 74.0'), ('IMG_0139.JPG'), ('St. Louis'), ('Voicemail from'),
   ('voicemail@from.example.com'), ('Nancy Davis'))
 select v, <your predicate> from samples;

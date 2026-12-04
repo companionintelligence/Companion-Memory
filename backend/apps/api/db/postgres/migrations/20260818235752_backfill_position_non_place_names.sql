@@ -3,7 +3,7 @@
 -- LABELLED COORDINATE PAIR instead of a place name.
 --
 -- The direct sequel to 20260818212254_backfill_position_coordinate_names,
--- which cleared the BARE coordinate pair ("33.51469, -117.72169") and said in
+-- which cleared the BARE coordinate pair ("35.00469, -116.00169") and said in
 -- its own header that the filename rows were "a different, out-of-scope bug".
 -- This is that bug, plus the variant of its own bug that its predicate could
 -- not see. The two classes ship together because they are one defect —

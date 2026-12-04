@@ -800,7 +800,7 @@ describe('toPositionInput', () => {
     // that does NOT leave the name empty — `titleFor` falls through to
     // `basename(row.filename)` (canonical.ts), so the file's own name slides into
     // the slot the pseudo-name vacated, and `ci.position.name` reads
-    // "location.txt" instead of "Location 33.51469, -117.72169". Strictly worse:
+    // "location.txt" instead of "Location 35.00469, -116.00169". Strictly worse:
     // it is not even recognisable as a coordinate any more.
     //
     // An extension allowlist cannot catch this class — .txt/.kml/.nmea/.gpx are
@@ -811,8 +811,8 @@ describe('toPositionInput', () => {
       recordFor({
         dataSource,
         classification: 'location',
-        latitude: 33.51469,
-        longitude: -117.72169,
+        latitude: 35.00469,
+        longitude: -116.00169,
         filename,
         metadata: {},
       }),
@@ -829,8 +829,8 @@ describe('toPositionInput', () => {
       recordFor({
         dataSource: 'kmlgx',
         classification: 'location',
-        latitude: 33.51469,
-        longitude: -117.72169,
+        latitude: 35.00469,
+        longitude: -116.00169,
         filename: 'Takeout Timeline.kml',
         metadata: { Name: 'Las Vegas Convention Center' },
       }),
@@ -848,17 +848,17 @@ describe('toPositionInput', () => {
     const fix = toPositionInput(
       recordFor({
         classification: 'location',
-        latitude: 33.51469,
-        longitude: -117.72169,
+        latitude: 35.00469,
+        longitude: -116.00169,
         // The shape google_fit emits: `Title` falls back to the fix's own
         // coordinates when the trackpoint has no waypoint name.
-        metadata: { Title: '33.51469, -117.72169' },
+        metadata: { Title: '35.00469, -116.00169' },
       }),
     );
 
     expect(fix?.name).toBeUndefined();
     // The geometry is still stored — only the fake name is dropped.
-    expect(fix?.location).toEqual({ x: -117.72169, y: 33.51469 });
+    expect(fix?.location).toEqual({ x: -116.00169, y: 35.00469 });
   });
 
   it('refuses a LABELLED coordinate pair as a place name', () => {
@@ -867,24 +867,24 @@ describe('toPositionInput', () => {
     // each emitted exactly that shape. They no longer mint it (fixed at the
     // source), but the guard is the backstop for producers we do not own.
     for (const label of [
-      'Location 33.51469, -117.72169',
-      'Location 33.51469,-117.72169',
-      'position: 33.51469, -117.72169',
-      'GPS 33.51469, -117.72169',
-      'Waypoint 33.51469, -117.72169',
-      'Coordinates 33.51469, -117.72169',
+      'Location 35.00469, -116.00169',
+      'Location 35.00469,-116.00169',
+      'position: 35.00469, -116.00169',
+      'GPS 35.00469, -116.00169',
+      'Waypoint 35.00469, -116.00169',
+      'Coordinates 35.00469, -116.00169',
     ]) {
       const fix = toPositionInput(
         recordFor({
           classification: 'location',
-          latitude: 33.51469,
-          longitude: -117.72169,
+          latitude: 35.00469,
+          longitude: -116.00169,
           metadata: { Name: label },
         }),
       );
 
       expect(fix?.name).toBeUndefined();
-      expect(fix?.location).toEqual({ x: -117.72169, y: 33.51469 });
+      expect(fix?.location).toEqual({ x: -116.00169, y: 35.00469 });
     }
   });
 
@@ -895,14 +895,14 @@ describe('toPositionInput', () => {
     const photo = toPositionInput(
       recordFor({
         classification: 'photo',
-        latitude: 33.51469,
-        longitude: -117.72169,
+        latitude: 35.00469,
+        longitude: -116.00169,
         filename: 'IMG_0139.JPG',
       }),
     );
 
     expect(photo?.name).toBeUndefined();
-    expect(photo?.location).toEqual({ x: -117.72169, y: 33.51469 });
+    expect(photo?.location).toEqual({ x: -116.00169, y: 35.00469 });
   });
 
   it('refuses a URI as a place name', () => {
@@ -1038,8 +1038,8 @@ describe('toPositionInput', () => {
 describe('isNotAPlaceName and its four arms', () => {
   describe('isCoordinateText', () => {
     it('matches a bare coordinate pair', () => {
-      expect(isCoordinateText('33.51469, -117.72169')).toBe(true);
-      expect(isCoordinateText('33.51469,-117.72169')).toBe(true);
+      expect(isCoordinateText('35.00469, -116.00169')).toBe(true);
+      expect(isCoordinateText('35.00469,-116.00169')).toBe(true);
       expect(isCoordinateText('  +12.34 , 56.78  ')).toBe(true);
       expect(isCoordinateText('0,0')).toBe(true);
     });
@@ -1047,8 +1047,8 @@ describe('isNotAPlaceName and its four arms', () => {
     it('matches the pair behind a generic geo label', () => {
       // The unfixed variant: anchored at `^\s*[-+]?\d`, every one of these was
       // read as a real name and written to ci.position.name.
-      expect(isCoordinateText('Location 33.51469, -117.72169')).toBe(true);
-      expect(isCoordinateText('Location 33.51469,-117.72169')).toBe(true);
+      expect(isCoordinateText('Location 35.00469, -116.00169')).toBe(true);
+      expect(isCoordinateText('Location 35.00469,-116.00169')).toBe(true);
       expect(isCoordinateText('location: 12.34, 56.78')).toBe(true);
       expect(isCoordinateText('Position 12.34, 56.78')).toBe(true);
       expect(isCoordinateText('Coordinates 12.34, 56.78')).toBe(true);
@@ -1081,7 +1081,7 @@ describe('isNotAPlaceName and its four arms', () => {
     });
 
     it('does not match a coordinate pair with trailing text', () => {
-      expect(isCoordinateText('33.51469, -117.72169 (approx)')).toBe(false);
+      expect(isCoordinateText('35.00469, -116.00169 (approx)')).toBe(false);
     });
   });
 
@@ -1193,8 +1193,8 @@ describe('isNotAPlaceName and its four arms', () => {
 
   describe('isNotAPlaceName', () => {
     it('is the union of the four arms', () => {
-      expect(isNotAPlaceName('Location 33.51469, -117.72169')).toBe(true);
-      expect(isNotAPlaceName('33.51469, -117.72169')).toBe(true);
+      expect(isNotAPlaceName('Location 35.00469, -116.00169')).toBe(true);
+      expect(isNotAPlaceName('35.00469, -116.00169')).toBe(true);
       expect(isNotAPlaceName('IMG_0139.JPG')).toBe(true);
       expect(isNotAPlaceName('https://us02web.zoom.us/j/8842952968')).toBe(true);
       expect(isNotAPlaceName('altspace://account.altvr.com/api/events/1629227784846967373')).toBe(true);

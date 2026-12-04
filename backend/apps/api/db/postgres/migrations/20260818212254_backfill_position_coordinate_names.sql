@@ -4,7 +4,7 @@
 -- place name") stopped a NEW import from writing.
 --
 -- ffe607646 fixed `toPositionInput` (backend/apps/api/src/domains/import/push/
--- inputs.ts) so google_fit's trackpoint fallback ("33.51469, -117.72169", used
+-- inputs.ts) so google_fit's trackpoint fallback ("35.00469, -116.00169", used
 -- as the item's DISPLAY title when a fix has no waypoint name) never lands in
 -- `ci.position.name` again. It did not touch rows already written under the
 -- old behaviour — this migration is that one-time recovery.

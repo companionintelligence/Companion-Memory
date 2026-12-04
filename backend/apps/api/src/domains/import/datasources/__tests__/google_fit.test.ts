@@ -186,19 +186,19 @@ describe('Google Fit datasource', () => {
 
       const p = pos.find((i) => i.id === 'google_fit:position:2018-09-05T16:00:38.775Z')!;
       expect(p).toBeDefined();
-      expect(p.location).toEqual({ latitude: 33.5159276, longitude: -117.7219496 });
+      expect(p.location).toEqual({ latitude: 35.0059276, longitude: -116.0019496 });
       // The trackpoint's time, NOT the session start (16:00:00).
       expect(p.timestamp!.toISOString()).toBe('2018-09-05T16:00:38.775Z');
       expect(p.metadata.Elevation).toBe(113.29999542236328);
       expect(p.metadata.Source).toBe('Google Fit');
       expect(p.metadata['Activity Type']).toBe('Walking');
-      expect(p.metadata.Title).toBe('33.51593, -117.72195');
+      expect(p.metadata.Title).toBe('35.00593, -116.00195');
     });
 
     it('keeps a fix that carries no altitude', async () => {
       const p = (await positions()).find((i) => i.id === 'google_fit:position:2018-09-05T16:01:12.500Z')!;
       expect(p).toBeDefined();
-      expect(p.location).toEqual({ latitude: 33.5161, longitude: -117.7221 });
+      expect(p.location).toEqual({ latitude: 35.0061, longitude: -116.0021 });
       expect(p.metadata.Elevation).toBeUndefined();
     });
 
@@ -229,7 +229,7 @@ describe('Google Fit datasource', () => {
       const pos = await positions();
       const summit = pos.find((i) => i.id === 'google_fit:coursepoint:2018-09-05T16:20:00.000Z')!;
       expect(summit).toBeDefined();
-      expect(summit.location).toEqual({ latitude: 33.52, longitude: -117.73 });
+      expect(summit.location).toEqual({ latitude: 35.01, longitude: -116.01 });
       expect(summit.timestamp!.toISOString()).toBe('2018-09-05T16:20:00.000Z');
       expect(summit.metadata.Elevation).toBe(240.5);
       // Name drives the CI-Server position's name; the rest rides in metadata.
@@ -274,9 +274,7 @@ describe('Google Fit datasource', () => {
       // Only <Trackpoint>/<CoursePoint> positions are imported; a lap's
       // begin/end markers are route geometry, not observations.
       const pos = await positions();
-      expect(pos.some((p) => p.location!.latitude === 33.51 && p.location!.longitude === -117.71)).toBe(
-        false,
-      );
+      expect(pos.some((p) => p.location!.latitude === 35.0 && p.location!.longitude === -115.99)).toBe(false);
     });
 
     it('reports unusable positions to the drop ledger', async () => {

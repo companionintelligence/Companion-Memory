@@ -1982,8 +1982,8 @@ const GEO_LABEL = String.raw`(?:location|position|coordinates?|coords?|point|way
 const COORDINATE_TEXT = new RegExp(String.raw`^\s*(?:${GEO_LABEL}\s*[-:]?\s*)?${COORDINATE_PAIR}\s*$`, 'i');
 
 /**
- * Is this string just a coordinate pair — "33.51469, -117.72169" — or the same
- * pair wearing a generic label, "Location 33.51469, -117.72169"?
+ * Is this string just a coordinate pair — "35.00469, -116.00169" — or the same
+ * pair wearing a generic label, "Location 35.00469, -116.00169"?
  *
  * Deliberately narrow: two signed decimals separated by a comma and nothing
  * else, optionally preceded by ONE generic geolocation noun. "Cafe 40.7, 74.0"
@@ -2187,7 +2187,7 @@ export function toPositionInput(rec: CanonicalRecord): CreatePositionDto | null 
   // makes the row look already-named to everything downstream. The
   // reverse-geocode candidate filter is "coordinates present, name missing", so
   // a coordinate-named row is never a candidate: on a real Google Takeout,
-  // 62,832 of 62,833 positions arrived named `"33.51469, -117.72169"` from
+  // 62,832 of 62,833 positions arrived named `"35.00469, -116.00169"` from
   // google_fit's trackpoints, none was ever offered to the geocoder, and the
   // Places view held exactly one entry — the single row that came from Maps
   // saved places with a real name ("Gym").
