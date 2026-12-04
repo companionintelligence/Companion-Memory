@@ -1,5 +1,5 @@
 /**
- * desktop-release.yml's gates.
+ * desktop-release.yml's gates, and desktop-build.yml's platform choice.
  *
  *   1. The wiring: a dispatch is a dry run that signs nothing; secrets reach a job only on a run
  *      that signs; the build jobs hold no signing environment or OIDC token; a Release and the
@@ -35,6 +35,7 @@ interface Job {
   environment?: string;
   permissions?: Record<string, string>;
   outputs?: Record<string, string>;
+  'continue-on-error'?: string;
   steps?: Step[];
 }
 
@@ -423,4 +424,58 @@ test('the feed upload names the secret it lacks', (t) => {
   const missing = run('true', 'false');
   assert.equal(missing.output, 'ready=false\n');
   assert.match(missing.stdout, /Not set on the production Environment: CF_ACCOUNT_ID\./);
+});
+
+test('desktop-build adds the experimental ARM legs only on request, and they cannot fail it', (t) => {
+  const build = workflow('desktop-build.yml');
+  assert.equal(build.on.workflow_dispatch?.inputs?.arm?.default, false);
+  assert.equal(build.jobs.build?.['continue-on-error'], '${{ matrix.experimental == true }}');
+  const legs = (ARM: string) => {
+    const result = runStep(sandbox(t), build.jobs.plan?.steps?.[0]?.run, { ARM });
+    assert.equal(result.status, 0, result.stderr);
+
+    return JSON.parse(result.output.replace(/^matrix=/, '')) as {
+      target: string;
+      experimental?: boolean;
+    }[];
+  };
+
+  const released = [
+    'aarch64-apple-darwin',
+    'x86_64-apple-darwin',
+    'x86_64-unknown-linux-gnu',
+    'x86_64-pc-windows-msvc',
+  ];
+  assert.deepEqual(
+    legs('false').map((leg) => leg.target),
+    released,
+  );
+  const all = legs('true');
+  assert.deepEqual(
+    all.filter((leg) => !leg.experimental).map((leg) => leg.target),
+    released,
+  );
+  assert.deepEqual(
+    all.filter((leg) => leg.experimental).map((leg) => leg.target),
+    ['aarch64-unknown-linux-gnu', 'aarch64-pc-windows-msvc'],
+  );
+});
+
+test('the unsigned build names bundles only where the leg does', (t) => {
+  const script = workflow('desktop-build.yml').jobs.build?.steps?.find(
+    (s) => s.name === 'Build (Tauri, unsigned)',
+  )?.run;
+  for (const [bundles, flags] of [
+    ['', ''],
+    ['deb,rpm', '-b\ndeb,rpm\n'],
+  ]) {
+    const dir = sandbox(t);
+    stub(dir, 'yarn', 'printf "%s\\n" "$@" > args');
+    const result = runStep(dir, script, { TARGET: 'a-target', BUNDLES: bundles ?? '' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(join(dir, 'args'), 'utf8'),
+      `tauri\nbuild\n--target\na-target\n-c\n{"bundle":{"createUpdaterArtifacts":false}}\n${flags}`,
+    );
+  }
 });
