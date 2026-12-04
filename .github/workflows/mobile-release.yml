@@ -264,9 +264,10 @@ permissions:
   packages: read
 
 # Per platform, so release.yml's separate iOS and Android calls on the same tag run
-# side by side instead of queueing behind each other.
+# side by side instead of queueing behind each other. A dry run queues apart, so it
+# can never replace a release that is waiting.
 concurrency:
-  group: mobile-release-${{ github.ref }}-${{ inputs.platform }}
+  group: mobile-release-${{ github.ref }}-${{ inputs.platform }}${{ github.event_name != 'push' && inputs.dry_run != false && '-dry-run' || '' }}
   cancel-in-progress: false
 
 env:

@@ -71,11 +71,21 @@ const allSteps = () =>
 
 // ── The wiring ──────────────────────────────────────────────────────────────────────────────
 
-test('a dispatch is a dry run that signs nothing, queued apart from releases', () => {
+test('a dispatch is a dry run that signs nothing', () => {
   const inputs = desktop.on.workflow_dispatch?.inputs ?? {};
   assert.equal(inputs.dry_run?.default, true);
   assert.equal(inputs.sign?.default, false);
-  assert.match(String(desktop.concurrency?.group), /inputs\.dry_run != false && '-dry-run'/);
+});
+
+test('in every release workflow a dry run queues apart from releases', () => {
+  for (const file of [FILE, 'mobile-release.yml', 'release.yml']) {
+    assert.ok(
+      workflow(file).concurrency?.group?.endsWith(
+        "${{ github.event_name != 'push' && inputs.dry_run != false && '-dry-run' || '' }}",
+      ),
+      file,
+    );
+  }
 });
 
 test('the build and release workflows read only steps and jobs they declare', () => {

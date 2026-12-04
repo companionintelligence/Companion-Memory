@@ -84,8 +84,9 @@ on:
 permissions:
   contents: read
 
+# A dry run queues apart from releases, so it can never replace a release that is waiting.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}${{ github.event_name != 'push' && inputs.dry_run != false && '-dry-run' || '' }}
   cancel-in-progress: false
 
 env:
