@@ -83,14 +83,14 @@
 #   production                 CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-prod only
 #   dev                        CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-dev only
 #
-# The six Azure values are configured on the `production` Environment. The
-# four macOS-specific values still need repository secrets; APPLE_TEAM_ID is
-# shared with the iOS lane. The `signing` job checks both sets, seeing only
-# whether each is set, and the values reach a job only on a run that signs. A
-# platform with none of its own signing values is built unsigned and left out
-# of the release; a partial configuration fails the `signing` job, and with it
-# a run that signs. The Linux lane always runs unsigned — no signing
-# convention exists for .deb/.rpm in this codebase.
+# The six Azure values live on the `production` Environment, the macOS values
+# are repository secrets, and APPLE_TEAM_ID is shared with the iOS lane. The
+# `signing` job checks both sets, seeing only whether each is set, and the
+# values reach a job only on a run that signs. A platform with none of its own
+# signing values is built unsigned and left out of the release; a partial
+# configuration fails the `signing` job, and with it a run that signs. The
+# Linux lane always runs unsigned — no signing convention exists for .deb/.rpm
+# in this codebase.
 #
 # The macOS job prints the Developer ID certificate's issuer and warns unless
 # it is Apple's G2 authority: the previous Developer ID authority expires on
@@ -1070,12 +1070,12 @@ jobs:
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
 
-      # Same bump as the macOS job. This lane matters most: a release leaves out
-      # macOS and Windows while their signing secrets are unprovisioned, so the
-      # .deb/.rpm produced here is usually the ONLY artifact it ships — and until
-      # this step existed it always reported the checked-in 0.1.0. GNU sed on
-      # ubuntu-22.04: `-i` takes no backup-suffix argument (the macOS lane's
-      # `-i ''` would be parsed as the sed script and edit nothing).
+      # Same bump as the macOS job. This lane matters most: every release carries
+      # these packages, even one that leaves out macOS or Windows for want of
+      # signing secrets, and until this step existed they always reported the
+      # checked-in 0.1.0. GNU sed on ubuntu-22.04: `-i` takes no backup-suffix
+      # argument (the macOS lane's `-i ''` would be parsed as the sed script and
+      # edit nothing).
       - name: Bump version
         working-directory: frontend/apps/desktop/src-tauri
         env:
