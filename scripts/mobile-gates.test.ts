@@ -567,3 +567,28 @@ test('the summaries report what the steps did', (t) => {
   assert.match(android.summary, /signed with a throwaway key, not for Play: success/);
   assert.match(android.summary, /Play internal track upload: not run/);
 });
+
+test('mobile-build.yml builds iOS with the Xcode it is asked for, and only 26.x or 27.x', (t) => {
+  const build = workflow('mobile-build.yml');
+  assert.equal(build.on.workflow_dispatch?.inputs?.xcode_version?.default, '26.6');
+  const script = step('mobile-build.yml', 'ios', 'Check the selected Xcode').run ?? '';
+  const dir = sandbox(t);
+  stub(dir, 'xcodebuild', 'echo "Xcode stub"');
+  const developer = join(dir, 'Xcode.app', 'Contents', 'Developer');
+  mkdirSync(developer, { recursive: true });
+  for (const [version, status] of [
+    ['26.6', 0],
+    ['27.1', 0],
+    ['27.0.1', 0],
+    ['26', 1],
+    ['25.4', 1],
+    ['26.6.app/..', 1],
+  ] as const) {
+    const result = runStep(dir, script, { XCODE_VERSION: version, DEVELOPER_DIR: developer });
+    assert.equal(result.status, status, `${version}: ${result.stdout}${result.stderr}`);
+  }
+
+  const missing = runStep(dir, script, { XCODE_VERSION: '26.6', DEVELOPER_DIR: join(dir, 'none') });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /::error::This runner has no/);
+});

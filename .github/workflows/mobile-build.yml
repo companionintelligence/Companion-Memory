@@ -9,6 +9,10 @@ name: Mobile Build
 #   • iOS     — a Simulator .app (runs in the iOS Simulator; not device-installable)
 # Signed, device-/store-ready artifacts (release APK/AAB, signed .ipa) require the
 # signing secrets documented in frontend/apps/ios/README.md → "CI builds".
+#
+# `xcode_version` picks the Xcode for the iOS job, as in mobile-release.yml: 26.x runs on
+# macos-26, 27.x on the xcode-27 label. From April 2027 App Store Connect takes only builds made
+# with the iOS 27 SDK or later, so try 27.x here before releasing with it.
 
 # GATED TO MANUAL. Every trigger except workflow_dispatch was removed so this
 # workflow no longer runs on push, pull_request or a schedule — CI silence here
@@ -20,6 +24,11 @@ name: Mobile Build
 # trigger is gone; dispatch it on the tag ref instead.
 on:
   workflow_dispatch:
+    inputs:
+      xcode_version:
+        description: 'Xcode for the iOS job: 26.x runs on macos-26, 27.x on the xcode-27 runner.'
+        type: string
+        default: '26.6'
 
 permissions:
   contents: read
@@ -157,9 +166,26 @@ jobs:
 
   ios:
     name: iOS (Simulator .app)
-    runs-on: macos-latest
+    runs-on: ${{ startsWith(inputs.xcode_version, '27') && 'xcode-27' || 'macos-26' }}
     timeout-minutes: 45
+    env:
+      XCODE_VERSION: ${{ inputs.xcode_version || '26.6' }}
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode_version || '26.6' }}.app/Contents/Developer
     steps:
+      - name: Check the selected Xcode
+        run: |
+          set -euo pipefail
+          if ! [[ "$XCODE_VERSION" =~ ^(26|27)(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::xcode_version must be a 26.x or 27.x Xcode such as 26.6 or 27.1."
+            exit 1
+          fi
+          if [[ ! -d "$DEVELOPER_DIR" ]]; then
+            echo "::error::This runner has no ${DEVELOPER_DIR%/Contents/Developer}. It has:"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          xcodebuild -version
+
       - name: Checkout
         uses: actions/checkout@v7
 
