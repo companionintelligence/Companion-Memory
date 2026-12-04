@@ -1,0 +1,566 @@
+/**
+ * The phone release's gates: scripts/release/mobile-gates.mjs decides what a mobile-release.yml run
+ * signs and uploads, and the workflow has to obey it. Three groups:
+ *
+ *   1. The rules: a dry run uploads nothing, only dry_run=false releases, and a lane with half its
+ *      secrets fails early.
+ *   2. The wiring: secrets reach a step only through an expression gated on the decision, artifacts
+ *      are stored before any store contact, release.yml is a dry run by default.
+ *   3. The shell: the workflow's own run blocks, executed under /bin/bash (3.2 on a Mac) with the
+ *      Apple and Android tools stubbed, so what the log shows and which files they write is checked
+ *      without a runner.
+ */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+
+import { parse } from 'yaml';
+
+import { decide, LANES, main, SECRET_NAMES } from './release/mobile-gates.mjs';
+
+const ROOT = process.cwd();
+
+interface Step {
+  name?: string;
+  id?: string;
+  if?: string;
+  uses?: string;
+  run?: string;
+  env?: Record<string, string>;
+  with?: Record<string, unknown>;
+}
+
+interface Job {
+  if?: string;
+  needs?: string | string[];
+  steps?: Step[];
+  secrets?: Record<string, string>;
+  with?: Record<string, unknown>;
+}
+
+interface Inputs {
+  inputs?: Record<string, { default?: unknown }>;
+  secrets?: Record<string, unknown>;
+}
+
+interface Workflow {
+  on: { workflow_dispatch?: Inputs; workflow_call?: Inputs };
+  jobs: Record<string, Job>;
+}
+
+const workflow = (name: string) =>
+  parse(readFileSync(join(ROOT, '.github', 'workflows', name), 'utf8')) as Workflow;
+
+function job(file: string, name: string) {
+  const found = workflow(file).jobs[name];
+  assert.ok(found, `${file} has no job ${name}`);
+
+  return found;
+}
+
+function step(file: string, jobName: string, stepName: string) {
+  const found = job(file, jobName).steps?.find((s) => s.name === stepName);
+  assert.ok(found, `${file} ${jobName} has no step "${stepName}"`);
+
+  return found;
+}
+
+// ── The rules ───────────────────────────────────────────────────────────────────────────────
+
+const all = (...lanes: ('ios' | 'android')[]) =>
+  Object.fromEntries(lanes.flatMap((l) => [...LANES[l].signing, ...LANES[l].upload]).map((n) => [n, true]));
+
+const without = (has: Record<string, boolean>, ...names: string[]) =>
+  Object.fromEntries(Object.entries(has).filter(([name]) => !names.includes(name)));
+
+function gates(options: Record<string, unknown>) {
+  const result = decide({ versionName: '2026.11.17', ...options });
+
+  return { ...result, outputs: result.outputs as Record<string, string> };
+}
+
+test('a dry run is the default: anything but dry_run=false uploads nothing', () => {
+  for (const dryRun of [undefined, '', 'true', 'False', 'no']) {
+    const { outputs, errors } = gates({ dryRun, platform: 'both', has: all('ios', 'android') });
+    assert.deepEqual(errors, []);
+    assert.equal(outputs.dry_run, 'true');
+    for (const key of ['ios_sign', 'ios_validate', 'ios_upload', 'android_sign', 'android_upload']) {
+      assert.equal(outputs[key], 'false', `${key} with dry_run=${dryRun}`);
+    }
+  }
+});
+
+test('sign=true signs and validates a dry run without uploading', () => {
+  const { outputs, errors } = gates({
+    dryRun: 'true',
+    sign: 'true',
+    platform: 'both',
+    has: all('ios', 'android'),
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(outputs.ios_sign, 'true');
+  assert.equal(outputs.ios_validate, 'true');
+  assert.equal(outputs.ios_upload, 'false');
+  assert.equal(outputs.android_sign, 'true');
+  assert.equal(outputs.android_upload, 'false');
+});
+
+test('dry_run=false with every secret signs and uploads', () => {
+  const { outputs, errors, warnings } = gates({
+    dryRun: 'false',
+    platform: 'both',
+    has: all('ios', 'android'),
+  });
+  assert.deepEqual([errors, warnings], [[], []]);
+  for (const key of ['ios_sign', 'ios_validate', 'ios_upload', 'android_sign', 'android_upload']) {
+    assert.equal(outputs[key], 'true', key);
+  }
+});
+
+test('a lane with no secrets builds unsigned and says so; the shared team ID alone does not count', () => {
+  for (const has of [{}, { APPLE_TEAM_ID: true }]) {
+    const { outputs, errors, warnings } = gates({ dryRun: 'false', platform: 'both', has });
+    assert.deepEqual(errors, []);
+    assert.equal(outputs.run_ios, 'true');
+    assert.equal(outputs.ios_sign, 'false');
+    assert.equal(outputs.android_upload, 'false');
+    assert.equal(warnings.length, 2);
+    assert.match(outputs.ios_note ?? '', /unsigned build, nothing uploaded: no iOS signing secrets/);
+  }
+});
+
+test('a half-configured lane fails the plan and names what is missing', () => {
+  const half = gates({ dryRun: 'true', sign: 'true', has: without(all('ios'), 'IOS_DIST_CERT_PASSWORD') });
+  assert.match(half.errors.join('\n'), /iOS signing is half-configured\. Missing: IOS_DIST_CERT_PASSWORD$/);
+
+  const keysOnly = gates({ dryRun: 'false', has: { APPSTORE_ISSUER_ID: true, APPSTORE_KEY_ID: true } });
+  assert.match(keysOnly.errors.join('\n'), /half-configured/);
+
+  const partStore = gates({ dryRun: 'true', sign: 'true', has: without(all('ios'), 'APPSTORE_KEY_ID') });
+  assert.match(
+    partStore.errors.join('\n'),
+    /TestFlight credentials are half-configured\. Missing: APPSTORE_KEY_ID/,
+  );
+
+  // Not signing, so nothing is checked.
+  assert.deepEqual(gates({ dryRun: 'true', has: { IOS_DIST_CERT_PASSWORD: true } }).errors, []);
+});
+
+test('signing without store credentials: allowed in a dry run, an error for a release', () => {
+  const signingOnly = without(all('ios', 'android'), ...LANES.ios.upload, ...LANES.android.upload);
+  const dry = gates({ dryRun: 'true', sign: 'true', platform: 'both', has: signingOnly });
+  assert.deepEqual(dry.errors, []);
+  assert.equal(dry.outputs.ios_sign, 'true');
+  assert.equal(dry.outputs.ios_validate, 'false');
+  assert.match(dry.warnings.join('\n'), /iOS: signed, not uploaded: dry run, and not validated/);
+
+  const live = gates({ dryRun: 'false', platform: 'both', has: signingOnly });
+  assert.equal(live.errors.length, 2);
+  assert.match(live.errors.join('\n'), /PLAY_SERVICE_ACCOUNT_JSON is not set/);
+});
+
+test('platform choice, and the legacy tag push', () => {
+  assert.equal(gates({}).outputs.run_android, 'false');
+  assert.equal(gates({ platform: 'android' }).outputs.run_ios, 'false');
+  assert.match(gates({ platform: 'windows' }).errors.join('\n'), /platform must be ios, android or both/);
+  const push = gates({
+    eventName: 'push',
+    ref: 'refs/tags/mobile-release-v1.0.0',
+    has: all('ios', 'android'),
+  });
+  assert.deepEqual(push.errors, []);
+  assert.equal(push.outputs.dry_run, 'false');
+  assert.equal(push.outputs.ios_upload, 'true');
+  assert.equal(push.outputs.android_upload, 'true');
+});
+
+test('the Xcode version picks the runner; the iOS version must be App Store shaped', () => {
+  assert.deepEqual([gates({}).outputs.xcode_version, gates({}).outputs.ios_runner], ['26.6', 'macos-26']);
+  assert.equal(gates({ xcodeVersion: '27.1' }).outputs.ios_runner, 'xcode-27');
+  for (const xcodeVersion of ['27', '28.0', '26.6; rm -rf /', 'latest']) {
+    assert.match(gates({ xcodeVersion }).errors.join('\n'), /xcode_version must be/, xcodeVersion);
+  }
+
+  for (const versionName of ['2026.11.17.1', '1.4.0-rc.1']) {
+    assert.match(gates({ versionName }).errors.join('\n'), /two or three numbers/);
+    assert.deepEqual(gates({ versionName, platform: 'android', xcodeVersion: 'latest' }).errors, []);
+  }
+});
+
+test('main reads only booleans and writes the outputs, or nothing when it fails', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mobile-gates-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, 'output');
+  writeFileSync(output, '');
+  const env = {
+    GITHUB_OUTPUT: output,
+    DRY_RUN_INPUT: 'false',
+    PLATFORM_INPUT: 'ios',
+    VERSION_NAME: '2026.11.17',
+    ...Object.fromEntries(Object.keys(all('ios')).map((n) => [`HAS_${n}`, 'true'])),
+  };
+  const lines: string[] = [];
+  assert.equal(
+    main(env, (line: string) => lines.push(line)),
+    0,
+  );
+  assert.match(readFileSync(output, 'utf8'), /^ios_upload=true$/m);
+
+  writeFileSync(output, '');
+  assert.equal(
+    main({ ...env, HAS_APPSTORE_KEY_ID: 'false' }, (line: string) => lines.push(line)),
+    1,
+  );
+  assert.equal(readFileSync(output, 'utf8'), '');
+  assert.ok(lines.some((line) => line.startsWith('::error::')));
+});
+
+// ── The wiring ──────────────────────────────────────────────────────────────────────────────
+
+const MOBILE = 'mobile-release.yml';
+
+test('the plan job learns only whether each secret is set', () => {
+  const env = step(MOBILE, 'version', 'Decide what this run builds, signs and uploads').env ?? {};
+  for (const name of SECRET_NAMES) {
+    assert.equal(env[`HAS_${name}`], `\${{ secrets.${name} != '' }}`);
+  }
+
+  const raw = JSON.stringify(job(MOBILE, 'version')).match(/secrets\.\w+\b(?! != '')/g);
+  assert.equal(raw, null);
+});
+
+test('a secret reaches a lane only through an expression gated on the plan', () => {
+  const gate: Record<string, RegExp> = {};
+  for (const name of LANES.ios.signing) {
+    gate[name] = /^\$\{\{ needs\.version\.outputs\.ios_sign == 'true' && secrets\.\w+ \|\| /;
+  }
+
+  for (const name of LANES.ios.upload) {
+    gate[name] = /^\$\{\{ needs\.version\.outputs\.ios_(validate|upload) == 'true' && secrets\.\w+ \|\| /;
+  }
+
+  for (const name of LANES.android.signing) {
+    gate[name] = /^\$\{\{ needs\.version\.outputs\.android_sign == 'true' && secrets\.\w+ \|\| /;
+  }
+
+  for (const name of LANES.android.upload) {
+    gate[name] = /^\$\{\{ needs\.version\.outputs\.android_upload == 'true' && secrets\.\w+ \|\| /;
+  }
+
+  const seen = new Set<string>();
+  for (const lane of ['ios', 'android']) {
+    for (const s of job(MOBILE, lane).steps ?? []) {
+      for (const value of Object.values({ ...s.env, ...s.with }).map(String)) {
+        const name = value.match(/secrets\.(\w+)/)?.[1];
+        if (!name || name === 'GITHUB_TOKEN') {
+          continue;
+        }
+
+        assert.match(value, gate[name] ?? /^never$/, `${lane}: ${s.name}`);
+        seen.add(name);
+      }
+
+      assert.doesNotMatch(s.run ?? '', /\$\{\{/, `${lane}: ${s.name} puts an expression in its script`);
+    }
+  }
+
+  assert.deepEqual([...seen].sort(), [...SECRET_NAMES].sort());
+});
+
+test('dry runs are the default, and the declared secrets match what the plan reads', () => {
+  const { on } = workflow(MOBILE);
+  for (const trigger of [on.workflow_dispatch, on.workflow_call]) {
+    assert.equal(trigger?.inputs?.dry_run?.default, true);
+    assert.equal(trigger?.inputs?.sign?.default, false);
+    assert.equal(trigger?.inputs?.xcode_version?.default, '26.6');
+  }
+
+  assert.deepEqual(Object.keys(on.workflow_call?.secrets ?? {}).sort(), [...SECRET_NAMES].sort());
+});
+
+test('uploads happen only on the plan, after the artifact is stored', () => {
+  const upload = step(MOBILE, 'ios', 'Upload to TestFlight');
+  assert.equal(upload.if, "needs.version.outputs.ios_upload == 'true'");
+  assert.match(upload.run ?? '', /altool --upload-package /);
+  const play = (job(MOBILE, 'android').steps ?? []).filter((s) =>
+    s.uses?.startsWith('r0adkll/upload-google-play@'),
+  );
+  assert.equal(play.length, 1);
+  assert.equal(play[0]?.if, "needs.version.outputs.android_upload == 'true'");
+  assert.equal(play[0]?.with?.track, 'internal');
+
+  for (const lane of ['ios', 'android']) {
+    const steps = job(MOBILE, lane).steps ?? [];
+    const artifacts = steps.flatMap((s, i) => (s.uses?.startsWith('actions/upload-artifact@') ? [i] : []));
+    const store = steps.findIndex((s) => /secrets\.(APPSTORE|PLAY)_/.test(JSON.stringify(s)));
+    assert.ok(artifacts.length > 0 && artifacts.every((i) => i < store), lane);
+    for (const i of artifacts) {
+      assert.match(String(steps[i]?.with?.name), /-attempt-\$\{\{ github\.run_attempt \}\}$/);
+    }
+  }
+});
+
+test('no workflow calls the retired altool --upload-app', () => {
+  for (const name of readdirSync(join(ROOT, '.github', 'workflows'))) {
+    const text = readFileSync(join(ROOT, '.github', 'workflows', name), 'utf8');
+    assert.doesNotMatch(text, /altool\s+--upload-app/, name);
+  }
+});
+
+test('release.yml is a dry run by default and releases only on dry_run=false', () => {
+  const release = workflow('release.yml');
+  assert.equal(release.on.workflow_dispatch?.inputs?.dry_run?.default, true);
+  assert.equal(release.jobs.publish?.if, "needs.plan.outputs.live == 'true'");
+  assert.match(String(release.jobs.check?.if), /needs\.plan\.outputs\.live == 'true'/);
+  const tagStep = release.jobs.plan?.steps?.find((s) => s.name === 'Create the desktop tag');
+  assert.match(String(tagStep?.if), /steps\.mode\.outputs\.live == 'true'/);
+  for (const name of ['github-release', 'desktop', 'phones-ios', 'phones-android']) {
+    assert.ok([release.jobs[name]?.needs].flat().includes('publish'), `${name} needs publish`);
+  }
+
+  const declared = Object.keys(workflow(MOBILE).on.workflow_call?.secrets ?? {});
+  for (const name of ['phones-ios', 'phones-android']) {
+    const phones = release.jobs[name];
+    assert.equal(phones?.with?.dry_run, false);
+    for (const secret of Object.keys(phones?.secrets ?? {})) {
+      assert.ok(
+        declared.includes(secret),
+        `${name} passes ${secret}, which mobile-release.yml doesn't declare`,
+      );
+    }
+  }
+});
+
+// ── The shell ───────────────────────────────────────────────────────────────────────────────
+
+function sandbox(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'mobile-step-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['bin', 'home', 'temp']) {
+    mkdirSync(join(dir, name));
+  }
+
+  return dir;
+}
+
+function stub(dir: string, name: string, body: string) {
+  writeFileSync(join(dir, 'bin', name), `#!/bin/bash\n${body}\n`);
+  chmodSync(join(dir, 'bin', name), 0o755);
+}
+
+/** Runs a run block the way the runner does (`bash -e`), with the runner's files. */
+function runStep(dir: string, script: string, env: Record<string, string> = {}, cwd = dir) {
+  const files = Object.fromEntries(['output', 'env', 'summary'].map((n) => [n, join(dir, n)]));
+  for (const path of Object.values(files)) {
+    writeFileSync(path, '');
+  }
+
+  writeFileSync(join(dir, 'step.sh'), script);
+  const result = spawnSync('/bin/bash', ['-e', join(dir, 'step.sh')], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+      HOME: join(dir, 'home'),
+      RUNNER_TEMP: join(dir, 'temp'),
+      GITHUB_OUTPUT: files.output ?? '',
+      GITHUB_ENV: files.env ?? '',
+      GITHUB_STEP_SUMMARY: files.summary ?? '',
+      ...env,
+    },
+  });
+  const read = (n: string) => readFileSync(files[n] ?? '', 'utf8');
+
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    output: read('output'),
+    env: read('env'),
+    summary: read('summary'),
+  };
+}
+
+test('the version step names the build from the input or the tag, and refuses anything else', (t) => {
+  const dir = sandbox(t);
+  const script = step(MOBILE, 'version', 'Version and build number').run ?? '';
+  const run = (env: Record<string, string>) =>
+    runStep(dir, script, { BUILD_NUMBER_EPOCH: '1767225600', VERSION_NAME_INPUT: '', ...env });
+  assert.match(run({ GITHUB_REF: 'refs/tags/ios-v2026.11.17' }).output, /^name=2026\.11\.17\ncode=\d+\n$/);
+  assert.match(run({ GITHUB_REF: 'refs/heads/main' }).output, /^name=0\.1\.0\n/);
+  const bad = run({ GITHUB_REF: 'refs/heads/main', VERSION_NAME_INPUT: "1.0'; echo owned" });
+  assert.equal(bad.status, 1);
+  assert.doesNotMatch(bad.stdout, /^owned/m);
+});
+
+test('release.yml releases only on the literal dry_run=false', (t) => {
+  const dir = sandbox(t);
+  const script = step('release.yml', 'plan', 'Dry run or release').run ?? '';
+  for (const [input, live] of [
+    ['false', 'true'],
+    ['true', 'false'],
+    ['', 'false'],
+    ['FALSE', 'false'],
+  ]) {
+    const result = runStep(dir, script, { DRY_RUN: input ?? '', GITHUB_REF_NAME: 'v2026.12.1' });
+    assert.equal(result.output, `live=${live}\n`, `DRY_RUN=${input}`);
+    assert.equal(result.summary.includes('Dry run'), live === 'false');
+  }
+});
+
+test('provisioning profile and team names are masked before the log can show them', (t) => {
+  const dir = sandbox(t);
+  const group = 'group.com.companionintelligence.memory.widgets';
+  const profile = (uuid: string, name: string, groups: string[]) =>
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>UUID</key><string>${uuid}</string>` +
+        `<key>Name</key><string>${name}</string><key>TeamName</key><string>Example Team</string>` +
+        `<key>Entitlements</key><dict><key>com.apple.security.application-groups</key><array>` +
+        `${groups.map((g) => `<string>${g}</string>`).join('')}</array></dict></dict></plist>`,
+    ).toString('base64');
+  stub(dir, 'security', '[[ "$1 $2 $3" == "cms -D -i" ]] && cat "$4"');
+  stub(
+    dir,
+    'plutil',
+    `python3 -c 'import plistlib, sys; sys.stdout.write(str(plistlib.loads(sys.stdin.buffer.read())[sys.argv[1]]))' "$2"`,
+  );
+  const script = step(MOBILE, 'ios', 'Install provisioning profiles').run ?? '';
+  const env = {
+    PROFILE_B64: profile('UUID-APP', 'Memory App Store', [group]),
+    EXTENSION_PROFILE_B64: profile('UUID-EXT', 'Memory Extension Store', []),
+    WIDGETS_PROFILE_B64: profile('UUID-WID', 'Memory Widgets Store', [group]),
+  };
+  const result = runStep(dir, script, env, ROOT);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(
+    result.env,
+    'PROVISIONING_PROFILE_UUID=UUID-APP\nEXTENSION_PROVISIONING_PROFILE_UUID=UUID-EXT\nWIDGETS_PROVISIONING_PROFILE_UUID=UUID-WID\n',
+  );
+  const log = result.stdout.split('\n');
+  assert.ok(log.includes('::add-mask::Memory Widgets Store'));
+  assert.ok(log.includes('::add-mask::Example Team'));
+  assert.doesNotMatch(
+    log.filter((l) => !l.startsWith('::add-mask::')).join('\n'),
+    /Memory .*Store|Example Team/,
+  );
+
+  const missing = runStep(dir, script, { ...env, WIDGETS_PROFILE_B64: profile('UUID-WID', 'W', []) }, ROOT);
+  assert.equal(missing.status, 1);
+  assert.match(
+    missing.stdout,
+    /::error::The profile in IOS_WIDGETS_PROVISIONING_PROFILE_BASE64 lacks the App Group/,
+  );
+});
+
+test('the archive signs only on a signing run, with a per-target profile', (t) => {
+  const dir = sandbox(t);
+  stub(dir, 'xcodebuild', 'printf "%s\\n" "$@" > "$RUNNER_TEMP/args"');
+  const script = step(MOBILE, 'ios', 'Archive').run ?? '';
+  const env = {
+    NAME: '2026.11.17',
+    CODE: '480000',
+    PROVISIONING_PROFILE_UUID: 'UUID-APP',
+    EXTENSION_PROVISIONING_PROFILE_UUID: 'UUID-EXT',
+    WIDGETS_PROVISIONING_PROFILE_UUID: 'UUID-WID',
+  };
+  const args = () => readFileSync(join(dir, 'temp', 'args'), 'utf8').split('\n');
+
+  assert.equal(runStep(dir, script, { ...env, SIGN: 'false' }).status, 0);
+  assert.ok(args().includes('CODE_SIGNING_ALLOWED=NO'));
+  assert.ok(args().includes('MARKETING_VERSION=2026.11.17'));
+  assert.ok(!args().includes('-xcconfig'));
+  assert.ok(!existsSync(join(dir, 'temp', 'signing.xcconfig')));
+
+  assert.equal(runStep(dir, script, { ...env, SIGN: 'true', TEAM_ID: 'ABCDE12345' }).status, 0);
+  assert.ok(args().includes('CODE_SIGN_IDENTITY=Apple Distribution'));
+  assert.ok(args().includes('DEVELOPMENT_TEAM=ABCDE12345'));
+  const xcconfig = readFileSync(join(dir, 'temp', 'signing.xcconfig'), 'utf8');
+  assert.match(xcconfig, /^PROFILE_CompanionWidgets = UUID-WID$/m);
+  assert.match(xcconfig, /^PROVISIONING_PROFILE_SPECIFIER = \$\(PROFILE_\$\(TARGET_NAME\)\)$/m);
+});
+
+test('the export options name all three profiles', (t) => {
+  const dir = sandbox(t);
+  stub(dir, 'xcodebuild', 'mkdir -p "$RUNNER_TEMP/export"');
+  const result = runStep(dir, step(MOBILE, 'ios', 'Export .ipa').run ?? '', {
+    TEAM_ID: 'ABCDE12345',
+    PROVISIONING_PROFILE_UUID: 'UUID-APP',
+    EXTENSION_PROVISIONING_PROFILE_UUID: 'UUID-EXT',
+    WIDGETS_PROVISIONING_PROFILE_UUID: 'UUID-WID',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const plist = readFileSync(join(dir, 'temp', 'ExportOptions.plist'), 'utf8');
+  assert.ok(plist.startsWith('<?xml'));
+  for (const [id, uuid] of [
+    ['app', 'UUID-APP'],
+    ['app.SafariWebExtension', 'UUID-EXT'],
+    ['app.CompanionWidgets', 'UUID-WID'],
+  ]) {
+    assert.match(
+      plist,
+      new RegExp(
+        `<key>com\\.companionintelligence\\.${id?.replace('.', '\\.')}</key>\\s*<string>${uuid}</string>`,
+      ),
+    );
+  }
+});
+
+test('an Android run that does not sign uses a key made for the run', (t) => {
+  const dir = sandbox(t);
+  stub(dir, 'keytool', 'printf "%s\\n" "$@" > "$RUNNER_TEMP/keytool"');
+  const script = step(MOBILE, 'android', 'Prepare the signing keystore').run ?? '';
+  const throwaway = runStep(dir, script, { SIGN: 'false', KEYSTORE_B64: '' });
+  assert.equal(throwaway.status, 0, throwaway.stderr);
+  const password = throwaway.env.match(/^THROWAWAY_KEY_PASSWORD=(\w{32})$/m)?.[1];
+  assert.ok(password);
+  assert.ok(throwaway.stdout.includes(`::add-mask::${password}`));
+  assert.match(throwaway.env, /^ANDROID_KEYSTORE_PATH=.*\/throwaway\.p12$/m);
+  assert.match(readFileSync(join(dir, 'temp', 'keytool'), 'utf8'), /^-genkeypair$/m);
+
+  const real = runStep(dir, script, {
+    SIGN: 'true',
+    KEYSTORE_B64: Buffer.from('keystore').toString('base64'),
+  });
+  assert.equal(real.status, 0, real.stderr);
+  assert.equal(readFileSync(join(dir, 'temp', 'upload.jks'), 'utf8'), 'keystore');
+  assert.doesNotMatch(real.env, /THROWAWAY/);
+});
+
+test('the summaries report what the steps did', (t) => {
+  const dir = sandbox(t);
+  const ios = runStep(dir, step(MOBILE, 'ios', 'Summarize').run ?? '', {
+    NAME: '2026.11.17',
+    CODE: '480000',
+    PLAN: 'signed and uploaded to TestFlight',
+    SIGNED: 'true',
+    ARCHIVE: 'success',
+    VALIDATE: 'success',
+    UPLOAD: 'failure',
+  });
+  assert.equal(ios.status, 0, ios.stderr);
+  assert.match(ios.summary, /TestFlight upload: failure/);
+  assert.doesNotMatch(ios.summary, /testflight-distribute/);
+
+  const android = runStep(dir, step(MOBILE, 'android', 'Summarize').run ?? '', {
+    NAME: '1',
+    CODE: '2',
+    PLAN: 'unsigned build',
+    SIGNED: 'false',
+    BUNDLE: 'success',
+    PLAY: '',
+  });
+  assert.match(android.summary, /signed with a throwaway key, not for Play: success/);
+  assert.match(android.summary, /Play internal track upload: not run/);
+});

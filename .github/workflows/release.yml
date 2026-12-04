@@ -24,7 +24,10 @@
 #        gh workflow run desktop-build.yml --ref main
 #   2. Tag that commit and push the tag:
 #        git tag v2026.11.17 <sha> && git push origin v2026.11.17
-#   3. gh workflow run release.yml --ref v2026.11.17
+#   3. gh workflow run release.yml --ref v2026.11.17 -f dry_run=false
+#
+# Without -f dry_run=false the run is a dry run: it checks the tag, the test
+# runs and the phone-app decision, publishes nothing and skips every other job.
 #
 # publish.yml and desktop-release.yml look for those test runs at the tagged
 # commit. The `plan` job checks for them first, so a missing one fails in a
@@ -46,6 +49,10 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: 'Plan only: publish and upload nothing. Untick to release.'
+        type: boolean
+        default: true
       desktop:
         description: 'Build and publish Memory Desktop with this release'
         type: boolean
@@ -58,6 +65,10 @@ on:
           - always
           - skip
         default: auto
+      xcode_version:
+        description: 'Xcode for the iOS app: 26.x (macos-26) or 27.x (xcode-27 runner)'
+        type: string
+        default: '26.6'
       skip_test_gate:
         description: >-
           Release even though the test workflows have no green run at this
@@ -92,6 +103,7 @@ jobs:
       contents: write
       actions: read
     outputs:
+      live: ${{ steps.mode.outputs.live }}
       version: ${{ steps.version.outputs.version }}
       app_version: ${{ steps.phones.outputs.app_version }}
       phones: ${{ steps.phones.outputs.build }}
@@ -118,6 +130,23 @@ jobs:
       - name: Version
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      # Only the literal dry_run=false releases; every job after this one needs live=true.
+      - name: Dry run or release
+        id: mode
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "${DRY_RUN}" == "false" ]]; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "live=false" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Dry run: nothing is published"
+            echo "To release ${GITHUB_REF_NAME}: \`gh workflow run release.yml --ref ${GITHUB_REF_NAME} -f dry_run=false\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check the test runs for this commit
         if: ${{ !inputs.skip_test_gate }}
@@ -164,16 +193,18 @@ jobs:
       # differ from it, and main can move during the hour the images and
       # installers build. desktop-v2026.11.19 failed that way twice.
       - name: Create the desktop tag
-        if: inputs.desktop
+        if: inputs.desktop && steps.mode.outputs.live == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ steps.version.outputs.version }}
         run: bash scripts/release/ensure-tag.sh "desktop-v${VERSION}" "${GITHUB_SHA}"
 
+  # Every later job needs this one, so skipping it in a dry run skips the whole release.
   publish:
     name: Server images
     needs: plan
+    if: needs.plan.outputs.live == 'true'
     uses: ./.github/workflows/publish.yml
     permissions:
       contents: read
@@ -300,6 +331,7 @@ jobs:
       dry_run: false
       version_name: ${{ needs.plan.outputs.app_version }}
       platform: ios
+      xcode_version: ${{ inputs.xcode_version }}
 
   phones-android:
     name: Phone app (Android)
@@ -374,7 +406,7 @@ jobs:
   check:
     name: Check every platform
     needs: [plan, publish, github-release, desktop, phones-ios, phones-android, testflight, phone-tag]
-    if: always() && needs.plan.result == 'success'
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.live == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
