@@ -2524,3 +2524,139 @@ def test_key_less_query_runs_are_redacted_in_linear_time() -> None:
     assert time.perf_counter() - started < 1.0
     assert counts == {"url": 1}
     assert redacted.endswith(" 12 34")
+
+
+# ── Phone and card masking (characterization of commit 67fdefd06, PR #3681) ──
+#
+# These pin what the phone and card rules do today, on synthetic values only: fictional
+# 555 numbers, and the card numbers the networks and Stripe publish for testing. An expected
+# value changing is a change in redaction behaviour, not a test to update.
+
+FICTIONAL_555_PHONE_CASES = [
+    pytest.param(
+        "Call +1 555-010-0123 now", "Call [PHONE] now", {"phone": 1}, id="555-plus-one"
+    ),
+    pytest.param(
+        "Call (555) 555-0123 now",
+        "Call [PHONE] now",
+        {"phone": 1},
+        id="555-parenthesised-area",
+    ),
+    pytest.param(
+        "Call 555.010.0123 now", "Call [PHONE] now", {"phone": 1}, id="555-dotted"
+    ),
+    pytest.param(
+        "Call 1-555-010-0123 now",
+        "Call [PHONE] now",
+        {"phone": 1},
+        id="555-trunk-one-hyphens",
+    ),
+    pytest.param(
+        "Call 555 010 0123 now", "Call [PHONE] now", {"phone": 1}, id="555-spaced"
+    ),
+    pytest.param(
+        "Call +1 (555) 010-0123 now",
+        "Call [PHONE] now",
+        {"phone": 1},
+        id="555-mixed-punctuation",
+    ),
+]
+
+PUBLISHED_TEST_CARD_CASES = [
+    pytest.param(
+        "Card 4111 1111 1111 1111 now", "Card [CARD] now", {"card": 1}, id="test-visa"
+    ),
+    pytest.param(
+        "Card 5555 5555 5555 4444 now",
+        "Card [CARD] now",
+        {"card": 1},
+        id="test-mastercard",
+    ),
+    pytest.param(
+        "Card 3782 822463 10005 now",
+        "Card [CARD] now",
+        {"card": 1},
+        id="test-amex-4-6-5-groups",
+    ),
+    pytest.param(
+        "Card 6011 1111 1111 1117 now",
+        "Card [CARD] now",
+        {"card": 1},
+        id="test-discover",
+    ),
+    pytest.param(
+        "Card 4242 4242 4242 4242 now",
+        "Card [CARD] now",
+        {"card": 1},
+        id="test-stripe-visa",
+    ),
+    pytest.param(
+        "Card 4111 1111 1111 1111 123 now",
+        "Card [CARD] now",
+        {"card": 1},
+        id="test-visa-with-security-code",
+    ),
+    pytest.param(
+        "Card 4111111111111111 now",
+        "Card [CARD] now",
+        {"card": 1},
+        id="test-visa-compact",
+    ),
+]
+
+PHONE_AND_CARD_CASES = [
+    pytest.param(
+        "Card 4111 1111 1111 1111 call 555-010-0123 now",
+        "Card [CARD] call [PHONE] now",
+        {"card": 1, "phone": 1},
+        id="card-then-phone",
+    ),
+    pytest.param(
+        "Call 555-010-0123 card 4111 1111 1111 1111 now",
+        "Call [PHONE] card [CARD] now",
+        {"phone": 1, "card": 1},
+        id="phone-then-card",
+    ),
+    pytest.param(
+        "Pay +1 555 010 0123 by 4111 1111 1111 1111 today",
+        "Pay [PHONE] by [CARD] today",
+        {"phone": 1, "card": 1},
+        id="phone-and-card-with-words-between",
+    ),
+    pytest.param(
+        "Call 4111 1111 1111 1111 now",
+        "Call [CARD] now",
+        {"card": 1},
+        id="lone-card-after-call-is-a-card",
+    ),
+    pytest.param(
+        "Card 4111 1111 1111 1111 or 4111 1111 1111 1111 now",
+        "Card [CARD] or [CARD] now",
+        {"card": 2},
+        id="repeated-card-each-masked",
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "expected", "counts"), FICTIONAL_555_PHONE_CASES)
+def test_fictional_555_numbers_are_masked_as_phones(
+    text: str, expected: str, counts: dict[str, int]
+) -> None:
+    assert Redactor().redact(text) == (expected, counts)
+    assert Redactor().redact(expected) == (expected, {})
+
+
+@pytest.mark.parametrize(("text", "expected", "counts"), PUBLISHED_TEST_CARD_CASES)
+def test_published_test_cards_are_masked_as_cards(
+    text: str, expected: str, counts: dict[str, int]
+) -> None:
+    assert Redactor().redact(text) == (expected, counts)
+    assert Redactor().redact(expected) == (expected, {})
+
+
+@pytest.mark.parametrize(("text", "expected", "counts"), PHONE_AND_CARD_CASES)
+def test_phone_and_card_sharing_digits_are_both_masked(
+    text: str, expected: str, counts: dict[str, int]
+) -> None:
+    assert Redactor().redact(text) == (expected, counts)
+    assert Redactor().redact(expected) == (expected, {})

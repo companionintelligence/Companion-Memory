@@ -692,14 +692,31 @@ export class ContrastiveDecisionService {
    *     when the sidecar is available.
    *  3. In-process Contrastive `noul` (`ActionVectorArena`) + commitment cue boost
    *     fallback when offline.
+   *
+   * `requireExplicitOptIn` (set by the inbox and to-do scans): the pre-filter runs only
+   * when the user has set `planner.contrastive_decision_enabled` to `true`. An unset
+   * preference reports `disabled` with `isCommitment: true`, so the scan drops nothing.
+   * Other callers keep the default described in `readUserEnginePrefs`.
    */
   async scoreIngressCommitment(
     text: string,
-    options: { userId?: string; threshold?: number } = {},
+    options: { userId?: string; threshold?: number; requireExplicitOptIn?: boolean } = {},
   ): Promise<IngressCommitmentScore> {
     const startedAt = Date.now();
     const threshold = options.threshold ?? 0.25;
     const trimmed = text.trim();
+
+    // Checked before the empty-text rule below, which would otherwise reject the item.
+    if (options.requireExplicitOptIn && !(await this.hasExplicitContrastiveOptIn(options.userId))) {
+      return {
+        isCommitment: true,
+        probability: 0.5,
+        intent: 'store_task',
+        sensitivity: 0,
+        engineUsed: 'disabled',
+        latencyMs: Date.now() - startedAt,
+      };
+    }
 
     if (!trimmed) {
       return {
@@ -890,6 +907,31 @@ export class ContrastiveDecisionService {
       };
     } catch {
       return { contrastiveDecisionEnabled: true, generativeDecisionEnabled: true };
+    }
+  }
+
+  /**
+   * True only when the user has explicitly stored `planner.contrastive_decision_enabled`
+   * as `true`. A missing user, missing services, no self identity, an unset preference
+   * or a read error all count as no opt-in.
+   */
+  private async hasExplicitContrastiveOptIn(userId: string | undefined): Promise<boolean> {
+    if (!userId || !this.userContextService || !this.personService) {
+      return false;
+    }
+
+    try {
+      const selfIdentity = await this.userContextService.getSelfIdentity(userId);
+      if (!selfIdentity) {
+        return false;
+      }
+
+      const self = await this.personService.findById({ userId }, selfIdentity.entityId);
+      const planner = (self?.properties?.planner ?? {}) as Record<string, unknown>;
+
+      return planner.contrastive_decision_enabled === true;
+    } catch {
+      return false;
     }
   }
 

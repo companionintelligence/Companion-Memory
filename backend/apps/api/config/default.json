@@ -265,6 +265,7 @@
     "forecast.page": false,
     "tags.page": true,
     "hbpe": true,
+    "hbpe.nightly": true,
     "agent.memory.compaction": false,
     "agent.memory.turnFragments": false,
     "shared.search": true,

@@ -1256,6 +1256,12 @@ export const ConfigSchema = z.object({
      * Chips open the explorer filtered by the tag (`/memory?tags=<label>`). */
     'tags.page': booleanStringSchema,
     hbpe: booleanStringSchema,
+    /**
+     * The HBPE learning switch, on by default. Off stops the 02:30 nightly fan-out and
+     * the 03:00 bootstrap sweep, including the start-up sweep. It does not change what
+     * `hbpe` gates.
+     */
+    'hbpe.nightly': booleanStringSchema,
     /** Enables the memory compaction cron that promotes note fragments into graph entities. */
     'agent.memory.compaction': booleanStringSchema,
     /**

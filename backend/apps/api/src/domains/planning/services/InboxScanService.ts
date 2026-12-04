@@ -553,6 +553,7 @@ export class InboxScanService {
         const score = await this.decisionService.scoreIngressCommitment(text, {
           userId: context.userId,
           threshold: PLANNING_COMMITMENT_THRESHOLD,
+          requireExplicitOptIn: true,
         });
 
         return !score.isCommitment;

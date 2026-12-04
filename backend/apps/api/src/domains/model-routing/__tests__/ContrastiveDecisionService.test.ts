@@ -327,6 +327,57 @@ describe('ContrastiveDecisionService (CLM System 1 + Generative System 2)', () =
     expect(actionable.probability).toBeGreaterThanOrEqual(0.35);
   });
 
+  it('scoreIngressCommitment with requireExplicitOptIn runs the pre-filter only after an explicit contrastive opt-in', async () => {
+    const hbpeService = {
+      scoreMemoryIngress: jest.fn(async () => ({
+        user_id: 'user-1',
+        intent: 'conversational',
+        intent_confidence: 0.9,
+        intent_distribution: {},
+        commitment_probability: 0.01,
+        is_commitment: false,
+        sensitivity: 0,
+        sensitivity_distribution: {},
+        calibrated: true,
+      })),
+    } as unknown as HbpeService;
+    const text = 'Please pay the invoice by Friday at 5pm';
+    const serviceWithPlanner = (planner: Record<string, unknown>) =>
+      new ContrastiveDecisionService(
+        undefined,
+        {
+          findById: jest.fn(async () => ({ properties: { planner } })),
+        } as unknown as PersonService,
+        { getSelfIdentity: jest.fn(async () => ({ entityId: 'self-1' })) } as unknown as UserContextService,
+        hbpeService,
+      );
+    const optIn = { userId: 'user-1', requireExplicitOptIn: true };
+
+    // No preference, and contrastive explicitly off: the pre-filter does not run and nothing is dropped.
+    const unset = await serviceWithPlanner({}).scoreIngressCommitment(text, optIn);
+    const off = await serviceWithPlanner({ contrastive_decision_enabled: false }).scoreIngressCommitment(
+      text,
+      optIn,
+    );
+    expect(unset).toEqual(expect.objectContaining({ isCommitment: true, engineUsed: 'disabled' }));
+    expect(off).toEqual(expect.objectContaining({ isCommitment: true, engineUsed: 'disabled' }));
+    expect(hbpeService.scoreMemoryIngress).not.toHaveBeenCalled();
+
+    // Explicit opt-in: the pre-filter runs and HBPE's verdict decides.
+    const optedIn = await serviceWithPlanner({ contrastive_decision_enabled: true }).scoreIngressCommitment(
+      text,
+      optIn,
+    );
+    expect(hbpeService.scoreMemoryIngress).toHaveBeenCalledTimes(1);
+    expect(optedIn.engineUsed).toBe('hbpe_system1');
+    expect(optedIn.isCommitment).toBe(false);
+
+    // Without the option, an unset preference keeps the existing default: the pre-filter runs.
+    const defaulted = await serviceWithPlanner({}).scoreIngressCommitment(text, { userId: 'user-1' });
+    expect(hbpeService.scoreMemoryIngress).toHaveBeenCalledTimes(2);
+    expect(defaulted.engineUsed).toBe('hbpe_system1');
+  });
+
   it('normalizeVector and cosineSimilarity handle zero vectors safely', () => {
     expect(normalizeVector([0, 0, 0])).toEqual([0, 0, 0]);
     expect(cosineSimilarity([], [])).toBe(0);

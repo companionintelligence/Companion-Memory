@@ -176,6 +176,30 @@ def test_omitted_manifest_fields_take_the_runner_defaults(tmp_path: Path) -> Non
     assert manifest["dataset"]["valFraction"] == 0.15
 
 
+# The keys the Hub's training-job manifest requires: trainingJobManifestSchema in
+# Companion Hub packages/backend/src/modules/training-jobs/training-job.manifest.ts.
+# That schema is not wired to this exporter. Keep this list in step with it.
+HUB_REQUIRED_MANIFEST_KEYS = ("version", "kind", "subject", "steps")
+
+
+@pytest.mark.skip(
+    reason=(
+        "Schema gap: write_training_export never writes version, kind, subject or steps "
+        "(_complete_manifest fills only hyperparameters, resourcePolicy and dataset). The "
+        "Hub training-job manifest requires them and is not wired to this exporter. "
+        "Unskip once the exporter writes them."
+    )
+)
+def test_exported_manifest_has_the_keys_the_hub_manifest_requires(
+    tmp_path: Path,
+) -> None:
+    export = write_training_export(_days(4), tmp_path / "export", _fields())
+    manifest = _load_json(export.manifest_path)
+
+    missing = [key for key in HUB_REQUIRED_MANIFEST_KEYS if key not in manifest]
+    assert missing == []
+
+
 @pytest.mark.parametrize("device", ["auto", "cpu", "mps", "cuda", "cuda:1"])
 def test_writer_accepts_each_device_preference_the_runner_knows(
     tmp_path: Path, device: str

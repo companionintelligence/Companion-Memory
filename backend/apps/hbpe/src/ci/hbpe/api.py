@@ -386,8 +386,8 @@ async def decision_ingress(
 ) -> dict:
     """
     Evaluate an incoming message or note using the System 1 Fast Decision Model
-    (or calibrated local fallback) for intent, actionable commitment, and
-    privacy sensitivity.
+    (or the keyword fallback, which is not calibrated) for intent, actionable
+    commitment, and privacy sensitivity. "source" names who answered.
     """
     user_id = require_user_id(user_id)
     from ci.hbpe.inference.decision_model import score_memory_ingress

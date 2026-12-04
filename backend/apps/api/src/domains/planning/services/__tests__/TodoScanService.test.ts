@@ -1,5 +1,6 @@
 import type { LoggerService } from '@ci/common/logging';
 import type { OllamaService } from '@ci/domains/llm/services/OllamaService';
+import type { PersonService, UserContextService } from '@ci/domains/memory';
 import { ContrastiveDecisionService } from '@ci/domains/model-routing';
 import type { PersonalizationService } from '@ci/domains/personalization';
 import type { SearchService } from '@ci/domains/search-next';
@@ -425,10 +426,22 @@ describe('TodoScanService LLM budget', () => {
   });
 });
 
+/** A decision service for a user whose stored planner preferences are `planner`. */
+function decisionServiceWithPlanner(planner: Record<string, unknown>): ContrastiveDecisionService {
+  const userContextService = {
+    getSelfIdentity: jest.fn(async () => ({ entityId: 'self-1' })),
+  } as unknown as UserContextService;
+  const personService = {
+    findById: jest.fn(async () => ({ properties: { planner } })),
+  } as unknown as PersonService;
+
+  return new ContrastiveDecisionService(undefined, personService, userContextService);
+}
+
 describe('TodoScanService System 1 pre-filter (ContrastiveDecisionService)', () => {
   it('skips the 60s System 2 LLM entirely when all memory hits are non-actionable OTP/marketing noise', async () => {
     const ollamaService = makeOllamaService([{ title: 'Should not run', confidence: 0.9 }]);
-    const decisionService = new ContrastiveDecisionService();
+    const decisionService = decisionServiceWithPlanner({ contrastive_decision_enabled: true });
 
     const service = new TodoScanService(
       {
@@ -461,5 +474,42 @@ describe('TodoScanService System 1 pre-filter (ContrastiveDecisionService)', () 
     expect(ollamaService.chat).not.toHaveBeenCalled();
     expect(result.proposed).toBe(0);
     expect(result.created).toBe(0);
+  });
+
+  it('drops nothing when the user has no planner preference: the OTP hit reaches the LLM', async () => {
+    const ollamaService = makeOllamaService([{ title: 'Enter the security code', confidence: 0.9 }]);
+
+    const service = new TodoScanService(
+      {
+        findAll: jest.fn(async () => []),
+        findBySourceRef: jest.fn(async () => null),
+        findByTitleMatch: jest.fn(async () => null),
+        create: jest.fn(),
+      } as unknown as TaskService,
+      makeSearchService(),
+      ollamaService,
+      { decideAction: jest.fn() } as unknown as PersonalizationService,
+      { tryPlaceAfterOpen: jest.fn() } as unknown as PlannedBlockService,
+      {
+        query: jest.fn(async () => [
+          {
+            id: HIT_ID,
+            entity_type: 'communication',
+            name: 'Security Code',
+            snippet: 'Your verification code is 918273.',
+          },
+        ]),
+      } as never,
+      makeProposedReconcile(),
+      makeLogger(),
+      decisionServiceWithPlanner({}),
+    );
+
+    await service.runForUser(USER_ID);
+
+    const promptsSent = (ollamaService.chat as jest.Mock).mock.calls.map(
+      (call) => (call[1] as Array<{ content?: string }>)[0]?.content ?? '',
+    );
+    expect(promptsSent.join('\n')).toContain('918273');
   });
 });
