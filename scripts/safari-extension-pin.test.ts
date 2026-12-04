@@ -14,7 +14,7 @@ import { test, type TestContext } from 'node:test';
 
 import { parse } from 'yaml';
 
-const ROOT = join(import.meta.dirname, '..');
+const ROOT = process.cwd();
 const PIN = 'frontend/apps/ios/safari-extension.env';
 const EXTENSION = 'companionintelligence/CI-Browser-Extension';
 const WORKFLOWS = join(ROOT, '.github', 'workflows');
