@@ -286,7 +286,7 @@ jobs:
         run: |
           set -euo pipefail
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          gh workflow run desktop-release.yml --ref "${TAG}" \
+          gh workflow run desktop-release.yml --ref "${TAG}" -f dry_run=false \
             -f version_name="${VERSION}" -f server_image_tag="${VERSION}" \
             -f skip_test_gate="${SKIP_TEST_GATE}" -f bypass_reason="${BYPASS_REASON}"
           run_id=""

@@ -1,6 +1,8 @@
 # Signed, tag-named release of the desktop app (frontend/apps/desktop):
 #   git tag -a desktop-v0.1.0 -m "Desktop 0.1.0" && git push origin desktop-v0.1.0
-#   gh workflow run desktop-release.yml --ref desktop-v0.1.0
+#   gh workflow run desktop-release.yml --ref desktop-v0.1.0                    # dry run
+#   gh workflow run desktop-release.yml --ref desktop-v0.1.0 -f sign=true       # dry run, signed
+#   gh workflow run desktop-release.yml --ref desktop-v0.1.0 -f dry_run=false   # releases
 #
 # Used to be one of only four workflows in this repo (of fourteen — the count
 # docs/CI.md keeps) that ran without someone dispatching them: pr-gate.yml on
@@ -11,10 +13,11 @@
 # docs/CI.md's table in step; that table is the canonical one.
 #
 # A tag push here used to always build AND publish a GitHub Release by
-# itself; now it only names the version, and the dispatch above is what
-# actually builds it. There is still no dry-run once dispatched (unlike
-# mobile-release.yml, there is no app-store submission step to rehearse
-# separately from the build itself).
+# itself; now it only names the version, and a dispatch builds it. Every
+# dispatch is a dry run unless it says dry_run=false: a dry run builds all
+# three platforms (unsigned, or signed with sign=true), keeps them as
+# artifacts and publishes no GitHub Release, tag or update feed. It doesn't
+# require the test gate below.
 #
 # desktop-build.yml remains the credential-free lane that produces unsigned
 # artifacts on manual dispatch. This is the DISTRIBUTION lane.
@@ -36,11 +39,12 @@
 #
 # ── Version ─────────────────────────────────────────────────────────────
 # release.yml dispatches this workflow on the server tag, as a run of its own,
-# with version_name and server_image_tag both set to the server release, so the
-# app carries the server's version: Memory Desktop 2026.11.17 runs server
-# 2026.11.17 and its Release is tagged desktop-v2026.11.17. It isn't a called
-# workflow (workflow_call) because the Windows lane needs the `production`
-# Environment's Azure secrets, which a called workflow's jobs did not receive. The `version` job
+# with dry_run=false and with version_name and server_image_tag both set to the
+# server release, so the app carries the server's version: Memory Desktop
+# 2026.11.17 runs server 2026.11.17 and its Release is tagged
+# desktop-v2026.11.17. It isn't a called workflow (workflow_call) because the
+# Windows signing job needs the `production` Environment's Azure secrets, which
+# a called workflow's jobs did not receive. The `version` job
 # turns version_name into what each installer accepts, through
 # scripts/release/release-plan.mjs: Tauri gets at most three numbers
 # (2026.11.17.1 builds as 2026.11.17), and the Windows MSI, which caps the
@@ -81,11 +85,16 @@
 #
 # The six Azure values are configured on the `production` Environment. The
 # four macOS-specific values still need repository secrets; APPLE_TEAM_ID is
-# shared with the iOS lane. The `signing` job checks both sets. A lane whose
-# platform-specific signing values are all missing shows as skipped on the run
-# page; a partial configuration fails the `signing` job, and with it the run.
-# The Linux lane always runs unsigned — no signing convention exists for
-# .deb/.rpm in this codebase.
+# shared with the iOS lane. The `signing` job checks both sets, seeing only
+# whether each is set, and the values reach a job only on a run that signs. A
+# platform with none of its own signing values is built unsigned and left out
+# of the release; a partial configuration fails the `signing` job, and with it
+# a run that signs. The Linux lane always runs unsigned — no signing
+# convention exists for .deb/.rpm in this codebase.
+#
+# The macOS job prints the Developer ID certificate's issuer and warns unless
+# it is Apple's G2 authority: the previous Developer ID authority expires on
+# 2027-02-01 and stops signing then.
 name: Desktop Release
 
 # >>> ci-local:gated original triggers below, restore with `ci-local restore`
@@ -95,6 +104,14 @@ name: Desktop Release
 #       - 'desktop-v*'
 #   workflow_dispatch:
 #     inputs:
+#       dry_run:
+#         description: 'Publish nothing: no GitHub Release, tag or update feed. Untick to release.'
+#         type: boolean
+#         default: true
+#       sign:
+#         description: 'Sign in a dry run too. A release always signs what is configured.'
+#         type: boolean
+#         default: false
 #       version_name:
 #         description: 'Marketing version (e.g. 0.1.0). Defaults to the tag or 0.1.0.'
 #         type: string
@@ -151,6 +168,14 @@ name: Desktop Release
 on:
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: 'Publish nothing: no GitHub Release, tag or update feed. Untick to release.'
+        type: boolean
+        default: true
+      sign:
+        description: 'Sign in a dry run too. A release always signs what is configured.'
+        type: boolean
+        default: false
       version_name:
         description: 'Marketing version (e.g. 0.1.0). Defaults to the tag or 0.1.0.'
         type: string
@@ -224,8 +249,9 @@ on:
 permissions:
   contents: read
 
+# A dry run queues apart from releases, so it can never replace a release that is waiting.
 concurrency:
-  group: desktop-release
+  group: desktop-release${{ github.event_name != 'push' && inputs.dry_run != false && '-dry-run' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -256,8 +282,36 @@ jobs:
       # Job-level permissions REPLACE the workflow-level block wholesale, so
       # `contents: read` has to be restated next to it.
       actions: read
+    outputs:
+      live: ${{ steps.mode.outputs.live }}
+      sign: ${{ steps.mode.outputs.sign }}
     steps:
+      # A tag push (only after `ci-local restore`) releases, as before the gating. Otherwise
+      # only the literal dry_run=false publishes anything.
+      - name: Dry run or release
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SIGN: ${{ inputs.sign }}
+        run: |
+          set -euo pipefail
+          live=false
+          if [[ "$EVENT_NAME" == "push" || "$DRY_RUN" == "false" ]]; then live=true; fi
+          signs="$live"
+          if [[ "$SIGN" == "true" ]]; then signs=true; fi
+          echo "live=$live" >> "$GITHUB_OUTPUT"
+          echo "sign=$signs" >> "$GITHUB_OUTPUT"
+          if [[ "$live" != "true" ]]; then
+            echo "::notice::Dry run: nothing is published, and the desktop-build.yml gate is not enforced."
+            {
+              echo "## Dry run: nothing is published"
+              echo "No GitHub Release, tag or update feed. To release, dispatch with \`-f dry_run=false\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Check for a successful desktop-build.yml run at ${{ github.sha }}
+        if: steps.mode.outputs.live == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # No checkout in this job, so gh cannot infer the repo from a git
@@ -369,6 +423,11 @@ jobs:
           else
             NAME="0.1.0"
           fi
+          # Dotted numbers without leading zeros: what Cargo, Tauri and the Windows MSI all take.
+          if ! [[ "${NAME}" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,3}$ ]]; then
+            echo "::error::version_name must be two to four dotted numbers, such as 2026.11.17 or 2026.11.17.1."
+            exit 1
+          fi
           node scripts/release/release-plan.mjs desktop "${NAME}" | tee -a "$GITHUB_OUTPUT"
 
       # What the updater compiles in (frontend/apps/desktop/src-tauri/src/updater):
@@ -429,13 +488,13 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Bundling ghcr.io/companionintelligence/companion/*:$tag"
 
-  # Which signed lanes can run. A lane with none of its platform-specific
-  # signing secrets is skipped at the job level, so the run page shows it as
-  # skipped. (The macOS and Windows jobs used to run, skip every step and report
-  # success, which looked like a release that had built them.) A partial set
-  # fails here, before any 60-minute build. This job runs in the `production`
+  # Which platforms this run signs. It signs one only when the run signs (a
+  # release, or a dry run with sign=true) and every one of that platform's
+  # signing secrets is set. A platform with none of its own is still built,
+  # unsigned, and a release leaves it out. A partial set fails a run that signs,
+  # here, before any 60-minute build. This job runs in the `production`
   # Environment because the Azure values live there; the macOS values are
-  # repository secrets, which every job can read.
+  # repository secrets. It sees only whether each is set, never a value.
   signing:
     name: Check signing secrets
     needs: verify-desktop-build-passed
@@ -449,17 +508,18 @@ jobs:
       - name: Check the macOS and Windows signing secrets
         id: check
         env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+          SIGN: ${{ needs.verify-desktop-build-passed.outputs.sign }}
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
+          HAS_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD != '' }}
+          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
+          HAS_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID != '' }}
+          HAS_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID != '' }}
+          HAS_AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID != '' }}
+          HAS_AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT != '' }}
+          HAS_AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT != '' }}
+          HAS_AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE != '' }}
         run: |
           set -uo pipefail
           status=0
@@ -468,20 +528,24 @@ jobs:
           # count as the lane being configured.
           check_lane() {
             local lane="$1" output="$2" shared="$3"; shift 3
-            local found=0 own=0 missing=""
+            local found=0 own=0 missing="" var flag
             for var in "$@"; do
-              if [ -n "${!var:-}" ]; then
+              flag="HAS_${var}"
+              if [ "${!flag:-}" = "true" ]; then
                 found=$((found + 1))
                 if [ "$var" != "$shared" ]; then own=$((own + 1)); fi
               else
                 missing="${missing} ${var}"
               fi
             done
-            if [ "$found" -eq "$#" ]; then
+            if [ "${SIGN:-}" != "true" ]; then
+              echo "${output}=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::${lane} is built unsigned: a dry run signs only with sign=true."
+            elif [ "$found" -eq "$#" ]; then
               echo "${output}=true" >> "$GITHUB_OUTPUT"
             elif [ "$own" -eq 0 ]; then
               echo "${output}=false" >> "$GITHUB_OUTPUT"
-              echo "::warning::${lane} signing secrets not configured. The ${lane} job will show as skipped."
+              echo "::warning::${lane} signing secrets are not configured, so ${lane} is built unsigned and a release leaves it out."
             else
               echo "::error::${lane} lane is partially configured. Missing:${missing}"
               status=1
@@ -495,17 +559,19 @@ jobs:
           exit "$status"
 
   macos:
-    name: macOS (signed, notarized)
+    name: macOS (${{ needs.signing.outputs.macos == 'true' && 'signed, notarized' || 'unsigned' }})
     # The gate is listed explicitly as well as `version` — `version` already
     # needs it, so this is redundant for ordering, and that is the point: a
     # later edit that drops or reorders `version` cannot silently release an
     # untested commit from this lane. Same on the windows and linux jobs.
     needs: [verify-desktop-build-passed, version, signing]
-    if: needs.signing.outputs.macos == 'true'
     # The Apple on-device bridge uses Swift tools 6.2 and the macOS 26 SDK;
     # macos-15 currently ships Swift 6.1 and fails before the signed build.
     runs-on: macos-26
     timeout-minutes: 60
+    outputs:
+      # Named only when the disk image is signed, notarized and uploaded: what a release takes.
+      release_artifact: ${{ needs.signing.outputs.macos == 'true' && steps.upload.outcome == 'success' && format('release-macos-attempt-{0}', github.run_attempt) || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -590,56 +656,63 @@ jobs:
 
       - name: Bump version
         working-directory: frontend/apps/desktop/src-tauri
+        env:
+          APP_VERSION: ${{ needs.version.outputs.name }}
         run: |
           set -euo pipefail
+          : "${APP_VERSION:?the version job gave no app version}"
           node -e "
             const fs = require('node:fs');
             const conf = JSON.parse(fs.readFileSync('tauri.conf.json', 'utf8'));
-            conf.version = '${{ needs.version.outputs.name }}';
+            conf.version = process.env.APP_VERSION;
             fs.writeFileSync('tauri.conf.json', JSON.stringify(conf, null, 2) + '\n');
           "
           # BSD sed (macOS runner) — `-i` REQUIRES the backup-suffix
           # argument, hence the empty ''. The identical steps in the windows
           # and linux jobs run GNU sed, where `-i ''` would be read as the
           # script and clobber the edit, so they use a bare `-i`.
-          sed -i '' 's/^version = ".*"/version = "${{ needs.version.outputs.name }}"/' Cargo.toml
+          sed -i '' "s/^version = \".*\"/version = \"${APP_VERSION}\"/" Cargo.toml
 
       # A dedicated keychain, unlocked and set as the default search list, is
       # what lets a non-interactive `cargo tauri build` find the identity —
       # see mobile-release.yml's iOS lane for the same pattern and the
-      # set-key-partition-list gotcha it documents.
+      # set-key-partition-list gotcha it documents. signing-identity.sh masks
+      # the identity and its holder before this public log can name them, and
+      # prints the Developer ID certificate's issuer, warning unless it is G2.
       - name: Import signing certificate
+        if: needs.signing.outputs.macos == 'true'
         env:
-          CERT_B64: ${{ secrets.APPLE_CERTIFICATE }}
-          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          CERT_B64: ${{ needs.signing.outputs.macos == 'true' && secrets.APPLE_CERTIFICATE || '' }}
+          CERT_PASSWORD: ${{ needs.signing.outputs.macos == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
         run: |
           set -euo pipefail
           KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
           echo "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          unset CERT_B64
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security import "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" \
             -T /usr/bin/codesign -T /usr/bin/security
+          unset CERT_PASSWORD
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
           security list-keychain -d user -s "$KEYCHAIN" login.keychain-db
           rm -f "$RUNNER_TEMP/dist.p12"
+          unset KEYCHAIN_PASSWORD
 
-          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" \
-            | grep 'Developer ID Application' | head -1 | sed -E 's/.*"(.*)"/\1/')
-          if [ -z "$IDENTITY" ]; then
-            echo "::error::No 'Developer ID Application' identity found in the imported certificate."
-            exit 1
-          fi
-          echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          bash "$GITHUB_WORKSPACE/scripts/release/signing-identity.sh" "$KEYCHAIN" \
+            'Developer ID Application' APPLE_SIGNING_IDENTITY
 
-      - name: Build (universal, signed)
+      # Unsigned unless this run signs: then no identity is imported, no Apple secret reaches
+      # this job, and the Apple on-device bridge ships when it builds (build.rs).
+      - name: Build (universal)
+        id: build
         working-directory: frontend/apps/desktop
         env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          REQUIRE_SIGNED_APPLE_BRIDGE: 'true'
+          APPLE_TEAM_ID: ${{ needs.signing.outputs.macos == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          REQUIRE_SIGNED_APPLE_BRIDGE: ${{ needs.signing.outputs.macos == 'true' }}
           CI_MEMORY_ENVIRONMENT: ${{ needs.version.outputs.update_feed }}
           CI_MEMORY_BUILD_VERSION: ${{ needs.version.outputs.version }}
           CI_MEMORY_BUILD_DATE: ${{ needs.version.outputs.build_date }}
@@ -649,10 +722,12 @@ jobs:
             -c '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - name: Notarize and staple
+        id: notarize
+        if: needs.signing.outputs.macos == 'true'
         env:
-          APPLE_ID_SECRET: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID_SECRET: ${{ needs.signing.outputs.macos == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ needs.signing.outputs.macos == 'true' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ needs.signing.outputs.macos == 'true' && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
           DMG=$(find frontend/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -1)
@@ -682,32 +757,54 @@ jobs:
           spctl -a -vvv -t open --context context:primary-signature "$DMG" 2>&1 | grep -q 'source=Notarized Developer ID'
           xcrun stapler validate "$DMG"
 
+      # Named by signing state and attempt: the release downloads only what this attempt signed.
       - name: Upload macOS artifact
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           retention-days: 7
-          name: release-macos
+          name: ${{ needs.signing.outputs.macos == 'true' && 'release' || 'unsigned' }}-macos-attempt-${{ github.run_attempt }}
           path: frontend/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
+      - name: Summarize
+        if: always()
+        env:
+          SIGNED: ${{ needs.signing.outputs.macos }}
+          NOTARIZE: ${{ steps.notarize.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          {
+            echo "### macOS"
+            if [[ "$SIGNED" != "true" ]]; then
+              echo "Unsigned and not notarized: this run doesn't sign macOS (see Check signing secrets)."
+            elif [[ "$NOTARIZE" == "success" ]]; then
+              echo "Signed with Developer ID, notarized and stapled."
+            else
+              echo "Not notarized: the notarization step ended as ${NOTARIZE:-skipped}."
+            fi
+            echo "Disk image upload: ${UPLOAD:-skipped}."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Clean up keychain
         if: always()
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+        run: |
+          rm -f "$RUNNER_TEMP/dist.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
+  # Builds the installers unsigned, with no signing secret, environment or OIDC token in reach of
+  # the build. A run that signs hands them to windows-sign.
   windows:
-    name: Windows (signed)
+    name: Windows (build)
     # See the macOS job for why the gate is named explicitly alongside version.
     needs: [verify-desktop-build-passed, version, signing]
-    if: needs.signing.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
-    # Azure's OIDC subject is environment:production, so the Azure secrets live
-    # on that Environment and this job must run in it.
-    environment: production
     permissions:
       contents: read
       packages: read
-      id-token: write
+    outputs:
+      unsigned_artifact: ${{ steps.upload.outcome == 'success' && format('unsigned-windows-attempt-{0}', github.run_attempt) || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -726,8 +823,7 @@ jobs:
         with:
           node-version: '22'
 
-      # See the macOS job: the locked CLI, because this job can mint the
-      # production OIDC token that Azure Artifact Signing trusts.
+      # See the macOS job: the CLI comes from the desktop lockfile, and what it builds gets signed.
       - name: Install the locked Tauri CLI
         working-directory: frontend/apps/desktop
         shell: bash
@@ -768,21 +864,24 @@ jobs:
       - name: Bump version
         shell: bash
         working-directory: frontend/apps/desktop/src-tauri
+        env:
+          APP_VERSION: ${{ needs.version.outputs.name }}
         run: |
           set -euo pipefail
+          : "${APP_VERSION:?the version job gave no app version}"
           node -e "
             const fs = require('node:fs');
             const conf = JSON.parse(fs.readFileSync('tauri.conf.json', 'utf8'));
-            conf.version = '${{ needs.version.outputs.name }}';
+            conf.version = process.env.APP_VERSION;
             fs.writeFileSync('tauri.conf.json', JSON.stringify(conf, null, 2) + '\n');
           "
-          sed -i 's/^version = ".*"/version = "${{ needs.version.outputs.name }}"/' Cargo.toml
+          sed -i "s/^version = \".*\"/version = \"${APP_VERSION}\"/" Cargo.toml
 
       - name: Build
         working-directory: frontend/apps/desktop
         # bash, not the windows-latest default pwsh: pwsh strips the inner quotes of
         # an escaped-JSON argument, so Tauri received `{\` as its --config and the
-        # build failed. The Windows lane had never run before (it skips without
+        # build failed. The Windows lane had never run before (it skipped without
         # signing secrets), which is why this was never seen.
         shell: bash
         env:
@@ -800,6 +899,54 @@ jobs:
           fi
           yarn tauri build --target x86_64-pc-windows-msvc -c "${CONFIG}"
 
+      - name: Upload the unsigned installers
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 7
+          name: unsigned-windows-attempt-${{ github.run_attempt }}
+          path: |
+            frontend/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            frontend/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  # Signs the installers with Azure Artifact Signing. Only a run that signs creates this job, so
+  # only it enters the `production` Environment and can mint the OIDC token Azure trusts. It runs
+  # no build and checks nothing out.
+  windows-sign:
+    name: Windows (signed)
+    needs: [verify-desktop-build-passed, version, signing, windows]
+    if: needs.signing.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # Azure's OIDC subject is environment:production, so the Azure secrets live
+    # on that Environment and this job must run in it.
+    environment: production
+    permissions:
+      id-token: write
+    outputs:
+      release_artifact: ${{ steps.upload.outcome == 'success' && format('release-windows-attempt-{0}', github.run_attempt) || '' }}
+    steps:
+      # The exact artifact the windows job named, from this run.
+      - name: Download the unsigned installers
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.windows.outputs.unsigned_artifact }}
+          path: installers
+
+      - name: Check the installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          msi=(installers/msi/*.msi)
+          setup=(installers/nsis/*.exe)
+          if [ "${#msi[@]}" -eq 0 ] || [ "${#setup[@]}" -eq 0 ]; then
+            echo "::error::Expected msi/*.msi and nsis/*.exe from the windows job."
+            exit 1
+          fi
+          printf '%s\n' "${msi[@]}" "${setup[@]}"
+
       - name: Azure login for Artifact Signing
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -808,12 +955,13 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Sign artifacts
+        id: sign
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
-          files-folder: frontend/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle
+          files-folder: ${{ github.workspace }}/installers
           files-folder-filter: exe,msi
           files-folder-recurse: true
           files-folder-depth: 3
@@ -827,14 +975,27 @@ jobs:
           exclude-visual-studio-credential: true
 
       - name: Upload Windows artifact
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           retention-days: 7
-          name: release-windows
+          name: release-windows-attempt-${{ github.run_attempt }}
           path: |
-            frontend/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
-            frontend/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            installers/msi/*.msi
+            installers/nsis/*.exe
           if-no-files-found: error
+
+      - name: Summarize
+        if: always()
+        shell: bash
+        env:
+          SIGN: ${{ steps.sign.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          {
+            echo "### Windows"
+            echo "Azure Artifact Signing: ${SIGN:-skipped}. Signed installers upload: ${UPLOAD:-skipped}."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   linux:
     name: Linux (unsigned)
@@ -842,6 +1003,8 @@ jobs:
     needs: [verify-desktop-build-passed, version]
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    outputs:
+      release_artifact: ${{ steps.upload.outcome == 'success' && format('release-linux-attempt-{0}', github.run_attempt) || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -907,23 +1070,26 @@ jobs:
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
 
-      # Same bump as the macOS job. This lane matters most: macOS and Windows
-      # skip while their signing secrets are unprovisioned, so the .deb/.rpm
-      # produced here is usually the ONLY artifact a release ships — and until
+      # Same bump as the macOS job. This lane matters most: a release leaves out
+      # macOS and Windows while their signing secrets are unprovisioned, so the
+      # .deb/.rpm produced here is usually the ONLY artifact it ships — and until
       # this step existed it always reported the checked-in 0.1.0. GNU sed on
       # ubuntu-22.04: `-i` takes no backup-suffix argument (the macOS lane's
       # `-i ''` would be parsed as the sed script and edit nothing).
       - name: Bump version
         working-directory: frontend/apps/desktop/src-tauri
+        env:
+          APP_VERSION: ${{ needs.version.outputs.name }}
         run: |
           set -euo pipefail
+          : "${APP_VERSION:?the version job gave no app version}"
           node -e "
             const fs = require('node:fs');
             const conf = JSON.parse(fs.readFileSync('tauri.conf.json', 'utf8'));
-            conf.version = '${{ needs.version.outputs.name }}';
+            conf.version = process.env.APP_VERSION;
             fs.writeFileSync('tauri.conf.json', JSON.stringify(conf, null, 2) + '\n');
           "
-          sed -i 's/^version = ".*"/version = "${{ needs.version.outputs.name }}"/' Cargo.toml
+          sed -i "s/^version = \".*\"/version = \"${APP_VERSION}\"/" Cargo.toml
 
       # No signing convention exists for .deb/.rpm in this codebase — this
       # lane always runs, unsigned, per standard Linux distribution practice.
@@ -974,10 +1140,11 @@ jobs:
           scripts/release/deb-set-version.sh "${debs[0]}" "${DEB_VERSION}"
 
       - name: Upload Linux artifact
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           retention-days: 7
-          name: release-linux
+          name: release-linux-attempt-${{ github.run_attempt }}
           path: |
             frontend/apps/desktop/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
             frontend/apps/desktop/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/rpm/*.rpm
@@ -985,7 +1152,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [verify-desktop-build-passed, version, signing, macos, windows, linux]
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux]
     # The old gate was `always() && needs.linux.result == 'success'` alone,
     # which published a release even when macOS or Windows genuinely FAILED
     # (compile error, signing failure, notarization rejection). Nothing else
@@ -993,24 +1160,25 @@ jobs:
     # release action does not fail on unmatched files by default, so a broken
     # platform silently became "a release without that platform".
     #
-    # The documented "no signing secrets" case reaches this gate as 'skipped':
-    # the `signing` job turns macos/windows off at the job level. That passes
-    # the `!= 'failure'` clauses, so only a real failure blocks the release.
-    # `always()` is what lets this job run at all when a `needs` job was
-    # skipped; without it, a skipped macOS lane would skip the release too. A
-    # cancelled run reports 'cancelled', which is likewise not 'failure'. That
-    # is deliberate: a cancel is an operator action, not a broken build.
+    # A platform this run signs (the `signing` job's outputs) must not have
+    # failed, at build, signing or notarization. One it doesn't sign builds
+    # unsigned and is never downloaded here, so its failure doesn't hold the
+    # release. `always()` is what lets this job run when windows-sign is
+    # skipped. A cancelled run reports 'cancelled', which is likewise not
+    # 'failure'. That is deliberate: a cancel is an operator action, not a
+    # broken build.
     #
     # `signing` must have succeeded: when it fails (a half-configured lane),
-    # macos/windows are skipped as its dependents, and without this clause the
-    # release would go out with Linux alone.
+    # macOS and Windows are skipped as its dependents, and without this clause
+    # the release would go out with Linux alone.
     #
     # The test gate is asserted HERE too, not merely inherited: `always()`
     # makes this job run even when everything it needs was skipped, so the
     # only thing standing between a failed gate and a published release is an
     # explicit clause. (`success` covers both gate outcomes that are allowed
     # to proceed — a green desktop-build.yml run was found, or the documented
-    # skip_test_gate bypass exited 0 after printing its warning.)
+    # skip_test_gate bypass exited 0 after printing its warning.) So is `live`:
+    # only a run dispatched with dry_run=false publishes.
     #
     # Production feed only. A dev run's installers follow dl-dev and trust only
     # the dev key, so they never go on the public desktop-v<version> Release
@@ -1018,10 +1186,12 @@ jobs:
     if: >-
       always()
       && needs.verify-desktop-build-passed.result == 'success'
+      && needs.verify-desktop-build-passed.outputs.live == 'true'
       && needs.signing.result == 'success'
       && needs.linux.result == 'success'
-      && needs.macos.result != 'failure'
-      && needs.windows.result != 'failure'
+      && (needs.macos.result != 'failure' || needs.signing.outputs.macos != 'true')
+      && (needs.windows.result != 'failure' || needs.signing.outputs.windows != 'true')
+      && needs.windows-sign.result != 'failure'
       && needs.version.outputs.update_feed == 'production'
     runs-on: ubuntu-latest
     # The only job that writes: it makes sure the desktop-v* tag exists and
@@ -1045,11 +1215,31 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: bash scripts/release/ensure-tag.sh "${TAG}" "${GITHUB_SHA}"
 
-      - name: Download artifacts
+      # Each platform's artifact by the exact name this run's jobs gave it, into
+      # the folder build-desktop-manifest.mjs reads. Never by pattern: a re-run
+      # also sees earlier attempts' artifacts, and an unsigned build must never
+      # reach a Release. (download-artifact given an empty name takes them all,
+      # hence the guards.)
+      - name: Download the Linux packages
+        if: needs.linux.outputs.release_artifact != ''
         uses: actions/download-artifact@v8
         with:
-          path: artifacts
-          pattern: release-*
+          name: ${{ needs.linux.outputs.release_artifact }}
+          path: artifacts/release-linux
+
+      - name: Download the notarized macOS disk image
+        if: needs.macos.outputs.release_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.macos.outputs.release_artifact }}
+          path: artifacts/release-macos
+
+      - name: Download the signed Windows installers
+        if: needs.windows-sign.outputs.release_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.windows-sign.outputs.release_artifact }}
+          path: artifacts/release-windows
 
       # A release missing macOS/Windows because their signing secrets aren't
       # provisioned is legitimate (see this file's header), but it must never
@@ -1057,31 +1247,39 @@ jobs:
       # has to see, without opening the assets list, which platforms are in it.
       #
       # Ground truth is the DOWNLOADED ARTIFACT, not needs.<job>.result.
-      # artifacts/release-<platform>/ exists iff that job's upload-artifact
-      # step ran, so it answers the only question the release notes make a
-      # claim about. (Before the `signing` job, a lane without secrets reported
-      # 'success' while building nothing, and keying off the result would have
-      # advertised a .dmg that wasn't there.) The job result is still printed,
-      # because it is what tells a reader WHY a platform is absent.
+      # artifacts/release-<platform>/ exists iff a signed artifact of that
+      # platform was downloaded, so it answers the only question the release
+      # notes make a claim about. The signing flag and job result are still
+      # printed, because they tell a reader WHY a platform is absent.
       - name: Describe included platforms
         id: platforms
         env:
+          MACOS_SIGNED: ${{ needs.signing.outputs.macos }}
           MACOS_RESULT: ${{ needs.macos.result }}
-          WINDOWS_RESULT: ${{ needs.windows.result }}
+          WINDOWS_SIGNED: ${{ needs.signing.outputs.windows }}
+          WINDOWS_RESULT: ${{ needs.windows-sign.result }}
         run: |
           set -euo pipefail
+          if [ ! -d artifacts/release-linux ]; then
+            echo "::error::The Linux packages weren't downloaded."
+            exit 1
+          fi
           NAMES=""
           if [ -d artifacts/release-macos ]; then
             NAMES="macOS"
             LINES="- macOS — signed, notarized universal .dmg"
+          elif [ "${MACOS_SIGNED}" != "true" ]; then
+            LINES="- macOS — NOT INCLUDED: the APPLE_* signing secrets aren't configured."
           else
-            LINES="- macOS — NOT INCLUDED (no release-macos artifact; macOS job result: ${MACOS_RESULT}. A skipped job means the APPLE_* signing secrets are unprovisioned.)"
+            LINES="- macOS — NOT INCLUDED: the macOS job ended as ${MACOS_RESULT}."
           fi
           if [ -d artifacts/release-windows ]; then
             NAMES="${NAMES:+$NAMES, }Windows"
             LINES="${LINES}"$'\n'"- Windows — signed .msi and setup .exe"
+          elif [ "${WINDOWS_SIGNED}" != "true" ]; then
+            LINES="${LINES}"$'\n'"- Windows — NOT INCLUDED: the AZURE_* signing secrets on the production Environment aren't configured."
           else
-            LINES="${LINES}"$'\n'"- Windows — NOT INCLUDED (no release-windows artifact; Windows job result: ${WINDOWS_RESULT}. A skipped job means the AZURE_* signing secrets on the production Environment are unprovisioned.)"
+            LINES="${LINES}"$'\n'"- Windows — NOT INCLUDED: the signing job ended as ${WINDOWS_RESULT}."
           fi
           # Linux is unconditional here: the job gate above already required
           # needs.linux.result == 'success'.
@@ -1146,10 +1344,10 @@ jobs:
   # Memory Desktop updates itself from https://dl.ci.computer/memory/
   # (dl-dev.ci.computer/memory/ for update_feed=dev); see
   # frontend/apps/desktop/SELF-UPDATE.md. These two jobs put this release
-  # there, on production once the GitHub Release exists. They change nothing
-  # about it: when a secret they need is missing they say so and stop, which
-  # leaves the release as it is. A dev run has no GitHub Release; these jobs
-  # are its only output.
+  # there, on production once the GitHub Release exists, and only in a run
+  # dispatched with dry_run=false. They change nothing about the Release: when
+  # a secret they need is missing they say so and stop, which leaves it as it
+  # is. A dev run has no GitHub Release; these jobs are its only output.
   #
   # Split like Companion Hub's sign-manifest and upload-r2. The job with the
   # signing key has no R2 token. The job with the token never sees the key. The
@@ -1158,9 +1356,10 @@ jobs:
     name: Build and sign the update manifest
     # Production: once the GitHub Release is out. Dev: there is none (see the
     # release job), so after the same build gate the release job applies.
-    needs: [verify-desktop-build-passed, version, signing, macos, windows, linux, release]
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, release]
     if: >-
       always()
+      && needs.verify-desktop-build-passed.outputs.live == 'true'
       && (
         needs.release.result == 'success'
         || (
@@ -1168,8 +1367,9 @@ jobs:
           && needs.verify-desktop-build-passed.result == 'success'
           && needs.signing.result == 'success'
           && needs.linux.result == 'success'
-          && needs.macos.result != 'failure'
-          && needs.windows.result != 'failure'
+          && (needs.macos.result != 'failure' || needs.signing.outputs.macos != 'true')
+          && (needs.windows.result != 'failure' || needs.signing.outputs.windows != 'true')
+          && needs.windows-sign.result != 'failure'
         )
       )
     # The signing key lives on its own Environment per feed, as Companion-Hub's does.
@@ -1180,23 +1380,26 @@ jobs:
       contents: read
     outputs:
       ready: ${{ steps.key.outputs.ready }}
+      manifest_artifact: ${{ steps.keep.outcome == 'success' && format('desktop-update-manifest-attempt-{0}', github.run_attempt) || '' }}
+      # The installers the manifest lists, which update-feed uploads: the same artifacts, by name.
+      linux_artifact: ${{ needs.linux.outputs.release_artifact }}
+      macos_artifact: ${{ needs.macos.outputs.release_artifact }}
+      windows_artifact: ${{ needs.windows-sign.outputs.release_artifact }}
     steps:
-      # One step per feed, so a run only ever has its own feed's key.
+      # One step per feed, so a run only ever asks about its own feed's key. Neither receives it.
       - name: Check the production signing key
         if: needs.version.outputs.update_feed == 'production'
         id: production_key
         env:
-          KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY }}
-        run: |
-          if [ -n "${KEY}" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+          HAS_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY != '' }}
+        run: echo "ready=${HAS_KEY}" >> "$GITHUB_OUTPUT"
 
       - name: Check the dev signing key
         if: needs.version.outputs.update_feed == 'dev'
         id: dev_key
         env:
-          KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV }}
-        run: |
-          if [ -n "${KEY}" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
+          HAS_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV != '' }}
+        run: echo "ready=${HAS_KEY}" >> "$GITHUB_OUTPUT"
 
       - name: Decide
         id: key
@@ -1260,12 +1463,27 @@ jobs:
           node scripts/release/desktop-server-images.mjs \
             frontend/apps/desktop/src-tauri/resources "${IMAGE_TAG}" server-images.json
 
-      - name: Download the installers
-        if: steps.key.outputs.ready == 'true'
+      # By exact name, as the release job does; never the unsigned builds.
+      - name: Download the Linux packages
+        if: steps.key.outputs.ready == 'true' && needs.linux.outputs.release_artifact != ''
         uses: actions/download-artifact@v8
         with:
-          path: artifacts
-          pattern: release-*
+          name: ${{ needs.linux.outputs.release_artifact }}
+          path: artifacts/release-linux
+
+      - name: Download the notarized macOS disk image
+        if: steps.key.outputs.ready == 'true' && needs.macos.outputs.release_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.macos.outputs.release_artifact }}
+          path: artifacts/release-macos
+
+      - name: Download the signed Windows installers
+        if: steps.key.outputs.ready == 'true' && needs.windows-sign.outputs.release_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.windows-sign.outputs.release_artifact }}
+          path: artifacts/release-windows
 
       - name: Build the manifest
         if: steps.key.outputs.ready == 'true'
@@ -1287,11 +1505,12 @@ jobs:
         run: node scripts/release/sign-desktop-manifest.mjs update-manifest/manifest.json dev
 
       - name: Keep the signed manifest for the upload
+        id: keep
         if: steps.key.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
           retention-days: 7
-          name: desktop-update-manifest
+          name: desktop-update-manifest-attempt-${{ github.run_attempt }}
           path: update-manifest/
           if-no-files-found: error
 
@@ -1309,14 +1528,14 @@ jobs:
       - name: Check the upload secrets
         id: secrets
         env:
-          CF_R2_DL_API_TOKEN: ${{ secrets.CF_R2_DL_API_TOKEN }}
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          HAS_CF_R2_DL_API_TOKEN: ${{ secrets.CF_R2_DL_API_TOKEN != '' }}
+          HAS_CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID != '' }}
           FEED: ${{ needs.version.outputs.update_feed }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           missing=""
-          [ -n "${CF_R2_DL_API_TOKEN}" ] || missing="${missing} CF_R2_DL_API_TOKEN"
-          [ -n "${CF_ACCOUNT_ID}" ] || missing="${missing} CF_ACCOUNT_ID"
+          [ "${HAS_CF_R2_DL_API_TOKEN}" = "true" ] || missing="${missing} CF_R2_DL_API_TOKEN"
+          [ "${HAS_CF_ACCOUNT_ID}" = "true" ] || missing="${missing} CF_ACCOUNT_ID"
           if [ -z "${missing}" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -1335,18 +1554,32 @@ jobs:
         with:
           sparse-checkout: scripts/release
 
-      - name: Download the installers
-        if: steps.secrets.outputs.ready == 'true'
+      - name: Download the Linux packages
+        if: steps.secrets.outputs.ready == 'true' && needs.update-manifest.outputs.linux_artifact != ''
         uses: actions/download-artifact@v8
         with:
-          path: artifacts
-          pattern: release-*
+          name: ${{ needs.update-manifest.outputs.linux_artifact }}
+          path: artifacts/release-linux
+
+      - name: Download the notarized macOS disk image
+        if: steps.secrets.outputs.ready == 'true' && needs.update-manifest.outputs.macos_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.update-manifest.outputs.macos_artifact }}
+          path: artifacts/release-macos
+
+      - name: Download the signed Windows installers
+        if: steps.secrets.outputs.ready == 'true' && needs.update-manifest.outputs.windows_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.update-manifest.outputs.windows_artifact }}
+          path: artifacts/release-windows
 
       - name: Download the signed manifest
-        if: steps.secrets.outputs.ready == 'true'
+        if: steps.secrets.outputs.ready == 'true' && needs.update-manifest.outputs.manifest_artifact != ''
         uses: actions/download-artifact@v8
         with:
-          name: desktop-update-manifest
+          name: ${{ needs.update-manifest.outputs.manifest_artifact }}
           path: update-manifest
 
       # Writes under memory/ only. It moves memory/latest.json last, once every

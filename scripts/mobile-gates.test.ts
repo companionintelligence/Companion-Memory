@@ -330,6 +330,9 @@ test('release.yml is a dry run by default and releases only on dry_run=false', (
     assert.ok([release.jobs[name]?.needs].flat().includes('publish'), `${name} needs publish`);
   }
 
+  const desktop = release.jobs.desktop?.steps?.[0]?.run ?? '';
+  assert.match(desktop, /gh workflow run desktop-release\.yml .*-f dry_run=false/);
+
   const declared = Object.keys(workflow(MOBILE).on.workflow_call?.secrets ?? {});
   for (const name of ['phones-ios', 'phones-android']) {
     const phones = release.jobs[name];
