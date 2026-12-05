@@ -423,6 +423,24 @@ test('release.yml releases only on the literal dry_run=false', (t) => {
   }
 });
 
+test('release.yml refuses an xcode_version the iOS lane would refuse, before anything is published', (t) => {
+  const check = step('release.yml', 'plan', 'Check the Xcode version');
+  assert.equal(check.if, undefined);
+  assert.equal(check.env?.XCODE_VERSION, "${{ inputs.xcode_version || '26.6' }}");
+  assert.doesNotMatch(check.run ?? '', /\$\{\{/);
+  const names = job('release.yml', 'plan').steps?.map((s) => s.name) ?? [];
+  assert.ok(names.indexOf('Check the Xcode version') < names.indexOf('Create the desktop tag'));
+  assert.ok([job('release.yml', 'publish').needs].flat().includes('plan'));
+
+  const dir = sandbox(t);
+  for (const version of ['26.6', '27.1', '27.0.1', '26', '16.4', '28.0', '26.6.app/..', 'latest']) {
+    const refused = gates({ xcodeVersion: version }).errors.length > 0;
+    const result = runStep(dir, check.run ?? '', { XCODE_VERSION: version });
+    assert.equal(result.status, refused ? 1 : 0, `${version}: ${result.stdout}${result.stderr}`);
+    assert.equal(/^::error::xcode_version must be/m.test(result.stdout), refused, version);
+  }
+});
+
 test('provisioning profile and team names are masked before the log can show them', (t) => {
   const dir = sandbox(t);
   const group = 'group.com.companionintelligence.memory.widgets';

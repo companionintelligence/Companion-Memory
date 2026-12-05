@@ -86,8 +86,8 @@ images (`publish.yml`), the GitHub Release, Memory Desktop
 once for Android, then `testflight-distribute.yml` for the iOS testers) and,
 last, a check of every platform. It runs the same workflows you can still
 dispatch one at a time. It is a dry run unless dispatched with
-`-f dry_run=false`: a dry run only checks the tag, the test runs and the phone
-decision. iOS and Android are separate steps, so an iOS build
+`-f dry_run=false`: a dry run only checks the tag, `xcode_version`, the test runs
+and the phone decision. iOS and Android are separate steps, so an iOS build
 reaches TestFlight testers even when the Play upload fails. Memory Desktop runs
 as a dispatched run of its own, linked from the release run's summary, which
 waits for it: its Windows lane signs with the `production` Environment's Azure

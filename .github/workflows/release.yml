@@ -26,8 +26,9 @@
 #        git tag v2026.11.17 <sha> && git push origin v2026.11.17
 #   3. gh workflow run release.yml --ref v2026.11.17 -f dry_run=false
 #
-# Without -f dry_run=false the run is a dry run: it checks the tag, the test
-# runs and the phone-app decision, publishes nothing and skips every other job.
+# Without -f dry_run=false the run is a dry run: it checks the tag, xcode_version,
+# the test runs and the phone-app decision, publishes nothing and skips every
+# other job.
 #
 # publish.yml and desktop-release.yml look for those test runs at the tagged
 # commit. The `plan` job checks for them first, so a missing one fails in a
@@ -114,6 +115,18 @@ jobs:
           tag="${GITHUB_REF#refs/tags/}"
           if [[ "${GITHUB_REF}" != refs/tags/* || ! "${tag}" =~ ${RELEASE_TAG_RE} ]]; then
             echo "::error::Dispatch this workflow on a release tag such as v2026.11.17, not ${GITHUB_REF}."
+            exit 1
+          fi
+
+      # mobile-release.yml refuses any other value too, but only in phones-ios, after the server
+      # images are published. Refused here, a bad value stops a dry run and a release alike.
+      - name: Check the Xcode version
+        env:
+          XCODE_VERSION: ${{ inputs.xcode_version || '26.6' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$XCODE_VERSION" =~ ^(26|27)(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::xcode_version must be a 26.x or 27.x Xcode such as 26.6 or 27.1."
             exit 1
           fi
 
