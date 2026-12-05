@@ -2628,7 +2628,7 @@ __metadata:
     rrule: "npm:^2.8.1"
     rxjs: "npm:^7.8.1"
     supertest: "npm:^7.3.2"
-    tar: "npm:^8.0.2"
+    tar: "npm:^8.1.1"
     ts-node: "npm:^10.9.2"
     tsc-alias: "npm:^1.9.12"
     tsconfig-paths: "npm:^4.2.0"
@@ -26698,10 +26698,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tar@npm:^8.0.2":
-  version: 8.1.0
-  resolution: "tar@npm:8.1.0"
-  checksum: 10c0/aae3ccadce895a36eace9250b788b2b8c2ca577b2e26f5a0852ac2a4ee2fed59ce54f70f44611b5ceae8ac213bd2c863384792f4cdc0305a79f6ec07c66b42cb
+"tar@npm:^8.1.1":
+  version: 8.1.1
+  resolution: "tar@npm:8.1.1"
+  checksum: 10c0/c0444164b49d0234f17a89e1e516d00f16f0479cf9dbcb582066ebdc673dc40e8a74abcd7044b108fbb72f5be77f2be28245611647a583225b724702fbff86e3
   languageName: node
   linkType: hard
 
