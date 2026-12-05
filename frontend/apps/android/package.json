@@ -33,7 +33,7 @@
     "@ci/capacitor-local-llm": "portal:../../packages/capacitor-local-llm",
     "@ci/capacitor-speech": "portal:../../packages/capacitor-speech",
     "@powersync/capacitor": "~0.7.0",
-    "capacitor-secure-storage-plugin": "^0.14.2"
+    "capacitor-secure-storage-plugin": "^0.15.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.0.0",
