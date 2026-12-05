@@ -6,8 +6,11 @@
 // job that decides holds nothing worth stealing.
 //
 //   - A dry run (anything but dry_run=false) uploads nothing. It builds unsigned unless sign=true.
-//   - dry_run=false signs, validates and uploads. Asked for without the store's secrets, it fails.
-//   - A lane with none of its signing secrets still builds, unsigned, and says why.
+//   - dry_run=false signs, validates and uploads. A lane with its signing secrets but without the
+//     store's fails.
+//   - A lane with none of its signing or store secrets (APPLE_TEAM_ID, which the desktop lane reads
+//     too, doesn't count) still builds, unsigned, and warns. With dry_run=false as well: such a run
+//     can pass having uploaded nothing.
 //   - A half-configured lane that asks to sign fails here, before an hour of building.
 //
 // Appends key=value lines to $GITHUB_OUTPUT (stdout without it), prints ::warning:: and ::error::

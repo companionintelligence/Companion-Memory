@@ -60,9 +60,13 @@
 #
 # What a run does with them (scripts/release/mobile-gates.mjs):
 #   - a dry run without sign=true builds unsigned, whatever is configured;
-#   - a lane that should sign but has none of its secrets builds unsigned and says why;
-#   - a lane with some but not all of its secrets fails the first job, which names them;
-#   - dry_run=false without the store secrets fails too.
+#   - a lane that should sign but has none of its signing or store secrets (APPLE_TEAM_ID, which
+#     the desktop lane reads too, doesn't count) builds unsigned and warns, with dry_run=false as
+#     well. Such a run can pass having uploaded nothing; its summary says what each lane did;
+#   - in a run that would sign, a lane with some of them but not every signing secret, or with
+#     only part of its store secrets, fails the first job, and that job names what is missing;
+#   - a lane with every signing secret and no store secret signs in a dry run, and fails with
+#     dry_run=false.
 #
 # ── Xcode ──────────────────────────────────────────────────────────────────────
 # `xcode_version` picks the iOS lane's Xcode: 26.x runs on macos-26, 27.x on the xcode-27 label
@@ -179,7 +183,7 @@ on:
         type: boolean
         default: true
       sign:
-        description: 'In a dry run, sign with the real credentials (iOS: and validate). A real run always signs.'
+        description: 'In a dry run, sign with the real credentials (iOS: and validate). A real run signs what is configured.'
         type: boolean
         default: false
       version_name:
