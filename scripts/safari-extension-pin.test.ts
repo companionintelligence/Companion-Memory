@@ -2,12 +2,22 @@
  * The iOS app bundles a Safari web extension built from another repository, and
  * frontend/apps/ios/safari-extension.env is the one place that says which version. It used to be
  * written in three places that could drift. These tests hold the file's shape, that nothing else
- * writes a version, and that both iOS lanes build the pinned commit of the public repository, with
- * no deploy key. The workflows' pin-reading step runs here under /bin/bash (3.2 on a Mac).
+ * writes a version, that both iOS lanes build the pinned commit of the public repository, with no
+ * deploy key, and that the sync script drops the package token before it builds. The workflows'
+ * pin-reading step and the script run here under /bin/bash (3.2 on a Mac).
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -107,6 +117,75 @@ test('both iOS lanes check out the pinned commit of the public extension, withou
     assert.ok(reader >= 0 && reader < index, `${workflow} reads the pin before it checks out`);
     assert.equal(steps[reader]?.run, pinReader(), `${workflow} reads the pin the same way`);
   }
+});
+
+/**
+ * Runs a copy of sync-safari-extension.sh against a stand-in extension checkout, never the real
+ * one: the script writes into the app beside itself. The yarn and npm stubs record each call, and
+ * whether it was handed NODE_AUTH_TOKEN.
+ */
+function runSync(t: TestContext, { lockfile }: { lockfile: boolean }) {
+  const dir = mkdtempSync(join(tmpdir(), 'safari-sync-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ios = join(dir, 'frontend/apps/ios');
+  const extension = join(dir, 'extension');
+  const bin = join(dir, 'bin');
+  const calls = join(dir, 'calls');
+  for (const path of [join(ios, 'scripts'), extension, bin]) {
+    mkdirSync(path, { recursive: true });
+  }
+
+  for (const path of ['scripts/sync-safari-extension.sh', 'safari-extension.env']) {
+    writeFileSync(join(ios, path), read(`frontend/apps/ios/${path}`));
+  }
+
+  writeFileSync(join(extension, 'package.json'), '{}\n');
+  if (lockfile) {
+    writeFileSync(join(extension, 'yarn.lock'), '');
+  }
+
+  const stub = (name: string, body: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+
+  for (const name of ['yarn', 'npm']) {
+    stub(
+      name,
+      `echo "${name} $*\${NODE_AUTH_TOKEN+ (with the token)}" >> '${calls}'
+case "$*" in
+  *build:safari-mobile) mkdir -p .output/safari-mv3 && echo '{}' > .output/safari-mv3/manifest.json ;;
+esac`,
+    );
+  }
+
+  // Not every Linux image has rsync. This copies the first of the last two operands into the other.
+  stub('rsync', 'for last; do from="$to"; to="$last"; done\ncp -R "$from". "$to"');
+  const result = spawnSync('/bin/bash', [join(ios, 'scripts/sync-safari-extension.sh')], {
+    env: {
+      PATH: `${bin}:/usr/bin:/bin`,
+      HOME: dir,
+      SAFARI_EXTENSION_KEEP_PATH: '1',
+      CI_BROWSER_EXTENSION_DIR: extension,
+      NODE_AUTH_TOKEN: 'stand-in',
+    },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(existsSync(join(ios, 'ios/App/SafariWebExtension/Resources/manifest.json')));
+
+  return readFileSync(calls, 'utf8').trim().split('\n');
+}
+
+test('the sync script installs the extension with the package token and builds it without', (t) => {
+  assert.deepEqual(runSync(t, { lockfile: true }), [
+    'yarn install --immutable (with the token)',
+    'yarn build:safari-mobile',
+  ]);
+  assert.deepEqual(runSync(t, { lockfile: false }), [
+    'npm ci (with the token)',
+    'npm run build:safari-mobile',
+  ]);
 });
 
 test('the pin-reading step passes this repository’s pin on, and refuses a malformed one', (t) => {

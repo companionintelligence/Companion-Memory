@@ -137,11 +137,15 @@ populate_resources() {
     echo "Building safari-mobile from $EXT_DIR"
     (
       cd "$EXT_DIR"
+      # The install may need NODE_AUTH_TOKEN for GitHub Packages. The build does not, and it runs
+      # code from the installed packages, so the token is unset in between.
       if [[ -f yarn.lock ]] && command -v yarn >/dev/null 2>&1; then
         yarn install --immutable
+        unset NODE_AUTH_TOKEN
         yarn build:safari-mobile
       else
         npm ci
+        unset NODE_AUTH_TOKEN
         npm run build:safari-mobile
       fi
     )
