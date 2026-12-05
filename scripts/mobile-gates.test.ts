@@ -601,6 +601,25 @@ test('an Android run that does not sign uses a key made for the run', (t) => {
   assert.doesNotMatch(real.env, /THROWAWAY/);
 });
 
+test('the upload keystore is deleted as soon as Gradle ends, whether or not it built', (t) => {
+  const script = step(MOBILE, 'android', 'Gradle bundleRelease').run ?? '';
+  for (const exit of [0, 7]) {
+    const dir = sandbox(t);
+    const keystore = join(dir, 'temp', 'upload.jks');
+    writeFileSync(keystore, 'keystore');
+    // The stand-in notes its arguments only if the keystore is there while it runs.
+    writeFileSync(
+      join(dir, 'gradlew'),
+      `#!/bin/bash\ntest -f "$RUNNER_TEMP/upload.jks" && echo "$*" > "$RUNNER_TEMP/gradle"\nexit ${exit}\n`,
+    );
+    chmodSync(join(dir, 'gradlew'), 0o755);
+    const result = runStep(dir, script);
+    assert.equal(result.status, exit, result.stdout + result.stderr);
+    assert.equal(readFileSync(join(dir, 'temp', 'gradle'), 'utf8'), 'bundleRelease --no-daemon\n');
+    assert.equal(existsSync(keystore), false);
+  }
+});
+
 test('the summaries report what the steps did', (t) => {
   const dir = sandbox(t);
   const ios = runStep(dir, step(MOBILE, 'ios', 'Summarize').run ?? '', {

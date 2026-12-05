@@ -882,7 +882,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       # An .aab, not an .apk: Play has required the App Bundle format for new apps
-      # since August 2021.
+      # since August 2021. No later step reads the upload keystore, so this one deletes it
+      # as soon as Gradle exits, whether or not the build passed.
       - name: Gradle bundleRelease
         id: bundle
         working-directory: frontend/apps/android/android
@@ -892,7 +893,9 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ needs.version.outputs.android_sign == 'true' && secrets.ANDROID_KEY_PASSWORD || env.THROWAWAY_KEY_PASSWORD }}
           ANDROID_VERSION_CODE: ${{ needs.version.outputs.code }}
           ANDROID_VERSION_NAME: ${{ needs.version.outputs.name }}
-        run: ./gradlew bundleRelease --no-daemon
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/upload.jks"' EXIT
+          ./gradlew bundleRelease --no-daemon
 
       # Play refuses an update whose 64-bit native libraries do not support 16 KB memory pages,
       # and the rule binds every app that targets Android 15+ (this one targets 36). A native
