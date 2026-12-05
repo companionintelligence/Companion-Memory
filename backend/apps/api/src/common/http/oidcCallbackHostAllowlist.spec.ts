@@ -118,7 +118,9 @@ describe('assertOidcCallbackHostAllowed', () => {
 
   it('rejects a callback whose host is not on the allowlist, and names the host', () => {
     expect(() =>
-      assertOidcCallbackHostAllowed('https://attacker.example.net/api/authenticate/oidc/callback', ['*.ts.net']),
+      assertOidcCallbackHostAllowed('https://attacker.example.net/api/authenticate/oidc/callback', [
+        '*.ts.net',
+      ]),
     ).toThrow('OIDC callback host "attacker.example.net" is not on OIDC_CALLBACK_HOST_ALLOWLIST');
   });
 

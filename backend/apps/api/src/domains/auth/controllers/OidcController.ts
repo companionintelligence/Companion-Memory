@@ -236,7 +236,7 @@ export class OidcController {
       buildCallbackHostAllowlist({
         extra: config.auth.oidc.callbackHostAllowlist,
         publicBaseUrl: config.auth.oidc.publicBaseUrl,
-        hubOrigins: config.connect.hubOrigins,
+        hubOrigins: config.auth.connect.hubOrigins,
       }),
     );
 
