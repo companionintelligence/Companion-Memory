@@ -27,8 +27,9 @@
 #   3. gh workflow run release.yml --ref v2026.11.17 -f dry_run=false
 #
 # Without -f dry_run=false the run is a dry run: it checks the tag, xcode_version,
-# the test runs and the phone-app decision, publishes nothing and skips every
-# other job.
+# the test runs and the phone-app decision and, when the phones are to be built,
+# looks for that Xcode on their iOS runner. It publishes nothing and skips every
+# job that releases.
 #
 # publish.yml and desktop-release.yml look for those test runs at the tagged
 # commit. The `plan` job checks for them first, so a missing one fails in a
@@ -145,7 +146,7 @@ jobs:
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-      # Only the literal dry_run=false releases; every job after this one needs live=true.
+      # Only the literal dry_run=false releases; publish and every job after it need live=true.
       - name: Dry run or release
         id: mode
         env:
@@ -214,10 +215,34 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: bash scripts/release/ensure-tag.sh "desktop-v${VERSION}" "${GITHUB_SHA}"
 
+  # phones-ios needs the requested Xcode on its runner, and runs only after the server images
+  # are published. When the phones are to be built, this looks for it there first, in a dry run
+  # and a release alike. Otherwise its one step is skipped, on an Ubuntu runner.
+  xcode:
+    name: Xcode for the iOS app
+    needs: plan
+    # The runner scripts/release/mobile-gates.mjs picks for the iOS lane.
+    runs-on: ${{ needs.plan.outputs.phones != 'true' && 'ubuntu-latest' || startsWith(inputs.xcode_version, '27') && 'xcode-27' || 'macos-26' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the selected Xcode
+        if: needs.plan.outputs.phones == 'true'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode_version || '26.6' }}.app/Contents/Developer
+        run: |
+          set -euo pipefail
+          if [[ ! -d "$DEVELOPER_DIR" ]]; then
+            echo "::error::This runner has no ${DEVELOPER_DIR%/Contents/Developer}. It has:"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          xcodebuild -version
+
   # Every later job needs this one, so skipping it in a dry run skips the whole release.
   publish:
     name: Server images
-    needs: plan
+    needs: [plan, xcode]
     if: needs.plan.outputs.live == 'true'
     uses: ./.github/workflows/publish.yml
     permissions:

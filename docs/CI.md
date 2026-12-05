@@ -87,12 +87,13 @@ once for Android, then `testflight-distribute.yml` for the iOS testers) and,
 last, a check of every platform. It runs the same workflows you can still
 dispatch one at a time. It is a dry run unless dispatched with
 `-f dry_run=false`: a dry run only checks the tag, `xcode_version`, the test runs
-and the phone decision. iOS and Android are separate steps, so an iOS build
-reaches TestFlight testers even when the Play upload fails. Memory Desktop runs
-as a dispatched run of its own, linked from the release run's summary, which
-waits for it: its Windows lane signs with the `production` Environment's Azure
-secrets, and a called workflow's jobs did not receive them (v2026.11.19 shipped
-Windows from a second run for that reason).
+and the phone decision and, when the phones are to be built, that their iOS runner
+has that Xcode. A release looks there too, before it publishes anything. iOS and
+Android are separate steps, so an iOS build reaches TestFlight testers even when
+the Play upload fails. Memory Desktop runs as a dispatched run of its own, linked
+from the release run's summary, which waits for it: its Windows lane signs with
+the `production` Environment's Azure secrets, and a called workflow's jobs did
+not receive them (v2026.11.19 shipped Windows from a second run for that reason).
 
 **Tags the run makes.** The first job creates `desktop-v<version>` at the
 tagged commit, and the last phone step creates `mobile-v<version>`. GitHub

@@ -45,6 +45,8 @@ interface Step {
 interface Job {
   if?: string;
   needs?: string | string[];
+  'runs-on'?: string;
+  permissions?: Record<string, string>;
   steps?: Step[];
   secrets?: Record<string, string>;
   with?: Record<string, unknown>;
@@ -459,6 +461,30 @@ test('release.yml refuses an xcode_version the iOS lane would refuse, before any
     assert.equal(result.status, refused ? 1 : 0, `${version}: ${result.stdout}${result.stderr}`);
     assert.equal(/^::error::xcode_version must be/m.test(result.stdout), refused, version);
   }
+});
+
+test('release.yml looks for the Xcode on the iOS runner before anything is published', () => {
+  const found = job('release.yml', 'xcode');
+  assert.equal(found.needs, 'plan');
+  assert.deepEqual(found.permissions, {});
+  assert.doesNotMatch(JSON.stringify(found), /secrets|github\.token/);
+  assert.deepEqual(job('release.yml', 'publish').needs, ['plan', 'xcode']);
+
+  // The runner the iOS lane's gates pick for each major, and Ubuntu when no phones are built.
+  const [older, newer] = ['26.6', '27.1'].map((xcodeVersion) => gates({ xcodeVersion }).outputs.ios_runner);
+  assert.equal(
+    found['runs-on'],
+    `\${{ needs.plan.outputs.phones != 'true' && 'ubuntu-latest' || startsWith(inputs.xcode_version, '27') && '${newer}' || '${older}' }}`,
+  );
+
+  // The same check the iOS lane makes, of the same path.
+  const check = step('release.yml', 'xcode', 'Check the selected Xcode');
+  assert.equal(check.if, "needs.plan.outputs.phones == 'true'");
+  assert.equal(
+    check.env?.DEVELOPER_DIR,
+    "/Applications/Xcode_${{ inputs.xcode_version || '26.6' }}.app/Contents/Developer",
+  );
+  assert.equal(check.run, step(MOBILE, 'ios', 'Check the selected Xcode').run);
 });
 
 test('provisioning profile and team names are masked before the log can show them', (t) => {
