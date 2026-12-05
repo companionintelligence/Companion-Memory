@@ -473,7 +473,7 @@ jobs:
         working-directory: frontend/apps/ios/ios/App
         run: ./Frameworks/fetch-clitertlm-xcframework.sh
 
-      # Built here, before any key material is on the runner (the extension's install runs
+      # Built here, before any key material is on the runner (building the extension runs
       # third-party code); the Xcode build phase then reuses these resources.
       - name: Build the Safari extension from the pinned source
         env:

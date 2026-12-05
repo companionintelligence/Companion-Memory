@@ -137,15 +137,18 @@ populate_resources() {
     echo "Building safari-mobile from $EXT_DIR"
     (
       cd "$EXT_DIR"
-      # The install may need NODE_AUTH_TOKEN for GitHub Packages. The build does not, and it runs
-      # code from the installed packages, so the token is unset in between.
+      # The install may need NODE_AUTH_TOKEN for GitHub Packages, so it runs no install scripts:
+      # neither the packages' nor the extension's own postinstall, `wxt prepare`. The token is
+      # unset next, then wxt prepare and the build run.
       if [[ -f yarn.lock ]] && command -v yarn >/dev/null 2>&1; then
-        yarn install --immutable
+        yarn install --immutable --mode=skip-build
         unset NODE_AUTH_TOKEN
+        yarn wxt prepare
         yarn build:safari-mobile
       else
-        npm ci
+        npm ci --ignore-scripts
         unset NODE_AUTH_TOKEN
+        npm exec --no -- wxt prepare
         npm run build:safari-mobile
       fi
     )

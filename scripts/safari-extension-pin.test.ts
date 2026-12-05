@@ -3,8 +3,9 @@
  * frontend/apps/ios/safari-extension.env is the one place that says which version. It used to be
  * written in three places that could drift. These tests hold the file's shape, that nothing else
  * writes a version, that both iOS lanes build the pinned commit of the public repository, with no
- * deploy key, and that the sync script drops the package token before it builds. The workflows'
- * pin-reading step and the script run here under /bin/bash (3.2 on a Mac).
+ * deploy key, and that the sync script installs it without running install scripts and drops the
+ * package token before anything else. The workflows' pin-reading step and the script run here
+ * under /bin/bash (3.2 on a Mac).
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -177,13 +178,15 @@ esac`,
   return readFileSync(calls, 'utf8').trim().split('\n');
 }
 
-test('the sync script installs the extension with the package token and builds it without', (t) => {
+test('the sync script gives the token only to an install that runs no scripts', (t) => {
   assert.deepEqual(runSync(t, { lockfile: true }), [
-    'yarn install --immutable (with the token)',
+    'yarn install --immutable --mode=skip-build (with the token)',
+    'yarn wxt prepare',
     'yarn build:safari-mobile',
   ]);
   assert.deepEqual(runSync(t, { lockfile: false }), [
-    'npm ci (with the token)',
+    'npm ci --ignore-scripts (with the token)',
+    'npm exec --no -- wxt prepare',
     'npm run build:safari-mobile',
   ]);
 });
