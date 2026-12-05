@@ -4,9 +4,9 @@
   "managed": {
     ".github/workflows/spec-check.yml": {
       "kind": "file",
-      "template": "ci-spec-check",
+      "template": "ci-spec-check-pr",
       "version": 3,
-      "sha256": "0d888d5b3c0bc6824dc4f83ee15c08ef2e1ad663accddcfc91c2cf33b3324653"
+      "sha256": "798f4f15399709583b339ccf2222cba1b97c91a004afe9bbbf441e426bbacc09"
     }
   }
 }

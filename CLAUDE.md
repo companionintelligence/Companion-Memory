@@ -104,9 +104,12 @@ Makefile's text the same way, and throws if a pin has gone missing.
 `caddy` (admin API live on `:2019`) and `ollama` (on `:11434`) are present — those three
 checks now live in `scripts/xtask/commands/dev.ts`.
 
-**CI is `workflow_dispatch`-only — no exceptions, as of 2026-09-17.** Nothing
-runs on push, pull request, tag or schedule, so an absent check means nobody
-dispatched it, not that anything passed. Start one with
+**CI is `workflow_dispatch`-only, with one exception since 2026-12-05.**
+`spec-check.yml` also runs on pull requests and on pushes to `main`: the
+repository is public and the job runs on a standard GitHub-hosted runner, so
+GitHub does not bill it, and `scripts/docs-check.mjs` allows that one workflow
+only. Nothing else runs on push, pull request, tag or schedule, so an absent
+check means nobody dispatched it, not that anything passed. Start one with
 `gh workflow run <file> --ref <branch-or-tag>`.
 
 Until 2026-09-17 there were four exceptions — `pr-gate.yml` on every PR,

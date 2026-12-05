@@ -200,22 +200,26 @@ itself.
 - `mobile-release.yml`: `gh workflow run mobile-release.yml --ref <tag> -f dry_run=false -f platform=ios` (or `android` / `both`). `dry_run` defaults `true` on a bare dispatch: it builds and uploads nothing, and signs only with `-f sign=true`.
 - `desktop-release.yml`: `gh workflow run desktop-release.yml --ref <tag> -f dry_run=false`. `dry_run` defaults `true`: it builds all three platforms and publishes nothing, and signs only with `-f sign=true`.
 
-**This repo now has seventeen workflow files, and all seventeen are
-`workflow_dispatch`-only.** Re-derive that rather than trusting this sentence —
-it is two commands and no clone of CI-Local-CICD:
+**This repo now has seventeen workflow files. Sixteen are
+`workflow_dispatch`-only; `spec-check.yml` also runs on pull requests and on
+pushes to `main`.** That one costs nothing: the repository is public, and the job
+runs on a standard GitHub-hosted runner, which GitHub does not bill for public
+repositories. Re-derive this rather than trusting this sentence — it is two
+commands and no clone of CI-Local-CICD:
 
 ```bash
 ls .github/workflows/*.yml | wc -l                                  # total workflow files
-grep -lE '^[[:space:]]+(pull_request|push|schedule):' .github/workflows/*.yml   # the ones that self-trigger
+awk '/^on:/{f=1;next} /^[^[:space:]#]/{f=0} f && /^[[:space:]]+(pull_request|push|schedule):/{print FILENAME; nextfile}' .github/workflows/*.yml   # the ones that self-trigger
 ```
 
-The `grep` reads indented trigger keys only, so `consent-path-gate.yml`'s
-commented-out `pull_request:` block and the three gated workflows' commented-out
+The `awk` reads trigger keys inside each file's `on:` block only, so
+`publish.yml`'s job named `push`, `consent-path-gate.yml`'s commented-out
+`pull_request:` block and the three gated workflows' commented-out
 `# >>> ci-local:gated` marker blocks don't count themselves in — which is
 correct, all three really are dispatch-only now (`ci-local restore --repo
 CI-Server` puts a gated workflow's original trigger back, reading it out of
-that same marker comment). If the `grep` prints anything, this section is
-stale.
+that same marker comment). If the `awk` prints anything besides
+`.github/workflows/spec-check.yml`, this section is stale.
 
 **`main`'s branch protection no longer requires any status check.** It used to
 require the six `pr-gate.yml` job names (`Lint root`, `Lint backend`, `Lint
@@ -234,7 +238,7 @@ gh api repos/companionintelligence/CI-Server/branches/main/protection \
 still `workflow_dispatch`-only. Dispatching it before merging something risky
 is now a deliberate judgment call rather than an automatic gate.
 
-The table below is the one place the other dispatch-only workflows'
+The table below is the one place the other workflows'
 notable behavior is maintained (the triggers themselves are in the generated
 section below the second `---`; this is what a trigger alone doesn't tell you):
 
@@ -250,7 +254,7 @@ section below the second `---`; this is what a trigger alone doesn't tell you):
 | `desktop-build.yml` | Unsigned dmg/deb/rpm/AppImage/msi — the desktop local-orchestrator app (`frontend/apps/desktop`). Each host-native matrix entry also runs `cargo test` before bundling (skipped for `x86_64-apple-darwin`, the one cross-compiled entry — `macos-latest` is arm64), uploading the captured log on failure only. This workflow is `desktop-release.yml`'s test gate — deleting or permanently `if:`-disabling that test step turns the desktop release gate into a rubber stamp. `-f arm=true` adds experimental Linux ARM64 (deb, rpm) and Windows ARM64 (nsis) legs; they aren't released, and their failure leaves the run green. Locally: `make test-desktop`. |
 | `desktop-e2e.yml` | Playwright against the desktop appliance: published images, empty database, no seeded account (`tests/desktop`). The deliberate opposite of `e2e.yml` (locally built, migrated, seeded), so neither substitutes for the other. A release gate to dispatch before a `v*` tag, not a merge gate. |
 | `product-safety.yml` | Restore, erasure and delivery checks that need real services: a Docker restore drill that brings a database record, an uploaded file and the master key back in disposable projects (`make test-recovery-docker`), and the account-erasure, reminder-delivery, recovery-code and memory-compaction suites against a throwaway Postgres (`make test-db`, which fails instead of skipping). `gh workflow run product-safety.yml --ref <branch>`. A **required** release gate: `publish.yml` lists it, so a release needs a successful run at its commit. |
-| `spec-check.yml` | The frozen spec check from [CI Agent Sync](https://github.com/companionintelligence/CI-Agent-Sync): `agentctl spec check --repo . --frozen` against `.agent-configs/specs.toml` and the literate specs in `spec/`. It installs the pinned Quint, Java 21, Dafny, LemmaScript and Bombadil, and this repo's Yarn lockfile with install scripts off; for the `@companionintelligence` packages it asks for `packages: read` and gives the job's token to the install step alone. It fails when a required registry entry fails, when a literate stage fails or is skipped for want of Quint, or when a spec change is not signed off in `spec/lock.json`; an advisory entry that fails only reports. Its three LemmaScript entries do not run here yet: they look for `lemmascript` under `spec/lemmascript/node_modules`, and the workflow installs only a top-level `spec/package-lock.json`. `agentctl ci init` wrote it and records it in `.agent-configs/managed.json`, so `agentctl ci init --apply` upgrades it while it is unedited. `gh workflow run spec-check.yml --ref <branch>`. |
+| `spec-check.yml` | The frozen spec check from [CI Agent Sync](https://github.com/companionintelligence/CI-Agent-Sync): `agentctl spec check --repo . --frozen` against `.agent-configs/specs.toml` and the literate specs in `spec/`. It installs the pinned Quint, Java 21, Dafny, LemmaScript and Bombadil, and this repo's Yarn lockfile with install scripts off; for the `@companionintelligence` packages it asks for `packages: read` and gives the job's token to the install step alone. It fails when a required registry entry fails, when a literate stage fails or is skipped for want of Quint, or when a spec change is not signed off in `spec/lock.json`; an advisory entry that fails only reports. Its three LemmaScript entries do not run here yet: they look for `lemmascript` under `spec/lemmascript/node_modules`, and the workflow installs only a top-level `spec/package-lock.json`. `agentctl ci init` wrote it and records it in `.agent-configs/managed.json`, so `agentctl ci init --apply` upgrades it while it is unedited. It runs on every pull request and on pushes to `main` (`agentctl ci init --repo . --triggers pr --apply` wrote those triggers), free because the repository is public; `gh workflow run spec-check.yml --ref <branch>` runs it by hand. |
 
 **This table is the one place these trigger facts are maintained.** `CLAUDE.md`,
 `README.md`, `docs/qa/release-qa-program.md` and `docs/qa/ci-gate-proposal.md`
