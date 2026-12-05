@@ -26,10 +26,10 @@
     "app-lock"
   ],
   "peerDependencies": {
-    "@capacitor/core": "^8.6.2"
+    "@capacitor/core": "^9.0.0"
   },
   "devDependencies": {
-    "@capacitor/core": "^8.6.2",
+    "@capacitor/core": "^9.0.0",
     "typescript": "^5.8.3"
   },
   "capacitor": {
