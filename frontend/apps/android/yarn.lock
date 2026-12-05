@@ -216,7 +216,7 @@ __metadata:
     "@ci/capacitor-local-llm": "portal:../../packages/capacitor-local-llm"
     "@ci/capacitor-speech": "portal:../../packages/capacitor-speech"
     "@powersync/capacitor": "npm:~0.7.0"
-    capacitor-secure-storage-plugin: "npm:^0.14.2"
+    capacitor-secure-storage-plugin: "npm:^0.15.0"
     typescript: "npm:^5.8.3"
   languageName: unknown
   linkType: soft
@@ -563,12 +563,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"capacitor-secure-storage-plugin@npm:^0.14.2":
-  version: 0.14.2
-  resolution: "capacitor-secure-storage-plugin@npm:0.14.2"
+"capacitor-secure-storage-plugin@npm:^0.15.0":
+  version: 0.15.0
+  resolution: "capacitor-secure-storage-plugin@npm:0.15.0"
   peerDependencies:
-    "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/8d4465714530112a9373ffd95ec88de5ac42710ed2398503fa3d3cba57f204f113803abb44a4bbdf82ad38f41ab6a3cdd3b3ac2d657628b9aa5ca3c04058fc95
+    "@capacitor/core": ">=9.0.0"
+  checksum: 10c0/0f342f0f3a977b17611dfe542b61b09e10e20842b7db12aa7716f11bbef40fb8e3a011d04b75e803fa4b7a16fc6e1ff49fab619d4cdabbee4ec826453b8670a3
   languageName: node
   linkType: hard
 
