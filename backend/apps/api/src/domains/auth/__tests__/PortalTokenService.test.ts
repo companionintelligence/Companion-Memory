@@ -385,6 +385,29 @@ describe('PortalTokenService', () => {
       expect(await service.verifyAndProvision(TOKEN)).toEqual(FULL);
     });
 
+    describe('Companion for Mentra, the phone app: capture only', () => {
+      beforeEach(() => {
+        portalConfig.audience = 'ci-server,ci-import-tools,ci-even,ci-mentra';
+        portalConfig.captureClients = 'ci-import-tools,ci-even,ci-mentra';
+      });
+
+      it('lets its token record captures, and nothing more', async () => {
+        signedInAs({ aud: ['ci-server', 'ci-mentra'], azp: 'ci-mentra', ci_appliance_binding: 1 });
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(CAPTURE);
+      });
+
+      it('lets a token addressed to this Memory mint a capture key, as the other capture clients do', async () => {
+        signedInAs({
+          aud: ['ci-mentra', 'urn:ci:device:this-box'],
+          azp: 'ci-mentra',
+          ci_appliance_binding: 1,
+        });
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual({ ...CAPTURE, mintsCaptureKeys: true });
+      });
+    });
+
     it('refuses a token addressed to a different appliance, without looking anyone up', async () => {
       signedInAs({
         aud: ['ci-server', 'urn:ci:device:other-box'],
@@ -863,6 +886,9 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
     const audiences = defaults.auth.portal.audience.split(',').map((a) => a.trim());
 
     expect(audiences).toContain('ci-server');
+    // Companion for Mentra, the phone app (CI-Portal oidcClients.ts registers it). Its tokens
+    // pass the audience check here; authorityFor still decides what they may do.
+    expect(audiences).toContain('ci-mentra');
     // Every Hub a person signs in to holds their ci-hub id_token; it is no credential at a Memory.
     expect(audiences).not.toContain('ci-hub');
     expect(audiences).not.toContain('ci-import-tools');
@@ -897,7 +923,7 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
     ).auth;
 
     expect(portal.captureClients.split(',').sort()).toEqual(
-      ['ci-applet', 'ci-browser-extension', 'ci-even', 'companion-atlas', 'ci-meta'].sort(),
+      ['ci-applet', 'ci-browser-extension', 'ci-even', 'companion-atlas', 'ci-meta', 'ci-mentra'].sort(),
     );
     // Nothing presents a service token: the sidecars authenticate with SIDECAR_AUTH_SECRET.
     expect(portal.serviceClients).toBe('');

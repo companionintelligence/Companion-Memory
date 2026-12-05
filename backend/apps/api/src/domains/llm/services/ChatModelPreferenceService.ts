@@ -18,6 +18,11 @@ export interface DecisionEnginePreferences {
   contrastiveDecisionEnabled: boolean;
   /** Whether the Generative ("System 2") LLM decision / fallback layer is enabled. Defaults true. */
   generativeDecisionEnabled: boolean;
+  /**
+   * Whether the inbox and to-do scans may also skip marketing mail and messages that score
+   * low as tasks. Defaults false. The scans' one-time-code rule does not depend on it.
+   */
+  scanFilterEnabled: boolean;
 }
 
 interface ChatModelPreferences extends MemoryGovernancePreferences, DecisionEnginePreferences {
@@ -97,6 +102,7 @@ export class ChatModelPreferenceService {
     return {
       contrastiveDecisionEnabled: prefs.contrastiveDecisionEnabled,
       generativeDecisionEnabled: prefs.generativeDecisionEnabled,
+      scanFilterEnabled: prefs.scanFilterEnabled,
     };
   }
 
@@ -144,6 +150,12 @@ export class ChatModelPreferenceService {
     return enabled;
   }
 
+  async setScanFilterEnabled(context: UserServiceContext, enabled: boolean): Promise<boolean> {
+    await this.writeLeaf(context, 'scan_filter_enabled', enabled);
+
+    return enabled;
+  }
+
   private async writeLeaf(
     context: UserServiceContext,
     leaf:
@@ -153,7 +165,8 @@ export class ChatModelPreferenceService {
       | 'memory_governance_enabled'
       | 'memory_recency_decay_enabled'
       | 'contrastive_decision_enabled'
-      | 'generative_decision_enabled',
+      | 'generative_decision_enabled'
+      | 'scan_filter_enabled',
     value: string | boolean | null,
   ): Promise<void> {
     const userId = context.userId!;
@@ -199,6 +212,7 @@ export class ChatModelPreferenceService {
         memoryRecencyDecayEnabled: true,
         contrastiveDecisionEnabled: true,
         generativeDecisionEnabled: true,
+        scanFilterEnabled: false,
       };
     }
 
@@ -216,6 +230,7 @@ export class ChatModelPreferenceService {
       memoryRecencyDecayEnabled: planner.memory_recency_decay_enabled !== false,
       contrastiveDecisionEnabled: planner.contrastive_decision_enabled !== false,
       generativeDecisionEnabled: planner.generative_decision_enabled !== false,
+      scanFilterEnabled: planner.scan_filter_enabled === true,
     };
   }
 }

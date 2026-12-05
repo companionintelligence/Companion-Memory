@@ -87,11 +87,11 @@
       "enabled": true,
       "issuer": "https://hub.ci.computer",
       "jwksUri": "https://hub.ci.computer/api/auth/jwks",
-      "audience": "ci-server,ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta,companion-unity-compass,companion-unity-scan,companion-unity-avatar,companion-ios-compass",
+      "audience": "ci-server,ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta,companion-unity-compass,companion-unity-scan,companion-unity-avatar,companion-ios-compass,ci-mentra",
       "pushRelayUrl": "",
       "serviceClients": "",
       "applianceAudience": "",
-      "captureClients": "ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta",
+      "captureClients": "ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta,ci-mentra",
       "deviceReadClients": "companion-unity-compass,companion-unity-scan,companion-unity-avatar,companion-ios-compass"
     },
     "hubForwardAuth": {
@@ -266,6 +266,7 @@
     "forecast.page": false,
     "tags.page": true,
     "hbpe": true,
+    "hbpe.nightly": true,
     "agent.memory.compaction": false,
     "agent.memory.turnFragments": false,
     "shared.search": true,

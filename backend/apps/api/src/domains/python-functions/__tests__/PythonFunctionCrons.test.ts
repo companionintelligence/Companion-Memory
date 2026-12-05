@@ -16,12 +16,14 @@ const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown a
  * @param usersWithLiveRun users with a prediction run still waiting or going.
  *   `dispatchUnlessRunning` skips them and hands everyone else to `dispatch`,
  *   as the real one does.
+ * @param hbpeNightly the `hbpe.nightly` switch. On by default, as it ships.
  */
 function makeCrons(
   userIds: string[],
   smartRotation = false,
   usersWithSummaries = userIds,
   usersWithLiveRun: string[] = [],
+  hbpeNightly = true,
 ) {
   const rows = (ids: string[]) => ids.map((id) => ({ id }));
   // Untyped on purpose: assertions read the bound parameters (calls[n][1]),
@@ -38,7 +40,10 @@ function makeCrons(
     ),
   } as unknown as PythonFunctionService;
   const featureService = {
-    isFeatureEnabled: jest.fn().mockResolvedValue(smartRotation),
+    // Each flag answers for itself: the HBPE switch is not the smart-rotation flag.
+    isFeatureEnabled: jest.fn(async (name: string) =>
+      name === 'hbpe.nightly' ? hbpeNightly : smartRotation,
+    ),
   } as unknown as FeatureService;
 
   return {
@@ -344,6 +349,35 @@ describe('PythonFunctionCrons', () => {
       const { crons, pythonFunctionService } = makeCrons(['user-1'], true);
 
       await crons[method]();
+
+      expect(pythonFunctionService.dispatch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('under hbpe.nightly off', () => {
+    it.each([['hbpeNightly'], ['hbpeBootstrapSweep']] as const)(
+      'lets %s drop out before it reads the audience or fans out to any user',
+      async (method) => {
+        const { crons, pythonFunctionService, query } = makeCrons(
+          ['user-1', 'user-2'],
+          false,
+          undefined,
+          [],
+          false,
+        );
+
+        await crons[method]();
+
+        expect(query).not.toHaveBeenCalled();
+        expect(pythonFunctionService.dispatch).not.toHaveBeenCalled();
+        expect(pythonFunctionService.dispatchUnlessRunning).not.toHaveBeenCalled();
+      },
+    );
+
+    it('still fans out the other crons, which the HBPE switch does not gate', async () => {
+      const { crons, pythonFunctionService } = makeCrons(['user-1'], false, undefined, [], false);
+
+      await crons.dailySummaries();
 
       expect(pythonFunctionService.dispatch).toHaveBeenCalledTimes(1);
     });

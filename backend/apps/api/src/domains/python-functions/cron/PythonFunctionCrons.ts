@@ -193,6 +193,10 @@ export class PythonFunctionCrons implements OnApplicationBootstrap {
 
   @Cron('0 30 2 * * *', { name: 'PythonFunctionCrons.hbpeNightly' })
   async hbpeNightly(): Promise<void> {
+    if (await this.hbpeNightlySwitchedOff('nightly')) {
+      return;
+    }
+
     await this.fanOut('hbpe', 'nightly', utcDay(new Date()));
   }
 
@@ -201,8 +205,27 @@ export class PythonFunctionCrons implements OnApplicationBootstrap {
     await this.ensureHbpeBootstrap();
   }
 
+  /** The 03:00 cron and the start-up sweep both come through here. */
   private async ensureHbpeBootstrap(): Promise<void> {
+    if (await this.hbpeNightlySwitchedOff('ensure_bootstrap')) {
+      return;
+    }
+
     await this.fanOut('hbpe', 'ensure_bootstrap', utcDay(new Date()));
+  }
+
+  /**
+   * The `hbpe.nightly` switch, on by default so the schedule is unchanged. Off stops
+   * both HBPE fan-outs. It is separate from `hbpe`, which gates the HBPE read surfaces.
+   */
+  private async hbpeNightlySwitchedOff(functionName: string): Promise<boolean> {
+    if (await this.featureService.isFeatureEnabled('hbpe.nightly')) {
+      return false;
+    }
+
+    this.logger.log('Skipping fan-out — hbpe.nightly is off', { functionName });
+
+    return true;
   }
 
   private async fanOut(

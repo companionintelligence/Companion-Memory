@@ -692,14 +692,36 @@ export class ContrastiveDecisionService {
    *     when the sidecar is available.
    *  3. In-process Contrastive `noul` (`ActionVectorArena`) + commitment cue boost
    *     fallback when offline.
+   *
+   * `forScan` (set by the inbox and to-do scans): the one-time-code rule applies as it does
+   * for any caller, but the marketing rule and the score-based verdict apply only when the
+   * user has set `planner.scan_filter_enabled` to `true`. Without that, every other item
+   * reports `disabled` with `isCommitment: true`, so the scan keeps it. Other callers get
+   * the whole pre-filter, under the engine preferences described in `readUserEnginePrefs`.
    */
   async scoreIngressCommitment(
     text: string,
-    options: { userId?: string; threshold?: number } = {},
+    options: { userId?: string; threshold?: number; forScan?: boolean } = {},
   ): Promise<IngressCommitmentScore> {
     const startedAt = Date.now();
     const threshold = options.threshold ?? 0.25;
     const trimmed = text.trim();
+
+    // Checked before the empty-text rule below, which would otherwise reject the item.
+    if (
+      options.forScan &&
+      detectAutomatedNonActionable(trimmed) !== 'automated_otp' &&
+      !(await this.hasScanFilterOptIn(options.userId))
+    ) {
+      return {
+        isCommitment: true,
+        probability: 0.5,
+        intent: 'store_task',
+        sensitivity: 0,
+        engineUsed: 'disabled',
+        latencyMs: Date.now() - startedAt,
+      };
+    }
 
     if (!trimmed) {
       return {
@@ -890,6 +912,31 @@ export class ContrastiveDecisionService {
       };
     } catch {
       return { contrastiveDecisionEnabled: true, generativeDecisionEnabled: true };
+    }
+  }
+
+  /**
+   * True only when the user has stored `planner.scan_filter_enabled` as `true`. A missing
+   * user, missing services, no self identity, an unset preference or a read error all
+   * count as off.
+   */
+  private async hasScanFilterOptIn(userId: string | undefined): Promise<boolean> {
+    if (!userId || !this.userContextService || !this.personService) {
+      return false;
+    }
+
+    try {
+      const selfIdentity = await this.userContextService.getSelfIdentity(userId);
+      if (!selfIdentity) {
+        return false;
+      }
+
+      const self = await this.personService.findById({ userId }, selfIdentity.entityId);
+      const planner = (self?.properties?.planner ?? {}) as Record<string, unknown>;
+
+      return planner.scan_filter_enabled === true;
+    } catch {
+      return false;
     }
   }
 

@@ -1,6 +1,6 @@
 import type { LoggerService } from '@ci/common/logging';
 import type { OllamaService } from '@ci/domains/llm/services/OllamaService';
-import type { CommunicationEntity } from '@ci/domains/memory';
+import type { CommunicationEntity, PersonService, UserContextService } from '@ci/domains/memory';
 import { ContrastiveDecisionService } from '@ci/domains/model-routing';
 import type { PersonalizationService } from '@ci/domains/personalization';
 
@@ -1222,6 +1222,18 @@ describe('InboxScanService batch policy', () => {
   });
 });
 
+/** A decision service for a user whose stored planner preferences are `planner`. */
+function decisionServiceWithPlanner(planner: Record<string, unknown>): ContrastiveDecisionService {
+  const userContextService = {
+    getSelfIdentity: jest.fn(async () => ({ entityId: 'self-1' })),
+  } as unknown as UserContextService;
+  const personService = {
+    findById: jest.fn(async () => ({ properties: { planner } })),
+  } as unknown as PersonService;
+
+  return new ContrastiveDecisionService(undefined, personService, userContextService);
+}
+
 describe('InboxScanService System 1 pre-filter (ContrastiveDecisionService)', () => {
   it('filters out OTP and marketing blasts before calling the 60s System 2 LLM while keeping actionable commitments', async () => {
     const ollamaService = makeOllamaService([
@@ -1231,7 +1243,7 @@ describe('InboxScanService System 1 pre-filter (ContrastiveDecisionService)', ()
       id: 'task-1',
       ...dto,
     }));
-    const decisionService = new ContrastiveDecisionService();
+    const decisionService = decisionServiceWithPlanner({ scan_filter_enabled: true });
 
     const service = new InboxScanService(
       makeCommunicationRepository([
@@ -1281,5 +1293,53 @@ describe('InboxScanService System 1 pre-filter (ContrastiveDecisionService)', ()
     expect(classifyPromptSent).toContain('Invoice due Friday');
     expect(classifyPromptSent).not.toContain('482910');
     expect(classifyPromptSent).not.toContain('Unsubscribe from these emails');
+  });
+
+  it('skips only the one-time code when the user has no planner preference: the marketing message reaches the LLM', async () => {
+    const ollamaService = makeOllamaService([
+      { title: 'Pay the Friday invoice', confidence: 0.9, sourceIndex: 1 },
+    ]);
+
+    const service = new InboxScanService(
+      makeCommunicationRepository([
+        makeMessage({
+          id: 'comm-otp',
+          subject: 'Your security code',
+          preview: 'Your verification code is 482910. Do not share this code.',
+        }),
+        makeMessage({
+          id: 'comm-marketing',
+          subject: '50% off everything!',
+          preview: 'Unsubscribe from these emails anytime or view in browser.',
+        }),
+        makeMessage({
+          id: 'comm-actionable',
+          subject: 'Invoice due Friday',
+          preview: 'Please pay the attached invoice by Friday deadline.',
+        }),
+      ]) as never,
+      {
+        findAll: jest.fn(async () => []),
+        findBySourceRef: jest.fn(async () => null),
+        findByTitleMatch: jest.fn(async () => null),
+        create: jest.fn(async (_ctx: unknown, dto: Record<string, unknown>) => ({ id: 'task-1', ...dto })),
+      } as unknown as TaskService,
+      ollamaService,
+      { decideAction: jest.fn(async () => 'review') } as unknown as PersonalizationService,
+      { tryPlaceAfterOpen: jest.fn() } as unknown as PlannedBlockService,
+      makeProposedReconcile(),
+      makeLogger(),
+      decisionServiceWithPlanner({}),
+    );
+
+    await service.runForUser(USER_ID);
+
+    // The scan packs sources into as many LLM calls as its budget needs, so check every prompt.
+    const promptsSent = (ollamaService.chat as jest.Mock).mock.calls
+      .map((call) => (call[1] as Array<{ content?: string }>)[0]?.content ?? '')
+      .join('\n');
+    expect(promptsSent).not.toContain('482910');
+    expect(promptsSent).toContain('Unsubscribe from these emails');
+    expect(promptsSent).toContain('Invoice due Friday');
   });
 });

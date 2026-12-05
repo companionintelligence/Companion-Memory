@@ -31,6 +31,10 @@ log = logging.getLogger(__name__)
 
 QuestionType = Literal["choice", "noul", "score"]
 
+# Who answered a question. "keyword" is LocalDecisionEngine's rule-based scoring, which is
+# never calibrated. "endpoint" is the remote decision model.
+ResultSource = Literal["endpoint", "keyword"]
+
 # The one question the promotion gate measures. With enforcement on, only this
 # question may be answered by the remote endpoint.
 GATED_QUESTION = "intent"
@@ -59,6 +63,7 @@ class DecisionResult:
     probability: float
     distribution: dict[str, float] = field(default_factory=dict)
     calibrated: bool = True
+    source: ResultSource = "endpoint"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +72,7 @@ class DecisionResult:
             "probability": round(self.probability, 4),
             "distribution": {k: round(v, 4) for k, v in self.distribution.items()},
             "calibrated": self.calibrated,
+            "source": self.source,
         }
 
 
@@ -130,7 +136,9 @@ class LocalDecisionEngine:
     High-speed embedded fallback decision engine.
 
     Runs non-autoregressive decision scoring locally without needing an external
-    vLLM/OpenAI server, computing calibrated probability distributions in a single pass.
+    vLLM/OpenAI server, in a single pass. The scores come from keyword matching, not from
+    a trained model, so every result is marked calibrated=False and source="keyword". They
+    rank the answers; they are not calibrated probabilities.
     """
 
     def evaluate(
@@ -157,7 +165,7 @@ class LocalDecisionEngine:
                     "schedule",
                 ]
                 hits = sum(1 for ind in indicators if ind in state_lower)
-                # Calibrated sigmoid activation
+                # Sigmoid over the keyword hit count (not calibrated)
                 logit = (hits - 0.5) * 2.2
                 prob = 1.0 / (1.0 + math.exp(-logit))
                 val = prob >= 0.5
@@ -166,7 +174,8 @@ class LocalDecisionEngine:
                     value=val,
                     probability=prob if val else (1.0 - prob),
                     distribution={"true": prob, "false": 1.0 - prob},
-                    calibrated=True,
+                    calibrated=False,
+                    source="keyword",
                 )
 
             elif q.type == "choice":
@@ -209,7 +218,8 @@ class LocalDecisionEngine:
                     value=top_choice,
                     probability=dist[top_choice],
                     distribution=dist,
-                    calibrated=True,
+                    calibrated=False,
+                    source="keyword",
                 )
 
             elif q.type == "score":
@@ -251,7 +261,8 @@ class LocalDecisionEngine:
                     value=top_idx,
                     probability=dist_list[top_idx],
                     distribution=dist_map,
-                    calibrated=True,
+                    calibrated=False,
+                    source="keyword",
                 )
 
         return results
@@ -569,10 +580,26 @@ def get_decision_client() -> DecisionModelClient:
         return _GLOBAL_CLIENT
 
 
+def _answer_source(*answers: DecisionResult | None) -> str:
+    """
+    Who answered: "keyword" or "endpoint" when every answer came from that one source,
+    "mixed" when both did, and "none" when no question was answered.
+    """
+    sources = {answer.source for answer in answers if answer is not None}
+    if not sources:
+        return "none"
+    if len(sources) == 1:
+        return next(iter(sources))
+    return "mixed"
+
+
 def score_memory_ingress(text: str) -> dict[str, Any]:
     """
     Evaluate an incoming message or note against the System 1 memory ingress
     decision suite (intent, commitment detection, and privacy sensitivity).
+
+    "source" names who answered: "keyword" for LocalDecisionEngine, "endpoint" for the
+    remote decision model, "mixed" when both answered, or "none".
     """
     results = get_decision_client().evaluate(text, MEMORY_INGRESS_QUESTIONS)
     intent_res = results.get("intent")
@@ -602,7 +629,9 @@ def score_memory_ingress(text: str) -> dict[str, Any]:
         "calibrated": bool(
             (intent_res.calibrated if intent_res else True)
             and (commit_res.calibrated if commit_res else True)
+            and (sens_res.calibrated if sens_res else True)
         ),
+        "source": _answer_source(intent_res, commit_res, sens_res),
     }
 
 
@@ -639,6 +668,10 @@ def rerank_passages(query: str, passages: list[dict[str, str]]) -> list[dict[str
         fresh_score = int(fresh.value) if fresh else 1
         # Combine calibrated relevance probability with a small freshness tie-breaker
         composite = round(0.85 * rel_prob + 0.15 * (fresh_score / 2.0), 4)
+        # A passage is calibrated only when both of the heads it combines are.
+        calibrated = (rel.calibrated if rel else True) and (
+            fresh.calibrated if fresh else True
+        )
 
         scored.append(
             {
@@ -647,7 +680,7 @@ def rerank_passages(query: str, passages: list[dict[str, str]]) -> list[dict[str
                 "is_relevant": bool(rel.value) if rel else False,
                 "relevance_probability": round(rel_prob, 4),
                 "temporal_freshness": fresh_score,
-                "calibrated": bool(rel.calibrated) if rel else True,
+                "calibrated": bool(calibrated),
             }
         )
 
@@ -658,7 +691,7 @@ def rerank_passages(query: str, passages: list[dict[str, str]]) -> list[dict[str
 def classify_l0_event(title: str, description: str | None = None) -> dict[str, Any]:
     """
     Classify an event or task into one of the 8 canonical L0_CLASSES using the
-    System 1 Fast Decision Model (or calibrated local fallback).
+    System 1 Fast Decision Model (or the keyword fallback, which is not calibrated).
     """
     state = f"Title: {title}"
     if description:

@@ -8,11 +8,15 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from ci.hbpe.inference.decision_model import (
     MEMORY_INGRESS_QUESTIONS,
     RETRIEVAL_RERANK_QUESTIONS,
     DecisionModelClient,
+    DecisionResult,
     LocalDecisionEngine,
+    score_memory_ingress,
 )
 from ci.hbpe.model.unsloth_decision_trainer import (
     UnslothDecisionTrainConfig,
@@ -38,7 +42,8 @@ def test_local_decision_engine_ingress_evaluation():
     assert intent_res.question_type == "choice"
     assert intent_res.value in ["store_task", "store_fact"]
     assert intent_res.probability > 0.0
-    assert intent_res.calibrated is True
+    assert intent_res.calibrated is False
+    assert intent_res.source == "keyword"
 
     commit_res = results["is_commitment"]
     assert commit_res.question_type == "noul"
@@ -58,7 +63,8 @@ def test_local_decision_engine_retrieval_rerank():
     rel_res = results["is_relevant"]
     assert rel_res.question_type == "noul"
     assert isinstance(rel_res.value, bool)
-    assert rel_res.calibrated is True
+    assert rel_res.calibrated is False
+    assert rel_res.source == "keyword"
 
 
 def test_decision_model_client_fallback():
@@ -328,3 +334,131 @@ def test_decision_models_are_off_unless_enabled(monkeypatch):
 
     monkeypatch.setenv("HBPE_ENABLE_DECISION_MODELS", "true")
     assert Settings().enable_decision_models is True
+
+
+def test_keyword_engine_marks_every_answer_uncalibrated():
+    questions = {**MEMORY_INGRESS_QUESTIONS, **RETRIEVAL_RERANK_QUESTIONS}
+    results = LocalDecisionEngine().evaluate(
+        "Remember to pay the invoice before the deadline, it is urgent today.",
+        questions,
+    )
+
+    assert set(results) == set(questions)
+    for name, result in results.items():
+        assert result.calibrated is False, name
+        assert result.source == "keyword", name
+        assert result.to_dict()["calibrated"] is False
+        assert result.to_dict()["source"] == "keyword"
+
+
+def test_endpoint_answers_keep_the_endpoint_flag_and_source():
+    client = DecisionModelClient(base_url="http://sidecar.invalid")
+    data = {
+        "decisions": {
+            "intent": {
+                "choice": "store_task",
+                "probability": 0.9,
+                "distribution": {"store_task": 0.9, "recall": 0.1},
+            }
+        },
+        "calibrated": True,
+    }
+
+    results = client._parse_response(
+        data, {"intent": MEMORY_INGRESS_QUESTIONS["intent"]}
+    )
+
+    assert results["intent"].source == "endpoint"
+    assert results["intent"].calibrated is True
+
+
+def _fixed_client(results):
+    class _FixedAnswers:
+        def evaluate(self, state, questions):
+            return results
+
+    return _FixedAnswers()
+
+
+def test_score_memory_ingress_reports_keyword_source(monkeypatch):
+    monkeypatch.delenv("DECISION_MODEL_URL", raising=False)
+    monkeypatch.setattr(
+        "ci.hbpe.inference.decision_model.get_decision_client",
+        lambda: DecisionModelClient(base_url=None),
+    )
+
+    scores = score_memory_ingress("Remember to pay the rent by Friday deadline.")
+
+    assert scores["source"] == "keyword"
+    assert scores["calibrated"] is False
+    assert {"intent", "is_commitment", "commitment_probability", "sensitivity"} <= set(
+        scores
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "intent_source",
+        "commit_source",
+        "sens_source",
+        "expected_source",
+        "expected_calibrated",
+    ),
+    [
+        ("keyword", "keyword", "keyword", "keyword", False),
+        ("endpoint", "endpoint", "endpoint", "endpoint", True),
+        ("endpoint", "keyword", "endpoint", "mixed", False),
+        ("endpoint", "endpoint", "keyword", "mixed", False),
+    ],
+)
+def test_score_memory_ingress_source_follows_who_answered(
+    monkeypatch,
+    intent_source,
+    commit_source,
+    sens_source,
+    expected_source,
+    expected_calibrated,
+):
+    def answer(source, question_type, value, probability, distribution):
+        return DecisionResult(
+            question_type=question_type,
+            value=value,
+            probability=probability,
+            distribution=distribution,
+            calibrated=source == "endpoint",
+            source=source,
+        )
+
+    results = {
+        "intent": answer(
+            intent_source,
+            "choice",
+            "store_task",
+            0.9,
+            {"store_task": 0.9, "recall": 0.1},
+        ),
+        "is_commitment": answer(
+            commit_source, "noul", True, 0.8, {"true": 0.8, "false": 0.2}
+        ),
+        "sensitivity": answer(
+            sens_source, "score", 0, 0.7, {"general_info": 0.7, "personal_private": 0.3}
+        ),
+    }
+    monkeypatch.setattr(
+        "ci.hbpe.inference.decision_model.get_decision_client",
+        lambda: _fixed_client(results),
+    )
+
+    scores = score_memory_ingress("Pay the invoice by Friday.")
+
+    assert scores["source"] == expected_source
+    assert scores["calibrated"] is expected_calibrated
+
+
+def test_score_memory_ingress_source_is_none_when_nothing_answered(monkeypatch):
+    monkeypatch.setattr(
+        "ci.hbpe.inference.decision_model.get_decision_client",
+        lambda: _fixed_client({}),
+    )
+
+    assert score_memory_ingress("Pay the invoice by Friday.")["source"] == "none"

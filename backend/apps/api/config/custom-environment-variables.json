@@ -397,6 +397,7 @@
     "forecast.page": "ENABLE_FORECAST_PAGE",
     "tags.page": "ENABLE_TAGS_PAGE",
     "hbpe": "ENABLE_HBPE",
+    "hbpe.nightly": "ENABLE_HBPE_NIGHTLY",
     "agent.memory.compaction": "ENABLE_AGENT_MEMORY_COMPACTION",
     "agent.memory.turnFragments": "ENABLE_AGENT_MEMORY_TURN_FRAGMENTS",
     "shared.search": "ENABLE_SHARED_SEARCH",
