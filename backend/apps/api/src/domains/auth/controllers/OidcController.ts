@@ -22,6 +22,8 @@ import { z } from 'zod/v3';
 import { SYSTEM_USER } from '@ci/common/context';
 import { FeatureService } from '@ci/common/feature';
 import {
+  assertOidcCallbackHostAllowed,
+  buildCallbackHostAllowlist,
   OIDC_ORIGIN_BOUNCE_PARAM,
   readRequestOrigin,
   resolveOidcCallbackUrl,
@@ -228,7 +230,18 @@ export class OidcController {
    * resulting localhost callback is unreachable for CI-Portal.
    */
   private getCallbackUrl(req: Request) {
-    return resolveOidcCallbackUrl(readRequestOrigin(req), config.auth.oidc.publicBaseUrl);
+    const callbackUrl = resolveOidcCallbackUrl(readRequestOrigin(req), config.auth.oidc.publicBaseUrl);
+
+    assertOidcCallbackHostAllowed(
+      callbackUrl,
+      buildCallbackHostAllowlist({
+        extra: config.auth.oidc.callbackHostAllowlist,
+        publicBaseUrl: config.auth.oidc.publicBaseUrl,
+        hubOrigins: config.auth.connect.hubOrigins,
+      }),
+    );
+
+    return callbackUrl;
   }
 
   /**

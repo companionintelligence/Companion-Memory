@@ -74,6 +74,7 @@
     "oidc": {
       "issuerUrl": "",
       "publicBaseUrl": "",
+      "callbackHostAllowlist": "",
       "nativeRedirectScheme": "companion"
     },
     "connect": {

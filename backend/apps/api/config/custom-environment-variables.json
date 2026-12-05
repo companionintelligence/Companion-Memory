@@ -37,6 +37,7 @@
     "oidc": {
       "issuerUrl": "OIDC_ISSUER_URL",
       "publicBaseUrl": "APP_BASE_URL",
+      "callbackHostAllowlist": "OIDC_CALLBACK_HOST_ALLOWLIST",
       "nativeRedirectScheme": "OIDC_NATIVE_REDIRECT_SCHEME"
     },
     "connect": {

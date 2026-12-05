@@ -72,6 +72,108 @@ function normalizePublicBaseUrl(publicBaseUrl?: string): string | undefined {
 }
 
 /**
+ * Parse `OIDC_CALLBACK_HOST_ALLOWLIST`: a comma-separated list of hostnames, where
+ * `*.example.ts.net` matches any host under that domain (one or more labels deep) but
+ * not the bare domain itself. Entries are lower-cased, trimmed, and stripped of any
+ * trailing dot. Blank entries are dropped.
+ */
+export function parseCallbackHostAllowlist(raw?: string): string[] {
+  return (raw ?? '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase().replace(/\.$/, ''))
+    .filter((entry) => entry.length > 0);
+}
+
+/**
+ * Hosts the OIDC callback may always use, before anything is configured: any Tailscale
+ * tailnet name, and localhost for local development.
+ */
+export const DEFAULT_CALLBACK_HOST_ALLOWLIST: readonly string[] = ['*.ts.net', 'localhost'];
+
+/**
+ * The full callback allowlist: the defaults, plus the hosts CI-Portal provides —
+ * `OIDC_CALLBACK_HOST_ALLOWLIST` (custom domains), the hostname of the public base URL
+ * (`APP_BASE_URL`), and the hostnames of `CI_HUB_ORIGINS`. Duplicates are removed.
+ */
+export function buildCallbackHostAllowlist(options: {
+  extra?: string;
+  publicBaseUrl?: string;
+  hubOrigins?: string;
+}): string[] {
+  const hosts = new Set<string>([
+    ...DEFAULT_CALLBACK_HOST_ALLOWLIST,
+    ...parseCallbackHostAllowlist(options.extra),
+  ]);
+
+  const publicHost = hostnameOf(normalizePublicBaseUrl(options.publicBaseUrl));
+
+  if (publicHost) {
+    hosts.add(publicHost);
+  }
+
+  for (const origin of (options.hubOrigins ?? '').split(',')) {
+    const hubHost = hostnameOf(origin.trim());
+
+    if (hubHost) {
+      hosts.add(hubHost);
+    }
+  }
+
+  return [...hosts];
+}
+
+function hostnameOf(url: string | undefined): string | undefined {
+  if (!url) {
+    return undefined;
+  }
+
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/\.$/, '') || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether `hostname` (no port) is on the allowlist. An empty allowlist allows every
+ * host; {@link buildCallbackHostAllowlist} never returns an empty one.
+ */
+export function isCallbackHostAllowed(hostname: string, allowlist: readonly string[]): boolean {
+  if (allowlist.length === 0) {
+    return true;
+  }
+
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+
+  return allowlist.some((pattern) => {
+    if (pattern.startsWith('*.')) {
+      const suffix = pattern.slice(1); // ".ts.net"
+
+      return host.endsWith(suffix) && host.length > suffix.length;
+    }
+
+    return host === pattern;
+  });
+}
+
+/**
+ * Throws when the OIDC callback URL's host is not on the allowlist. Checked on the
+ * final callback URL, so it covers both the configured public base and the
+ * request-derived fallback.
+ */
+export function assertOidcCallbackHostAllowed(callbackUrl: string, allowlist: readonly string[]): void {
+  if (allowlist.length === 0) {
+    return;
+  }
+
+  const { hostname } = new URL(callbackUrl);
+
+  if (!isCallbackHostAllowed(hostname, allowlist)) {
+    throw new Error(`OIDC callback host "${hostname}" is not on OIDC_CALLBACK_HOST_ALLOWLIST`);
+  }
+}
+
+/**
  * Marker on the bounce target. A bounce that lands back here must never bounce
  * again: any residual host-shape mismatch we failed to normalize (an explicit
  * `:443`, a trailing-dot FQDN, an IPv6 spelling) would otherwise redirect the
