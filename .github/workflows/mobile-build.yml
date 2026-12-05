@@ -9,6 +9,10 @@ name: Mobile Build
 #   • iOS     — a Simulator .app (runs in the iOS Simulator; not device-installable)
 # Signed, device-/store-ready artifacts (release APK/AAB, signed .ipa) require the
 # signing secrets documented in frontend/apps/ios/README.md → "CI builds".
+#
+# `xcode_version` picks the Xcode for the iOS job, as in mobile-release.yml: 26.x runs on
+# macos-26, 27.x on the xcode-27 label. From April 2027 App Store Connect takes only builds made
+# with the iOS 27 SDK or later, so try 27.x here before releasing with it.
 
 # GATED TO MANUAL. Every trigger except workflow_dispatch was removed so this
 # workflow no longer runs on push, pull_request or a schedule — CI silence here
@@ -20,6 +24,11 @@ name: Mobile Build
 # trigger is gone; dispatch it on the tag ref instead.
 on:
   workflow_dispatch:
+    inputs:
+      xcode_version:
+        description: 'Xcode for the iOS job: 26.x runs on macos-26, 27.x on the xcode-27 runner.'
+        type: string
+        default: '26.6'
 
 permissions:
   contents: read
@@ -107,6 +116,13 @@ jobs:
       - name: Check 16 KB page-size support (APK)
         run: node scripts/check-android-16kb.mjs frontend/apps/android/android/app/build/outputs/apk/debug/app-debug.apk
 
+      # The SDK's own verdict on the same APK: stored .so files on 16 KiB boundaries (`-P 16`) and
+      # every other stored entry on 4 bytes. `-P` needs build-tools 35 or newer.
+      - name: zipalign check, 16 KB pages (APK)
+        env:
+          APK: frontend/apps/android/android/app/build/outputs/apk/debug/app-debug.apk
+        run: '"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$APK"'
+
       # The JVM unit suites for the four modules this repo owns — :app plus the
       # three :ci-capacitor-* plugins (Robolectric, no emulator, no device). They
       # cost well under a minute on top of a toolchain and a Gradle cache the
@@ -150,11 +166,31 @@ jobs:
 
   ios:
     name: iOS (Simulator .app)
-    runs-on: macos-latest
+    runs-on: ${{ startsWith(inputs.xcode_version, '27') && 'xcode-27' || 'macos-26' }}
     timeout-minutes: 45
+    env:
+      XCODE_VERSION: ${{ inputs.xcode_version || '26.6' }}
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode_version || '26.6' }}.app/Contents/Developer
     steps:
+      - name: Check the selected Xcode
+        run: |
+          set -euo pipefail
+          if ! [[ "$XCODE_VERSION" =~ ^(26|27)(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::xcode_version must be a 26.x or 27.x Xcode such as 26.6 or 27.1."
+            exit 1
+          fi
+          if [[ ! -d "$DEVELOPER_DIR" ]]; then
+            echo "::error::This runner has no ${DEVELOPER_DIR%/Contents/Developer}. It has:"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          xcodebuild -version
+
+      # No later step runs git or gh with the job's token, so the checkout doesn't keep it.
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Node.js + Corepack (Yarn 4)
         uses: actions/setup-node@v7
@@ -186,6 +222,61 @@ jobs:
       - name: Fetch CLiteRTLM.xcframework (on-device LLM)
         working-directory: frontend/apps/ios/ios/App
         run: ./Frameworks/fetch-clitertlm-xcframework.sh
+
+      # The .app embeds the Safari extension, built from the public CI-Browser-Extension
+      # at the commit frontend/apps/ios/safari-extension.env pins, as the release does.
+      - name: Read the Safari extension pin
+        id: safari
+        run: |
+          set -euo pipefail
+          pin=frontend/apps/ios/safari-extension.env
+          version="$(sed -n 's/^CI_BROWSER_EXTENSION_VERSION=//p' "$pin")"
+          ref="$(sed -n 's/^CI_BROWSER_EXTENSION_REF=//p' "$pin")"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::$pin must set CI_BROWSER_EXTENSION_VERSION=x.y.z and CI_BROWSER_EXTENSION_REF=<commit>"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned Safari extension source
+        uses: actions/checkout@v7
+        with:
+          repository: companionintelligence/CI-Browser-Extension
+          ref: ${{ steps.safari.outputs.ref }}
+          path: CI-Browser-Extension
+          persist-credentials: false
+
+      # A simulator .app can't ship, so a source that fails to build only warns here:
+      # the .app then carries SAFARI_EXTENSION_MISSING.txt. A version that differs from
+      # the pin fails, because then the pin itself is wrong.
+      - name: Build the Safari extension from the pinned source
+        env:
+          CI_BROWSER_EXTENSION_DIR: ${{ github.workspace }}/CI-Browser-Extension
+          EXPECTED_EXTENSION_VERSION: ${{ steps.safari.outputs.version }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SAFARI_EXTENSION_KEEP_PATH: '1'
+          SAFARI_EXTENSION_OPTIONAL: '1'
+        run: |
+          set -euo pipefail
+          actual="$(node -p "require('./CI-Browser-Extension/package.json').version")"
+          if [[ "$actual" != "$EXPECTED_EXTENSION_VERSION" ]]; then
+            echo "::error::Pinned Safari extension source is version $actual; expected $EXPECTED_EXTENSION_VERSION."
+            exit 1
+          fi
+          bash frontend/apps/ios/scripts/sync-safari-extension.sh
+          manifest=frontend/apps/ios/ios/App/SafariWebExtension/Resources/manifest.json
+          if [[ ! -f "$manifest" ]]; then
+            echo "::warning::The simulator .app has no Safari extension: building it from the pinned source failed."
+            echo "Safari extension: **missing** from this simulator .app." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          built="$(node -p "require('./$manifest').version")"
+          if [[ "$built" != "$EXPECTED_EXTENSION_VERSION" ]]; then
+            echo "::error::The built Safari extension says version $built; expected $EXPECTED_EXTENSION_VERSION."
+            exit 1
+          fi
+          echo "Safari extension: $built, from the pinned source." >> "$GITHUB_STEP_SUMMARY"
 
       # Unsigned Simulator build — validates the project and produces a runnable .app
       # without any Apple Developer credentials. For a device-installable, signed .ipa,

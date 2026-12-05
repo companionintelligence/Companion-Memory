@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -45,6 +45,49 @@ const IOS = join(ROOT, 'frontend/apps/ios');
 const ANDROID = join(ROOT, 'frontend/apps/android');
 
 const read = (relative: string) => readFileSync(join(ROOT, relative), 'utf8');
+
+// Apple's required-reason API categories, by the symbols in our own sources that need them.
+const REQUIRED_REASON_APIS: Array<[string, RegExp]> = [
+  ['NSPrivacyAccessedAPICategoryUserDefaults', /\bUserDefaults\b/],
+  ['NSPrivacyAccessedAPICategorySystemBootTime', /\bsystemUptime\b|\bmach_absolute_time\b/],
+  [
+    'NSPrivacyAccessedAPICategoryDiskSpace',
+    /volume(Available|Total)Capacity|\bsystem(Free)?Size\b|\bf?statv?fs\b/,
+  ],
+  [
+    'NSPrivacyAccessedAPICategoryFileTimestamp',
+    /\b(creationDate|modificationDate|fileModificationDate)\b|\b(contentModification|creation)DateKey\b|\bgetattrlist|\b[fl]?stat(at)?\(/,
+  ],
+  ['NSPrivacyAccessedAPICategoryActiveKeyboards', /\bactiveInputModes\b/],
+];
+
+// Every executable or framework built from this repository, with the manifest in its bundle.
+const IOS_BUNDLES: Array<{ sources: string; manifest?: string }> = [
+  {
+    sources: 'frontend/apps/ios/ios/App/App',
+    manifest: 'frontend/apps/ios/ios/App/App/PrivacyInfo.xcprivacy',
+  },
+  {
+    sources: 'frontend/apps/ios/ios/App/MemoryWidgets',
+    manifest: 'frontend/apps/ios/ios/App/MemoryWidgets/PrivacyInfo.xcprivacy',
+  },
+  { sources: 'frontend/apps/ios/ios/App/SafariWebExtension' },
+  {
+    sources: 'frontend/packages/capacitor-local-hub/ios/Sources',
+    manifest: 'frontend/packages/capacitor-local-hub/ios/PrivacyInfo.xcprivacy',
+  },
+  {
+    sources: 'frontend/packages/capacitor-app-lock/ios/Sources',
+    manifest: 'frontend/packages/capacitor-app-lock/ios/PrivacyInfo.xcprivacy',
+  },
+  { sources: 'frontend/packages/capacitor-speech/ios/Sources' },
+];
+
+function swiftAndC(folder: string): string[] {
+  return readdirSync(join(ROOT, folder), { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.(swift|m|mm|c|cc|cpp|h)$/.test(file))
+    .map((file) => join(folder, file));
+}
 
 const infoPlist = () => readFileSync(join(IOS, 'ios/App/App/Info.plist'), 'utf8');
 const androidManifest = () => readFileSync(join(ANDROID, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
@@ -115,6 +158,43 @@ describe('native app config — store-required settings are not silently reverte
     const pbxproj = readFileSync(join(IOS, 'ios/App/App.xcodeproj/project.pbxproj'), 'utf8');
 
     expect(pbxproj).toContain('PrivacyInfo.xcprivacy in Resources');
+  });
+
+  it('each iOS executable and framework declares the required-reason APIs its own sources use', () => {
+    for (const bundle of IOS_BUNDLES) {
+      const code = swiftAndC(bundle.sources)
+        .map((file) => read(file).replace(/^\s*\/\/.*$/gm, ''))
+        .join('\n');
+      const manifest = bundle.manifest ? read(bundle.manifest) : '';
+
+      for (const [category, usage] of REQUIRED_REASON_APIS) {
+        if (usage.test(code)) {
+          expect(manifest, `${bundle.sources} uses ${category}`).toContain(category);
+        }
+      }
+
+      if (/UserDefaults\(suiteName:/.test(code)) {
+        expect(manifest, `${bundle.sources} shares an App Group's UserDefaults`).toContain('1C8F.1');
+      }
+
+      if (/UserDefaults\.standard\b|UserDefaults = \.standard\b/.test(code)) {
+        expect(manifest, `${bundle.sources} uses its own UserDefaults`).toContain('CA92.1');
+      }
+    }
+  });
+
+  it('the widget and plugin manifests reach their bundles, not just the disk', () => {
+    const pbxproj = read('frontend/apps/ios/ios/App/App.xcodeproj/project.pbxproj');
+    const widgetResources = /07A40210C2DA5F52ABB93B32 \/\* Resources \*\/ = \{[\s\S]*?\};/.exec(pbxproj)?.[0];
+
+    expect(widgetResources).toContain('PrivacyInfo.xcprivacy in Resources');
+
+    for (const name of ['CiCapacitorLocalHub', 'CiCapacitorAppLock']) {
+      const folder = name === 'CiCapacitorLocalHub' ? 'capacitor-local-hub' : 'capacitor-app-lock';
+      const podspec = read(`frontend/packages/${folder}/${name}.podspec`);
+
+      expect(podspec).toContain(`s.resource_bundles = { '${name}Privacy' => ['ios/PrivacyInfo.xcprivacy'] }`);
+    }
   });
 
   it('declares the export-compliance key so uploads skip the encryption prompt', () => {

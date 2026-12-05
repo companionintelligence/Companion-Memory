@@ -3,7 +3,7 @@
  * Fail when a built Android package ships a native library that cannot run on a 16 KB-page device.
  *
  * Google Play requires every app that targets Android 15 (API 35) or higher to support 16 KB memory
- * pages. For one packaged .so that comes down to two facts. Both are read here with Node's standard
+ * pages. For one packaged .so that comes down to three facts. All are read here with Node's standard
  * library alone (no unzip, no zipalign, no readelf), so the same file runs on a laptop and on a
  * stock ubuntu or macOS runner:
  *
@@ -12,7 +12,16 @@
  *   2. Zip alignment, APK only. An .so stored UNCOMPRESSED is mapped straight out of the APK, so its
  *      bytes must start at a multiple of 16 KiB: the rule `zipalign -c -P 16 4` checks. A deflated .so
  *      is extracted at install time and has no offset rule. An .aab is never installed (Play cuts
- *      APKs from it), so only rule 1 applies to a bundle.
+ *      APKs from it), so only rules 1 and 3 apply to its libraries; whether Play zip-aligns the APKs
+ *      it cuts is set in the bundle's BundleConfig.pb, which mobile-release.yml reads with
+ *      `bundletool dump config` (PAGE_ALIGNMENT_16K).
+ *   3. RELRO, 64-bit libraries. The loader makes whole 16 KiB pages read-only up to the end of
+ *      PT_GNU_RELRO, so writable data in the same PT_LOAD must not share the last of those pages
+ *      (https://developer.android.com/guide/practices/page-sizes#relro). Compliant: no RELRO, a
+ *      RELRO end on a 16 KiB boundary, or a RELRO that runs to the end of its PT_LOAD. A RELRO that
+ *      meets none of these while nothing of its PT_LOAD follows it is followed by padding only: it
+ *      is reported as WARN, not FAIL (sqlcipher 4.17.0 and AndroidX DataStore 1.1.7 are such cases).
+ *      Without section headers that cannot be told, so it fails.
  *
  * Only the 64-bit ABIs are checked by default, arm64-v8a and x86_64: Play's rule is about 64-bit
  * libraries, and a 32-bit library on its own does not fail it. `--abi` changes the list.
@@ -48,6 +57,10 @@ const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_SIGNATURE = 0x02014b50;
 const LOCAL_SIGNATURE = 0x04034b50;
 const PT_LOAD = 1;
+const PT_GNU_RELRO = 0x6474e552;
+const SHT_NOBITS = 8;
+const SHF_ALLOC = 0x2n;
+const SHF_TLS = 0x400n;
 
 /** `lib/<abi>/<name>.so` in an APK, `<module>/lib/<abi>/<name>.so` in an AAB. */
 const LIBRARY_PATH = {
@@ -162,10 +175,14 @@ function entryBytes(buf, entry) {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * The machine, the word size and the p_align of every PT_LOAD program header of an ELF file.
- * `align` is a BigInt: a 64-bit ELF stores it in 8 bytes.
+ * The machine, the word size, every PT_LOAD and PT_GNU_RELRO program header and the section headers
+ * of an ELF file. Addresses, sizes and flags are BigInts: a 64-bit ELF stores them in 8 bytes.
+ * `sections` is null when the file has no section header table (e_shnum 0).
  *
- * @returns {{ bits: 32 | 64, machine: number, loads: Array<{ align: bigint }> }}
+ * @returns {{ bits: 32 | 64, machine: number,
+ *   loads: Array<{ align: bigint, vaddr: bigint, memsz: bigint }>,
+ *   relros: Array<{ vaddr: bigint, memsz: bigint }>,
+ *   sections: Array<{ type: number, flags: bigint, addr: bigint, size: bigint }> | null }}
  */
 export function readElf(bytes) {
   if (bytes.length < 20 || bytes[0] !== 0x7f || bytes[1] !== 0x45 || bytes[2] !== 0x4c || bytes[3] !== 0x46) {
@@ -184,6 +201,10 @@ export function readElf(bytes) {
     throw new Error('the ELF header is truncated');
   }
 
+  // An address-sized field: 8 bytes in a 64-bit ELF, 4 in a 32-bit one.
+  const word = (at64, at32) =>
+    bits === 64 ? view.getBigUint64(at64, little) : BigInt(view.getUint32(at32, little));
+
   const machine = view.getUint16(18, little);
   const tableOffset = bits === 64 ? Number(view.getBigUint64(32, little)) : view.getUint32(28, little);
   const entrySize = view.getUint16(bits === 64 ? 54 : 42, little);
@@ -197,18 +218,120 @@ export function readElf(bytes) {
   }
 
   const loads = [];
+  const relros = [];
   for (let index = 0; index < entryCount; index++) {
     const at = tableOffset + index * entrySize;
-    if (view.getUint32(at, little) !== PT_LOAD) {
+    const type = view.getUint32(at, little);
+    if (type !== PT_LOAD && type !== PT_GNU_RELRO) {
       continue;
     }
 
-    loads.push({
-      align: bits === 64 ? view.getBigUint64(at + 48, little) : BigInt(view.getUint32(at + 28, little)),
-    });
+    const vaddr = word(at + 16, at + 8);
+    const memsz = word(at + 40, at + 20);
+    if (type === PT_LOAD) {
+      loads.push({ align: word(at + 48, at + 28), vaddr, memsz });
+    } else {
+      relros.push({ vaddr, memsz });
+    }
   }
 
-  return { bits, machine, loads };
+  const sectionOffset = bits === 64 ? Number(view.getBigUint64(40, little)) : view.getUint32(32, little);
+  const sectionSize = view.getUint16(bits === 64 ? 58 : 46, little);
+  const sectionCount = view.getUint16(bits === 64 ? 60 : 48, little);
+  let sections = null;
+  if (sectionOffset !== 0 && sectionCount > 0) {
+    if (sectionSize < (bits === 64 ? 64 : 40)) {
+      throw new Error('the section header entries are smaller than an ELF section header');
+    }
+
+    if (sectionOffset + sectionSize * sectionCount > bytes.length) {
+      throw new Error('the section header table is truncated');
+    }
+
+    sections = [];
+    for (let index = 0; index < sectionCount; index++) {
+      const at = sectionOffset + index * sectionSize;
+      sections.push({
+        type: view.getUint32(at + 4, little),
+        flags: word(at + 8, at + 8),
+        addr: word(at + 16, at + 12),
+        size: word(at + 32, at + 20),
+      });
+    }
+  }
+
+  return { bits, machine, loads, relros, sections };
+}
+
+// ---------------------------------------------------------------------------------------------
+// RELRO
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Whether any section occupies memory in [start, end). Empty sections take none, and .tbss (TLS
+ * NOBITS) only describes a template, so its address overlaps whatever follows it.
+ */
+function occupied(sections, start, end) {
+  return sections.some(
+    (section) =>
+      (section.flags & SHF_ALLOC) !== 0n &&
+      section.size > 0n &&
+      !(section.type === SHT_NOBITS && (section.flags & SHF_TLS) !== 0n) &&
+      section.addr < end &&
+      section.addr + section.size > start,
+  );
+}
+
+/** Rule 3 of the header, for one 64-bit library. */
+function checkRelro(elf) {
+  const problems = [];
+  const warnings = [];
+  const page = BigInt(PAGE_SIZE);
+  const loads = [...elf.loads].sort((a, b) => (a.vaddr < b.vaddr ? -1 : a.vaddr > b.vaddr ? 1 : 0));
+  const fix =
+    'Take a release of the dependency built with NDK r28 or newer, or relink with ' +
+    '-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384';
+
+  for (const relro of elf.relros) {
+    const start = relro.vaddr;
+    const end = start + relro.memsz;
+    const at = loads.findLastIndex((load) => load.vaddr <= start);
+    if (at < 0) {
+      problems.push(`PT_GNU_RELRO at ${hex(start)} is in no PT_LOAD segment`);
+      continue;
+    }
+
+    const load = loads[at];
+    const loadEnd = load.vaddr + load.memsz;
+    const next = loads[at + 1];
+    if (next && end > next.vaddr) {
+      problems.push(`RELRO ends at ${hex(end)}, inside the next PT_LOAD at ${hex(next.vaddr)}. ${fix}`);
+      continue;
+    }
+
+    // Whether the PT_LOAD has contents in [from, to). Without section headers that is assumed.
+    const holds = (from, to) => from < to && (elf.sections === null || occupied(elf.sections, from, to));
+
+    if (start % page !== 0n && holds(load.vaddr, start)) {
+      problems.push(`RELRO starts at ${hex(start)}, not on a 16 KiB boundary, after other data. ${fix}`);
+    }
+
+    // Google's wording: compliant when the end is on a boundary, or at the end of its PT_LOAD.
+    if (end % page === 0n || end === loadEnd) {
+      continue;
+    }
+
+    const unaligned = `RELRO ends at ${hex(end)}, not on a 16 KiB boundary or at the end of its PT_LOAD (${hex(loadEnd)})`;
+    if (!holds(end, loadEnd)) {
+      warnings.push(`${unaligned}; nothing of the segment follows it, so only padding shares that page`);
+    } else if (elf.sections === null) {
+      problems.push(`${unaligned}; there are no section headers to show that only padding follows. ${fix}`);
+    } else {
+      problems.push(`${unaligned}, with writable data after it. ${fix}`);
+    }
+  }
+
+  return { problems, warnings };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -216,10 +339,10 @@ export function readElf(bytes) {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * One library, checked. `problems` is empty when it passes.
+ * One library, checked. `problems` is empty when it passes; `warnings` never fail it.
  *
  * @returns {{ name: string, abi: string, stored: boolean, dataOffset: number, machine: string,
- *   alignments: bigint[], problems: string[] }}
+ *   alignments: bigint[], problems: string[], warnings: string[] }}
  */
 function checkLibrary(buf, entry, abi, kind) {
   const result = {
@@ -230,6 +353,7 @@ function checkLibrary(buf, entry, abi, kind) {
     machine: '',
     alignments: [],
     problems: [],
+    warnings: [],
   };
 
   let elf;
@@ -257,6 +381,13 @@ function checkLibrary(buf, entry, abi, kind) {
         'smaller pages. Take a release of the dependency built with NDK r28 or newer, or relink with ' +
         '-Wl,-z,max-page-size=16384',
     );
+  }
+
+  // Play's 16 KB rule is about 64-bit processes; a 32-bit library never runs on 16 KiB pages.
+  if (elf.bits === 64) {
+    const relro = checkRelro(elf);
+    result.problems.push(...relro.problems);
+    result.warnings.push(...relro.warnings);
   }
 
   if (kind === 'apk' && result.stored && entry.dataOffset % PAGE_SIZE !== 0) {
@@ -346,22 +477,26 @@ export function parseArgs(argv) {
 }
 
 /** A GitHub Actions annotation line. */
-function annotation(message) {
+function annotation(level, message) {
   const escaped = message.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
-  return `::error title=16 KB page size::${escaped}`;
+  return `::${level} title=16 KB page size::${escaped}`;
 }
 
 function libraryLines(library, kind) {
   const alignments = [...new Set(library.alignments.map(hex))].join(',') || 'none';
   const where =
     kind === 'apk' ? (library.stored ? `stored@${hex(library.dataOffset)}` : 'deflated') : 'in bundle';
+  const verdict = library.problems.length > 0 ? 'FAIL' : library.warnings.length > 0 ? 'WARN' : 'PASS';
   const lines = [
-    `${library.problems.length === 0 ? 'PASS' : 'FAIL'}  ${library.name}  ` +
-      `${library.machine || 'unreadable'}  p_align ${alignments}  ${where}`,
+    `${verdict}  ${library.name}  ${library.machine || 'unreadable'}  p_align ${alignments}  ${where}`,
   ];
   for (const problem of library.problems) {
     lines.push(`        - ${problem}`);
+  }
+
+  for (const warning of library.warnings) {
+    lines.push(`        ! ${warning}`);
   }
 
   return lines;
@@ -423,6 +558,12 @@ export function runCli(argv, { out = console.log, err = console.error, env = pro
       out(`not checked, outside lib/<abi>/: ${report.unchecked.join(', ')}`);
     }
 
+    if (env.GITHUB_ACTIONS === 'true') {
+      for (const library of report.libraries.filter((candidate) => candidate.warnings.length > 0)) {
+        out(annotation('warning', `${basename(file)}: ${library.name}: ${library.warnings.join('; ')}`));
+      }
+    }
+
     const failed = report.libraries.filter((library) => library.problems.length > 0);
     if (failed.length > 0) {
       out(
@@ -430,7 +571,7 @@ export function runCli(argv, { out = console.log, err = console.error, env = pro
       );
       if (env.GITHUB_ACTIONS === 'true') {
         for (const library of failed) {
-          out(annotation(`${basename(file)}: ${library.name}: ${library.problems.join('; ')}`));
+          out(annotation('error', `${basename(file)}: ${library.name}: ${library.problems.join('; ')}`));
         }
       }
 

@@ -17,29 +17,32 @@
 #     resources, and a silent no-op there is how an empty .appex reaches an
 #     archive in the first place.
 #
-# The mobile release workflow checks out an immutable extension-source revision
-# using a read-only deploy key, then sets CI_BROWSER_EXTENSION_DIR so this script
-# builds the Safari bundle from that source. Other CI or local builds can use a
-# sibling checkout; the pinned release download remains a fallback when neither
-# source checkout is available. Keep PINNED_VERSION aligned with the extension.
+# ../safari-extension.env pins the extension by version and commit. The iOS
+# workflows check out that commit of the (public) CI-Browser-Extension and build it
+# with this script, with CI_BROWSER_EXTENSION_DIR set, before the Xcode build reuses
+# the result. A local build can use a sibling checkout instead; without one, the
+# pinned version's safari-mobile release asset is downloaded.
 set -euo pipefail
 
 # Xcode GUI Run scripts do not load a login shell, so asdf/nvm/Homebrew yarn
-# are missing from PATH. Reopening Xcode does not fix that.
-export PATH="${HOME}/.asdf/shims:${HOME}/.asdf/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
-if [[ -z "${ASDF_DIR:-}" && -f "${HOME}/.asdf/asdf.sh" ]]; then
-  # shellcheck disable=SC1091
-  source "${HOME}/.asdf/asdf.sh"
-fi
-if [[ -f "${HOME}/.nvm/nvm.sh" ]]; then
-  # nvm refuses to load (returns 1) when npm_config_prefix is set, which aborts
-  # this script under `set -e`. npm/npx export that variable into every child
-  # process, so an xcodebuild driven from an MCP server launched via `npx`
-  # (XcodeBuildMCP, ios-simulator-mcp) always hits it. We only source nvm to put
-  # node on PATH, so drop the variable first.
-  unset npm_config_prefix
-  # shellcheck disable=SC1091
-  source "${HOME}/.nvm/nvm.sh"
+# are missing from PATH. Reopening Xcode does not fix that. A caller that has set
+# up node and yarn itself (the workflows) keeps its PATH.
+if [[ "${SAFARI_EXTENSION_KEEP_PATH:-}" != "1" ]]; then
+  export PATH="${HOME}/.asdf/shims:${HOME}/.asdf/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
+  if [[ -z "${ASDF_DIR:-}" && -f "${HOME}/.asdf/asdf.sh" ]]; then
+    # shellcheck disable=SC1091
+    source "${HOME}/.asdf/asdf.sh"
+  fi
+  if [[ -f "${HOME}/.nvm/nvm.sh" ]]; then
+    # nvm refuses to load (returns 1) when npm_config_prefix is set, which aborts
+    # this script under `set -e`. npm/npx export that variable into every child
+    # process, so an xcodebuild driven from an MCP server launched via `npx`
+    # (XcodeBuildMCP, ios-simulator-mcp) always hits it. We only source nvm to put
+    # node on PATH, so drop the variable first.
+    unset npm_config_prefix
+    # shellcheck disable=SC1091
+    source "${HOME}/.nvm/nvm.sh"
+  fi
 fi
 
 IOS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -50,7 +53,12 @@ DEST="$IOS_ROOT/ios/App/SafariWebExtension/Resources"
 # has to delete it again from BOTH places, and a drifted literal there would
 # silently stop the cleanup working.
 MARKER_NAME="SAFARI_EXTENSION_MISSING.txt"
-PINNED_VERSION="${CI_BROWSER_EXTENSION_VERSION:-1.6.2}"
+PIN_FILE="$IOS_ROOT/safari-extension.env"
+PINNED_VERSION="${CI_BROWSER_EXTENSION_VERSION:-$(sed -n 's/^CI_BROWSER_EXTENSION_VERSION=//p' "$PIN_FILE")}"
+if [[ -z "$PINNED_VERSION" ]]; then
+  echo "error: $PIN_FILE sets no CI_BROWSER_EXTENSION_VERSION" >&2
+  exit 1
+fi
 GH_REPO="${CI_BROWSER_EXTENSION_REPO:-companionintelligence/CI-Browser-Extension}"
 
 if [[ -n "${CI_BROWSER_EXTENSION_DIR:-}" ]]; then
@@ -129,11 +137,18 @@ populate_resources() {
     echo "Building safari-mobile from $EXT_DIR"
     (
       cd "$EXT_DIR"
+      # The install may need NODE_AUTH_TOKEN for GitHub Packages, so it runs no install scripts:
+      # neither the packages' nor the extension's own postinstall, `wxt prepare`. The token is
+      # unset next, then wxt prepare and the build run.
       if [[ -f yarn.lock ]] && command -v yarn >/dev/null 2>&1; then
-        yarn install --immutable
+        yarn install --immutable --mode=skip-build
+        unset NODE_AUTH_TOKEN
+        yarn wxt prepare
         yarn build:safari-mobile
       else
-        npm ci
+        npm ci --ignore-scripts
+        unset NODE_AUTH_TOKEN
+        npm exec --no -- wxt prepare
         npm run build:safari-mobile
       fi
     )

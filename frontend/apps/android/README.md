@@ -172,17 +172,18 @@ Two jobs run in parallel and upload their output as run artifacts:
 | Job | Runner | Artifact | Installable on |
 |-----|--------|----------|----------------|
 | **Android (APK)** | `ubuntu-latest` | `companion-android-apk` (debug APK) | any device via `adb install` / sideload |
-| **iOS (Simulator .app)** | `macos-latest` | `companion-ios-simulator-app` (zipped `.app`) | iOS Simulator only |
+| **iOS (Simulator .app)** | `macos-26` (`xcode-27` for a 27.x `xcode_version`) | `companion-ios-simulator-app` (zipped `.app`) | iOS Simulator only |
 
 Each job runs: root `yarn install` → `yarn workspace @ci/fe-web build` (PWA disabled via
 the `VITE_DISABLE_PWA` env) → mobile `yarn install` → `cap sync` → native build
 (`gradlew assembleDebug` / `xcodebuild -sdk iphonesimulator`) → `upload-artifact`.
 
-The **Android** job adds two steps the iOS job has no equivalent for. Right after
+The **Android** job adds steps the iOS job has no equivalent for. Right after
 `assembleDebug` it runs `node scripts/check-android-16kb.mjs` on the debug APK, which
 fails the job if any `arm64-v8a` or `x86_64` library is not 16 KB page-size compatible
-(Play's rule for apps that target Android 15+; see `DELIVERY.md`, the edge-to-edge and
-16 KB item), before anything is uploaded. Then it runs
+(ELF alignment, RELRO placement and zip offsets; Play's rule for apps that target
+Android 15+, see `DELIVERY.md`, the edge-to-edge and 16 KB item), and the SDK's
+`zipalign -c -P 16 -v 4`, both before anything is uploaded. Then it runs
 `./gradlew testDebugUnitTest --continue`, the same 100 JVM
 tests as `make test-android`. It is nearly free — the JDK, the SDK and the Gradle
 cache are already warm from the build above — and on a red run it uploads the HTML
@@ -205,41 +206,42 @@ xcrun simctl launch booted com.companionintelligence.app
 ## Store releases (`.github/workflows/mobile-release.yml`)
 
 `mobile-build.yml` above is the **credential-free** lane — unsigned artifacts, no secrets.
-`mobile-release.yml` is the **only** store lane: a signed `.ipa` to TestFlight and a
-signed `.aab` to Play's internal track.
+`mobile-release.yml` is the **only** store lane: TestFlight and Play's internal track.
+**Every dispatch is a dry run unless it says `-f dry_run=false`.**
 
 ```bash
-# Rehearsal: build + sign + validate, submit nothing. Dispatch on a BRANCH.
-gh workflow run mobile-release.yml --ref main -f dry_run=true -f platform=android
+# Build only: an .aab signed with a throwaway key, kept as an artifact. No signing or store secret reaches it.
+gh workflow run mobile-release.yml --ref main -f platform=android
 
-# The real thing — tag the commit you want, then push the tag.
-git tag -a android-v1.0.0 -m "Android 1.0.0"
-git push origin android-v1.0.0
+# Rehearsal: signed with the upload key. Nothing reaches Play.
+gh workflow run mobile-release.yml --ref main -f platform=android -f sign=true
+
+# The real thing: tag the commit, then dispatch on the tag. Uploads to the internal track.
+git tag -a android-v2026.12.1 -m "Android 2026.12.1" && git push origin android-v2026.12.1
+gh workflow run mobile-release.yml --ref android-v2026.12.1 -f platform=android -f dry_run=false
 ```
 
-Tag prefixes pick the lane: `ios-v*` (TestFlight), `android-v*` (Play internal),
-`mobile-release-v*` (both). A tag **push** always submits. A manual dispatch
-honours `dry_run` even if `--ref` points at a tag.
+A tag push runs nothing; an `ios-v*`, `android-v*` or `mobile-release-v*` tag only names
+the version, and `-f platform` picks the lanes. Production is promoted by hand in the Play
+Console. A dry run never calls Play: any commit there spends the version code and, by
+default, cancels a change that is in review. The upload of a real run does the same, so
+check the Console for a change in review first. The iOS side is in the
+[iOS README](../ios/README.md#store-releases-githubworkflowsmobile-releaseyml).
 
 > GitHub only exposes a `workflow_dispatch` workflow that exists on the default branch,
 > so a copy living only on a feature branch answers
 > `HTTP 404: workflow not found on the default branch` — even with `--ref`. Both mobile
 > workflows are on `main` today; this matters only when editing them on a branch.
 
-**Always do a `dry_run: true` run first.** Both stores permanently consume a build number
-on upload, so a failed submission *after* a successful one still costs you that number.
-The dry run exercises the whole chain — keychain import, archive, export, and
-`altool --validate-app`, which catches most rejections (missing icons, bad entitlements,
-a build number already used) — and stops short of submitting.
+A lane with none of its signing secrets still builds, signed with a throwaway key that Play
+would refuse, names the artifact `companion-android-aab-THROWAWAY-SIGNED-…` and uploads
+nothing. A lane with only some of them fails the first job of a run that would sign.
 
-Each platform **skips rather than fails** when its secrets are missing, so you can wire up
-one store before the other.
-
-The Android lane reads the `.aab` it has just built with `node scripts/check-android-16kb.mjs`
-and fails before the artifact upload and before anything reaches Play if a 64-bit native
-library is not 16 KB page-size compatible (ELF `p_align` below `0x4000`). A bundle is
-checked on its ELF alignment only, because Play cuts the installable APKs from it; the
-zip-offset half of the rule runs on the debug APK in `mobile-build.yml`.
+The Android lane checks the `.aab` it has just built, and fails before the artifact upload
+and before anything reaches Play if it isn't 16 KB page-size compatible:
+`node scripts/check-android-16kb.mjs` reads every 64-bit native library (ELF `p_align` of at
+least `0x4000`, and RELRO placement), and `bundletool dump config` must show that the
+bundle asks Play for 16 KB zip alignment (`PAGE_ALIGNMENT_16K`).
 
 ### Required secrets
 
@@ -254,7 +256,6 @@ zip-offset half of the rule runs on the debug APK in `mobile-build.yml`.
 | `IOS_PROVISIONING_PROFILE_BASE64` | base64 of the App Store `.mobileprovision` for `com.companionintelligence.app` |
 | `IOS_EXTENSION_PROVISIONING_PROFILE_BASE64` | base64 of the App Store `.mobileprovision` for `com.companionintelligence.app.SafariWebExtension` |
 | `IOS_WIDGETS_PROVISIONING_PROFILE_BASE64` | base64 of the App Store `.mobileprovision` for `com.companionintelligence.app.CompanionWidgets`. This profile and the app's both need the App Groups capability for `group.com.companionintelligence.memory.widgets` |
-| `CI_BROWSER_EXTENSION_DEPLOY_KEY` | read-only SSH deploy key for the private `CI-Browser-Extension` repo, so the archive can build the Safari extension from its pinned source |
 | `ANDROID_KEYSTORE_BASE64` | base64 of the upload `.jks` |
 | `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | keystore credentials |
 | `PLAY_SERVICE_ACCOUNT_JSON` | Play service account with *Release to testing tracks* |
@@ -267,11 +268,10 @@ prompt.
 `versionCode` / `versionName` in `build.gradle` and `MARKETING_VERSION` /
 `CURRENT_PROJECT_VERSION` in the Xcode project are **local-dev fallbacks only**. The
 release workflow resolves one version per run and hands identical numbers to both stores:
-the marketing version comes from the `version_name` dispatch input, falling back to a
-`mobile-release-v*` tag ref and then to `0.1.0`; the build number comes from
-`github.run_number` (monotonic per workflow, which is exactly the "never repeats, always
-increases" rule both stores enforce). Don't hand-bump the literals expecting them to
-reach a store.
+the marketing version comes from the `version_name` dispatch input, falling back to an
+`ios-v*` / `android-v*` / `mobile-release-v*` tag suffix and then to `0.1.0`; the build
+number is the minutes since 2026-01-01 UTC, so it always increases, as both stores
+require. Don't hand-bump the literals expecting them to reach a store.
 
 ### Local release builds
 

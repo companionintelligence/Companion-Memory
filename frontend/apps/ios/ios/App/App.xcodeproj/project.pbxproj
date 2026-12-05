@@ -37,6 +37,7 @@
 		A1B2C3D400000000000000D2 /* CompanionAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000000000000D1 /* CompanionAPI.swift */; };
 		A1B2C3D400000000000000E2 /* CompanionAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000000000000E1 /* CompanionAppIntents.swift */; };
 		A1B2C3D400000000000000F2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000000000000F1 /* PrivacyInfo.xcprivacy */; };
+		A1B2C3D400000000000000F4 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000000000000F3 /* PrivacyInfo.xcprivacy */; };
 		A1B2C3D4000000000000A102 /* KeychainHardening.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000000000000A101 /* KeychainHardening.swift */; };
 		A1B2C3D4000000000000A202 /* MainViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000000000000A201 /* MainViewController.swift */; };
 		A2B3C4D50000000000000005 /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2B3C4D50000000000000001 /* SafariWebExtensionHandler.swift */; };
@@ -127,6 +128,7 @@
 		A1B2C3D400000000000000D1 /* CompanionAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionAPI.swift; sourceTree = "<group>"; };
 		A1B2C3D400000000000000E1 /* CompanionAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionAppIntents.swift; sourceTree = "<group>"; };
 		A1B2C3D400000000000000F1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A1B2C3D400000000000000F3 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		A1B2C3D4000000000000A101 /* KeychainHardening.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainHardening.swift; sourceTree = "<group>"; };
 		A1B2C3D4000000000000A201 /* MainViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewController.swift; sourceTree = "<group>"; };
 		A28A8A2180EC92EA8160113A /* LocalLLMModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LocalLLMModels.swift; sourceTree = "<group>"; };
@@ -182,6 +184,7 @@
 				6236DBEFFDEF8367F2C0C752 /* MemoryWidgets.swift */,
 				A29C28DE6F6515C2117FF7D2 /* Info.plist */,
 				D1917F25404D46D183F2C5BD /* MemoryWidgets.entitlements */,
+				A1B2C3D400000000000000F3 /* PrivacyInfo.xcprivacy */,
 			);
 			name = CompanionWidgets;
 			path = MemoryWidgets;
@@ -412,6 +415,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1B2C3D400000000000000F4 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

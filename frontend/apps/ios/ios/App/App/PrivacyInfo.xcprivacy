@@ -7,12 +7,19 @@
   1. NSPrivacyAccessedAPITypes — "required-reason" APIs the app's own code and the
      bundled Capacitor plugins call. These MUST be declared with an approved reason
      code or the build is rejected at upload with an automated email.
-       • UserDefaults (CA92.1): Capacitor core + @capacitor/app / status-bar /
-         splash-screen / local-notifications read/write the app's OWN UserDefaults.
+       • UserDefaults (CA92.1): the app's own code, Capacitor core and @capacitor/app /
+         status-bar / splash-screen / local-notifications read/write the app's OWN
+         UserDefaults.
+       • UserDefaults (1C8F.1): the local-hub plugin hands the widgets' queued actions
+         back through the App Group's UserDefaults, shared with CompanionWidgets.
        • File timestamp (C617.1): WKWebView local asset serving and file access
          inside the app container read file modification times.
-       • Disk space (E174.1): WKWebView cache/file writes check available space.
-     (System boot time is NOT used by first-party code or the wired plugins — omitted.)
+       • Disk space (E174.1): WKWebView cache/file writes and the on-device model
+         download check available space.
+       • System boot time (35F9.1): the on-device model engine times generations and
+         timeouts with ProcessInfo.systemUptime; only elapsed time is reported.
+     The widgets are an executable of their own, and the local-hub and app-lock plugins
+     build as frameworks (use_frameworks!), so each of those carries its own manifest.
 
   2. NSPrivacyCollectedDataTypes — data the DEVELOPER collects. Companion is a client
      for the user's OWN self-hosted CI-Server: captured content is transmitted only to
@@ -169,6 +176,7 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>CA92.1</string>
+				<string>1C8F.1</string>
 			</array>
 		</dict>
 		<dict>
@@ -185,6 +193,14 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>E174.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
 			</array>
 		</dict>
 	</array>

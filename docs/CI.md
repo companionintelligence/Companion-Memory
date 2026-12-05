@@ -85,12 +85,15 @@ images (`publish.yml`), the GitHub Release, Memory Desktop
 (`desktop-release.yml`), the phone apps (`mobile-release.yml` once for iOS and
 once for Android, then `testflight-distribute.yml` for the iOS testers) and,
 last, a check of every platform. It runs the same workflows you can still
-dispatch one at a time. iOS and Android are separate steps, so an iOS build
-reaches TestFlight testers even when the Play upload fails. Memory Desktop runs
-as a dispatched run of its own, linked from the release run's summary, which
-waits for it: its Windows lane signs with the `production` Environment's Azure
-secrets, and a called workflow's jobs did not receive them (v2026.11.19 shipped
-Windows from a second run for that reason).
+dispatch one at a time. It is a dry run unless dispatched with
+`-f dry_run=false`: a dry run only checks the tag, `xcode_version`, the test runs
+and the phone decision and, when the phones are to be built, that their iOS runner
+has that Xcode. A release looks there too, before it publishes anything. iOS and
+Android are separate steps, so an iOS build reaches TestFlight testers even when
+the Play upload fails. Memory Desktop runs as a dispatched run of its own, linked
+from the release run's summary, which waits for it: its Windows lane signs with
+the `production` Environment's Azure secrets, and a called workflow's jobs did
+not receive them (v2026.11.19 shipped Windows from a second run for that reason).
 
 **Tags the run makes.** The first job creates `desktop-v<version>` at the
 tagged commit, and the last phone step creates `mobile-v<version>`. GitHub
@@ -115,7 +118,7 @@ gh workflow run product-safety.yml --repo companionintelligence/CI-Server --ref 
 gh workflow run desktop-build.yml --repo companionintelligence/CI-Server --ref main
 # 2. Tag that commit, then run the release on the tag.
 git tag v2026.11.17 <sha> && git push origin v2026.11.17
-gh workflow run release.yml --repo companionintelligence/CI-Server --ref v2026.11.17
+gh workflow run release.yml --repo companionintelligence/CI-Server --ref v2026.11.17 -f dry_run=false
 ```
 
 Its first job reads the required list from `GATED_WORKFLOWS`, looks for those
@@ -164,11 +167,13 @@ private repository; locally `gh` can. It exits 1 when a place is behind and 3
 when the script itself fails, so the workflow's check job fails on a crash
 instead of reporting an empty table.
 
-**A lane without its signing secrets shows as skipped.** The macOS and Windows
-desktop jobs and the iOS and Android phone jobs used to run, skip every step
-and report success. A `signing` job (desktop) and the `version` job (phones)
-now check the secrets first; a lane with none of its secrets is skipped at the
-job level, and a half-configured lane fails the run.
+**A lane without its signing secrets still builds.** Memory Desktop builds
+macOS and Windows unsigned and leaves them out of the Release. The phone lanes
+build an unsigned iOS archive and an Android bundle signed with a throwaway
+key, keep both as artifacts of the run and upload nothing, so the TestFlight
+step is skipped. A `signing` job (desktop) and the `version` job (phones)
+decide this first, from whether each secret is set; a half-configured lane
+fails a run that would sign.
 
 ### `pr-gate.yml` is gone — the repo is fully manual again (2026-09-17)
 
@@ -192,8 +197,8 @@ inputs, so gating them costs one extra manual step after tagging rather than
 losing the release path: `git push origin <tag>` no longer submits anything by
 itself.
 
-- `mobile-release.yml`: `gh workflow run mobile-release.yml --ref <tag> -f dry_run=false -f platform=ios` (or `android` / `both`). `dry_run` defaults `true` on a bare dispatch — validates without releasing.
-- `desktop-release.yml`: `gh workflow run desktop-release.yml --ref <tag>`. No `dry_run` concept — dispatching it always builds, signs and publishes, the same as the tag push used to.
+- `mobile-release.yml`: `gh workflow run mobile-release.yml --ref <tag> -f dry_run=false -f platform=ios` (or `android` / `both`). `dry_run` defaults `true` on a bare dispatch: it builds and uploads nothing, and signs only with `-f sign=true`.
+- `desktop-release.yml`: `gh workflow run desktop-release.yml --ref <tag> -f dry_run=false`. `dry_run` defaults `true`: it builds all three platforms and publishes nothing, and signs only with `-f sign=true`.
 
 **This repo now has thirteen workflow files, and all thirteen are
 `workflow_dispatch`-only.** Re-derive that rather than trusting this sentence —
@@ -237,12 +242,12 @@ section below the second `---`; this is what a trigger alone doesn't tell you):
 |---|---|
 | `codeql.yml` | Added in [#2261](https://github.com/companionintelligence/CI-Server/pull/2261) as push/PR/cron; that failed every run because this private repo has no GitHub Code Security (`SARIF` upload 403). Dispatch with `gh workflow run codeql.yml --ref <branch>`. Restore PR/push only after Code Security is enabled. |
 | `benchmark-unit.yml` | Runs `pytest`, then a pinned `ruff==0.16.1` `check` + `format --check` — the pin matches what the root `uv.lock` resolves, so this lane and `ci.yml`'s `python` lane agree on what a violation is. |
-| `mobile-release.yml` | Signed TestFlight / Play internal lane. See the dispatch command above — `dry_run` defaults `true`. The Android lane reads the built `.aab` with `scripts/check-android-16kb.mjs` (Play's 16 KB page-size rule: every `arm64-v8a` / `x86_64` library needs ELF `p_align` of at least `0x4000`) straight after `bundleRelease`, so a failure stops the lane before the artifact upload and before Play sees a version code. Locally: `node scripts/check-android-16kb.mjs <file.aab>`. |
+| `mobile-release.yml` | TestFlight / Play internal lane. `dry_run` defaults `true` (see the dispatch command above): the run builds, stores the artifacts and uploads nothing. `sign=true` also signs, and validates the iOS build with App Store Connect; `dry_run=false` signs and uploads. Without signing secrets it builds an `UNSIGNED` iOS `.xcarchive` and a `THROWAWAY-SIGNED` `.aab`. `xcode_version` picks the Xcode (default 26.6; 27.x runs on the `xcode-27` label); from April 2027 App Store Connect takes only iOS 27 SDK builds. The Android lane checks the built `.aab` with `scripts/check-android-16kb.mjs` (Play's 16 KB page-size rule: ELF `p_align` of at least `0x4000` and RELRO placement in every `arm64-v8a` / `x86_64` library) and checks that its bundle config asks for 16 KB zip alignment, straight after `bundleRelease`, so a failure stops the lane before the artifact upload and before Play sees a version code. Locally: `node scripts/check-android-16kb.mjs <file.aab>`. A direct run doesn't give testers the iOS build: dispatch `testflight-distribute.yml` with its build number (`release.yml` does that itself). Production on Play and App Store review stay manual. |
 | `testflight-distribute.yml` | Dispatch with an uploaded iOS build number to wait for App Store Connect processing and add that build to existing internal TestFlight groups; external groups are left untouched. |
-| `desktop-release.yml` | **Gated by a test gate inside the workflow since 2026-09-07**, independent of today's change: its first job `verify-desktop-build-passed` refuses to build or publish unless a successful `desktop-build.yml` run exists for the same commit SHA (that is the only place `cargo test` runs). So the order is `gh workflow run desktop-build.yml --ref <branch>`, wait for green, *then* dispatch `desktop-release.yml` on the tag. Emergency bypass is `skip_test_gate=true` plus a non-blank `bypass_reason`. Signed macOS/Windows lanes still skip (not fail) until their signing secrets are provisioned — see that workflow's header comment. |
+| `desktop-release.yml` | A dry run unless `dry_run=false`. **Gated by a test gate inside the workflow since 2026-09-07**: a releasing run's first job `verify-desktop-build-passed` refuses to build or publish unless a successful `desktop-build.yml` run exists for the same commit SHA (that is the only place `cargo test` runs). So the order is `gh workflow run desktop-build.yml --ref <branch>`, wait for green, *then* dispatch `desktop-release.yml` on the tag. Emergency bypass is `skip_test_gate=true` plus a non-blank `bypass_reason`. Without its signing secrets, macOS or Windows builds unsigned and a release leaves it out. The macOS job prints the Developer ID certificate's issuer and warns unless it is Apple's G2 authority (the previous one expires on 2027-02-01). Windows is signed in a separate `windows-sign` job, the only one that is handed the Azure values and has `id-token: write`. The `signing` check, on every run, and `update-feed`, for the production feed, use the `production` Environment too. See that workflow's header comment. |
 | `consent-path-gate.yml` | The merge gate for the federated-ask consent path. `gh workflow run "Consent path gate" --ref <branch>`. Ships dispatch-only on purpose - see [`asks-system-guide.md` §7.3](asks-system-guide.md). |
-| `mobile-build.yml` | Debug APK + iOS Simulator `.app`. The Android job checks the APK against Play's 16 KB page-size rule with `scripts/check-android-16kb.mjs` (ELF `p_align` and 16 KiB zip offsets of every `arm64-v8a` / `x86_64` library) straight after `assembleDebug` and before anything is uploaded. Then it also runs the Android JVM unit tests (`./gradlew testDebugUnitTest` — `:app` plus the three `:ci-capacitor-*` plugin modules; Robolectric, no emulator), and uploads the HTML/XML reports as `android-unit-test-reports` on failure only. Locally: `make test-android`, and `node scripts/check-android-16kb.mjs <file.apk>`. |
-| `desktop-build.yml` | Unsigned dmg/deb/rpm/AppImage/msi — the desktop local-orchestrator app (`frontend/apps/desktop`). Each host-native matrix entry also runs `cargo test` before bundling (skipped for `x86_64-apple-darwin`, the one cross-compiled entry — `macos-latest` is arm64), uploading the captured log on failure only. This workflow is `desktop-release.yml`'s test gate — deleting or permanently `if:`-disabling that test step turns the desktop release gate into a rubber stamp. Locally: `make test-desktop`. |
+| `mobile-build.yml` | Debug APK + iOS Simulator `.app`, the latter with the Safari extension built from the pinned public source (`frontend/apps/ios/safari-extension.env`) and the `xcode_version` Xcode. The Android job checks the APK against Play's 16 KB page-size rule with `scripts/check-android-16kb.mjs` (ELF `p_align`, RELRO and 16 KiB zip offsets of every `arm64-v8a` / `x86_64` library) and with the SDK's `zipalign -c -P 16 -v 4`, straight after `assembleDebug` and before anything is uploaded. Then it also runs the Android JVM unit tests (`./gradlew testDebugUnitTest` — `:app` plus the three `:ci-capacitor-*` plugin modules; Robolectric, no emulator), and uploads the HTML/XML reports as `android-unit-test-reports` on failure only. Locally: `make test-android`, and `node scripts/check-android-16kb.mjs <file.apk>`. |
+| `desktop-build.yml` | Unsigned dmg/deb/rpm/AppImage/msi — the desktop local-orchestrator app (`frontend/apps/desktop`). Each host-native matrix entry also runs `cargo test` before bundling (skipped for `x86_64-apple-darwin`, the one cross-compiled entry — `macos-latest` is arm64), uploading the captured log on failure only. This workflow is `desktop-release.yml`'s test gate — deleting or permanently `if:`-disabling that test step turns the desktop release gate into a rubber stamp. `-f arm=true` adds experimental Linux ARM64 (deb, rpm) and Windows ARM64 (nsis) legs; they aren't released, and their failure leaves the run green. Locally: `make test-desktop`. |
 | `desktop-e2e.yml` | Playwright against the desktop appliance: published images, empty database, no seeded account (`tests/desktop`). The deliberate opposite of `e2e.yml` (locally built, migrated, seeded), so neither substitutes for the other. A release gate to dispatch before a `v*` tag, not a merge gate. |
 | `product-safety.yml` | Restore, erasure and delivery checks that need real services: a Docker restore drill that brings a database record, an uploaded file and the master key back in disposable projects (`make test-recovery-docker`), and the account-erasure, reminder-delivery, recovery-code and memory-compaction suites against a throwaway Postgres (`make test-db`, which fails instead of skipping). `gh workflow run product-safety.yml --ref <branch>`. A **required** release gate: `publish.yml` lists it, so a release needs a successful run at its commit. |
 

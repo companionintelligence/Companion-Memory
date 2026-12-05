@@ -17,6 +17,8 @@ Pod::Spec.new do |s|
   s.author = 'Lifescope Inc.'
   s.source = { :git => 'https://github.com/companionintelligence/CI-Server.git' }
   s.source_files = 'ios/Sources/**/*.{swift,h,m,c,cc,mm,cpp}'
+  # The framework's privacy manifest, in a bundle of its own as CocoaPods recommends.
+  s.resource_bundles = { 'CiCapacitorAppLockPrivacy' => ['ios/PrivacyInfo.xcprivacy'] }
   s.ios.deployment_target = '15.0'
   s.dependency 'Capacitor'
   # LocalAuthentication and UIKit are system frameworks, linked by their imports.
