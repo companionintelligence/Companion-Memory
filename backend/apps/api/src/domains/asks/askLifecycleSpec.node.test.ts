@@ -1,4 +1,4 @@
-// spec/asks/index.md
+// spec/asks/index.md, "Terminal ask states are absorbing and answering can expire"
 // Story: Ask state machine and terminal states / Terminal ask states are absorbing and answering can expire
 
 // Runs under the backend's jest, like every other `*.test.ts` here. Through `node:test` it passed
