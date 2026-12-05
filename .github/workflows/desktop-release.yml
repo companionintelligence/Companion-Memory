@@ -910,9 +910,10 @@ jobs:
             frontend/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           if-no-files-found: error
 
-  # Signs the installers with Azure Artifact Signing. Only a run that signs creates this job, so
-  # only it enters the `production` Environment and can mint the OIDC token Azure trusts. It runs
-  # no build and checks nothing out.
+  # Signs the installers with Azure Artifact Signing. Only a run that signs creates this job. It is
+  # the only job that is handed the Azure values and has id-token: write, which mints the OIDC token
+  # Azure trusts; the `signing` check and a production `update-feed` use the `production`
+  # Environment too. It runs no build and checks nothing out.
   windows-sign:
     name: Windows (signed)
     needs: [verify-desktop-build-passed, version, signing, windows]

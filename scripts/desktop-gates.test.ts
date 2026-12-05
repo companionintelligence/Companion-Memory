@@ -179,7 +179,16 @@ test('only windows-sign, which a run that signs Windows creates, can reach Azure
   assert.ok(!(sign.steps ?? []).some((s) => s.uses?.startsWith('actions/checkout@')));
   for (const [name, found] of Object.entries(desktop.jobs)) {
     assert.equal(found.permissions?.['id-token'], name === 'windows-sign' ? 'write' : undefined, name);
+    if (name !== 'windows-sign') {
+      // Another job may ask whether an Azure value is set, never for the value.
+      assert.doesNotMatch(JSON.stringify(found), /secrets\.AZURE_\w+\b(?! != '')/, name);
+    }
   }
+
+  // It isn't alone in the `production` Environment: the signing check and a production feed
+  // upload use it too.
+  assert.equal(job('signing').environment, 'production');
+  assert.equal(job('update-feed').environment, '${{ needs.version.outputs.update_feed }}');
 });
 
 test('every artifact is named by attempt and downloaded by exact name', () => {
