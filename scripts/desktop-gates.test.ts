@@ -232,6 +232,14 @@ test('a Release and the update feed need dry_run=false, and a signed platform mu
   assert.match(String(job('update-feed').if), /needs\.update-manifest\.result == 'success'/);
 });
 
+test('a cancelled run runs neither the release job nor update-manifest', () => {
+  for (const name of ['release', 'update-manifest']) {
+    const condition = String(job(name).if);
+    assert.match(condition, /^!cancelled\(\) && /, name);
+    assert.doesNotMatch(condition, /always\(\)/, name);
+  }
+});
+
 // ── The shell ───────────────────────────────────────────────────────────────────────────────
 
 function sandbox(t: TestContext) {

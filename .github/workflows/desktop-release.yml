@@ -1167,28 +1167,26 @@ jobs:
     # A platform this run signs (the `signing` job's outputs) must not have
     # failed, at build, signing or notarization. One it doesn't sign builds
     # unsigned and is never downloaded here, so its failure doesn't hold the
-    # release. `always()` is what lets this job run when windows-sign is
-    # skipped. A cancelled run reports 'cancelled', which is likewise not
-    # 'failure'. That is deliberate: a cancel is an operator action, not a
-    # broken build.
+    # release. `!cancelled()` is what lets this job run when windows-sign is
+    # skipped, and a cancelled run doesn't run it.
     #
     # `signing` must have succeeded: when it fails (a half-configured lane),
     # macOS and Windows are skipped as its dependents, and without this clause
     # the release would go out with Linux alone.
     #
-    # The test gate is asserted HERE too, not merely inherited: `always()`
-    # makes this job run even when everything it needs was skipped, so the
-    # only thing standing between a failed gate and a published release is an
-    # explicit clause. (`success` covers both gate outcomes that are allowed
-    # to proceed — a green desktop-build.yml run was found, or the documented
-    # skip_test_gate bypass exited 0 after printing its warning.) So is `live`:
-    # only a run dispatched with dry_run=false publishes.
+    # The test gate is asserted HERE too, not merely inherited: under
+    # `!cancelled()` this job can run when a job it needs failed or was
+    # skipped, so the only thing standing between a failed gate and a published
+    # release is an explicit clause. (`success` covers both gate outcomes that
+    # are allowed to proceed — a green desktop-build.yml run was found, or the
+    # documented skip_test_gate bypass exited 0 after printing its warning.) So
+    # is `live`: only a run dispatched with dry_run=false publishes.
     #
     # Production feed only. A dev run's installers follow dl-dev and trust only
     # the dev key, so they never go on the public desktop-v<version> Release
     # (see the update_feed input).
     if: >-
-      always()
+      !cancelled()
       && needs.verify-desktop-build-passed.result == 'success'
       && needs.verify-desktop-build-passed.outputs.live == 'true'
       && needs.signing.result == 'success'
@@ -1362,7 +1360,7 @@ jobs:
     # release job), so after the same build gate the release job applies.
     needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, release]
     if: >-
-      always()
+      !cancelled()
       && needs.verify-desktop-build-passed.outputs.live == 'true'
       && (
         needs.release.result == 'success'
