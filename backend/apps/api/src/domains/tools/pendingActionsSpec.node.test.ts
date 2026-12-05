@@ -1,4 +1,4 @@
-// spec/tools/index.md
+// spec/tools/index.md, "Approved actions execute at most once"
 // Story: Tool execution requires owner approval and runs at most once / Approved actions execute at most once
 
 // Runs under the backend's jest, like every other `*.test.ts` here. Through `node:test` it passed
