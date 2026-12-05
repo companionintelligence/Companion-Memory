@@ -193,8 +193,9 @@ How a personal archive becomes rows in `ci.*`, and how to work on that safely.
 - [operations/mail-attachments.md](operations/mail-attachments.md) — how Gmail and Outlook
   attachments are saved as files, the 25 MiB limit, retries, and what reprocessing does for
   messages imported earlier.
-- [CI.md](CI.md) — **running CI for this repo.** Every workflow is gated to
-  `workflow_dispatch`; this is how to dispatch one and how to run the same checks locally.
+- [CI.md](CI.md) — **running CI for this repo.** Every workflow but the free
+  `spec-check.yml` is gated to `workflow_dispatch`; this is how to dispatch one and how to
+  run the same checks locally.
   Generated from `CI-Local-CICD` — do not hand-edit.
 
 ## Runbooks (operator procedures)

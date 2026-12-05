@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -10,6 +11,7 @@ import {
   validateDepcheckRatchet,
 } from './check-depcheck-ratchet.mjs';
 import {
+  FREE_SELF_TRIGGERED_WORKFLOWS,
   checkGatedWorkflowsInvariant,
   checkMarkdownLinks,
   checkWorkflowReferences,
@@ -79,6 +81,47 @@ test('docs-check catches broken markdown links and non-existent workflow referen
 
   const gatedProblems = checkGatedWorkflowsInvariant(ROOT);
   assert.deepEqual(gatedProblems, []);
+});
+
+test('only the free spec check may trigger itself, and only on standard runners', () => {
+  assert.deepEqual([...FREE_SELF_TRIGGERED_WORKFLOWS], ['spec-check.yml']);
+  const root = mkdtempSync(join(tmpdir(), 'gated-workflows-'));
+  try {
+    const dir = join(root, '.github/workflows');
+    mkdirSync(dir, { recursive: true });
+    const workflow = (on: string, runner: string) =>
+      [
+        'name: x',
+        'on:',
+        on,
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  check:',
+        `    runs-on: ${runner}`,
+        '    steps:',
+        '      - run: true',
+        '',
+      ].join('\n');
+    const selfTriggered = '  workflow_dispatch:\n  pull_request:\n  push:\n    branches: ["main"]';
+
+    writeFileSync(join(dir, 'spec-check.yml'), workflow(selfTriggered, 'ubuntu-24.04'));
+    writeFileSync(join(dir, 'manual.yml'), workflow('  workflow_dispatch:', 'macos-15'));
+    assert.deepEqual(checkGatedWorkflowsInvariant(root), []);
+
+    writeFileSync(join(dir, 'other.yml'), workflow(selfTriggered, 'ubuntu-24.04'));
+    const otherProblems = checkGatedWorkflowsInvariant(root);
+    assert.equal(otherProblems.length, 1);
+    assert.match(otherProblems[0], /other\.yml has an active self-trigger/);
+    rmSync(join(dir, 'other.yml'));
+
+    writeFileSync(join(dir, 'spec-check.yml'), workflow(selfTriggered, 'ubuntu-24.04-arm-4core'));
+    const runnerProblems = checkGatedWorkflowsInvariant(root);
+    assert.equal(runnerProblems.length, 1);
+    assert.match(runnerProblems[0], /spec-check\.yml triggers itself.*names ubuntu-24\.04-arm-4core/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('@ci/be-api package.json separates test:unit and fail-loud test:integration (CI_REQUIRE_DB=1)', () => {

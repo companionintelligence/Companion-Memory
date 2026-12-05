@@ -133,8 +133,21 @@ export function checkWorkflowReferences(
 }
 
 /**
+ * Workflows allowed to trigger themselves. This repository is public, and GitHub
+ * does not bill standard GitHub-hosted runners for public repositories, so each
+ * one may trigger itself only while every job runs on such a runner. The owner
+ * chose this on 2026-12-05: automatic triggers only where they are free.
+ */
+export const FREE_SELF_TRIGGERED_WORKFLOWS = new Set(['spec-check.yml']);
+
+/** Standard GitHub-hosted Linux runner labels: free for public repositories. */
+const STANDARD_RUNNER = /^ubuntu-(latest|\d{2}\.04)$/;
+
+/**
  * Verify that all `.github/workflows/*.yml` files respect the manual-dispatch
- * gating invariant documented in `CLAUDE.md` and `docs/CI.md`.
+ * gating invariant documented in `CLAUDE.md` and `docs/CI.md`: only the
+ * workflows in FREE_SELF_TRIGGERED_WORKFLOWS may trigger themselves, and only
+ * on standard GitHub-hosted runners.
  *
  * @param {string} rootDir
  * @returns {string[]}
@@ -159,10 +172,22 @@ export function checkGatedWorkflowsInvariant(rootDir) {
       .filter((line) => !line.trimStart().startsWith('#'))
       .join('\n');
 
-    if (selfTriggerLine.test(uncommentedLines)) {
+    if (!selfTriggerLine.test(uncommentedLines)) continue;
+    if (!FREE_SELF_TRIGGERED_WORKFLOWS.has(file)) {
       problems.push(
         `.github/workflows/${file} has an active self-trigger (pull_request/push/schedule), ` +
-          `contradicting CLAUDE.md and docs/CI.md ('all workflows are workflow_dispatch-only').`,
+          `contradicting CLAUDE.md and docs/CI.md (only ${[...FREE_SELF_TRIGGERED_WORKFLOWS].join(', ')} ` +
+          `may trigger itself; every other workflow is workflow_dispatch-only).`,
+      );
+      continue;
+    }
+    const runners = [...content.matchAll(/^[ \t]+runs-on:[ \t]*(\S+)[ \t]*$/gm)].map((m) => m[1]);
+    const billable = runners.filter((label) => !STANDARD_RUNNER.test(label));
+    if (runners.length === 0 || billable.length > 0) {
+      const found = runners.length === 0 ? 'is missing' : `names ${billable.join(', ')}`;
+      problems.push(
+        `.github/workflows/${file} triggers itself, which is allowed only on standard GitHub-hosted ` +
+          `runners (free for public repositories), but its runs-on ${found}.`,
       );
     }
   }
