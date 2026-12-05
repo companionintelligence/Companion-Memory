@@ -312,6 +312,17 @@ test('uploads happen only on the plan, after the artifact is stored', () => {
   }
 });
 
+test('neither iOS job keeps its token in a checkout', () => {
+  for (const file of ['mobile-build.yml', MOBILE]) {
+    const checkouts = (job(file, 'ios').steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
+    // The app and the pinned Safari extension.
+    assert.equal(checkouts.length, 2, file);
+    for (const s of checkouts) {
+      assert.equal(s.with?.['persist-credentials'], false, `${file}: ${s.name}`);
+    }
+  }
+});
+
 test('no workflow calls the retired altool --upload-app', () => {
   for (const name of readdirSync(join(ROOT, '.github', 'workflows'))) {
     const text = readFileSync(join(ROOT, '.github', 'workflows', name), 'utf8');

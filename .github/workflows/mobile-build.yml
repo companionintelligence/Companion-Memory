@@ -186,8 +186,11 @@ jobs:
           fi
           xcodebuild -version
 
+      # No later step runs git or gh with the job's token, so the checkout doesn't keep it.
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Node.js + Corepack (Yarn 4)
         uses: actions/setup-node@v7
