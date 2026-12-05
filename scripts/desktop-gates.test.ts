@@ -385,6 +385,28 @@ test('the certificate import hands signing-identity.sh no key material', (t) => 
   assert.equal(existsSync(join(dir, 'temp', 'dist.p12')), false);
 });
 
+test('only security import is handed the macOS certificate password, as its argument', (t) => {
+  const dir = sandbox(t);
+  mkdirSync(join(dir, 'repo', 'scripts', 'release'), { recursive: true });
+  // Every stand-in notes whether the password is in its environment.
+  const look = `env | grep -q 'stand-in-password' && echo "$0" >> "$RUNNER_TEMP/saw"`;
+  writeFileSync(join(dir, 'repo', 'scripts', 'release', 'signing-identity.sh'), `${look}\nexit 0\n`);
+  stub(dir, 'security', `${look}\necho "$*" >> "$RUNNER_TEMP/security"`);
+  stub(dir, 'uuidgen', `${look}\necho 0000`);
+  stub(dir, 'base64', `${look}\nexec /usr/bin/base64 "$@"`);
+  const result = runStep(dir, step('macos', 'Import signing certificate').run, {
+    CERT_B64: Buffer.from('p12').toString('base64'),
+    CERT_PASSWORD: 'stand-in-password',
+    GITHUB_WORKSPACE: join(dir, 'repo'),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(dir, 'temp', 'saw')), false);
+  assert.match(
+    readFileSync(join(dir, 'temp', 'security'), 'utf8'),
+    /^import \S+ -k \S+ -P stand-in-password /m,
+  );
+});
+
 test('windows-sign refuses a download without both installers', (t) => {
   const dir = sandbox(t);
   const script = step('windows-sign', 'Check the installers').run;

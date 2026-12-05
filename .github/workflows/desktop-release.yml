@@ -686,6 +686,9 @@ jobs:
           CERT_PASSWORD: ${{ needs.signing.outputs.macos == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
         run: |
           set -euo pipefail
+          # Held unexported from here, so only security import is handed it, as its argument.
+          p12_password="$CERT_PASSWORD"
+          unset CERT_PASSWORD
           KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
           echo "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
@@ -693,9 +696,9 @@ jobs:
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" \
+          security import "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" -P "$p12_password" \
             -T /usr/bin/codesign -T /usr/bin/security
-          unset CERT_PASSWORD
+          unset p12_password
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
           security list-keychain -d user -s "$KEYCHAIN" login.keychain-db

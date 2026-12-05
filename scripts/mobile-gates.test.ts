@@ -505,6 +505,28 @@ test('provisioning profile and team names are masked before the log can show the
   );
 });
 
+test('only security import is handed the iOS certificate password, as its argument', (t) => {
+  const dir = sandbox(t);
+  mkdirSync(join(dir, 'scripts', 'release'), { recursive: true });
+  // Every stand-in notes whether the password is in its environment.
+  const look = `env | grep -q 'stand-in-password' && echo "$0" >> "$RUNNER_TEMP/saw"`;
+  writeFileSync(join(dir, 'scripts', 'release', 'signing-identity.sh'), `${look}\nexit 0\n`);
+  stub(dir, 'security', `${look}\necho "$*" >> "$RUNNER_TEMP/security"`);
+  stub(dir, 'uuidgen', `${look}\necho 0000`);
+  stub(dir, 'base64', `${look}\nexec /usr/bin/base64 "$@"`);
+  const result = runStep(dir, step(MOBILE, 'ios', 'Import signing certificate').run ?? '', {
+    CERT_B64: Buffer.from('p12').toString('base64'),
+    CERT_PASSWORD: 'stand-in-password',
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(existsSync(join(dir, 'temp', 'saw')), false);
+  assert.match(
+    readFileSync(join(dir, 'temp', 'security'), 'utf8'),
+    /^import \S+ -k \S+ -P stand-in-password /m,
+  );
+  assert.equal(existsSync(join(dir, 'temp', 'dist.p12')), false);
+});
+
 test('the archive signs only on a signing run, with a per-target profile', (t) => {
   const dir = sandbox(t);
   stub(dir, 'xcodebuild', 'printf "%s\\n" "$@" > "$RUNNER_TEMP/args"');
