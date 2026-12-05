@@ -154,6 +154,15 @@ test('a half-configured lane fails the plan and names what is missing', () => {
     /TestFlight credentials are half-configured\. Missing: APPSTORE_KEY_ID/,
   );
 
+  // Store secrets without any signing secret are a partial set too.
+  const storeOnly = gates({
+    dryRun: 'true',
+    sign: 'true',
+    platform: 'android',
+    has: { PLAY_SERVICE_ACCOUNT_JSON: true },
+  });
+  assert.match(storeOnly.errors.join('\n'), /Android signing is half-configured\. Missing: ANDROID_/);
+
   // Not signing, so nothing is checked.
   assert.deepEqual(gates({ dryRun: 'true', has: { IOS_DIST_CERT_PASSWORD: true } }).errors, []);
 });
