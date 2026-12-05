@@ -592,3 +592,22 @@ test('mobile-build.yml builds iOS with the Xcode it is asked for, and only 26.x 
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /::error::This runner has no/);
 });
+
+test('a missing Xcode exits 1 in both iOS lanes, whether or not ls finds another', (t) => {
+  const dir = sandbox(t);
+  for (const file of ['mobile-build.yml', MOBILE]) {
+    const script = step(file, 'ios', 'Check the selected Xcode').run ?? '';
+    const check = (ls: string) => {
+      stub(dir, 'ls', ls);
+      const result = runStep(dir, script, { XCODE_VERSION: '26.6', DEVELOPER_DIR: join(dir, 'none') });
+      assert.equal(result.status, 1, `${file}: ${result.stdout}${result.stderr}`);
+      assert.match(result.stdout, /::error::This runner has no/);
+
+      return result.stdout;
+    };
+
+    // GNU ls (Linux) exits 2 when nothing matches its operand, BSD ls (macOS) exits 1.
+    check('echo "ls: cannot access: No such file or directory" >&2; exit 2');
+    assert.match(check('echo /Applications/Xcode_26.5.app'), /^\/Applications\/Xcode_26\.5\.app$/m);
+  }
+});

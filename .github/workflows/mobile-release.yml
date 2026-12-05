@@ -404,7 +404,7 @@ jobs:
           set -euo pipefail
           if [[ ! -d "$DEVELOPER_DIR" ]]; then
             echo "::error::This runner has no ${DEVELOPER_DIR%/Contents/Developer}. It has:"
-            ls -d /Applications/Xcode*.app
+            ls -d /Applications/Xcode*.app || true
             exit 1
           fi
           xcodebuild -version
