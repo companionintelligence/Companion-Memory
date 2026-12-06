@@ -229,3 +229,721 @@ covers = [
 requires = ["node", "storybook", "chromium"]
 target = "MEM-6"
 notes = "The stories exist. Add a play function per interaction and turn the a11y test from todo to error. Peer-supplied text must never render in the app's own voice."
+
+[[spec]]
+id = "household-tenancy-isolation"
+title = "Household accounts stay separate"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/memory/services/**",
+  "backend/apps/api/src/common/persistence/refuseForeignLinks.ts",
+  "backend/apps/api/src/common/context/**",
+  "backend/apps/api/src/domains/graphql/utils/entityOwnerScope.ts",
+  "backend/apps/api/src/domains/search-next/services/SearchService.ts",
+  "backend/apps/api/src/domains/search-next/taggableEntityOwnership.ts",
+]
+notes = "Generate several accounts with overlapping people, places, messages and tags, then run reads, searches, merges and link writes as one account: every row returned or changed must belong to the caller, and a write that names another account's row is refused, not applied. One appliance keeps every household account in one database, and only a standing grant may disclose across that line."
+
+[[spec]]
+id = "credential-authority"
+title = "API keys and Portal tokens get only the authority they carry"
+kind = "algorithm"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/common/guards/apiKeyScopeEnforcement.ts",
+  "backend/apps/api/src/common/guards/historyScope.ts",
+  "backend/apps/api/src/common/guards/ApiKeyGuard.ts",
+  "backend/apps/api/src/common/guards/JwtOrApiKeyAuthGuard.ts",
+  "backend/apps/api/src/common/guards/JwtOrPortalAuthGuard.ts",
+  "backend/apps/api/src/common/guards/KeyMintAuthGuard.ts",
+  "backend/apps/api/src/common/guards/PortalTokenVerifier.ts",
+  "backend/apps/api/src/common/guards/portalBearer.ts",
+  "backend/apps/api/src/common/guards/bearerToken.ts",
+  "backend/apps/api/src/common/guards/guardRequest.ts",
+  "backend/apps/api/src/common/decorators/ApiKeyCapability.ts",
+  "backend/apps/api/src/common/decorators/RequireScopes.ts",
+  "backend/apps/api/src/domains/auth/services/ApiKeyService.ts",
+  "backend/apps/api/src/domains/auth/services/ApiKeyStrategy.ts",
+  "backend/apps/api/src/domains/auth/entities/ApiKeyEntity.ts",
+  "backend/apps/api/src/domains/auth/controllers/ApiKeyController.ts",
+  "backend/apps/api/src/domains/auth/services/PortalTokenService.ts",
+  "backend/apps/api/src/domains/auth/services/PortalRegistrationService.ts",
+  "backend/apps/api/src/domains/auth/controllers/PortalRegistrationController.ts",
+  "backend/apps/api/src/domains/auth/entities/PortalRegistration*.ts",
+  "backend/apps/api/src/domains/auth/PortalAuthModule.ts",
+  "backend/apps/api/src/domains/auth/utils/applianceAudience.ts",
+  "backend/apps/api/src/domains/auth/utils/captureKeyRequest.ts",
+  "backend/apps/api/src/domains/mcp/services/McpToolService.ts",
+  "backend/apps/api/src/domains/mcp/services/McpServerService.ts",
+  "backend/apps/api/src/domains/mcp/services/McpExecutorService.ts",
+  "backend/apps/api/src/domains/mcp/controllers/McpController.ts",
+]
+notes = "Property over credential kind, scopes, capability, audience and route: a scoped key reaches only routes that declare scopes and only when it holds every scope they declare, a key with no scopes is not limited by scope, read never writes, only full deletes, and a Portal token gets only what its client kind and audience allow. Every key, device, app and MCP tool call passes through this decision."
+
+[[spec]]
+id = "session-lifecycle"
+title = "Sign-in sessions rotate, end and reset cleanly"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/auth/services/AuthService.ts",
+  "backend/apps/api/src/domains/auth/services/JwtStrategy.ts",
+  "backend/apps/api/src/domains/auth/services/AccountRecoveryService.ts",
+  "backend/apps/api/src/domains/auth/services/LoginThrottleService.ts",
+  "backend/apps/api/src/domains/auth/services/CsrfService.ts",
+  "backend/apps/api/src/domains/auth/guards/CsrfGuard.ts",
+  "backend/apps/api/src/domains/auth/controllers/SessionController.ts",
+  "backend/apps/api/src/domains/auth/controllers/AccountRecoveryController.ts",
+  "backend/apps/api/src/domains/auth/controllers/AccountController.ts",
+  "backend/apps/api/src/domains/auth/entities/SessionEntity.ts",
+  "backend/apps/api/src/domains/auth/entities/AccountRecoveryCodeEntity.ts",
+  "backend/apps/api/src/domains/auth/utils/authCookies.ts",
+  "backend/apps/api/src/domains/auth/utils/passwordPolicy.ts",
+  "backend/apps/api/src/domains/live-changes/**",
+  "backend/apps/api/src/common/guards/JwtAuthGuard.ts",
+]
+notes = "Model sign-in, rotation with its grace period, sign-out, password change, sign-out everywhere and recovery: a token issued at or before a credentials reset is refused, a used recovery code never works again, a rotated-out token works only inside the grace period, and after a password change only the requesting session is left. Sessions are how every browser and app stays signed in, so these rules decide who can act as the account."
+
+[[spec]]
+id = "tool-call-gate"
+title = "Assistant tool calls are run, queued or refused by one rule"
+kind = "algorithm"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/packages/tool-core/src/policy/toolGate.ts",
+  "backend/packages/tool-core/src/policy/dispatchPolicy.ts",
+  "backend/packages/tool-core/src/registry/ToolRegistry.ts",
+  "backend/apps/api/src/domains/tools/services/PendingActionService.ts",
+]
+notes = "Property over capability, tier, the intent's privacy flags, the owner's trust setting, the caller and whether the call follows a lookup: a refusal is never turned into a queued call, on a device a delete, a send or a call that cannot run there is queued, the trust setting can only turn run into queue, and an installed app's delete or send always waits. This rule decides what the assistant does without asking, and a tool with an owner is listed and run only for that owner."
+
+[[spec]]
+id = "account-deletion-lifecycle"
+title = "Account deletion ends access at once and removes the data on schedule"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/user/services/AccountPurgeService.ts",
+  "backend/apps/api/src/domains/user/services/accountGrantRevoker.ts",
+  "backend/apps/api/src/domains/user/services/UserService.ts",
+  "backend/apps/api/src/domains/user/cron/**",
+  "backend/apps/api/src/domains/auth/controllers/AccountController.ts",
+  "backend/apps/api/src/domains/privacy/services/DataDeletionService.ts",
+  "backend/apps/api/src/domains/privacy/controllers/PrivacyController.ts",
+  "backend/apps/api/src/domains/privacy/controllers/ConnectionPrivacyController.ts",
+]
+notes = "Model the deletion request, the grace period, provider grant revocation with bounded retries, the hourly purge under a per-account lock, crashes between batches and a second instance: nothing signs in as the account after the request, at most one run holds an account, a purged account owns no rows, objects or grants, and other accounts never change. The last live admin cannot leave while other live accounts remain unless they name a successor."
+
+[[spec]]
+id = "deletion-plan-rules"
+title = "The purge plan deletes what belongs to the account and nothing else"
+kind = "algorithm"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/user/purge/**",
+  "backend/apps/api/src/domains/privacy/dataDeletionPlan.ts",
+  "backend/apps/api/src/common/persistence/recordSources.ts",
+]
+notes = "Generate schemas with cascading, set-null and blocking references to users, self references and attribution columns such as created_by: every table that references users is in the plan, attribution is cleared rather than deleted, children go before parents, the users table is never deleted through a reference to itself, and a plan for one connection deletes only rows that arrived through it alone. The plan is built from the live catalog, so every new table changes what a purge does."
+
+[[spec]]
+id = "ask-grant-lifecycle"
+title = "Consent grants are append-only and end cleanly"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/asks/services/GrantService.ts",
+  "backend/apps/api/src/domains/asks/services/HouseholdTierService.ts",
+  "backend/apps/api/src/domains/asks/entities/AskGrantEntity.ts",
+  "backend/apps/api/src/domains/asks/entities/HouseholdTierEntity.ts",
+  "backend/apps/api/src/domains/graphql/resolvers/AskResolver.ts",
+]
+notes = "Model create, supersede, revoke, revoke all for a peer link and account deletion: grant rows are only appended or closed, each supersede chain has at most one open grant, revoking twice equals revoking once, and a closed grant never authorizes a disclosure. Grants are the standing consent behind every automatic answer to an ask."
+
+[[spec]]
+id = "record-deletion"
+title = "Forgetting or deleting a record removes it and only what depends on it"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/tools/tools/ForgetKnowledgeTool.ts",
+  "backend/apps/api/src/domains/memory/services/*Purge.ts",
+  "backend/apps/api/src/domains/memory/cron/StoredObjectDeletionSweepCron.ts",
+]
+notes = "Generate two accounts with shared files, merged duplicates and parent items, then forget in archive and delete mode with failures injected between purge steps and in the object store: the other account and the account's own person survive, a file still used by an unnamed record is kept and listed, a refused archive writes nothing, and a failed call names every record already purged. Delete mode cannot be undone, and stored bytes go only after the rows that name them, with an hourly sweep retrying failed deletes."
+
+[[spec]]
+id = "shared-search-consent"
+title = "A shared saved search shows a reader no more than the owner allowed"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/asks/services/SharedSearchConsentService.ts",
+  "backend/apps/api/src/domains/asks/searchCeiling.ts",
+  "backend/apps/api/src/domains/files/services/SavedSearchService.ts",
+  "backend/apps/api/src/domains/files/entities/SavedSearchEntity.ts",
+  "backend/apps/api/src/domains/graphql/resolvers/SavedSearchResolver.ts",
+  "backend/apps/api/src/domains/graphql/resolvers/SearchResolver.ts",
+]
+notes = "Model share, share again, the owner raising or lowering the ceiling, a signed-in reader's first use and revocation: the rung applied is the narrowest of the minted and live ceilings, a rotated link admits nobody, a revoked reader stays refused, and a reader sees only the owner's rows. A link outlives the moment it was shared, so the owner's later choices must keep applying."
+
+[[spec]]
+id = "ask-answer-composition"
+title = "An answer to an ask reads only the responder's data and stays inside every ceiling"
+kind = "algorithm"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/asks/services/AskExecutorService.ts",
+  "backend/apps/api/src/domains/asks/services/AskAnswerService.ts",
+  "backend/apps/api/src/domains/asks/services/AskBroadcastService.ts",
+  "backend/apps/api/src/domains/asks/services/AskRateLimitService.ts",
+  "backend/apps/api/src/domains/asks/disclosure.ts",
+  "backend/apps/api/src/domains/asks/askGrammar.ts",
+  "backend/apps/api/src/domains/asks/askInput.ts",
+]
+notes = "Generate several owners' data, hostile question text, every query type and bursts of asks: every reference in an answer belongs to the responder, a yes-no, count or attribute answer carries no items, the disclosed rung never exceeds any ceiling, a capped match set is never shown as exact, and a second answer for one ask is refused. The limits hold too: 20 asks a minute per asker, 100 disclosures a day per owner and asker, and broadcasts to 2 to 25 people."
+
+[[spec]]
+id = "external-identity-linking"
+title = "Portal and Hub sign-ins map to exactly one local account"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/auth/controllers/OidcController.ts",
+  "backend/apps/api/src/domains/auth/services/OidcNativeCodeService.ts",
+  "backend/apps/api/src/domains/auth/services/FederatedIdentityService.ts",
+  "backend/apps/api/src/domains/auth/entities/FederatedIdentityEntity.ts",
+  "backend/apps/api/src/domains/auth/services/HubForwardAuthBridgeService.ts",
+  "backend/apps/api/src/domains/auth/utils/spentHubAssertions.ts",
+  "backend/apps/api/src/domains/auth/utils/companionLink.ts",
+  "backend/apps/api/src/common/crypto/hub-forward-auth.ts",
+  "backend/apps/api/src/common/guards/HubForwardAuthGuard.ts",
+]
+notes = "Model OIDC state and PKCE, native one-time codes, the one-time email link and Hub assertions: each issuer and subject maps to at most one account, a callback with the wrong state is refused, a native code works once within two minutes, a Hub assertion mints a session at most once, and a full spent-assertion store refuses new sign-ins. An account already bound to one Portal identity is never adopted by a second, and an email link needs an address the issuer verified and the account proved."
+
+[[spec]]
+id = "peer-signed-exchange"
+title = "Requests between appliances are signed, fresh and expected"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/peers/httpSignature.ts",
+  "backend/apps/api/src/domains/peers/peerRequest.ts",
+  "backend/apps/api/src/domains/peers/protocol.ts",
+  "backend/apps/api/src/domains/peers/urlPolicy.ts",
+  "backend/apps/api/src/domains/peers/availability.ts",
+  "backend/apps/api/src/domains/peers/*KeyId.ts",
+  "backend/apps/api/src/domains/peers/ed25519*.ts",
+  "backend/apps/api/src/domains/peers/localPubProfile.ts",
+  "backend/apps/api/src/domains/peers/controllers/**",
+  "backend/apps/api/src/domains/peers/cron/**",
+  "backend/apps/api/src/domains/peers/services/PeerAsk*.ts",
+  "backend/apps/api/src/domains/peers/services/OutboundAskService.ts",
+  "backend/apps/api/src/domains/peers/services/PeerExchangeClient.ts",
+  "backend/apps/api/src/domains/peers/services/PeerSignatureService.ts",
+  "backend/apps/api/src/domains/peers/services/PeerRateLimitService.ts",
+  "backend/apps/api/src/domains/peers/services/PeerDirectoryService.ts",
+  "backend/apps/api/src/domains/peers/services/LocalPubDiscoveryService.ts",
+  "backend/apps/api/src/domains/graphql/resolvers/LocalPubPeerResolver.ts",
+]
+notes = "Model two or more appliances over a network that delays, drops, replays and alters requests: a request is acted on only if its signature covers the method, target and body digest, it falls inside the time window and its nonce is new, and an answer is accepted only for an ask this appliance sent over an active link. Outbound requests go only to addresses the URL policy allows, and a revoked link neither sends nor receives."
+
+[[spec]]
+id = "disclosure-history"
+title = "Every disclosure to another person leaves a record the owner can read"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/asks/services/AskAuditService.ts",
+  "backend/apps/api/src/domains/asks/entities/AskAuditEntity.ts",
+  "backend/apps/api/src/domains/asks/auditSaid.ts",
+  "backend/apps/api/src/domains/asks/consentReceipt.ts",
+  "backend/apps/api/src/domains/asks/disclosureSummary.ts",
+]
+notes = "Check that each ended ask, each answer sent to or received from a peer and each shared-search read writes a history row, that an answer and its row commit together, that the recorded amount is never below what was shared, and that a read past the cap says it was cut short. Rows are never edited, and a row's digest and consent receipt change when any recorded field changes."
+
+[[spec]]
+id = "account-export-import"
+title = "Export and import move one account's data and nothing else"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/portability/**",
+  "backend/apps/api/src/domains/auth/controllers/AccountDataController.ts",
+]
+notes = "Generate two accounts with rows and stored objects, then export one and import into itself and into the other: an export holds only the account's own data and none of the access tables, and an import needs the email typed again, replaces only the importing account's rows, refuses an archive that links to another account's row, and gives a new key to any object the account did not already own. A failed import leaves the account's rows and stored objects as they were."
+
+[[spec]]
+id = "stored-file-access"
+title = "Stored files reach only their owner, through short-lived links"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/files/services/FileService.ts",
+  "backend/apps/api/src/domains/files/services/downloadResponse.ts",
+  "backend/apps/api/src/domains/files/controllers/FilesController.ts",
+  "backend/apps/api/src/domains/files/controllers/BulkFilesController.ts",
+  "infrastructure/gateway/nginx.conf",
+]
+notes = "Generate two accounts with live and deleted files, malformed keys, signed links of various ages and types such as HTML, SVG and PDF: bytes are read for an account only when it owns a file row with that key (appliance jobs excepted), a malformed key is refused before any lookup, an expired link is refused, and any type outside the inline-safe list is served as a download. Stored files come from uploads, mail and synced services, so none may run as a page on the app's own address."
+
+[[spec]]
+id = "appliance-backup-restore"
+title = "Backups are whole and restores are checked first"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "scripts/backup/*.sh",
+  "scripts/backup/*.py",
+]
+notes = "Model each backup step with a possible failure, then verify, restore and the retention sweep: a published snapshot is complete and includes the field encryption key, a failed backup restarts the services and publishes nothing, a restore changes nothing until every archive verifies and the target is named twice, and retention removes only older snapshots of the same project. A backup is the way back after a lost disk or a failed upgrade."
+
+[[spec]]
+id = "secrets-at-rest"
+title = "Stored secrets are encrypted and read back unchanged"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/common/crypto/field-encryption.ts",
+  "backend/apps/api/src/domains/mcp-client/services/McpSecretCodec.ts",
+  "backend/apps/api/src/domains/connections/entities/**",
+  "backend/apps/api/src/domains/connections/services/ProviderKeyService.ts",
+  "backend/apps/api/src/domains/peers/entities/PeerIdentityKeyEntity.ts",
+  "backend/apps/api/src/domains/peers/services/PeerIdentityService.ts",
+]
+notes = "Property over the codec and every column holding provider tokens, provider keys, peer private keys and outside MCP server secrets: decrypt after encrypt returns the value, a changed IV, tag or ciphertext is refused, a value written under one key is refused under another, and no such column ever holds plaintext. These columns hold the credentials for every connected service."
+
+[[spec]]
+id = "device-pairing-tokens"
+title = "Pairing gives a device only what the owner approved"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/auth/services/ConnectCodeService.ts",
+  "backend/apps/api/src/domains/auth/services/ConnectService.ts",
+  "backend/apps/api/src/domains/auth/controllers/ConnectController.ts",
+  "backend/apps/api/src/domains/auth/guards/ConnectRequestAuthGuard.ts",
+  "backend/apps/api/src/domains/auth/entities/ConnectCodeEntity.ts",
+  "backend/apps/api/src/domains/auth/utils/deviceAccessToken.ts",
+  "backend/apps/api/src/domains/auth/utils/connectConsentPage.ts",
+  "backend/apps/api/src/domains/auth/utils/serviceAccountToken.ts",
+  "backend/apps/api/src/common/crypto/connect-request-auth.ts",
+  "frontend/apps/desktop/src-tauri/src/device_key.rs",
+]
+notes = "Model pairing requests, owner approval or denial, code redemption (twice, late and concurrent), key rotation and device access tokens: one code yields at most one key, no key exists without approval, key scopes equal the app's scopes and never widen on rotation, and minting with a device access token is refused. Connect codes expire within a minute, and the desktop app's device key stays out of the web page."
+
+[[spec]]
+id = "device-credential-custody"
+title = "The phone keeps its device key native and its capture store encrypted"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "frontend/packages/capacitor-local-hub/android/src/main/java/com/companionintelligence/localhub/CompanionSecureStore.kt",
+  "frontend/packages/capacitor-local-hub/android/src/main/java/com/companionintelligence/localhub/DeviceAccessTokens.kt",
+  "frontend/packages/capacitor-local-hub/android/src/main/java/com/companionintelligence/localhub/OutboxDatabaseKey.kt",
+  "frontend/packages/capacitor-local-hub/android/src/main/java/com/companionintelligence/localhub/KeystoreTransience.kt",
+  "frontend/packages/capacitor-local-hub/ios/Sources/LocalHubPlugin/CompanionSecureStore.swift",
+  "frontend/packages/capacitor-local-hub/ios/Sources/LocalHubPlugin/DeviceAccessToken.swift",
+]
+notes = "Model the stored key and its address, the wrapped store key and key store health: the page never receives the device key, only access tokens that last five minutes, a token is minted only at the stored address, a changed address drops the key, and on Android a busy key store is retried while a lost store key is reported and never replaced by an empty store. The device key is a long-lived credential, so page scripts must never hold it."
+
+[[spec]]
+id = "appliance-ownership-admin"
+title = "The first account becomes admin, and live accounts always have a live admin"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/common/guards/ApplianceAdminGuard.ts",
+  "backend/apps/api/src/common/guards/AdminOnlyGuard.ts",
+  "backend/apps/api/src/domains/user/services/UserService.ts",
+  "backend/apps/api/src/domains/auth/services/SignupCodeService.ts",
+  "backend/apps/api/src/domains/auth/controllers/SignupCodeController.ts",
+  "backend/apps/api/src/domains/auth/controllers/SignupController.ts",
+  "backend/apps/api/src/domains/auth/entities/SignupCodeEntity.ts",
+  "backend/apps/api/src/domains/auth/utils/signupConfirmPage.ts",
+  "backend/apps/api/src/domains/maintenance/services/IngestResetService.ts",
+  "backend/apps/api/src/domains/maintenance/controllers/MaintenanceController.ts",
+]
+notes = "Model first sign-up, sign-up with codes (including concurrent redemptions), code withdrawal, deletion with the successor rule, admin routes and ingest reset: each code admits at most one account, a failed sign-up leaves its code unused, live accounts always have a live admin, a non-admin passes the admin guard only while the appliance has no live account, and ingest reset refuses while another account has data. These rules decide who controls the whole appliance."
+
+[[spec]]
+id = "provider-connection-signin"
+title = "Connecting an outside service binds its grant to the right connection once"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/connections/controllers/ConnectionsController.ts",
+  "backend/apps/api/src/domains/connections/controllers/ProvidersController.ts",
+  "backend/apps/api/src/domains/connections/services/CloudOAuthProxyService.ts",
+  "backend/apps/api/src/domains/connections/clients/BaseOAuth2Client.ts",
+  "backend/apps/api/src/domains/connections/utils/callbackUrls.ts",
+]
+notes = "Model connection start, the provider callback, Portal completion with a matching or different account id, repeated completion, refresh, disconnect and the Portal switch: a completion never changes another account's connection, there is at most one active connection per account, provider and outside account, and the stored outside id is the Portal's whenever the Portal brokered the grant. New sign-ins through the Portal stop while its switch is off, while refresh and revoke of earlier connections keep working."
+
+[[spec]]
+id = "peer-link-lifecycle"
+title = "Peer links end for good and take their grants with them"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/peers/services/PeerLinkService.ts",
+  "backend/apps/api/src/domains/peers/services/PeerInviteService.ts",
+  "backend/apps/api/src/domains/peers/services/PeerIdentityService.ts",
+  "backend/apps/api/src/domains/peers/services/PeerNoticeService.ts",
+  "backend/apps/api/src/domains/peers/entities/**",
+  "backend/apps/api/src/domains/peers/inviteCode.ts",
+  "backend/apps/api/src/domains/peers/safetyCode.ts",
+  "backend/apps/api/src/domains/peers/identityProof.ts",
+  "backend/apps/api/src/domains/peers/keyNotices.ts",
+  "backend/apps/api/src/domains/graphql/resolvers/PeerLinkResolver.ts",
+  "backend/apps/api/src/domains/graphql/resolvers/PeerInviteResolver.ts",
+]
+notes = "Model invite, redeem, add, edit, revoke, add again, key change notices and a concurrent edit and revoke: revoked_at never clears once set, adding again makes a new link, revoke closes every grant on the link, issuer and subject are both set or both empty, an edit never changes whether a link is live, and a peer's tier is never household. Inbound asks match only active links."
+
+[[spec]]
+id = "mcp-client-tool-pinning"
+title = "Tools from outside MCP servers run only as approved"
+kind = "algorithm"
+tool = "property"
+status = "planned"
+covers = ["backend/apps/api/src/domains/mcp-client/**"]
+notes = "Generate tool descriptors and approvals, then reorder keys and arrays and change prose or capability fields: key order never changes a digest, the offered set is the approved tools whose schema digest matches and whose description digest matches or was never pinned, and an unpinned approval is pinned at the next connect to the description stored before it. Only an admin adds, changes, enables or approves an outside server, and a server that runs a local command starts only for an admin's account."
+
+[[spec]]
+id = "outbound-egress-switches"
+title = "Outbound traffic follows the privacy switches"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/common/outbound/**",
+  "backend/apps/api/src/domains/privacy/services/OutboundPolicyService.ts",
+  "backend/apps/api/src/domains/privacy/controllers/OutboundPolicyController.ts",
+  "backend/apps/api/src/domains/pipeline/outboundHolds.ts",
+  "backend/apps/api/src/domains/embed/services/UnfurlService.ts",
+  "backend/apps/api/src/domains/geocode/services/GeocodeService.ts",
+  "backend/apps/api/src/domains/geocode/listeners/GeocodeBatchListener.ts",
+  "backend/apps/api/src/domains/connections/services/CloudOAuthProxyService.ts",
+  "backend/apps/api/src/domains/connections/controllers/ProvidersController.ts",
+  "backend/apps/api/src/common/telemetry/**",
+  "backend/apps/api/src/common/controllers/TelemetryConfigController.ts",
+  "backend/apps/api/src/instrument.ts",
+  "backend/packages/telemetry/src/**",
+  "frontend/apps/web/src/lib/telemetry*.ts",
+]
+notes = "Property over switch states, operator locks, toggles by admins and others, outbound attempts and crash events: while a switch is off its path sends nothing (refresh and revoke of existing Portal connections excepted), an admin turning a switch off is always accepted, a locked switch cannot be turned on, and a scrubbed crash report holds no secret, address or message text."
+
+[[spec]]
+id = "model-endpoint-egress"
+title = "Prompts go only to the model endpoints an admin or the operator set"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/llm/services/LlmEndpointService.ts",
+  "backend/apps/api/src/domains/llm/services/llmEndpointShared.ts",
+  "backend/apps/api/src/domains/llm/controllers/LlmEndpointController.ts",
+]
+notes = "Property over endpoint settings from the environment and from Settings, admin and other callers, filled and empty key fields, and model calls from chat, embeddings, summaries and labeling: every call goes to a configured address, only an admin changes the endpoint from the app, no response carries the key, and an empty key field leaves the operator's key out of the saved settings. Prompts carry recalled memory text, so the endpoint decides where personal data goes."
+
+[[spec]]
+id = "sidecar-function-runs"
+title = "Sidecar runs act for one user and one job only"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/python-functions/**",
+  "backend/apps/api/src/domains/auth/runTokenAccess.ts",
+  "backend/apps/api/src/common/sidecar/**",
+  "backend/packages/sidecar-core/src/ci/sidecar/auth.py",
+  "backend/packages/sidecar-core/src/ci/sidecar/runner.py",
+]
+notes = "Model dispatch, run token minting, sidecar queries, callbacks for its own job or another, retries and expiry: a run token reads only its user's data through the listed fields, never passes a mutation, completes or fails only its own job, and never mints another credential. The sidecar accepts work only with the shared secret and at most one well-formed user id per request."
+
+[[spec]]
+id = "messaging-connector"
+title = "The messaging bridge acts only for its owner and takes only its own webhook"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/bluebubbles/**",
+  "backend/apps/api/src/domains/tools/tools/Messaging*.ts",
+]
+notes = "Property over connector state, deliveries with the right, a wrong, an empty or an odd-length secret, admin and other callers, and tool calls from the owner and others: only the right secret on an enabled connector is processed, a wrong secret and a disabled connector get the same not-found answer, only an admin changes, tests or syncs the connector, and synced messages and messaging tools belong to its owner alone. Sending a message leaves the appliance and cannot be undone, so it is always flagged that way."
+
+[[spec]]
+id = "device-replica-sign-out"
+title = "Sign-out asks before dropping captures, then clears the account's device data"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "frontend/apps/web/src/hooks/useAuth.ts",
+  "frontend/apps/web/src/api/powersync/**",
+  "frontend/apps/web/src/components/UnsentCapturesSignOutDialog.tsx",
+  "frontend/apps/web/src/lib/reminderNotifications.ts",
+  "backend/apps/api/src/domains/powersync/**",
+  "infrastructure/powersync/sync-rules.yaml",
+]
+notes = "Model sync, offline capture, sign-out with a drain that succeeds or times out, the discard or stay choice, a replica clear that times out or fails, a second sign-out and sign-in as another account: replica rows always belong to the signed-in account, no outbox row is deleted before the person confirms, and at most one sign-out runs at a time. Sign-out clears the old account's outbox, device reminders and replica."
+
+[[spec]]
+id = "device-local-server-auth"
+title = "The phone's local server answers only the app, on the phone itself"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "frontend/packages/capacitor-local-hub/android/src/main/java/com/companionintelligence/localhub/LocalHubServer.kt",
+  "frontend/packages/capacitor-local-hub/ios/Sources/LocalHubPlugin/LocalHubServer.swift",
+]
+notes = "Property over requests with no token, a token from an earlier launch, a near-miss token, preflights and every route: only the current launch's token, compared in constant time, reaches a route, a preflight returns no data, and the server binds only to loopback. Other apps on the phone can reach loopback, and the Android and iOS servers must answer every generated request the same way."
+
+[[spec]]
+id = "location-tracking"
+title = "Background location runs only when the person and the system allow it"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "frontend/packages/capacitor-local-hub/android/src/main/java/com/companionintelligence/localhub/location/**",
+  "frontend/packages/capacitor-local-hub/ios/Sources/LocalHubPlugin/Location*.swift",
+  "frontend/packages/capacitor-local-hub/ios/Sources/LocalHubPlugin/SignificantLocationMonitor.swift",
+  "frontend/packages/common/src/utils/deviceSources/location.ts",
+  "frontend/apps/web/src/hooks/useLocationTracking.ts",
+]
+notes = "Model the setting, the system grant, motion, geofence exits, refused starts, reboots and incoming fixes: tracking runs only while the setting is on and the grant held, a refused start never reads as running, a lapsed grant gives one notice and no sampling, and on Android GPS runs only while the phone is moving. Run the full model against the Android tracker, and the setting, grant, refused-start and restart parts against the iOS tracker, which uses significant-change events and one geofence."
+
+[[spec]]
+id = "import-path-containment"
+title = "Imports never read or write outside their allowed folders"
+kind = "algorithm"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/import/archive/**",
+  "backend/apps/api/src/domains/import/sources/importRoots.ts",
+  "backend/apps/api/src/domains/import/sources/inboxFolders.ts",
+  "backend/apps/api/src/domains/import/sources/localAcquire.ts",
+  "backend/apps/api/src/domains/import/sources/sanitizeFilename.ts",
+  "backend/apps/api/src/domains/import/sources/sealTree.ts",
+]
+notes = "Generate archive listings with absolute paths, dot-dot segments, symlinks, hard links, nested archives and odd names, plus upload names and import paths: every extracted path stays inside its scratch folder, no link is followed out of it, cleaned names hold no separators or control characters, a path outside the configured roots is refused, and deletion touches only the importer's own inbox. Imports open files that other people and services made."
+
+[[spec]]
+id = "desktop-update-chain"
+title = "The desktop app installs only signed updates, and only after a click"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "frontend/apps/desktop/src-tauri/src/updater/**",
+  "frontend/apps/desktop/src-tauri/src/update_signature.rs",
+  "frontend/apps/desktop/src-tauri/src/installer_signature.rs",
+  "frontend/apps/desktop/src-tauri/src/app_update.rs",
+]
+notes = "Model check, click, valid and invalid signatures, a development key on a production build, hash and publisher mismatches and a failure at each step: nothing is pulled or downloaded without a valid signature from a key for this build's channel, nothing installs without the hash and publisher checks, no step starts without the click, and any failure before install leaves the running version unchanged. The updater replaces the whole app, so it must take only what the signed manifest names."
+
+[[spec]]
+id = "desktop-native-commands"
+title = "Desktop pages reach only the native commands granted to them"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "frontend/apps/desktop/src-tauri/capabilities/*.json",
+  "frontend/apps/desktop/src-tauri/permissions/**",
+  "frontend/apps/desktop/src-tauri/src/main.rs",
+  "frontend/apps/desktop/src-tauri/build.rs",
+  "frontend/apps/desktop/src-tauri/vendor/tauri-plugin-ci-auth/src/**",
+  "frontend/apps/desktop/src-tauri/vendor/tauri-plugin-ci-auth/permissions/**",
+]
+notes = "Property over the capability files, every registered command and page origins: the local stack's page reaches only the commands its capability files list, starting the stack and opening the log folder belong to the bundled start page, any other origin reaches no command, no command returns the device key, and the outside-address command takes only http and https addresses. The desktop shell can act on the computer, so a page must reach no more than it needs."
+
+[[spec]]
+id = "privacy-settings-ui"
+title = "Settings screens that share or remove data ask first and show the real state"
+kind = "ui-flow"
+tool = "bombadil"
+status = "planned"
+covers = [
+  "frontend/apps/web/src/pages/SettingsPage/sections/AccountSection.tsx",
+  "frontend/apps/web/src/pages/SettingsPage/sections/PrivacySection.tsx",
+  "frontend/apps/web/src/pages/SettingsPage/sections/DataPortabilitySection.tsx",
+  "frontend/apps/web/src/pages/SettingsPage/sections/ApiKeysSection.tsx",
+  "frontend/apps/web/src/pages/SettingsPage/sections/RecoveryCodesSection.tsx",
+  "frontend/apps/web/src/pages/SettingsPage/sections/AppLockSection.tsx",
+  "frontend/apps/web/src/pages/SettingsPage/sections/LocationSection.tsx",
+  "frontend/apps/web/src/pages/SettingsPage/sections/InvitesSection.tsx",
+  "frontend/apps/web/src/pages/SettingsPage/sections/McpSection.tsx",
+  "frontend/apps/web/src/pages/ApprovalsPage/**",
+  "frontend/apps/web/src/pages/SharedSearchPage/**",
+]
+notes = "Drive the account, privacy, data portability, API key, recovery code, app lock, location, invite, MCP, approvals and shared-search screens against a stub API that can fail: no delete, revoke, approve or share request goes out before its confirm step with valid input, account deletion asks for the email typed again and a successor while others have accounts, switches show the server's last answer and stay disabled when locked, and a failed request keeps the previous state with an error. These screens are where people decide who can see their data."
+
+[[spec]]
+id = "pipeline-stage-ledger"
+title = "Enrichment work finishes or is quarantined, and reopens when its input changes"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/pipeline/services/**",
+  "backend/apps/api/src/domains/pipeline/entities/**",
+  "backend/apps/api/src/domains/pipeline/listeners/**",
+  "backend/apps/api/src/domains/pipeline/reopens.ts",
+  "backend/apps/api/src/domains/pipeline/schedule.ts",
+  "backend/apps/api/src/domains/pipeline/versions.ts",
+  "backend/apps/api/src/domains/pipeline/constants.ts",
+  "backend/apps/api/src/domains/pipeline/types.ts",
+]
+notes = "Model status per record and stage (pending, running, done, skipped, failed, quarantined), leases, transient and other failures, source changes, version bumps and release by reason: at most one live lease, only non-transient failures count toward the limit, quarantine comes only after it, a released row returns to failed and is due at once, and a source change or version bump reopens a done row. Once transient failures stop, every pending row must end done, skipped or quarantined."
+
+[[spec]]
+id = "job-queue-delivery"
+title = "Queued jobs complete, retry or move to the dead-letter queue"
+kind = "protocol"
+tool = "quint"
+status = "planned"
+covers = ["backend/apps/api/src/domains/events/**"]
+notes = "Model queue policies, sends with and without keys, bulk sends, workers, retries, expiry, crashes and an operator suppressing or turning off a queue: an enqueued job completes, retries within its limit or moves to the dead-letter queue for 30 days, a keyless send that a de-duplicating queue discards is reported, a bulk send to such a queue is refused, and a job is active on at most one worker. A send to a suppressed or turned-off queue, or for an event no queue listens for, enqueues nothing there."
+
+[[spec]]
+id = "import-run-lifecycle"
+title = "Import runs end in a clear state and never lose staged data"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/import/services/**",
+  "backend/apps/api/src/domains/import/stages/**",
+  "backend/apps/api/src/domains/import/listeners/**",
+  "backend/apps/api/src/domains/import/entities/**",
+  "backend/apps/api/src/domains/import/controllers/**",
+  "backend/apps/api/src/domains/import/push/**",
+  "backend/apps/api/src/domains/import/staging/**",
+  "backend/apps/api/src/domains/import/types.ts",
+]
+notes = "Model runs, stages, staged pushes and staged sources through upload, claim, stage start and finish, crash, recovery, push retry, cancel, retire and the purge of expired uploads: run status follows from its stages, one live run holds a path, a pushed row is never pushed again, retiring a run returns a claimed upload to staged, and nothing staged is deleted while a run can still use it. Imports bring in whole personal archives, so every run must end in a state the person can act on."
+
+[[spec]]
+id = "placeholder-secret-boot-guard"
+title = "Production refuses to start with a secret taken from the repository"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = ["backend/apps/api/src/common/committedSecrets.ts"]
+notes = "Property over secret maps with real values, committed placeholders and a variable's own name, under each mode: production refuses and names the secret, development warns and starts, tests are left alone, and freshly minted values always pass. A committed placeholder is public text, so it cannot protect anything."
+
+[[spec]]
+id = "retention-sweeps"
+title = "Cleanup sweeps delete only what is safe to delete"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/agent/services/MemoryCompactionService.ts",
+  "backend/apps/api/src/domains/agent/services/AgentMemoryRetentionService.ts",
+  "backend/apps/api/src/domains/agent/services/AgentMemoryService.ts",
+  "backend/apps/api/src/domains/agent/cron/AgentMemoryRetentionCron.ts",
+  "backend/apps/api/src/domains/agent/cron/MemoryCompactionCron.ts",
+  "backend/apps/api/src/domains/agent/entities/AgentMemoryEntity.ts",
+  "backend/apps/api/src/domains/import/services/ImportRetentionService.ts",
+  "backend/apps/api/src/domains/import/listeners/ImportRetentionCron.ts",
+  "backend/apps/api/src/domains/import/listeners/StagedUploadPurgeCron.ts",
+]
+notes = "Generate memory fragments, import runs with stage states and media locations, and uploads of various ages: a fragment without processed_at is never deleted, processed_at is set only after the graph write commits, a run that can still work or holds media stored nowhere else keeps its payload, and an upload inside its time to live is never purged. Unprocessed fragments held past their limit raise an alert instead of being dropped."
+
+[[spec]]
+id = "app-lock-policy"
+title = "App lock locks when it should and loosens only after unlock"
+kind = "algorithm"
+tool = "property"
+status = "planned"
+covers = [
+  "frontend/packages/capacitor-app-lock/android/src/main/**",
+  "frontend/packages/capacitor-app-lock/ios/Sources/**",
+  "frontend/packages/capacitor-app-lock/src/**",
+]
+notes = "Generate settings and event sequences (launch, pause, resume after a delay, unlock, setting changes) for both platform policies: lock on launch only when on, on resume only once time away reaches a grace other than never, on pause only with the immediate grace, and loosen a setting only after a successful unlock. The Kotlin and Swift policies must agree on every sequence, since the lock guards the app when the phone is in someone else's hands."
+
+[[spec]]
+id = "schema-migration-guards"
+title = "Migrations apply once, in order, and the app starts only on a matching schema"
+kind = "invariant"
+tool = "property"
+status = "planned"
+covers = [
+  "backend/apps/api/bin/check-migration-directives.js",
+  "backend/apps/api/bin/check-migration-versions.js",
+  "backend/apps/api/bin/dbmate.js",
+  "backend/apps/api/bin/ensure-pgboss-schema.js",
+  "backend/apps/api/bin/upgrade-pgboss-schema.js",
+  "backend/apps/api/src/common/persistence/schemaIntegrity.ts",
+  "backend/apps/api/db/postgres/migrations/**",
+]
+notes = "Generate migration sets with versions, comment lines that start like markers and up and down sections, plus applied-version sets: the directive check flags unpaired markers, the version check flags duplicate versions, and unless the operator turns the check off, boot passes only when applied equals shipped and any stack stamp matches. A migration changes every account's data at once."
+
+[[spec]]
+id = "reminder-delivery"
+title = "Reminders are delivered under a lease and give up visibly"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/planning/reminderStatus.ts",
+  "backend/apps/api/src/domains/planning/services/ReminderDispatchService.ts",
+  "backend/apps/api/src/domains/planning/services/ReminderService.ts",
+  "backend/apps/api/src/domains/planning/services/WebPushService.ts",
+  "backend/apps/api/src/domains/planning/services/PushSubscriptionService.ts",
+  "backend/apps/api/src/domains/planning/entities/ReminderEntity.ts",
+  "backend/apps/api/src/domains/planning/listeners/PlanningJobsListener.ts",
+  "backend/apps/api/src/domains/planning/cron/PlanningJobsCron.ts",
+  "backend/apps/api/src/domains/graphql/resolvers/ReminderResolver.ts",
+]
+notes = "Model the states pending, scheduled, delivering, delivered, failed, fired and cancelled, with due time, claim, outcome, worker stop, lease expiry, cancel, user retry and a task or block closing or reopening: a reminder whose task or block is closed, or that is fired, scheduled or cancelled, is never claimed, a slow worker never overwrites a newer outcome, and after five failed attempts a reminder stays failed until the person retries. A due reminder that stays open must end delivered or failed."
+
+[[spec]]
+id = "connection-sync-jobs"
+title = "Each connection syncs one job at a time and every job ends"
+kind = "state-machine"
+tool = "quint"
+status = "planned"
+covers = [
+  "backend/apps/api/src/domains/etl/services/ConnectionSyncJobService.ts",
+  "backend/apps/api/src/domains/etl/listeners/SyncOrchestrator.ts",
+  "backend/apps/api/src/domains/etl/entities/ConnectionSyncJobEntity.ts",
+  "backend/apps/api/src/domains/etl/controllers/SyncNowController.ts",
+  "backend/apps/api/src/domains/etl/types.ts",
+  "backend/apps/api/src/domains/connections/services/ConnectionService.ts",
+  "backend/apps/api/src/domains/connections/controllers/ConnectionsController.ts",
+  "backend/apps/api/src/domains/connections/clients/**",
+  "backend/apps/api/src/domains/graphql/resolvers/ConnectionSyncJobResolver.ts",
+  "backend/apps/api/src/domains/graphql/resolvers/ConnectionResolver.ts",
+]
+notes = "Model scheduling, sync now, concurrent claims, finish, fail, worker crash, transform claims and disconnect: at most one job in progress per connection, the total in progress stays within the cap, a claim succeeds for one caller only, a successful job is transformed at most once, and a job reads and writes only its own account's data. Every claimed job must reach success or failed so the next sync can start."
