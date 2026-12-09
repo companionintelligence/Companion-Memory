@@ -519,7 +519,14 @@ export class SearchResolver {
    * `totalCount` is a real COUNT(*) of the matching located set, so a truncated
    * response can say how much of the map it is showing instead of quietly
    * drawing a partial world.
+   *
+   * A device app's Portal token (the `history` scope) may run it: Companion
+   * Compass draws its pins from it. historyScope.ts holds such a caller to the
+   * same `SearchInput` fields and rules as `search`, so no free text, tags or
+   * people, and `hasLocation: true`.
    */
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => MapPinsType, {
     description:
       'Located events as map markers for the given filters. Events-only and located-only; ' +

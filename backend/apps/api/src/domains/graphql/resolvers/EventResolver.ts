@@ -504,6 +504,10 @@ export class EventResolver {
     return entity ? EventType.toType(entity) : null;
   }
 
+  // A device app's Portal token (the `history` scope) may list the kinds too, for Compass's
+  // Filters page: each is already an event's `eventType`, which that scope may read.
+  @RequireScopes(HISTORY_SCOPE)
+  @RequireCapability(READ_CAPABILITY)
   @Query(() => [String], {
     description: 'Distinct event types ("how things happened") present for the user.',
   })

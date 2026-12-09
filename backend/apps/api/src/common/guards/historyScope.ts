@@ -30,6 +30,9 @@ import {
  * - `search` (only with the inputs {@link HISTORY_GRAPHQL_ARGUMENTS} lists, and `hasLocation:
  *   true`, see {@link historyArgumentRefusal}) and `events` / `event`: events with their time,
  *   place, source and media links, without description, metadata, people, contents or tags;
+ * - `mapPins`: the same located events as `search` finds, held to the same inputs and rules, as
+ *   map markers (a point, a title, the time, kind and place name, all fields of an event above);
+ * - `eventTypes`: the kinds of event the person has, which `events` already shows one at a time;
  * - `activityTimeline`: counts per day, of events only;
  * - `places`, `place`, `placesNear`, `placesContaining`, `knownPlaces`: where places are, their
  *   visit statistics and parents, without free-form properties, tags or relationships;
@@ -41,9 +44,11 @@ import {
 export const HISTORY_GRAPHQL_FIELDS: ReadonlySet<string> = new Set([
   // Root queries. Each resolver method also grants HISTORY_SCOPE with the RequireScopes decorator.
   'Query.search',
+  'Query.mapPins',
   'Query.activityTimeline',
   'Query.events',
   'Query.event',
+  'Query.eventTypes',
   'Query.places',
   'Query.place',
   'Query.placesNear',
@@ -98,6 +103,20 @@ export const HISTORY_GRAPHQL_FIELDS: ReadonlySet<string> = new Set([
   'EventType.mediaSize',
   'EventType.playbackUrl',
   'EventType.playbackContentType',
+
+  // mapPins: a located event as a marker, and how much of the matching set came back.
+  'MapPinsType.pins',
+  'MapPinsType.totalCount',
+  'MapPinsType.truncated',
+  'MapPinType.id',
+  'MapPinType.title',
+  'MapPinType.latitude',
+  'MapPinType.longitude',
+  'MapPinType.startTime',
+  'MapPinType.endTime',
+  'MapPinType.eventType',
+  'MapPinType.locationName',
+  'MapPinType.timeSource',
 
   // activityTimeline.
   'ActivityBucketType.date',
@@ -171,14 +190,19 @@ export const HISTORY_GRAPHQL_FIELDS: ReadonlySet<string> = new Set([
  * they match per day. One value at a time, they would spell out participants, tags and the words
  * of descriptions, none of which the caller may select.
  *
- * So the list names only inputs that match on what the caller may select anyway, and on `search`
- * and `activityTimeline` only those Companion Compass uses (companion-unity's `MemoryHistory.cs`
- * and `CiServerMemories.cs`):
+ * So the list names only inputs that match on what the caller may select anyway, and on `search`,
+ * `mapPins` and `activityTimeline` only those Companion Compass uses (companion-unity's
+ * `MemoryHistory.cs` and `CiServerMemories.cs`):
  * - `search`: located events (`hasLocation`, `includeTypes`, whose values
  *   {@link historyArgumentRefusal} checks) in a box (`bbox`), a time range (`startTime`,
  *   `endTime`) and kinds (`eventTypes`), paged (`first`, `after`) and sorted (`sortBy`,
  *   `sortOrder`); and `places`, which matches the event's location name and its place's name, both
  *   fields the caller may select, so its wildcards reach nothing more;
+ * - `mapPins`: how many pins (`limit`), and a `SearchInput` like `search`'s, held to the same
+ *   fields because the list names an input object's fields, not the query that takes it. Compass
+ *   sets `bbox`, `hasLocation`, `startTime`, `endTime` and `eventTypes`; `mapPins` runs the same
+ *   SQL filters as `search` for `places`, and ignores paging and sorting. Its free text and tags
+ *   (`query`, `semantic`, `prefix`, `tags`) and `people` are refused as on `search`;
  * - `activityTimeline`: a range of days, counting events (`filters.includeTypes`);
  * - every argument of the other root queries, none of which filters on anything the caller may
  *   not select (`places(query:)` matches a place's name).
@@ -200,6 +224,10 @@ export const HISTORY_GRAPHQL_ARGUMENTS: ReadonlySet<string> = new Set([
   'SearchInput.after',
   'SearchInput.sortBy',
   'SearchInput.sortOrder',
+
+  // mapPins: the same SearchInput as search, and how many pins.
+  'Query.mapPins(input:)',
+  'Query.mapPins(limit:)',
 
   // activityTimeline: events counted per day.
   'Query.activityTimeline(start:)',
@@ -364,11 +392,14 @@ const isEventsOnly = (types: unknown): boolean =>
  *
  * - `search` must ask for located things only (`hasLocation: true`), which also keeps its results
  *   to events, and may name no other kind (`includeTypes` left out, or `["event"]`);
+ * - `mapPins` is held to the same, so its `SearchInput` means what it means on `search`. Its
+ *   resolver returns located events whatever it is sent; the rule keeps the request saying so too,
+ *   should the resolver change. Compass already sends `hasLocation: true` and no `includeTypes`;
  * - `activityTimeline` must count events only (`filters.includeTypes: ["event"]`): its default
  *   counts every kind, messages included.
  */
 export function historyArgumentRefusal(fieldName: string, args: Record<string, unknown>): string | null {
-  if (fieldName === 'search') {
+  if (fieldName === 'search' || fieldName === 'mapPins') {
     const input = (args.input ?? {}) as { hasLocation?: unknown; includeTypes?: unknown };
 
     if (input.hasLocation !== true) {
