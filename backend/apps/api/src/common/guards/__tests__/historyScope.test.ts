@@ -12,6 +12,7 @@ import {
   type GraphQLInputType,
   type GraphQLSchema,
   getVariableValues,
+  GraphQLError,
   isInputObjectType,
   isObjectType,
   Kind,
@@ -21,6 +22,7 @@ import {
 } from 'graphql';
 
 import { HISTORY_SCOPE, REQUIRE_SCOPES_KEY } from '@ci/common/decorators';
+import { formatError } from '@ci/common/graphql/formatError';
 
 import { type ApiKeyScopedRequest, enforceApiKeyScopes } from '../apiKeyScopeEnforcement';
 import {
@@ -152,8 +154,10 @@ describe('the history scope, against the committed schema', () => {
       [
         'Query.activityTimeline',
         'Query.event',
+        'Query.eventTypes',
         'Query.events',
         'Query.knownPlaces',
+        'Query.mapPins',
         'Query.place',
         'Query.places',
         'Query.placesContaining',
@@ -241,7 +245,7 @@ describe('the history scope, against the committed schema', () => {
     ],
     ['communications', 'query { communications(first: 1) { totalCount } }', 'Query.communications'],
     ['any node by id', 'query { node(id: "x") { id } }', 'Query.node'],
-    ['map pins', 'query { mapPins(input: {}) { totalCount } }', 'Query.mapPins'],
+    ['the sources of events, beside the kinds it may list', 'query { eventSources }', 'Query.eventSources'],
     ['introspection', 'query { __schema { queryType { name } } }', 'Query.__schema'],
   ])('refuses %s', (_label, source, coordinate) => {
     expect(refusalsOf(source)).toContain(coordinate);
@@ -323,10 +327,27 @@ const COMPASS_EVENT_FIELDS =
   'previewUrl mediaUrl mediaContentType mediaWidth mediaHeight';
 
 /**
+ * Compass's pins (`CiServerMemories.PinsQuery` in companion-unity, as of main 5d68ccf): the located
+ * events in a box, in a time range and of the kinds the Filters page picked.
+ */
+const COMPASS_PINS = `query CompanionCompassPins($bbox: [Float!]!, $startTime: String, $endTime: String, $eventTypes: [String!], $pinLimit: Int!) {
+  memories: mapPins(input: { bbox: $bbox, hasLocation: true, startTime: $startTime, endTime: $endTime, eventTypes: $eventTypes }, limit: $pinLimit) {
+    pins { id title latitude longitude startTime endTime eventType locationName timeSource }
+    totalCount
+    truncated
+  }
+}`;
+
+/** The Filters page's list of kinds (`MemoryHistory.EventTypesQuery` in companion-unity). */
+const COMPASS_EVENT_TYPES = 'query CompanionCompassEventTypes { eventTypes }';
+
+/**
  * Compass's own requests to Memory, document and variables, as companion-unity's main (6661f9f)
- * builds them in `MemoryHistory.cs` and `CiServerMemories.cs`. Its other two are outside the scope
- * from the start: `eventTypes` (the Filters page's kinds) and `mapPins` (its pins, which come from
- * `search` instead when `mapPins` is refused). The Search page's request is below.
+ * builds them in `MemoryHistory.cs` and `CiServerMemories.cs`, with its pins and its kinds of event
+ * as of main 5d68ccf (`mapPins` and `eventTypes`, refused until they were listed: the pins came
+ * from `search` instead, and the Filters page had no kinds). The web app's pins, asked with the
+ * places near them, are companion-compass's `src/api/queries.ts`. The Search page's request is
+ * below.
  */
 const COMPASS_REQUESTS: Record<string, [string, Record<string, unknown>]> = {
   'History: the days with events (BuildActivityDaysRequest)': [
@@ -443,6 +464,43 @@ const COMPASS_REQUESTS: Record<string, [string, Record<string, unknown>]> = {
       },
     },
   ],
+  'Pins: the located events in a box, in a time range and of kinds (BuildPinsRequest)': [
+    COMPASS_PINS,
+    {
+      bbox: [-0.19, 51.47, -0.05, 51.53],
+      startTime: '2026-11-25T00:00:00Z',
+      endTime: '2026-12-02T00:00:00Z',
+      eventTypes: ['photo'],
+      pinLimit: 300,
+    },
+  ],
+  'Pins with no filter picked: the time range and kinds sent as null (BuildPinsRequest)': [
+    COMPASS_PINS,
+    { bbox: [-0.19, 51.47, -0.05, 51.53], startTime: null, endTime: null, eventTypes: null, pinLimit: 300 },
+  ],
+  "the Filters page's kinds of event (EventTypesQuery)": [COMPASS_EVENT_TYPES, {}],
+  "the web app's pins and the places near them, in one request (CompanionCompassMemories)": [
+    `query CompanionCompassMemories($lat: Float!, $lon: Float!, $radiusMeters: Float!, $bbox: [Float!]!, $startTime: String, $placeLimit: Int!, $pinLimit: Int!) {
+      places: placesNear(latitude: $lat, longitude: $lon, radiusMeters: $radiusMeters, limit: $placeLimit) {
+        distanceMeters
+        place { id name latitude longitude placeKind }
+      }
+      memories: mapPins(input: { bbox: $bbox, hasLocation: true, startTime: $startTime }, limit: $pinLimit) {
+        pins { id title latitude longitude startTime endTime eventType locationName timeSource }
+        totalCount
+        truncated
+      }
+    }`,
+    {
+      lat: 51.5,
+      lon: -0.12,
+      radiusMeters: 5000,
+      bbox: [-0.19, 51.47, -0.05, 51.53],
+      startTime: null,
+      placeLimit: 100,
+      pinLimit: 300,
+    },
+  ],
 };
 
 /**
@@ -470,6 +528,38 @@ const COMPASS_SEARCH_INPUT = {
 /** What the guard refuses in a located search that also sets `input`. */
 const searchRefusals = (input: Record<string, unknown>) =>
   historyInputRefusals(schema, 'search', { input: { hasLocation: true, ...input } });
+
+/** What the guard refuses in map pins of located things that also set `input`. */
+const mapPinRefusals = (input: Record<string, unknown>) =>
+  historyInputRefusals(schema, 'mapPins', { input: { hasLocation: true, ...input }, limit: 300 });
+
+/**
+ * The `SearchInput` fields the scope refuses, on `search` and `mapPins` alike: both take a
+ * `SearchInput`, and the list names its fields, whichever query takes it.
+ */
+const REFUSED_SEARCH_INPUTS: [string, Record<string, unknown>, string][] = [
+  ['who was there', { people: ['Alice'] }, 'SearchInput.people'],
+  ['who was there, by wildcard', { people: ['%'] }, 'SearchInput.people'],
+  ['a name a letter at a time', { people: ['a_%'] }, 'SearchInput.people'],
+  ['tags', { tags: ['therapy'] }, 'SearchInput.tags'],
+  ['tags, by wildcard', { tags: ['%'] }, 'SearchInput.tags'],
+  ['words of descriptions and photos', { query: 'diagnosis' }, 'SearchInput.query'],
+  ['a word by its start, a letter at a time', { query: 'd', prefix: true }, 'SearchInput.query'],
+  ['search as you type, alone', { prefix: true }, 'SearchInput.prefix'],
+  ['meaning', { query: 'illness', semantic: true }, 'SearchInput.semantic'],
+  ['meaning, alone', { semantic: true }, 'SearchInput.semantic'],
+  [
+    "someone's shared search, which ignores every other input",
+    { shareToken: 'token' },
+    'SearchInput.shareToken',
+  ],
+  ['the source of a message', { connectors: ['gmail'] }, 'SearchInput.connectors'],
+  ['messages sent or received', { direction: 'inbound' }, 'SearchInput.direction'],
+  ['the kinds left out', { excludeTypes: ['communication'] }, 'SearchInput.excludeTypes'],
+  ['files', { includeFiles: true }, 'SearchInput.includeFiles'],
+  ['kinds of file', { fileKinds: ['document'] }, 'SearchInput.fileKinds'],
+  ['drawn areas, which Compass does not use', { areas: [[0, 0, 1, 1]] }, 'SearchInput.areas'],
+];
 
 /** What the guard refuses in a count of events per day that also sets `filters`. */
 const dayCountRefusals = (filters: Record<string, unknown>) =>
@@ -605,30 +695,34 @@ describe('historyInputRefusals', () => {
     ).toEqual([]);
   });
 
-  it.each([
-    ['who was there', { people: ['Alice'] }, 'SearchInput.people'],
-    ['who was there, by wildcard', { people: ['%'] }, 'SearchInput.people'],
-    ['a name a letter at a time', { people: ['a_%'] }, 'SearchInput.people'],
-    ['tags', { tags: ['therapy'] }, 'SearchInput.tags'],
-    ['tags, by wildcard', { tags: ['%'] }, 'SearchInput.tags'],
-    ['words of descriptions and photos', { query: 'diagnosis' }, 'SearchInput.query'],
-    ['a word by its start, a letter at a time', { query: 'd', prefix: true }, 'SearchInput.query'],
-    ['search as you type, alone', { prefix: true }, 'SearchInput.prefix'],
-    ['meaning', { query: 'illness', semantic: true }, 'SearchInput.semantic'],
-    ['meaning, alone', { semantic: true }, 'SearchInput.semantic'],
-    [
-      "someone's shared search, which ignores every other input",
-      { shareToken: 'token' },
-      'SearchInput.shareToken',
-    ],
-    ['the source of a message', { connectors: ['gmail'] }, 'SearchInput.connectors'],
-    ['messages sent or received', { direction: 'inbound' }, 'SearchInput.direction'],
-    ['the kinds left out', { excludeTypes: ['communication'] }, 'SearchInput.excludeTypes'],
-    ['files', { includeFiles: true }, 'SearchInput.includeFiles'],
-    ['kinds of file', { fileKinds: ['document'] }, 'SearchInput.fileKinds'],
-    ['drawn areas, which Compass does not use', { areas: [[0, 0, 1, 1]] }, 'SearchInput.areas'],
-  ])('refuses a search by %s', (_label, input, coordinate) => {
+  it.each(REFUSED_SEARCH_INPUTS)('refuses a search by %s', (_label, input, coordinate) => {
     expect(searchRefusals(input)).toContain(coordinate);
+  });
+
+  it.each(REFUSED_SEARCH_INPUTS)(
+    'refuses map pins by %s, as it refuses such a search',
+    (_label, input, coordinate) => {
+      expect(mapPinRefusals(input)).toContain(coordinate);
+    },
+  );
+
+  it('lets map pins take a place name and any limit, as a search may take a place name and a page', () => {
+    expect(mapPinRefusals({ places: ['%'] })).toEqual([]);
+    expect(
+      historyInputRefusals(schema, 'mapPins', {
+        input: { hasLocation: true, bbox: [0, 0, 1, 1] },
+        limit: 20000,
+      }),
+    ).toEqual([]);
+  });
+
+  it('refuses map pins by words sent in a variable, as the resolver will see them', () => {
+    const source =
+      'query Pins($words: String, $bbox: [Float!]) { mapPins(input: { hasLocation: true, bbox: $bbox, query: $words }) { totalCount } }';
+
+    expect(refusalsOfRequest(source, { words: 'diagnosis', bbox: [0, 0, 1, 1] })).toEqual([
+      'SearchInput.query',
+    ]);
   });
 
   it.each([
@@ -719,6 +813,20 @@ describe('historyArgumentRefusal', () => {
     ).toMatch(/events only/);
   });
 
+  it('holds mapPins to the same: located things, of no kind but events', () => {
+    expect(
+      historyArgumentRefusal('mapPins', { input: { hasLocation: true, bbox: [0, 0, 1, 1] }, limit: 300 }),
+    ).toBeNull();
+    expect(
+      historyArgumentRefusal('mapPins', { input: { hasLocation: true, includeTypes: ['event'] } }),
+    ).toBeNull();
+    expect(historyArgumentRefusal('mapPins', { input: { bbox: [0, 0, 1, 1] } })).toMatch(/location/);
+    expect(historyArgumentRefusal('mapPins', { input: { hasLocation: false } })).toMatch(/location/);
+    expect(
+      historyArgumentRefusal('mapPins', { input: { hasLocation: true, includeTypes: ['person'] } }),
+    ).toMatch(/events only/);
+  });
+
   it('lets activityTimeline count events only', () => {
     expect(historyArgumentRefusal('activityTimeline', { filters: { includeTypes: ['event'] } })).toBeNull();
     expect(historyArgumentRefusal('activityTimeline', {})).toMatch(/events only/);
@@ -733,6 +841,7 @@ describe('historyArgumentRefusal', () => {
   it('has nothing to say about the other queries', () => {
     expect(historyArgumentRefusal('placesNear', { latitude: 1, longitude: 2 })).toBeNull();
     expect(historyArgumentRefusal('positionTrack', {})).toBeNull();
+    expect(historyArgumentRefusal('eventTypes', {})).toBeNull();
   });
 });
 
@@ -744,6 +853,23 @@ function graphqlContext(source: string, fieldName: string, args: Record<string, 
     getClass: () => class {},
     getHandler: () => () => undefined,
   } as unknown as ExecutionContext;
+}
+
+/** What a GraphQL client is told of the error `call` throws: its message and code, as Memory sends them. */
+function graphqlErrorOf(call: () => void): { message: string; code: unknown } | null {
+  try {
+    call();
+  } catch (error) {
+    const thrown = error as Error;
+    const formatted = formatError(
+      { message: thrown.message, extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+      new GraphQLError(thrown.message, { originalError: thrown }),
+    );
+
+    return { message: formatted.message, code: formatted.extensions?.code };
+  }
+
+  return null;
 }
 
 describe('enforceHistoryScope and enforceApiKeyScopes', () => {
@@ -763,6 +889,43 @@ describe('enforceHistoryScope and enforceApiKeyScopes', () => {
         request(),
       ),
     ).not.toThrow();
+  });
+
+  it("lets a history principal draw Compass's pins and list the kinds of event", () => {
+    const pins = {
+      input: {
+        bbox: [-0.19, 51.47, -0.05, 51.53],
+        hasLocation: true,
+        startTime: null,
+        endTime: null,
+        eventTypes: null,
+      },
+      limit: 300,
+    };
+
+    expect(() =>
+      enforceApiKeyScopes(historyRoute, graphqlContext(COMPASS_PINS, 'mapPins', pins), request()),
+    ).not.toThrow();
+    expect(() =>
+      enforceApiKeyScopes(historyRoute, graphqlContext(COMPASS_EVENT_TYPES, 'eventTypes', {}), request()),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ['words', { query: 'diagnosis' }, /not by SearchInput\.query/],
+    ['words by their start', { query: 'd', prefix: true }, /SearchInput\.prefix/],
+    ['meaning', { semantic: true }, /not by SearchInput\.semantic/],
+    ['who was there', { people: ['%'] }, /not by SearchInput\.people/],
+    ['tags', { tags: ['%'] }, /not by SearchInput\.tags/],
+    ['things without a location', { hasLocation: false }, /only for things with a location/],
+    ['kinds other than events', { includeTypes: ['person'] }, /events only/],
+  ])('refuses it map pins by %s, with a 403 that GraphQL answers as FORBIDDEN', (_label, input, message) => {
+    const source = 'query Pins($input: SearchInput!) { mapPins(input: $input, limit: 300) { totalCount } }';
+    const args = { input: { hasLocation: true, bbox: [0, 0, 1, 1], ...input }, limit: 300 };
+    const call = () => enforceApiKeyScopes(historyRoute, graphqlContext(source, 'mapPins', args), request());
+
+    expect(call).toThrow(ForbiddenException);
+    expect(graphqlErrorOf(call)).toEqual({ message: expect.stringMatching(message), code: 'FORBIDDEN' });
   });
 
   it('refuses it a field outside the list, at any depth', () => {
