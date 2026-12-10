@@ -184,13 +184,15 @@ pub fn start(paths: &StackPaths, backend: Option<ChatBackend>, downloader: &Down
 
     let served = served_by_memorys_ollama().map_err(|e| {
         log::warn!("Download recommended model: could not list the models of {MEMORYS_OLLAMA}: {e}");
-        match elsewhere(None) {
-            Some(which) => format!("The Ollama Memory uses did not answer. Check that it is running, then try again. {which}"),
-            None => "Your Ollama did not answer. Check that it is running, then try again.".to_string(),
+        if cfg!(target_os = "windows") {
+            "The Ollama that Memory's containers reach did not answer. Check that it is running, then try again."
+                .to_string()
+        } else {
+            "Your Ollama did not answer. Check that it is running, then try again.".to_string()
         }
     })?;
     let missing = ollama_sidecar::missing_recommended_models(&served);
-    let which = elsewhere(Some(served.as_slice()));
+    let which = elsewhere(&served);
 
     {
         let mut download = downloader.download.lock().unwrap_or_else(|p| p.into_inner());
@@ -252,23 +254,18 @@ fn pull_into_memorys_ollama(model: &str, on_progress: impl FnMut(PullProgress)) 
     }
 }
 
-/// On Windows, the sentence that says which Ollama Memory uses, for a message
+/// On Windows, the sentence that says which Ollama Memory uses, for a failure
 /// that would otherwise send the person to the Ollama on this computer: when
-/// the one the containers reach is another (`served` is its list), or could
-/// not be asked (None). Elsewhere always None.
-fn elsewhere(served: Option<&[String]>) -> Option<&'static str> {
+/// the one the containers reach (`served` is its list) is another. Elsewhere
+/// always None.
+fn elsewhere(served: &[String]) -> Option<&'static str> {
     if !cfg!(target_os = "windows") {
         return None;
     }
-    let differs = match served {
-        Some(served) => super::containers_ollama::differs_from(
-            ollama_sidecar::served_model_names(OLLAMA_PORT).ok().as_deref(),
-            served,
-        ),
-        None => true,
-    };
+    let on_this_computer = ollama_sidecar::served_model_names(OLLAMA_PORT).ok();
 
-    differs.then_some(super::containers_ollama::NOT_THIS_COMPUTERS)
+    super::containers_ollama::differs_from(on_this_computer.as_deref(), served)
+        .then_some(super::containers_ollama::NOT_THIS_COMPUTERS)
 }
 
 fn run(
