@@ -73,7 +73,7 @@ export class UnpackStage implements ImportStageRunner {
       );
     }
 
-    const { localPath, filename, leftInInbox } = await this.acquire(context);
+    const { localPath, filename, leftInInbox, resumed } = await this.acquire(context);
 
     // Before anything reads or writes in it: an extraction would write through a link.
     const arrived = await sealTree(localPath);
@@ -83,7 +83,18 @@ export class UnpackStage implements ImportStageRunner {
     let method: string | null = null;
     let extractionLoss: string | null = null;
 
-    if (isExtractableArchive(localPath)) {
+    if (resumed) {
+      // An earlier attempt expanded the archive and deleted it, then failed
+      // later in this stage. What it expanded is in the run's folder, so this
+      // attempt carries on from there: the nested archives and the checks below
+      // run over it again. What the first extraction wrote is not counted again.
+      this.logger.log('Resuming from the files an earlier attempt expanded', {
+        runId: context.runId,
+        filename,
+      });
+
+      extractedFiles = 0;
+    } else if (isExtractableArchive(localPath)) {
       await context.progress({ processed: 0, total: 1, phase: 'extracting' });
 
       const result = await withStageContext(
@@ -198,6 +209,8 @@ export class UnpackStage implements ImportStageRunner {
         filename,
         method,
         extractedFiles,
+        // Set when this attempt carried on from the files an earlier one expanded.
+        ...(resumed ? { resumedFromExpanded: true } : {}),
         nestedArchives: nested.length,
         nestedFiles,
         symlinksRemoved,
@@ -282,9 +295,12 @@ export class UnpackStage implements ImportStageRunner {
    * from the inbox stays there and the run goes on with its copy. Once the row
    * says `moved`, nothing more is taken from where the unit was.
    */
-  private async acquire(
-    context: StageRunContext,
-  ): Promise<{ localPath: string; filename: string | null; leftInInbox: LeftInSource | null }> {
+  private async acquire(context: StageRunContext): Promise<{
+    localPath: string;
+    filename: string | null;
+    leftInInbox: LeftInSource | null;
+    resumed: boolean;
+  }> {
     const source = await this.stagedSources.findByRunId(context.userId, context.runId);
 
     if (source == null) {
@@ -292,6 +308,21 @@ export class UnpackStage implements ImportStageRunner {
     }
 
     await context.progress({ processed: 0, total: 1, phase: 'acquiring' });
+
+    const filename = source.originalFilename ?? path.basename(source.sourcePath);
+
+    // A retry of an attempt that took the unit and expanded it. The archive is
+    // gone (the extraction deletes it once it has fully succeeded), so there is
+    // nothing left to acquire: `acquireLocalUnit` refuses rather than take
+    // whatever has the source's name now. The run's folder holds what the
+    // archive became, which is everything this stage needs to carry on.
+    if (source.status === 'moved' && !(await exists(path.join(context.scratchDir, path.basename(source.sourcePath))))) {
+      if (!(await holdsExpandedFiles(context.scratchDir))) {
+        throw new ExpandedUnitGoneError(filename);
+      }
+
+      return { localPath: context.scratchDir, filename, leftInInbox: null, resumed: true };
+    }
 
     const unlock = await this.lockSource(source.sourcePath, context.scratchDir);
     let acquired: Awaited<ReturnType<typeof acquireLocalUnit>>;
@@ -339,11 +370,46 @@ export class UnpackStage implements ImportStageRunner {
 
     return {
       localPath: destPath,
-      filename: source.originalFilename ?? path.basename(source.sourcePath),
+      filename,
       // An upload's leftovers are the server's to sweep, not the user's.
       leftInInbox: source.origin === 'inbox' ? (leftInSource ?? null) : null,
+      resumed: false,
     };
   }
+}
+
+/**
+ * An earlier attempt took the unit and expanded it, but the run's folder no
+ * longer holds what it became. Nothing on the server can bring it back, so
+ * the only way forward is the export itself. This case used to fail with
+ * `UnitAlreadyTakenError`, which asks for a file in the inbox to be renamed:
+ * no help for an upload or for a unit that is not there.
+ */
+export class ExpandedUnitGoneError extends Error {
+  constructor(name: string) {
+    super(
+      `An earlier attempt already unpacked ${name}, but the files it unpacked are gone, ` +
+        `so this import can't be tried again. Import the export again.`,
+    );
+    this.name = 'ExpandedUnitGoneError';
+  }
+}
+
+/** Names an interrupted acquire leaves in the run's folder. None of them is expanded content. */
+const ACQUIRE_TEMP_PREFIXES = ['.acquiring-', '.copying-', '.copied-'];
+
+/** Whether the run's folder holds anything an extraction could have written. */
+async function holdsExpandedFiles(scratchDir: string): Promise<boolean> {
+  const names = await readdir(scratchDir).catch(() => [] as string[]);
+
+  return names.some((name) => !ACQUIRE_TEMP_PREFIXES.some((prefix) => name.startsWith(prefix)));
+}
+
+async function exists(target: string): Promise<boolean> {
+  return lstat(target).then(
+    () => true,
+    () => false,
+  );
 }
 
 /**
