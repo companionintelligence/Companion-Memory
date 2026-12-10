@@ -244,8 +244,9 @@ test('rendered as the desktop app runs it on Windows, import unpacks on a Docker
 
   // Unpack sets and checks Unix permissions on every folder it extracts, and a folder on a Windows
   // drive keeps none (every import failed there). uploads/ and scratch/ move to a volume on the
-  // engine's own disk, together, so an upload still reaches its run by rename. The inbox stays on
-  // the bind, the one place a person can drop an export from Explorer.
+  // engine's own disk, together, so an upload still reaches its run by rename. The volume sits on
+  // the image's own scratch folder, which the entrypoint hands to the user the api runs as. The
+  // inbox stays on the bind, the one place a person can drop an export from Explorer.
   const workDir = path.join(os.tmpdir(), 'import-work');
   const config = render(t, WINDOWS_DESKTOP_STACK, ['production'], {
     CI_SERVER_IMAGE_TAG: '2026.10.2',
@@ -254,15 +255,15 @@ test('rendered as the desktop app runs it on Windows, import unpacks on a Docker
 
   for (const name of ['api', 'worker']) {
     const service = config.services[name];
-    const work = service.volumes?.find((volume) => volume.target === '/var/lib/ci-import-work');
+    const work = service.volumes?.find((volume) => volume.target === '/var/tmp/ci-import');
     const bind = service.volumes?.find((volume) => volume.target === '/var/lib/ci-import');
 
     assert.equal(work?.type, 'volume', `${name} keeps uploads and scratch on a volume`);
     assert.equal(work?.source, 'import-work');
     assert.equal(bind?.type, 'bind', `${name} still has the folder that holds the inbox`);
     assert.equal(bind?.source, workDir);
-    assert.equal(service.environment?.CI_IMPORT_UPLOADS_DIR, '/var/lib/ci-import-work/uploads');
-    assert.equal(service.environment?.CI_IMPORT_SCRATCH_DIR, '/var/lib/ci-import-work/scratch');
+    assert.equal(service.environment?.CI_IMPORT_UPLOADS_DIR, '/var/tmp/ci-import/uploads');
+    assert.equal(service.environment?.CI_IMPORT_SCRATCH_DIR, '/var/tmp/ci-import/scratch');
   }
   assert.equal(config.services.api.environment?.CI_IMPORT_INBOX_HOST_DIR, `${workDir}/inbox`);
   assert.equal(config.volumes?.['import-work']?.name, 'compose-exposure-test_import-work');

@@ -22,21 +22,28 @@
 # itself (sources/localAcquire.ts). A folder dropped in the inbox is still
 # checked where it lies and refused, with the advice to import it as a .zip.
 #
+# The volume goes over /var/tmp/ci-import, the image's own import scratch
+# folder, because the api and the worker run as the `node` user: the image
+# makes that folder theirs and the entrypoint hands it to them on every start
+# (backend/apps/api/Dockerfile, entrypoint.sh). A volume at a new path would
+# be root's, and no upload could be staged in it. Nothing else writes there:
+# it is only where scratch goes when CI_IMPORT_SCRATCH_DIR is unset.
+#
 # The api and the worker both mount it: the worker moves staged uploads into
 # run scratch, so both must see the same files.
 services:
   api:
     volumes:
-      - import-work:/var/lib/ci-import-work
+      - import-work:/var/tmp/ci-import
     environment:
-      CI_IMPORT_UPLOADS_DIR: /var/lib/ci-import-work/uploads
-      CI_IMPORT_SCRATCH_DIR: /var/lib/ci-import-work/scratch
+      CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads
+      CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch
   worker:
     volumes:
-      - import-work:/var/lib/ci-import-work
+      - import-work:/var/tmp/ci-import
     environment:
-      CI_IMPORT_UPLOADS_DIR: /var/lib/ci-import-work/uploads
-      CI_IMPORT_SCRATCH_DIR: /var/lib/ci-import-work/scratch
+      CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads
+      CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch
 
 volumes:
   import-work:

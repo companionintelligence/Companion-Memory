@@ -1699,13 +1699,13 @@ mod tests {
             overlay.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
 
         assert!(!lines.iter().any(|line| line.starts_with("image:")), "{overlay}");
-        assert_eq!(lines.iter().filter(|line| **line == "- import-work:/var/lib/ci-import-work").count(), 2);
+        assert_eq!(lines.iter().filter(|line| **line == "- import-work:/var/tmp/ci-import").count(), 2);
         assert_eq!(
-            lines.iter().filter(|line| **line == "CI_IMPORT_UPLOADS_DIR: /var/lib/ci-import-work/uploads").count(),
+            lines.iter().filter(|line| **line == "CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads").count(),
             2
         );
         assert_eq!(
-            lines.iter().filter(|line| **line == "CI_IMPORT_SCRATCH_DIR: /var/lib/ci-import-work/scratch").count(),
+            lines.iter().filter(|line| **line == "CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch").count(),
             2
         );
     }
