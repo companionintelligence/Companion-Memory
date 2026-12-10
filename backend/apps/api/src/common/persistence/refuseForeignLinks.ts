@@ -12,9 +12,10 @@ export interface OwnedLink {
   ownerColumn: string;
   ids: ReadonlyArray<string | null | undefined>;
   /**
-   * Set where an id may name something outside this database, so that one naming no row is no
-   * link at all: content's `external_id`, which can be a remote platform's uuid. Only another
-   * account's row is refused there. Every other link takes the caller's own rows and nothing else.
+   * Set where an id may name no row and still be right, so that it is a dead pointer rather than a
+   * link: a file id, since files are purged while the rows that name them stay, and content's
+   * `external_id`, which can be a remote platform's uuid. Only another account's row is refused
+   * there. Every other link takes the caller's own rows and nothing else.
    */
   unknownIdsPass?: true;
 }
