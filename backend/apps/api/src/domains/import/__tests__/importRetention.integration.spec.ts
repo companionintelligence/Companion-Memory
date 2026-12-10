@@ -1476,6 +1476,63 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       await rm(dir, { recursive: true, force: true });
     });
 
+    it('takes a cancelled upload run whose Store files stopped part way, with the files it had not stored', async () => {
+      // A cancel during Store files: one photo was stored before the stage
+      // stopped, the other is still only in the run's working files.
+      const runId = await seedRun({ stages: ['unpack', 'parse', 'media'], classification: 'photo' });
+      const [stored] = await stagedItemIds(runId);
+
+      await stampMetadata(stored, { FileId: randomUUID() });
+      await finish(runId, 0, 'cancelled');
+      await dataSource.query(
+        `UPDATE ci_import.import_stages SET status = 'cancelled' WHERE run_id = $1::uuid AND kind = 'media'`,
+        [runId],
+      );
+      await dataSource.query(
+        `UPDATE ci_import.staged_sources SET status = 'moved' WHERE run_id = $1::uuid AND origin = 'upload'`,
+        [runId],
+      );
+
+      const dir = scratch.dirFor(userId, runId);
+
+      await mkdir(path.join(dir, 'photos'), { recursive: true });
+      await writeFile(path.join(dir, 'photos', 'two.jpg'), 'not stored yet');
+
+      expect(await harness.service.hasUnstoredMedia(runId)).toBe(true);
+
+      expect(await retention.discardRun({ userId }, runId)).toMatchObject({
+        runId,
+        mediaFilesKept: 1,
+        scratchTreeReclaimed: true,
+      });
+      expect(await counts(runId)).toEqual(GONE);
+      expect(await scratch.exists(userId, runId)).toBe(false);
+    });
+
+    it('still refuses a cancelled run fed by the inbox while its files are not stored', async () => {
+      const runId = await seedRun({ stages: ['unpack', 'parse', 'media'], classification: 'photo' });
+
+      await finish(runId, 0, 'cancelled');
+      await dataSource.query(
+        `UPDATE ci_import.staged_sources
+            SET origin = 'inbox', drop_id = NULL, expires_at = NULL, source_path = $2, status = 'moved'
+          WHERE run_id = $1::uuid`,
+        [runId, path.join(userInboxDir(userId), 'photos')],
+      );
+
+      const dir = scratch.dirFor(userId, runId);
+
+      await mkdir(path.join(dir, 'photos'), { recursive: true });
+      await writeFile(path.join(dir, 'photos', 'one.jpg'), 'only copy');
+
+      await expect(retention.discardRun({ userId }, runId)).rejects.toThrow(/Run the media stage/);
+      expect(await counts(runId)).toEqual(FULL);
+      expect(await runStatus(runId)).toBe('cancelled');
+      expect(await scratch.exists(userId, runId)).toBe(true);
+
+      await rm(dir, { recursive: true, force: true });
+    });
+
     /**
      * The half a discard cannot take back, and therefore has to declare.
      *

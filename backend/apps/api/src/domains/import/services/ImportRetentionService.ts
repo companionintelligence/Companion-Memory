@@ -87,16 +87,9 @@ interface DiscardCandidate extends RetentionCandidate {
    * The run was started without a media stage (`ci import x.zip --stages
    * unpack,parse`). Stages are fixed when a run starts and `retryStage` only
    * moves a stage the run has, so nothing can ever store such a run's media.
-   * A run that has one, failed or cancelled, stores it by retrying that stage.
+   * A failed run that has one stores it by retrying that stage.
    */
   readonly noMediaStage: boolean;
-  /**
-   * An earlier discard already claimed this run (`cancelled` with
-   * {@link DISCARD_CLAIM_ERROR}) and stopped before it finished. Its owner has
-   * already said they want it gone, so the claim takes it again even though
-   * the stamp made it unpushable.
-   */
-  readonly discardClaimed: boolean;
 }
 
 /** A claimed discard, and whether it takes the run's scratch tree with it. */
@@ -521,11 +514,13 @@ export class ImportRetentionService {
    *    queries; a discard that stated it nowhere would be safe only for as long
    *    as a filesystem stat in another component happened to agree, and would
    *    become the one path that deletes the rows proving a photo exists only on
-   *    disk the moment that stopped being true. One exception: a run started
-   *    without a media stage and fed only by uploads, whose unstored media is
-   *    in its own scratch tree (a parse-only run), is discarded with that tree,
-   *    so the rows and the bytes they name go together. Nothing else could
-   *    ever store those bytes.
+   *    disk the moment that stopped being true. One exception: a run fed only
+   *    by uploads, whose unstored media is in its own scratch tree, is
+   *    discarded with that tree, so the rows and the bytes they name go
+   *    together. That is a run started without a media stage (a parse-only
+   *    run), since nothing else could ever store those bytes, or a cancelled
+   *    one, whose owner stopped its Store files and wants it gone. Those bytes
+   *    are this appliance's copy of what the person uploaded.
    *
    * ### What it does NOT undo: media this run already stored
    *
@@ -724,11 +719,10 @@ export class ImportRetentionService {
                   AND NOT EXISTS (SELECT 1 FROM ci_import.staged_sources s
                                    WHERE s.run_id = r.id AND s.origin <> 'upload') AS "uploadsOnly",
                 NOT EXISTS (SELECT 1 FROM ci_import.import_stages ms
-                             WHERE ms.run_id = r.id AND ms.kind = 'media') AS "noMediaStage",
-                (r.status = 'cancelled' AND r.error IS NOT DISTINCT FROM $4) AS "discardClaimed"
+                             WHERE ms.run_id = r.id AND ms.kind = 'media') AS "noMediaStage"
            FROM ci_import.import_runs r
           WHERE r.id = $1::uuid`,
-        [runId, [...LIVE_STAGE_STATUSES], [...FILE_CLASSIFICATIONS], DISCARD_CLAIM_ERROR],
+        [runId, [...LIVE_STAGE_STATUSES], [...FILE_CLASSIFICATIONS]],
       );
 
       if (candidate.finishedAt == null || !candidate.quiet) {
@@ -749,17 +743,21 @@ export class ImportRetentionService {
       // are this appliance's copy of what the person uploaded and is now
       // throwing away, so the discard takes the rows and the tree together.
       // Nothing is left naming bytes that are gone, or holding bytes nothing
-      // names. Only while the Sync card offers the run, or when a discard of it
-      // already began: a run that was pushed keeps its history like any other.
+      // names. Only while the Sync card offers the run, or once it is
+      // cancelled: a run that was pushed keeps its history like any other.
+      // A cancelled run of uploads is taken this way even with a media stage.
+      // A cancel stops Store files before its next file, so the rest of the
+      // run's files are unstored. Its owner stopped it to be rid of it. A
+      // discard that stopped part way also left the run cancelled, so a retry
+      // of it finishes here.
       // Still refused: a run fed by the inbox, whose tree may hold the only
-      // copy of the person's files. Also a run that HAS a media stage (failed
-      // or cancelled), which stores those files by retrying it.
+      // copy of the person's files. Also a failed run that HAS a media stage,
+      // which stores those files by retrying it.
       const takesUnstoredUploads =
         candidate.unstoredMedia &&
-        candidate.noMediaStage &&
         candidate.uploadsOnly &&
         holdsTree &&
-        (candidate.pushable || candidate.discardClaimed);
+        (candidate.status === 'cancelled' || (candidate.noMediaStage && candidate.pushable));
 
       // The byte guards come before the "not pushable" answer, because that
       // answer promises the sweep will collect the run, and the sweep refuses
