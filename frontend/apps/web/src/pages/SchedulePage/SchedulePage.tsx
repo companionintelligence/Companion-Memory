@@ -48,6 +48,7 @@ import {
   sourceLabel,
   sourceOf,
 } from '@/lib/activityPalette';
+import { canMoveEvent } from '@/lib/scheduleDrag';
 import { usePlanTasks } from '@/pages/PlanPage/usePlanTasks';
 
 const NO_OCCUPANCY: ForecastBucket[] = [];
@@ -470,8 +471,10 @@ export function SchedulePage({ embedded = false }: SchedulePageProps = {}) {
 
       // An expanded occurrence has no row behind it, so `rescheduleEvent`'s
       // findOne misses, the mutation resolves null, the refetch puts the chip
-      // back where it was and nothing explains why. Say so instead.
-      if (moved?.seriesMasterId) {
+      // back where it was and nothing explains why. The stored first chip of a
+      // series is the series, so moving it would move every occurrence. Say so
+      // instead of doing either.
+      if (moved && !canMoveEvent(moved)) {
         toast.error("Recurring occurrences can't be moved yet.");
 
         return;

@@ -46,6 +46,7 @@ const GET_SCHEDULE = gql(`
       eventType
       taskId
       seriesMasterId
+      isRecurring
       locationName
       sourceSystem
       externalSyncStatus
@@ -98,6 +99,11 @@ export interface ScheduleEvent {
    * cannot be moved or edited — the grid disables both affordances on it.
    */
   seriesMasterId?: string | null;
+  /**
+   * True on every chip of a repeating event, the stored first occurrence
+   * included. That row IS the series, so moving it moves all of them.
+   */
+  isRecurring?: boolean | null;
   locationName: string | null;
   /** Connector this came from, or null when it was created here. */
   sourceSystem?: string | null;

@@ -1,4 +1,4 @@
-import { createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ForecastBucket } from '@/api/useForecastService';
@@ -815,6 +815,101 @@ describe('VerticalCalendar — moving an event without a drag', () => {
     expect(at.getDate()).toBe(5);
     expect(at.getHours()).toBe(14);
     expect(at.getMinutes()).toBe(30);
+  });
+
+  /**
+   * A repeating event is stored as one row: its first occurrence. The chips
+   * after it are expanded from the rule and carry `seriesMasterId`; the first
+   * one does not, so it was the one chip of a series that could be dragged or
+   * moved from its peek. Moving it rewrote the series row, and every later
+   * occurrence followed it to the new day and hour.
+   */
+  it('offers no drag and no move on the first chip of a repeating event', () => {
+    const series = event({ id: 'series', title: 'Weekly sync', isRecurring: true });
+    const { container } = render(
+      <VerticalCalendar start={MONDAY} days={1} events={[series]} rhythm={[]} onMoveEvent={vi.fn()} />,
+    );
+
+    expect(container.querySelector('[draggable="true"]')).toBeNull();
+
+    // With nothing to do in it, a click on a hover pointer opens no window.
+    fireEvent.click(screen.getByLabelText(/^Weekly sync,/));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    cleanup();
+
+    // A tap shows the details, and no Move fields.
+    withCoarsePointer(() => {
+      render(
+        <VerticalCalendar start={MONDAY} days={1} events={[series]} rhythm={[]} onMoveEvent={vi.fn()} />,
+      );
+
+      fireEvent.click(screen.getByLabelText(/^Weekly sync,/));
+
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByText('Weekly sync')).toBeInTheDocument();
+      expect(within(dialog).queryByLabelText('Move to date')).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('button', { name: 'Move' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('offers no move on an all-day repeating event', () => {
+    withCoarsePointer(() => {
+      render(
+        <VerticalCalendar
+          start={MONDAY}
+          days={1}
+          events={[
+            event({
+              id: 'series',
+              title: 'Bin day',
+              isAllDay: true,
+              isRecurring: true,
+              startTime: MONDAY.toISOString(),
+              endTime: addDays(MONDAY, 1).toISOString(),
+            }),
+          ]}
+          rhythm={[]}
+          onMoveEvent={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('listitem', { name: /^Bin day, all day/ }));
+
+      expect(within(screen.getByRole('dialog')).queryByLabelText('Move to date')).not.toBeInTheDocument();
+    });
+  });
+
+  it("leaves repeating events out of a micro-cluster's move forms", () => {
+    const tick = (id: string, title: string, minute: number, overrides: Partial<ScheduleEvent> = {}) =>
+      event({
+        id,
+        title,
+        sourceSystem: 'ci-browser-extension',
+        startTime: new Date(2026, 7, 3, 9, minute).toISOString(),
+        endTime: new Date(2026, 7, 3, 9, minute + 5).toISOString(),
+        ...overrides,
+      });
+
+    render(
+      <VerticalCalendar
+        start={MONDAY}
+        days={1}
+        events={[
+          tick('m1', 'Tab one', 0),
+          tick('m2', 'Series start', 10, { isRecurring: true }),
+          tick('m3', 'Series later', 15, { seriesMasterId: 'm2' }),
+        ]}
+        rhythm={[]}
+        onMoveEvent={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('listitem', { name: '3 overlapping activities' }));
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText('Move Tab one to date')).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Move Series start to date')).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Move Series later to date')).not.toBeInTheDocument();
   });
 });
 
