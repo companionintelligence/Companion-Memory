@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react';
 
 import { AlertDialog, Collapsible, Popover, cn } from '@ci/shadcn';
-import { ChevronRight, LogOut, Palette } from '@ci/shadcn/icons';
+import { ChevronRight, LogOut, Monitor, Moon, Palette, Sun } from '@ci/shadcn/icons';
 
 import { ColorPicker, useTheme } from '@/components/ThemePicker';
 import { useAuth } from '@/hooks';
@@ -16,9 +16,9 @@ import {
 } from '../SecondaryNavigation/railRow';
 
 const THEME_MODES = [
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'system', label: 'Auto' },
+  { value: 'light', label: 'Light', icon: Sun },
+  { value: 'dark', label: 'Dark', icon: Moon },
+  { value: 'system', label: 'Auto', icon: Monitor },
 ] as const;
 
 /**
@@ -151,11 +151,15 @@ function ThemeSubmenu() {
               It runs to the rows' right edge, with tight segments, because
               that column leaves the desktop rail about 11.125rem for three
               labels; everything there is rem, so it fits at any zoom. */}
-          <div className={expanded ? 'ml-7.5' : undefined}>
+          {/* The collapsed rail is too narrow for three labels side by side: they
+              ran past its edge, where a click lands on the page. There the
+              choices stack as icons, named for a screen reader and a tooltip,
+              so all three stay visible with the active one marked. */}
+          <div className={expanded ? 'ml-7.5' : 'flex justify-center'}>
             <div
               role="radiogroup"
               aria-label="Theme"
-              className="flex gap-0.5 rounded-md bg-muted p-1 text-xs"
+              className={cn('flex gap-0.5 rounded-md bg-muted p-1 text-xs', !expanded && 'flex-col')}
             >
               {THEME_MODES.map((entry) => (
                 <button
@@ -163,15 +167,22 @@ function ThemeSubmenu() {
                   type="button"
                   role="radio"
                   aria-checked={themeState.mode === entry.value}
+                  aria-label={expanded ? undefined : entry.label}
+                  title={expanded ? undefined : entry.label}
                   onClick={() => setTheme(entry.value)}
                   className={cn(
-                    'flex-1 cursor-pointer rounded-sm px-1.5 py-1 transition-colors',
+                    'cursor-pointer rounded-sm transition-colors',
+                    expanded ? 'flex-1 px-1.5 py-1' : 'grid size-7 place-items-center',
                     themeState.mode === entry.value
                       ? 'bg-background text-foreground shadow-sm'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  {entry.label}
+                  {expanded ? (
+                    entry.label
+                  ) : (
+                    <entry.icon aria-hidden className="h-4 w-4 shrink-0" strokeWidth={1.25} />
+                  )}
                 </button>
               ))}
             </div>
@@ -183,6 +194,9 @@ function ThemeSubmenu() {
               opened, and with no close to report the hold, the rail stayed wide. */}
           <Popover onOpenChange={(open) => setHoldOpen(open && expanded)}>
             <Popover.Trigger
+              // Icon only on the collapsed rail, where the word was cut to "C…".
+              aria-label={expanded ? undefined : 'Colours'}
+              title={expanded ? undefined : 'Colours'}
               className={cn(
                 'flex cursor-pointer items-center gap-1.5 rounded-md text-left text-xs text-muted-foreground transition',
                 RAIL_LEAF_HEIGHT,
@@ -191,7 +205,7 @@ function ThemeSubmenu() {
               )}
             >
               <Palette aria-hidden className="h-3.5 w-3.5 shrink-0" strokeWidth={1.25} />
-              <span className="truncate">Colours</span>
+              {expanded ? <span className="truncate">Colours</span> : null}
             </Popover.Trigger>
             <Popover.Content side="right" align="end" className="w-[400px] p-2 pb-0">
               <ColorPicker />

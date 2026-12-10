@@ -65,8 +65,10 @@ vi.mock('@/components/modals/CaptureModal', () => ({
   CaptureModal: () => <div data-testid="capture-modal" />,
 }));
 
+const setTheme = vi.hoisted(() => vi.fn());
+
 vi.mock('@/components/ThemePicker', () => ({
-  useTheme: () => ({ themeState: { mode: 'light' }, setTheme: vi.fn() }),
+  useTheme: () => ({ themeState: { mode: 'light' }, setTheme }),
   ColorPicker: () => null,
 }));
 
@@ -74,6 +76,7 @@ beforeEach(() => {
   localStorage.removeItem(STORAGE_KEY);
   recentThreads.current = [];
   logout.mockClear();
+  setTheme.mockClear();
 });
 
 function renderRail(route = '/plan', { expanded = false }: { expanded?: boolean } = {}) {
@@ -321,6 +324,44 @@ describe('SecondaryNavigation', () => {
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('navigation')).toHaveAttribute('data-state', 'collapsed');
+  });
+
+  // The collapsed rail is 60 px. The three labels side by side ran past its
+  // edge: only Light showed, and a click on Dark or Auto landed on the page.
+  it('stacks the theme choices as named icons on the collapsed rail', () => {
+    renderRail('/feed', { expanded: false });
+
+    fireEvent.click(screen.getByRole('link', { name: /Test User/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
+
+    const group = screen.getByRole('radiogroup', { name: 'Theme' });
+    const radios = within(group).getAllByRole('radio');
+
+    expect(radios.map((radio) => radio.getAttribute('aria-label'))).toEqual(['Light', 'Dark', 'Auto']);
+    expect(group).toHaveClass('flex-col');
+    expect(radios.map((radio) => radio.textContent)).toEqual(['', '', '']);
+    expect(within(group).getByRole('radio', { name: 'Light' })).toHaveAttribute('aria-checked', 'true');
+
+    fireEvent.click(within(group).getByRole('radio', { name: 'Auto' }));
+
+    expect(setTheme).toHaveBeenCalledWith('system');
+    expect(screen.getByRole('navigation')).toHaveAttribute('data-state', 'collapsed');
+  });
+
+  it('keeps the theme choices as words on the pinned rail', () => {
+    renderRail('/feed', { expanded: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Self sections' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
+
+    const group = screen.getByRole('radiogroup', { name: 'Theme' });
+
+    expect(within(group).getAllByRole('radio').map((radio) => radio.textContent)).toEqual([
+      'Light',
+      'Dark',
+      'Auto',
+    ]);
+    expect(group).not.toHaveClass('flex-col');
   });
 
   it('still holds a pinned rail open while Colours is up, even if it is unpinned underneath', () => {
