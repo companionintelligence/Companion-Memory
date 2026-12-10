@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -126,6 +126,7 @@ pub enum StackStatus {
     DockerNotInstalled,
     DockerNotRunning,
     Stopped,
+    Stopping,
     Starting,
     Running,
 }
@@ -1086,7 +1087,37 @@ fn compose_version_error_in(raw: &str) -> Option<String> {
 /// network that is gone, and in that second case the subnet is new anyway.
 const STOP_ARGS: [&str; 1] = ["stop"];
 
+/// How many stops are under way. A stop takes a while, because Docker waits
+/// for each container to exit. All that time the health check may still
+/// answer and the user-stopped marker is not written yet (it is written once
+/// compose returns), so without this the stop read as Running and then as
+/// Starting.
+static STOPS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// A stop under way, from `begin` until it is dropped. `probe_status` reports
+/// Stopping while one is held. The tray takes one when Stop Stack is clicked, so
+/// the menu says Stopping before compose has even started.
+pub struct StopInFlight(());
+
+impl StopInFlight {
+    pub fn begin() -> Self {
+        STOPS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        StopInFlight(())
+    }
+}
+
+impl Drop for StopInFlight {
+    fn drop(&mut self) {
+        STOPS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn is_stopping() -> bool {
+    STOPS_IN_FLIGHT.load(Ordering::SeqCst) > 0
+}
+
 pub fn stop_stack(paths: &StackPaths) -> Result<(), String> {
+    let _stopping = StopInFlight::begin();
     let output = compose_command(paths)
         .args(STOP_ARGS)
         .output()
@@ -1108,12 +1139,16 @@ pub fn stop_stack(paths: &StackPaths) -> Result<(), String> {
 /// the user-stopped marker file rather than container inspection, since a
 /// container that's still pulling its image looks identical to a stopped one
 /// from the health endpoint's perspective — both simply don't answer yet.
+/// A stop under way is `Stopping` whatever the health check says.
 pub async fn probe_status(paths: &StackPaths) -> StackStatus {
     if !is_docker_installed() {
         return StackStatus::DockerNotInstalled;
     }
     if !is_docker_available() {
         return StackStatus::DockerNotRunning;
+    }
+    if is_stopping() {
+        return StackStatus::Stopping;
     }
     if is_healthy().await {
         return StackStatus::Running;
@@ -2213,6 +2248,20 @@ mod tests {
         assert!(is_user_stopped(&paths));
         clear_user_stopped(&paths);
         assert!(!is_user_stopped(&paths));
+    }
+
+    /// The tray's click and stop_stack itself each hold a stop. They end at
+    /// different moments. Stopping lasts until the last one is dropped.
+    #[test]
+    fn a_stop_reads_as_stopping_until_every_holder_lets_go() {
+        assert!(!is_stopping());
+        let clicked = StopInFlight::begin();
+        assert!(is_stopping());
+        let running = StopInFlight::begin();
+        drop(clicked);
+        assert!(is_stopping());
+        drop(running);
+        assert!(!is_stopping());
     }
 
     /// Giving up at once means one try. A Memory that does not answer is not

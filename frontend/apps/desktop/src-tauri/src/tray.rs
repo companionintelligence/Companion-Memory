@@ -3,6 +3,9 @@
 //! auto-restart of a crashed stack in v1 — this loop only reports status and
 //! offers manual controls.
 //!
+//! The icon's tooltip names the app and its status. Windows reads it out as
+//! the icon's name.
+//!
 //! While a new version is ready, the menu also has "Update to <version>"
 //! right under Show (app_update.rs decides when; `set_update_item` puts it
 //! there and takes it away).
@@ -12,13 +15,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
+use tokio::sync::Notify;
 
 use crate::{app_update, local_model, presence, stack_manager, StackPathsState};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(9);
+
+/// The tray icon's name: its tooltip and what a screen reader announces.
+const TRAY_NAME: &str = "Companion Memory";
+
+/// Wakes the status loop before its next poll, so Start and Stop show at once.
+struct StatusRefresh(Arc<Notify>);
 
 /// Set once Quit starts. Every menu item is ignored from then on, so a second
 /// Quit cannot run the teardown again and a Start cannot begin an `up` while the
@@ -74,14 +84,22 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
         shown: AtomicBool::new(false),
     });
 
-    TrayIconBuilder::new()
+    let refresh = Arc::new(Notify::new());
+    app.manage(StatusRefresh(refresh.clone()));
+
+    let tray = TrayIconBuilder::new()
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| handle_menu_event(app, event.id.as_ref()))
         .build(app)?;
+    // Named once the icon is there, not in the builder. Windows 11 keeps the
+    // tooltip an icon was added with and puts it in front of the current one in
+    // the icon's accessible name, so a builder tooltip was read out twice
+    // ("Companion Memory Companion Memory: Running").
+    let _ = tray.set_tooltip(Some(TRAY_NAME));
 
-    spawn_status_loop(app.clone(), status, start, stop);
+    spawn_status_loop(app.clone(), tray, refresh, status, start, stop);
 
     Ok(())
 }
@@ -154,7 +172,17 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 started
             })
         }
-        "stop" => run_in_background(app, |paths| stack_manager::stop_stack(&paths)),
+        "stop" => {
+            // Stopping from the click on. Compose takes a moment to start and
+            // the status loop polls every few seconds.
+            let stopping = stack_manager::StopInFlight::begin();
+            refresh_status(app);
+            run_in_background(app, move |paths| {
+                let stopped = stack_manager::stop_stack(&paths);
+                drop(stopping);
+                stopped
+            })
+        }
         "logs" => {
             let state = app.state::<StackPathsState>();
             let _ = app
@@ -188,20 +216,37 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
 /// Runs a blocking stack_manager operation off the async executor via
 /// spawn_blocking — `docker compose up` can take minutes on a first-run
 /// image pull, and must not stall Tauri's runtime while it does.
+/// The tray shows the outcome as soon as the operation returns.
 fn run_in_background(
     app: &AppHandle,
     op: impl FnOnce(stack_manager::StackPaths) -> Result<(), String> + Send + 'static,
 ) {
     let state = app.state::<StackPathsState>();
     let paths = state.0.clone();
+    let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(join_error) = tokio::task::spawn_blocking(move || op(paths)).await {
             log::error!("tray action panicked: {join_error}");
         }
+        refresh_status(&handle);
     });
 }
 
-fn spawn_status_loop(app: AppHandle, status_item: MenuItem<tauri::Wry>, start_item: MenuItem<tauri::Wry>, stop_item: MenuItem<tauri::Wry>) {
+/// Has the status loop poll now rather than at its next tick.
+fn refresh_status(app: &AppHandle) {
+    if let Some(refresh) = app.try_state::<StatusRefresh>() {
+        refresh.0.notify_one();
+    }
+}
+
+fn spawn_status_loop(
+    app: AppHandle,
+    tray: TrayIcon<tauri::Wry>,
+    refresh: Arc<Notify>,
+    status_item: MenuItem<tauri::Wry>,
+    start_item: MenuItem<tauri::Wry>,
+    stop_item: MenuItem<tauri::Wry>,
+) {
     tauri::async_runtime::spawn(async move {
         loop {
             let paths = app.state::<StackPathsState>().0.clone();
@@ -211,10 +256,20 @@ fn spawn_status_loop(app: AppHandle, status_item: MenuItem<tauri::Wry>, start_it
             let _ = status_item.set_text(format!("Status: {label}"));
             let _ = start_item.set_enabled(start_enabled);
             let _ = stop_item.set_enabled(stop_enabled);
+            let _ = tray.set_tooltip(Some(tooltip(&label)));
 
-            tokio::time::sleep(POLL_INTERVAL).await;
+            tokio::select! {
+                _ = tokio::time::sleep(POLL_INTERVAL) => {}
+                _ = refresh.notified() => {}
+            }
         }
     });
+}
+
+/// "Companion Memory: Running". Windows reads a tray icon's tooltip out as its
+/// name, so the status reaches a screen reader without opening the menu.
+fn tooltip(label: &str) -> String {
+    format!("{TRAY_NAME}: {label}")
 }
 
 fn describe_status(status: &stack_manager::StackStatus) -> (String, bool, bool) {
@@ -223,6 +278,9 @@ fn describe_status(status: &stack_manager::StackStatus) -> (String, bool, bool) 
         DockerNotInstalled => ("Docker not installed".to_string(), false, false),
         DockerNotRunning => ("Docker not running".to_string(), false, false),
         Stopped => ("Stopped".to_string(), true, false),
+        // Neither while compose stops the containers: a Start now would race
+        // the stop and a second Stop would only queue behind it.
+        Stopping => ("Stopping…".to_string(), false, false),
         Starting => ("Starting…".to_string(), false, true),
         Running => ("Running".to_string(), false, true),
     }
@@ -259,10 +317,20 @@ mod tests {
             ("Docker not running".to_string(), false, false)
         );
         assert_eq!(row(StackStatus::Stopped), ("Stopped".to_string(), true, false));
+        assert_eq!(row(StackStatus::Stopping), ("Stopping…".to_string(), false, false));
         // Starting keeps Stop live on purpose: a cold start pulling several GB
         // of images is the one time a user most wants a way out of it, and
         // Start would be a no-op while an `up` is already running.
         assert_eq!(row(StackStatus::Starting), ("Starting…".to_string(), false, true));
         assert_eq!(row(StackStatus::Running), ("Running".to_string(), false, true));
+    }
+
+    /// The icon is named before the first status poll. From then on its name
+    /// carries the status line.
+    #[test]
+    fn the_tray_icon_is_named_after_the_app_and_its_status() {
+        assert_eq!(TRAY_NAME, "Companion Memory");
+        let (label, _, _) = describe_status(&StackStatus::Stopping);
+        assert_eq!(tooltip(&label), "Companion Memory: Stopping…");
     }
 }
