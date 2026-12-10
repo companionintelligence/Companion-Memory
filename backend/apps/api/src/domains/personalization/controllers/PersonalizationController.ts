@@ -81,12 +81,15 @@ export class PersonalizationController {
   /**
    * Settings → Model "Describe images". Kept off GET /profile so the trust
    * payload stays a trust payload; this flag is an inference preference.
+   *
+   * With the model server down there is no automatic default to read: the
+   * answer is then the person's own choice, `enabled: null` when they made
+   * none, with `modelUnavailable: true` (see
+   * {@link ImageDescriptionPreferenceService.readForSettings}).
    */
   @Get('image-description')
   async getImageDescription(@Context() context: RequestContext) {
-    const enabled = await this.imageDescriptionPreference.isEnabled(context.userId!);
-
-    return { enabled };
+    return this.imageDescriptionPreference.readForSettings(context.userId!);
   }
 
   /**
