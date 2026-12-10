@@ -484,6 +484,104 @@ describe('ToolRegistry', () => {
     });
   });
 
+  /**
+   * An MCP server's tools change at runtime, and the provider is refreshed each time one connects,
+   * fails or reconnects. The refresh used to drop the provider's tools and then wait for the new
+   * list, so a call the model had just been offered could land in that wait and get TOOL_NOT_FOUND.
+   */
+  describe('refreshing a provider', () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+
+      return { promise, resolve, reject };
+    }
+
+    /** A provider whose list is whatever `tools` holds when it is read. */
+    function liveProvider(initial: Record<string, any>) {
+      const provider = fakeProvider(initial);
+      const state = { tools: new Map(Object.entries(initial)) };
+      provider.name = 'mcp';
+      provider.getTool = (name: string) => state.tools.get(name);
+      provider.getAvailableTools = jest.fn(async () => [...state.tools.values()].map((t) => t.schema));
+
+      return { provider, state };
+    }
+
+    it('keeps the tools callable while the new list is read, then swaps it in', async () => {
+      const { registry } = makeRegistry();
+      const recall = fakeTool('mcp.self.recall');
+      const { provider, state } = liveProvider({ 'mcp.self.recall': recall });
+      await registry.registerProvider(provider);
+
+      const read = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => read.promise);
+      const refresh = registry.refreshProvider('mcp');
+
+      // The model was offered the tool before the refresh began; its call lands mid-refresh.
+      expect(registry.hasTool('mcp_self_recall')).toBe(true);
+      const result = await registry.executeTool('mcp_self_recall', context, {});
+      expect(result.success).toBe(true);
+      expect(recall.execute).toHaveBeenCalledTimes(1);
+
+      const search = fakeTool('mcp.self.search');
+      state.tools = new Map([['mcp.self.search', search]]);
+      read.resolve([search.schema]);
+      await refresh;
+
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_search']);
+    });
+
+    it("keeps the tools it had when the new list can't be read", async () => {
+      const { registry } = makeRegistry();
+      const { provider } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      provider.getAvailableTools.mockRejectedValueOnce(new Error('connection pool exhausted'));
+      await registry.refreshProvider('mcp');
+
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_recall']);
+    });
+
+    it('drops a list read by an older refresh that finishes after a newer one', async () => {
+      const { registry } = makeRegistry();
+      const { provider, state } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      const stale = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => stale.promise);
+      const older = registry.refreshProvider('mcp');
+
+      const search = fakeTool('mcp.self.search');
+      state.tools = new Map([['mcp.self.search', search]]);
+      await registry.refreshProvider('mcp');
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_search']);
+
+      // The older read comes back last, with the list from before the server changed.
+      state.tools = new Map([['mcp.self.recall', fakeTool('mcp.self.recall')]]);
+      stale.resolve([state.tools.get('mcp.self.recall').schema]);
+      await older;
+
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_search']);
+    });
+
+    it("leaves other providers' tools alone", async () => {
+      const { registry } = makeRegistry();
+      await registry.registerProvider(fakeProvider({ 'memory.recall': fakeTool('memory.recall') }));
+      const { provider, state } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      state.tools = new Map();
+      await registry.refreshProvider('mcp');
+
+      expect(registry.getRegisteredToolNames()).toEqual(['memory_recall']);
+    });
+  });
+
   it('logs an egress warning when an external intent runs, and none when it does not', async () => {
     const logger = makeLogger();
     const registry = new ToolRegistryCore(logger, recordingSink().double, openGate().double);

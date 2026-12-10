@@ -62,6 +62,13 @@ export class McpClientManagerService implements OnModuleDestroy {
 
   private readonly backoffAttempts = new Map<string, number>();
 
+  /**
+   * Bumped by every {@link connect} and {@link disconnect} of a config. A connect that finds it
+   * moved on while it was starting the server is no longer wanted (the server was deleted,
+   * disabled or reconnected meanwhile), so it closes what it opened instead of keeping it.
+   */
+  private readonly connectGenerations = new Map<string, number>();
+
   constructor(
     @InjectRepository(McpServerConfigEntity)
     private readonly repo: Repository<McpServerConfigEntity>,
@@ -118,6 +125,8 @@ export class McpClientManagerService implements OnModuleDestroy {
    * a reconnect timer, `onConfigChanged`) treats a connect attempt as fire-and-forget.
    */
   async connect(configId: string): Promise<void> {
+    // Taken before the first await, so a delete that lands while this reads the row still counts.
+    const generation = this.nextGeneration(configId);
     const config = await this.repo.findOne({ where: { id: configId } });
 
     if (!config) {
@@ -165,13 +174,19 @@ export class McpClientManagerService implements OnModuleDestroy {
     try {
       const draft = decryptedDraftFromEntity(config, this.secretCodec);
 
-      live = await this.withTimeout(
-        this.openConnection(draft, config.slug),
-        McpClientManagerService.CONNECT_TIMEOUT_MS,
-        `MCP connect (${config.slug})`,
-      );
+      live = await this.openConnection(draft, config.slug, `MCP connect (${config.slug})`);
     } catch (error) {
-      await this.handleConnectFailure(configId, error);
+      if (this.isCurrentGeneration(configId, generation)) {
+        await this.handleConnectFailure(configId, error);
+      }
+
+      return;
+    }
+
+    if (!this.isCurrentGeneration(configId, generation)) {
+      // Deleted, disabled or connected again while this server was starting. Nothing else holds
+      // this connection, so closing it here is the only way its process ends.
+      await this.closeQuietly(configId, live);
 
       return;
     }
@@ -179,7 +194,7 @@ export class McpClientManagerService implements OnModuleDestroy {
     // If a connection was already live (shouldn't normally happen — connect() is always preceded
     // by a disconnect on every path that re-invokes it), close it before replacing.
     if (this.connections.has(configId)) {
-      await this.disconnect(configId);
+      await this.dropConnection(configId);
     }
 
     live.transport.onclose = () => this.handleUnexpectedDisconnect(configId);
@@ -228,7 +243,9 @@ export class McpClientManagerService implements OnModuleDestroy {
 
       this.backoffAttempts.delete(configId);
     } catch (error) {
-      await this.handleConnectFailure(configId, error);
+      if (this.isCurrentGeneration(configId, generation)) {
+        await this.handleConnectFailure(configId, error);
+      }
 
       return;
     }
@@ -236,8 +253,16 @@ export class McpClientManagerService implements OnModuleDestroy {
     await this.safeRefreshProvider();
   }
 
-  /** Kill the subprocess / close the transport and drop it from the live pool. Idempotent. */
+  /**
+   * Kill the subprocess / close the transport and drop it from the live pool. Idempotent. A
+   * connect still starting for this config closes what it opens instead of joining the pool.
+   */
   async disconnect(configId: string): Promise<void> {
+    this.nextGeneration(configId);
+    await this.dropConnection(configId);
+  }
+
+  private async dropConnection(configId: string): Promise<void> {
     this.clearReconnectTimer(configId);
 
     const live = this.connections.get(configId);
@@ -247,14 +272,7 @@ export class McpClientManagerService implements OnModuleDestroy {
       return;
     }
 
-    live.transport.onclose = undefined;
-    live.transport.onerror = undefined;
-
-    try {
-      await live.client.close();
-    } catch (error) {
-      this.logger.warn('Error closing MCP client connection', { configId, error: (error as Error)?.message });
-    }
+    await this.closeQuietly(configId, live);
 
     await this.persist(configId, { connectionStatus: 'disconnected' }).catch(() => {});
     await this.safeRefreshProvider();
@@ -385,11 +403,7 @@ export class McpClientManagerService implements OnModuleDestroy {
     let live: LiveConnection | undefined;
 
     try {
-      live = await this.withTimeout(
-        this.openConnection(draft, 'probe'),
-        McpClientManagerService.CONNECT_TIMEOUT_MS,
-        'MCP probe connect',
-      );
+      live = await this.openConnection(draft, 'probe', 'MCP probe connect');
 
       const tools = (await live.client.listTools()).tools.map(toDiscoveredTool);
 
@@ -410,7 +424,14 @@ export class McpClientManagerService implements OnModuleDestroy {
 
     this.logger.warn('MCP connect failed', { configId, error: message });
 
+    // A failure after the connection joined the pool (its `tools/list` threw) leaves a process
+    // running that nothing else will close.
+    const live = this.connections.get(configId);
     this.connections.delete(configId);
+
+    if (live) {
+      await this.closeQuietly(configId, live);
+    }
     await this.persist(configId, { connectionStatus: 'error', lastError: message });
     this.scheduleReconnect(configId);
     await this.safeRefreshProvider();
@@ -474,13 +495,55 @@ export class McpClientManagerService implements OnModuleDestroy {
 
   // ── transport plumbing ───────────────────────────────────────────────────────────────────
 
-  private async openConnection(draft: McpServerConfigDraft, label: string): Promise<LiveConnection> {
+  /**
+   * Start the server and run the MCP handshake, within {@link CONNECT_TIMEOUT_MS}.
+   *
+   * The timeout closes what it gave up on. It used to race the connect from outside, and a connect
+   * that lost the race kept going: `npx` finished installing the package, the server answered the
+   * handshake, and nothing held the client any more. That is how a deleted GitHub server's
+   * `npm exec` stayed running in the api container until a restart: its first start took longer
+   * than the timeout, and the retry that won is the one the delete closed.
+   */
+  private async openConnection(
+    draft: McpServerConfigDraft,
+    label: string,
+    timeoutLabel: string,
+  ): Promise<LiveConnection> {
     const transport = this.buildTransport(draft);
     const client = new Client({ name: `ci-server-mcp-client-${label}`, version: '1.0.0' });
 
-    await client.connect(transport);
+    try {
+      await this.withTimeout(client.connect(transport), McpClientManagerService.CONNECT_TIMEOUT_MS, timeoutLabel);
+    } catch (error) {
+      await client.close().catch(() => {});
+
+      throw error;
+    }
 
     return { client, transport };
+  }
+
+  /** Close a connection that is leaving the pool (or never joined it), ending its process. */
+  private async closeQuietly(configId: string, live: LiveConnection): Promise<void> {
+    live.transport.onclose = undefined;
+    live.transport.onerror = undefined;
+
+    try {
+      await live.client.close();
+    } catch (error) {
+      this.logger.warn('Error closing MCP client connection', { configId, error: (error as Error)?.message });
+    }
+  }
+
+  private nextGeneration(configId: string): number {
+    const generation = (this.connectGenerations.get(configId) ?? 0) + 1;
+    this.connectGenerations.set(configId, generation);
+
+    return generation;
+  }
+
+  private isCurrentGeneration(configId: string, generation: number): boolean {
+    return this.connectGenerations.get(configId) === generation;
   }
 
   private buildTransport(draft: McpServerConfigDraft): Transport {

@@ -50,6 +50,9 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
 
   private readonly toolToProvider = new Map<string, string>();
 
+  /** How many refreshes each provider has started; see {@link refreshProvider}. */
+  private readonly refreshGenerations = new Map<string, number>();
+
   constructor(
     protected readonly logger: ToolCoreLogger,
     private readonly invocations: ToolInvocationSink,
@@ -156,16 +159,40 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
    * reconnects with a different tools/list, or gets disabled — and there was previously no way to
    * make the registry see that without a full restart.
    *
-   * First drops every tool currently mapped to `providerName` (from both the tools map and
-   * toolToProvider map), then re-runs {@link loadToolsFromProvider} against the provider instance
-   * already tracked in `providers` — the same load path `registerProvider` uses, just without
-   * re-initializing or re-adding the provider itself.
+   * Reads the provider's new list first and only then swaps it in for the old one, with no await
+   * in between. It used to drop the old tools and then wait for the list, so for that wait the
+   * provider had no tools at all: a call the model had been offered a moment earlier came back
+   * TOOL_NOT_FOUND. MCP servers that keep failing to connect refresh on every retry, so the gap
+   * came round again and again. A list that can't be read keeps the tools already registered, and
+   * when refreshes overlap, a list read by an older one is dropped rather than put over a newer one.
    */
   async refreshProvider(providerName: string): Promise<void> {
     const provider = this.providers.get(providerName);
 
     if (!provider) {
       throw new Error(`Provider '${providerName}' is not registered`);
+    }
+
+    const generation = (this.refreshGenerations.get(providerName) ?? 0) + 1;
+    this.refreshGenerations.set(providerName, generation);
+
+    let fresh: TTool[];
+
+    try {
+      const schemas = await provider.getAvailableTools();
+      fresh = schemas
+        .map((schema) => provider.getTool(schema.name))
+        .filter((tool): tool is TTool => tool !== undefined);
+    } catch (error) {
+      this.logger.error(`Failed to refresh tools from provider: ${providerName}; keeping the ones it had`, error as Error);
+
+      return;
+    }
+
+    if (this.refreshGenerations.get(providerName) !== generation) {
+      this.logger.debug(`Skipped a superseded refresh of provider: ${providerName}`);
+
+      return;
     }
 
     for (const [toolName, ownerName] of Array.from(this.toolToProvider.entries())) {
@@ -175,9 +202,11 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
       }
     }
 
-    await this.loadToolsFromProvider(provider);
+    for (const tool of fresh) {
+      this.registerTool(tool, providerName);
+    }
 
-    this.logger.debug(`Refreshed provider: ${providerName}`);
+    this.logger.debug(`Refreshed provider: ${providerName} (${fresh.length} tools)`);
   }
 
   /**
