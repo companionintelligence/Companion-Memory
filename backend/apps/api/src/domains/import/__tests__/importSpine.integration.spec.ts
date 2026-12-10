@@ -345,7 +345,7 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
       expect((await service.getStage(stages[0].id))?.phase).toBe('acquiring');
     });
 
-    it('cancels queued stages and takes a running one\'s claim, so its worker stops', async () => {
+    it("cancels queued stages and takes a running one's claim, so its worker stops", async () => {
       const { run, stages } = await startRun(await stageDrop());
       const token = await service.claimStage(stages[0].id);
 
@@ -368,7 +368,9 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
       // never advances, consumes its source or loses its tree.
       expect(await service.touchStage(stages[0].id, token!)).toBe(false);
       expect(await service.recordProgress(stages[0].id, { processed: 1, total: 2 }, token!)).toBe(false);
-      expect(await service.completeStage(stages[0].id, { processed: 2, total: 2, detail: {} }, token!)).toBe(false);
+      expect(await service.completeStage(stages[0].id, { processed: 2, total: 2, detail: {} }, token!)).toBe(
+        false,
+      );
 
       // Once it has stopped, the worker closes the stage as cancelled.
       expect(await service.closeCancelledStage(stages[0].id)).toBe(true);

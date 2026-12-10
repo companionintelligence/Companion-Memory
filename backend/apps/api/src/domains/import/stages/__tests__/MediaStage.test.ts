@@ -224,7 +224,13 @@ describe('MediaStage', () => {
 
         fs.writeFileSync(localPath, `jpeg-${i + 1}`);
 
-        return { id: `row-${i + 1}`, filename: `photo-${i + 1}.jpg`, mediaType: 'image/jpeg', sizeBytes: 6, localPath };
+        return {
+          id: `row-${i + 1}`,
+          filename: `photo-${i + 1}.jpg`,
+          mediaType: 'image/jpeg',
+          sizeBytes: 6,
+          localPath,
+        };
       });
 
     it('starts no upload once it is told to stop, and ends the stage', async () => {
