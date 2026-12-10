@@ -42,6 +42,7 @@ import { classifyExternalId, EXTERNAL_ID_UUID_SHAPE } from '../externalIdKind';
 import { ledgerPlatform } from '../identity';
 import { CreateContentDto, SearchContentDto, UpdateContentDto } from '../types';
 
+import { CalendarEventService } from './CalendarEventService';
 import {
   MEDIA_KINDS_SQL,
   PLATFORMS_SQL,
@@ -178,6 +179,19 @@ function effectiveSourceSystemSql(alias: string, param: string): string {
  */
 const UNLEDGERED_TTL_MS = 5 * 60_000;
 
+/**
+ * The `source_type` of the event a phone capture dates its file with. The same value as
+ * `CAPTURE_SOURCE_TYPE` in `CaptureContentListener`, which imports this service and so can't be
+ * imported here.
+ */
+const CAPTURE_EVENT_SOURCE_TYPE = 'capture';
+
+/** The event a removed item hung off, and whose files may go: what {@link ContentService.purgeCaptureEvent} checks. */
+interface RemovedItemEvent {
+  eventId: string;
+  ownerId: string;
+}
+
 @Injectable()
 export class ContentService {
   private readonly aggregate: CtiAggregate<ContentEntity, ContentBaseEntity>;
@@ -201,6 +215,12 @@ export class ContentService {
      * bytes and has no store is refused before it changes anything.
      */
     @Optional() @Inject(STORED_OBJECTS) private readonly storedObjects?: StoredObjects,
+    /**
+     * What purges the event a phone capture made for a file, once deleting the item has taken the
+     * file ({@link purgeCaptureEvent}). Optional so that suites can build the service by hand; one
+     * built without it leaves that event, as the service did before.
+     */
+    @Optional() private readonly calendarEvents?: CalendarEventService,
   ) {
     this.aggregate = new CtiAggregate({
       detailRepository: this.contentRepository,
@@ -1631,12 +1651,20 @@ export class ContentService {
    * with no `ON DELETE` action, so deleting clustered content, which is nearly all
    * of it, used to fail on a foreign key.
    *
+   * **A capture's event goes with its file.** A photo, clip or recording saved
+   * from the phone's Capture sheet is dated by a `media` event the capture made
+   * for it, which names the file only in its metadata. Once the delete has taken
+   * the file, that event is purged too, when nothing else hangs off it
+   * ({@link purgeCaptureEvent}). Any other event an item hangs off stays.
+   *
    * Deleting again is safe: the content is gone, so the second call answers
    * `false` and changes nothing.
    */
   async remove(context: ServiceContext, id: string): Promise<boolean> {
     let files = nothingWrapped();
     let queuedObjectIds: string[] = [];
+    // Set inside the transaction; a cast so that TypeScript does not narrow it to null here.
+    let itemEvent = null as RemovedItemEvent | null;
 
     const removed = await this.aggregate.remove(context, id, {
       withinTx: async ({ manager, before }) => {
@@ -1661,6 +1689,10 @@ export class ContentService {
               }
             },
           ));
+
+          if (before.eventId) {
+            itemEvent = { eventId: before.eventId, ownerId };
+          }
         } else {
           await clearHbpeLinks(manager, 'ci.content', [id]);
         }
@@ -1690,7 +1722,58 @@ export class ContentService {
       await this.sendAfterCommit(FileRemovedEvent, { fileId });
     }
 
+    if (itemEvent) {
+      await this.purgeCaptureEvent(itemEvent, files.wrappedFileIds);
+    }
+
     return true;
+  }
+
+  /**
+   * Purges the event a phone capture made for a file that {@link remove} has just deleted.
+   *
+   * `CaptureContentListener` catalogues a capture as a content row and a `media` event that dates it.
+   * The event names its file only in its metadata (`FileId`): `ci.files.event_id` stays empty, so the
+   * file's purge never counts the event as a user of the file, and never takes it either. Deleting the
+   * photo used to leave that event behind, titled after the photo, with no picture and nothing related.
+   *
+   * The event goes only while it is still nothing but that capture's: the owner's, made by a capture
+   * (`source_type`), for one of the files the delete took, and with no content row and no file of its own
+   * still linked to it. A file that was kept because something else uses it keeps its event too. Purged
+   * the way the event's own purge goes ({@link CalendarEventService.purge}), which says so to search and
+   * the timeline.
+   *
+   * After the commit, on its own: the item and its file are gone whatever happens here, so a failure is
+   * logged and the delete still answers `true`, leaving the event as it was before this existed.
+   */
+  private async purgeCaptureEvent(itemEvent: RemovedItemEvent, deletedFileIds: string[]): Promise<void> {
+    if (deletedFileIds.length === 0 || !this.calendarEvents) {
+      return;
+    }
+
+    try {
+      const captureEvents: Array<{ event_id: string }> = await this.eventRepository.manager.query(
+        `SELECT e.event_id
+           FROM ci.events e
+          WHERE e.event_id = $1
+            AND e.user_id = $2
+            AND e.source_type = $3
+            AND e.metadata ->> 'FileId' = ANY($4::text[])
+            AND NOT EXISTS (SELECT 1 FROM ci.content c WHERE c.event_id = e.event_id)
+            AND NOT EXISTS (SELECT 1 FROM ci.files f WHERE f.event_id = e.event_id)`,
+        [itemEvent.eventId, itemEvent.ownerId, CAPTURE_EVENT_SOURCE_TYPE, deletedFileIds],
+      );
+
+      if (captureEvents.length === 0) {
+        return;
+      }
+
+      await this.calendarEvents.purge({ userId: itemEvent.ownerId }, [itemEvent.eventId]);
+    } catch (error) {
+      this.logger.warn(
+        `Deleted a captured item but could not purge the event its capture made (${itemEvent.eventId}); it stays: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /**

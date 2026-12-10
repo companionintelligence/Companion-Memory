@@ -8,6 +8,7 @@ import { FileRemovedEvent } from '@ci/domains/files/events';
 import { ContentRemovedEvent, EventRemovedEvent } from '@ci/domains/memory/events';
 import { UserEntity } from '@ci/domains/user';
 
+
 import { createSyntheticTestUser } from '../../../__tests__/support/applianceUser';
 import { databaseAvailability, dataSourceConnection } from '../../../__tests__/support/databaseConnection';
 import { acquireSchemaWriteLock, type SchemaLock } from '../../../__tests__/support/schemaLock';
@@ -16,6 +17,7 @@ import { ContentBaseEntity } from '../../entities/ContentBaseEntity';
 import { ContentEntity } from '../../entities/ContentEntity';
 import { EventBaseEntity } from '../../entities/EventBaseEntity';
 import { EventEntity } from '../../entities/EventEntity';
+import { captureEventInput } from '../../listeners/CaptureContentListener';
 import { CalendarEventService } from '../CalendarEventService';
 import { ContentService } from '../ContentService';
 import {
@@ -263,21 +265,6 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
     const deltaWriter = new GraphDeltaWriter(dataSource, logger());
     const store = storage as unknown as StoredObjects;
 
-    contents = new ContentService(
-      dataSource.getRepository(ContentEntity),
-      dataSource.getRepository(ContentBaseEntity),
-      dataSource.getRepository(EventEntity),
-      signalling,
-      deltaWriter,
-      store,
-    );
-    contentsWithoutStore = new ContentService(
-      dataSource.getRepository(ContentEntity),
-      dataSource.getRepository(ContentBaseEntity),
-      dataSource.getRepository(EventEntity),
-      signalling,
-      deltaWriter,
-    );
     calendar = new CalendarEventService(
       dataSource.getRepository(EventEntity),
       dataSource.getRepository(EventBaseEntity),
@@ -288,6 +275,22 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
       undefined,
       undefined,
       store,
+    );
+    contents = new ContentService(
+      dataSource.getRepository(ContentEntity),
+      dataSource.getRepository(ContentBaseEntity),
+      dataSource.getRepository(EventEntity),
+      signalling,
+      deltaWriter,
+      store,
+      calendar,
+    );
+    contentsWithoutStore = new ContentService(
+      dataSource.getRepository(ContentEntity),
+      dataSource.getRepository(ContentBaseEntity),
+      dataSource.getRepository(EventEntity),
+      signalling,
+      deltaWriter,
     );
   });
 
@@ -1159,6 +1162,100 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
       await expect(contents.remove(owner, upper)).resolves.toBe(true);
       expect(await footprint(photo)).toEqual(EMPTY);
       expect(deletedKeys()).toEqual(sorted([photo.originalKey, photo.variantKey]));
+    });
+  });
+
+  // ── a phone capture: its event goes with the photo ────────────────────────
+
+  describe('deleting a captured photo from the app (remove)', () => {
+    /**
+     * The `media` event `CaptureContentListener` makes for a capture, built by its own builder. It names the
+     * file only through `metadata.FileId`; `ci.files.event_id` stays empty, as it does for a real capture.
+     */
+    async function captureEvent(photo: Photo, filename: string, hash: string): Promise<string> {
+      const input = captureEventInput(
+        { id: photo.fileId, filename, contentType: 'image/jpeg', hash } as never,
+        { at: DINNER_AT, source: 'Device' },
+        null,
+      );
+      const [created] = await calendar.create(owner, input);
+
+      seeded.push(created.id);
+
+      return created.id;
+    }
+
+    it('purges the event the capture made for the photo', async () => {
+      const photo = await storedPhoto('IMG_capture.jpg');
+      const eventId = await captureEvent(photo, 'IMG_capture.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId, title: 'IMG_capture.jpg' });
+
+      expect(await eventExists(eventId)).toBe(true);
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await footprint(photo)).toEqual(EMPTY);
+      // The event is gone with its node, and search was told, as for any purged event.
+      expect(await eventExists(eventId)).toBe(false);
+      expect(await nodeExists(eventId)).toBe(false);
+      expect(announced(EventRemovedEvent)).toEqual([eventId]);
+    });
+
+    it('keeps the capture event when the photo is kept because a message still uses it', async () => {
+      const photo = await storedPhoto('IMG_shared.jpg');
+      const eventId = await captureEvent(photo, 'IMG_shared.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+
+      await message(attachmentsOf(photo.fileId));
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(true);
+      expect(await eventExists(eventId)).toBe(true);
+      expect(announced(EventRemovedEvent)).toEqual([]);
+    });
+
+    it('keeps the capture event while other content still hangs off it', async () => {
+      const photo = await storedPhoto('IMG_twice.jpg');
+      const other = await storedPhoto('IMG_other.jpg');
+      const eventId = await captureEvent(photo, 'IMG_twice.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+      const otherContent = await wrapper(other.fileId, 'file', { eventId });
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+      expect(await contentExists(otherContent)).toBe(true);
+    });
+
+    it('leaves an event that no capture made, even one that names the deleted file', async () => {
+      const photo = await storedPhoto('IMG_imported.jpg');
+      const [imported] = await calendar.create(owner, {
+        title: 'IMG_imported.jpg',
+        start_time: DINNER_AT,
+        event_type: 'media',
+        metadata: { kind: 'capture.photo', FileId: photo.fileId },
+      });
+      seeded.push(imported.id);
+      const content = await wrapper(photo.fileId, 'file', { eventId: imported.id });
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(imported.id)).toBe(true);
+    });
+
+    it('leaves the capture event when the deleted item wrapped no stored file', async () => {
+      const photo = await storedPhoto('IMG_nostore.jpg');
+      const eventId = await captureEvent(photo, 'IMG_nostore.jpg', `sha-${uuidv4()}`);
+      const plainContent = await wrapper('not-a-uuid-5678', 'file', { eventId });
+
+      // Nothing wraps a stored file here, so no file goes and the event stays whoever deletes it.
+      await expect(contents.remove(owner, plainContent)).resolves.toBe(true);
+
+      expect(await eventExists(eventId)).toBe(true);
+      expect(await fileExists(photo.fileId)).toBe(true);
     });
   });
 
