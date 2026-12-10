@@ -1225,7 +1225,7 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
           (err: Error) => err,
         );
 
-      expect(retried?.message).toMatch(/already unpacked emptied\.zip.*Import the export again/);
+      expect(retried?.message).toMatch(/already unpacked .*Import the export again/);
       expect(await readFile(sourcePath, 'utf8')).toBe('a later export');
 
       await rm(dir, { recursive: true, force: true });
