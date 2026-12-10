@@ -20,6 +20,8 @@ import { EmbeddingService } from '@ci/domains/search-ingress/services/EmbeddingS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 @Injectable()
 export class FileSearchIndexListener {
   constructor(
@@ -32,7 +34,7 @@ export class FileSearchIndexListener {
     this.logger.setContext(FileSearchIndexListener.name);
   }
 
-  @OnEvent(FileCreatedEvent, { queue: 'search-index' })
+  @OnEvent(FileCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexFile(payload: FileCreatedPayload | FileUpdatedPayload) {
     this.logger.log('Adding new file to search index', {
       fileId: payload.fileId,
@@ -41,7 +43,7 @@ export class FileSearchIndexListener {
     await this.upsertFile(payload);
   }
 
-  @OnEvent(FileUploadedEvent, { queue: 'search-index' })
+  @OnEvent(FileUploadedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexUploadedFile(payload: FileUploadedPayload) {
     this.logger.log('Adding new file to search index', {
       fileId: payload.fileId,
@@ -50,7 +52,7 @@ export class FileSearchIndexListener {
     await this.upsertFile(payload);
   }
 
-  @OnEvent(FileUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(FileUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateFile(payload: FileCreatedPayload | FileUpdatedPayload) {
     this.logger.log('Updating file in search index', {
       fileId: payload.fileId,
@@ -59,7 +61,7 @@ export class FileSearchIndexListener {
     await this.upsertFile(payload);
   }
 
-  @OnEvent(FileRemovedEvent, { queue: 'search-index' })
+  @OnEvent(FileRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexFile(payload: FileDeletedPayload) {
     this.logger.log('Removing file in search index', {
       fileId: payload.fileId,
