@@ -67,6 +67,7 @@ import {
   planContextAdmission,
   planInlineAttachments,
   resolveContextBudget,
+  toolsFitWindow,
   type ContextBudget,
 } from '../contextBudget';
 import { ChatGenerateEvent, type ChatGeneratePayload } from '../events';
@@ -79,6 +80,8 @@ import {
   sidebarTitleFromModel,
 } from '../threadTitle';
 import {
+  TOOLS_LEFT_OUT_NOTE,
+  TOOLS_LEFT_OUT_REFUSAL,
   TOOLS_OFF_BASE_PROMPT,
   TOOLS_OFF_GUARD,
   TOOLS_OFF_REFUSAL,
@@ -176,6 +179,13 @@ export function persistedAssistantContent(thinking: string, text: string): strin
   return thinking ? `<think>${thinking}</think>${text}` : text;
 }
 
+/** `notice` put in front of a stored assistant row's text, after its `<think>` block when it has one. */
+function withNoticeAfterThinking(content: string, notice: string): string {
+  const thinking = /^<think>[\s\S]*?<\/think>/.exec(content)?.[0] ?? '';
+
+  return thinking + notice + content.slice(thinking.length);
+}
+
 /**
  * Whether a stored assistant row has nothing to show: no text and no thinking
  * once the `<think>` wrap is taken off. Only such a row of a stopped turn is
@@ -188,15 +198,26 @@ function isBlankAssistantContent(content: string | null | undefined): boolean {
 /**
  * How many times one turn asks the backend before giving up on it, when the
  * backend sends NO response at all (`LlmFirstResponseTimeoutError`). A fresh
- * request re-enters the backend's queue at the back with nothing lost —
- * nothing was emitted — so retrying inside the job is cheap, and it rides
- * out a runner that was merely busy (a single-slot Ollama behind a two-minute
- * sidecar generation) without failing the job. Past this the job FAILS, so
- * pg-boss's retry/backoff and dead-letter policy apply and the thread reads
- * `failed` — never the fallback prose, which would tell the person the model
- * answered when it never started.
+ * request re-enters the backend's queue at the back with nothing lost
+ * (nothing was emitted), so one more ask rides out a runner that was merely
+ * busy. When the first ask had to reload the model at a bigger window, the
+ * second one is made inside the window the model is loaded at instead (see
+ * `execute`), because a reload can wait for as long as anyone else keeps the
+ * model busy.
+ *
+ * Past this the turn ENDS with {@link NO_RESPONSE_TEXT} as its reply and the
+ * thread reads `failed`, but the job is not failed: a queue retry asked the
+ * same backend the same thing again, and every account's chat waited behind
+ * it on the one-slot `llm` queue (measured 2026-12-09: three asks of 90 s in
+ * each of three runs, 13.5 minutes, with the reload starved by the summary
+ * service the whole time). Never the empty-turn fallback prose either, which
+ * would tell the person the model answered when it never started.
  */
-export const MAX_FIRST_RESPONSE_ATTEMPTS = 3;
+export const MAX_FIRST_RESPONSE_ATTEMPTS = 2;
+
+/** The reply of a turn whose backend never started answering, however many times it was asked. */
+export const NO_RESPONSE_TEXT =
+  "The model didn't start answering, so this reply was stopped. It may be busy with background work or still loading. Please try again in a minute.";
 
 /**
  * Published and persisted when a turn otherwise ends with no user-visible
@@ -302,6 +323,14 @@ export class ChatTurnService {
     let model = payload.model;
     let shrinkLevel = 0;
     let firstResponseAttempts = 0;
+    // Set once a reload of the model at a bigger window got no response: the
+    // rest of the turn is planned inside the window it is loaded at.
+    let withinLoadedWindow = false;
+    // Said above the answer when that left the tools out. Kept apart from
+    // `latestText`, which is only what the model wrote.
+    let notice = '';
+    // The backend never started answering, however often it was asked.
+    let noResponse = false;
     const stopWatching = this.watchAsker(payload);
     let grounding: MessageGrounding = { status: 'disabled', sources: [] };
 
@@ -310,7 +339,13 @@ export class ChatTurnService {
         const prepared = await this.prepareTurn(requestContext, payload, seededMessages, {
           systemPromptEnabled,
           shrinkLevel,
+          withinLoadedWindow,
         });
+
+        if (prepared.toolsLeftOut && !notice) {
+          notice = TOOLS_LEFT_OUT_NOTE;
+          this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: notice });
+        }
 
         model = prepared.model;
         grounding = prepared.grounding;
@@ -332,8 +367,12 @@ export class ChatTurnService {
             threadId: payload.threadId,
             model: prepared.model,
           });
-          latestText = TOOLS_OFF_REFUSAL;
-          this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: TOOLS_OFF_REFUSAL });
+          const refusal = prepared.toolsLeftOut ? TOOLS_LEFT_OUT_REFUSAL : TOOLS_OFF_REFUSAL;
+
+          // The refusal says why on its own; the note above it would say it twice.
+          notice = '';
+          latestText = refusal;
+          this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: refusal });
 
           break;
         }
@@ -424,18 +463,47 @@ export class ChatTurnService {
           firstResponseAttempts += 1;
 
           if (firstResponseAttempts < MAX_FIRST_RESPONSE_ATTEMPTS) {
-            this.logger.warn('LLM backend sent no response in time; asking again', {
-              threadId: payload.threadId,
-              model: prepared.model,
-              attempt: firstResponseAttempts,
-              maxAttempts: MAX_FIRST_RESPONSE_ATTEMPTS,
-              error: streamError.message,
-            });
+            // The ask named a window the model is not loaded at. Ollama reloads
+            // it only once nothing else is running on it, and a busy runner
+            // keeps serving requests at its own window in the meantime (the
+            // summary service's, whose OpenAI-compatible calls always load
+            // Ollama's default), so asking for the reload again would wait
+            // the same way. The next ask uses the loaded window.
+            if (prepared.reloadsModel) {
+              withinLoadedWindow = true;
+            }
+
+            this.logger.warn(
+              prepared.reloadsModel
+                ? 'LLM backend did not reload the model at the bigger window in time; asking again inside the window it is loaded at'
+                : 'LLM backend sent no response in time; asking again',
+              {
+                threadId: payload.threadId,
+                model: prepared.model,
+                numCtx: prepared.budget.maxContextTokens,
+                residentContextTokens: prepared.residentContextTokens,
+                attempt: firstResponseAttempts,
+                maxAttempts: MAX_FIRST_RESPONSE_ATTEMPTS,
+                error: streamError.message,
+              },
+            );
 
             continue;
           }
 
-          throw streamError;
+          // Ends the turn, not the job: see MAX_FIRST_RESPONSE_ATTEMPTS.
+          noResponse = true;
+          this.logger.error('Chat turn ended: the LLM backend never started answering', {
+            threadId: payload.threadId,
+            model: prepared.model,
+            attempts: firstResponseAttempts,
+            error: streamError.message,
+          });
+          await this.setGenerationStatus(serviceContext, payload.threadId, 'failed');
+          latestText = NO_RESPONSE_TEXT;
+          this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: NO_RESPONSE_TEXT });
+
+          break;
         }
 
         // What is stored is what was shown: the same echoed fence markers come
@@ -466,7 +534,7 @@ export class ChatTurnService {
       // Publish the fallback to live viewers and ride it into persistTurn —
       // as an extra assistant row when the stream accumulated messages, as
       // the assistant row's own content when it accumulated none.
-      if (!failed && !signal.aborted && latestText.trim() === '') {
+      if (!failed && !noResponse && !signal.aborted && latestText.trim() === '') {
         this.logger.warn('Chat turn ended with no user-visible text; substituting the fallback reply', {
           threadId: payload.threadId,
           model,
@@ -478,6 +546,21 @@ export class ChatTurnService {
           latestText = EMPTY_TURN_FALLBACK_TEXT;
         } else {
           generated = [...generated, { role: 'assistant', content: EMPTY_TURN_FALLBACK_TEXT }];
+        }
+      }
+
+      // Stored as it was shown: the note first, after any thinking.
+      if (notice) {
+        const firstAssistant = generated.findIndex((message) => message.role === 'assistant');
+
+        if (firstAssistant < 0) {
+          latestText = notice + latestText;
+        } else {
+          generated = generated.map((message, index) =>
+            index === firstAssistant
+              ? { ...message, content: withNoticeAfterThinking(message.content ?? '', notice) }
+              : message,
+          );
         }
       }
 
@@ -506,7 +589,7 @@ export class ChatTurnService {
         grounding,
       );
 
-      if (!failed) {
+      if (!failed && !noResponse) {
         await this.setGenerationStatus(serviceContext, payload.threadId, 'idle');
 
         if (!signal.aborted && !thread.name?.trim()) {
@@ -792,7 +875,16 @@ export class ChatTurnService {
     requestContext: ChatRequestContext,
     payload: ChatGeneratePayload,
     seededMessages: Message[],
-    options: { systemPromptEnabled: boolean; shrinkLevel: number },
+    options: {
+      systemPromptEnabled: boolean;
+      shrinkLevel: number;
+      /**
+       * Plan inside the window the model is loaded at: no growing it for the
+       * tools, and no tools when they do not fit it. Set after a reload at a
+       * bigger window got no response.
+       */
+      withinLoadedWindow?: boolean;
+    },
   ): Promise<{
     messages: OllamaMessage[];
     model: string;
@@ -800,6 +892,12 @@ export class ChatTurnService {
     enableTools: boolean;
     budget: ContextBudget;
     grounding: MessageGrounding;
+    /** The window the model is loaded at on Ollama, or null (not loaded, or not Ollama). */
+    residentContextTokens: number | null;
+    /** True when the request names a window other than the loaded one, so Ollama has to reload first. */
+    reloadsModel: boolean;
+    /** True when this turn asked for tools and is planned without them, to stay in the loaded window. */
+    toolsLeftOut: boolean;
   }> {
     // Turns older than the newest few replay as prose only: their tool_calls
     // and the paired role:'tool' result rows are dropped together. Folding
@@ -813,24 +911,40 @@ export class ChatTurnService {
     // be proven — which leaves the static tier profile as the last resort. The
     // optional call is for unit tests that build this service on a partial
     // OllamaService; production always has the method.
+    const configuredContextTokens = parseNumCtx(process.env[NUM_CTX_ENV_VAR]);
+    const residentContextTokens =
+      (await this.ollamaService.residentChatContextTokens?.(payload.model)) ?? null;
     const measuredContextTokens =
-      parseNumCtx(process.env[NUM_CTX_ENV_VAR]) == null
+      configuredContextTokens == null
         ? ((await this.ollamaService.resolveChatContextTokens?.(payload.model)) ?? null)
         : null;
+    const toolDefinitionBytes = payload.enableTools
+      ? (this.ollamaService.toolDefinitionBytes?.(requestContext) ?? 0)
+      : 0;
+    // Inside the loaded window the tools go only when they fit it as it is.
+    const toolsLeftOut =
+      options.withinLoadedWindow === true &&
+      residentContextTokens != null &&
+      toolDefinitionBytes > 0 &&
+      !toolsFitWindow(residentContextTokens, toolDefinitionBytes);
+    const withinResident = options.withinLoadedWindow === true && residentContextTokens != null;
     const budget = resolveContextBudget({
       shrinkLevel: options.shrinkLevel,
-      measuredContextTokens,
+      measuredContextTokens: withinResident ? residentContextTokens : measuredContextTokens,
       // Every round that offers tools sends their definitions, about 5,400
       // tokens for today's list. That is more than half of the 8k default
       // window. Left out of this plan they took the room kept for the answer.
       // Sized from the request, before `resolveModel` decides. A model without
       // tools still gets the grown window here (a bigger `num_ctx` it does not
       // need). A pinned demo model that turns tools on gets no reserve at all.
-      toolDefinitionBytes: payload.enableTools
-        ? (this.ollamaService.toolDefinitionBytes?.(requestContext) ?? 0)
-        : 0,
-      windowCanGrow: this.ollamaService.chatWindowCanGrow?.() ?? true,
+      toolDefinitionBytes: toolsLeftOut ? 0 : toolDefinitionBytes,
+      windowCanGrow: !withinResident && (this.ollamaService.chatWindowCanGrow?.() ?? true),
+      // A configured window is a decision, but so is the window the model is
+      // loaded at once a reload of it has failed: planning past it is what
+      // stalled the turn.
+      ...(withinResident && { env: { ...process.env, [NUM_CTX_ENV_VAR]: undefined } }),
     });
+    const reloadsModel = residentContextTokens != null && budget.maxContextTokens !== residentContextTokens;
 
     // Which messages re-send their attachments is settled over the whole thread, BEFORE admission,
     // because the text of an attachment (unlike an image) costs what it weighs and so has to be
@@ -872,7 +986,7 @@ export class ChatTurnService {
       messages: inputMessages,
       requestedModel: payload.model,
       enableThinking: payload.enableThinking,
-      enableTools: payload.enableTools,
+      enableTools: payload.enableTools && !toolsLeftOut,
     });
 
     let leadingAssistantMessages: OllamaMessage[] = [];
@@ -927,6 +1041,9 @@ export class ChatTurnService {
       model,
       budgetSource: budget.source,
       maxContextTokens: budget.maxContextTokens,
+      residentContextTokens,
+      withinLoadedWindow: options.withinLoadedWindow === true,
+      toolsLeftOut,
       plannedContextTokens: budget.plannedContextTokens,
       reservedToolTokens: budget.reservedToolTokens,
       promptBudgetBytes: budget.promptBudgetBytes,
@@ -945,7 +1062,17 @@ export class ChatTurnService {
       overBudget: plan.overBudget,
     });
 
-    return { messages: messagesWithSystem, model, enableThinking, enableTools, budget, grounding };
+    return {
+      messages: messagesWithSystem,
+      model,
+      enableThinking,
+      enableTools,
+      budget,
+      grounding,
+      residentContextTokens,
+      reloadsModel,
+      toolsLeftOut,
+    };
   }
 
   /**

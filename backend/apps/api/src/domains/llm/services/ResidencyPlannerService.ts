@@ -347,6 +347,27 @@ export class ResidencyPlannerService implements OnModuleInit {
   }
 
   /**
+   * The window `model` is loaded at right now, from `/api/ps`, or `null` when
+   * it is not loaded, planning is off, or the backend cannot be asked. A
+   * request that names any other `num_ctx` makes Ollama reload the model
+   * first, and that reload waits until every other request on the runner is
+   * done, so the chat path asks before it sends one. Never throws.
+   */
+  async residentContextTokens(model: string = config.llm.chatModel): Promise<number | null> {
+    if (!this.enabled) {
+      return null;
+    }
+
+    try {
+      const snapshot = await this.takeSnapshot();
+
+      return snapshot.residents.find((entry) => sameModel(entry.name, model))?.contextLength ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Ollama slots per loaded model (`llm.residency.parallelSlots`, from `LLM_OLLAMA_NUM_PARALLEL`).
    * Read through a guard: zod defaults it to 1 in production, but a hand-built config (tests,
    * an older Hub env) may omit it, and `undefined × contextLength` would poison a calibration.
