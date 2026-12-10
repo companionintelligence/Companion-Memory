@@ -419,6 +419,8 @@ fn main() {
         // through device_secure_get_command, which never returns the key (device_key.rs).
         .plugin(tauri_plugin_ci_auth::init())
         .setup(|app| {
+            build_main_window(app.handle())?;
+
             let resource_dir = app.path().resource_dir()?;
             let data_dir = app.path().app_data_dir()?;
 
@@ -794,6 +796,59 @@ fn launcher_outcome(
     }
 }
 
+/// Builds the window tauri.conf.json describes (`create: false` there, so Tauri
+/// leaves it to this), with a handler for links that ask for a new window. Only
+/// a builder takes one. Called first thing in `setup`, which is where Tauri
+/// would have made it.
+fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+        .expect("tauri.conf.json describes the main window");
+    let handle = app.clone();
+
+    tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .on_new_window(move |url, _features| {
+            open_new_window_outside(&handle, url.as_str());
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+
+    Ok(())
+}
+
+/// A link that asks for a new window: `target="_blank"` or `window.open`. In a
+/// browser that is a new tab. Help > Support and Docs, a file's Open, the import
+/// guides and links in chat replies are built that way. This window has no tabs,
+/// and with no handler WebView2 dropped them without a word, so http(s) ones go
+/// to the default browser the way the sign-in button's address does
+/// ([`open_external_url_command`]). Anything else is refused. The app never
+/// opens a second window of its own for one.
+///
+/// Runs on the main thread, so the browser is started on another one.
+fn open_new_window_outside(app: &tauri::AppHandle, url: &str) {
+    let Some(paths) = app.try_state::<StackPathsState>().map(|state| state.0.clone()) else {
+        return;
+    };
+    let label = redacted_url_log_label(url).to_string();
+
+    if !is_openable_external_url(url) {
+        stack_manager::append_desktop_log(&paths, "open-url", &format!("REJECTED new window {label}: not an http(s) URL"));
+        return;
+    }
+
+    let app = app.clone();
+    let url = url.to_string();
+    std::thread::spawn(move || match open_in_browser(&app, &url) {
+        Ok(()) => stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window {label}")),
+        Err(e) => stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED new window {label}: {e}")),
+    });
+}
+
 /// Open an arbitrary URL in the system's default browser. The one caller today is
 /// "Sign in with CI Portal" (see OidcButton.tsx): OAuth must run in a browser the
 /// user already trusts and may already be signed into, not this app's own webview.
@@ -1134,6 +1189,19 @@ mod tests {
 
         let verbose = ShellLogger { level: log::LevelFilter::Trace };
         assert!(verbose.enabled(&metadata(log::Level::Trace)));
+    }
+
+    /// Tauri builds a config window before `setup` and with no new-window handler, so
+    /// a link that asks for one did nothing. build_main_window makes this one with a
+    /// handler, which only works while the config leaves it out.
+    #[test]
+    fn the_app_builds_the_main_window_itself() {
+        let config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json parses");
+
+        let main = config.app.windows.iter().find(|window| window.label == "main").expect("a main window");
+        assert!(!main.create, "Tauri would make a second main window, without the handler");
+        assert_eq!(config.app.windows.len(), 1);
     }
 
     /// The Linux size request is built from these numbers, so a config that stopped naming a
