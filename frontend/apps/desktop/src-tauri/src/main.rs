@@ -412,7 +412,11 @@ fn main() {
             // never comes through here: see deliver_cold_start_deep_link.
             app.deep_link().handle_cli_arguments(args.iter());
         }))
-        .plugin(tauri_plugin_opener::init())
+        // Without its click handler. That script turned every `target="_blank"` click into a
+        // `plugin:opener|open_url` call, which the Memory page is deliberately not granted
+        // (capabilities/oidc-remote-deep-link.json), so the click was cancelled and went nowhere.
+        // Those clicks now reach build_main_window's new-window handler.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_deep_link::init())
         // OS keychain for the web app's device key (`secure_set` / `secure_remove`, granted to
         // the remote origin in capabilities/remote-device-key.json). The page reads it only
@@ -821,26 +825,28 @@ fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// A link that asks for a new window: `target="_blank"` or `window.open`. In a
-/// browser that is a new tab. Help > Support and Docs, a file's Open, the import
-/// guides and links in chat replies are built that way. This window has no tabs,
-/// and with no handler WebView2 dropped them without a word, so http(s) ones go
-/// to the default browser the way the sign-in button's address does
-/// ([`open_external_url_command`]). Anything else is refused. The app never
-/// opens a second window of its own for one.
+/// A link that asks for a new window: `target="_blank"`, a Ctrl or Shift click or
+/// `window.open`. In a browser that is a new tab. Help > Support and Docs, a file's
+/// Open, the import guides and links in chat replies are built that way. This window
+/// has no tabs and WebView2 drops the request unless a handler takes it, so http(s)
+/// ones go to the default browser the way the sign-in button's address does
+/// ([`open_external_url_command`]). Anything else is refused. The app never opens a
+/// second window of its own. Clicks only get here because the opener plugin's click
+/// script is off (see its registration in `main`).
 ///
 /// Runs on the main thread, so the browser is started on another one.
 fn open_new_window_outside(app: &tauri::AppHandle, url: &str) {
     let Some(paths) = app.try_state::<StackPathsState>().map(|state| state.0.clone()) else {
         return;
     };
-    let label = redacted_url_log_label(url).to_string();
-
     if !is_openable_external_url(url) {
-        stack_manager::append_desktop_log(&paths, "open-url", &format!("REJECTED new window {label}: not an http(s) URL"));
+        // Only the scheme: the rest of a mailto: link is someone's address.
+        let scheme = url.split_once(':').map_or("?", |(scheme, _)| scheme);
+        stack_manager::append_desktop_log(&paths, "open-url", &format!("REJECTED new window {scheme}: link, not http(s)"));
         return;
     }
 
+    let label = redacted_url_log_label(url).to_string();
     let app = app.clone();
     let url = url.to_string();
     std::thread::spawn(move || match open_in_browser(&app, &url) {
