@@ -635,6 +635,90 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
     }, 120_000);
   });
 
+  describe('an account HBPE has clustered', () => {
+    // ci.events and ci.content are CTI detail rows that cascade from their ci.entities base row
+    // through a two-column foreign key, (id, entity_type). The plan read single-column keys only,
+    // so it deleted the account's entities before the HBPE rows that point at its events and
+    // content, and the cascade into ci.events stopped on l1_event_cluster_event_id_fkey.
+    /** One clustered event and one clustered note of `owner`, with the HBPE rows that point at them. */
+    const addClusteredRows = async (owner: string) => {
+      const event = randomUUID();
+      const content = randomUUID();
+
+      await query(
+        `INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name, linked_table, linked_id)
+         VALUES ($1, 'Event', $2, 'seed event', 'events', $1)`,
+        [event, owner],
+      );
+      await query(`INSERT INTO ci.events (event_id, user_id, start_time) VALUES ($1, $2, NOW())`, [
+        event,
+        owner,
+      ]);
+      await query(
+        `INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name, linked_table, linked_id)
+         VALUES ($1, 'Content', $2, 'seed note', 'content', $1)`,
+        [content, owner],
+      );
+      await query(
+        `INSERT INTO ci.content (id, type, text, user_id, event_id) VALUES ($1, 'note', 'body', $2, $3)`,
+        [content, owner, event],
+      );
+
+      const [{ cluster_id: l1 }] = await query<{ cluster_id: string }>(
+        `INSERT INTO hbpe.l1_clusters (user_id, l0_class, label, member_count) VALUES ($1, 'x', 'l1', 1)
+         RETURNING cluster_id`,
+        [owner],
+      );
+      const [{ cluster_id: l2 }] = await query<{ cluster_id: string }>(
+        `INSERT INTO hbpe.l2_clusters (user_id, l0_class, l1_cluster_id, label, member_count)
+         VALUES ($1, 'x', $2, 'l2', 1) RETURNING cluster_id`,
+        [owner, l1],
+      );
+
+      await query(
+        `INSERT INTO hbpe.l1_event_cluster (event_id, cluster_id, similarity) VALUES ($1, $2, 0.9)`,
+        [event, l1],
+      );
+      await query(
+        `INSERT INTO hbpe.l2_content_cluster (content_id, cluster_id, similarity) VALUES ($1, $2, 0.9)`,
+        [content, l2],
+      );
+      await query(
+        `INSERT INTO hbpe.content_context (content_id, user_id, l0_class, l1_cluster_id) VALUES ($1, $2, 'x', $3)`,
+        [content, owner, l1],
+      );
+
+      return { event, content };
+    };
+
+    it('removes the cluster rows with the events and notes they point at, and keeps another account’s', async () => {
+      const victim = await addDueAccount('Clustered');
+      const doomed = await addClusteredRows(victim.id);
+      const kept = await addClusteredRows(bystander);
+
+      const outcome = await service.purgeAccount(victim.id, new Date(), new Date());
+
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.status).toBe('purged');
+      expect(await countWhere('ci.users', 'id = $1', [victim.id])).toBe(0);
+
+      const left = async (rows: { event: string; content: string }) =>
+        Promise.all([
+          countWhere('ci.events', 'event_id = $1', [rows.event]),
+          countWhere('ci.content', 'id = $1', [rows.content]),
+          countWhere('ci.entities', 'entity_id = ANY($1::uuid[])', [[rows.event, rows.content]]),
+          countWhere('hbpe.l1_event_cluster', 'event_id = $1', [rows.event]),
+          countWhere('hbpe.l2_content_cluster', 'content_id = $1', [rows.content]),
+          countWhere('hbpe.content_context', 'content_id = $1', [rows.content]),
+        ]);
+
+      expect(await left(doomed)).toEqual([0, 0, 0, 0, 0, 0]);
+      expect(await left(kept)).toEqual([1, 1, 2, 1, 1, 1]);
+      expect(outcome.deletedRows['hbpe.l1_event_cluster']).toBe(1);
+      expect(outcome.deletedRows['ci.events']).toBe(1);
+    }, 120_000);
+  });
+
   describe('an object store that is down', () => {
     // The bytes go first, so an unreachable store keeps every row of the account. That has to
     // say which dependency failed, and reach someone, rather than retry quietly for ever.
