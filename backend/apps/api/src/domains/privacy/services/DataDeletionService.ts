@@ -91,7 +91,11 @@ export interface AccountDeletionResult {
   status: 'deleted' | 'deleting';
   /** Each connection's revocation outcome, as asked right after the account ended. */
   revocations: GrantRevocation[];
-  /** Per-table row counts purged. Empty while `deleting`. */
+  /**
+   * Per-table row counts purged before the answer: every row when `deleted`, what the inline
+   * purge removed before it stopped when {@link purgeError} is set, and nothing while it is still
+   * running.
+   */
   deletedCounts: Record<string, number>;
   /**
    * Rows that named this account and were kept with that reference removed:
@@ -104,6 +108,12 @@ export interface AccountDeletionResult {
   deletedObjects: number;
   /** True once the ci.users row itself has been removed. */
   userDeleted: boolean;
+  /**
+   * Why the inline purge stopped, when both of its passes failed: the account is ended, the rows in
+   * the counts are gone, and the rest wait for the hourly purge. A `failed` audit row says the
+   * same. Null when the purge finished, is still running or did not run.
+   */
+  purgeError: string | null;
   /** The `started` audit row, written when the account was ended. */
   auditId: string;
 }
@@ -292,7 +302,9 @@ export class DataDeletionService implements AccountGrantRevoker {
    *
    * Waits up to {@link IMMEDIATE_PURGE_WAIT_MS} for step 3 and answers
    * `deleted` or `deleting` (always `deleting` while a revocation fails, since
-   * the purge then waits for it). A failure in step 1 leaves the account as it was,
+   * the purge then waits for it). When both passes of step 3 stop on an error the
+   * answer is `deleting` with `purgeError` and the counts of what they removed, and
+   * a `failed` audit row follows the `started` one. A failure in step 1 leaves the account as it was,
    * is recorded as a `failed` audit row once its transaction has rolled back,
    * and is rethrown; asking again is safe. {@link LastAdminDeletionRefused} is
    * rethrown without one, as nothing was attempted.
@@ -347,24 +359,30 @@ export class DataDeletionService implements AccountGrantRevoker {
     const purge = this.purgeEndedAccount(userId, ended.requestedAt, ended.purgeAfter);
     const outcome = await waitAtMost(purge, IMMEDIATE_PURGE_WAIT_MS);
     const done = outcome?.status === 'purged';
+    // What this request's purge removed, finished or not: a pass that stops on an error has
+    // already committed its batches and deleted stored objects, and answering zero hid that.
+    const deletedCounts = outcome?.deletedRows ?? {};
+    const purgeError = outcome?.status === 'failed' ? (outcome.error ?? 'The purge failed') : null;
 
     this.logger.log(done ? 'Account deleted and all data purged' : 'Account ended; its purge goes on', {
       userId,
       connectionsRevoked: revocations.length,
       status: outcome?.status ?? 'running',
-      totalDeleted: done ? sumCounts(outcome.deletedRows) : 0,
+      totalDeleted: sumCounts(deletedCounts),
       deletedObjects: outcome?.deletedObjects ?? 0,
+      ...(purgeError ? { error: purgeError } : {}),
     });
 
     return {
       userId,
       status: done ? 'deleted' : 'deleting',
       revocations,
-      deletedCounts: done ? outcome.deletedRows : {},
-      detachedCounts: done ? outcome.detachedRows : {},
-      totalDeleted: done ? sumCounts(outcome.deletedRows) : 0,
-      deletedObjects: done ? outcome.deletedObjects : 0,
-      userDeleted: done && (outcome.deletedRows['ci.users'] ?? 0) > 0,
+      deletedCounts,
+      detachedCounts: outcome?.detachedRows ?? {},
+      totalDeleted: sumCounts(deletedCounts),
+      deletedObjects: outcome?.deletedObjects ?? 0,
+      userDeleted: (deletedCounts['ci.users'] ?? 0) > 0,
+      purgeError,
       auditId: ended.result,
     };
   }
@@ -590,6 +608,10 @@ export class DataDeletionService implements AccountGrantRevoker {
         });
       }
 
+      if (outcome.status === 'failed') {
+        await this.writeFailedPurgeAudit(userId, outcome);
+      }
+
       return outcome;
     } catch (error) {
       this.logger.error('Purge of an ended account threw; the hourly purge will retry it', {
@@ -598,6 +620,39 @@ export class DataDeletionService implements AccountGrantRevoker {
       });
 
       return null;
+    }
+  }
+
+  /**
+   * The `failed` audit row of an ended account whose inline purge stopped on an error, after the
+   * `started` row: why, and what the two passes removed before they stopped. Without it the record
+   * read `started` with nothing deleted while part of the account was gone. The hourly purge that
+   * finishes the account still appends the `completed` row. Best-effort, like the other failure
+   * records: `ci.account_purges.last_error` holds the error too.
+   */
+  private async writeFailedPurgeAudit(userId: string, outcome: AccountPurgeOutcome): Promise<void> {
+    try {
+      await withDeadline(
+        this.writeAudit({
+          subjectUserId: userId,
+          requestedByUserId: userId,
+          scope: 'account',
+          connectionId: null,
+          providerId: null,
+          tokenRevoked: null,
+          deletedCounts: outcome.deletedRows,
+          totalDeleted: sumCounts(outcome.deletedRows),
+          status: 'failed',
+          error: (outcome.error ?? 'The purge failed').slice(0, 2000),
+        }),
+        FAILED_AUDIT_DEADLINE_MS,
+        'The audit write',
+      );
+    } catch (auditError) {
+      this.logger.error('Could not record the failed purge of an ended account', {
+        userId,
+        error: auditError instanceof Error ? auditError.message : 'Unknown error',
+      });
     }
   }
 
