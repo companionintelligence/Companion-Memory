@@ -1,12 +1,10 @@
 import { type MouseEvent, type ReactNode } from 'react';
 
-import DOMPurify from 'dompurify';
-import parse from 'html-react-parser';
-
 import { NoteIcon } from '@/components/icons';
 import { gql, useFragment, type FragmentType } from '@/graphql';
 
 import { EntityRow } from './EntityRow';
+import { notePreviewText } from './notePreviewText';
 
 export const NOTE_FRAGMENT = gql(`
   fragment TableNoteRowData on NoteType {
@@ -29,7 +27,7 @@ export function NoteRow({ note, time, onClick }: Props) {
     <EntityRow
       icon={<NoteIcon />}
       title={data.title || 'Untitled note'}
-      subtitle={data.content ? parse(DOMPurify.sanitize(data.content, { ALLOWED_TAGS: [] })) : null}
+      subtitle={data.content ? notePreviewText(data.content) : null}
       time={time}
       onClick={onClick}
     />
