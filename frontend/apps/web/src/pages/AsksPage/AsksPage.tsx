@@ -556,7 +556,11 @@ export function AsksPage() {
   } else if (tab === 'peers') {
     if (peers.error) {
       content = <LoadFailure what="the people you are linked to" onRetry={() => void peers.refetch()} />;
-    } else if (peers.loading) {
+    } else if (peers.loading && peers.data === undefined) {
+      // Only the FIRST load swaps the tab for a loading page. A new key and an
+      // accepted invite both re-read the links, and Apollo 4 reports a refetch
+      // as `loading` too: swapping on that unmounted the cards the moment they
+      // had their result, so the safety code and "Told 1 of 2" never showed.
       content = <LoadingPage />;
     } else {
       content = (
