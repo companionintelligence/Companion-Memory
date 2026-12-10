@@ -224,6 +224,37 @@ test('rendered as the desktop app runs it, the api reads the app’s presence fi
   assert.ok(config.services.api.volumes?.some((volume) => volume.target === '/var/lib/ci-import'));
 });
 
+test('rendered as the desktop app runs it on Docker inside WSL2, every folder it mounts is the one the app wrote', (t) => {
+  if (!composeAvailable) {
+    t.skip('docker compose is not installed');
+
+    return;
+  }
+
+  // What stack_manager.rs's host_folder_env writes into `.env` on Windows when Docker Engine runs
+  // inside WSL2. That engine refuses a `C:\…` source, and compose turns `~/Downloads` and
+  // `./desktop-app` into one, so each folder the api and worker mount must come from these values.
+  const folders = {
+    CI_IMPORT_WORK_DIR: '/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server/import-work',
+    CI_REPO_DIR: '/mnt/c/Users/me/Downloads',
+    CI_DESKTOP_APP_DIR: '/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server/compose/desktop-app',
+  };
+  const config = render(t, DESKTOP_STACK, ['production'], { CI_SERVER_IMAGE_TAG: '2026.10.2', ...folders });
+
+  for (const service of ['api', 'worker']) {
+    const binds = (config.services[service].volumes ?? []).filter((volume) => volume.type === 'bind');
+
+    assert.ok(binds.length > 0, `${service} mounts a folder`);
+
+    for (const { source, target } of binds) {
+      assert.ok(
+        Object.values(folders).includes(source ?? ''),
+        `${service} mounts ${source} at ${target}, which the app did not write`,
+      );
+    }
+  }
+});
+
 /** Every `ports:` entry of the data services, in every compose file in the repo root. */
 function dataServicePorts(): { file: string; service: string; mapping: string }[] {
   const files = fs.readdirSync(ROOT).filter((f) => /^docker-compose(\.[a-z]+)?\.yml$/.test(f));
