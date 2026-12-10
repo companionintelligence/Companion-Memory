@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import AdmZip from 'adm-zip';
@@ -111,6 +111,18 @@ function stageFor(sourcePath: string, status: 'claimed' | 'moved' = 'claimed') {
 
 const gone = { code: 'ENOENT' };
 
+/** The chat as the parsers will find it, wherever the unpack laid it out. */
+async function chatInScratch(): Promise<string> {
+  const entries = await readdir(scratchDir, { recursive: true });
+  const chat = entries.find((entry) => path.basename(entry) === 'WhatsApp Chat with Alex.txt');
+
+  if (chat == null) {
+    throw new Error(`no chat in the run's folder: ${JSON.stringify(entries)}`);
+  }
+
+  return readFile(path.join(scratchDir, chat), 'utf8');
+}
+
 describe('trying an Unpack again after the upload was expanded', () => {
   it('carries on from what the first attempt expanded', async () => {
     const archive = await stageUpload('whatsapp-export.zip');
@@ -126,9 +138,7 @@ describe('trying an Unpack again after the upload was expanded', () => {
 
     const outcome = await run();
 
-    await expect(
-      readFile(path.join(scratchDir, 'whatsapp-export', 'WhatsApp Chat with Alex.txt'), 'utf8'),
-    ).resolves.toContain('Alex: hi');
+    await expect(chatInScratch()).resolves.toContain('Alex: hi');
     expect(outcome.detail).toMatchObject({ resumedFromExpanded: true, filename: 'whatsapp-export.zip' });
     expect(unpackModule.unpackArchives).toHaveBeenCalledTimes(2);
   });
@@ -148,9 +158,7 @@ describe('trying an Unpack again after the upload was expanded', () => {
 
     const outcome = await run();
 
-    await expect(
-      readFile(path.join(scratchDir, 'whatsapp-export', 'WhatsApp Chat with Alex.txt'), 'utf8'),
-    ).resolves.toContain('Alex: hi');
+    await expect(chatInScratch()).resolves.toContain('Alex: hi');
     expect(outcome.detail).not.toHaveProperty('resumedFromExpanded');
   });
 });
