@@ -38,6 +38,9 @@ const CODES_BY_STATUS: Record<number, string> = {
   [HttpStatus.CONFLICT]: 'CONFLICT',
   [HttpStatus.UNPROCESSABLE_ENTITY]: 'BAD_USER_INPUT',
   [HttpStatus.TOO_MANY_REQUESTS]: 'TOO_MANY_REQUESTS',
+  // Memory cannot answer right now (its database is down, a sidecar is
+  // tripped). Not the caller's fault and not a sign-out: retry later.
+  [HttpStatus.SERVICE_UNAVAILABLE]: 'SERVICE_UNAVAILABLE',
 };
 
 /**
