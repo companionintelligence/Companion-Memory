@@ -209,3 +209,74 @@ describe('AddRelationshipModal — creating the edge', () => {
     expect(screen.getByText('Alice')).toBeInTheDocument();
   });
 });
+
+/**
+ * Run `fn` with the process time zone pinned, restoring it afterwards by assignment (deleting
+ * `process.env.TZ` leaves Node on the last zone set). Build every Date inside `fn`.
+ */
+const SYSTEM_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+async function withTimeZone(timeZone: string, fn: () => Promise<void>): Promise<void> {
+  const previous = process.env.TZ;
+  process.env.TZ = timeZone;
+
+  try {
+    await fn();
+  } finally {
+    process.env.TZ = previous ?? SYSTEM_TIME_ZONE;
+  }
+}
+
+/**
+ * The day the server keeps for a sent date: the DateTime scalar reads it with `new Date(value)`, and
+ * the `date` column gets that instant's UTC day (`dateOnly` in RelationshipService).
+ */
+function storedDay(value: unknown): string {
+  return new Date(value as string).toISOString().slice(0, 10);
+}
+
+describe('AddRelationshipModal: start and end dates', () => {
+  // The picker gives local midnight. Sent as toISOString(), midnight on the 10th in Karachi (UTC+5)
+  // was 2026-12-09T19:00:00Z, and the server kept that UTC date: both days were saved one early.
+  it.each(['Asia/Karachi', 'Pacific/Kiritimati', 'UTC', 'America/Los_Angeles'])(
+    'sends the days picked on the calendar in %s',
+    async (timeZone) => {
+      await withTimeZone(timeZone, async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(2026, 11, 5, 12));
+
+        try {
+          const sent = vi.fn();
+          renderModal([
+            {
+              request: {
+                query: CREATE_RELATIONSHIP,
+                variables: (variables: { input: Record<string, unknown> }) => {
+                  sent(variables.input);
+
+                  return true;
+                },
+              },
+              result: { data: { createRelationship: { success: true, relationship: null } } },
+            } as unknown as MockedResponse,
+          ]);
+
+          await selectAlice();
+          openRelationshipType();
+          fireEvent.click(await screen.findByRole('option', { name: 'Business partner' }));
+
+          // Two calendars, both on December 2026: the first is Start, the second End.
+          fireEvent.click(screen.getAllByRole('button', { name: /December 10(th)?, 2026/ })[0]);
+          fireEvent.click(screen.getAllByRole('button', { name: /December 20(th)?, 2026/ })[1]);
+          fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
+
+          await waitFor(() => expect(sent).toHaveBeenCalled());
+          const input = sent.mock.calls[0][0] as { startDate: unknown; endDate: unknown };
+          expect([storedDay(input.startDate), storedDay(input.endDate)]).toEqual(['2026-12-10', '2026-12-20']);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    },
+  );
+});

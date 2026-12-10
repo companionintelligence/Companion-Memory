@@ -40,6 +40,22 @@ const CREATE_RELATIONSHIP = gql(`
   }
 `);
 
+/**
+ * A picked day as `YYYY-MM-DD`, read on the local calendar. The picker hands back local midnight, and
+ * `toISOString()` turned that into the day before for anyone east of UTC. The relationship stores a
+ * date, so it gets the day that was picked.
+ */
+function calendarDay(date: Date | undefined): string | undefined {
+  if (!date) {
+    return undefined;
+  }
+
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
 interface Props {
   entityId: string;
   entityType: string;
@@ -165,8 +181,8 @@ export function AddRelationshipModal({
             toNodeId: id,
             toNodeType: type,
             type: selectedRelationshipType,
-            startDate: startDate?.toISOString(),
-            endDate: endDate?.toISOString(),
+            startDate: calendarDay(startDate),
+            endDate: calendarDay(endDate),
           },
         },
       });
