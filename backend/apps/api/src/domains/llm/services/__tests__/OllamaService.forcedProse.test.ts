@@ -161,6 +161,18 @@ async function setupWith<T>(driver: T) {
 
 const context: ChatRequestContext = { userId: 'user-1' };
 
+/**
+ * A round's system prompt, which is where a closing instruction goes. Checks on the way that no
+ * system message follows it: one sent after the tool results was read as the user's turn.
+ */
+function systemPromptOf(round: { messages: Array<{ role: string; content: string }> }): string {
+  const [first, ...rest] = round.messages;
+
+  expect(rest.some((message) => message.role === 'system')).toBe(false);
+
+  return first?.role === 'system' ? first.content : '';
+}
+
 async function drain(stream: AsyncGenerator<any> & { messages: any[] }) {
   let iteration = await stream.next();
 
@@ -200,10 +212,8 @@ describe('OllamaService.chatStream forced prose round', () => {
     // model emits anyway, so the viewer never sees a raw <tool_call> block.
     expect(forced.discardToolMarkup).toBe(true);
 
-    const forcedLast = forced.messages[forced.messages.length - 1];
-
-    expect(forcedLast.role).toBe('system');
-    expect(forcedLast.content).toContain('do not call any more tools');
+    expect(systemPromptOf(forced)).toContain('do not call any more tools');
+    expect(forced.messages[forced.messages.length - 1].role).toBe('tool');
 
     // The nudge is request-only: it must never enter the accumulated messages
     // that persistTurn writes as thread rows.
@@ -323,9 +333,7 @@ describe('OllamaService.chatStream forced prose round', () => {
 
     expect(driver.chatStream).toHaveBeenCalledTimes(4);
     expect(tool.execute).toHaveBeenCalledTimes(2);
-    expect(driver.calls[3].messages[driver.calls[3].messages.length - 1].content).toContain(
-      'do not call any more tools',
-    );
+    expect(systemPromptOf(driver.calls[3])).toContain('do not call any more tools');
     // The call it was not offered never reaches the viewer as a tool block.
     expect(
       streamed.some((chunk) =>
@@ -358,7 +366,7 @@ describe('OllamaService.chatStream forced prose round', () => {
 
     expect(forced.tools).toBeUndefined();
     expect(forced.salvageTools).toBe(false);
-    expect(forced.messages[forced.messages.length - 1].content).toContain('do not call any more tools');
+    expect(systemPromptOf(forced)).toContain('do not call any more tools');
 
     const assistants = messages.filter((message: { role: string }) => message.role === 'assistant');
 
@@ -469,11 +477,10 @@ describe('OllamaService.chatStream forced prose round', () => {
     expect(driver.chatStream).toHaveBeenCalledTimes(2);
     expect(tool.execute).not.toHaveBeenCalled();
 
-    const nudge = driver.calls[1].messages[driver.calls[1].messages.length - 1];
+    const nudge = systemPromptOf(driver.calls[1]);
 
-    expect(nudge.role).toBe('system');
-    expect(nudge.content).toContain('Answer the user now in plain prose');
-    expect(nudge.content).not.toContain('tool results');
+    expect(nudge).toContain("Answer the user's last message now in plain prose");
+    expect(nudge).not.toContain('tool results');
   });
 
   it('tells the model tool use is over in the round after the tool budget is spent', async () => {
@@ -500,11 +507,9 @@ describe('OllamaService.chatStream forced prose round', () => {
     await drain(stream);
 
     const closing = driver.calls[2];
-    const nudge = closing.messages[closing.messages.length - 1];
 
     expect(closing.tools).toBeUndefined();
-    expect(nudge).toMatchObject({ role: 'system' });
-    expect(nudge.content).toContain('Tool use for this turn is over');
+    expect(systemPromptOf(closing)).toContain('Tool use for this turn is over');
 
     // The rounds that offered tools carry no such instruction.
     for (const round of driver.calls.slice(0, 2)) {
@@ -514,6 +519,35 @@ describe('OllamaService.chatStream forced prose round', () => {
         ),
       ).toBe(false);
     }
+  });
+
+  it('puts the closing instruction in the system prompt, so the tool results stay the last message', async () => {
+    // "What do you know about Jordan Lee?": two searches, then the instruction as its own system
+    // message after the results. The model took it for what the user said ("the user just says:
+    // Tool use for this turn is over") and answered about the Statue of Liberty.
+    const { service, driver } = await setup([[toolCallChunk()], [toolCallChunk()], [proseChunk('Nothing found.')]]);
+    const input = [
+      { role: 'system', content: 'You are Companion.' },
+      { role: 'user', content: 'What do you know about Jordan Lee?' },
+    ];
+
+    const stream = await service.chatStream(context, input, { model: MODEL, enableTools: true });
+    const messages = await drain(stream);
+
+    const closing = driver.calls[2];
+    const systemPrompt = systemPromptOf(closing);
+
+    expect(closing.tools).toBeUndefined();
+    expect(systemPrompt.startsWith('You are Companion.\n\n')).toBe(true);
+    expect(systemPrompt).toContain('Tool use for this turn is over');
+    expect(closing.messages.filter((m: any) => m.role === 'system')).toHaveLength(1);
+    expect(closing.messages[closing.messages.length - 1].role).toBe('tool');
+    expect(closing.messages[1]).toEqual(input[1]);
+
+    // Request-only: the caller's system prompt and the stored turn are left as they were.
+    expect(input[0].content).toBe('You are Companion.');
+    expect(messages.some((m: any) => m.role === 'system')).toBe(false);
+    expect(messages[messages.length - 1]).toMatchObject({ role: 'assistant', content: 'Nothing found.' });
   });
 
   it('keeps the preamble and stores no blank row when the forced round still says nothing', async () => {

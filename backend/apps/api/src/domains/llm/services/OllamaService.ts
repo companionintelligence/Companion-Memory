@@ -52,7 +52,7 @@ import {
 } from './servedModels';
 
 /**
- * Appended to the REQUEST (never stored) for the forced prose round — the one
+ * Added to the REQUEST (never stored) for the forced prose round — the one
  * extra generation granted when the tool-round cap lands on tool calls.
  * Withholding the tools alone does not stop the loop on the native path:
  * Ollama parses the model's tool-call template tokens whether or not tools
@@ -60,24 +60,44 @@ import {
  * turn with no prose (measured live: three knowledge_search rounds, then the
  * empty-turn fallback). The instruction is what turns the final round into an
  * answer; the discard in the round's `finally` is what makes it final either way.
+ *
+ * It goes at the end of the system prompt ({@link withClosingInstruction}), not
+ * after the tool results. Sent as the last message, nemotron-3-nano read it as
+ * the user's turn ("the user just says: Tool use for this turn is over") and
+ * answered a question nobody asked: Apple's Wikipedia page after a photo
+ * search, the Statue of Liberty after a lookup for a person. Dropping it is no
+ * fix either: replayed without it, the model reached for a third lookup.
  */
-const FORCED_PROSE_NUDGE: OllamaMessage = {
-  role: 'system',
-  content:
-    'Tool use for this turn is over — do not call any more tools. Answer the user now in plain prose, ' +
-    'grounded in the tool results above. If the results do not fully answer the question, summarize ' +
-    'what was found and say what is missing.',
-};
+const FORCED_PROSE_NUDGE =
+  "Tool use for this turn is over: do not call any more tools. Answer the user's last message now in " +
+  'plain prose, grounded in the tool results in this conversation. If the results do not fully answer ' +
+  'it, summarize what was found and say what is missing.';
 
 /**
  * The same instruction for a turn that has no tool results to point at: chat with tools off, or no
  * tool registered, where the native engine still parsed a call and the round has to be asked again.
  * Telling the model to ground its answer in results that are not there invites it to make some up.
  */
-const FORCED_PROSE_NUDGE_NO_RESULTS: OllamaMessage = {
-  role: 'system',
-  content: 'Do not call any tools. Answer the user now in plain prose.',
-};
+const FORCED_PROSE_NUDGE_NO_RESULTS = "Do not call any tools. Answer the user's last message now in plain prose.";
+
+/**
+ * A round's messages with a closing instruction at the end of the system prompt.
+ *
+ * The instruction used to be a system message of its own after the last tool result, where a small
+ * model takes whatever comes last for what the user said. The system prompt is the one place it
+ * can't be mistaken for the user. A request with no system prompt gets one holding the instruction.
+ * The tools list is left out of a closing round, which changes the start of the prompt anyway, so
+ * editing the system prompt costs no cached prefix the round still had.
+ */
+function withClosingInstruction(messages: OllamaMessage[], instruction: string): OllamaMessage[] {
+  const [first, ...rest] = messages;
+
+  if (first?.role === 'system') {
+    return [{ ...first, content: `${first.content}\n\n${instruction}` }, ...rest];
+  }
+
+  return [{ role: 'system', content: instruction }, ...messages];
+}
 
 /**
  * What a `TOOL_QUEUED` result means, put next to the result itself.
@@ -1135,14 +1155,16 @@ export class OllamaService implements OnModuleInit {
           enableTools &&
           ollamaTools.length > 0 &&
           accumulatedMessages.some((message) => message.role === 'tool');
+        const roundMessages = inputMessages.concat(accumulatedMessages);
         const requestMessages =
           forcedProseRound || closingRound
-            ? inputMessages.concat(accumulatedMessages, [
+            ? withClosingInstruction(
+                roundMessages,
                 accumulatedMessages.some((message) => message.role === 'tool')
                   ? FORCED_PROSE_NUDGE
                   : FORCED_PROSE_NUDGE_NO_RESULTS,
-              ])
-            : inputMessages.concat(accumulatedMessages);
+              )
+            : roundMessages;
 
         try {
           if (openAiDriver) {
