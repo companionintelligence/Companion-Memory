@@ -60,6 +60,7 @@ function weeksLater(iso: string, weeks: number): string {
 const HOME = { lat: 34.0522, lng: -118.2437 };
 const OFFICE = { lat: 34.0195, lng: -118.4912 };
 const ELSEWHERE = { lat: 40.7128, lng: -74.006 };
+const SUMMIT = { lat: 35.01, lng: -116.01 };
 
 // The traveller's week. Friday night ends in a red-eye into LAX, the kind of
 // night the estimator fills from a handful of airport GPS fixes.
@@ -618,6 +619,27 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
 
   it("does not show the owner's known places to anyone else", async () => {
     expect(await service.getKnownPlaces(stranger)).toEqual([]);
+  });
+
+  // Only a place confirmed from a candidate stores its spot on the relationship. One added any
+  // other way had `coordinates: null`, so Places kept offering a frequent place on the same spot,
+  // and naming that candidate could never save.
+  it("gives a known place added without coordinates its Location's point", async () => {
+    const summitId = uuidv7();
+    await dataSource.query(
+      `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+       VALUES ($1, 'Location', 'Summit', '{}'::jsonb, $2,
+               ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)`,
+      [summitId, ownerId, SUMMIT.lng, SUMMIT.lat],
+    );
+
+    const place = await service.updateKnownPlace(owner, { label: 'Summit', kind: 'other', locationId: summitId });
+
+    expect(place.coordinates).toEqual(SUMMIT);
+    expect((await service.getKnownPlaces(owner)).find((known) => known.locationId === summitId)).toMatchObject({
+      label: 'Summit',
+      coordinates: SUMMIT,
+    });
   });
 
   /**

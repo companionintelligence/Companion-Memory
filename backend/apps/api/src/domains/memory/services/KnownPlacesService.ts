@@ -297,6 +297,9 @@ interface KnownPlaceRow {
   properties: Record<string, unknown> | null;
   location_id: string;
   name: string | null;
+  /** The Location's own point, for a relationship that carries no coordinates of its own. */
+  location_lat: number | string | null;
+  location_lng: number | string | null;
 }
 
 // ── Measured presence (ci.position) ──────────────────────────────────────────
@@ -724,7 +727,9 @@ export class KnownPlacesService {
          r.end_date          AS end_date,
          r.properties        AS properties,
          e.entity_id         AS location_id,
-         e.name              AS name
+         e.name              AS name,
+         ST_Y(e.location_point::geometry) AS location_lat,
+         ST_X(e.location_point::geometry) AS location_lng
        FROM ci.relationships r
        JOIN ci.users u    ON u.entity_id = r.from_entity_id AND u.id = $1
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'
@@ -1030,10 +1035,18 @@ export class KnownPlacesService {
   private rowToKnownPlace(row: KnownPlaceRow): KnownPlace {
     const props = row.properties ?? {};
     const coordsRaw = props.coordinates;
+    // Only a place confirmed from a frequent-place candidate stores the spot on
+    // the relationship. One added any other way (Add relationship, a chat
+    // memory, the home question) has only its Location's point, and without it
+    // Places could not tell that a candidate on the same spot is this place.
+    const locationLat = row.location_lat == null ? NaN : Number(row.location_lat);
+    const locationLng = row.location_lng == null ? NaN : Number(row.location_lng);
     const coordinates =
       Array.isArray(coordsRaw) && coordsRaw.length === 2
         ? { lng: Number(coordsRaw[0]), lat: Number(coordsRaw[1]) }
-        : null;
+        : Number.isFinite(locationLat) && Number.isFinite(locationLng)
+          ? { lng: locationLng, lat: locationLat }
+          : null;
     const source =
       props.source === 'inferred' || props.source === 'geocoded'
         ? (props.source as KnownPlaceSource)
@@ -1062,7 +1075,8 @@ export class KnownPlacesService {
       `SELECT
          r.relationship_id AS id, r.relationship_type AS relationship_type, r.strength AS strength,
          r.start_date AS start_date, r.end_date AS end_date, r.properties AS properties,
-         e.entity_id AS location_id, e.name AS name
+         e.entity_id AS location_id, e.name AS name,
+         ST_Y(e.location_point::geometry) AS location_lat, ST_X(e.location_point::geometry) AS location_lng
        FROM ci.relationships r
        JOIN ci.users u    ON u.entity_id = r.from_entity_id AND u.id = $1
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'

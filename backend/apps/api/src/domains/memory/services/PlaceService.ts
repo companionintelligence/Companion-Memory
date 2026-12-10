@@ -520,6 +520,13 @@ export class PlaceService {
         return { id: existing[0].entity_id };
       }
 
+      // A place of another name already holds this 0.001-degree cell. No name
+      // gets past entities_location_snap_dedup_uniq, so blaming the name sent
+      // people round trying names that could never save. Name the place there.
+      if (isSnapCellViolation(err)) {
+        throw await this.nearbyPlaceConflict(context.userId, [input.lng, input.lat], { movable: false });
+      }
+
       throw new ConflictException(
         'A place with that name already exists nearby. Choose a different name, or edit the existing place.',
       );
@@ -1277,21 +1284,35 @@ export class PlaceService {
    * The name is a courtesy: with no user to scope the lookup to (a system
    * context), or when the lookup itself fails, the conflict still goes out
    * without one rather than being replaced by the lookup's own error.
+   *
+   * `movable` is false for a spot the person cannot move, such as a frequent
+   * place they are naming: there the only way out is the place already there.
    */
-  private async nearbyPlaceConflict(ownerUserId: unknown, coordinates: number[]): Promise<ConflictException> {
+  private async nearbyPlaceConflict(
+    ownerUserId: unknown,
+    coordinates: number[],
+    { movable = true }: { movable?: boolean } = {},
+  ): Promise<ConflictException> {
     const holder = typeof ownerUserId === 'string' ? await this.cellHolder(ownerUserId, coordinates) : null;
     const rule = 'Memory keeps one place per spot about 100 m across';
+    const orMove = movable ? ', or move this one farther away' : '';
 
     if (holder?.merged) {
       return new ConflictException(
-        `This spot is held by a place you merged into "${holder.name}". ${rule}, so edit "${holder.name}" instead, or move this one farther away.`,
+        `This spot is held by a place you merged into "${holder.name}". ${rule}, so edit "${holder.name}" instead${orMove}.`,
+      );
+    }
+
+    if (holder) {
+      return new ConflictException(
+        `"${holder.name}" is already saved at this spot. ${rule}, so edit that place instead${orMove}.`,
       );
     }
 
     return new ConflictException(
-      holder
-        ? `"${holder.name}" is already saved at this spot. ${rule}, so edit that place instead, or move this one farther away.`
-        : `Another place is already saved at this spot. ${rule}, so move this one farther away.`,
+      movable
+        ? `Another place is already saved at this spot. ${rule}, so move this one farther away.`
+        : `Another place is already saved at this spot. ${rule}.`,
     );
   }
 

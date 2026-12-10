@@ -180,6 +180,29 @@ describeWithDb(`PlaceService — a place next to another, in Postgres (${availab
     expect((err as Error).message).toMatch(/^"Spot A" is already saved at this spot\./);
   });
 
+  it('names the place in the cell when a frequent place is named on its spot, not the new name', async () => {
+    const owner = await newOwner();
+    await service.create(owner, { name: 'Summit', locationPoint: point(SPOT_A) });
+
+    const err = await conflictOf(
+      service.createKnownPlaceLocation(owner, { name: 'Summit Twin', lng: SPOT_B[0], lat: SPOT_B[1] }),
+    );
+
+    expect(err).toBeInstanceOf(ConflictException);
+    expect((err as Error).message).toBe(
+      '"Summit" is already saved at this spot. Memory keeps one place per spot about 100 m across, so edit that place instead.',
+    );
+  });
+
+  it('lands a frequent place named like the place on its spot on that place', async () => {
+    const owner = await newOwner();
+    const [summit] = await service.create(owner, { name: 'Summit', locationPoint: point(SPOT_A) });
+
+    await expect(
+      service.createKnownPlaceLocation(owner, { name: 'summit', lng: SPOT_B[0], lat: SPOT_B[1] }),
+    ).resolves.toEqual({ id: summit.id });
+  });
+
   it('says "another place" when the place holding the cell was archived', async () => {
     const owner = await newOwner();
     const [archived] = await service.create(owner, { name: 'Gone', locationPoint: point(SPOT_A) });
