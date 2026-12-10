@@ -40,7 +40,11 @@ export function InboxPanel() {
       const next = await api.scanInbox();
 
       setScan(next);
-      setResults((current) => forgetEndedRuns(current, next));
+
+      if (next != null) {
+        setResults((current) => forgetEndedRuns(current, next));
+      }
+
       setError(null);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
