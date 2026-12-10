@@ -11,9 +11,11 @@ import {
   type DisclosureSummary,
   type GrantUsage,
   type AskBroadcast,
+  type AnswerForm,
   type Iso27560ConsentReceipt,
 } from '@ci/domains/asks';
 
+import { AnswerFormEnum } from './AskAnswerType';
 import { GlobalUID } from './GlobalUID';
 
 export enum AskStatusEnum {
@@ -501,7 +503,11 @@ export class AskDisclosureSummaryType {
   @Field(() => Int)
   expired!: number;
 
-  /** Items that actually crossed, all time — magnitude, not ask count. */
+  /**
+   * Item references that crossed, all time: magnitude, not ask count. An answer
+   * that sends no items (a yes, a count, a detail) adds nothing here however
+   * much matched.
+   */
   @Field(() => Int)
   itemsDisclosed!: number;
 
@@ -666,10 +672,29 @@ export class AskAuditType {
   @Field(() => Int)
   disclosedCount!: number;
 
+  /**
+   * How many item REFERENCES crossed: the length of the audit's
+   * `disclosedEntities`. Only an answer that itemizes has any, so this is 0 for
+   * a yes, a count or a detail however many items matched. "9 items shared"
+   * over an answer that only said "they have at least one" overstated what left
+   * the box; this is the number an "items shared" line may print.
+   */
+  @Field(() => Int)
+  itemsShared!: number;
+
+  /**
+   * The form the answer took, read from the ask's answer row, which is what
+   * says whether the asker got items, a count, a detail or only a yes. Null for
+   * a declined or expired ask, which has no answer, and for one whose ask (and
+   * with it the answer) is gone.
+   */
+  @Field(() => AnswerFormEnum, { nullable: true })
+  answerForm!: AnswerFormEnum | null;
+
   @Field(() => GraphQLISODateTime)
   createdAt!: Date;
 
-  static toType(audit: AskAudit): AskAuditType {
+  static toType(audit: AskAudit, answerForm: AnswerForm | null = null): AskAuditType {
     return {
       id: GlobalUID.encode('ask-audit', audit.id),
       askId: audit.askId ? GlobalUID.encode('ask', audit.askId) : null,
@@ -680,6 +705,8 @@ export class AskAuditType {
       consentBasis: audit.consentBasis,
       outcome: audit.outcome as AskAuditOutcomeEnum,
       disclosedCount: audit.disclosedCount,
+      itemsShared: audit.disclosedEntities?.length ?? 0,
+      answerForm: (answerForm as AnswerFormEnum | null) ?? null,
       createdAt: audit.createdAt,
     };
   }

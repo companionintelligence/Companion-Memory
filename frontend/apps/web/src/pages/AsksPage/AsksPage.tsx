@@ -33,6 +33,7 @@ import {
   APPROVE_ASK,
   ASK_AUDIT_RECEIPT,
   ASK_DISCLOSURE_HISTORY,
+  ASK_DISCLOSURE_HISTORY_ANSWER_FORMS,
   ASK_DISCLOSURE_HISTORY_HIDDEN_CHARACTERS,
   ASK_DISCLOSURE_SUMMARY,
   ASK_INBOX,
@@ -170,6 +171,19 @@ export function AsksPage() {
     variables: { input: { counterpartyKey: openRelationship?.key } },
     skip: openRelationship == null,
   });
+  // What each answer in the drill-in sent. Read apart from the history so an
+  // older Memory without the fields still shows it: see
+  // ASK_DISCLOSURE_HISTORY_ANSWER_FORMS. A failure leaves every row on its count.
+  const historyAnswers = useQuery(ASK_DISCLOSURE_HISTORY_ANSWER_FORMS, {
+    variables: { input: { counterpartyKey: openRelationship?.key } },
+    skip: openRelationship == null,
+  });
+  const answerOf = new Map(
+    (historyAnswers.data?.askDisclosureHistory?.rows ?? []).map((row) => [
+      row.id,
+      { itemsShared: row.itemsShared, form: row.answerForm ?? null },
+    ]),
+  );
   // Read apart from the inbox and the history, so an older Memory without the
   // field still shows both: see ASK_INBOX_HIDDEN_CHARACTERS.
   const inboxHiddenCharacters = useHiddenCharacterFlags(ASK_INBOX_HIDDEN_CHARACTERS, {
@@ -188,6 +202,7 @@ export function AsksPage() {
     // The owner's receipt of what left the box. Re-read after every decision,
     // because the whole point of the history is that it is not stale.
     void history.refetch();
+    void historyAnswers.refetch();
   };
 
   const householdTiers = useQuery(MY_HOUSEHOLD_TIERS);
@@ -608,6 +623,7 @@ export function AsksPage() {
             onLoadReceipt={loadAuditReceipt}
             rows={rows.map((row) => {
               const asker = partyAvatar(row.peerHandle, row.askerId, peerLinks);
+              const answerSent = answerOf.get(row.id);
 
               return {
                 id: row.id,
@@ -615,6 +631,7 @@ export function AsksPage() {
                 askerAvatarUrl: asker.avatarUrl,
                 outcome: row.outcome as AskAuditOutcome,
                 disclosedCount: row.disclosedCount,
+                answer: answerSent ? { ...answerSent, toPeer: row.peerHandle != null } : undefined,
                 consentBasis: row.consentBasis,
                 createdAt: row.createdAt as string,
                 query: {

@@ -10,6 +10,7 @@ import {
   ASK_ANSWER,
   ASK_AUDIT_RECEIPT,
   ASK_DISCLOSURE_HISTORY,
+  ASK_DISCLOSURE_HISTORY_ANSWER_FORMS,
   ASK_DISCLOSURE_HISTORY_HIDDEN_CHARACTERS,
   ASK_DISCLOSURE_SUMMARY,
   MY_HOUSEHOLD_TIERS,
@@ -148,6 +149,22 @@ const historyOk = (rows: unknown[], counterpartyKey = SUMMARY_KEY) => ({
 });
 
 const SUMMARY_KEY = 'peer:link-1';
+
+/** What each answer sent, read apart from the rows (ASK_DISCLOSURE_HISTORY_ANSWER_FORMS). */
+const historyAnswersOk = (
+  rows: Array<{ id: string; itemsShared: number; answerForm: string | null }>,
+  counterpartyKey = SUMMARY_KEY,
+) => ({
+  request: { query: ASK_DISCLOSURE_HISTORY_ANSWER_FORMS, variables: { input: { counterpartyKey } } },
+  result: {
+    data: {
+      askDisclosureHistory: {
+        __typename: 'AskDisclosureHistoryPayload',
+        rows: rows.map((row) => ({ __typename: 'AskAuditType', ...row })),
+      },
+    },
+  },
+});
 
 /** The note's own read: which of these ids had characters that render as nothing removed. */
 const hiddenRows = (typename: string, flags: Record<string, boolean>) =>
@@ -1290,6 +1307,39 @@ describe('AsksPage', () => {
     // A yes/no discloses no items and is still a disclosure. Rendering it the
     // same as a declined row makes the owner's own receipt understate itself.
     expect(await screen.findByText(/an answer is still something shared/i)).toBeInTheDocument();
+  });
+
+  it('says a yes sent no items rather than counting its matches as items shared', async () => {
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(peersOk([])),
+      ...repeated(summaryOk([summaryRow()])),
+      ...repeated(
+        historyOk([
+          auditRow({ id: 'audit-yes', disclosedCount: 9 }),
+          auditRow({ id: 'audit-items', disclosedCount: 2 }),
+        ]),
+      ),
+      ...repeated(
+        historyAnswersOk([
+          { id: 'audit-yes', itemsShared: 0, answerForm: 'existence' },
+          { id: 'audit-items', itemsShared: 2, answerForm: 'retrieval' },
+        ]),
+      ),
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    await openRelationship();
+
+    // "Do you have any…?" over 9 matches told the asker "they have at least one".
+    // The rows render first and the answers' forms land a moment later.
+    await waitFor(() => {
+      expect(screen.getByText('Result: answered yes, no items sent.')).toBeInTheDocument();
+      expect(screen.getByText('Result: 2 items shared.')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Result: 9 items shared.')).toBeNull();
   });
 
   it('lets the owner demote a LOCAL grantee — the control G6 said did not exist', async () => {

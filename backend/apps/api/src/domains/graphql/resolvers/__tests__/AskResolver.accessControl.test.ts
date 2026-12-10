@@ -159,6 +159,63 @@ describe('askDisclosureHistory is scoped to the caller', () => {
     ).toEqual({ rows: [], truncated: false });
     expect(auditService.listForResponder).not.toHaveBeenCalled();
   });
+
+  it('gives each row the form its answer took, so a yes is not read as items sent', async () => {
+    const audit = (id: string, askId: string | null, overrides: Record<string, unknown> = {}) => ({
+      id,
+      askId,
+      askerUserId: '018f0000-0000-7000-8000-000000000003',
+      peerLinkId: null,
+      peerHandle: null,
+      responderUserId: 'responder-1',
+      query: { queryType: 'content', prompt: 'Do you have any photos from the lake?' },
+      consentBasis: null,
+      outcome: 'answered',
+      disclosedEntities: [],
+      disclosedCount: 9,
+      backingEntities: [],
+      createdAt: new Date('2026-12-09T10:00:00Z'),
+      ...overrides,
+    });
+    const auditService = {
+      listForResponder: jest.fn().mockResolvedValue({
+        rows: [
+          audit('018f0000-0000-7000-8000-0000000000a1', 'ask-yes'),
+          audit('018f0000-0000-7000-8000-0000000000a2', 'ask-declined', {
+            outcome: 'declined',
+            disclosedCount: 0,
+          }),
+          audit('018f0000-0000-7000-8000-0000000000a3', null),
+        ],
+        truncated: false,
+      }),
+    };
+    const answerService = { formsByAskIds: jest.fn().mockResolvedValue(new Map([['ask-yes', 'existence']])) };
+    const resolver = new AskResolver(
+      {} as never,
+      {} as never,
+      auditService as never,
+      {} as never,
+      {} as never,
+      answerService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { isFeatureEnabled: jest.fn().mockResolvedValue(true) } as never,
+    );
+
+    const { rows } = await resolver.askDisclosureHistory({
+      userId: 'responder-1',
+    } as unknown as RequestContext);
+
+    expect(answerService.formsByAskIds).toHaveBeenCalledWith(['ask-yes', 'ask-declined']);
+    expect(rows.map((row) => [row.answerForm, row.itemsShared, row.disclosedCount])).toEqual([
+      ['existence', 0, 9],
+      [null, 0, 0],
+      [null, 0, 9],
+    ]);
+  });
 });
 
 describe('askAuditReceipt is responder-scoped and returns verifiable ISO 27560 + SAID proofs', () => {

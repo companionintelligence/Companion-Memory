@@ -1033,8 +1033,20 @@ export class AskResolver {
       toServiceContext(context),
       toAuditFilter(input),
     );
+    // The answer's form says what the asker actually got: items, a count, a
+    // detail or only a yes. The audit keeps how much matched, not which of those
+    // it was. Ids come from rows `listForResponder` already scoped to the caller.
+    const askIds = rows.flatMap((row) => (row.askId == null ? [] : [row.askId]));
+    const forms = askIds.length
+      ? await this.answerService.formsByAskIds(askIds)
+      : new Map<string, AnswerForm>();
 
-    return { rows: rows.map(AskAuditType.toType), truncated };
+    return {
+      rows: rows.map((row) =>
+        AskAuditType.toType(row, row.askId == null ? null : (forms.get(row.askId) ?? null)),
+      ),
+      truncated,
+    };
   }
 
   /** Build the deterministic CESR SAID and ISO/IEC TS 27560 consent receipt for a responder audit entry. */

@@ -68,8 +68,13 @@ export interface DisclosureSummary {
   declined: number;
   expired: number;
   /**
-   * How many items actually crossed, all time — the sum of `disclosedCount`,
-   * which is the magnitude the asker received, not the number of asks.
+   * How many items actually crossed, all time: the item references each answer
+   * sent (`disclosedEntities`), not the number of asks.
+   *
+   * Not the sum of `disclosedCount`. That is how much MATCHED, and an answer
+   * that does not itemize (a yes, a count, a detail) sends no items however
+   * much matched. Summing it put "504 items shared" on a relationship whose
+   * every answer had been "they have at least one".
    */
   itemsDisclosed: number;
   /** Asks in the recency window. */
@@ -112,7 +117,7 @@ export function summarizeDisclosures(
     const counterparty = counterpartyOf(row);
     const at = row.createdAt.getTime();
     const inWindow = at >= cutoff && at <= now;
-    const disclosed = row.disclosedCount ?? 0;
+    const disclosed = row.disclosedEntities?.length ?? 0;
 
     const existing = byKey.get(counterparty.key);
 

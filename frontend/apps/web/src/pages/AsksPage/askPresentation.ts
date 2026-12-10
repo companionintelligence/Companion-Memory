@@ -329,6 +329,21 @@ export function outcomeSentence(outcome: AskAuditOutcome, askerName: string): st
 }
 
 /**
+ * What an answer sent, as the history row needs it to say what crossed.
+ *
+ * Read apart from the row itself (see ASK_DISCLOSURE_HISTORY_ANSWER_FORMS), so
+ * a Memory too old to know these fields leaves it undefined.
+ */
+export interface DisclosedAnswerShape {
+  /** Item references that crossed. Only an answer that itemizes has any. */
+  itemsShared: number;
+  /** The form the answer took, or null when the server no longer knows it. */
+  form: AnswerForm | null;
+  /** The asker was a linked peer's Companion rather than an account here. */
+  toPeer: boolean;
+}
+
+/**
  * How much crossed, said in a way a non-terminal-answered outcome cannot
  * misread.
  *
@@ -337,17 +352,51 @@ export function outcomeSentence(outcome: AskAuditOutcome, askerName: string): st
  * still told the asker something. Printing "0 items shared" over both makes the
  * second one look like the first, which on a disclosure record is the reassuring
  * lie this whole page exists to avoid.
+ *
+ * It is also how much MATCHED, not how many items were sent. "Do you have
+ * any…?" over 9 matches sends no item and tells a local asker only "they have
+ * at least one", so with `answer` known only `itemsShared` is printed as items
+ * and the rest is said by what the form sent: a yes, a count (a peer's
+ * Companion is told how many for that form) or a detail. Without `answer` (an
+ * older Memory) the row falls back to the count, which overstates rather than
+ * hides.
  */
-export function disclosureMagnitudeNote(outcome: AskAuditOutcome, disclosedCount: number): string {
+export function disclosureMagnitudeNote(
+  outcome: AskAuditOutcome,
+  disclosedCount: number,
+  answer?: DisclosedAnswerShape,
+): string {
   if (outcome === 'declined' || outcome === 'expired') {
     return 'nothing was shared';
+  }
+
+  const items = answer ? answer.itemsShared : disclosedCount;
+
+  if (items > 0) {
+    return items === 1 ? '1 item shared' : `${items} items shared`;
   }
 
   if (disclosedCount <= 0) {
     return 'answered without sending any items — but an answer is still something shared';
   }
 
-  return disclosedCount === 1 ? '1 item shared' : `${disclosedCount} items shared`;
+  // Something matched and no item was sent. Only reachable with `answer`.
+  switch (answer?.form) {
+    case 'retrieval':
+      // Items held back by a ceiling: the asker still reads the count.
+      return `told them ${disclosedCount} matched, no items sent`;
+    case 'existence':
+      return answer.toPeer
+        ? `told them ${disclosedCount} matched, no items sent`
+        : 'answered yes, no items sent';
+    case 'boolean':
+    case 'identity':
+      return 'answered yes, no items sent';
+    case 'attribute':
+      return 'shared the detail they asked for, no items sent';
+    default:
+      return 'answered without sending any items';
+  }
 }
 
 /**

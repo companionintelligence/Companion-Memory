@@ -9,6 +9,7 @@ import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
 import { AskerQuote } from './AskerQuote';
 import {
   type AskAuditOutcome,
+  type DisclosedAnswerShape,
   disclosureMagnitudeNote,
   outcomeBadge,
   outcomeSentence,
@@ -26,6 +27,8 @@ export interface DisclosureRow {
   askerAvatarUrl: string | null;
   outcome: AskAuditOutcome;
   disclosedCount: number;
+  /** What the answer sent, when the Memory reports it. See {@link disclosureMagnitudeNote}. */
+  answer?: DisclosedAnswerShape;
   consentBasis?: string | null;
   createdAt: string;
   query: {
@@ -66,7 +69,8 @@ interface Props {
  *    to notice and the other is not.
  *  - HOW MUCH. `disclosedCount` is the responder-true number here — this query
  *    is responder-scoped, so unlike the asker's copy of an answer it is not
- *    masked.
+ *    masked. It is how much matched; `answer` says what of it was sent, so a
+ *    yes over 9 matches does not read as 9 items shared.
  *
  * The prompt goes through {@link AskerQuote} for the same reason it does in the
  * review card: this is somebody else's text, rendered in the owner's own
@@ -131,7 +135,7 @@ export function DisclosureHistory({ rows, onLoadReceipt }: Props) {
                     <PeerText attribution="Data class they named:" text={row.query.dataClass} />
                   </p>
                 ) : null}
-                <p>Result: {disclosureMagnitudeNote(row.outcome, row.disclosedCount)}.</p>
+                <p>Result: {disclosureMagnitudeNote(row.outcome, row.disclosedCount, row.answer)}.</p>
                 {row.consentBasis ? (
                   // The basis is an opaque grant id, and it is still worth
                   // showing: it is the thread an owner pulls to find WHICH rule

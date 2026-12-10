@@ -1,12 +1,12 @@
 import { Injectable, ConflictException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import { LoggerService } from '@ci/common/logging';
 
 import { type AskAnswer, AskAnswerEntity } from '../entities/AskAnswerEntity';
-import type { CreateAskAnswerDto } from '../types';
+import type { AnswerForm, CreateAskAnswerDto } from '../types';
 
 /**
  * Persists and retrieves the disclosure-filtered {@link AskAnswerEntity}. The
@@ -69,6 +69,30 @@ export class AskAnswerService {
     const entity = await this.answerRepository.findOne({ where: { askId } });
 
     return entity ? AskAnswerEntity.toEgressType(entity) : null;
+  }
+
+  /**
+   * The form each of these asks was answered in, by ask id. Asks with no answer
+   * (declined, expired, or deleted with their answer) are absent.
+   *
+   * For the owner's disclosure history: the audit row records how much matched
+   * but not whether the answer itemized it, gave a count or only said yes, and
+   * the form is what says which. Like {@link findByAskId} it does not re-scope
+   * by user; the caller passes ids from rows it has already scoped.
+   */
+  async formsByAskIds(askIds: readonly string[]): Promise<Map<string, AnswerForm>> {
+    const ids = [...new Set(askIds)];
+
+    if (ids.length === 0) {
+      return new Map();
+    }
+
+    const rows = await this.answerRepository.find({
+      where: { askId: In(ids) },
+      select: { askId: true, form: true },
+    });
+
+    return new Map(rows.map((row) => [row.askId, row.form]));
   }
 
   /** The transaction's repository when one is supplied, otherwise the injected one. */
