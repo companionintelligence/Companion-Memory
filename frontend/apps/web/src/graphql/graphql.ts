@@ -198,7 +198,7 @@ export type AnswerType = Node & {
   answerSource?: Maybe<Scalars['String']['output']>;
   answeredAt: Scalars['DateTime']['output'];
   id: Scalars['ID']['output'];
-  question: QuestionType;
+  question?: Maybe<QuestionType>;
 };
 
 export type AskActorInput = {
@@ -5793,7 +5793,7 @@ export type ProductModelCardDataFragment = { __typename?: 'ProductModelType', id
 
 export type ActionGridItemDataFragment = { __typename?: 'ActionType', id: string, actionTitle: string, actionText: string } & { ' $fragmentName'?: 'ActionGridItemDataFragment' };
 
-export type AnswerGridItemDataFragment = { __typename?: 'AnswerType', id: string, answer: string, answerSource?: string | null, answerConfidence?: number | null, answerRationale?: string | null, answerEvidence?: any | null, question: { __typename?: 'QuestionType', id: string, text: string } } & { ' $fragmentName'?: 'AnswerGridItemDataFragment' };
+export type AnswerGridItemDataFragment = { __typename?: 'AnswerType', id: string, answer: string, answerSource?: string | null, answerConfidence?: number | null, answerRationale?: string | null, answerEvidence?: any | null, question?: { __typename?: 'QuestionType', id: string, text: string } | null } & { ' $fragmentName'?: 'AnswerGridItemDataFragment' };
 
 export type BrowserActivityGridItemDataFragment = { __typename?: 'BrowserActivityType', id: string, title?: string | null, url: string } & { ' $fragmentName'?: 'BrowserActivityGridItemDataFragment' };
 
@@ -6772,7 +6772,7 @@ export type GraphNodeEntityQuery = { __typename?: 'Query', node?:
     | { __typename: 'UserType', id: string }
    | null };
 
-export type TableAnswerRowDataFragment = { __typename?: 'AnswerType', id: string, answer: string, question: { __typename?: 'QuestionType', id: string, text: string } } & { ' $fragmentName'?: 'TableAnswerRowDataFragment' };
+export type TableAnswerRowDataFragment = { __typename?: 'AnswerType', id: string, answer: string, question?: { __typename?: 'QuestionType', id: string, text: string } | null } & { ' $fragmentName'?: 'TableAnswerRowDataFragment' };
 
 export type TableBrowserActivityRowDataFragment = { __typename?: 'BrowserActivityType', id: string, title?: string | null, url: string } & { ' $fragmentName'?: 'TableBrowserActivityRowDataFragment' };
 

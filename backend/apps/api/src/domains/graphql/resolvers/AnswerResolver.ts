@@ -169,7 +169,11 @@ export class AnswerResolver {
     return entity ? AnswerType.toType(entity) : null;
   }
 
-  @ResolveField(() => QuestionType)
+  /**
+   * Null when the caller cannot read the question the answer names (the loader answers null for it),
+   * rather than an error for the whole answer.
+   */
+  @ResolveField(() => QuestionType, { nullable: true })
   async question(
     @Context() context: RequestContext,
     @Parent() answer: AnswerType,
@@ -182,6 +186,6 @@ export class AnswerResolver {
 
     const question = await this.questionLoader.load(serviceContext, answer.__source.question.id);
 
-    return QuestionType.toType(question!);
+    return question ? QuestionType.toType(question) : null;
   }
 }
