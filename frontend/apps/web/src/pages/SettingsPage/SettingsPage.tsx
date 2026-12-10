@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useId, useRef } from 'react';
 
 import { Portal, buildApiUrl, useDeviceLayout, usePageTitle } from '@ci/common';
 import { IconButton, ScrollArea } from '@ci/shadcn';
@@ -16,6 +16,27 @@ import { SettingsSectionBody } from './SettingsSections';
 const OPEN_LAYER = ['dialog', 'alertdialog', 'menu', 'listbox']
   .map((role) => `[role="${role}"][data-state="open"]`)
   .join(', ');
+
+/** What Tab can land on. Hidden form inputs Radix renders behind its controls carry tabindex -1. */
+const TABBABLE = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]',
+  '[contenteditable="true"]',
+].join(', ');
+
+function tabbablesIn(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(TABBABLE)).filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.closest('[inert], [hidden]') &&
+      // Not drawn (a collapsed section, `display: none`). Browsers without the check count everything.
+      (typeof el.checkVisibility !== 'function' || el.checkVisibility()),
+  );
+}
 
 const navLinkClass = ({ isActive }: { isActive: boolean }) =>
   [
@@ -40,6 +61,69 @@ export function SettingsPage() {
   const handleClose = useCallback(() => {
     navigate(backgroundLocation ?? appHomePath());
   }, [backgroundLocation, navigate]);
+
+  // Settings is a modal window over a dimmed page, so it is announced as one and keeps the keyboard. Focus moves into
+  // it when it opens. Tab and Shift+Tab go round its own controls instead of on to the search box and the rail behind
+  // it. Focus goes back to what opened it when it closes.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const showPanel = isMobile === false;
+
+  useEffect(() => {
+    const panel = panelRef.current;
+
+    if (!panel) {
+      return;
+    }
+
+    const opener = document.activeElement;
+
+    panel.focus({ preventScroll: true });
+
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [showPanel]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const panel = panelRef.current;
+
+      // A menu, list or dialog open inside Settings sits outside this panel and looks after its own focus.
+      if (e.key !== 'Tab' || !panel || document.querySelector(OPEN_LAYER)) {
+        return;
+      }
+
+      const items = tabbablesIn(panel);
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+
+      if (!first || !last) {
+        e.preventDefault();
+        panel.focus();
+
+        return;
+      }
+
+      if (!panel.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && (active === first || active === panel)) {
+        e.preventDefault();
+        last.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -74,7 +158,12 @@ export function SettingsPage() {
         onClick={handleClose}
       >
         <div
-          className="flex w-full max-w-6xl mx-8 h-[calc(100%-4rem)] rounded-xl overflow-hidden shadow-2xl border border-border bg-background relative"
+          ref={panelRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          tabIndex={-1}
+          className="flex w-full max-w-6xl mx-8 h-[calc(100%-4rem)] rounded-xl overflow-hidden shadow-2xl border border-border bg-background relative outline-none"
           onClick={(e) => e.stopPropagation()}
         >
           <IconButton
@@ -89,7 +178,9 @@ export function SettingsPage() {
 
           <ScrollArea className="w-60 flex-shrink-0 border-r border-border">
             <aside className="flex flex-col gap-1 p-4">
-              <p className="mb-2 px-3 text-xs font-semibold text-muted-foreground">Settings</p>
+              <p id={titleId} className="mb-2 px-3 text-xs font-semibold text-muted-foreground">
+                Settings
+              </p>
 
               {visibleSettingsSections().map((section) => {
                 const Icon = section.icon;
