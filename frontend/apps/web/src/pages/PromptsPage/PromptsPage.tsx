@@ -490,8 +490,10 @@ export function PromptsPage() {
                         // the header scrolled away with the rows. With it gone
                         // the header sticks to the page scroller.
                         <div className="hidden device:block relative">
-                          {/* Fixed Header */}
-                          <div className="sticky top-0 z-50 bg-background border-b shadow-sm">
+                          {/* Fixed Header. Its `top` is minus PageContent's top
+                              padding: at `top-0` it stopped that far below the
+                              scroller's edge and rows showed through the gap. */}
+                          <div className="sticky top-[calc(-1*max(1.5rem,env(safe-area-inset-top)))] z-50 bg-background border-b shadow-sm">
                             <div className="overflow-x-auto">
                               <Table className="min-w-full table-fixed">
                                 <Table.Header>
