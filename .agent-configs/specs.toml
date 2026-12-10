@@ -229,3 +229,21 @@ covers = [
 requires = ["node", "storybook", "chromium"]
 target = "MEM-6"
 notes = "The stories exist. Add a play function per interaction and turn the a11y test from todo to error. Peer-supplied text must never render in the app's own voice."
+
+[[spec]]
+id = "ask-lifecycle-quint"
+title = "Ask lifecycle model: answered and declined never both hold, and a closed ask is terminal"
+kind = "state-machine"
+tool = "quint"
+status = "checked"
+gate = "advisory"
+artefacts = ["spec/quint/askLifecycle.qnt", "spec/quint/check.mjs", "spec/quint/askLifecycle.md"]
+covers = ["backend/apps/api/src/domains/asks/askStatus.ts"]
+docs = ["spec/asks/index.md"]
+requires = ["node", "quint"]
+check = ["node", "spec/quint/check.mjs", "askLifecycle.qnt", "8"]
+timeout_seconds = 180
+max_steps = 8
+seed = "1"
+properties = ["notBoth", "answeredMeansAnswered", "closedMeansTerminal"]
+notes = "Quint model of the transitions askStatus.ts allows. The story-cited Jest check stays on ask-lifecycle."
