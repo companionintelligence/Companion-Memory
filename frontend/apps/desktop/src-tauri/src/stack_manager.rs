@@ -113,11 +113,24 @@ pub(crate) const PROJECT_NAME: &str = "ci-server-desktop";
 /// testing against a non-production Portal.
 const DEFAULT_PORTAL_URL: &str = "https://hub.ci.computer";
 
+#[cfg(not(target_os = "windows"))]
 const COMPOSE_FILES: [&str; 3] = [
     "docker-compose.yml",
     "docker-compose.production.yml",
     "docker-compose.desktop.yml",
 ];
+
+/// Windows adds one overlay, after the desktop one: import's uploads and
+/// working trees go on a Docker volume, because a folder on C: never keeps the
+/// Unix permissions Unpack sets and checks. See that file's header.
+#[cfg(target_os = "windows")]
+const COMPOSE_FILES: [&str; 4] = [
+    "docker-compose.yml",
+    "docker-compose.production.yml",
+    "docker-compose.desktop.yml",
+    "docker-compose.desktop-windows.yml",
+];
+
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -1609,11 +1622,14 @@ mod tests {
 
     /// The compose invocation itself, pinned argument for argument.
     ///
-    /// The `-f` order is load-bearing: docker-compose.desktop.yml MUST be last,
-    /// because it is the overlay that rewrites every `ci/<name>` image
-    /// reference to the published `companion/<name>` one — moved earlier, the
-    /// base file wins and the app tries to run images that only exist on a
-    /// developer's machine. `--profile production` is what makes the
+    /// The `-f` order is load-bearing: docker-compose.desktop.yml MUST come
+    /// after the two base files, because it is the overlay that rewrites every
+    /// `ci/<name>` image reference to the published `companion/<name>` one —
+    /// moved earlier, the base file wins and the app tries to run images that
+    /// only exist on a developer's machine. Windows adds
+    /// docker-compose.desktop-windows.yml after it; that overlay names no image,
+    /// so the rewrite still stands. The workflow below runs on Linux, which
+    /// has no fourth file. `--profile production` is what makes the
     /// production-only services (generate-secrets among them, which mints every
     /// credential on first boot) exist at all.
     ///
@@ -1642,24 +1658,25 @@ mod tests {
         let cmd = compose_command(&paths);
         let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
 
-        assert_eq!(
-            args,
-            [
-                "compose",
-                "--env-file",
-                ".env",
-                "--project-name",
-                "ci-server-desktop",
-                "-f",
-                "docker-compose.yml",
-                "-f",
-                "docker-compose.production.yml",
-                "-f",
-                "docker-compose.desktop.yml",
-                "--profile",
-                "production",
-            ],
-        );
+        let mut expected = vec![
+            "compose",
+            "--env-file",
+            ".env",
+            "--project-name",
+            "ci-server-desktop",
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "docker-compose.production.yml",
+            "-f",
+            "docker-compose.desktop.yml",
+        ];
+        // Windows layers its import overlay last, so it wins over the desktop one.
+        if cfg!(target_os = "windows") {
+            expected.extend(["-f", "docker-compose.desktop-windows.yml"]);
+        }
+        expected.extend(["--profile", "production"]);
+        assert_eq!(args, expected);
 
         // The tail both start paths append, and the reason `--scale` is spelled
         // out rather than expressed as a profile override, are documented at
@@ -1669,6 +1686,28 @@ mod tests {
         // Stop Stack must not be `down`. That removes the networks, so the next
         // `up` can create `ci` on another subnet and sign every session out.
         assert_eq!(STOP_ARGS, ["stop"]);
+    }
+
+    /// The Windows overlay comes after the desktop one, so an `image:` in it
+    /// would undo the desktop overlay's rewrite to the published images on
+    /// Windows only, and scripts/release/desktop-server-images.mjs (which
+    /// reads the three shared files) would not list it for the updater.
+    #[test]
+    fn the_windows_overlay_moves_import_work_and_names_no_image() {
+        let overlay = include_str!("../resources/docker-compose.desktop-windows.yml");
+        let lines: Vec<&str> =
+            overlay.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
+
+        assert!(!lines.iter().any(|line| line.starts_with("image:")), "{overlay}");
+        assert_eq!(lines.iter().filter(|line| **line == "- import-work:/var/lib/ci-import-work").count(), 2);
+        assert_eq!(
+            lines.iter().filter(|line| **line == "CI_IMPORT_UPLOADS_DIR: /var/lib/ci-import-work/uploads").count(),
+            2
+        );
+        assert_eq!(
+            lines.iter().filter(|line| **line == "CI_IMPORT_SCRATCH_DIR: /var/lib/ci-import-work/scratch").count(),
+            2
+        );
     }
 
     #[test]
