@@ -368,7 +368,7 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
       // never advances, consumes its source or loses its tree.
       expect(await service.touchStage(stages[0].id, token!)).toBe(false);
       expect(await service.recordProgress(stages[0].id, { processed: 1, total: 2 }, token!)).toBe(false);
-      expect(await service.completeStage(stages[0].id, { processed: 2, total: 2 }, token!)).toBe(false);
+      expect(await service.completeStage(stages[0].id, { processed: 2, total: 2, detail: {} }, token!)).toBe(false);
 
       // Once it has stopped, the worker closes the stage as cancelled.
       expect(await service.closeCancelledStage(stages[0].id)).toBe(true);
