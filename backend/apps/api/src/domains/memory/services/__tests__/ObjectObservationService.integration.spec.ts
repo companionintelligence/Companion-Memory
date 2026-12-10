@@ -601,7 +601,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
         const sightingId = await sighting('lamp', '2026-05-06T09:00:00.000Z');
 
         await expect(service.confirm(owner, sightingId, true, { resolvedObjectId: theirs })).rejects.toThrow(
-          /belongs to another account/,
+          /is not a row of ci.objects in this account/,
         );
         // The write's own account check, reached without the refusal in front of it.
         await touchObjectLastSeen(dataSource, owner.userId, theirs, {
@@ -714,7 +714,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
           },
         ]),
       ).rejects.toThrow(
-        `content_id ${theirPhoto} is a row of ci.content that belongs to another account or to none, so the sighting was refused.`,
+        `content_id ${theirPhoto} is not a row of ci.content in this account, so the sighting was refused.`,
       );
     } finally {
       await dataSource.query('DELETE FROM ci.content WHERE id = $1', [theirPhoto]);
