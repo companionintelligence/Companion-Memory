@@ -1,10 +1,11 @@
-import { type CanActivate, Injectable, NotFoundException } from '@nestjs/common';
+import { type CanActivate, Injectable } from '@nestjs/common';
 
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 
 /**
- * Ensures Solid protocol routes fail closed (404 NotFoundException) BEFORE auth guards run
- * when `solid.protocol` is disabled.
+ * Ensures Solid protocol routes fail closed BEFORE auth guards run when `solid.protocol` is disabled,
+ * with the 404 an address that has no route gets.
  */
 @Injectable()
 export class SolidProtocolGuard implements CanActivate {
@@ -12,7 +13,7 @@ export class SolidProtocolGuard implements CanActivate {
 
   async canActivate(): Promise<boolean> {
     if (!(await this.features.isFeatureEnabled('solid.protocol'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     return true;

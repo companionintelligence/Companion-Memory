@@ -1,6 +1,7 @@
-import { Controller, Get, Header, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Header } from '@nestjs/common';
 
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 
 import { GRAPHIQL_HTML } from './graphiql.html';
 
@@ -23,7 +24,7 @@ export class GraphQLController {
   @Header('Content-Type', 'text/html; charset=utf-8')
   async graphiql(): Promise<string> {
     if (!(await this.features.isFeatureEnabled('graphql.ide'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     return GRAPHIQL_HTML;

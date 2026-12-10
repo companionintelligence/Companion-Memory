@@ -1,7 +1,8 @@
-import { Controller, Get, NotFoundException, Req } from '@nestjs/common';
+import { Controller, Get, Req } from '@nestjs/common';
 import type { Request } from 'express';
 
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 import config from '@ci/configuration';
 
 /**
@@ -28,7 +29,7 @@ export class ProtectedResourceMetadataController {
   @Get()
   async getRootMetadata(@Req() req: Request): Promise<ProtectedResourceMetadata> {
     if (!(await this.features.isFeatureEnabled('mcp.prm'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     return this.buildMetadata(req);
@@ -37,7 +38,7 @@ export class ProtectedResourceMetadataController {
   @Get('mcp')
   async getMcpMetadata(@Req() req: Request): Promise<ProtectedResourceMetadata> {
     if (!(await this.features.isFeatureEnabled('mcp.prm'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     return this.buildMetadata(req);

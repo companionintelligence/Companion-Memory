@@ -1,7 +1,8 @@
-import { Body, Controller, NotFoundException, Post, Req, ServiceUnavailableException } from '@nestjs/common';
+import { Body, Controller, Post, Req, ServiceUnavailableException } from '@nestjs/common';
 import type { Request } from 'express';
 
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 
 import { IdentiKeyError } from './errors';
 import { fingerprintToBase58 } from './identity/keys';
@@ -49,7 +50,7 @@ export class IdentikeyController {
   @Post('challenge')
   async createChallenge(@Req() req: Request): Promise<{ challengeBase64: string; challenge: unknown }> {
     if (!(await this.features.isFeatureEnabled('auth.identikey'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     const host = this.resolveAudience(req);
@@ -73,7 +74,7 @@ export class IdentikeyController {
     @Body() body: { responseBase64?: string },
   ): Promise<{ ok: boolean; fingerprint?: string; reason?: string }> {
     if (!(await this.features.isFeatureEnabled('auth.identikey'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     const encoded = typeof body?.responseBase64 === 'string' ? body.responseBase64.trim() : '';

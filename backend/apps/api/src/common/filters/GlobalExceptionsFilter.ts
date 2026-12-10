@@ -1,8 +1,11 @@
-import { Catch, ArgumentsHost, HttpException, HttpStatus } from '@nestjs/common';
+import { Catch, ArgumentsHost, HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import * as Sentry from '@sentry/nestjs';
+import { type Request } from 'express';
 
 import { LoggerService } from '@ci/common/logging';
+
+import { RouteSwitchedOffException } from './RouteSwitchedOffException';
 
 // HTTP status codes that represent expected application flow, not errors
 const EXPECTED_HTTP_STATUSES = new Set([
@@ -23,8 +26,9 @@ export class GlobalExceptionsFilter extends BaseExceptionFilter {
     this.logger.setContext(GlobalExceptionsFilter.name);
   }
 
-  catch(exception: unknown, host: ArgumentsHost) {
+  catch(caught: unknown, host: ArgumentsHost) {
     const contextType = host.getType<string>();
+    const exception = contextType === 'http' ? asMissingRoute(caught, host) : caught;
     const isHttpException = exception instanceof HttpException;
     const status = isHttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
     const isExpectedError = EXPECTED_HTTP_STATUSES.has(status);
@@ -51,4 +55,18 @@ export class GlobalExceptionsFilter extends BaseExceptionFilter {
 
     super.catch(exception, host);
   }
+}
+
+/**
+ * A switched-off route gets the body, status and log line of Nest's own not-found handler, which words
+ * it `Cannot <method> <originalUrl>` with the query string included.
+ */
+function asMissingRoute(exception: unknown, host: ArgumentsHost): unknown {
+  if (!(exception instanceof RouteSwitchedOffException)) {
+    return exception;
+  }
+
+  const request = host.switchToHttp().getRequest<Request>();
+
+  return new NotFoundException(`Cannot ${request.method} ${request.originalUrl ?? request.url}`);
 }
