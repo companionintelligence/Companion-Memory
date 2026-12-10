@@ -148,12 +148,10 @@ export async function fleetRegisterCommand(
   ctx.term.out(
     `Registered agent "${cleanId}" in ${session.worktree} (${claimedFiles.length} claimed file(s)).`,
   );
-  if (collisions.length > 0) {
-    for (const collision of collisions) {
-      ctx.term.err(
-        `[fleet collision] ${collision.file} is claimed by multiple agents: ${collision.agents.join(', ')}`,
-      );
-    }
+  for (const collision of collisions) {
+    ctx.term.err(
+      `[fleet collision] ${collision.file} is claimed by multiple agents: ${collision.agents.join(', ')}`,
+    );
   }
 }
 
