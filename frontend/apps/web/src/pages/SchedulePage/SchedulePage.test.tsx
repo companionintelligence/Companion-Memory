@@ -445,6 +445,41 @@ describe('SchedulePage — what the footer is allowed to claim', () => {
     expect(screen.getByText(/Couldn't reach the rhythm forecast/)).toBeInTheDocument();
     expect(screen.queryByText(/HBPE rhythm forecast is off/)).not.toBeInTheDocument();
   });
+
+  /**
+   * `generatedAt` is null while the schedule read is still on its way, not only
+   * after it failed. Every load flashed the failure line, and a slow forecast
+   * showed it for the whole wait, seconds before anything had failed.
+   */
+  it('says the forecast is loading, not unreachable, until the schedule read answers', () => {
+    setSchedule({ generatedAt: null, rhythm: [], loading: true, fetching: true });
+
+    renderWithProviders(<SchedulePage />);
+
+    expect(screen.getByText('Loading the rhythm forecast…')).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't reach the rhythm forecast/)).not.toBeInTheDocument();
+  });
+
+  it('waits for the occupancy forecast too, since it can date the layer on its own', () => {
+    h.forecast = [{ data: null, loading: true, stalled: false }, { refetch: vi.fn() }];
+    setSchedule({ generatedAt: null, rhythm: [] });
+
+    renderWithProviders(<SchedulePage />);
+
+    expect(screen.getByText('Loading the rhythm forecast…')).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't reach the rhythm forecast/)).not.toBeInTheDocument();
+  });
+
+  it('keeps saying the forecast failed while a poll re-reads a week it failed for', () => {
+    // A poll keeps the last answer on screen (`fetching` stays false), so the
+    // footer must not blink to "loading" every 30 seconds.
+    setSchedule({ generatedAt: null, rhythm: [], loading: true, fetching: false });
+
+    renderWithProviders(<SchedulePage />);
+
+    expect(screen.getByText(/Couldn't reach the rhythm forecast/)).toBeInTheDocument();
+    expect(screen.queryByText('Loading the rhythm forecast…')).not.toBeInTheDocument();
+  });
 });
 
 /** Open the slot drawer and click the one possibility on the rail. */
