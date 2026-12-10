@@ -446,9 +446,10 @@ export class ImportStageListener implements OnApplicationBootstrap {
     this.liveClaims.set(stage.id, claimToken);
 
     // Whether this worker still owns the stage. Flipped by a fenced heartbeat or
-    // progress write that finds the token gone — the orphan reaper decided this
-    // worker was dead and handed the stage to a retry. Logged once, when it is
-    // first noticed, because it is the line that explains everything after it.
+    // progress write that finds the token gone: the run was cancelled, or the
+    // orphan reaper decided this worker was dead and handed the stage to a
+    // retry. Logged once, when it is first noticed, because it is the line that
+    // explains everything after it.
     let claimLost = false;
     let claimEnded = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -460,7 +461,8 @@ export class ImportStageListener implements OnApplicationBootstrap {
 
       claimLost = true;
       this.logger.warn(
-        'This worker lost its import stage to the orphan reaper; stopping at the next checkpoint',
+        'This worker lost its import stage (its run was cancelled, or the orphan reaper took it back); ' +
+          'stopping at the next checkpoint',
         { runId: payload.runId, stageId: stage.id, kind: stage.kind },
       );
     };
@@ -657,6 +659,24 @@ export class ImportStageListener implements OnApplicationBootstrap {
       return 'skipped';
     }
 
+    // The run was cancelled under this attempt: `cancel` takes a running
+    // stage's claim so its worker stops. Nobody re-issued the job, so it
+    // completes like any delivery with nothing left to do, and the stage is
+    // closed as `cancelled` now that the work has stopped.
+    if (
+      current != null &&
+      (current.status === 'cancelled' || (await this.runs.closeCancelledStage(stage.id).catch(() => false)))
+    ) {
+      this.logger.log('Import stage stopped because its run was cancelled', {
+        runId: payload.runId,
+        stageId: stage.id,
+        kind: stage.kind,
+        at,
+      });
+
+      return 'skipped';
+    }
+
     this.logger.warn(
       'Import stage attempt was superseded; its result is discarded and its job left to the retry',
       {
@@ -768,6 +788,7 @@ export class ImportStageListener implements OnApplicationBootstrap {
       runId: payload.runId,
       stageId,
       scratchDir,
+      stopping: () => claim.isLost(),
       progress: async (update) => {
         if (claim.isLost()) {
           throw new StageClaimLostError(stageId);

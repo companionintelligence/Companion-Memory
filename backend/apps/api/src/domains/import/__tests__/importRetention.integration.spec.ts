@@ -952,6 +952,46 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       expect(await runStatus(runId)).toBe('failed');
     });
 
+    it('takes a cancelled run with nothing else to release, and counts the media it had stored', async () => {
+      // What a cancel during Store files left behind before a cancel stopped
+      // the stage: its photos went into the store, its tree was reclaimed and
+      // there is nothing to push. Retention would take it only after the window.
+      const runId = await seedRun({ stages: ['unpack', 'parse', 'media'], classification: 'photo' });
+
+      for (const id of await stagedItemIds(runId)) {
+        await stampMetadata(id, { FileId: randomUUID() });
+      }
+
+      await finish(runId, 0, 'cancelled');
+      expect(await scratch.exists(userId, runId)).toBe(false);
+
+      expect(await retention.discardRun({ userId }, runId)).toMatchObject({
+        runId,
+        mediaFilesKept: 2,
+        scratchTreeReclaimed: false,
+      });
+      expect(await counts(runId)).toEqual(GONE);
+    });
+
+    it('asks for a moment while a cancelled run’s last stage is still stopping', async () => {
+      const runId = await seedRun({ stages: ['unpack', 'parse', 'media'] });
+
+      await finish(runId, 0, 'cancelled');
+      // The claim a cancel takes from a running stage: the row says running
+      // until its worker stops and closes it.
+      await dataSource.query(
+        `UPDATE ci_import.import_stages SET status = 'running', claim_token = NULL
+          WHERE run_id = $1::uuid AND kind = 'media'`,
+        [runId],
+      );
+
+      const refusal = retention.discardRun({ userId }, runId);
+
+      await expect(refusal).rejects.toBeInstanceOf(ConflictException);
+      await expect(refusal).rejects.toThrow(/was cancelled and its last stage is still stopping/);
+      expect(await runStatus(runId)).toBe('cancelled');
+    });
+
     it('takes a failed upload run together with the scratch tree the failure left behind', async () => {
       // What a worker leaves behind: the failure path never reclaims the tree,
       // and `UnpackStage` has already moved the upload into it. The sweep skips

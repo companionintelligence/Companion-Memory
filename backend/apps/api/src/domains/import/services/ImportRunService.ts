@@ -2242,10 +2242,16 @@ export class ImportRunService {
   /**
    * Stop a run the user no longer wants.
    *
-   * Only `queued` stages are cancelled. A stage already running owns a worker
-   * and a scratch directory, and marking its row `cancelled` underneath it would
-   * make the row lie while the work continued — the worker notices the run is
-   * cancelled at its next transition and stops there.
+   * `queued` stages are cancelled outright. A stage already running owns a
+   * worker and a scratch directory, and marking its row `cancelled` underneath
+   * it would make the row lie while the work continued. So its CLAIM is taken
+   * instead: the worker's next fenced write (a progress tick, or the heartbeat)
+   * finds the token gone and the runner stops there, and the worker then closes
+   * the stage as `cancelled` itself ({@link closeCancelledStage}). Until then
+   * the row says `running`, which is true. A runner that finishes its work
+   * anyway cannot complete the stage either, since completion is fenced by the
+   * same token. So a cancelled run never advances, never consumes its source
+   * and keeps its scratch tree for a discard to take.
    */
   async cancel(ctx: UserServiceContext, runId: string): Promise<boolean> {
     const rows = await this.dataSource.query<unknown[]>(
@@ -2262,10 +2268,14 @@ export class ImportRunService {
       return false;
     }
 
+    // One statement, so no stage can be claimed between the two halves: a
+    // queued stage claimed first is running here and loses its claim.
     await this.dataSource.query(
       `UPDATE ci_import.import_stages
-          SET status = 'cancelled', finished_at = now()
-        WHERE run_id = $1::uuid AND status = 'queued'`,
+          SET status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+              finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END,
+              claim_token = NULL
+        WHERE run_id = $1::uuid AND status IN ('queued', 'running')`,
       [runId],
     );
 
@@ -2276,6 +2286,32 @@ export class ImportRunService {
     this.logger.log('Cancelled import run', { runId, userId: ctx.userId });
 
     return true;
+  }
+
+  /**
+   * Close a stage whose run was cancelled while it ran, once its worker has
+   * stopped. Only a `running` stage whose claim {@link cancel} took, of a run
+   * that is still cancelled: a retry since then reopened the run, and the
+   * stage is then the retry's. True when this closed it.
+   */
+  async closeCancelledStage(stageId: string): Promise<boolean> {
+    const rows = await this.dataSource.query<unknown[]>(
+      `WITH closed AS (
+         UPDATE ci_import.import_stages s
+            SET status = 'cancelled', finished_at = now(), updated_at = now()
+          WHERE s.id = $1::uuid
+            AND s.status = 'running'
+            AND s.claim_token IS NULL
+            AND EXISTS (
+              SELECT 1 FROM ci_import.import_runs r
+               WHERE r.id = s.run_id AND r.status = 'cancelled'
+            )
+      RETURNING s.id)
+       SELECT id FROM closed`,
+      [stageId],
+    );
+
+    return rows.length > 0;
   }
 
   /** True once the run has been cancelled or otherwise closed out. */

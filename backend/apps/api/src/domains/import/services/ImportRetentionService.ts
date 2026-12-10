@@ -505,6 +505,8 @@ export class ImportRetentionService {
    *    time rather than restated. A run that is not pushable is refused with
    *    the reason: retention already collects it. That refusal comes after the
    *    byte guards below, because the sweep does NOT collect a run they hold.
+   *    A `cancelled` run is the exception, taken even with nothing to release:
+   *    its owner stopped it and should not have to wait out the window.
    *  - **Quiet**, by the stage rows rather than the status cache. A run with a
    *    `running` stage is refused and told to cancel first; deleting a run a
    *    worker still holds would leave that worker writing to rows that no
@@ -731,7 +733,9 @@ export class ImportRetentionService {
 
       if (candidate.finishedAt == null || !candidate.quiet) {
         throw new ConflictException(
-          `Import run ${runId} is still working. Cancel it first, then discard what it staged.`,
+          candidate.status === 'cancelled'
+            ? `Import run ${runId} was cancelled and its last stage is still stopping. Try the discard again in a moment.`
+            : `Import run ${runId} is still working. Cancel it first, then discard what it staged.`,
         );
       }
 
@@ -812,7 +816,11 @@ export class ImportRetentionService {
         );
       }
 
-      if (!candidate.pushable && !reclaimScratch) {
+      // A cancelled run is taken even with nothing else to release. Its owner
+      // stopped it and wants it gone, and the sweep only gets to it once the
+      // history window has passed. What its media stage stored before the
+      // cancel stays, as for any discard, and the reply counts it.
+      if (!candidate.pushable && !reclaimScratch && candidate.status !== 'cancelled') {
         throw new ConflictException(
           `Import run ${runId} has no parse waiting to be pushed, so there is nothing here for a discard ` +
             'to release. Retention collects this run on its own once it is past the history window.',

@@ -58,6 +58,7 @@ function makeListener(
     failStage: jest.fn(async () => true),
     advance: jest.fn(async () => overrides.next ?? null),
     recordProgress: jest.fn(async () => true),
+    closeCancelledStage: jest.fn(async () => false),
     resumeInterrupted: jest.fn(async () => undefined),
     reclaimOrphanedStages: jest.fn(async () => []),
   };
@@ -660,6 +661,48 @@ describe('ImportStageListener when its stage is taken back', () => {
       expect.anything(),
       undefined,
     );
+  });
+
+  it('stops when its run is cancelled, closes the stage and completes the job', async () => {
+    // `cancel` takes a running stage's claim, so the next fenced write misses
+    // exactly as it does for the reaper. Nobody re-issued this job, though: a
+    // deferred one would sit `active` for the rest of its lease.
+    const { run, release } = gatedRunner();
+    const { listener, runs, scratch } = makeListener({ run, next: null });
+
+    runs.recordProgress.mockResolvedValueOnce(false);
+    runs.closeCancelledStage.mockResolvedValueOnce(true);
+    release();
+
+    await expect(listener.runStage(payload)).resolves.toBe('skipped');
+
+    expect(runs.closeCancelledStage).toHaveBeenCalledWith(payload.stageId);
+    expect(runs.completeStage).not.toHaveBeenCalled();
+    expect(runs.failStage).not.toHaveBeenCalled();
+    expect(runs.advance).not.toHaveBeenCalled();
+    expect(scratch.reclaim).not.toHaveBeenCalled();
+  });
+
+  it('tells the runner it is stopping once the claim is gone', async () => {
+    // What a runner with several uploads in flight asks before starting the
+    // next one. Whatever it throws on the way out is not the stage's failure.
+    const seen: boolean[] = [];
+    const run = jest.fn(async (context: StageRunContext) => {
+      seen.push(context.stopping?.() ?? false);
+      await context.progress({ processed: 1, total: 2, phase: 'uploading' }).catch(() => undefined);
+      seen.push(context.stopping?.() ?? false);
+
+      throw new Error('the media pass stopped before its next file');
+    });
+    const { listener, runs } = makeListener({ run });
+
+    runs.recordProgress.mockResolvedValueOnce(false);
+    runs.closeCancelledStage.mockResolvedValueOnce(true);
+
+    await expect(listener.runStage(payload)).resolves.toBe('skipped');
+
+    expect(seen).toEqual([false, true]);
+    expect(runs.failStage).not.toHaveBeenCalled();
   });
 
   it('completes the job instead of deferring it when the stage vanished rather than moved', async () => {
