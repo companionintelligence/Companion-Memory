@@ -484,7 +484,12 @@ export function PromptsPage() {
 
                       {/* Table View - Only shown on desktop when table mode is selected */}
                       {viewMode === 'table' && (
-                        <div className="hidden device:block relative overflow-auto">
+                        // No `overflow-*` on this wrapper. Sticky sticks to the
+                        // nearest ancestor that scrolls, and an `overflow-auto`
+                        // here became that ancestor without ever scrolling, so
+                        // the header scrolled away with the rows. With it gone
+                        // the header sticks to the page scroller.
+                        <div className="hidden device:block relative">
                           {/* Fixed Header */}
                           <div className="sticky top-0 z-50 bg-background border-b shadow-sm">
                             <div className="overflow-x-auto">
