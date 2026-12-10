@@ -86,6 +86,26 @@ describe('chat grounding evidence', () => {
     expect(publish.mock.calls[0][1].channel).toBe(Channel.GROUNDING);
   });
 
+  it('leaves chats out of the lookup, so a new chat is never its own source', async () => {
+    // A new chat is indexed as soon as its first message is saved. Looked up with the rest, it came
+    // back as "[Thread] Untitled": one memory source under a reply about a name Memory never saw,
+    // with the "no matching memories" note kept off the screen.
+    const recall = jest.fn(async () => ({ lines: [], resultCount: 0, block: '' }));
+    const { service, messageService } = harness(recall, 'I have nothing on that name.');
+    await service.execute(payload);
+
+    expect(recall).toHaveBeenCalledWith(
+      { userId: 'u' },
+      { query: 'Where does Jane work?' },
+      expect.objectContaining({ strategy: 'grounded', excludeTypes: ['thread'] }),
+    );
+    expect(messageService.update).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'a',
+      expect.objectContaining({ grounding: expect.objectContaining({ status: 'empty', sources: [] }) }),
+    );
+  });
+
   it('discloses a failed lookup to both model and viewer instead of silently continuing', async () => {
     const { service, messageService, chatStream, publish } = harness(
       jest.fn(async () => {

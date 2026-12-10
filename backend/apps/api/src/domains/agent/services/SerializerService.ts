@@ -4,6 +4,9 @@ import { type BrowserActivity } from '@ci/domains/browser-activity';
 import { type Thread } from '@ci/domains/conversations';
 import { type ResolvedEntity } from '@ci/domains/entity-resolution';
 import { type SignedFile } from '@ci/domains/files';
+// The function's own file, not the `@ci/domains/import` barrel, which brings
+// the importers and their Nest modules with it.
+import { htmlToText } from '@ci/domains/import/datasources/htmlToText';
 import { type Answer } from '@ci/domains/intelligence';
 import {
   type Communication,
@@ -258,7 +261,13 @@ export class SerializerService {
   }
 
   private serializeNote(entity: Note) {
-    return join(`[Note] ${entity.title ?? 'Untitled'}`, entity.content?.slice(0, 120));
+    // A note is stored as the editor's HTML. Cut as it was, the line showed
+    // `<p>nav-Link test</p><p>See <a data-entity-uid="…"` in the chat's sources
+    // box and its exports, and handed the model the markup. Its text, with a
+    // space where one block ends and the next begins, is what the line is for.
+    const text = htmlToText(entity.content).replace(/\s+/g, ' ').trim();
+
+    return join(`[Note] ${entity.title ?? 'Untitled'}`, text.slice(0, 120));
   }
 
   private serializeTask(entity: Task) {
