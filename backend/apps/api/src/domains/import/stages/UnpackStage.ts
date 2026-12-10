@@ -316,7 +316,10 @@ export class UnpackStage implements ImportStageRunner {
     // nothing left to acquire: `acquireLocalUnit` refuses rather than take
     // whatever has the source's name now. The run's folder holds what the
     // archive became, which is everything this stage needs to carry on.
-    if (source.status === 'moved' && !(await exists(path.join(context.scratchDir, path.basename(source.sourcePath))))) {
+    if (
+      source.status === 'moved' &&
+      !(await exists(path.join(context.scratchDir, path.basename(source.sourcePath))))
+    ) {
       if (!(await holdsExpandedFiles(context.scratchDir))) {
         throw new ExpandedUnitGoneError(filename);
       }
