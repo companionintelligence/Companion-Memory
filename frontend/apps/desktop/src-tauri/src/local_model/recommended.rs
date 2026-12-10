@@ -11,6 +11,10 @@
 //! recreate the containers that read it, which is what the next launch would
 //! do anyway.
 //!
+//! On Windows the Ollama asked and downloaded into is the one Memory's
+//! containers reach, through the api container (containers_ollama). With
+//! Docker Engine installed inside WSL that is not the Ollama on this computer.
+//!
 //! The web app reaches this through main.rs's get_recommended_model_command
 //! and download_recommended_model_command, which
 //! capabilities/remote-recommended-model.json grants to its origin. Neither
@@ -22,7 +26,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use super::ollama_sidecar::{self, DEFAULT_CHAT_MODEL, OLLAMA_PORT};
+use super::ollama_sidecar::{self, PullProgress, DEFAULT_CHAT_MODEL, OLLAMA_PORT};
 use super::ChatBackend;
 use crate::stack_manager::{self, StackPaths};
 
@@ -143,8 +147,9 @@ pub fn status(paths: &StackPaths, backend: Option<ChatBackend>, downloader: &Dow
     // Not asked while a download runs or waits for Memory to start. What is
     // missing cannot change until then, yet the page polls this all the while.
     let missing = if own_ollama && !download.is_running() && !download.waits_for_start() {
-        ollama_sidecar::host_ollama_missing_models(OLLAMA_PORT)
-            .map_err(|e| log::warn!("Could not ask your Ollama which recommended models it has: {e}"))
+        served_by_memorys_ollama()
+            .map(|served| ollama_sidecar::missing_recommended_models(&served))
+            .map_err(|e| log::warn!("Could not ask {MEMORYS_OLLAMA} which recommended models it has: {e}"))
             .ok()
     } else {
         None
@@ -177,10 +182,15 @@ pub fn start(paths: &StackPaths, backend: Option<ChatBackend>, downloader: &Down
         return Ok(());
     }
 
-    let missing = ollama_sidecar::host_ollama_missing_models(OLLAMA_PORT).map_err(|e| {
-        log::warn!("Download recommended model: could not list your Ollama's models: {e}");
-        "Your Ollama did not answer. Check that it is running, then try again.".to_string()
+    let served = served_by_memorys_ollama().map_err(|e| {
+        log::warn!("Download recommended model: could not list the models of {MEMORYS_OLLAMA}: {e}");
+        match elsewhere(None) {
+            Some(which) => format!("The Ollama Memory uses did not answer. Check that it is running, then try again. {which}"),
+            None => "Your Ollama did not answer. Check that it is running, then try again.".to_string(),
+        }
     })?;
+    let missing = ollama_sidecar::missing_recommended_models(&served);
+    let which = elsewhere(Some(served.as_slice()));
 
     {
         let mut download = downloader.download.lock().unwrap_or_else(|p| p.into_inner());
@@ -202,12 +212,72 @@ pub fn start(paths: &StackPaths, backend: Option<ChatBackend>, downloader: &Down
     let paths = paths.clone();
     let download = Arc::clone(&downloader.download);
     let switch_owed = Arc::clone(&downloader.switch_owed);
-    std::thread::spawn(move || run(&paths, &missing, &download, &switch_owed));
+    std::thread::spawn(move || run(&paths, &missing, which, &download, &switch_owed));
 
     Ok(())
 }
 
-fn run(paths: &StackPaths, missing: &[String], download: &Mutex<Download>, switch_owed: &AtomicBool) {
+/// Whose models Settings > Model lists and downloads into, for the log.
+#[cfg(target_os = "windows")]
+const MEMORYS_OLLAMA: &str = "the Ollama Memory's containers reach";
+#[cfg(not(target_os = "windows"))]
+const MEMORYS_OLLAMA: &str = "your Ollama";
+
+/// The models of the Ollama Memory uses. On Windows that is the one its
+/// containers reach, asked through the api container; elsewhere the person's
+/// own Ollama on this computer, which the containers reach too.
+fn served_by_memorys_ollama() -> Result<Vec<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        super::containers_ollama::served_models().map_err(|e| match e {
+            super::containers_ollama::Unanswered::NotRunning => "Memory's api container is not running".to_string(),
+            super::containers_ollama::Unanswered::Failed(detail) => detail,
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        ollama_sidecar::served_model_names(OLLAMA_PORT)
+    }
+}
+
+/// Downloads `model` into the Ollama Memory uses (see served_by_memorys_ollama).
+fn pull_into_memorys_ollama(model: &str, on_progress: impl FnMut(PullProgress)) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        super::containers_ollama::pull_reporting(model, on_progress)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        ollama_sidecar::pull_model_reporting(OLLAMA_PORT, model, on_progress)
+    }
+}
+
+/// On Windows, the sentence that says which Ollama Memory uses, for a message
+/// that would otherwise send the person to the Ollama on this computer: when
+/// the one the containers reach is another (`served` is its list), or could
+/// not be asked (None). Elsewhere always None.
+fn elsewhere(served: Option<&[String]>) -> Option<&'static str> {
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    let differs = match served {
+        Some(served) => super::containers_ollama::differs_from(
+            ollama_sidecar::served_model_names(OLLAMA_PORT).ok().as_deref(),
+            served,
+        ),
+        None => true,
+    };
+
+    differs.then_some(super::containers_ollama::NOT_THIS_COMPUTERS)
+}
+
+fn run(
+    paths: &StackPaths,
+    missing: &[String],
+    which: Option<&'static str>,
+    download: &Mutex<Download>,
+    switch_owed: &AtomicBool,
+) {
     for model in missing {
         // Named before Ollama reports the first layer, which can take a while:
         // until then the page would still show the previous model at 100%.
@@ -219,8 +289,8 @@ fn run(paths: &StackPaths, missing: &[String], download: &Mutex<Download>, switc
                 total_bytes: 0,
             },
         );
-        log::info!("Download recommended model: pulling {model} into your Ollama");
-        let pulled = ollama_sidecar::pull_model_reporting(OLLAMA_PORT, model, |progress| {
+        log::info!("Download recommended model: pulling {model} into {MEMORYS_OLLAMA}");
+        let pulled = pull_into_memorys_ollama(model, |progress| {
             set(
                 download,
                 Download::Downloading {
@@ -232,15 +302,19 @@ fn run(paths: &StackPaths, missing: &[String], download: &Mutex<Download>, switc
         });
         if let Err(e) = pulled {
             log::error!("Download recommended model: {e}");
+            let message = ollama_sidecar::describe_pull_failure(model, &e);
             set(
                 download,
                 Download::Failed {
-                    message: ollama_sidecar::describe_pull_failure(model, &e),
+                    message: match which {
+                        Some(which) => format!("{message} {which}"),
+                        None => message,
+                    },
                 },
             );
             return;
         }
-        log::info!("Download recommended model: {model} is in your Ollama");
+        log::info!("Download recommended model: {model} is in {MEMORYS_OLLAMA}");
     }
 
     let done = |waits_for_start| Download::Done {
@@ -447,7 +521,7 @@ mod tests {
 
     fn run_switch(paths: &StackPaths) -> Download {
         let downloader = Downloader::default();
-        run(paths, &[], &downloader.download, &downloader.switch_owed);
+        run(paths, &[], None, &downloader.download, &downloader.switch_owed);
         downloader.current()
     }
 
