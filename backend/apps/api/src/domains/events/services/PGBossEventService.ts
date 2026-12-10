@@ -1770,6 +1770,26 @@ export class PGBossEventService
     return jobs.some((job) => LIVE_JOB_STATES.has(job.state));
   }
 
+  async liveSingletonKeys(queue: string, singletonKeys: readonly string[]): Promise<Set<string>> {
+    if (singletonKeys.length === 0) {
+      return new Set();
+    }
+
+    // One query for the whole set. A caller draining a backfill asks about
+    // every window it still waits on every few seconds. pg-boss can only
+    // look a key up one at a time.
+    const rows = await this.dataSource.query<Array<{ singleton_key: string }>>(
+      `SELECT DISTINCT singleton_key
+         FROM pgboss.job
+        WHERE name = $1
+          AND singleton_key = ANY($2::text[])
+          AND state::text = ANY($3::text[])`,
+      [queue, [...singletonKeys], [...LIVE_JOB_STATES]],
+    );
+
+    return new Set(rows.map((row) => row.singleton_key));
+  }
+
   async touchJob(queue: string, jobId: string): Promise<boolean> {
     // pg-boss touches only an `active` job and `affected` counts the ones it moved.
     const { affected } = await this.boss.touch(queue, jobId);
