@@ -4,7 +4,7 @@ import { createHookContext } from '@ci/common';
 import L, { type LatLngExpression } from 'leaflet';
 import { useMap as useLeafletMap } from 'react-leaflet';
 
-import { centerBesidePanel, fitPadding } from './framing';
+import { centerBesidePanel, coveredEdges, framedPoints, pinFitPadding } from './framing';
 
 type ReturnType = [
   {
@@ -48,20 +48,23 @@ function useMap({ autoCenterMarkers = true }: MapOptions = {}): ReturnType {
     (panelInset = 0) => {
       const mapBounds = map.getBounds();
       const visibleMarkers = markers.filter((marker) => mapBounds.contains(marker.getLatLng()));
+      // A group marker stands for several pins, which a fit that zooms in
+      // spreads apart again: frame the pins, not the group's middle.
+      const points = visibleMarkers.flatMap(framedPoints);
 
-      if (visibleMarkers.length === 0) {
+      if (points.length === 0) {
         return;
       }
 
-      if (visibleMarkers.length === 1) {
-        map.panTo(centerBesidePanel(map, visibleMarkers[0].getLatLng(), map.getZoom(), panelInset));
+      const bounds = L.latLngBounds(points);
+
+      if (bounds.getNorthEast().equals(bounds.getSouthWest())) {
+        map.panTo(centerBesidePanel(map, points[0], map.getZoom(), panelInset));
 
         return;
       }
 
-      const bounds = L.latLngBounds(visibleMarkers.map((marker) => marker.getLatLng()));
-
-      map.fitBounds(bounds, fitPadding(panelInset, 50));
+      map.fitBounds(bounds, pinFitPadding(panelInset, 50, coveredEdges(map)));
     },
     [map, markers],
   );

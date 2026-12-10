@@ -6,7 +6,7 @@ import { Route } from '@ci/shadcn/icons';
 import L from 'leaflet';
 import { CircleMarker, Polyline, Tooltip, useMap as useLeafletMap, useMapEvents } from 'react-leaflet';
 
-import { fitPadding } from '@/components/Map/framing';
+import { FIT_PADDING_PX, coveredEdges, fitPadding } from '@/components/Map/framing';
 import { gql } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 
@@ -299,7 +299,7 @@ export function PositionTraceLayer({
     fitted.current = true;
     map.fitBounds(
       L.latLngBounds(points.map((point) => [point.latitude, point.longitude] as [number, number])),
-      { ...fitPadding(panelInset), maxZoom: 13 },
+      { ...fitPadding(panelInset, FIT_PADDING_PX, coveredEdges(map)), maxZoom: 13 },
     );
   }, [enabled, fitToTrace, points, map, panelInset]);
 

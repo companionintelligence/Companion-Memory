@@ -1,25 +1,108 @@
-import type { LatLngExpression, Map as LeafletMap } from 'leaflet';
+import type { LatLngExpression, Map as LeafletMap, Marker as LeafletMarker } from 'leaflet';
 
 /** Room, in px, that framing leaves between the pins and the edge of the map. */
 export const FIT_PADDING_PX = 60;
 
+/** Marks the row of buttons along the map's top edge (MapView's top bar), so framing can find it. */
+export const MAP_TOP_BAR_ATTRIBUTE = 'data-map-top-bar';
+
+/** Set on the map container by the playback bar: how far up from the bottom edge it reaches. */
+const PLAYBACK_CLEARANCE_VAR = '--playback-bar-clearance';
+
+/** How far, in px, the map's own controls reach in from its top and bottom edges. */
+export interface CoveredEdges {
+  top: number;
+  bottom: number;
+}
+
+const NOTHING_COVERED: CoveredEdges = { top: 0, bottom: 0 };
+
+/**
+ * How much of the map's top and bottom the controls lying over it cover: the
+ * row of buttons along the top and the playback bar along the bottom. Measured
+ * when asked, because both change size: the top row wraps on a phone, and the
+ * bar grows with an error or a date label that wraps. A map without them
+ * covers nothing.
+ */
+export function coveredEdges(map: Pick<LeafletMap, 'getContainer'>): CoveredEdges {
+  const container = map.getContainer();
+  const topBar = container.querySelector<HTMLElement>(`[${MAP_TOP_BAR_ATTRIBUTE}]`);
+  const top = topBar ? topBar.getBoundingClientRect().bottom - container.getBoundingClientRect().top : 0;
+  const bottom = Number.parseFloat(container.style.getPropertyValue(PLAYBACK_CLEARANCE_VAR));
+
+  return {
+    top: Number.isFinite(top) && top > 0 ? top : 0,
+    bottom: Number.isFinite(bottom) && bottom > 0 ? bottom : 0,
+  };
+}
+
 /**
  * Padding for Leaflet's `fitBounds` that frames pins in the part of the map
  * you can see: `edge` px all round, plus `panelInset` on the left for a panel
- * lying over the map's left edge (the desktop timeline). Even `padding` framed
- * pins against the map's full width and put some of them under the panel.
+ * lying over the map's left edge (the desktop timeline), plus what `covered`
+ * says the controls along the top and bottom take. Even `padding` framed pins
+ * against the whole map and put some of them under the panel, the top row of
+ * buttons or the playback bar.
  */
 export function fitPadding(
   panelInset = 0,
   edge = FIT_PADDING_PX,
+  covered: CoveredEdges = NOTHING_COVERED,
+  topEdge = edge,
 ): {
   paddingTopLeft: [number, number];
   paddingBottomRight: [number, number];
 } {
   return {
-    paddingTopLeft: [edge + panelInset, edge],
-    paddingBottomRight: [edge, edge],
+    paddingTopLeft: [edge + panelInset, topEdge + covered.top],
+    paddingBottomRight: [edge, edge + covered.bottom],
   };
+}
+
+/** Diameter, in px, of a pin's round head (`Marker`). */
+export const PIN_HEAD_DIAMETER_PX = 48;
+
+/** Height, in px, of the pointer under a pin's head (`Marker`). */
+export const PIN_POINTER_HEIGHT_PX = 38;
+
+/**
+ * How far, in px, a pin's icon rises above the point it marks: `Marker`
+ * overlaps the pointer with the lower half of the head, and the pointer's tip
+ * is the point.
+ */
+export const PIN_RISE_PX = PIN_HEAD_DIAMETER_PX / 2 + PIN_POINTER_HEIGHT_PX;
+
+/** Room kept between the head of the highest pin and the edge or control above it. */
+const PIN_HEADROOM_PX = 12;
+
+/**
+ * `fitPadding` for framing pins. Leaflet fits the points the pins stand on,
+ * and each pin's head rises {@link PIN_RISE_PX} above its point, so the top
+ * needs room for the highest head too. With `edge` alone a pin framed at the
+ * top edge had its head cut off, or under the top row of buttons.
+ */
+export function pinFitPadding(
+  panelInset = 0,
+  edge = FIT_PADDING_PX,
+  covered: CoveredEdges = NOTHING_COVERED,
+): ReturnType<typeof fitPadding> {
+  return fitPadding(panelInset, edge, covered, Math.max(edge, PIN_RISE_PX + PIN_HEADROOM_PX));
+}
+
+const groupedPoints = new WeakMap<object, LatLngExpression[]>();
+
+/**
+ * Records the points of the pins a group marker stands for. The marker sits
+ * at their middle, and they spread apart again when a fit zooms in, so
+ * framing the visible pins has to frame these points rather than the marker.
+ */
+export function setGroupedPoints(marker: object, points: LatLngExpression[]): void {
+  groupedPoints.set(marker, points);
+}
+
+/** The points framing counts for a marker: the pins of a group, or the marker's own point. */
+export function framedPoints(marker: Pick<LeafletMarker, 'getLatLng'>): LatLngExpression[] {
+  return groupedPoints.get(marker) ?? [marker.getLatLng()];
 }
 
 /**
