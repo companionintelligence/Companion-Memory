@@ -97,19 +97,39 @@ export function activityLine(summary: RelationshipSummary): string {
 }
 
 /**
- * How much actually crossed, all time and lately.
+ * How many answers went out and how many items they carried, all time, with
+ * the items of the recent window.
  *
- * MAGNITUDE, NOT ASK COUNT. "14 asks" and "213 items" are different facts and
- * only the second one describes what the other person now holds.
+ * ANSWERS AND ITEMS ARE BOTH COUNTED. An answer can tell the asker something
+ * (a yes, a count, a detail) without sending a single item, so a line of items
+ * alone said "0 items shared · none in the last 30 days" about someone answered
+ * twice that day. Items stay the magnitude: "14 answers" and "213 items" are
+ * different facts and only the second describes what the other person now
+ * holds.
+ *
+ * Answers are automatic and reviewed ones together; {@link activityLine} keeps
+ * the two apart. The window clause counts items once an item has left. Before
+ * that "none in the last 30 days" after "0 items shared" reads as "nothing
+ * happened" about someone answered twice today, so it counts their asks
+ * instead: a peer's Companion and a yes-or-no asker never get an item, and
+ * whether they are still asking is the recent fact about them. Asks, because
+ * the window counts every outcome and a decline is not an answer.
  */
 export function magnitudeLine(summary: RelationshipSummary, windowDays: number): string {
+  const answered = summary.autoAnswered + summary.reviewed;
+  const answers = answered === 0 ? 'No answers' : `${answered} answer${answered === 1 ? '' : 's'}`;
   const items = `${summary.itemsDisclosed} item${summary.itemsDisclosed === 1 ? '' : 's'} shared`;
 
-  if (summary.itemsInWindow === 0) {
-    return `${items} · none in the last ${windowDays} days`;
+  if (summary.itemsDisclosed === 0) {
+    const asked = summary.asksInWindow;
+    const recentAsks = asked === 0 ? 'no asks' : `${asked} ask${asked === 1 ? '' : 's'}`;
+
+    return `${answers} · ${items} · ${recentAsks} in the last ${windowDays} days`;
   }
 
-  return `${items} · ${summary.itemsInWindow} in the last ${windowDays} days`;
+  const recent = summary.itemsInWindow === 0 ? 'none' : String(summary.itemsInWindow);
+
+  return `${answers} · ${items} · ${recent} in the last ${windowDays} days`;
 }
 
 /**
@@ -124,16 +144,29 @@ export function magnitudeLine(summary: RelationshipSummary, windowDays: number):
  *
  * Null below the threshold so the line appears only when it is telling the
  * owner something they did not already read off the two numbers.
+ *
+ * Until an item has left it is about their asks, as {@link magnitudeLine} is:
+ * "everything they have ever received" would describe nothing.
  */
 export function accelerationNote(summary: RelationshipSummary): string | null {
-  if (summary.itemsDisclosed <= 0 || summary.itemsInWindow <= 0) {
+  const byAsks = summary.itemsDisclosed <= 0;
+  const recent = byAsks ? summary.asksInWindow : summary.itemsInWindow;
+  const all = byAsks ? summary.total : summary.itemsDisclosed;
+
+  if (all <= 0 || recent <= 0) {
     return null;
   }
 
-  const share = summary.itemsInWindow / summary.itemsDisclosed;
+  const share = recent / all;
 
   if (share < 0.6) {
     return null;
+  }
+
+  if (byAsks) {
+    return share >= 0.999
+      ? 'Every ask they have sent came in this window.'
+      : `${Math.round(share * 100)}% of their asks came in this window.`;
   }
 
   if (share >= 0.999) {

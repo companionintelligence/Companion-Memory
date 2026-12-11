@@ -1,6 +1,7 @@
 import {
   counterpartyOf,
   DEFAULT_WINDOW_MS,
+  itemsSent,
   recentShare,
   summarizeDisclosures,
   UNATTRIBUTED,
@@ -36,6 +37,11 @@ function row(overrides: Partial<AskAudit> = {}): AskAudit {
     createdAt: daysAgo(1),
     ...overrides,
   } as unknown as AskAudit;
+}
+
+/** An answer that sent `n` item references, as a `retrieval` answer does. */
+function sent(n: number): Partial<AskAudit> {
+  return { disclosedCount: n, disclosedEntities: Array.from({ length: n }, (_, i) => `entity-${i}`) };
 }
 
 describe('counterpartyOf', () => {
@@ -119,11 +125,11 @@ describe('summarizeDisclosures', () => {
     });
   });
 
-  it('sums the MAGNITUDE disclosed, not the number of asks', () => {
+  it('sums the items sent, not the number of asks', () => {
     const summaries = summarizeDisclosures(
       [
-        row({ askerUserId: 'sam', disclosedCount: 12 }),
-        row({ askerUserId: 'sam', disclosedCount: 5 }),
+        row({ askerUserId: 'sam', ...sent(12) }),
+        row({ askerUserId: 'sam', ...sent(5) }),
         row({ askerUserId: 'sam', disclosedCount: 0, outcome: 'declined' }),
       ],
       { now: NOW },
@@ -133,12 +139,87 @@ describe('summarizeDisclosures', () => {
     expect(summaries[0].total).toBe(3);
   });
 
+  /**
+   * "Do you have any…?" answered from 9 matches tells the asker "they have at
+   * least one" and sends no item. The audit still records that 9 matched; the
+   * item total must not count them as shared.
+   */
+  it('leaves answers that sent no items out of the item total', () => {
+    const summaries = summarizeDisclosures(
+      [
+        row({ askerUserId: 'sam', disclosedCount: 9, disclosedEntities: [] }),
+        row({ askerUserId: 'sam', ...sent(2) }),
+      ],
+      { now: NOW },
+    );
+
+    expect(summaries[0].itemsDisclosed).toBe(2);
+    expect(summaries[0].itemsInWindow).toBe(2);
+    expect(summaries[0].reviewed).toBe(2);
+  });
+
+  /**
+   * v2026.8.18 audited every match in `disclosedEntities` whatever the form,
+   * and 20260821013030 gave those rows `disclosedCount` 0. A yes over 9 matches
+   * sent none of the 9. A retrieval answer sent all it listed.
+   */
+  describe('a row from before the audit split', () => {
+    const candidates = (n: number) => Array.from({ length: n }, (_, i) => `candidate-${i}`);
+
+    it('does not count the matches behind a yes as items sent', () => {
+      const legacy = row({
+        askerUserId: 'sam',
+        query: { queryType: 'relationship', prompt: 'do you know Jo?' },
+        disclosedCount: 0,
+        disclosedEntities: candidates(9),
+      });
+
+      expect(itemsSent(legacy)).toBe(0);
+      expect(
+        summarizeDisclosures([legacy, row({ askerUserId: 'sam', ...sent(2) })], { now: NOW })[0],
+      ).toMatchObject({
+        itemsDisclosed: 2,
+        itemsInWindow: 2,
+      });
+    });
+
+    it('counts the items a retrieval answer sent', () => {
+      const legacy = row({
+        askerUserId: 'sam',
+        query: { queryType: 'photos', prompt: 'photos from the lake' },
+        disclosedCount: 0,
+        disclosedEntities: candidates(4),
+      });
+
+      expect(itemsSent(legacy)).toBe(4);
+      expect(summarizeDisclosures([legacy], { now: NOW })[0]).toMatchObject({ itemsDisclosed: 4 });
+    });
+
+    it('reads `content` the way that release did, as a retrieval', () => {
+      // Archetypes came after it. Today `content` is an existence ask that
+      // sends nothing, but an ask stored with it then was answered with items.
+      const legacy = row({
+        query: { queryType: 'content', prompt: 'anything from the lake?' },
+        disclosedCount: 0,
+        disclosedEntities: candidates(3),
+      });
+
+      expect(itemsSent(legacy)).toBe(3);
+    });
+  });
+
+  it('counts a row written since the split by its list alone', () => {
+    // An existence answer over 5 matches: count 5, nothing listed.
+    expect(itemsSent(row({ disclosedCount: 5, disclosedEntities: [] }))).toBe(0);
+    expect(itemsSent(row(sent(3)))).toBe(3);
+  });
+
   describe('the recency window', () => {
     it('counts only rows inside it', () => {
       const summaries = summarizeDisclosures(
         [
-          row({ askerUserId: 'sam', disclosedCount: 3, createdAt: daysAgo(1) }),
-          row({ askerUserId: 'sam', disclosedCount: 4, createdAt: daysAgo(90) }),
+          row({ askerUserId: 'sam', ...sent(3), createdAt: daysAgo(1) }),
+          row({ askerUserId: 'sam', ...sent(4), createdAt: daysAgo(90) }),
         ],
         { now: NOW },
       );
@@ -278,12 +359,8 @@ describe('recentShare', () => {
   function summaryWith(itemsDisclosed: number, itemsInWindow: number) {
     return summarizeDisclosures(
       [
-        row({ askerUserId: 'sam', disclosedCount: itemsInWindow, createdAt: daysAgo(1) }),
-        row({
-          askerUserId: 'sam',
-          disclosedCount: itemsDisclosed - itemsInWindow,
-          createdAt: daysAgo(120),
-        }),
+        row({ askerUserId: 'sam', ...sent(itemsInWindow), createdAt: daysAgo(1) }),
+        row({ askerUserId: 'sam', ...sent(itemsDisclosed - itemsInWindow), createdAt: daysAgo(120) }),
       ],
       { now: NOW },
     )[0];

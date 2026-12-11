@@ -11,6 +11,7 @@ import {
   ASK_ANSWER,
   ASK_AUDIT_RECEIPT,
   ASK_DISCLOSURE_HISTORY,
+  ASK_DISCLOSURE_HISTORY_ANSWER_FORMS,
   ASK_DISCLOSURE_HISTORY_HIDDEN_CHARACTERS,
   ASK_DISCLOSURE_SUMMARY,
   MY_HOUSEHOLD_TIERS,
@@ -151,6 +152,22 @@ const historyOk = (rows: unknown[], counterpartyKey = SUMMARY_KEY) => ({
 });
 
 const SUMMARY_KEY = 'peer:link-1';
+
+/** What each answer sent, read apart from the rows (ASK_DISCLOSURE_HISTORY_ANSWER_FORMS). */
+const historyAnswersOk = (
+  rows: Array<{ id: string; itemsShared: number; answerForm: string | null }>,
+  counterpartyKey = SUMMARY_KEY,
+) => ({
+  request: { query: ASK_DISCLOSURE_HISTORY_ANSWER_FORMS, variables: { input: { counterpartyKey } } },
+  result: {
+    data: {
+      askDisclosureHistory: {
+        __typename: 'AskDisclosureHistoryPayload',
+        rows: rows.map((row) => ({ __typename: 'AskAuditType', ...row })),
+      },
+    },
+  },
+});
 
 /** The note's own read: which of these ids had characters that render as nothing removed. */
 const hiddenRows = (typename: string, flags: Record<string, boolean>) =>
@@ -1307,6 +1324,7 @@ describe('AsksPage', () => {
       ...repeated(peersOk([])),
       ...repeated(summaryOk([summaryRow()])),
       ...repeated(historyOk([auditRow({ outcome: 'answered', disclosedCount: 0 })])),
+      ...repeated(historyAnswersOk([{ id: 'audit-1', itemsShared: 0, answerForm: null }])),
     ]);
 
     await screen.findByText(/No one is waiting on you/i);
@@ -1315,6 +1333,75 @@ describe('AsksPage', () => {
     // A yes/no discloses no items and is still a disclosure. Rendering it the
     // same as a declined row makes the owner's own receipt understate itself.
     expect(await screen.findByText(/an answer is still something shared/i)).toBeInTheDocument();
+  });
+
+  it('says a yes sent no items rather than counting its matches as items shared', async () => {
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(peersOk([])),
+      ...repeated(summaryOk([summaryRow()])),
+      ...repeated(
+        historyOk([
+          auditRow({ id: 'audit-yes', disclosedCount: 9 }),
+          auditRow({ id: 'audit-items', disclosedCount: 2 }),
+        ]),
+      ),
+      ...repeated(
+        historyAnswersOk([
+          { id: 'audit-yes', itemsShared: 0, answerForm: 'existence' },
+          { id: 'audit-items', itemsShared: 2, answerForm: 'retrieval' },
+        ]),
+      ),
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    await openRelationship();
+
+    // "Do you have any…?" over 9 matches told the asker "they have at least one".
+    // The rows render first. Their result lines wait for the answers' forms,
+    // so the 9 never shows as items while those load.
+    expect(await screen.findAllByText(/Lake trip photos\?/)).toHaveLength(2);
+    expect(screen.queryByText('Result: 9 items shared.')).toBeNull();
+    await waitFor(() => {
+      expect(screen.getByText('Result: answered yes, no items sent.')).toBeInTheDocument();
+      expect(screen.getByText('Result: 2 items shared.')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Result: 9 items shared.')).toBeNull();
+  });
+
+  it('holds the result line rather than print the count when what an answer sent cannot be read', async () => {
+    // A Memory without `itemsShared` refuses that read. The history still loads.
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(peersOk([])),
+      ...repeated(summaryOk([summaryRow()])),
+      ...repeated(
+        historyOk([
+          auditRow({ id: 'audit-yes', disclosedCount: 9 }),
+          auditRow({ id: 'audit-no', outcome: 'declined', disclosedCount: 0 }),
+        ]),
+      ),
+      ...repeated({
+        request: {
+          query: ASK_DISCLOSURE_HISTORY_ANSWER_FORMS,
+          variables: { input: { counterpartyKey: SUMMARY_KEY } },
+        },
+        error: new Error('Cannot query field "itemsShared" on type "AskAuditType".'),
+      }),
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    await openRelationship();
+
+    expect(await screen.findAllByText(/Lake trip photos\?/)).toHaveLength(2);
+    // The decline needs no answer to say what it sent.
+    expect(await screen.findByText('Result: nothing was shared.')).toBeInTheDocument();
+    expect(screen.queryByText(/items shared/)).toBeNull();
+    expect(screen.queryAllByText(/^Result:/)).toHaveLength(1);
   });
 
   it('lets the owner demote a LOCAL grantee — the control G6 said did not exist', async () => {
@@ -1408,7 +1495,32 @@ describe('AsksPage', () => {
     // answered without scrolling and tallying.
     expect(await screen.findByText('ana')).toBeInTheDocument();
     expect(screen.getByText(/1 answered automatically/)).toBeInTheDocument();
-    expect(screen.getByText(/4 items shared/)).toBeInTheDocument();
+    expect(screen.getByText('2 answers · 4 items shared · 4 in the last 30 days')).toBeInTheDocument();
+  });
+
+  it('counts answers that sent no items on the card, so two yeses today do not read as nothing', async () => {
+    // Two yeses to "Do you have any…?" earlier today: the asker learned "at
+    // least one" each time and received no item.
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(peersOk([])),
+      ...repeated(
+        summaryOk([summaryRow({ autoAnswered: 0, reviewed: 2, itemsDisclosed: 0, itemsInWindow: 0 })]),
+      ),
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    openTab('What I’ve shared');
+
+    expect(
+      await screen.findByText('2 answers · 0 items shared · 2 asks in the last 30 days'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('2 you reviewed')).toBeInTheDocument();
+    expect(screen.queryByText(/none in the last/)).toBeNull();
+    // Both asks came this month, and the card still says it is going on.
+    expect(screen.getByText('Every ask they have sent came in this window.')).toBeInTheDocument();
   });
 
   it('does not read a single audit row until a relationship is opened', async () => {

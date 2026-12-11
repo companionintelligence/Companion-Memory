@@ -146,6 +146,7 @@ export {
   DEFAULT_WINDOW_MS,
   UNATTRIBUTED,
   counterpartyOf,
+  itemsSent,
   recentShare,
   summarizeDisclosures,
 } from './disclosureSummary';

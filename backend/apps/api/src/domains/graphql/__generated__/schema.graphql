@@ -221,12 +221,14 @@ type AskAuditReceiptPayload {
 }
 
 type AskAuditType {
+  answerForm: AnswerForm
   askId: ID
   askerId: ID
   consentBasis: String
   createdAt: DateTime!
   disclosedCount: Int!
   id: ID!
+  itemsShared: Int!
   outcome: AskAuditOutcome!
   peerHandle: String
   query: AskQueryType!
