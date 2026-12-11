@@ -563,9 +563,23 @@ export class ImportStageListener implements OnApplicationBootstrap {
         // file that does not exist, unrecoverably. Checked against the rows
         // rather than the run's stage list, because a run whose stages omit
         // `media` is precisely the case that lost the bytes.
+        //
+        // And not unless the run closed `completed` or `partial`, the only
+        // closes that consume its source. A cancel that landed between this
+        // stage's completion and `advance` leaves the run `cancelled`: nothing
+        // will push what it staged, and the tree may be the only copy of an
+        // inbox unit. It waits for a discard, which knows what it may take.
+        const closedAs = await this.runs.closedAs(payload.runId);
         const unstoredMedia = await this.runs.hasUnstoredMedia(payload.runId);
 
-        if (!(await this.runs.pulledRecords(payload.runId))) {
+        if (closedAs !== 'completed' && closedAs !== 'partial') {
+          this.logger.warn('Import run did not close as completed; keeping its scratch tree', {
+            runId: payload.runId,
+            userId: payload.userId,
+            status: closedAs,
+            scratchDir,
+          });
+        } else if (!(await this.runs.pulledRecords(payload.runId))) {
           this.logger.warn('Import staged no records; keeping its scratch tree rather than reclaiming it', {
             runId: payload.runId,
             userId: payload.userId,

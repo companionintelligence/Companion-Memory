@@ -2377,15 +2377,36 @@ export class ImportRunService {
     // is reached by the listener AND the recovery sweep, so a crash between the
     // last stage and close-out still consumes on resume. Idempotent; no-op for
     // drop runs.
+    //
+    // Decided by the status the run HAS after the update, not the one worked
+    // out above. A cancel can land between a stage's completion and this
+    // close-out. The update then misses and the run stays `cancelled`, which
+    // never consumes: nothing will push what it staged, and for an inbox unit
+    // the scratch tree is the only copy left.
+    const closedAs = await this.closedAs(runId);
     const pulled = await this.pulledRecords(runId);
 
-    if ((status === 'completed' || status === 'partial') && pulled) {
+    if ((closedAs === 'completed' || closedAs === 'partial') && pulled) {
       await this.stagedSources.markConsumed(runId);
     } else {
       await this.stagedSources.release(runId);
     }
 
-    this.logger.log('Finished import run', { runId, status, pulledRecords: pulled });
+    this.logger.log('Finished import run', { runId, status: closedAs, pulledRecords: pulled });
+  }
+
+  /**
+   * The status a finished run closed with, or null while it is still open (or
+   * gone). What the close-out steps that destroy something are decided by:
+   * only a run that closed `completed` or `partial` consumed its source.
+   */
+  async closedAs(runId: string): Promise<string | null> {
+    const [row] = await this.dataSource.query<Array<{ status: string }>>(
+      `SELECT status FROM ci_import.import_runs WHERE id = $1::uuid AND finished_at IS NOT NULL`,
+      [runId],
+    );
+
+    return row?.status ?? null;
   }
 
   /**

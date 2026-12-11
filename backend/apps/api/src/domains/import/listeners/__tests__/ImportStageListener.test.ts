@@ -38,10 +38,12 @@ function makeListener(
     pulled?: boolean;
     unstoredMedia?: boolean;
     runBelongsTo?: boolean;
+    closedAs?: string | null;
   } = {},
 ) {
   const runs = {
     runBelongsTo: jest.fn(async () => overrides.runBelongsTo ?? true),
+    closedAs: jest.fn(async () => (overrides.closedAs === undefined ? 'completed' : overrides.closedAs)),
     pulledRecords: jest.fn(async () => overrides.pulled ?? true),
     hasUnstoredMedia: jest.fn(async () => overrides.unstoredMedia ?? false),
     getStage: jest.fn(async () =>
@@ -296,6 +298,26 @@ describe('ImportStageListener advancing', () => {
     // stage list, because a run whose stages omit `media` is exactly the case
     // that lost the bytes.
     const { listener, scratch } = makeListener({ next: null, pulled: true, unstoredMedia: true });
+
+    await listener.runStage(payload);
+
+    expect(scratch.reclaim).not.toHaveBeenCalled();
+  });
+
+  it('keeps the scratch tree when the run was cancelled just after its last stage completed', async () => {
+    // The cancel landed between the completion and `advance`, so the run
+    // closed `cancelled`. Nothing will push what it staged, and for an inbox
+    // unit the tree is the only copy left.
+    const { listener, scratch, runs } = makeListener({ next: null, closedAs: 'cancelled' });
+
+    await listener.runStage(payload);
+
+    expect(runs.completeStage).toHaveBeenCalled();
+    expect(scratch.reclaim).not.toHaveBeenCalled();
+  });
+
+  it('keeps the scratch tree when a retry reopened the run before the close-out was read', async () => {
+    const { listener, scratch } = makeListener({ next: null, closedAs: null });
 
     await listener.runStage(payload);
 
