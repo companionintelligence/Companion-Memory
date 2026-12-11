@@ -33,9 +33,11 @@ name: Desktop E2E
 # The retyped things are:
 #   * `write_env_file()` — the exact key list and values of the `.env` compose
 #     interpolates from. Retyped in "Write the desktop compose .env" below.
-#   * `COMPOSE_FILES` (3 entries, ORDER SIGNIFICANT — the desktop overlay must
-#     be last, it is what rewrites every `ci/<name>` image to the published
-#     `companion/<name>` one), plus `compose_command()`'s `--env-file`/
+#   * `COMPOSE_FILES` (3 entries on Linux and macOS, ORDER SIGNIFICANT because
+#     the desktop overlay must come after the two base files, since it is what
+#     rewrites every `ci/<name>` image to the published `companion/<name>`
+#     one. Windows adds a fourth, docker-compose.desktop-windows.yml, after it.
+#     This Linux job never runs that one), plus `compose_command()`'s `--env-file`/
 #     `--project-name`/`--profile production` and `UP_ARGS`
 #     (`up -d --remove-orphans --scale powersync=0`). Retyped in FIVE places
 #     below, spread over FOUR steps — "Start the desktop stack", "Wait for the
