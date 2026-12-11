@@ -200,10 +200,9 @@ function isBlankAssistantContent(content: string | null | undefined): boolean {
  * backend sends NO response at all (`LlmFirstResponseTimeoutError`). A fresh
  * request re-enters the backend's queue at the back with nothing lost
  * (nothing was emitted), so one more ask rides out a runner that was merely
- * busy. When the first ask had to reload the model at a bigger window, the
- * second one is made inside the window the model is loaded at instead (see
- * `execute`), because a reload can wait for as long as anyone else keeps the
- * model busy.
+ * busy. The second ask is made inside the window the model is loaded at by
+ * then (see `execute`), because a reload at any other window can wait for as
+ * long as anyone else keeps the model busy.
  *
  * Past this the turn ENDS with {@link NO_RESPONSE_TEXT} as its reply and the
  * thread reads `failed`, but the job is not failed: a queue retry asked the
@@ -323,8 +322,8 @@ export class ChatTurnService {
     let model = payload.model;
     let shrinkLevel = 0;
     let firstResponseAttempts = 0;
-    // Set once a reload of the model at a bigger window got no response: the
-    // rest of the turn is planned inside the window it is loaded at.
+    // Set once an ask got no response: the rest of the turn is planned inside
+    // the window the model is loaded at, so it never waits on a reload again.
     let withinLoadedWindow = false;
     // Said above the answer when that left the tools out. Kept apart from
     // `latestText`, which is only what the model wrote.
@@ -464,15 +463,15 @@ export class ChatTurnService {
           firstResponseAttempts += 1;
 
           if (firstResponseAttempts < MAX_FIRST_RESPONSE_ATTEMPTS) {
-            // The ask named a window the model is not loaded at. Ollama reloads
-            // it only once nothing else is running on it, and a busy runner
-            // keeps serving requests at its own window in the meantime (the
-            // summary service's, whose OpenAI-compatible calls always load
-            // Ollama's default), so asking for the reload again would wait
-            // the same way. The next ask uses the loaded window.
-            if (prepared.reloadsModel) {
-              withinLoadedWindow = true;
-            }
+            // An ask that names a window the model is not loaded at makes
+            // Ollama reload it. It does that only once nothing else is running
+            // on the model. A busy runner keeps serving requests at its own
+            // window meanwhile, so asking for that reload again would wait the
+            // same way. The next ask uses the window the model is loaded at by
+            // then. That covers this ask's own reload. It also covers a model
+            // that was not loaded when this ask was planned and that another
+            // caller has since loaded at a different window.
+            withinLoadedWindow = true;
 
             this.logger.warn(
               prepared.reloadsModel
@@ -881,8 +880,8 @@ export class ChatTurnService {
       shrinkLevel: number;
       /**
        * Plan inside the window the model is loaded at: no growing it for the
-       * tools, and no tools when they do not fit it. Set after a reload at a
-       * bigger window got no response.
+       * tools, and no tools when they do not fit it. Set after an ask got no
+       * response.
        */
       withinLoadedWindow?: boolean;
     },

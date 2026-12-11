@@ -365,6 +365,33 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
     expect(savedContents.every((content) => content.startsWith(TOOLS_LEFT_OUT_NOTE))).toBe(true);
   });
 
+  it('plans inside the window another caller loaded the model at while the first ask waited', async () => {
+    // Not loaded when the turn was planned, so the first ask was not a reload
+    // of its own. By the second ask the model sits at the default window.
+    let loaded: number | null = null;
+    const chatStream = jest
+      .fn()
+      .mockImplementationOnce(async () => {
+        loaded = 4096;
+
+        return noResponse();
+      })
+      .mockImplementationOnce(async () =>
+        streamFrom(
+          [{ message: { content: 'Jordan Lee is your friend.' } }],
+          [{ role: 'assistant', content: 'Jordan Lee is your friend.' }],
+        ),
+      );
+    const { service, published } = buildToolsService(chatStream, () => loaded);
+
+    await service.execute(toolsPayload);
+
+    expect(chatStream).toHaveBeenCalledTimes(2);
+    expect(chatStream.mock.calls[0][2]).toEqual(expect.objectContaining({ numCtx: 32_768, enableTools: true }));
+    expect(chatStream.mock.calls[1][2]).toEqual(expect.objectContaining({ numCtx: 4096, enableTools: false }));
+    expect(published).toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
+  });
+
   it('keeps the tools when the reload landed while the first ask waited', async () => {
     const windows = [4096, 32_768];
     const chatStream = jest
@@ -392,7 +419,7 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
     await service.execute(toolsPayload);
 
     expect(chatStream).toHaveBeenCalledTimes(1);
-    // The refusal gives the reason itself: no note above it, live or stored.
+    // The refusal gives the reason itself. No note goes above it in the live view or the stored row.
     expect(published.filter((chunk) => chunk.channel === Channel.TEXT).map((chunk) => chunk.text)).toEqual([
       TOOLS_LEFT_OUT_REFUSAL,
     ]);
