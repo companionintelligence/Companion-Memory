@@ -461,6 +461,28 @@ describe('AsksPage', () => {
     expect(screen.queryByText(/haven’t asked anyone anything yet/i)).toBeNull();
   });
 
+  // Ask someone is built from three reads. Its Try again used to re-read the
+  // inbox, the grants and the history, never the outbox, so one failed outbox
+  // read left the tab broken until the page was reloaded.
+  it('loads the people you can ask on Try again after the sent asks failed to load', async () => {
+    renderPage([
+      ...repeated(inboxOk([askRow({ askerId: 'globaluid-abc123' })])),
+      { request: { query: ASK_OUTBOX }, error: new Error('network down') },
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(peersOk([])),
+    ]);
+
+    await screen.findByText(/Lake trip photos\?/);
+    openTab('Ask someone');
+
+    expect(await screen.findByText(/Couldn.t load the people you can ask/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByRole('radio', { name: /Peer …abc123/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn.t load the people you can ask/i)).toBeNull();
+  });
+
   it('does not claim there are no standing grants while that query is in flight', async () => {
     renderPage([
       ...repeated(inboxOk([])),
