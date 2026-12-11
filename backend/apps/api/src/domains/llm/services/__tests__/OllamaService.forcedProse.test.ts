@@ -548,6 +548,12 @@ describe('OllamaService.chatStream forced prose round', () => {
     expect(closing.messages[closing.messages.length - 1].role).toBe('tool');
     expect(closing.messages[1]).toEqual(input[1]);
 
+    // The rounds that offered tools sent the system prompt as it came: it is the cached prefix of
+    // every request, so only a closing round may change it.
+    for (const round of driver.calls.slice(0, 2)) {
+      expect(round.messages[0]).toEqual(input[0]);
+    }
+
     // Request-only: the caller's system prompt and the stored turn are left as they were.
     expect(input[0].content).toBe('You are Companion.');
     expect(messages.some((m: any) => m.role === 'system')).toBe(false);
