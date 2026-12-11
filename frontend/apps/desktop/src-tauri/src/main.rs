@@ -1518,6 +1518,26 @@ mod tests {
         assert_eq!(target("http://example.com/?next=http://127.0.0.1:8642/"), NewWindowTarget::Browser);
         assert_eq!(target("http://user@127.0.0.1:8642/"), NewWindowTarget::Browser);
         assert_eq!(target("http://user:secret@127.0.0.1:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://example.com\\@127.0.0.1:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://localhost.:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://[::ffff:127.0.0.1]:8642/"), NewWindowTarget::Browser);
+
+        // Other spellings of 127.0.0.1:8642 are Memory. The window is sent to the parsed
+        // address, so it loads the host and port that were checked.
+        for spelling in [
+            "HTTP://127.0.0.1:8642/memory/places",
+            "http://127.0.0.1.:8642/memory/places",
+            "http://2130706433:8642/memory/places",
+            "http://0x7f.0.0.1:8642/memory/places",
+            "http://127.0.0.1:08642/memory/places",
+        ] {
+            assert_eq!(target(spelling), NewWindowTarget::Memory, "{spelling}");
+            assert_eq!(url(spelling).as_str(), "http://127.0.0.1:8642/memory/places");
+        }
+        // A backslash ends the host as a slash does, in the parser and in WebView2 alike.
+        assert_eq!(target("http://127.0.0.1:8642\\@example.com/"), NewWindowTarget::Memory);
+        assert_eq!(url("http://127.0.0.1:8642\\@example.com/").host_str(), Some("127.0.0.1"));
+
         // Outside links still go to the browser. Other schemes go nowhere.
         assert_eq!(target("https://ci.computer/support"), NewWindowTarget::Browser);
         assert_eq!(target("mailto:someone@example.com"), NewWindowTarget::Refused);
@@ -1525,6 +1545,14 @@ mod tests {
         assert_eq!(target("about:blank"), NewWindowTarget::Refused);
         assert_eq!(target("javascript:alert(1)"), NewWindowTarget::Refused);
         assert_eq!(target("file:///C:/Windows/win.ini"), NewWindowTarget::Refused);
+        assert_eq!(target("data:text/html,<script>alert(1)</script>"), NewWindowTarget::Refused);
+        assert_eq!(target("ws://127.0.0.1:8642/"), NewWindowTarget::Refused);
+        assert_eq!(target("view-source:http://127.0.0.1:8642/"), NewWindowTarget::Refused);
+        // A blob: address has the origin of the page that made it, Memory's here. The scheme
+        // check comes first, so it is refused like every other non-http(s) address.
+        let blob = "blob:http://127.0.0.1:8642/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c";
+        assert_eq!(url(blob).origin(), memory.origin());
+        assert_eq!(target(blob), NewWindowTarget::Refused);
     }
 
     /// The origin the routing compares with is the one bootstrap.js sends the main window
