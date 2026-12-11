@@ -574,6 +574,67 @@ describe('OllamaService.chatStream forced prose round', () => {
     expect(messages[messages.length - 1]).toMatchObject({ role: 'assistant', content: 'Nothing found.' });
   });
 
+  it('asks once more in prose when the closing round only thinks', async () => {
+    // "What do you know about Jordan Lee?": two searches, then a closing round that thought it
+    // through and wrote nothing, with no call parsed out of it. Kept as the answer, the turn read
+    // "I wasn't able to put together an answer this turn".
+    const searchFor = (query: string) => ({
+      model: MODEL,
+      message: {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ function: { name: 'knowledge_search', arguments: { query } } }],
+      },
+    });
+    const { service, tool, driver } = await setup([
+      [searchFor('Jordan Lee')],
+      [searchFor('Jordan Lee count')],
+      [{ model: MODEL, message: { role: 'assistant', content: '', thinking: 'Three entries match.' } }],
+      [proseChunk('Three entries mention Jordan Lee, with no details.')],
+    ]);
+    const input = [
+      { role: 'system', content: 'You are Companion.' },
+      { role: 'user', content: 'What do you know about Jordan Lee?' },
+    ];
+
+    const stream = await service.chatStream(context, input, { model: MODEL, enableTools: true });
+    const messages = await drain(stream);
+
+    expect(driver.chatStream).toHaveBeenCalledTimes(4);
+    expect(tool.execute).toHaveBeenCalledTimes(2);
+
+    const forced = driver.calls[3];
+
+    expect(forced.tools).toBeUndefined();
+    expect(systemPromptOf(forced)).toContain('Tool use for this turn is over');
+    // Asked again from the tool results, not from the row of thinking, which is still stored.
+    expect(forced.messages[forced.messages.length - 1].role).toBe('tool');
+    expect(messages.slice(-2)).toEqual([
+      { role: 'assistant', content: '<think>Three entries match.</think>' },
+      { role: 'assistant', content: 'Three entries mention Jordan Lee, with no details.' },
+    ]);
+  });
+
+  it('does not ask again when the round after tools answered in prose and thought first', async () => {
+    const { service, driver } = await setup([
+      [toolCallChunk()],
+      [
+        {
+          model: MODEL,
+          message: { role: 'assistant', content: 'Nothing matches.', thinking: 'The search is empty.' },
+        },
+      ],
+    ]);
+
+    const stream = await service.chatStream(context, [{ role: 'user', content: 'find it' }], {
+      model: MODEL,
+      enableTools: true,
+    });
+    await drain(stream);
+
+    expect(driver.chatStream).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the preamble and stores no blank row when the forced round still says nothing', async () => {
     const searchFor = (query: string) => ({
       model: MODEL,

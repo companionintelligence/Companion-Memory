@@ -1330,11 +1330,18 @@ export class OllamaService implements OnModuleInit {
           // more place") or only thinking, not the answer. A blank row is
           // dropped and a visible one kept. The forced round itself never asks
           // again, so this cannot loop.
+          //
+          // A round after tools that only thought is asked again too. With the
+          // closing instruction in the system prompt, nemotron-3-nano ended 9
+          // of 30 replayed closing rounds that way, with no call parsed out of
+          // them. Kept as the answer, the turn read "I wasn't able to put
+          // together an answer this turn".
+          const thoughtOnly = content.trim().length === 0 && streamError === undefined;
           const askAgainInProse =
             !signal?.aborted &&
             !forcedProseRound &&
             toolCalls.length === 0 &&
-            ((iterationToolCalls.length > 0 && !visible) ||
+            ((iterationToolCalls.length > 0 && (!visible || thoughtOnly)) ||
               (discardedCalls.length > 0 && streamError === undefined));
 
           if (askAgainInProse) {
