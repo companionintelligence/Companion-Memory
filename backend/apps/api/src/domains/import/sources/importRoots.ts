@@ -149,6 +149,41 @@ export function uploadsRoot(): string {
   return path.resolve(config.import.uploadsDir);
 }
 
+/**
+ * Every folder a registered upload can be in: {@link uploadsRoot}, then the one
+ * uploads were staged in before they moved (`<import.previousWorkDir>/uploads`,
+ * set on the Windows desktop only). A row names its file by absolute path, so
+ * an upload an earlier version staged still names the old folder. Taking and
+ * deleting it there keeps it importable and lets the purge clear it. Nothing
+ * new is staged in the old folder: only the upload route writes, and it writes
+ * to {@link uploadsRoot}.
+ */
+export function uploadsRoots(): string[] {
+  const previous = config.import.previousWorkDir.trim();
+  const roots = [uploadsRoot()];
+
+  if (previous !== '') {
+    const old = path.resolve(previous, 'uploads');
+
+    if (old !== roots[0]) {
+      roots.push(old);
+    }
+  }
+
+  return roots;
+}
+
+/** Whether `dir` is strictly inside one of {@link uploadsRoots}, compared segment-wise. */
+export function isInsideUploadsRoots(dir: string): boolean {
+  const resolved = path.resolve(dir);
+
+  return uploadsRoots().some((root) => {
+    const relative = path.relative(root, resolved);
+
+    return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  });
+}
+
 /** Raised when a caller points at somewhere they may not read. */
 export class PathOutsideImportRootsError extends Error {
   constructor(requested: string, roots: string[]) {
@@ -291,7 +326,8 @@ export class StagedPathChangedError extends Error {
 
 /**
  * The mutation-site resolver: the two staging areas the importer OWNS — the
- * inbox and the uploads directory. `localAcquire` re-validates through this
+ * inbox and the uploads directory ({@link uploadsRoots}, which on the Windows
+ * desktop includes where uploads were staged before). `localAcquire` re-validates through this
  * immediately before moving or deleting, so nothing under the user's own
  * roots can ever be consumed, whichever registry row claims it.
  *
@@ -302,7 +338,7 @@ export class StagedPathChangedError extends Error {
  * above the unit, or its owner could swap one for a link after this check.
  */
 export async function resolveWithinStaging(requested: string): Promise<string> {
-  const roots = [inboxRoot(), uploadsRoot()];
+  const roots = [inboxRoot(), ...uploadsRoots()];
   const resolved = await resolveWithinRoots(requested, roots);
   const wanted = path.resolve(requested);
 

@@ -250,6 +250,8 @@
     "maxArchiveEntries": "CI_IMPORT_MAX_ARCHIVE_ENTRIES",
     "maxArchiveBytes": "CI_IMPORT_MAX_ARCHIVE_BYTES",
     "databaseDataDir": "CI_IMPORT_DB_DATA_DIR",
+    "hostDiskDir": "CI_IMPORT_HOST_DISK_DIR",
+    "previousWorkDir": "CI_IMPORT_PREVIOUS_WORK_DIR",
     "retention": {
       "enabled": "CI_IMPORT_RETENTION_ENABLED",
       "stagingDays": {

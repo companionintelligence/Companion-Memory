@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import config from '@ci/configuration';
+
 import type { StageRunContext } from '../../types';
 import { MediaStage } from '../MediaStage';
 
@@ -421,6 +423,34 @@ describe('MediaStage', () => {
       expect(fs.existsSync(photo)).toBe(true);
     } finally {
       statfs.mockRestore();
+    }
+  });
+
+  it('refuses to start when the volume has room but the host drive holding it does not', async () => {
+    const photo = path.join(scratchDir, 'drive.mp4');
+    fs.writeFileSync(photo, 'mp4bytes');
+
+    const { stage, files } = makeStage([
+      { id: 'row-10', filename: 'drive.mp4', mediaType: 'video/mp4', sizeBytes: 100e9, localPath: photo },
+    ]);
+
+    // The Windows desktop: the volume is the engine's virtual disk, 900GB free,
+    // and the drive that disk's file sits on has 30GB left.
+    const hostDiskDir = path.join(os.tmpdir(), 'ci-media-host-drive');
+    const previous = config.import.hostDiskDir;
+    (config.import as { hostDiskDir: string }).hostDiskDir = hostDiskDir;
+    const statfs = jest.spyOn(fs, 'statfsSync').mockImplementation(((target: fs.PathLike) => ({
+      bavail: String(target) === hostDiskDir ? 30e9 / 4096 : 900e9 / 4096,
+      bsize: 4096,
+      blocks: 1e12 / 4096,
+    })) as unknown as typeof fs.statfsSync);
+
+    try {
+      await expect(stage.run(contextFor(scratchDir))).rejects.toThrow(/only 30\.0GB is free/);
+      expect(files.uploadWithDedupInfo).not.toHaveBeenCalled();
+    } finally {
+      statfs.mockRestore();
+      (config.import as { hostDiskDir: string }).hostDiskDir = previous;
     }
   });
 

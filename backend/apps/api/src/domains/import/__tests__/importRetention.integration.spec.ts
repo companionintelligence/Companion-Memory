@@ -313,6 +313,25 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
     return { runId, sourcePath, dir };
   }
 
+  /**
+   * Runs `run` with `import.previousWorkDir` set to a fresh folder, as the
+   * Windows desktop sets it to where uploads/ and scratch/ were before they
+   * moved onto a Docker volume.
+   */
+  async function withPreviousWorkDir(run: (previous: string) => Promise<void>): Promise<void> {
+    const previous = await mkdtemp(path.join(os.tmpdir(), 'ci-import-retention-previous-'));
+    const saved = config.import.previousWorkDir;
+
+    (config.import as { previousWorkDir: string }).previousWorkDir = previous;
+
+    try {
+      await run(previous);
+    } finally {
+      (config.import as { previousWorkDir: string }).previousWorkDir = saved;
+      await rm(previous, { recursive: true, force: true });
+    }
+  }
+
   /** The run's stage statuses, in pipeline order. */
   async function stageStatuses(runId: string): Promise<string[]> {
     const rows = await dataSource.query<Array<{ status: string }>>(
@@ -788,6 +807,28 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       await retention.sweep();
       expect(await counts(runId)).toEqual(GONE);
     });
+
+    it('leaves a run whose folder is still where an earlier version kept scratch', async () => {
+      // The Windows desktop: the move at start had no room for this run's folder.
+      const runId = await retiredRun(200);
+
+      await withPreviousWorkDir(async (previous) => {
+        const leftBehind = path.join(previous, 'scratch', userId, runId);
+
+        await mkdir(leftBehind, { recursive: true });
+        await writeFile(path.join(leftBehind, 'all.mbox'), 'the only copy');
+
+        const result = await retention.sweep();
+
+        expect(await counts(runId)).toEqual(FULL);
+        expect(result.skipped.scratch_tree_present).toBeGreaterThanOrEqual(1);
+
+        // Once a later start has moved it, the run's own folder decides.
+        await rm(leftBehind, { recursive: true, force: true });
+        await retention.sweep();
+        expect(await counts(runId)).toEqual(GONE);
+      });
+    });
   });
 
   /**
@@ -1058,6 +1099,27 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       expect(await readdir(userInboxDir(userId))).not.toContain('left-behind (2).json');
       expect(await scratch.exists(userId, runId)).toBe(false);
       expect(await runStatus(runId)).toBeNull();
+    });
+
+    it('refuses a failed inbox import whose unpacked files are still where an earlier version kept scratch', async () => {
+      const { runId, sourcePath, dir } = await failedInboxRun('left-behind.zip');
+
+      await withPreviousWorkDir(async (previous) => {
+        const leftBehind = path.join(previous, 'scratch', userId, runId);
+
+        await mkdir(leftBehind, { recursive: true });
+        await writeFile(path.join(leftBehind, 'all.mbox'), 'the only copy');
+
+        const refusal = retention.discardRun({ userId }, runId);
+
+        await expect(refusal).rejects.toBeInstanceOf(ConflictException);
+        await expect(refusal).rejects.toThrow(/still in the app's import folder on this computer/);
+        expect(await runStatus(runId)).toBe('failed');
+        expect(await readFile(path.join(leftBehind, 'all.mbox'), 'utf8')).toBe('the only copy');
+        expect(await sourceRow(sourcePath)).toMatchObject({ status: 'moved' });
+      });
+
+      await rm(dir, { recursive: true, force: true });
     });
 
     it('refuses once the archive was unpacked, since the unpacked files are the only copy now', async () => {
