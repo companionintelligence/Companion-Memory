@@ -200,6 +200,13 @@ interface RetryPushState {
    * a worker claimed it did not, and there is nothing of it to retry.
    */
   pushRan: boolean | null;
+  /**
+   * Whether a worker ever claimed that push stage. A push cancelled while it
+   * ran is `cancelled` with a `started_at`: it did run, but re-driving it here
+   * would undo the cancel, so it is refused like one that never ran, with a
+   * message that says what happened.
+   */
+  pushStarted?: boolean | null;
   /** Rows already `pending` before this retry reset anything. */
   hadPending: boolean;
 }
@@ -1646,6 +1653,7 @@ export class ImportRunService {
                 push.id AS "pushStageId", push.status AS "pushStatus",
                 (push.status = 'completed'
                   OR (push.status IN ('failed', 'running') AND push.started_at IS NOT NULL)) AS "pushRan",
+                push.started_at IS NOT NULL AS "pushStarted",
                 EXISTS (SELECT 1 FROM ci_import.staged_items i
                          WHERE i.run_id = r.id AND i.push_status = 'pending')
                   OR EXISTS (SELECT 1 FROM ci_import.staged_entities e
@@ -1656,9 +1664,10 @@ export class ImportRunService {
            -- worker never reached, after an earlier stage failed — that is a
            -- leftover, not work in progress). A RUNNING stage in a finished run
            -- is in flight only while something still touches it: cancel()
-           -- closes the run without touching a running stage, so a worker that
-           -- died after it leaves the stage 'running' for good, and the
-           -- recovery sweep only reclaims stages of UNFINISHED runs.
+           -- closes the run and leaves a running stage to its worker to close.
+           -- A worker that died after it leaves the stage 'running' until the
+           -- orphan reaper closes it, since the recovery sweep only reclaims
+           -- stages of UNFINISHED runs.
            LEFT JOIN LATERAL (
              SELECT s.kind, s.status
                FROM ci_import.import_stages s
@@ -1709,9 +1718,16 @@ export class ImportRunService {
       }
 
       if (state.pushStageId != null && state.pushRan !== true) {
+        // A cancel stops a push part way, so a `cancelled` push may have run.
+        // Re-driving it here would undo that cancel behind its owner's back,
+        // so it is refused all the same, but without claiming it never ran.
+        const stoppedPartWay = state.pushStatus === 'cancelled' && state.pushStarted === true;
+
         throw new ConflictException(
-          `Import run ${runId}'s push stage is ${state.pushStatus} and never ran, so there is nothing ` +
-            'of it to retry.' +
+          (stoppedPartWay
+            ? `Import run ${runId}'s push stage was cancelled while it ran, so this does not start it again.`
+            : `Import run ${runId}'s push stage is ${state.pushStatus} and never ran, so there is nothing ` +
+              'of it to retry.') +
             (state.pushStatus === 'failed' || state.pushStatus === 'cancelled'
               ? ` To run it anyway, re-queue the stage itself: ` +
                 `POST /import/runs/${runId}/stages/${state.pushStageId}/retry (History → Retry).`
