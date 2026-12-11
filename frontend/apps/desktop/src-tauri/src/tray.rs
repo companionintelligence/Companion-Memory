@@ -161,9 +161,15 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             // A launch whose own start failed leaves the container checks owed
             // (see local_model::container_reach and containers_ollama). When
             // this Start is the one that brings the api up, it runs them.
+            //
+            // Starting from the click on, as with Stop: the user-stopped marker
+            // still says Stopped until `up` returns.
+            let starting = stack_manager::StartUnderWay::begin();
+            refresh_status(app);
             let handle = app.clone();
             run_in_background(app, move |paths| {
                 let started = stack_manager::start_stack(&paths);
+                drop(starting);
                 if started.is_ok() {
                     let handles = handle.state::<local_model::LocalModelHandles>();
                     handles.check_container_reach();

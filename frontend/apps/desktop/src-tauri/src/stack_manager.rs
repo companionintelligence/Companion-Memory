@@ -730,6 +730,7 @@ pub fn apply_env_change(paths: &StackPaths) -> Result<bool, String> {
 }
 
 fn start_stack_inner(paths: &StackPaths, progress: Option<&ProgressHandle>) -> Result<(), String> {
+    let _starting = StartUnderWay::begin();
     if NO_NEW_STARTS.load(Ordering::SeqCst) {
         log::info!("start_stack: the app is quitting; not starting the stack");
         return Ok(());
@@ -1153,6 +1154,35 @@ pub fn stop_stack(paths: &StackPaths) -> Result<(), String> {
     Ok(())
 }
 
+/// How many starts are under way: every `up` (launch, splash, tray, an `.env`
+/// change) and the tray's Start from its click on. START_IN_FLIGHT lets only
+/// one `up` run; this counts them for `probe_status`. The user-stopped marker
+/// is cleared only once `up` returns. On this stack `up` waits for the
+/// database and its migrations, so without this a Start after a Stop read as
+/// Stopped (Start offered, Stop greyed) until then.
+static STARTS_UNDER_WAY: AtomicUsize = AtomicUsize::new(0);
+
+/// A start under way, from `begin` until it is dropped. `probe_status` reports
+/// Starting while one is held and Memory does not answer yet.
+pub struct StartUnderWay(());
+
+impl StartUnderWay {
+    pub fn begin() -> Self {
+        STARTS_UNDER_WAY.fetch_add(1, Ordering::SeqCst);
+        StartUnderWay(())
+    }
+}
+
+impl Drop for StartUnderWay {
+    fn drop(&mut self) {
+        STARTS_UNDER_WAY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn is_starting() -> bool {
+    STARTS_UNDER_WAY.load(Ordering::SeqCst) > 0
+}
+
 /// Coarse, tray-facing status. `Starting` vs `Stopped` is disambiguated by
 /// the user-stopped marker file rather than container inspection, since a
 /// container that's still pulling its image looks identical to a stopped one
@@ -1165,16 +1195,24 @@ pub async fn probe_status(paths: &StackPaths) -> StackStatus {
     if !is_docker_available() {
         return StackStatus::DockerNotRunning;
     }
-    if is_stopping() {
-        return StackStatus::Stopping;
-    }
-    if is_healthy().await {
-        return StackStatus::Running;
-    }
-    if is_user_stopped(paths) {
-        StackStatus::Stopped
-    } else {
+    let stopping = is_stopping();
+    let healthy = !stopping && is_healthy().await;
+    status_from(stopping, healthy, is_starting(), is_user_stopped(paths))
+}
+
+/// `probe_status` once Docker answers, from what it found. A stop under way
+/// wins over a health check that still answers. A Memory that answers is
+/// Running, also while an `.env` change runs `up` again. A start under way is
+/// Starting although the user-stopped marker is still there.
+fn status_from(stopping: bool, healthy: bool, starting: bool, user_stopped: bool) -> StackStatus {
+    if stopping {
+        StackStatus::Stopping
+    } else if healthy {
+        StackStatus::Running
+    } else if starting || !user_stopped {
         StackStatus::Starting
+    } else {
+        StackStatus::Stopped
     }
 }
 
@@ -2371,6 +2409,46 @@ mod tests {
         assert!(is_stopping());
         drop(running);
         assert!(!is_stopping());
+    }
+
+    /// The tray's click and the `up` itself each hold a start, as with a stop.
+    #[test]
+    fn a_start_reads_as_starting_until_every_holder_lets_go() {
+        assert!(!is_starting());
+        let clicked = StartUnderWay::begin();
+        assert!(is_starting());
+        let running = StartUnderWay::begin();
+        drop(clicked);
+        assert!(is_starting());
+        drop(running);
+        assert!(!is_starting());
+    }
+
+    /// What the tray reads while a stop or a start runs. The marker says
+    /// Stopped from the end of a Stop to the end of the next `up`, so a start
+    /// under way has to win over it. A stop under way wins over a health check
+    /// that still answers.
+    #[test]
+    fn a_stop_or_start_under_way_outranks_the_health_check_and_the_marker() {
+        use StackStatus::*;
+        let status = |stopping, healthy, starting, user_stopped| {
+            format!("{:?}", status_from(stopping, healthy, starting, user_stopped))
+        };
+
+        // Stop clicked while Memory still answers or once it no longer does.
+        assert_eq!(status(true, true, false, false), format!("{Stopping:?}"));
+        assert_eq!(status(true, false, false, false), format!("{Stopping:?}"));
+        // Stop clicked during a start.
+        assert_eq!(status(true, false, true, false), format!("{Stopping:?}"));
+        // The stop is over.
+        assert_eq!(status(false, false, false, true), format!("{Stopped:?}"));
+        // Start clicked after a Stop: the marker is still there until `up` returns.
+        assert_eq!(status(false, false, true, true), format!("{Starting:?}"));
+        // `up` returned and Memory does not answer yet. Also a first start.
+        assert_eq!(status(false, false, false, false), format!("{Starting:?}"));
+        // An `.env` change runs `up` on a Memory that answers.
+        assert_eq!(status(false, true, true, false), format!("{Running:?}"));
+        assert_eq!(status(false, true, false, false), format!("{Running:?}"));
     }
 
     /// Giving up at once means one try. A Memory that does not answer is not
