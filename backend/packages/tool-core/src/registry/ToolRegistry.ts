@@ -163,8 +163,13 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
    * in between. It used to drop the old tools and then wait for the list, so for that wait the
    * provider had no tools at all: a call the model had been offered a moment earlier came back
    * TOOL_NOT_FOUND. MCP servers that keep failing to connect refresh on every retry, so the gap
-   * came round again and again. A list that can't be read keeps the tools already registered, and
-   * when refreshes overlap, a list read by an older one is dropped rather than put over a newer one.
+   * came round again and again. When refreshes overlap, a list read by an older one is dropped
+   * rather than put over a newer one.
+   *
+   * A list that can't be read still leaves the provider with no tools. The refresh may be the one
+   * that follows a revoked approval or a server whose tools changed, so the tools on file may be
+   * ones the owner no longer allows. Until a read succeeds the registry can't tell which, so it
+   * offers none of them rather than every one.
    */
   async refreshProvider(providerName: string): Promise<void> {
     const provider = this.providers.get(providerName);
@@ -176,7 +181,7 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
     const generation = (this.refreshGenerations.get(providerName) ?? 0) + 1;
     this.refreshGenerations.set(providerName, generation);
 
-    let fresh: TTool[];
+    let fresh: TTool[] = [];
 
     try {
       const schemas = await provider.getAvailableTools();
@@ -184,9 +189,10 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
         .map((schema) => provider.getTool(schema.name))
         .filter((tool): tool is TTool => tool !== undefined);
     } catch (error) {
-      this.logger.error(`Failed to refresh tools from provider: ${providerName}; keeping the ones it had`, error as Error);
-
-      return;
+      this.logger.error(
+        `Failed to refresh tools from provider: ${providerName}; it offers none until a refresh succeeds`,
+        error as Error,
+      );
     }
 
     if (this.refreshGenerations.get(providerName) !== generation) {

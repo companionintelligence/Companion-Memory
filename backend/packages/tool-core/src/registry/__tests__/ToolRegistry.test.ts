@@ -536,13 +536,45 @@ describe('ToolRegistry', () => {
       expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_search']);
     });
 
-    it("keeps the tools it had when the new list can't be read", async () => {
+    // The refresh that fails may be the one after an approval was revoked, so the old list can't
+    // be trusted: offering none of it is the safe side, as before.
+    it("offers none of the provider's tools when the new list can't be read", async () => {
       const { registry } = makeRegistry();
+      await registry.registerProvider(fakeProvider({ 'memory.recall': fakeTool('memory.recall') }));
       const { provider } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
       await registry.registerProvider(provider);
 
       provider.getAvailableTools.mockRejectedValueOnce(new Error('connection pool exhausted'));
       await registry.refreshProvider('mcp');
+
+      expect(registry.getRegisteredToolNames()).toEqual(['memory_recall']);
+
+      await registry.refreshProvider('mcp');
+
+      expect(registry.getRegisteredToolNames()).toEqual(['memory_recall', 'mcp_self_recall']);
+    });
+
+    it('leaves a failed older read to the newer refresh still on its way', async () => {
+      const { registry } = makeRegistry();
+      const { provider } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      const failing = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => failing.promise);
+      const older = registry.refreshProvider('mcp');
+
+      const newerRead = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => newerRead.promise);
+      const newer = registry.refreshProvider('mcp');
+
+      failing.reject(new Error('connection pool exhausted'));
+      await older;
+
+      // The newer read is still out, so the tools stay callable until it lands.
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_recall']);
+
+      newerRead.resolve([fakeTool('mcp.self.recall').schema]);
+      await newer;
 
       expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_recall']);
     });
