@@ -683,6 +683,41 @@ describe('ImportStageListener when its stage is taken back', () => {
     expect(scratch.reclaim).not.toHaveBeenCalled();
   });
 
+  it('completes the job of a cancelled stage it cannot close, rather than deferring it', async () => {
+    // The run was tried again (a later stage's retry reopens it) before this
+    // worker stopped, so the stage is not closed here. The row still says
+    // running with no claim: a cancel took it and nobody re-issued the job.
+    const { run, release } = gatedRunner();
+    const { listener, runs } = makeListener({ run, next: null });
+    const delivery = { jobId: payload.stageId, done: jest.fn(), fail: jest.fn(), defer: jest.fn() };
+
+    runs.recordProgress.mockResolvedValueOnce(false);
+    runs.getStage
+      .mockResolvedValueOnce({
+        id: payload.stageId,
+        runId: payload.runId,
+        kind: 'unpack',
+        seq: 0,
+        status: 'queued',
+      })
+      .mockResolvedValueOnce({
+        id: payload.stageId,
+        runId: payload.runId,
+        kind: 'unpack',
+        seq: 0,
+        status: 'running',
+        claimToken: null,
+      });
+    release();
+
+    await listener.handleUnpackStage(payload, delivery);
+
+    expect(runs.closeCancelledStage).toHaveBeenCalledWith(payload.stageId);
+    expect(delivery.done).toHaveBeenCalledTimes(1);
+    expect(delivery.defer).not.toHaveBeenCalled();
+    expect(runs.failStage).not.toHaveBeenCalled();
+  });
+
   it('tells the runner it is stopping once the claim is gone', async () => {
     // What a runner with several uploads in flight asks before starting the
     // next one. Whatever it throws on the way out is not the stage's failure.

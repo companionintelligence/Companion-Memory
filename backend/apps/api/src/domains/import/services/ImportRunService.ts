@@ -862,7 +862,15 @@ export class ImportRunService {
       }
     }
 
-    reclaimed.push(...(await this.closeAbandonedCancelledStages(liveStageIds)));
+    // Its own failure is logged rather than thrown. The orphans above are
+    // already taken back with their jobs failed. `resumeInterrupted` still has
+    // its own passes to make after this one.
+    try {
+      reclaimed.push(...(await this.closeAbandonedCancelledStages(liveStageIds)));
+    } catch (err) {
+      // The next sweep tries again.
+      this.logger.error('Could not close cancelled import stages whose worker is gone', { err });
+    }
 
     return reclaimed;
   }
@@ -886,6 +894,12 @@ export class ImportRunService {
    * delivery made: an in-process run writes without the claim, so a cancel
    * does not stop it. It closes its own stage.
    *
+   * A stage that still holds a claim is taken too. A cancel used to leave the
+   * claim in place, so a worker that died after one of those left its stage
+   * `running` under a token nobody holds. Silent for the whole window, it is
+   * no different: a live worker in another process would have beaten, since
+   * its token still matches.
+   *
    * The job is asked about before the stage is touched, as for an orphan. It
    * is completed afterwards, since the dead worker's delivery would otherwise
    * stay `active` for the rest of its twelve-hour lease.
@@ -899,7 +913,6 @@ export class ImportRunService {
          FROM ci_import.import_stages s
          JOIN ci_import.import_runs r ON r.id = s.run_id
         WHERE s.status = 'running'
-          AND s.claim_token IS NULL
           AND s.claim_job_id IS NOT NULL
           AND s.claim_queue IS NOT NULL
           AND s.updated_at < now() - make_interval(secs => $1::int)
@@ -2363,10 +2376,10 @@ export class ImportRunService {
    * Stop a run the user no longer wants.
    *
    * `queued` stages are cancelled outright. A stage already running owns a
-   * worker and a scratch directory, and marking its row `cancelled` underneath
-   * it would make the row lie while the work continued. So its CLAIM is taken
+   * worker and a scratch directory. Marking its row `cancelled` underneath it
+   * would make the row lie while the work continued. So its CLAIM is taken
    * instead: the worker's next fenced write (a progress tick, or the heartbeat)
-   * finds the token gone and the runner stops there, and the worker then closes
+   * finds the token gone and the runner stops there. The worker then closes
    * the stage as `cancelled` itself ({@link closeCancelledStage}). Until then
    * the row says `running`, which is true. A runner that finishes its work
    * anyway cannot complete the stage either, since completion is fenced by the
@@ -2413,20 +2426,23 @@ export class ImportRunService {
   /**
    * Close a stage whose run was cancelled while it ran, once its worker has
    * stopped. Only a `running` stage whose claim {@link cancel} took, of a run
-   * that is still cancelled: a retry since then reopened the run, and the
-   * stage is then the retry's. True when this closed it.
+   * that is still cancelled. A retry of another stage may have reopened the
+   * run since. This leaves the stage alone then (see
+   * `ImportStageListener.endSuperseded`). True when this closed it.
    *
    * `silentFor` is the reaper's fence: close it only if nothing has touched
    * the row for that many seconds ({@link closeAbandonedCancelledStages}).
+   * With it, a stage that still holds a claim is closed too: one a cancel left
+   * claimed before cancels took the claim. The claim goes with the close.
    */
   async closeCancelledStage(stageId: string, options: { silentFor?: number } = {}): Promise<boolean> {
     const rows = await this.dataSource.query<unknown[]>(
       `WITH closed AS (
          UPDATE ci_import.import_stages s
-            SET status = 'cancelled', finished_at = now(), updated_at = now()
+            SET status = 'cancelled', finished_at = now(), updated_at = now(), claim_token = NULL
           WHERE s.id = $1::uuid
             AND s.status = 'running'
-            AND s.claim_token IS NULL
+            AND (s.claim_token IS NULL OR $2::int IS NOT NULL)
             AND ($2::int IS NULL OR s.updated_at < now() - make_interval(secs => $2::int))
             AND EXISTS (
               SELECT 1 FROM ci_import.import_runs r

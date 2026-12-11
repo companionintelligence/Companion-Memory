@@ -661,7 +661,7 @@ export class ImportStageListener implements OnApplicationBootstrap {
 
     // The run was cancelled under this attempt: `cancel` takes a running
     // stage's claim so its worker stops. Nobody re-issued the job, so it
-    // completes like any delivery with nothing left to do, and the stage is
+    // completes like any delivery with nothing left to do. The stage is
     // closed as `cancelled` now that the work has stopped.
     if (
       current != null &&
@@ -673,6 +673,23 @@ export class ImportStageListener implements OnApplicationBootstrap {
         kind: stage.kind,
         at,
       });
+
+      return 'skipped';
+    }
+
+    // Still `running` with no claim: a cancel took it. The reaper never leaves
+    // a stage like this, since it re-queues or re-claims what it takes back.
+    // It was not closed here because the run was tried again before this
+    // worker stopped (a retry of a later stage reopens it) or the close
+    // failed. Nobody re-issued this job either way, so it completes rather
+    // than sitting `active` for the rest of its lease. The stage is left to
+    // the reaper or to the recovery sweep once the run is open again.
+    if (current != null && current.status === 'running' && current.claimToken == null) {
+      this.logger.warn(
+        'Import stage stopped after its run was cancelled but could not be closed here; ' +
+          'leaving it to the recovery sweep',
+        { runId: payload.runId, stageId: stage.id, kind: stage.kind, at },
+      );
 
       return 'skipped';
     }

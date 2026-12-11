@@ -790,4 +790,37 @@ describeWithDatabase(`orphaned import stage recovery (${importDatabase.target})`
     // Closed, so its owner can try it again.
     expect(await service.retryStage({ userId: harness.userId }, orphan.runId, orphan.stageId)).toBe(true);
   });
+
+  it('closes a cancelled stage that kept its claim from before cancels took it', async () => {
+    // A cancel made by an older build left the claim in place. Its worker was
+    // restarted by the upgrade, so the stage says `running` under a token
+    // nobody holds, in a run that is finished. The orphan pass never reads a
+    // finished run, so this pass is the only one that can close it.
+    const orphan = await unpackWhoseWorkerDied();
+
+    expect(await service.cancel({ userId: harness.userId }, orphan.runId)).toBe(true);
+    await dataSource.query(`UPDATE ci_import.import_stages SET claim_token = $2::uuid WHERE id = $1::uuid`, [
+      orphan.stageId,
+      orphan.token,
+    ]);
+
+    // Still beating somewhere, or not silent for long enough: left alone.
+    await silence(orphan.stageId, IMPORT_STAGE_ORPHAN_SECONDS - 30);
+    expect(
+      (await service.reclaimOrphanedStages()).find((entry) => entry.stageId === orphan.stageId),
+    ).toBeUndefined();
+    expect(await stageRow(orphan.stageId)).toMatchObject({ status: 'running', claim_token: orphan.token });
+
+    await silence(orphan.stageId);
+
+    expect(
+      (await service.reclaimOrphanedStages()).filter((entry) => entry.stageId === orphan.stageId),
+    ).toEqual([{ stageId: orphan.stageId, runId: orphan.runId, kind: 'unpack', outcome: 'cancelled' }]);
+    expect(await stageRow(orphan.stageId)).toMatchObject({ status: 'cancelled', claim_token: null });
+    expect((await jobRow(IMPORT_STAGE_QUEUE_BY_KIND.unpack, orphan.jobId)).state).toBe('completed');
+
+    // The token it held fences nothing now. A worker that wakes up with it
+    // cannot write into the closed stage.
+    expect(await service.touchStage(orphan.stageId, orphan.token)).toBe(false);
+  });
 });
