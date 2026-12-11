@@ -1,3 +1,4 @@
+import { formDisclosesItems, inferLegacyAnswerForm } from './disclosure';
 import type { AskAudit } from './entities/AskAuditEntity';
 import type { AskAuditOutcome } from './types';
 
@@ -69,11 +70,11 @@ export interface DisclosureSummary {
   expired: number;
   /**
    * How many items actually crossed, all time: the item references each answer
-   * sent (`disclosedEntities`), not the number of asks.
+   * sent ({@link itemsSent}), not the number of asks.
    *
-   * Not the sum of `disclosedCount`. That is how much MATCHED, and an answer
-   * that does not itemize (a yes, a count, a detail) sends no items however
-   * much matched. Summing it put "504 items shared" on a relationship whose
+   * Not the sum of `disclosedCount`. That is how much MATCHED. An answer that
+   * does not itemize (a yes, a count, a detail) sends no items however much
+   * matched. Summing it put "504 items shared" on a relationship whose
    * every answer had been "they have at least one".
    */
   itemsDisclosed: number;
@@ -117,7 +118,7 @@ export function summarizeDisclosures(
     const counterparty = counterpartyOf(row);
     const at = row.createdAt.getTime();
     const inWindow = at >= cutoff && at <= now;
-    const disclosed = row.disclosedEntities?.length ?? 0;
+    const disclosed = itemsSent(row);
 
     const existing = byKey.get(counterparty.key);
 
@@ -172,6 +173,32 @@ export function summarizeDisclosures(
       b.total - a.total ||
       a.counterparty.key.localeCompare(b.counterparty.key),
   );
+}
+
+/**
+ * How many item references an audit row sent.
+ *
+ * Since 20260820224500 `disclosedEntities` lists exactly the references that
+ * crossed. The ceiling never passes an item without counting it, so a row
+ * written since that lists any also has a `disclosedCount` at least as large.
+ *
+ * A row that lists ids beside a `disclosedCount` of 0 is older. Asks first
+ * shipped in v2026.8.18, the one release without 20260820224500, and it
+ * audited every post-redaction match whatever the form; 20260821013030 then
+ * gave those rows `disclosed_count` 0. A yes over 9 matches holds 9 ids there
+ * and sent none. A `retrieval` answer sent the same ids it listed, because that
+ * release had no ceiling. Which one a row is depends on the form that release
+ * inferred from the stored query, so it is inferred again the same way.
+ * Taking the smaller of the two numbers would read that retrieval row as
+ * nothing sent.
+ */
+export function itemsSent(row: Pick<AskAudit, 'disclosedEntities' | 'disclosedCount' | 'query'>): number {
+  const listed = row.disclosedEntities?.length ?? 0;
+  if (listed === 0 || (row.disclosedCount ?? 0) > 0) {
+    return listed;
+  }
+
+  return formDisclosesItems(inferLegacyAnswerForm(row.query)) ? listed : 0;
 }
 
 /** Thirty days. A month is the unit people reason about consent in. */

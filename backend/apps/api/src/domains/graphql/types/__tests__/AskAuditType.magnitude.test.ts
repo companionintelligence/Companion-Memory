@@ -57,7 +57,21 @@ describe('AskAuditType — the owner’s history shows HOW MUCH crossed', () => 
     expect(items.itemsShared).toBe(2);
   });
 
-  it('carries the answer form it is given, and null without one', () => {
+  it('reads a row from before the audit split by the form its answer took', () => {
+    // v2026.8.18 put every match in `disclosedEntities` whatever the form, and
+    // those rows carry `disclosedCount` 0. Only a retrieval answer sent them.
+    const old = { disclosedCount: 0, disclosedEntities: ['c1', 'c2', 'c3'], backingEntities: [] };
+    const yes = AskAuditType.toType(
+      fakeAudit({ ...old, query: { queryType: 'relationship', prompt: 'do you know Jo?' } }),
+      'boolean',
+    );
+    const photos = AskAuditType.toType(fakeAudit(old), 'retrieval');
+
+    expect(yes.itemsShared).toBe(0);
+    expect(photos.itemsShared).toBe(3);
+  });
+
+  it('carries the answer form it is given and null without one', () => {
     expect(AskAuditType.toType(fakeAudit(), 'existence').answerForm).toBe('existence');
     expect(AskAuditType.toType(fakeAudit({ outcome: 'declined', disclosedCount: 0 })).answerForm).toBeNull();
   });

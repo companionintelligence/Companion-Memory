@@ -291,7 +291,7 @@ describe('askDisclosureSummary counts answers apart from the items they sent', (
     });
   });
 
-  it('counts each answer once and each item it sent, and leaves a decline out of both', async () => {
+  it('counts each answer once and each item it sent but leaves a decline out of both', async () => {
     const summaries = await summaryOver([
       audit('a1', {
         outcome: 'auto_answered',

@@ -1,6 +1,7 @@
 import {
   counterpartyOf,
   DEFAULT_WINDOW_MS,
+  itemsSent,
   recentShare,
   summarizeDisclosures,
   UNATTRIBUTED,
@@ -155,6 +156,62 @@ describe('summarizeDisclosures', () => {
     expect(summaries[0].itemsDisclosed).toBe(2);
     expect(summaries[0].itemsInWindow).toBe(2);
     expect(summaries[0].reviewed).toBe(2);
+  });
+
+  /**
+   * v2026.8.18 audited every match in `disclosedEntities` whatever the form,
+   * and 20260821013030 gave those rows `disclosedCount` 0. A yes over 9 matches
+   * sent none of the 9. A retrieval answer sent all it listed.
+   */
+  describe('a row from before the audit split', () => {
+    const candidates = (n: number) => Array.from({ length: n }, (_, i) => `candidate-${i}`);
+
+    it('does not count the matches behind a yes as items sent', () => {
+      const legacy = row({
+        askerUserId: 'sam',
+        query: { queryType: 'relationship', prompt: 'do you know Jo?' },
+        disclosedCount: 0,
+        disclosedEntities: candidates(9),
+      });
+
+      expect(itemsSent(legacy)).toBe(0);
+      expect(
+        summarizeDisclosures([legacy, row({ askerUserId: 'sam', ...sent(2) })], { now: NOW })[0],
+      ).toMatchObject({
+        itemsDisclosed: 2,
+        itemsInWindow: 2,
+      });
+    });
+
+    it('counts the items a retrieval answer sent', () => {
+      const legacy = row({
+        askerUserId: 'sam',
+        query: { queryType: 'photos', prompt: 'photos from the lake' },
+        disclosedCount: 0,
+        disclosedEntities: candidates(4),
+      });
+
+      expect(itemsSent(legacy)).toBe(4);
+      expect(summarizeDisclosures([legacy], { now: NOW })[0]).toMatchObject({ itemsDisclosed: 4 });
+    });
+
+    it('reads `content` the way that release did, as a retrieval', () => {
+      // Archetypes came after it. Today `content` is an existence ask that
+      // sends nothing, but an ask stored with it then was answered with items.
+      const legacy = row({
+        query: { queryType: 'content', prompt: 'anything from the lake?' },
+        disclosedCount: 0,
+        disclosedEntities: candidates(3),
+      });
+
+      expect(itemsSent(legacy)).toBe(3);
+    });
+  });
+
+  it('counts a row written since the split by its list alone', () => {
+    // An existence answer over 5 matches: count 5, nothing listed.
+    expect(itemsSent(row({ disclosedCount: 5, disclosedEntities: [] }))).toBe(0);
+    expect(itemsSent(row(sent(3)))).toBe(3);
   });
 
   describe('the recency window', () => {
