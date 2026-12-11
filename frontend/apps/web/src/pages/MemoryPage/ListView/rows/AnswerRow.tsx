@@ -28,7 +28,8 @@ export function AnswerRow({ answer, time, onClick }: Props) {
   return (
     <EntityRow
       icon={<AnswerIcon />}
-      title={data.question.text}
+      // Null when this account cannot read the question the answer names.
+      title={data.question?.text ?? 'Reflection'}
       subtitle={data.answer}
       time={time}
       onClick={onClick}

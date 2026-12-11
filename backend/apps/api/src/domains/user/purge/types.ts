@@ -42,17 +42,26 @@ export interface UserRefColumn {
   constraintName: string | null;
 }
 
-/** One single-column foreign key, as read from `pg_constraint`. */
+/** One foreign key, as read from `pg_constraint`. */
 export interface FkEdge {
   constraintName: string;
   childSchema: string;
   childTable: string;
+  /** The first referencing column; see {@link composite}. */
   childColumn: string;
   parentSchema: string;
   parentTable: string;
   /** The referenced column on the parent — usually, but not always, `id`. */
   parentColumn: string;
   deleteAction: FkDeleteAction;
+  /**
+   * The key spans more than one column, and only the first pair is named above.
+   * The CTI detail tables (`ci.events`, `ci.content`, `ci.communications`,
+   * `ci.objects`) cascade from their `ci.entities` base row this way, on
+   * `(id, entity_type)`. The plan orders its deletes by such a key and never
+   * scopes a statement with it.
+   */
+  composite?: boolean;
 }
 
 /**

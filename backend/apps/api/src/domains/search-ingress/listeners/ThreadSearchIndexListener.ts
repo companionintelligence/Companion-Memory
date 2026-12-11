@@ -23,6 +23,8 @@ import { EmbeddingService } from '@ci/domains/search-ingress/services/EmbeddingS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 @Injectable()
 export class ThreadSearchIndexListener {
   constructor(
@@ -36,7 +38,7 @@ export class ThreadSearchIndexListener {
     this.logger.setContext(ThreadSearchIndexListener.name);
   }
 
-  @OnEvent(ThreadCreatedEvent, { queue: 'search-index' })
+  @OnEvent(ThreadCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexThread(payload: ThreadCreatedPayload | ThreadUpdatedPayload) {
     this.logger.log('Adding new thread to search index', {
       threadId: payload.threadId,
@@ -45,7 +47,7 @@ export class ThreadSearchIndexListener {
     await this.upsertThread(payload);
   }
 
-  @OnEvent(ThreadUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(ThreadUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateThread(payload: ThreadCreatedPayload | ThreadUpdatedPayload) {
     this.logger.log('Updating thread in search index', {
       threadId: payload.threadId,
@@ -54,7 +56,7 @@ export class ThreadSearchIndexListener {
     await this.upsertThread(payload);
   }
 
-  @OnEvent(MessageCreatedEvent, { queue: 'search-index' })
+  @OnEvent(MessageCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateThreadOnMessageCreated(payload: MessageCreatedPayload) {
     this.logger.log('Updating thread in search index', {
       messageId: payload.messageId,
@@ -92,7 +94,7 @@ export class ThreadSearchIndexListener {
    * message can no longer say which thread it belonged to. `MessageDeletedPayload`
    * carries `threadId` for exactly that reason.
    */
-  @OnEvent(MessageUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(MessageUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateThreadOnMessageUpdated(payload: MessageUpdatedPayload) {
     this.logger.log('Re-indexing thread after a message was edited', {
       messageId: payload.messageId,
@@ -101,7 +103,7 @@ export class ThreadSearchIndexListener {
     await this.reindexThreadForMessage(payload.messageId);
   }
 
-  @OnEvent(MessageDeletedEvent, { queue: 'search-index' })
+  @OnEvent(MessageDeletedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateThreadOnMessageDeleted(payload: MessageDeletedPayload) {
     this.logger.log('Re-indexing thread after a message was deleted', {
       messageId: payload.messageId,
@@ -141,7 +143,7 @@ export class ThreadSearchIndexListener {
     await this.upsertThread({ threadId: message.threadId });
   }
 
-  @OnEvent(ThreadRemovedEvent, { queue: 'search-index' })
+  @OnEvent(ThreadRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexThread(payload: ThreadRemovedPayload) {
     this.logger.log('Removing thread in search index', {
       threadId: payload.threadId,

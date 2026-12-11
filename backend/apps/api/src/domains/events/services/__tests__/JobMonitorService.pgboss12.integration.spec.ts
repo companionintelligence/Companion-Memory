@@ -7,6 +7,10 @@ import type { PostgresDataSourceOptions } from 'typeorm/driver/postgres/Postgres
 import { v7 as uuidv7 } from 'uuid';
 
 import type { RequestContext } from '@ci/common/context';
+import { HealthController } from '@ci/common/controllers/HealthController';
+import type { FeatureService } from '@ci/common/feature';
+import type { FileService } from '@ci/domains/files';
+import type { OllamaService } from '@ci/domains/llm';
 
 import { ScratchDatabase, scratchDatabaseAvailability } from '../../../__tests__/support/scratchDatabase';
 import { DEAD_LETTER_QUEUE } from '../../constants';
@@ -211,6 +215,158 @@ describeWithDatabase(`Jobs page on pg-boss 12's own schema (${availability.targe
     });
 
     expect(asStranger.items).toEqual([]);
+  });
+
+  /** The shared setup leaves `still.waiting` queued. A fetch would take it first. */
+  async function dropWaiting(): Promise<void> {
+    await scratch.dataSource.query(`DELETE FROM pgboss.job WHERE name = $1 AND state = 'created'`, [
+      WORK_QUEUE,
+    ]);
+  }
+
+  /**
+   * Send one job, take it and let pg-boss fail it on its own, as its supervisor
+   * does when a job's heartbeat stops: the heartbeat is dated an hour back and
+   * the queue's monitor is made due, so one supervise pass fails it.
+   */
+  async function loseHeartbeat(eventName: string): Promise<string> {
+    await dropWaiting();
+
+    const id = await boss.send(
+      WORK_QUEUE,
+      { name: eventName, userId: context.userId },
+      { heartbeatSeconds: 60 },
+    );
+
+    if (id == null) {
+      throw new Error(`pg-boss refused the ${eventName} job`);
+    }
+
+    const [job] = await boss.fetch(WORK_QUEUE, { batchSize: 1 });
+
+    expect(job?.id).toBe(id);
+
+    await scratch.dataSource.query(
+      `UPDATE pgboss.job SET heartbeat_on = now() - interval '1 hour' WHERE id = $1`,
+      [id],
+    );
+    await scratch.dataSource.query(
+      `UPDATE pgboss.queue SET monitor_on = now() - interval '1 day', monitor_claim_on = NULL WHERE name = $1`,
+      [WORK_QUEUE],
+    );
+    await boss.supervise(WORK_QUEUE);
+
+    return id;
+  }
+
+  // pg-boss writes the failures it decides itself as `{ value: { message } }`.
+  // Reading a top-level `message` alone listed such a job with no error at all.
+  it('shows the failure pg-boss writes itself when a job stops sending its heartbeat', async () => {
+    const id = await loseHeartbeat('python.function.run');
+
+    const [row] = await scratch.dataSource.query<Array<{ state: string; output: unknown }>>(
+      `SELECT state, output FROM pgboss.job WHERE id = $1`,
+      [id],
+    );
+
+    expect(row).toEqual({ state: 'failed', output: { value: { message: 'job heartbeat timeout' } } });
+
+    const failed = await query.list(context, { state: 'failed' });
+
+    expect(failed.items.find((item) => item.id === id)?.failure).toMatchObject({
+      message: 'job heartbeat timeout',
+    });
+
+    const letters = await query.list(context, { state: DEAD_LETTER_QUEUE });
+
+    expect(letters.items.find((item) => item.event === 'python.function.run')?.failure).toMatchObject({
+      message: 'job heartbeat timeout',
+    });
+
+    const found = await query.list(context, { search: 'heartbeat timeout' });
+
+    expect(found.items.map((item) => item.event)).toContain('python.function.run');
+  });
+
+  /**
+   * The answer, chat and graph jobs name their account `ownerId`. Their own
+   * account saw them fail with no error and could not find them by it.
+   * System status counted none of them.
+   */
+  describe('a job that names its account ownerId', () => {
+    let answerJob: string;
+
+    beforeEach(async () => {
+      await dropWaiting();
+
+      const id = await boss.send(WORK_QUEUE, { name: 'infer.question.answer', ownerId: context.userId });
+
+      if (id == null) {
+        throw new Error('pg-boss refused the infer.question.answer job');
+      }
+
+      const [job] = await boss.fetch(WORK_QUEUE, { batchSize: 1 });
+
+      expect(job?.id).toBe(id);
+
+      await boss.fail(WORK_QUEUE, id, { message: 'model not found' });
+      answerJob = id;
+    });
+
+    it('shows its owner the failure and nobody else', async () => {
+      const own = await query.list(context, { state: 'failed' });
+
+      expect(own.items.find((item) => item.id === answerJob)?.failure).toMatchObject({
+        message: 'model not found',
+      });
+
+      const { jobs } = await monitor.getDashboard(context);
+
+      expect(jobs.find((job) => job.id === answerJob)?.failure).toMatchObject({ message: 'model not found' });
+
+      const stranger = { userId: uuidv7() } as RequestContext;
+      const theirs = await query.list(stranger, { state: 'failed' });
+
+      expect(theirs.items.find((item) => item.id === answerJob)?.failure).toBeNull();
+    });
+
+    it('is found by its failure, for its owner only', async () => {
+      const asOwner = await query.list(context, { state: 'failed', search: 'model not found' });
+
+      expect(asOwner.items.map((item) => item.id)).toEqual([answerJob]);
+
+      const asStranger = await query.list({ userId: uuidv7() } as RequestContext, {
+        state: 'failed',
+        search: 'model not found',
+      });
+
+      expect(asStranger.items).toEqual([]);
+    });
+
+    it("is counted in its owner's System status", async () => {
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({ status: 'ok' }))) as typeof fetch;
+
+      try {
+        const health = new HealthController(
+          scratch.dataSource,
+          { checkChatModel: async () => ({ reachable: true, available: true }) } as unknown as OllamaService,
+          { checkStorage: async () => {} } as unknown as FileService,
+          { isFeatureEnabled: async () => false } as unknown as FeatureService,
+        );
+
+        const status = await health.operations({ userId: context.userId });
+
+        // `finished.bad` from the shared setup names the account `userId`.
+        expect(status.processing).toMatchObject({ failed: 2 });
+
+        const stranger = await health.operations({ userId: uuidv7() });
+
+        expect(stranger.processing).toMatchObject({ failed: 0 });
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
   });
 
   it('reports each queue with the retention pg-boss stores in seconds, in minutes', async () => {

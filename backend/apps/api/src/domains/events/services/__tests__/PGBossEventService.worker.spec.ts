@@ -79,6 +79,7 @@ interface StubBoss {
   complete: jest.Mock;
   fail: jest.Mock;
   stop: jest.Mock;
+  touch: jest.Mock;
 }
 
 /** A row as pg-boss would hand it back from fetch(). */
@@ -126,6 +127,9 @@ interface WorkerInternals {
   stopTasks: Promise<void>[];
   work(queue: string): Promise<void>;
   flush(): Promise<void>;
+  startHeartbeat(): void;
+  stopHeartbeat(): void;
+  stopFetchingOnSignal(): void;
 }
 
 function internals(service: PGBossEventService): WorkerInternals {
@@ -248,6 +252,7 @@ function makeHarness(options: {
       release();
     }),
     stop: jest.fn(async () => undefined),
+    touch: jest.fn(async () => ({ jobs: [], requested: 0, affected: 0 })),
   };
 
   const worker = internals(service);
@@ -391,6 +396,7 @@ function makeHarness(options: {
 
     async shutdown() {
       await runUntilSettled(worker.flush());
+      worker.stopHeartbeat();
     },
   };
 
@@ -1555,6 +1561,145 @@ describe('PGBossEventService work loop', () => {
       await jest.advanceTimersByTimeAsync(1);
 
       expect(harness.executed).toEqual(['search-index-job-1']);
+    });
+  });
+
+  describe('heartbeat for the jobs this process holds', () => {
+    /** Mirrors IN_PROCESS_JOB_HEARTBEAT_REFRESH_SECONDS, asserted rather than read back. */
+    const REFRESH_MS = 60_000;
+
+    /** The ids each touch() call refreshed on `queue`, in call order. */
+    function touchedOn(harness: Harness, queue: string): string[][] {
+      return harness.boss.touch.mock.calls
+        .filter(([touchedQueue]) => touchedQueue === queue)
+        .map(([, ids]) => [...(ids as string[])]);
+    }
+
+    // The restart case: pg-boss fails a job whose beats stopped and retries it.
+    // That only works if a live process keeps beating for everything it holds
+    // for as long as it holds it and stops the moment it lets go.
+    it('refreshes a running job every minute and stops once it completes', async () => {
+      const harness = makeHarness({ queues: ['pipeline-embed'], jobTimeoutMs: 10 * 60_000 });
+
+      harness.listen('pipeline-embed', 'person.created');
+      harness.enqueue('pipeline-embed', 'person.created', [150_000]);
+      internals(harness.service).startHeartbeat();
+      harness.start('pipeline-embed');
+
+      await jest.advanceTimersByTimeAsync(REFRESH_MS + 1);
+      expect(touchedOn(harness, 'pipeline-embed')).toEqual([['pipeline-embed-job-1']]);
+
+      await jest.advanceTimersByTimeAsync(REFRESH_MS);
+      expect(touchedOn(harness, 'pipeline-embed')).toHaveLength(2);
+
+      // Done at 150 s; the beats at 180 s and 240 s find nothing held.
+      await jest.advanceTimersByTimeAsync(2 * REFRESH_MS);
+      expect(harness.executed).toEqual(['pipeline-embed-job-1']);
+      expect(touchedOn(harness, 'pipeline-embed')).toHaveLength(2);
+    });
+
+    it('refreshes every job it holds on a queue in one statement', async () => {
+      const harness = makeHarness({
+        queues: ['pipeline-embed'],
+        fetchBatchSize: 2,
+        jobTimeoutMs: 10 * 60_000,
+      });
+
+      harness.listen('pipeline-embed', 'person.created');
+      harness.enqueue('pipeline-embed', 'person.created', [150_000, 150_000]);
+      internals(harness.service).startHeartbeat();
+      harness.start('pipeline-embed');
+
+      await jest.advanceTimersByTimeAsync(REFRESH_MS + 1);
+
+      expect(harness.boss.touch).toHaveBeenCalledTimes(1);
+      expect(touchedOn(harness, 'pipeline-embed')[0]?.sort()).toEqual([
+        'pipeline-embed-job-1',
+        'pipeline-embed-job-2',
+      ]);
+
+      await jest.advanceTimersByTimeAsync(2 * REFRESH_MS);
+      expect(harness.executed.sort()).toEqual(['pipeline-embed-job-1', 'pipeline-embed-job-2']);
+    });
+
+    // A deferred job is finished out of band. Beating for it from here would
+    // keep a job alive whose executor died, which is what its own heartbeat
+    // (or the import reaper) exists to catch.
+    it('stops refreshing a job once its listener defers it', async () => {
+      const harness = makeHarness({ queues: ['py-fn-summary'] });
+
+      harness.listen('py-fn-summary', 'python.function.run', 'defer');
+      harness.enqueue('py-fn-summary', 'python.function.run', [0]);
+      internals(harness.service).startHeartbeat();
+      harness.start('py-fn-summary');
+
+      await jest.advanceTimersByTimeAsync(3 * REFRESH_MS);
+
+      expect(harness.executed).toEqual(['py-fn-summary-job-1']);
+      expect(harness.boss.touch).not.toHaveBeenCalled();
+    });
+
+    it('stops refreshing a failed job', async () => {
+      const harness = makeHarness({ queues: ['pipeline-embed'] });
+
+      harness.listen('pipeline-embed', 'person.created', 'fail');
+      harness.enqueue('pipeline-embed', 'person.created', [1000]);
+      internals(harness.service).startHeartbeat();
+      harness.start('pipeline-embed');
+
+      await jest.advanceTimersByTimeAsync(3 * REFRESH_MS);
+
+      expect(harness.boss.fail).toHaveBeenCalledTimes(1);
+      expect(harness.boss.touch).not.toHaveBeenCalled();
+    });
+
+    it('logs a failed beat and beats again on the next refresh', async () => {
+      const harness = makeHarness({ queues: ['pipeline-embed'], jobTimeoutMs: 10 * 60_000 });
+
+      harness.boss.touch.mockRejectedValueOnce(new Error('connection terminated'));
+      harness.listen('pipeline-embed', 'person.created');
+      harness.enqueue('pipeline-embed', 'person.created', [150_000]);
+      internals(harness.service).startHeartbeat();
+      harness.start('pipeline-embed');
+
+      await jest.advanceTimersByTimeAsync(2 * REFRESH_MS + 1);
+
+      expect(harness.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Could not refresh the heartbeat of 1 job(s) on queue pipeline-embed'),
+        { error: 'connection terminated' },
+      );
+      expect(touchedOn(harness, 'pipeline-embed')).toHaveLength(2);
+
+      await jest.advanceTimersByTimeAsync(REFRESH_MS);
+      expect(harness.executed).toEqual(['pipeline-embed-job-1']);
+    });
+
+    // SIGTERM reaches this service only after every module ahead of it in
+    // Nest's shutdown. The HTTP drain alone can take Docker's whole grace.
+    // Jobs fetched in that window were the ones the kill stranded.
+    it('takes no new job once told to stop but keeps beating for the one it holds', async () => {
+      const harness = makeHarness({ queues: ['pipeline-embed'], jobTimeoutMs: 10 * 60_000 });
+      const worker = internals(harness.service);
+
+      harness.listen('pipeline-embed', 'person.created');
+      harness.enqueue('pipeline-embed', 'person.created', [150_000]);
+      worker.startHeartbeat();
+      harness.start('pipeline-embed');
+
+      await jest.advanceTimersByTimeAsync(1);
+      const fetchesBeforeSignal = harness.fetchCalls.length;
+
+      worker.stopFetchingOnSignal();
+      harness.enqueue('pipeline-embed', 'person.created', [0]);
+
+      await jest.advanceTimersByTimeAsync(REFRESH_MS + BACKOFF_WHEN_EMPTY_MS);
+
+      expect(harness.fetchCalls).toHaveLength(fetchesBeforeSignal);
+      expect(touchedOn(harness, 'pipeline-embed')).toEqual([['pipeline-embed-job-1']]);
+
+      await jest.advanceTimersByTimeAsync(2 * REFRESH_MS);
+
+      expect(harness.executed).toEqual(['pipeline-embed-job-1']);
     });
   });
 });

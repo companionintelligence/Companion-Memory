@@ -125,6 +125,11 @@ export class LiveChangesService implements OnModuleInit, OnModuleDestroy {
 
   private stopping = false;
 
+  /** The `close` of every open stream, for {@link endStreams}. */
+  private readonly streams = new Set<() => void>();
+
+  private streamsEnded = false;
+
   constructor(
     private readonly dataSource: DataSource,
     private readonly logger: LoggerService,
@@ -337,6 +342,53 @@ export class LiveChangesService implements OnModuleInit, OnModuleDestroy {
     };
 
     return { check, stop };
+  }
+
+  /**
+   * Keep the `close` of a stream that has just opened, so {@link endStreams} can end it. Returns the
+   * removal, for the stream to call when it ends some other way.
+   */
+  trackStream(close: () => void): () => void {
+    this.streams.add(close);
+
+    return () => {
+      this.streams.delete(close);
+    };
+  }
+
+  /** False once {@link endStreams} has run: the process is stopping and a new stream is refused. */
+  get acceptsStreams(): boolean {
+    return !this.streamsEnded;
+  }
+
+  /**
+   * End every open stream and refuse new ones, because the process is stopping.
+   *
+   * A stream is a request that never finishes by itself. On SIGTERM the GraphQL module's Apollo
+   * server drains the HTTP server, and that drain waits up to ten seconds for every open request. So
+   * one open Memory page held the api for those ten seconds and `docker stop`, which also waits ten,
+   * killed it. The root module calls this from its `onModuleDestroy`, which Nest runs before any
+   * other module's and so before the drain. The page reconnects by itself once an api is back.
+   */
+  endStreams(): void {
+    this.streamsEnded = true;
+
+    const open = [...this.streams];
+    this.streams.clear();
+
+    for (const close of open) {
+      try {
+        close();
+      } catch (error) {
+        this.logger.warn('Live change stream did not close', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    if (open.length > 0) {
+      this.logger.log('Live change streams ended for shutdown', { count: open.length });
+    }
   }
 
   /** How many sessions are listening, across every user. Diagnostics only. */

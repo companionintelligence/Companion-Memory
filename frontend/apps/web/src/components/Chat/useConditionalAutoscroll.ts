@@ -11,20 +11,28 @@ export function useConditionalAutoscroll<T extends HTMLElement>(
   const nearBottomRef = useRef(true);
   const isAutoRef = useRef(false);
   const targetTopRef = useRef(0);
+  const lastTopRef = useRef(0);
 
   const onScroll = useCallback(
     (e: UIEvent<T>) => {
       const el = e.currentTarget as HTMLElement;
+      const movedUp = el.scrollTop < lastTopRef.current;
 
-      if (isAutoRef.current && Math.abs(el.scrollTop - targetTopRef.current) <= 1) {
+      lastTopRef.current = el.scrollTop;
+
+      if (isAutoRef.current) {
+        // Our own smooth scroll fires scroll events all the way down to its target. Part way there the view can be
+        // well over `threshold` from a bottom that the reply keeps pushing down. Judging those positions turned
+        // following off a second after the reader came back to the bottom. So while it runs, only arriving or a move
+        // up (the reader taking over with the scrollbar or the keyboard, which `cancel` below does not see) counts.
+        if (!movedUp && Math.abs(el.scrollTop - targetTopRef.current) > 1) {
+          return;
+        }
+
         isAutoRef.current = false;
       }
 
       nearBottomRef.current = getDistanceToBottom(el) <= threshold;
-
-      if (isAutoRef.current) {
-        return;
-      }
     },
     [threshold],
   );
@@ -45,10 +53,26 @@ export function useConditionalAutoscroll<T extends HTMLElement>(
       targetTopRef.current = Math.max(0, el.scrollHeight - el.clientHeight);
 
       requestAnimationFrame(() => {
-        el.scrollTo({
-          top: force ? el.scrollHeight : targetTopRef.current,
-          behavior: 'smooth',
-        });
+        // The reader wheeled, touched or moved up after this was asked for. Scrolling now would pull them back down.
+        if (!isAutoRef.current) {
+          return;
+        }
+
+        // Measured again here, where the scroll starts: a forced scroll is asked for before the turn it is for has
+        // rendered. `onScroll` knows the scroll is over only when it reaches this target.
+        const top = Math.max(0, el.scrollHeight - el.clientHeight);
+
+        targetTopRef.current = top;
+
+        // Already there, so no scroll event will come to say so.
+        if (Math.abs(el.scrollTop - top) <= 1) {
+          isAutoRef.current = false;
+          nearBottomRef.current = true;
+
+          return;
+        }
+
+        el.scrollTo({ top, behavior: 'smooth' });
       });
     },
     [ref],

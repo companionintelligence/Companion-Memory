@@ -17,13 +17,17 @@ const DEFAULT_DRAIN_TIMEOUT_MS = 20 * 60 * 1000;
 const DEFAULT_DRAIN_POLL_INTERVAL_MS = 3_000;
 
 /**
- * Source tables the day-activity pre-check treats as evidence a UTC day is
- * worth summarizing. A subset of `ci.summary`'s own aggregator (`TABLES` in
+ * Source tables the activity pre-check treats as evidence a UTC hour is worth
+ * summarizing. Each column is the one the summary service files that row's
+ * hour by (`summary_sources.py`), so an hour this finds is an hour the
+ * summary service also finds material in. Events go by `start_time` on both
+ * sides: an imported event belongs to the hour it happened in, not the hour
+ * it was imported. A subset of `ci.summary`'s own aggregator (`TABLES` in
  * `data_aggregator.py`, which also reads `messages`, `api_logs` and
  * `screen_captures`) — those three are appliance-runtime tables (AI chat
  * turns, desktop-capture telemetry) rather than anything a bulk IMPORT
  * populates, and excluding them keeps this a single bounded query instead of
- * ten. A day whose ONLY content lands in one of the excluded tables is
+ * ten. An hour whose ONLY content lands in one of the excluded tables is
  * skipped by the pre-check (never dispatched) even though it has real
  * activity — the trade-off documented in {@link SummaryBackfillService}.
  *
@@ -90,7 +94,12 @@ export interface SummaryBackfillPhaseResult {
   landed: number;
   /** Windows this call dispatched (== enqueued + deduped); the drain's denominator. */
   expected: number;
-  /** Whether every dispatched window landed before the drain timeout elapsed. */
+  /**
+   * Whether every dispatched window settled before the drain timeout: its
+   * summary landed or its job finished without one. The summary service
+   * stores nothing for an hour with no material in it. A job can also run
+   * out of retries. Neither is going to land, so neither is waited for.
+   */
   drained: boolean;
 }
 
@@ -152,11 +161,11 @@ const monthKeyOf = (d: Date) => d.toISOString().slice(0, 7);
  * content whose timestamps predate a user's onboarding therefore never gets a
  * summary and can never reach `ci.summaries` — those functions already accept
  * explicit windows (see `functions.py`), so this service supplies the missing
- * half: it enumerates the UTC hours/days/weeks/months in a range, dispatches
- * one job per window that doesn't already have a summary, and drains each
- * cascade level (hourly -> daily -> weekly -> monthly) before starting the
- * next, because a rollup errors out when it finds zero children
- * (`_rollup_summary` in functions.py).
+ * half: it finds the UTC hours in a range that hold activity, dispatches one
+ * job per such hour (and per day/week/month above them) that doesn't already
+ * have a summary. It drains each cascade level (hourly -> daily -> weekly ->
+ * monthly) before starting the next, because a rollup errors out when it
+ * finds zero children (`_rollup_summary` in functions.py).
  *
  * Deliberately does NOT touch `dossier_refresh`: the dossier is a ROLLING
  * recent-context window (`fetch_summaries_for_dossier_activity` only looks
@@ -232,45 +241,47 @@ export class SummaryBackfillService {
       return { ...empty, range: { start: start.toISOString(), end: end.toISOString() }, truncated };
     }
 
-    const activeDays = await this.daysWithActivity(userId, start, end);
+    const activeHours = await this.hoursWithActivity(userId, start, end);
+    const activeDays = distinctDays(activeHours);
     const existingDaily = await this.existingWindowStarts(userId, 'daily', start, end);
 
     const daysToProcess = activeDays.filter((day) => !existingDaily.has(day.getTime()));
     const daysAlreadySummarized = activeDays.length - daysToProcess.length;
+    const dayStartsToProcess = new Set(daysToProcess.map((day) => day.getTime()));
 
     // ── Phase 1: hourly ──────────────────────────────────────────────────
+    // Only the hours that hold something. The other hours of an active day
+    // would each queue a job that stores nothing and queue it again on every
+    // later call because no summary ever marks them done.
     const existingHourly = await this.existingWindowStarts(userId, 'hourly', start, end);
-    const dispatchedHours: Date[] = [];
+    const dispatchedHours: DispatchedWindow[] = [];
     let hourlyEnqueued = 0;
     let hourlyDeduped = 0;
 
-    for (const day of daysToProcess) {
-      for (let h = 0; h < 24; h += 1) {
-        const hourStart = new Date(day.getTime() + h * 60 * 60 * 1000);
-        if (hourStart < start || hourStart >= end) {
-          continue;
-        }
-
-        if (existingHourly.has(hourStart.getTime())) {
-          continue;
-        }
-
-        const hourEnd = new Date(hourStart.getTime() + 60 * 60 * 1000);
-        const enqueued = await this.dispatchWindow(
-          userId,
-          'hourly_summary',
-          hourStart,
-          hourEnd,
-          hourKeyOf(hourStart),
-        );
-        if (enqueued) {
-          hourlyEnqueued += 1;
-        } else {
-          hourlyDeduped += 1;
-        }
-
-        dispatchedHours.push(hourStart);
+    for (const hourStart of activeHours) {
+      if (!dayStartsToProcess.has(utcDayStart(hourStart).getTime())) {
+        continue;
       }
+
+      if (existingHourly.has(hourStart.getTime())) {
+        continue;
+      }
+
+      const hourEnd = new Date(hourStart.getTime() + 60 * 60 * 1000);
+      const dispatched = await this.dispatchWindow(
+        userId,
+        'hourly_summary',
+        hourStart,
+        hourEnd,
+        hourKeyOf(hourStart),
+      );
+      if (dispatched.enqueued) {
+        hourlyEnqueued += 1;
+      } else {
+        hourlyDeduped += 1;
+      }
+
+      dispatchedHours.push(dispatched);
     }
 
     const hourlyExpected = hourlyEnqueued + hourlyDeduped;
@@ -292,7 +303,7 @@ export class SummaryBackfillService {
     // ── Phase 2: daily ───────────────────────────────────────────────────
     const hourlyLandedSet = hourlyDrain.finalSet;
     const daysWithoutLandedHourly: Date[] = [];
-    const dispatchedDays: Date[] = [];
+    const dispatchedDays: DispatchedWindow[] = [];
     let dailyEnqueued = 0;
     let dailyDeduped = 0;
 
@@ -309,14 +320,14 @@ export class SummaryBackfillService {
         continue;
       }
 
-      const enqueued = await this.dispatchWindow(userId, 'daily_summary', day, dayEnd, dayKeyOf(day));
-      if (enqueued) {
+      const dispatched = await this.dispatchWindow(userId, 'daily_summary', day, dayEnd, dayKeyOf(day));
+      if (dispatched.enqueued) {
         dailyEnqueued += 1;
       } else {
         dailyDeduped += 1;
       }
 
-      dispatchedDays.push(day);
+      dispatchedDays.push(dispatched);
     }
 
     const dailyExpected = dailyEnqueued + dailyDeduped;
@@ -339,11 +350,11 @@ export class SummaryBackfillService {
     const dailyLandedSet = dailyDrain.finalSet;
     const existingWeekly = await this.existingWindowStarts(userId, 'weekly', utcWeekStart(start), end);
     const weeksSeen = new Set<number>();
-    const dispatchedWeeks: Date[] = [];
+    const dispatchedWeeks: DispatchedWindow[] = [];
     let weeklyEnqueued = 0;
     let weeklyDeduped = 0;
 
-    for (const day of dispatchedDays) {
+    for (const { start: day } of dispatchedDays) {
       const weekStart = utcWeekStart(day);
       if (weeksSeen.has(weekStart.getTime())) {
         continue;
@@ -361,20 +372,20 @@ export class SummaryBackfillService {
         continue;
       }
 
-      const enqueued = await this.dispatchWindow(
+      const dispatched = await this.dispatchWindow(
         userId,
         'weekly_summary',
         weekStart,
         weekEnd,
         weekKeyOf(weekStart),
       );
-      if (enqueued) {
+      if (dispatched.enqueued) {
         weeklyEnqueued += 1;
       } else {
         weeklyDeduped += 1;
       }
 
-      dispatchedWeeks.push(weekStart);
+      dispatchedWeeks.push(dispatched);
     }
 
     const weeklyExpected = weeklyEnqueued + weeklyDeduped;
@@ -396,11 +407,11 @@ export class SummaryBackfillService {
     // ── Phase 4: monthly ─────────────────────────────────────────────────
     const existingMonthly = await this.existingWindowStarts(userId, 'monthly', utcMonthStart(start), end);
     const monthsSeen = new Set<number>();
-    const dispatchedMonths: Date[] = [];
+    const dispatchedMonths: DispatchedWindow[] = [];
     let monthlyEnqueued = 0;
     let monthlyDeduped = 0;
 
-    for (const day of dispatchedDays) {
+    for (const { start: day } of dispatchedDays) {
       const monthStart = utcMonthStart(day);
       if (monthsSeen.has(monthStart.getTime())) {
         continue;
@@ -418,20 +429,20 @@ export class SummaryBackfillService {
         continue;
       }
 
-      const enqueued = await this.dispatchWindow(
+      const dispatched = await this.dispatchWindow(
         userId,
         'monthly_summary',
         monthStart,
         monthEnd,
         monthKeyOf(monthStart),
       );
-      if (enqueued) {
+      if (dispatched.enqueued) {
         monthlyEnqueued += 1;
       } else {
         monthlyDeduped += 1;
       }
 
-      dispatchedMonths.push(monthStart);
+      dispatchedMonths.push(dispatched);
     }
 
     const monthlyExpected = monthlyEnqueued + monthlyDeduped;
@@ -523,19 +534,21 @@ export class SummaryBackfillService {
     return start < end ? { start, end } : null;
   }
 
-  /** UTC day-starts in [start, end) with at least one row across {@link ACTIVITY_SOURCES}. */
-  private async daysWithActivity(userId: string, start: Date, end: Date): Promise<Date[]> {
+  /** UTC hour-starts in [start, end) with at least one row across {@link ACTIVITY_SOURCES}. */
+  private async hoursWithActivity(userId: string, start: Date, end: Date): Promise<Date[]> {
     const union = ACTIVITY_SOURCES.map(
       (s) =>
         `SELECT ${s.column} AS t FROM ${s.table} WHERE user_id = $1 AND ${s.column} >= $2 AND ${s.column} < $3`,
     ).join('\n      UNION ALL\n      ');
 
-    const rows = await this.dataSource.query<Array<{ day: Date }>>(
-      `SELECT DISTINCT date_trunc('day', t) AS day FROM (\n      ${union}\n    ) sources ORDER BY day`,
+    const rows = await this.dataSource.query<Array<{ hour: Date }>>(
+      `SELECT DISTINCT date_trunc('hour', t AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS hour
+         FROM (\n      ${union}\n    ) sources
+        ORDER BY hour`,
       [userId, start, end],
     );
 
-    return rows.map((row) => new Date(row.day));
+    return rows.map((row) => new Date(row.hour));
   }
 
   /** Existing `ci.summaries.period_start` instants of one period_type in [start, end), as epoch-ms. */
@@ -568,24 +581,31 @@ export class SummaryBackfillService {
     start: Date,
     end: Date,
     windowKey: string,
-  ): Promise<boolean> {
-    return this.pythonFunctionService.dispatch(
+  ): Promise<DispatchedWindow & { enqueued: boolean }> {
+    const singletonKey = `fn:${functionName}:${userId}:${windowKey}`;
+    const enqueued = await this.pythonFunctionService.dispatch(
       'summary',
       functionName,
       userId,
       { start_time: start.toISOString(), end_time: end.toISOString(), timezone: 'UTC' },
-      { singletonKey: `fn:${functionName}:${userId}:${windowKey}` },
+      { singletonKey },
     );
+
+    return { start, singletonKey, enqueued };
   }
 
   /**
-   * Poll `fetchExisting` until every window in `dispatched` has landed, or
-   * `timeoutMs` elapses. Returns the final existing-set (so the caller can
-   * tell which specific windows landed, not just a count) alongside a
-   * `result()` helper that shapes it into a {@link SummaryBackfillPhaseResult}.
+   * Poll until every window in `dispatched` has settled or `timeoutMs`
+   * elapses. A window settles when its summary lands or when no job for its
+   * singleton key is left waiting, retrying or running: the summary service
+   * skips an hour with nothing in it and stores no row. A job can also fail
+   * for good. Waiting on either would only run out the timeout. Returns the
+   * final existing-set (so the caller can tell which specific windows landed,
+   * not just a count) alongside a `result()` helper that shapes it into a
+   * {@link SummaryBackfillPhaseResult}.
    */
   private async drainPhase(
-    dispatched: Date[],
+    dispatched: DispatchedWindow[],
     fetchExisting: () => Promise<Set<number>>,
     timeoutMs: number,
     pollIntervalMs: number,
@@ -595,19 +615,36 @@ export class SummaryBackfillService {
     finalSet: Set<number>;
     result: (expected: number) => Pick<SummaryBackfillPhaseResult, 'landed' | 'expected' | 'drained'>;
   }> {
-    const keys = dispatched.map((d) => d.getTime());
-    const landedCount = (set: Set<number>) => keys.filter((k) => set.has(k)).length;
-
-    let finalSet = await fetchExisting();
     const startedAt = Date.now();
+    let finalSet = new Set<number>();
+    let drained = dispatched.length === 0;
 
-    while (keys.length > 0 && landedCount(finalSet) < keys.length && Date.now() - startedAt < timeoutMs) {
+    while (!drained) {
+      // Jobs first, summaries second. A job writes its summary before it
+      // reports done, so one that finishes between the two reads is still
+      // seen landing by the second.
+      const waiting = dispatched.filter((window) => !finalSet.has(window.start.getTime()));
+      const pending = await this.pythonFunctionService.pendingKeys(
+        'summary',
+        waiting.map((window) => window.singletonKey),
+      );
+      finalSet = await fetchExisting();
+      drained = dispatched.every(
+        (window) => finalSet.has(window.start.getTime()) || !pending.has(window.singletonKey),
+      );
+
+      if (drained || Date.now() - startedAt >= timeoutMs) {
+        break;
+      }
+
       await sleep(pollIntervalMs);
+    }
+
+    if (dispatched.length === 0) {
       finalSet = await fetchExisting();
     }
 
-    const landed = landedCount(finalSet);
-    const drained = landed >= keys.length;
+    const landed = dispatched.filter((window) => finalSet.has(window.start.getTime())).length;
 
     return {
       landed,
@@ -616,6 +653,23 @@ export class SummaryBackfillService {
       result: (expected) => ({ landed, expected, drained }),
     };
   }
+}
+
+/** A window this call sent a job for, with the singleton key that job carries. */
+interface DispatchedWindow {
+  start: Date;
+  singletonKey: string;
+}
+
+/** The distinct UTC day-starts of `hours`, in order. */
+function distinctDays(hours: Date[]): Date[] {
+  const days = new Map<number, Date>();
+  for (const hour of hours) {
+    const day = utcDayStart(hour);
+    days.set(day.getTime(), day);
+  }
+
+  return [...days.values()].sort((a, b) => a.getTime() - b.getTime());
 }
 
 function emptyPhase(): SummaryBackfillPhaseResult {

@@ -140,16 +140,16 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             }
         }
         "start" => {
-            // A launch whose own start failed leaves the container check owed
-            // (see local_model::container_reach). When this Start is the one
-            // that brings the api up, it runs the check.
+            // A launch whose own start failed leaves the container checks owed
+            // (see local_model::container_reach and containers_ollama). When
+            // this Start is the one that brings the api up, it runs them.
             let handle = app.clone();
             run_in_background(app, move |paths| {
                 let started = stack_manager::start_stack(&paths);
                 if started.is_ok() {
-                    handle
-                        .state::<local_model::LocalModelHandles>()
-                        .check_container_reach();
+                    let handles = handle.state::<local_model::LocalModelHandles>();
+                    handles.check_container_reach();
+                    handles.check_containers_model(&paths);
                 }
                 started
             })

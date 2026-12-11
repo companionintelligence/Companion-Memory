@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
 
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import { Link, useInRouterContext } from 'react-router-dom';
 import remarkGfm from 'remark-gfm';
 
@@ -13,13 +13,25 @@ const INTERNAL_PATH = /^\/(?!\/)/;
  * becomes a client-side navigation instead of a full reload that drops the
  * open conversation. Everything else stays a plain anchor. Falls back to an
  * anchor outside a router (tests, stories, and any caller that has none).
+ *
+ * A target react-markdown's URL transform refuses (`javascript:`, `data:`,
+ * app schemes) arrives as an empty `href`. `href=""` is a link to the page
+ * already open: clicking it reloaded the whole app. Its text stays plain, as
+ * the chat's streaming renderer shows it.
+ *
+ * `node` is react-markdown's syntax-tree node for the element. It is not an
+ * attribute. Spread onto the anchor it rendered as `node="[object Object]"`.
  */
-function MarkdownLink({ href, children, target, ...rest }: ComponentProps<'a'>) {
+function MarkdownLink({ href, children, target, node: _node, ...rest }: ComponentProps<'a'> & ExtraProps) {
   const inRouter = useInRouterContext();
   // A link sent to a new tab must not hand that tab a handle on this one.
   const rel = target === '_blank' ? 'noopener noreferrer' : undefined;
 
-  if (inRouter && href && INTERNAL_PATH.test(href)) {
+  if (!href) {
+    return <span>{children}</span>;
+  }
+
+  if (inRouter && INTERNAL_PATH.test(href)) {
     return (
       <Link to={href} target={target} rel={rel} {...rest}>
         {children}
@@ -93,7 +105,7 @@ export function isOwnOriginImage(src: string): boolean {
  * paths. A remote one becomes a plain link the reader can choose to open,
  * showing where it goes, with no referrer if they do.
  */
-function MarkdownImage({ src, alt, ...rest }: ComponentProps<'img'>) {
+function MarkdownImage({ src, alt, node: _node, ...rest }: ComponentProps<'img'> & ExtraProps) {
   const source = typeof src === 'string' ? src : '';
 
   if (source && isOwnOriginImage(source)) {

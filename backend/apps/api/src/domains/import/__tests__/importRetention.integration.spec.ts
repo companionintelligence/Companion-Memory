@@ -1189,10 +1189,12 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       await writeFile(sourcePath, 'a later export');
 
       const unpack = new UnpackStage(dataSource, harness.stagedSources, stubLogger() as never);
+      // The retry carries on from what the first attempt expanded rather than
+      // looking for the archive again.
       const retried = await unpack
         .run({ userId, runId, stageId: randomUUID(), scratchDir: dir, progress: async () => undefined })
         .then(
-          () => null,
+          (result) => result,
           (err: Error) => err,
         );
       const discarded = await retention.discardRun({ userId }, runId).then(
@@ -1203,8 +1205,28 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       // What came out of the first file is still there, and the newcomer was left alone.
       expect(await readFile(path.join(dir, 'all.mbox'), 'utf8')).toBe('mail');
       expect(await readFile(sourcePath, 'utf8')).toBe('a later export');
-      expect(retried?.message).toMatch(/already took retried\.zip/);
+      expect(retried).not.toBeInstanceOf(Error);
+      expect(retried).toMatchObject({ detail: expect.objectContaining({ resumedFromExpanded: true }) });
       expect(discarded?.message).toMatch(/no longer whole/);
+
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it('leaves the inbox alone when a retried unpack has nothing left to carry on from', async () => {
+      const { runId, sourcePath, dir } = await failedInboxRun('emptied.zip');
+
+      await writeFile(sourcePath, 'a later export');
+
+      const unpack = new UnpackStage(dataSource, harness.stagedSources, stubLogger() as never);
+      const retried = await unpack
+        .run({ userId, runId, stageId: randomUUID(), scratchDir: dir, progress: async () => undefined })
+        .then(
+          () => null,
+          (err: Error) => err,
+        );
+
+      expect(retried?.message).toMatch(/already unpacked .*Import the export again/);
+      expect(await readFile(sourcePath, 'utf8')).toBe('a later export');
 
       await rm(dir, { recursive: true, force: true });
     });
@@ -1218,6 +1240,57 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       expect(await scratch.exists(userId, runId)).toBe(true);
 
       await rm(dir, { recursive: true, force: true });
+    });
+
+    it.each(['released', 'claimed'] as const)(
+      'takes the empty tree of an inbox folder run that failed before the move (%s), leaving the folder alone',
+      async (status) => {
+        // A folder the server could not lock fails at Unpack while it is still
+        // in the inbox. The run's folder was made, and nothing ever went in.
+        const { runId, sourcePath } = await failedInboxRun(`WhatsApp-${status}`, status, 'directory');
+
+        await mkdir(sourcePath, { recursive: true });
+        await writeFile(path.join(sourcePath, '_chat.txt'), 'still in the inbox');
+
+        expect(await retention.discardRun({ userId }, runId)).toMatchObject({
+          runId,
+          scratchTreeReclaimed: true,
+          returnedToInbox: null,
+        });
+        expect(await readFile(path.join(sourcePath, '_chat.txt'), 'utf8')).toBe('still in the inbox');
+        expect(await scratch.exists(userId, runId)).toBe(false);
+        expect(await runStatus(runId)).toBeNull();
+        expect(await counts(runId)).toEqual(GONE);
+
+        await rm(sourcePath, { recursive: true, force: true });
+      },
+    );
+
+    it('still refuses an inbox folder run whose folder is no longer in the inbox', async () => {
+      // Never moved, by the row, yet gone from the inbox: nothing here says
+      // where it went, so the tree stays.
+      const { runId, dir } = await failedInboxRun('Gone', 'released', 'directory');
+
+      await expect(retention.discardRun({ userId }, runId)).rejects.toThrow(/still owns a scratch tree/);
+      expect(await scratch.exists(userId, runId)).toBe(true);
+      expect(await runStatus(runId)).toBe('failed');
+
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it('still refuses an inbox folder run with a copy of the folder in its tree', async () => {
+      // A copy across filesystems that finished before the run failed. The tree
+      // may hold the only whole copy, and a folder is never put back.
+      const { runId, sourcePath, dir } = await failedInboxRun('Copied', 'released', 'directory');
+
+      await mkdir(sourcePath, { recursive: true });
+      await mkdir(path.join(dir, '.copied-Copied'), { recursive: true });
+
+      await expect(retention.discardRun({ userId }, runId)).rejects.toThrow(/still owns a scratch tree/);
+      expect(await scratch.exists(userId, runId)).toBe(true);
+
+      await rm(dir, { recursive: true, force: true });
+      await rm(sourcePath, { recursive: true, force: true });
     });
 
     it('takes the tree of an inbox claim that never moved, leaving the inbox file alone', async () => {
