@@ -117,22 +117,64 @@ describe('activityLine', () => {
 });
 
 describe('magnitudeLine', () => {
-  it('reports items, not ask count', () => {
+  it('reports answers and the items they carried, not ask count', () => {
     // "14 asks" and "213 items" are different facts; only the second describes
-    // what the other person now holds.
-    expect(magnitudeLine(summary(), 30)).toBe('213 items shared · 46 in the last 30 days');
+    // what the other person now holds. The 1 declined ask is not an answer.
+    expect(magnitudeLine(summary(), 30)).toBe('9 answers · 213 items shared · 46 in the last 30 days');
   });
 
-  it('singularizes one item', () => {
-    expect(magnitudeLine(summary({ itemsDisclosed: 1, itemsInWindow: 1 }), 30)).toBe(
-      '1 item shared · 1 in the last 30 days',
-    );
+  it('singularizes one answer and one item', () => {
+    expect(
+      magnitudeLine(summary({ autoAnswered: 0, reviewed: 1, itemsDisclosed: 1, itemsInWindow: 1 }), 30),
+    ).toBe('1 answer · 1 item shared · 1 in the last 30 days');
   });
 
   it('says "none" rather than "0" for a quiet window', () => {
     expect(magnitudeLine(summary({ itemsInWindow: 0 }), 30)).toBe(
-      '213 items shared · none in the last 30 days',
+      '9 answers · 213 items shared · none in the last 30 days',
     );
+  });
+
+  /**
+   * Two yeses to "Do you have any…?" sent no item. The line used to read
+   * "0 items shared · none in the last 30 days", which sounds like nothing
+   * happened with someone answered twice that day.
+   */
+  it('counts answers that sent no items, and leaves out the window', () => {
+    const line = magnitudeLine(
+      summary({ autoAnswered: 0, reviewed: 2, declined: 0, itemsDisclosed: 0, itemsInWindow: 0 }),
+      30,
+    );
+
+    expect(line).toBe('2 answers · 0 items shared');
+  });
+
+  it('singularizes one answer that sent no items', () => {
+    expect(
+      magnitudeLine(summary({ autoAnswered: 1, reviewed: 0, itemsDisclosed: 0, itemsInWindow: 0 }), 30),
+    ).toBe('1 answer · 0 items shared');
+  });
+
+  it('counts automatic and reviewed answers together', () => {
+    expect(
+      magnitudeLine(summary({ autoAnswered: 3, reviewed: 1, itemsDisclosed: 0, itemsInWindow: 0 }), 30),
+    ).toBe('4 answers · 0 items shared');
+  });
+
+  it('says so when nothing was answered', () => {
+    expect(
+      magnitudeLine(
+        summary({
+          autoAnswered: 0,
+          reviewed: 0,
+          declined: 2,
+          expired: 1,
+          itemsDisclosed: 0,
+          itemsInWindow: 0,
+        }),
+        30,
+      ),
+    ).toBe('No answers · 0 items shared');
   });
 });
 

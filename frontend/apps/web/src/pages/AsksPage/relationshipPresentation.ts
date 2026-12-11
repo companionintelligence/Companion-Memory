@@ -97,19 +97,33 @@ export function activityLine(summary: RelationshipSummary): string {
 }
 
 /**
- * How much actually crossed, all time and lately.
+ * How many answers went out and how many items they carried, all time, with
+ * the items of the recent window.
  *
- * MAGNITUDE, NOT ASK COUNT. "14 asks" and "213 items" are different facts and
- * only the second one describes what the other person now holds.
+ * ANSWERS AND ITEMS ARE BOTH COUNTED. An answer can tell the asker something
+ * (a yes, a count, a detail) without sending a single item, so a line of items
+ * alone said "0 items shared · none in the last 30 days" about someone answered
+ * twice that day. Items stay the magnitude: "14 answers" and "213 items" are
+ * different facts and only the second describes what the other person now
+ * holds.
+ *
+ * Answers are automatic and reviewed ones together; {@link activityLine} keeps
+ * the two apart. The window clause is about items and appears only once an item
+ * has left: after "0 items shared" it adds nothing and reads as "nothing
+ * happened".
  */
 export function magnitudeLine(summary: RelationshipSummary, windowDays: number): string {
+  const answered = summary.autoAnswered + summary.reviewed;
+  const answers = answered === 0 ? 'No answers' : `${answered} answer${answered === 1 ? '' : 's'}`;
   const items = `${summary.itemsDisclosed} item${summary.itemsDisclosed === 1 ? '' : 's'} shared`;
 
-  if (summary.itemsInWindow === 0) {
-    return `${items} · none in the last ${windowDays} days`;
+  if (summary.itemsDisclosed === 0) {
+    return `${answers} · ${items}`;
   }
 
-  return `${items} · ${summary.itemsInWindow} in the last ${windowDays} days`;
+  const recent = summary.itemsInWindow === 0 ? 'none' : String(summary.itemsInWindow);
+
+  return `${answers} · ${items} · ${recent} in the last ${windowDays} days`;
 }
 
 /**

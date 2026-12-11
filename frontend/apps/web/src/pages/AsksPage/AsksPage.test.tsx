@@ -1433,7 +1433,28 @@ describe('AsksPage', () => {
     // answered without scrolling and tallying.
     expect(await screen.findByText('ana')).toBeInTheDocument();
     expect(screen.getByText(/1 answered automatically/)).toBeInTheDocument();
-    expect(screen.getByText(/4 items shared/)).toBeInTheDocument();
+    expect(screen.getByText('2 answers · 4 items shared · 4 in the last 30 days')).toBeInTheDocument();
+  });
+
+  it('counts answers that sent no items on the card, so two yeses do not read as nothing', async () => {
+    // Two yeses to "Do you have any…?" earlier today: the asker learned "at
+    // least one" each time and received no item.
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(peersOk([])),
+      ...repeated(
+        summaryOk([summaryRow({ autoAnswered: 0, reviewed: 2, itemsDisclosed: 0, itemsInWindow: 0 })]),
+      ),
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    openTab('What I’ve shared');
+
+    expect(await screen.findByText('2 answers · 0 items shared')).toBeInTheDocument();
+    expect(screen.getByText('2 you reviewed')).toBeInTheDocument();
+    expect(screen.queryByText(/none in the last/)).toBeNull();
   });
 
   it('does not read a single audit row until a relationship is opened', async () => {
