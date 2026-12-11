@@ -23,8 +23,14 @@ export interface SearchIndexRerunOutcome {
   /** Letters sent back to the search-index queue. */
   rerun: number;
 
-  /** Letters claimed but not sent; their claim is released and a later pass tries them again. */
+  /** Letters whose send failed; their claim is released and a later pass tries them again. */
   failed: number;
+
+  /**
+   * Letters claimed after a send had failed. The pass stops at that failure
+   * and releases them unsent, for a later pass.
+   */
+  notSent: number;
 }
 
 /**
@@ -53,6 +59,8 @@ export interface SearchIndexRerunOutcome {
  *  4. Replays the letters through `PipelineRunService.replayDeadLettersForAppliance`,
  *     the same claim and emit as the Jobs page's Replay, so each letter is
  *     stamped `replayed_at` and its work goes back to the queue it failed on.
+ *     The first letter that cannot be sent ends the pass. The rest are
+ *     released for a later one rather than each failing the same way.
  *
  * A rerun that fails again comes back, an hour or so later, as a new letter
  * whose `replay_count` is one higher (`DeadLetterReaperListener.reap` reads
@@ -91,7 +99,7 @@ export class SearchIndexDeadLetterRerunCron {
     const due = await this.dueLetters(batch);
 
     if (due.length === 0) {
-      return { due: 0, modelAnswered: null, rerun: 0, failed: 0 };
+      return { due: 0, modelAnswered: null, rerun: 0, failed: 0, notSent: 0 };
     }
 
     const check = await this.embeddingGenerationService.checkEmbedder();
@@ -102,19 +110,24 @@ export class SearchIndexDeadLetterRerunCron {
         reason: check.reason,
       });
 
-      return { due: due.length, modelAnswered: false, rerun: 0, failed: 0 };
+      return { due: due.length, modelAnswered: false, rerun: 0, failed: 0, notSent: 0 };
     }
 
     const result = await this.pipelineRunService.replayDeadLettersForAppliance(due, {
       maxReplayCount: SEARCH_INDEX_RERUN_LIMIT,
     });
 
+    // One line per pass, whatever happened. A send that failed stopped the pass
+    // (`replayDeadLettersForAppliance`), so the first failure's reason is the
+    // only one there is.
     this.logger.warn('Reran search-index dead letters now that the embedding model answers', {
       due: due.length,
       rerun: result.replayed.length,
       failed: result.failed.length,
+      notSent: result.notAttempted.length,
       // Replayed by hand or by an overlapping pass between the pick and the claim.
       skipped: result.skipped.length,
+      ...(result.failed.length > 0 ? { sendFailure: result.failed[0].reason } : {}),
     });
 
     return {
@@ -122,6 +135,7 @@ export class SearchIndexDeadLetterRerunCron {
       modelAnswered: true,
       rerun: result.replayed.length,
       failed: result.failed.length,
+      notSent: result.notAttempted.length,
     };
   }
 

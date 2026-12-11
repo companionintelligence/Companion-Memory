@@ -113,8 +113,8 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
     await runner.startTransaction();
 
     // A database somebody else uses may hold search-index letters of its own.
-    // Marked replayed inside this transaction, they are out of every pass, and
-    // the rollback puts them back.
+    // Marked replayed inside this transaction, they are out of every pass. The
+    // rollback puts them back.
     await runner.query(
       `UPDATE ci.pipeline_dead_letters SET replayed_at = now() WHERE queue = $1 AND replayed_at IS NULL`,
       [SEARCH_INDEX_QUEUE],
@@ -237,13 +237,25 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
 
     modelAnswers = false;
 
-    await expect(cron.rerun()).resolves.toEqual({ due: 1, modelAnswered: false, rerun: 0, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 1,
+      modelAnswered: false,
+      rerun: 0,
+      failed: 0,
+      notSent: 0,
+    });
     expect(send).not.toHaveBeenCalled();
     expect(await replayedAt(letter)).toBeNull();
 
     modelAnswers = true;
 
-    await expect(cron.rerun()).resolves.toEqual({ due: 1, modelAnswered: true, rerun: 1, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 1,
+      modelAnswered: true,
+      rerun: 1,
+      failed: 0,
+      notSent: 0,
+    });
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toBe('person.updated');
     expect(send.mock.calls[0][1]).toEqual({ name: 'person.updated', personId: person });
@@ -252,12 +264,24 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
 
     // Stamped, so the next pass has nothing to do and does not ask the model.
     checkEmbedder.mockClear();
-    await expect(cron.rerun()).resolves.toEqual({ due: 0, modelAnswered: null, rerun: 0, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 0,
+      modelAnswered: null,
+      rerun: 0,
+      failed: 0,
+      notSent: 0,
+    });
     expect(checkEmbedder).not.toHaveBeenCalled();
   });
 
   it('does not ask the model when no letter is due', async () => {
-    await expect(cron.rerun()).resolves.toEqual({ due: 0, modelAnswered: null, rerun: 0, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 0,
+      modelAnswered: null,
+      rerun: 0,
+      failed: 0,
+      notSent: 0,
+    });
     expect(checkEmbedder).not.toHaveBeenCalled();
   });
 
@@ -307,7 +331,13 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
       letters.push(await seedLetter({ personId: person }));
     }
 
-    await expect(cron.rerun(2)).resolves.toEqual({ due: 2, modelAnswered: true, rerun: 2, failed: 0 });
+    await expect(cron.rerun(2)).resolves.toEqual({
+      due: 2,
+      modelAnswered: true,
+      rerun: 2,
+      failed: 0,
+      notSent: 0,
+    });
     expect(rerunLetters()).toEqual(letters.slice(0, 2).sort());
 
     await cron.rerun(2);
@@ -316,6 +346,39 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
     for (const letter of letters.slice(4)) {
       expect(await replayedAt(letter)).toBeNull();
     }
+  });
+
+  it('stops at the first letter it cannot send and leaves every letter due', async () => {
+    // A paused or suppressed search-index queue: send() enqueues nothing.
+    const person = await seedPerson(await seedAccount());
+    const letters: string[] = [];
+
+    for (let i = 0; i < 3; i += 1) {
+      letters.push(await seedLetter({ personId: person }));
+    }
+
+    send.mockResolvedValue([]);
+
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 3,
+      modelAnswered: true,
+      rerun: 0,
+      failed: 1,
+      notSent: 2,
+    });
+    // One send, for whichever claimed row came back first.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(letters).toContain(rerunLetters()[0]);
+
+    for (const letter of letters) {
+      expect(await replayedAt(letter)).toBeNull();
+    }
+
+    // Once the queue takes work again, the next pass sends all three.
+    send.mockImplementation(async () => ['job-after']);
+    send.mockClear();
+
+    await expect(cron.rerun()).resolves.toMatchObject({ due: 3, rerun: 3, failed: 0, notSent: 0 });
   });
 
   it('leaves a letter alone when its record or its account is gone', async () => {
@@ -334,7 +397,13 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
     });
     const due = await seedLetter({ personId: person, userId: live });
 
-    await expect(cron.rerun()).resolves.toEqual({ due: 1, modelAnswered: true, rerun: 1, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 1,
+      modelAnswered: true,
+      rerun: 1,
+      failed: 0,
+      notSent: 0,
+    });
     expect(rerunLetters()).toEqual([due]);
 
     for (const letter of [recordGone, ownerGone, letterAccountGone, malformedId, removal]) {
@@ -376,7 +445,10 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
         ],
       );
 
-      await reaper.reap();
+      // One row: the copy above, dated 2000, is the oldest job waiting. A full
+      // reap would also harvest any real dead letters a shared database has not
+      // reaped yet. The next pass could then pick those up as well.
+      await reaper.reap(1);
 
       const [harvested] = (await runner.query(
         `SELECT queue, replay_count FROM ci.pipeline_dead_letters WHERE id = $1::uuid`,
@@ -391,7 +463,13 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
 
     // The last copy has used its reruns: it stays a dead letter.
     send.mockClear();
-    await expect(cron.rerun()).resolves.toEqual({ due: 0, modelAnswered: null, rerun: 0, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 0,
+      modelAnswered: null,
+      rerun: 0,
+      failed: 0,
+      notSent: 0,
+    });
     expect(send).not.toHaveBeenCalled();
     expect(await replayedAt(letter)).toBeNull();
     expect(chain).toHaveLength(SEARCH_INDEX_RERUN_LIMIT + 1);

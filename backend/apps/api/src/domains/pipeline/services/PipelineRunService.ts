@@ -251,6 +251,10 @@ export interface DeadLetterBulkReplayResult {
    * unless the caller passed an explicit `limit` smaller than its own id list;
    * without one the ceiling is derived from the list, so every named id is
    * scanned.
+   *
+   * The appliance's own rerun also lists here the letters it claimed after a
+   * send had failed. It stops at that failure and releases them unsent
+   * ({@link PipelineRunService.replayDeadLettersForAppliance}).
    */
   notAttempted: string[];
 }
@@ -285,6 +289,12 @@ interface BulkReplayClaim {
 
   /** Only letters whose `replay_count` is below this. `null` for no limit. */
   maxReplayCount: number | null;
+
+  /**
+   * Stop sending at the first letter whose send fails and release the rest of
+   * the claim unsent. Only the appliance's own rerun sets it.
+   */
+  stopAtFirstFailure: boolean;
 }
 
 /** Options for {@link PipelineRunService.listRuns}. */
@@ -1195,6 +1205,7 @@ export class PipelineRunService {
         includeUnattributed: input.includeUnattributed === true,
         allAccounts: false,
         maxReplayCount: null,
+        stopAtFirstFailure: false,
       },
       input,
     );
@@ -1214,6 +1225,14 @@ export class PipelineRunService {
    * (`replay_count`), so the limit holds at the claim even if a letter's count
    * changed after the rerun picked it.
    *
+   * It also stops at the first letter it cannot send. Every letter of one rerun
+   * goes to the same queue, and what refuses one send (the queue paused on the
+   * Jobs page, `CI_QUEUE_SUPPRESS`, a listener that is not loaded) refuses the
+   * rest. Sending them anyway would fail and release every letter of the batch
+   * on every pass. The letters after the failed one are released unsent and
+   * listed in `notAttempted`. A person's replay keeps going past a failure, as
+   * it always has: its letters can go to different queues.
+   *
    * No route reaches this: the controller calls {@link replayDeadLetters} with
    * the signed-in caller's scope.
    */
@@ -1222,7 +1241,13 @@ export class PipelineRunService {
     options: { maxReplayCount: number },
   ): Promise<DeadLetterBulkReplayResult> {
     return this.replayBatch(
-      { userId: null, includeUnattributed: true, allAccounts: true, maxReplayCount: options.maxReplayCount },
+      {
+        userId: null,
+        includeUnattributed: true,
+        allAccounts: true,
+        maxReplayCount: options.maxReplayCount,
+        stopAtFirstFailure: true,
+      },
       { ids },
     );
   }
@@ -1245,6 +1270,8 @@ export class PipelineRunService {
       ids == null
         ? pageSize(input.limit, DEFAULT_DEAD_LETTER_PAGE, MAX_DEAD_LETTER_PAGE)
         : pageSize(input.limit ?? ids.length, ids.length, MAX_DEAD_LETTER_PAGE);
+    const replayCountCap =
+      claim.maxReplayCount == null ? '$8::int IS NULL' : '($8::int IS NULL OR replay_count < $8::int)';
 
     const claimed = await this.dataSource.query<DeadLetterRow[]>(
       // CTE-wrapped for the same reason as the single-id claim: the outer command
@@ -1256,6 +1283,13 @@ export class PipelineRunService {
       // re-checks `replayed_at IS NULL` anyway — under READ COMMITTED the lock is
       // taken on a re-read row, and belt-and-braces here is cheap next to
       // re-emitting somebody's payload twice.
+      //
+      // `replay_count` is named only when a cap is asked for. Postgres resolves
+      // every column a statement names before it reads any parameter, so naming
+      // it on a person's replay would fail that replay with `column
+      // "replay_count" does not exist` on a node that started before migration
+      // 20261211100418 ran. `$8` stays in the statement either way, so the
+      // parameter list does not change shape.
       `WITH candidates AS (
          SELECT id
            FROM ci.pipeline_dead_letters
@@ -1264,7 +1298,7 @@ export class PipelineRunService {
             AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
             AND ($3::text IS NULL OR event_name = $3::text)
             AND ($4::timestamptz IS NULL OR failed_at >= $4::timestamptz)
-            AND ($8::int IS NULL OR replay_count < $8::int)
+            AND ${replayCountCap}
           ORDER BY failed_at, id
           LIMIT $5
             FOR UPDATE SKIP LOCKED
@@ -1290,8 +1324,9 @@ export class PipelineRunService {
 
     const replayed: DeadLetterReplayResult[] = [];
     const failed: DeadLetterReplayFailure[] = [];
+    let unsent: string[] = [];
 
-    for (const letter of claimed) {
+    for (const [index, letter] of claimed.entries()) {
       try {
         replayed.push(await this.emitClaimedLetter(claim.userId, letter));
       } catch (err: unknown) {
@@ -1303,6 +1338,13 @@ export class PipelineRunService {
           eventName: letter.event_name,
           reason: err instanceof Error ? err.message : String(err),
         });
+
+        if (claim.stopAtFirstFailure) {
+          unsent = claimed.slice(index + 1).map((rest) => rest.id);
+          await this.releaseReplayClaims(unsent);
+
+          break;
+        }
       }
     }
 
@@ -1318,7 +1360,7 @@ export class PipelineRunService {
     const claimedIds = new Set(claimed.map((letter) => letter.id));
     const scanned = ids == null ? null : ids.slice(0, limit);
     const skipped = scanned == null ? [] : scanned.filter((id) => !claimedIds.has(id));
-    const notAttempted = ids == null ? [] : ids.slice(limit);
+    const notAttempted = [...unsent, ...(ids == null ? [] : ids.slice(limit))];
 
     this.logger.warn('Bulk-replayed pipeline dead letters', {
       userId: claim.userId,
@@ -1551,6 +1593,26 @@ export class PipelineRunService {
    * one letter that reads as replayed and can be re-armed by clearing the
    * column.
    */
+  /** {@link releaseReplayClaim} for many letters, in one statement. */
+  private async releaseReplayClaims(letterIds: string[]): Promise<void> {
+    if (letterIds.length === 0) {
+      return;
+    }
+
+    try {
+      await this.dataSource.query(
+        `UPDATE ci.pipeline_dead_letters SET replayed_at = NULL WHERE id = ANY($1::uuid[])`,
+        [letterIds],
+      );
+    } catch (err: unknown) {
+      this.logger.error(
+        `Failed to release the replay claim on ${letterIds.length} dead letters; they now read as replayed ` +
+          `but were not re-emitted. Clear replayed_at to retry.`,
+        err instanceof Error ? err : new Error(String(err)),
+      );
+    }
+  }
+
   private async releaseReplayClaim(letterId: string): Promise<void> {
     try {
       await this.dataSource.query(

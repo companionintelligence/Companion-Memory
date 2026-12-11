@@ -357,13 +357,19 @@ its owner still exist (`searchIndexRecordIsLive` in
 there are some it embeds one short text
 (`EmbeddingGenerationService.checkEmbedder`, under indexing's own 270 s
 deadline) and replays them through the same claim and send as the Jobs page
-only if that answers. Letters from
+only if that answers. The first letter it cannot send (the queue paused on the
+Jobs page, for example) ends the pass and the rest of the batch is released
+unsent for the next one. Letters from
 every other queue wait for a person. A replay, manual or automatic, sends its
 job with the singleton key `dead-letter-replay:<letter id>`. pg-boss keeps
 that key on the dead-letter copy when the replay fails too. The reaper reads it
 and files the new letter with a `replay_count` one higher than the letter it
 came from. A letter at 3 (`SEARCH_INDEX_RERUN_LIMIT`) is not rerun again and
-stays on the Jobs page until someone replays it by hand.
+stays on the Jobs page until someone replays it by hand. Tested against
+Postgres in `pipeline/__tests__/searchIndexDeadLetterRerun.integration.spec.ts`
+(the pick, the model gate, the stop at a failed send and the replay chain up to
+the limit). `search-ingress/__tests__/deadLetterRecords.test.ts` checks which
+events name a record.
 
 ### 1.7 Retention — what actually happens to a finished job
 

@@ -72,7 +72,13 @@ describe('SearchIndexDeadLetterRerunCron', () => {
   });
 
   it('replays the due letters through the shared replay path, capped at the limit', async () => {
-    await expect(cron.rerun()).resolves.toEqual({ due: 2, modelAnswered: true, rerun: 2, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 2,
+      modelAnswered: true,
+      rerun: 2,
+      failed: 0,
+      notSent: 0,
+    });
 
     expect(replayDeadLettersForAppliance).toHaveBeenCalledWith(['letter-1', 'letter-2'], {
       maxReplayCount: SEARCH_INDEX_RERUN_LIMIT,
@@ -82,7 +88,13 @@ describe('SearchIndexDeadLetterRerunCron', () => {
   it('does not ask the model when nothing is due', async () => {
     query.mockResolvedValueOnce([]);
 
-    await expect(cron.rerun()).resolves.toEqual({ due: 0, modelAnswered: null, rerun: 0, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 0,
+      modelAnswered: null,
+      rerun: 0,
+      failed: 0,
+      notSent: 0,
+    });
     expect(checkEmbedder).not.toHaveBeenCalled();
     expect(replayDeadLettersForAppliance).not.toHaveBeenCalled();
   });
@@ -90,7 +102,13 @@ describe('SearchIndexDeadLetterRerunCron', () => {
   it('replays nothing while the model does not answer and says why', async () => {
     checkEmbedder.mockResolvedValueOnce({ ok: false, reason: 'fetch failed' });
 
-    await expect(cron.rerun()).resolves.toEqual({ due: 2, modelAnswered: false, rerun: 0, failed: 0 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 2,
+      modelAnswered: false,
+      rerun: 0,
+      failed: 0,
+      notSent: 0,
+    });
     expect(replayDeadLettersForAppliance).not.toHaveBeenCalled();
     expect(logger.log).toHaveBeenCalledWith(expect.any(String), { due: 2, reason: 'fetch failed' });
   });
@@ -106,7 +124,38 @@ describe('SearchIndexDeadLetterRerunCron', () => {
       notAttempted: [],
     });
 
-    await expect(cron.rerun()).resolves.toEqual({ due: 2, modelAnswered: true, rerun: 1, failed: 1 });
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 2,
+      modelAnswered: true,
+      rerun: 1,
+      failed: 1,
+      notSent: 0,
+    });
+  });
+
+  it('reports the letters released unsent after a failed send, in one log line', async () => {
+    replayDeadLettersForAppliance.mockResolvedValueOnce({
+      requested: 2,
+      claimed: 2,
+      limit: 2,
+      replayed: [],
+      failed: [{ id: 'letter-1', eventName: 'person.updated', reason: 'queue search-index is paused' }],
+      skipped: [],
+      notAttempted: ['letter-2'],
+    });
+
+    await expect(cron.rerun()).resolves.toEqual({
+      due: 2,
+      modelAnswered: true,
+      rerun: 0,
+      failed: 1,
+      notSent: 1,
+    });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ failed: 1, notSent: 1, sendFailure: 'queue search-index is paused' }),
+    );
   });
 
   it('logs a failed pass on the schedule instead of throwing', async () => {

@@ -1262,6 +1262,9 @@ describe('PipelineRunService.replayDeadLetters (bulk)', () => {
     await harness.service.replayDeadLetters(CTX, { ids: [LETTER_ID] });
 
     expect(harness.statements[0].params[7]).toBeNull();
+    // Not even named, so a person's replay keeps working on a node whose
+    // schema predates the column.
+    expect(harness.statements[0].sql).not.toContain('replay_count');
   });
 
   it('clamps the batch ceiling, because every claimed letter re-emits a verbatim payload', async () => {
@@ -1285,6 +1288,50 @@ describe('PipelineRunService.replayDeadLetters (bulk)', () => {
       singletonKey: `${DEAD_LETTER_REPLAY_KEY_PREFIX}${LETTER_ID}`,
     });
     expect(result.replayed[0]).toMatchObject({ id: LETTER_ID, jobIds: ['job-7'], queue: null });
+  });
+
+  it("stops the appliance's replay at the first send that fails and releases the rest unsent", async () => {
+    // A paused or suppressed queue refuses every letter of a rerun alike.
+    // Sending the other 99 would only fail and release each of them on every pass.
+    const harness = makeHarness(() => [claimRow(LETTER_ID), claimRow(LETTER_2), claimRow(LETTER_3)]);
+
+    harness.send.mockRejectedValueOnce(new Error('queue search-index is paused'));
+
+    const result = await harness.service.replayDeadLettersForAppliance([LETTER_ID, LETTER_2, LETTER_3], {
+      maxReplayCount: 3,
+    });
+
+    expect(harness.send).toHaveBeenCalledTimes(1);
+    expect(result.claimed).toBe(3);
+    expect(result.replayed).toEqual([]);
+    expect(result.failed).toEqual([
+      { id: LETTER_ID, eventName: 'infer.question.answer', reason: 'queue search-index is paused' },
+    ]);
+    expect(result.notAttempted).toEqual([LETTER_2, LETTER_3]);
+    expect(result.skipped).toEqual([]);
+
+    // The failed letter's own release, then one statement for the rest.
+    const releases = harness.matching(/SET replayed_at = NULL/);
+
+    expect(releases.map((release) => release.params)).toEqual([[LETTER_ID], [[LETTER_2, LETTER_3]]]);
+  });
+
+  it("keeps the letters the appliance's replay already sent when a later send fails", async () => {
+    const harness = makeHarness(() => [claimRow(LETTER_ID), claimRow(LETTER_2), claimRow(LETTER_3)]);
+
+    harness.send.mockResolvedValueOnce(['job-1']).mockRejectedValueOnce(new Error('pg-boss is down'));
+
+    const result = await harness.service.replayDeadLettersForAppliance([LETTER_ID, LETTER_2, LETTER_3], {
+      maxReplayCount: 3,
+    });
+
+    expect(result.replayed.map((entry) => entry.id)).toEqual([LETTER_ID]);
+    expect(result.failed.map((entry) => entry.id)).toEqual([LETTER_2]);
+    expect(result.notAttempted).toEqual([LETTER_3]);
+    expect(harness.matching(/SET replayed_at = NULL/).map((release) => release.params)).toEqual([
+      [LETTER_2],
+      [[LETTER_3]],
+    ]);
   });
 
   it('one letter that cannot be re-emitted does not strand the rest of the batch', async () => {
