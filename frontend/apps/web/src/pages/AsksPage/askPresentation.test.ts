@@ -216,6 +216,17 @@ describe('disclosure-history presentation', () => {
     );
   });
 
+  it('does not put a number on a yes that a boolean ceiling left at 1', () => {
+    // A `retrieval` answer capped at `boolean` stores a count of 1 whatever
+    // matched. The asker reads "Yes.".
+    expect(disclosureMagnitudeNote('answered', 1, { itemsShared: 0, form: 'retrieval', toPeer: false })).toBe(
+      'told them there was a match, no items sent',
+    );
+    expect(disclosureMagnitudeNote('answered', 1, { itemsShared: 0, form: 'existence', toPeer: true })).toBe(
+      'told them there was a match, no items sent',
+    );
+  });
+
   it('names a detail answer as a detail', () => {
     expect(disclosureMagnitudeNote('answered', 3, { itemsShared: 0, form: 'attribute', toPeer: false })).toBe(
       'shared the detail they asked for, no items sent',

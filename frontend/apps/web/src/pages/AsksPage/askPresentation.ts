@@ -380,15 +380,20 @@ export function disclosureMagnitudeNote(
     return 'answered without sending any items — but an answer is still something shared';
   }
 
+  // A count of 1 is also what a `boolean` ceiling leaves of any count. The asker
+  // then read "Yes." rather than a number. "A match" is true of both.
+  const toldCount =
+    disclosedCount === 1
+      ? 'told them there was a match, no items sent'
+      : `told them ${disclosedCount} matched, no items sent`;
+
   // Something matched and no item was sent. Only reachable with `answer`.
   switch (answer?.form) {
     case 'retrieval':
       // Items held back by a ceiling: the asker still reads the count.
-      return `told them ${disclosedCount} matched, no items sent`;
+      return toldCount;
     case 'existence':
-      return answer.toPeer
-        ? `told them ${disclosedCount} matched, no items sent`
-        : 'answered yes, no items sent';
+      return answer.toPeer ? toldCount : 'answered yes, no items sent';
     case 'boolean':
     case 'identity':
       return 'answered yes, no items sent';
