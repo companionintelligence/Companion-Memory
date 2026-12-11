@@ -73,6 +73,7 @@ import { ChatGenerateEvent, type ChatGeneratePayload } from '../events';
 import { isFirstResponseTimeout } from '../firstResponseDeadline';
 import { foldHistory } from '../foldHistory';
 import {
+  quotedTitleRequest,
   THREAD_TITLE_SYSTEM_PROMPT,
   titleExcerptFromMessage,
   provisionalTitleFromMessage,
@@ -664,7 +665,13 @@ export class ChatTurnService {
 
     const result = await this.ollamaService.chat(
       context,
-      [{ role: 'system', content: THREAD_TITLE_SYSTEM_PROMPT }, ...excerpts],
+      [
+        { role: 'system', content: THREAD_TITLE_SYSTEM_PROMPT },
+        // Ending on the person's message (a cut reply, or one with no text), the turns read as a request to answer.
+        ...(excerpts[excerpts.length - 1].role === 'user'
+          ? [{ role: 'user' as const, content: quotedTitleRequest(excerpts) }]
+          : excerpts),
+      ],
       {
         model,
         enableThinking: false,

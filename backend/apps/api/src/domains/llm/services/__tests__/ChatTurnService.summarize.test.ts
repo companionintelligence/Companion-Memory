@@ -144,7 +144,18 @@ describe('ChatTurnService.summarizeThread', () => {
       expect.anything(),
       [
         expect.objectContaining({ role: 'system' }),
-        { role: 'user', content: 'Plan dinner for six on Friday' },
+        // Quoted, so a small model names the request instead of answering it.
+        {
+          role: 'user',
+          content: [
+            'Conversation:',
+            '"""',
+            'Person: Plan dinner for six on Friday',
+            '"""',
+            '',
+            'Name this conversation for a sidebar label. Do not answer it or continue it.',
+          ].join('\n'),
+        },
       ],
       expect.anything(),
     );
@@ -183,9 +194,10 @@ describe('ChatTurnService.summarizeThread', () => {
       expect.anything(),
       [
         expect.objectContaining({ role: 'system' }),
-        { role: 'user', content: 'Plan dinner' },
-        { role: 'assistant', content: 'For how many?' },
-        { role: 'user', content: 'Six' },
+        {
+          role: 'user',
+          content: expect.stringContaining('Person: Plan dinner\nAssistant: For how many?\nPerson: Six\n'),
+        },
       ],
       expect.anything(),
     );
