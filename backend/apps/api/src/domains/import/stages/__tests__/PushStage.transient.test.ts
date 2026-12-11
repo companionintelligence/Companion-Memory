@@ -208,6 +208,8 @@ interface Options {
   ensureSelf?: () => Promise<{ id: string; type: string } | null>;
   /** The staged from/to/cc edges every row carries, as `participantsFor` joins them. */
   participants?: Array<{ relation: string; server_entity_id: string }>;
+  /** Mapped entity ids whose `ci.entities` row was deleted after the run resolved them. */
+  deletedEntities?: string[];
 }
 
 function makeStage(rows: StagedItem[], options: Options = {}) {
@@ -270,6 +272,15 @@ function makeStage(rows: StagedItem[], options: Options = {}) {
         return ids.flatMap((itemId) =>
           (options.participants ?? []).map((edge) => ({ ...edge, item_id: itemId })),
         );
+      }
+
+      // Every mapped entity is still a row of its owner, unless the case deleted it.
+      if (sql.includes('AS t(entity_id, owner_id)')) {
+        const [ids, owners] = params as [string[], string[]];
+
+        return ids
+          .map((entityId, index) => ({ entity_id: entityId, owner_id: owners[index] }))
+          .filter((row) => !(options.deletedEntities ?? []).includes(row.entity_id));
       }
 
       if (sql.includes('SELECT entity_id FROM ci.users')) {
@@ -1303,6 +1314,58 @@ describe('the owner’s self Person', () => {
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ direction: 'inbound', from_entity_id: 'stranger-person' });
+  });
+
+  /** A header-less mail from a stranger, as the two cases below stage it. */
+  function headerlessMailFromStranger(): StagedItem {
+    return {
+      ...messageRow('Are we still on for lunch?'),
+      dataSource: 'gmail',
+      classification: 'email',
+      metadata: {
+        Subject: 'Lunch',
+        From: '"He Tester" <stranger@example.net>',
+        To: 'qa-admin@example.com',
+        Direction: 'outbound',
+        DirectionBasis: 'no_delivery_trace',
+      },
+    } as unknown as StagedItem;
+  }
+
+  it('keeps that mail inbound when its sender was deleted after the run resolved them', async () => {
+    const { stage, communications } = makeStage([headerlessMailFromStranger()], {
+      owner: () => OWNER_ROWS,
+      ensureSelf: async () => ({ id: SELF, type: 'Person' }),
+      participants: [
+        { relation: 'from', server_entity_id: 'stranger-person' },
+        { relation: 'to', server_entity_id: SELF },
+      ],
+      deletedEntities: ['stranger-person'],
+    });
+
+    await stage.run(context);
+
+    const sent = communications.createManyDetailed.mock.calls.flatMap(([, input]) => input);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ direction: 'inbound' });
+    expect(sent[0]).not.toHaveProperty('from_entity_id');
+  });
+
+  it('does not make the owner the sender of a mail whose only edge was a deleted sender', async () => {
+    const { stage, communications } = makeStage([headerlessMailFromStranger()], {
+      owner: () => OWNER_ROWS,
+      ensureSelf: async () => ({ id: SELF, type: 'Person' }),
+      participants: [{ relation: 'from', server_entity_id: 'stranger-person' }],
+      deletedEntities: ['stranger-person'],
+    });
+
+    await stage.run(context);
+
+    const sent = communications.createManyDetailed.mock.calls.flatMap(([, input]) => input);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toHaveProperty('from_entity_id');
   });
 
   it('runs on with no owner when there is no account row to provision from', async () => {

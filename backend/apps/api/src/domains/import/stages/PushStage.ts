@@ -358,6 +358,24 @@ const ITEM_LINKS: Record<string, { type: 'PART_OF' | 'DERIVED_FROM'; reverse: bo
 const DEPICTED_PEOPLE = 'includes:person';
 
 /**
+ * The participants-map key for an edge of `relation` whose person or place was
+ * deleted after the run resolved it (see `PushStage.participantsForMany`). The link
+ * is left off the record, but the record still stated it. Not a relation any parser
+ * stages.
+ */
+export function deletedLinkKey(relation: string): string {
+  return `${relation}:deleted`;
+}
+
+/**
+ * A `from` edge whose person was deleted ({@link deletedLinkKey}). The sender is left
+ * off the message, but the message still had one. The correspondents and the
+ * direction rule read this key, so mail somebody sent the owner is not filed as mail
+ * the owner sent.
+ */
+const DELETED_SENDER = deletedLinkKey('from');
+
+/**
  * The event with the people its record depicts as participants. Before this the
  * events lane never read the participants it was handed, so a photo's tagged
  * people were staged, resolved to Persons and then left off the photo: the
@@ -1785,7 +1803,8 @@ export class PushStage implements ImportStageRunner {
    *
    * Joined through `entity_mappings`, so an edge whose entity was skipped or
    * failed simply contributes nothing — the record still pushes, with the
-   * participants that did resolve.
+   * participants that did resolve. The same goes for an entity that resolved
+   * and has since been deleted (see {@link participantsForMany}).
    */
   private async participantsFor(stagedItemId: string): Promise<Map<string, string[]>> {
     return (await this.participantsForMany([stagedItemId])).get(stagedItemId) ?? new Map();
@@ -1815,6 +1834,10 @@ export class PushStage implements ImportStageRunner {
    * names a place — which today is the common case: no commerce parser states
    * an address yet, so this fires for a receipt whose source does (and every
    * one that later does costs nothing more to wire).
+   *
+   * A place the parser staged and the owner deleted after the run resolved it is not
+   * looked up again by name. The receipt is written without a place, so Retry does
+   * not bring back what the owner deleted.
    *
    * A failure to resolve is not a failure to import: the receipt is written
    * without a place, which is what it had before — for a refusal about the
@@ -1846,6 +1869,12 @@ export class PushStage implements ImportStageRunner {
 
           return;
         }
+      }
+
+      // The run staged a place and the owner has deleted it since. The receipt goes
+      // without one rather than making the place again from its own location name.
+      if (PLACE_RELATIONS.some((relation) => participants.has(deletedLinkKey(relation)))) {
+        return;
       }
 
       const name = record.locationName;
@@ -1914,6 +1943,7 @@ export class PushStage implements ImportStageRunner {
    */
   private async participantsForMany(
     stagedItemIds: readonly string[],
+    runId?: string,
   ): Promise<Map<string, Map<string, string[]>>> {
     const byItem = new Map<string, Map<string, string[]>>();
 
@@ -1922,9 +1952,15 @@ export class PushStage implements ImportStageRunner {
     }
 
     const rows = await this.dataSource.query<
-      Array<{ item_id: string; relation: string | null; server_entity_id: string; depicts?: boolean }>
+      Array<{
+        item_id: string;
+        relation: string | null;
+        server_entity_id: string;
+        owner_id: string;
+        depicts?: boolean;
+      }>
     >(
-      `SELECT r.item_id, r.relation, m.server_entity_id,
+      `SELECT r.item_id, r.relation, m.server_entity_id, m.user_id AS owner_id,
               (r.relation = 'includes' AND s.type = 'person') AS depicts
          FROM ci_import.staged_relationships r
          JOIN ci_import.entity_mappings m ON m.staged_entity_id = r.entity_id
@@ -1932,9 +1968,29 @@ export class PushStage implements ImportStageRunner {
         WHERE r.item_id = ANY($1::uuid[])`,
       [stagedItemIds],
     );
+    const live = await this.mappedEntitiesStillThere(rows);
+    let leftOut = 0;
 
     for (const row of rows) {
-      const relations = [row.relation ?? 'participant', ...(row.depicts ? [DEPICTED_PEOPLE] : [])];
+      let relations: string[];
+
+      if (live.has(`${row.owner_id}:${row.server_entity_id}`)) {
+        relations = [row.relation ?? 'participant', ...(row.depicts ? [DEPICTED_PEOPLE] : [])];
+      } else {
+        leftOut += 1;
+        // A deleted sender or place is kept apart rather than dropped. The message
+        // still reads as sent by somebody (DELETED_SENDER) and the receipt does not
+        // make the place again from its name (receiptPlacesFor).
+        relations =
+          row.relation != null && (row.relation === 'from' || PLACE_RELATIONS.includes(row.relation))
+            ? [deletedLinkKey(row.relation)]
+            : [];
+      }
+
+      if (relations.length === 0) {
+        continue;
+      }
+
       let byRelation = byItem.get(row.item_id);
 
       if (!byRelation) {
@@ -1953,7 +2009,55 @@ export class PushStage implements ImportStageRunner {
       }
     }
 
+    if (leftOut > 0) {
+      this.logger.log('Left out links to people or places deleted after the run resolved them', {
+        runId,
+        links: leftOut,
+      });
+    }
+
     return byItem;
+  }
+
+  /**
+   * The mapped entities that are still rows of their owner, as `owner:entity` keys.
+   *
+   * A mapping can outlive the row it names. Deleting a person or place from its page
+   * (`PersonService.remove`, `PlaceService.remove`) leaves the run's mapping behind.
+   * Only the permanent purge (`purgeGraphEntities`) takes it back. The delete can come
+   * while the push runs on or before Retry re-sends the rows an earlier attempt could
+   * not write (Retry re-resolves only the entities that failed). The services take
+   * only the owner's own rows as a sender, recipient, participant or place
+   * (`refuseForeignLinks`), so a record that still named the deleted row was refused
+   * on every retry.
+   *
+   * The test is that check's own: the row exists and is the owner's. A person who was
+   * merged into another one or archived still has a row, so the link to it stays as before.
+   * The owner is the mapping's `user_id`, which {@link recordEntityMappings} writes as the
+   * run's user, so it is the account the push writes for.
+   *
+   * Read in a statement of its own so the participant query is left as it was. That
+   * query has no ORDER BY, so recipients come in whatever order Postgres returns the
+   * edges. This lookup does not change that.
+   */
+  private async mappedEntitiesStillThere(
+    rows: ReadonlyArray<{ server_entity_id: string; owner_id: string }>,
+  ): Promise<Set<string>> {
+    const pairs = [...new Map(rows.map((row) => [`${row.owner_id}:${row.server_entity_id}`, row])).values()];
+
+    if (pairs.length === 0) {
+      return new Set();
+    }
+
+    const found = await this.dataSource.query<Array<{ entity_id: string; owner_id: string }>>(
+      `SELECT t.entity_id::text AS entity_id, t.owner_id::text AS owner_id
+         FROM unnest($1::uuid[], $2::uuid[]) AS t(entity_id, owner_id)
+        WHERE EXISTS (SELECT 1 FROM ci.entities e
+                       WHERE e.entity_id = t.entity_id AND e.owner_user_id = t.owner_id)`,
+      [pairs.map((row) => row.server_entity_id), pairs.map((row) => row.owner_id)],
+    );
+
+    return new Set(found.map((row) => `${row.owner_id}:${row.entity_id}`));
   }
 
   private async pendingCount(runId: string): Promise<number> {
@@ -2355,7 +2459,10 @@ export class PushStage implements ImportStageRunner {
 
     // ONE query for the batch's edges, not one per row.
     const participantsByItem = await this.retrying(context, 'reading the batch’s participants', () =>
-      this.participantsForMany(batch.map((row) => row.id)),
+      this.participantsForMany(
+        batch.map((row) => row.id),
+        context.runId,
+      ),
     );
 
     const plans: RowPlan[] = batch.map((row) => {
@@ -2951,7 +3058,10 @@ export class PushStage implements ImportStageRunner {
     const [explicitFrom] = participants.get('from') ?? [];
     const explicitTo = [...(participants.get('to') ?? []), ...(participants.get('cc') ?? [])];
 
-    if (explicitFrom != null || explicitTo.length > 0) {
+    // A sender deleted after the run resolved them still makes this a message with a
+    // stated sender. Falling through to the `participant` reading below would take an
+    // outbound message with nobody left on it as sent by the owner.
+    if (explicitFrom != null || explicitTo.length > 0 || participants.has(DELETED_SENDER)) {
       return {
         from: explicitFrom === selfEntityId ? selfEntityId : explicitFrom,
         to: stripSelf(explicitTo),
@@ -2993,8 +3103,16 @@ export class PushStage implements ImportStageRunner {
     selfEntityId: string | null,
   ): void {
     const { from, to } = this.resolveCorrespondents(participants, input.direction, selfEntityId);
+    // A deleted sender is left off the message, but it still decides the direction.
+    const [deletedSender] = participants.get(DELETED_SENDER) ?? [];
 
-    input.direction = directionAfterSender(input.direction, record, participants, from, selfEntityId);
+    input.direction = directionAfterSender(
+      input.direction,
+      record,
+      participants,
+      from ?? deletedSender,
+      selfEntityId,
+    );
 
     if (from) {
       input.from_entity_id = from;
