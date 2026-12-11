@@ -72,14 +72,49 @@ function kindOf(row: SourceCount): EntitySourceKind {
 }
 
 /**
+ * The app a provenance key names, for telling two spellings of one app apart
+ * from two apps. The ledger writes `import:telegram` where an importer's own
+ * `properties.Source` says `Telegram`; both are Telegram.
+ */
+function sameAppKey(source: string): string {
+  return source.replace(/^import:/, '').toLowerCase();
+}
+
+/**
+ * Add up rows that name the same app, keeping the first (largest) row's key.
+ * Without this one app showed as two rows with two counts, and the collision
+ * fallback below then re-labelled one of them from its raw key ("Linkedin").
+ */
+function mergeSameApp(rows: readonly SourceCount[]): Array<{ source: string; count: number }> {
+  const merged = new Map<string, { source: string; count: number }>();
+
+  for (const row of rows) {
+    const app = sameAppKey(row.source);
+    const seen = merged.get(app);
+
+    if (seen) {
+      seen.count += row.count;
+    } else {
+      merged.set(app, { source: row.source, count: row.count });
+    }
+  }
+
+  return [...merged.values()].sort((a, b) => b.count - a.count);
+}
+
+/**
  * Group the flat API rows into display sections, dropping empty kinds. Rows
- * arrive sorted by count and grouping preserves that order.
+ * arrive sorted by count; a section stays sorted by count after rows naming
+ * the same app are added together. Rows of different kinds are never merged:
+ * the same name reached by two kinds of provenance is two different things.
  */
 export function groupSourcesByKind(rows: readonly SourceCount[]): SourceGroup[] {
   return SOURCE_KIND_ORDER.map((kind) => {
-    const groupRows = rows
-      .filter((row) => kindOf(row) === kind)
-      .map((row) => ({ key: row.source, label: sourceLabel(row.source), count: row.count }));
+    const groupRows = mergeSameApp(rows.filter((row) => kindOf(row) === kind)).map((row) => ({
+      key: row.source,
+      label: sourceLabel(row.source),
+      count: row.count,
+    }));
 
     // Distinct sources can share a short connector label ("Contacts" covers
     // both apple_contacts and google_contacts). Identical rows in one section

@@ -5,6 +5,7 @@ import { LoggerService } from '@ci/common/logging';
 import { OnEvent } from '@ci/domains/events';
 import { FileChunkService, DocumentParsedEvent, type DocumentParsedPayload } from '@ci/domains/parsing';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 import { VectorService } from '../services/VectorService';
 
@@ -20,7 +21,7 @@ export class FileChunkSearchIndexListener {
     this.logger.setContext(FileChunkSearchIndexListener.name);
   }
 
-  @OnEvent(DocumentParsedEvent, { queue: 'search-index' })
+  @OnEvent(DocumentParsedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexChunks(payload: DocumentParsedPayload) {
     this.logger.log('Indexing document chunks', {
       fileId: payload.fileId,

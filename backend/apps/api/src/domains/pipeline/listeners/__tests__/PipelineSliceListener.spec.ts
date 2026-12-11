@@ -1,3 +1,6 @@
+import { REDELIVERED_JOB_MIN_SILENCE_SECONDS, runInJobDelivery } from '@ci/domains/events';
+
+import { CLAIM_LEASE_SECONDS } from '../../constants';
 import { PipelineSliceListener } from '../PipelineSliceListener';
 
 /**
@@ -90,11 +93,19 @@ function makeListener(options: HarnessOptions = {}) {
   const stateService = {
     setContext: jest.fn(),
     selectStale: jest.fn(async () => [] as string[]),
-    claim: jest.fn(async (stage: unknown, entityType: string, ids: string[], userId: string | null) => {
-      ledgerCalls.push({ method: 'claim', args: [stage, entityType, ids, userId] });
+    claim: jest.fn(
+      async (
+        stage: unknown,
+        entityType: string,
+        ids: string[],
+        userId: string | null,
+        leaseSeconds?: number,
+      ) => {
+        ledgerCalls.push({ method: 'claim', args: [stage, entityType, ids, userId, leaseSeconds] });
 
-      return claimsOf(ids);
-    }),
+        return claimsOf(ids);
+      },
+    ),
     complete: jest.fn(async (stage: unknown, entityType: string, results: Map<string, StageResultLike>) => {
       ledgerCalls.push({ method: 'complete', args: [stage, entityType, results] });
 
@@ -252,6 +263,30 @@ describe('PipelineSliceListener', () => {
     expect(entityType).toBe(ENTITY_TYPE);
     expect(ids).toEqual([srcId(1), srcId(2)]);
     expect(userId).toBe(USER);
+  });
+
+  it('claims a first delivery under the full lease', async () => {
+    const h = makeListener();
+
+    await runInJobDelivery({ jobId: 'job-1', queue: QUEUE, retryCount: 0 }, () => h.handle(payloadFor()));
+
+    expect(h.stateService.claim.mock.calls[0][4]).toBeUndefined();
+  });
+
+  // The restart case. The delivery that claimed these ids died with its process
+  // and pg-boss redelivered the job once its heartbeat had been silent for the
+  // whole window. Under the full fifteen-minute lease the redelivery claimed
+  // nothing and the rows waited for the next sweep, an hour away for search.
+  it('claims a redelivery under the shorter lease, so it takes back its lost rows', async () => {
+    const h = makeListener();
+
+    await runInJobDelivery({ jobId: 'job-1', queue: QUEUE, retryCount: 1 }, () => h.handle(payloadFor()));
+
+    const lease = h.stateService.claim.mock.calls[0][4];
+
+    expect(lease).toBe(REDELIVERED_JOB_MIN_SILENCE_SECONDS);
+    expect(lease).toBeLessThan(CLAIM_LEASE_SECONDS);
+    expect(h.stage.run).toHaveBeenCalledWith(expect.anything(), [srcId(1), srcId(2)]);
   });
 
   it('runs only what it actually claimed, not what it was asked for', async () => {

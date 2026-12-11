@@ -45,16 +45,43 @@ export interface JobFailureViewer {
   readonly admin: boolean;
 }
 
+/**
+ * The account a job belongs to: its payload's `userId`, else its `ownerId`.
+ *
+ * Most events name their account `userId`, but the graph, chat and answer
+ * events (`graph.node.upserted`, `chat.generate`, `chat.summarization`,
+ * `infer.question.answer`) name it `ownerId`. Reading `userId` alone left a
+ * member's own failed answer jobs with no error and out of their counts. The
+ * dead-letter reaper files letters by the same rule. {@link JOB_OWNER_SQL} is
+ * this, in SQL.
+ */
+export function jobOwnerId(data: unknown): string | null {
+  const payload = data as Record<string, unknown> | null | undefined;
+
+  for (const key of ['userId', 'ownerId'] as const) {
+    const value = payload?.[key];
+
+    if (typeof value === 'string' && value !== '') {
+      return value;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * {@link jobOwnerId} over `pgboss.job.data`, for a query whose job table is
+ * aliased `job`. An empty `userId` falls through to `ownerId`, as there.
+ */
+export const JOB_OWNER_SQL = `COALESCE(NULLIF(job.data->>'userId', ''), job.data->>'ownerId')`;
+
 /** The job's failure if `viewer` may read it, else null. See {@link JobFailureViewer}. */
 export function jobFailureFor(
   job: Pick<PgBossJobEntity, 'output' | 'sourceOutput' | 'data'>,
   viewer: JobFailureViewer,
 ): JobFailureDto | null {
-  if (!viewer.admin) {
-    const owner = (job.data as Record<string, unknown> | null | undefined)?.['userId'];
-    if (typeof owner !== 'string' || owner !== viewer.userId) {
-      return null;
-    }
+  if (!viewer.admin && jobOwnerId(job.data) !== viewer.userId) {
+    return null;
   }
 
   return jobFailure(job);
@@ -73,6 +100,20 @@ export function jobFailureFor(
 function failureIn(output: Record<string, unknown> | null | undefined): JobFailureDto | null {
   if (!output || typeof output !== 'object') {
     return null;
+  }
+
+  // pg-boss writes the failures it decides itself (a job that outran its
+  // expiry or whose heartbeat stopped) as `{ value: { message } }`. The worker
+  // writes `{ message }`. Without this they listed with no error at all.
+  const value = output['value'];
+
+  if (
+    output['message'] === undefined &&
+    value != null &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
+    return failureIn(value as Record<string, unknown>);
   }
 
   const message = typeof output['message'] === 'string' ? output['message'].trim() : '';

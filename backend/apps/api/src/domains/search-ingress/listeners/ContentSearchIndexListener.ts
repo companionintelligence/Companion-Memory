@@ -19,6 +19,8 @@ import { IndexSkipService } from '@ci/domains/search-ingress/services/IndexSkipS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 @Injectable()
 export class ContentSearchIndexListener {
   constructor(
@@ -32,7 +34,7 @@ export class ContentSearchIndexListener {
     this.logger.setContext(ContentSearchIndexListener.name);
   }
 
-  @OnEvent(ContentCreatedEvent, { queue: 'search-index' })
+  @OnEvent(ContentCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexContent(payload: ContentCreatedPayload | ContentUpdatedPayload) {
     this.logger.log('Adding new content to search index', {
       contentId: payload.contentId,
@@ -44,7 +46,7 @@ export class ContentSearchIndexListener {
     await this.upsertContent(payload, { keepExistingEmbedding: true });
   }
 
-  @OnEvent(ContentUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(ContentUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateContent(payload: ContentCreatedPayload | ContentUpdatedPayload) {
     this.logger.log('Updating content in search index', {
       contentId: payload.contentId,
@@ -53,7 +55,7 @@ export class ContentSearchIndexListener {
     await this.upsertContent(payload);
   }
 
-  @OnEvent(ContentRemovedEvent, { queue: 'search-index' })
+  @OnEvent(ContentRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexContent(payload: ContentDeletedPayload) {
     this.logger.log('Removing content in search index', {
       contentId: payload.contentId,

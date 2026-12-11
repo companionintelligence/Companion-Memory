@@ -41,14 +41,28 @@ const DISCARDED = {
 
 const discardRun = vi.fn(async () => DISCARDED);
 
+/** `GET /import/runs/active` with nothing in flight. */
+const IDLE = { active: false, runs: [] };
+const getActiveImports = vi.fn(async (): Promise<{ active: boolean; runs: unknown[] }> => IDLE);
+
+/** A wizard upload whose parse is still going: no push asked for, so it lands on the card. */
+const READING = {
+  id: 'run-3',
+  label: 'chatgpt-export.zip',
+  status: 'running',
+  requestedStages: ['unpack', 'parse', 'media'],
+};
+
 const API = {
   ready: true,
   listUnpushed,
   startPush,
   discardRun,
+  getActiveImports,
 };
 
-vi.mock('../useImportApi', () => ({
+vi.mock('../useImportApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../useImportApi')>()),
   useImportApi: () => API,
 }));
 
@@ -67,6 +81,7 @@ describe('SyncStep', () => {
     vi.clearAllMocks();
     listUnpushed.mockResolvedValue(UNPUSHED);
     discardRun.mockResolvedValue(DISCARDED);
+    getActiveImports.mockResolvedValue(IDLE);
   });
 
   it('totals what is staged across every unpushed run', async () => {
@@ -189,5 +204,70 @@ describe('SyncStep', () => {
     render(<SyncStep onBackToExport={vi.fn()} />);
 
     expect(await screen.findByText(/nothing is waiting to sync/i)).toBeInTheDocument();
+  });
+
+  /**
+   * Finish then Sync a few seconds after "uploaded ✓" lands here while the
+   * upload is still being parsed. The card read the staged list once, so it
+   * said nothing was waiting (and the host's primary read Done) for good, even
+   * though the parse finished seconds later.
+   */
+  describe('an upload still being read', () => {
+    it('waits for it and offers the sync once it is staged', async () => {
+      const onNavState = vi.fn();
+
+      listUnpushed.mockResolvedValueOnce([]).mockResolvedValue([UNPUSHED[0]]);
+      getActiveImports.mockResolvedValueOnce({ active: true, runs: [READING] }).mockResolvedValue(IDLE);
+
+      // Slow enough that the reading state is still up when it is asserted.
+      render(<SyncStep onBackToExport={vi.fn()} onNavState={onNavState} pollIntervalMs={300} />);
+
+      expect(await screen.findByText(/reading chatgpt-export\.zip/i)).toBeInTheDocument();
+      expect(screen.queryByText(/nothing is waiting to sync/i)).not.toBeInTheDocument();
+
+      expect(await screen.findByRole('button', { name: /sync to my memory/i })).toBeInTheDocument();
+      expect(screen.getByText('spotify.zip')).toBeInTheDocument();
+      expect(screen.queryByText(/reading chatgpt-export\.zip/i)).not.toBeInTheDocument();
+      // The host footer's primary follows: Sync, not Done.
+      expect(onNavState).toHaveBeenLastCalledWith(expect.objectContaining({ canSync: true }));
+    });
+
+    it('stops looking once nothing is being read', async () => {
+      listUnpushed.mockResolvedValue([]);
+      getActiveImports.mockResolvedValueOnce({ active: true, runs: [READING] }).mockResolvedValue(IDLE);
+
+      render(<SyncStep onBackToExport={vi.fn()} pollIntervalMs={5} />);
+
+      expect(await screen.findByText(/nothing is waiting to sync/i)).toBeInTheDocument();
+
+      const calls = listUnpushed.mock.calls.length;
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(listUnpushed.mock.calls.length).toBe(calls);
+    });
+
+    it('does not wait for a run that asked for its own push', async () => {
+      listUnpushed.mockResolvedValue([]);
+      getActiveImports.mockResolvedValue({
+        active: true,
+        runs: [{ ...READING, label: 'inbox-folder', requestedStages: ['unpack', 'parse', 'media', 'push'] }],
+      });
+
+      render(<SyncStep onBackToExport={vi.fn()} pollIntervalMs={5} />);
+
+      expect(await screen.findByText(/nothing is waiting to sync/i)).toBeInTheDocument();
+      expect(screen.queryByText(/reading/i)).not.toBeInTheDocument();
+    });
+
+    it('says what is still coming beside what is ready', async () => {
+      listUnpushed.mockResolvedValue([UNPUSHED[0]]);
+      getActiveImports.mockResolvedValue({ active: true, runs: [READING] });
+
+      render(<SyncStep onBackToExport={vi.fn()} pollIntervalMs={60_000} />);
+
+      expect(await screen.findByText(/still reading chatgpt-export\.zip/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /sync to my memory/i })).toBeInTheDocument();
+    });
   });
 });

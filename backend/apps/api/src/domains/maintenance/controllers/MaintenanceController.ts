@@ -217,6 +217,14 @@ const backfillSummariesSchema = z.object({
 
 type BackfillSummariesRequest = z.infer<typeof backfillSummariesSchema>;
 
+/**
+ * How often the backfill-summaries stream writes a `{type:'tick'}` line while
+ * a phase drains. A phase can wait on the model for many minutes without
+ * anything else to report. The appliance gateway closes a response that
+ * stays silent for 300 seconds. Same cadence as the orchestrate stream's ticks.
+ */
+export const SUMMARY_BACKFILL_HEARTBEAT_MS = 10_000;
+
 // Body for POST /api/maintenance/backfill-media-dimensions. All optional: caps
 // how many ORIGINAL image/video files this batch records width/height for.
 const backfillMediaDimensionsSchema = z.object({
@@ -1455,19 +1463,24 @@ export class MaintenanceController {
     };
 
     if (wantsStream(stream, accept)) {
-      return this.streamNdjson<SummaryBackfillResult>(req, res, async (emit) => {
-        if (typeof userId !== 'string') {
-          return empty;
-        }
+      return this.streamNdjson<SummaryBackfillResult>(
+        req,
+        res,
+        async (emit) => {
+          if (typeof userId !== 'string') {
+            return empty;
+          }
 
-        return this.summaryBackfillService.backfill(userId, {
-          startTime: body.startTime,
-          endTime: body.endTime,
-          maxDays: body.maxDays,
-          drainTimeoutMs: body.drainTimeoutMs,
-          onProgress: (partial: SummaryBackfillProgressEvent) => emit({ type: 'progress', ...partial }),
-        });
-      });
+          return this.summaryBackfillService.backfill(userId, {
+            startTime: body.startTime,
+            endTime: body.endTime,
+            maxDays: body.maxDays,
+            drainTimeoutMs: body.drainTimeoutMs,
+            onProgress: (partial: SummaryBackfillProgressEvent) => emit({ type: 'progress', ...partial }),
+          });
+        },
+        { heartbeatMs: SUMMARY_BACKFILL_HEARTBEAT_MS },
+      );
     }
 
     if (typeof userId !== 'string') {
@@ -1699,12 +1712,15 @@ export class MaintenanceController {
    * one JSON line per `emit(...)` call (the per-tick {type:'progress'} frames),
    * then a final {type:'result', ...result} line, then ends the response. Runs
    * the work via `@Res({ passthrough: false })`-style manual writes; the handler
-   * returns `void` so Nest does not also try to serialize a body.
+   * returns `void` so Nest does not also try to serialize a body. With
+   * `heartbeatMs` it also writes a `{type:'tick', at}` line that often until the
+   * result, for work that can go quiet for longer than the gateway waits.
    */
   private async streamNdjson<TResult extends object>(
     req: Request,
     res: Response,
     run: (emit: (line: Record<string, unknown>) => void) => Promise<TResult>,
+    options: { heartbeatMs?: number } = {},
   ): Promise<void> {
     res.writeHead(200, {
       'Content-Type': 'application/x-ndjson',
@@ -1726,12 +1742,19 @@ export class MaintenanceController {
       res.write(`${JSON.stringify(line)}\n`);
     };
 
+    const heartbeat =
+      options.heartbeatMs != null
+        ? setInterval(() => emit({ type: 'tick', at: new Date().toISOString() }), options.heartbeatMs)
+        : undefined;
+    heartbeat?.unref?.();
+
     try {
       const result = await run(emit);
       emit({ type: 'result', ...result });
     } catch (err) {
       emit({ type: 'error', error: streamErrorMessage(err) });
     } finally {
+      clearInterval(heartbeat);
       if (!res.writableEnded) {
         res.end();
       }

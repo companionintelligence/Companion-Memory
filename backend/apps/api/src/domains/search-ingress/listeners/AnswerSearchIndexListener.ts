@@ -17,6 +17,8 @@ import { EmbeddingService } from '@ci/domains/search-ingress/services/EmbeddingS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 @Injectable()
 export class AnswerSearchIndexListener {
   constructor(
@@ -29,7 +31,7 @@ export class AnswerSearchIndexListener {
     this.logger.setContext(AnswerSearchIndexListener.name);
   }
 
-  @OnEvent(AnswerCreatedEvent, { queue: 'search-index' })
+  @OnEvent(AnswerCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexAnswer(payload: AnswerCreatedPayload | AnswerUpdatedPayload) {
     this.logger.log('Adding new answer to search index', {
       answerId: payload.answerId,
@@ -38,7 +40,7 @@ export class AnswerSearchIndexListener {
     await this.upsertAnswer(payload);
   }
 
-  @OnEvent(AnswerUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(AnswerUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateAnswer(payload: AnswerCreatedPayload | AnswerUpdatedPayload) {
     this.logger.log('Updating answer in search index', {
       answerId: payload.answerId,
@@ -47,7 +49,7 @@ export class AnswerSearchIndexListener {
     await this.upsertAnswer(payload);
   }
 
-  @OnEvent(AnswerRemovedEvent, { queue: 'search-index' })
+  @OnEvent(AnswerRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexAnswer(payload: AnswerDeletedPayload) {
     this.logger.log('Removing answer in search index', {
       answerId: payload.answerId,
