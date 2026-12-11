@@ -485,7 +485,7 @@ describe('ToolRegistry', () => {
   });
 
   /**
-   * An MCP server's tools change at runtime, and the provider is refreshed each time one connects,
+   * An MCP server's tools change at runtime. The provider is refreshed each time one connects,
    * fails or reconnects. The refresh used to drop the provider's tools and then wait for the new
    * list, so a call the model had just been offered could land in that wait and get TOOL_NOT_FOUND.
    */

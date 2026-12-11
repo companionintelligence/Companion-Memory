@@ -128,15 +128,15 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
 
   /**
    * Register a tool from a provider. Keyed by the executable name (dots→underscores) so it
-   * matches what the LLM/MCP call back with.
+   * matches what the LLM/MCP call back with. False when the name was taken and the tool skipped.
    */
-  private registerTool(tool: TTool, providerName: string): void {
+  private registerTool(tool: TTool, providerName: string): boolean {
     const name = intentToolName(tool.schema.name);
 
     if (this.tools.has(name)) {
       this.logger.warn(`Tool '${name}' is already registered, skipping`);
 
-      return;
+      return false;
     }
 
     this.tools.set(name, tool);
@@ -148,6 +148,8 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
       provider: providerName,
       category: tool.schema.category,
     });
+
+    return true;
   }
 
   /**
@@ -182,6 +184,8 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
     this.refreshGenerations.set(providerName, generation);
 
     let fresh: TTool[] = [];
+    let readFailed = false;
+    let readError: unknown;
 
     try {
       const schemas = await provider.getAvailableTools();
@@ -189,16 +193,24 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
         .map((schema) => provider.getTool(schema.name))
         .filter((tool): tool is TTool => tool !== undefined);
     } catch (error) {
-      this.logger.error(
-        `Failed to refresh tools from provider: ${providerName}; it offers none until a refresh succeeds`,
-        error as Error,
-      );
+      readFailed = true;
+      readError = error;
     }
 
     if (this.refreshGenerations.get(providerName) !== generation) {
-      this.logger.debug(`Skipped a superseded refresh of provider: ${providerName}`);
+      // Logged here, not where the read failed: a superseded read takes no tools away.
+      this.logger.debug(
+        `Skipped a superseded refresh of provider: ${providerName}${readFailed ? ' (its read failed)' : ''}`,
+      );
 
       return;
+    }
+
+    if (readFailed) {
+      this.logger.error(
+        `Failed to refresh tools from provider: ${providerName}; it offers none until a refresh succeeds`,
+        readError as Error,
+      );
     }
 
     for (const [toolName, ownerName] of Array.from(this.toolToProvider.entries())) {
@@ -208,11 +220,15 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
       }
     }
 
+    let registered = 0;
+
     for (const tool of fresh) {
-      this.registerTool(tool, providerName);
+      if (this.registerTool(tool, providerName)) {
+        registered += 1;
+      }
     }
 
-    this.logger.debug(`Refreshed provider: ${providerName} (${fresh.length} tools)`);
+    this.logger.debug(`Refreshed provider: ${providerName} (${registered} tools)`);
   }
 
   /**
