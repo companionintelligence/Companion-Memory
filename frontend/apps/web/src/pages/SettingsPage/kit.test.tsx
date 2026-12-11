@@ -8,6 +8,7 @@ import {
   SettingsCard,
   SettingsFooter,
   SettingsGroup,
+  SettingsNotice,
   SettingsRow,
   SettingsSection,
   SettingsStatus,
@@ -170,6 +171,40 @@ describe('SettingsStatus', () => {
     );
 
     expect(screen.getByRole('status')).toHaveTextContent('Saved');
+  });
+
+  it('lets an error that quotes an address break anywhere, so it cannot widen the pane', () => {
+    render(
+      <SettingsStatus tone="error">
+        Could not fetch the update feed: error sending request for url
+        (https://dl.ci.computer/memory/v2026.12.5/manifest.json.sig)
+      </SettingsStatus>,
+    );
+
+    expect(screen.getByRole('alert')).toHaveClass('[overflow-wrap:anywhere]');
+  });
+});
+
+describe('SettingsNotice', () => {
+  // jsdom lays nothing out, so this checks the rule that does the wrapping. Without it a failed update's
+  // reason, which ends in the installer's address, ran on under Try again. break-words wasn't enough: it
+  // leaves the address's full width in the column's narrowest size, which the Settings pane grows to.
+  it('wraps a long unbroken run inside its own column, beside its action', () => {
+    const url =
+      'https://dl.ci.computer/memory/v2026.12.5/windows/x64/Companion.Memory_2026.12.5_x64-setup.exe';
+    render(
+      <SettingsNotice
+        tone="error"
+        title="The update didn't install."
+        action={<button type="button">Try again</button>}
+      >
+        <span className="block">{`Download failed: error sending request for url (${url})`}</span>
+      </SettingsNotice>,
+    );
+
+    const column = screen.getByText(/Download failed/).closest('div.flex-1');
+    expect(column).toHaveClass('min-w-0', '[overflow-wrap:anywhere]');
+    expect(column).not.toContainElement(screen.getByRole('button', { name: 'Try again' }));
   });
 });
 

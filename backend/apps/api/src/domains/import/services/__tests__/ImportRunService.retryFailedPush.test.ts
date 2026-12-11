@@ -37,6 +37,7 @@ interface State {
   pushStageId?: string | null;
   pushStatus?: string | null;
   pushRan?: boolean | null;
+  pushStarted?: boolean | null;
   hadPending?: boolean;
 }
 
@@ -274,6 +275,24 @@ describe('ImportRunService.retryFailedPush', () => {
 
     expect(refusal).toBeInstanceOf(ConflictException);
     expect((refusal as Error).message).toMatch(/push stage is cancelled and never ran/);
+    expect((refusal as Error).message).toContain(`/stages/${PUSH_STAGE_ID}/retry`);
+    expect(resets()).toEqual([]);
+    expect(events.send).not.toHaveBeenCalled();
+  });
+
+  it('refuses a push that was cancelled while it ran, without saying it never ran', async () => {
+    // A cancel stops a running push part way. Re-driving it here would undo
+    // that cancel, so it is still refused. The stage retry is the way on.
+    const { service, resets, events } = serviceOver({
+      state: { pushStatus: 'cancelled', pushRan: false, pushStarted: true, hadPending: true },
+      failed: { staged_items: 2 },
+    });
+
+    const refusal = await service.retryFailedPush(ctx, RUN_ID).catch((err: unknown) => err);
+
+    expect(refusal).toBeInstanceOf(ConflictException);
+    expect((refusal as Error).message).toMatch(/push stage was cancelled while it ran/);
+    expect((refusal as Error).message).not.toMatch(/never ran/);
     expect((refusal as Error).message).toContain(`/stages/${PUSH_STAGE_ID}/retry`);
     expect(resets()).toEqual([]);
     expect(events.send).not.toHaveBeenCalled();

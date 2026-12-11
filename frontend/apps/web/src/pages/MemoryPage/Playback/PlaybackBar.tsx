@@ -3,6 +3,7 @@ import { useCallback, useMemo, type KeyboardEvent } from 'react';
 import { Button, Tooltip, cn } from '@ci/shadcn';
 import { AlertTriangle, FastForward, Pause, Play, RotateCcw, Square } from '@ci/shadcn/icons';
 
+import { PLAYBACK_CLEARANCE_VAR } from '@/components/Map/framing';
 import { useMapIsolation } from '@/components/Map/mapIsolation';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
@@ -38,7 +39,7 @@ const SCRUB_STEPS = 1_000;
  * layer's status) sits on `var(--playback-bar-clearance, …)`, so it clears the
  * bar in every state and drops back to its fallback when there is no bar.
  */
-const CLEARANCE_VAR = '--playback-bar-clearance';
+const CLEARANCE_VAR = PLAYBACK_CLEARANCE_VAR;
 
 /**
  * Measured rather than assumed, because the bar's height moves: the provenance

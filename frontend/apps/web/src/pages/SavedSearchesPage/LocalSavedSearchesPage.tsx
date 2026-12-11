@@ -229,6 +229,7 @@ export function LocalSavedSearchesPage() {
             <AlertDialog.Footer>
               <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
               <AlertDialog.Action
+                variant="destructive"
                 onClick={() => {
                   const database = getReplicaDatabase();
                   const target = toDelete;

@@ -38,10 +38,12 @@ function makeListener(
     pulled?: boolean;
     unstoredMedia?: boolean;
     runBelongsTo?: boolean;
+    closedAs?: string | null;
   } = {},
 ) {
   const runs = {
     runBelongsTo: jest.fn(async () => overrides.runBelongsTo ?? true),
+    closedAs: jest.fn(async () => (overrides.closedAs === undefined ? 'completed' : overrides.closedAs)),
     pulledRecords: jest.fn(async () => overrides.pulled ?? true),
     hasUnstoredMedia: jest.fn(async () => overrides.unstoredMedia ?? false),
     getStage: jest.fn(async () =>
@@ -58,6 +60,7 @@ function makeListener(
     failStage: jest.fn(async () => true),
     advance: jest.fn(async () => overrides.next ?? null),
     recordProgress: jest.fn(async () => true),
+    closeCancelledStage: jest.fn(async () => false),
     resumeInterrupted: jest.fn(async () => undefined),
     reclaimOrphanedStages: jest.fn(async () => []),
   };
@@ -295,6 +298,26 @@ describe('ImportStageListener advancing', () => {
     // stage list, because a run whose stages omit `media` is exactly the case
     // that lost the bytes.
     const { listener, scratch } = makeListener({ next: null, pulled: true, unstoredMedia: true });
+
+    await listener.runStage(payload);
+
+    expect(scratch.reclaim).not.toHaveBeenCalled();
+  });
+
+  it('keeps the scratch tree when the run was cancelled just after its last stage completed', async () => {
+    // The cancel landed between the completion and `advance`, so the run
+    // closed `cancelled`. Nothing will push what it staged, and for an inbox
+    // unit the tree is the only copy left.
+    const { listener, scratch, runs } = makeListener({ next: null, closedAs: 'cancelled' });
+
+    await listener.runStage(payload);
+
+    expect(runs.completeStage).toHaveBeenCalled();
+    expect(scratch.reclaim).not.toHaveBeenCalled();
+  });
+
+  it('keeps the scratch tree when a retry reopened the run before the close-out was read', async () => {
+    const { listener, scratch } = makeListener({ next: null, closedAs: null });
 
     await listener.runStage(payload);
 
@@ -660,6 +683,83 @@ describe('ImportStageListener when its stage is taken back', () => {
       expect.anything(),
       undefined,
     );
+  });
+
+  it('stops when its run is cancelled, closes the stage and completes the job', async () => {
+    // `cancel` takes a running stage's claim, so the next fenced write misses
+    // exactly as it does for the reaper. Nobody re-issued this job, though: a
+    // deferred one would sit `active` for the rest of its lease.
+    const { run, release } = gatedRunner();
+    const { listener, runs, scratch } = makeListener({ run, next: null });
+
+    runs.recordProgress.mockResolvedValueOnce(false);
+    runs.closeCancelledStage.mockResolvedValueOnce(true);
+    release();
+
+    await expect(listener.runStage(payload)).resolves.toBe('skipped');
+
+    expect(runs.closeCancelledStage).toHaveBeenCalledWith(payload.stageId);
+    expect(runs.completeStage).not.toHaveBeenCalled();
+    expect(runs.failStage).not.toHaveBeenCalled();
+    expect(runs.advance).not.toHaveBeenCalled();
+    expect(scratch.reclaim).not.toHaveBeenCalled();
+  });
+
+  it('completes the job of a cancelled stage it cannot close, rather than deferring it', async () => {
+    // The run was tried again (a later stage's retry reopens it) before this
+    // worker stopped, so the stage is not closed here. The row still says
+    // running with no claim: a cancel took it and nobody re-issued the job.
+    const { run, release } = gatedRunner();
+    const { listener, runs } = makeListener({ run, next: null });
+    const delivery = { jobId: payload.stageId, done: jest.fn(), fail: jest.fn(), defer: jest.fn() };
+
+    runs.recordProgress.mockResolvedValueOnce(false);
+    runs.getStage
+      .mockResolvedValueOnce({
+        id: payload.stageId,
+        runId: payload.runId,
+        kind: 'unpack',
+        seq: 0,
+        status: 'queued',
+      })
+      .mockResolvedValueOnce({
+        id: payload.stageId,
+        runId: payload.runId,
+        kind: 'unpack',
+        seq: 0,
+        status: 'running',
+        claimToken: null,
+      });
+    release();
+
+    await listener.handleUnpackStage(payload, delivery);
+
+    expect(runs.closeCancelledStage).toHaveBeenCalledWith(payload.stageId);
+    expect(delivery.done).toHaveBeenCalledTimes(1);
+    expect(delivery.defer).not.toHaveBeenCalled();
+    expect(runs.failStage).not.toHaveBeenCalled();
+  });
+
+  it('tells the runner it is stopping once the claim is gone', async () => {
+    // What a runner with several uploads in flight asks before starting the
+    // next one. Whatever it throws on the way out is not the stage's failure.
+    const seen: boolean[] = [];
+    const run = jest.fn(async (context: StageRunContext) => {
+      seen.push(context.stopping?.() ?? false);
+      await context.progress({ processed: 1, total: 2, phase: 'uploading' }).catch(() => undefined);
+      seen.push(context.stopping?.() ?? false);
+
+      throw new Error('the media pass stopped before its next file');
+    });
+    const { listener, runs } = makeListener({ run });
+
+    runs.recordProgress.mockResolvedValueOnce(false);
+    runs.closeCancelledStage.mockResolvedValueOnce(true);
+
+    await expect(listener.runStage(payload)).resolves.toBe('skipped');
+
+    expect(seen).toEqual([false, true]);
+    expect(runs.failStage).not.toHaveBeenCalled();
   });
 
   it('completes the job instead of deferring it when the stage vanished rather than moved', async () => {
