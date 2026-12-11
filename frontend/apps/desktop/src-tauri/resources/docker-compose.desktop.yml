@@ -70,11 +70,15 @@
 # creates the folder before the first `up`. Read-only: nothing in the stack
 # writes it. The folder rather than the file, because the app replaces the file
 # by renaming over it and a single-file bind mount would keep the old inode.
+# CI_DESKTOP_APP_DIR is set only on Windows with Docker Engine inside WSL2:
+# compose turns `./desktop-app` into a `C:\…` path there, which that engine
+# refuses, so the app writes the folder as `/mnt/c/…` instead
+# (stack_manager.rs, host_folder_env).
 services:
   api:
     image: ghcr.io/companionintelligence/companion/api:${CI_SERVER_IMAGE_TAG}
     volumes:
-      - ./desktop-app:/run/ci-desktop-app:ro
+      - ${CI_DESKTOP_APP_DIR:-./desktop-app}:/run/ci-desktop-app:ro
     environment:
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-https://hub.ci.computer}
       APP_BASE_URL: ${APP_BASE_URL:-}

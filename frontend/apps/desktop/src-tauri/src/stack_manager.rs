@@ -332,8 +332,10 @@ fn write_env_file(env_path: &Path, image_tag: &str, import_work_dir: &Path) -> R
     // actual data and generated secrets, so changing it would orphan them.
     // CI_IMPORT_WORK_DIR is written as an absolute path — a packaged binary
     // has no stable CWD for the compose files' own relative defaults to
-    // resolve against. CI_LOCAL_ONLY=true is a privacy default appropriate
-    // for a single-user local desktop app.
+    // resolve against. It is written as this computer spells it; on Windows
+    // each start rewrites it in the form the Docker engine reads (see
+    // point_env_at_engine_folders). CI_LOCAL_ONLY=true is a privacy default
+    // appropriate for a single-user local desktop app.
     //
     // OIDC_ISSUER_URL/APP_BASE_URL make "Sign in with CI-Portal" work at all
     // here — see docker-compose.desktop.yml's own comment on the `api`
@@ -421,6 +423,9 @@ pub fn apply_llm_env_override(paths: &StackPaths, llm_env: &crate::local_model::
     env_line_value("LLM_API_KEY", api_key)?;
     let addition = format!("LLM_API_BASE={api_base}\nLLM_API_KEY={api_key}\n");
     use std::io::Write;
+    // A rewrite that read `.env` before this append would rename its copy over
+    // the file and drop these two lines.
+    let _rewrite = ENV_REWRITE.lock().unwrap_or_else(|p| p.into_inner());
     fs::OpenOptions::new()
         .append(true)
         .open(&env_path)
@@ -443,12 +448,243 @@ pub fn set_env_chat_model(paths: &StackPaths, model: &str) -> Result<(), String>
     if !is_env_safe_model_name(model) {
         return Err(format!("{model:?} is not a model name this app writes to .env"));
     }
+    set_env_lines(paths, &[CHAT_MODEL_KEY], &[(CHAT_MODEL_KEY, model.to_string())]).map(|_| ())
+}
+
+/// One rewrite of `.env` at a time. The chat model and the folder paths are
+/// rewritten from different threads. Each reads the file before it writes it
+/// back. apply_llm_env_override's append must not land in between either.
+static ENV_REWRITE: Mutex<()> = Mutex::new(());
+
+/// Rewrites `.env` so that the keys in `remove` have the lines in `add` and no
+/// others (see with_env_lines; every key in `add` must be in `remove`). Staged
+/// beside it and renamed over it, see set_env_chat_model for why. Leaves the
+/// file alone when that changes nothing. Returns whether it wrote.
+fn set_env_lines(paths: &StackPaths, remove: &[&str], add: &[(&str, String)]) -> Result<bool, String> {
+    for (name, value) in add {
+        env_line_value(name, value)?;
+    }
+    let _rewrite = ENV_REWRITE.lock().unwrap_or_else(|p| p.into_inner());
     let env_path = paths.compose_dir.join(".env");
     let staged = paths.compose_dir.join(".env.next");
     let current = fs::read_to_string(&env_path).map_err(|e| format!("Failed to read {}: {e}", env_path.display()))?;
-    fs::write(&staged, with_chat_model(&current, model))
+    let next = with_env_lines(&current, remove, add);
+    if next == current {
+        return Ok(false);
+    }
+    fs::write(&staged, next)
         .and_then(|()| fs::rename(&staged, &env_path))
-        .map_err(|e| format!("Failed to write {}: {e}", env_path.display()))
+        .map_err(|e| format!("Failed to write {}: {e}", env_path.display()))?;
+
+    Ok(true)
+}
+
+/// `.env` contents without the lines for the keys in `remove` but with one
+/// line for each key in `add`. A key `add` names keeps the place of its first
+/// line, so writing the same values again gives the same file. New keys go
+/// at the end.
+fn with_env_lines(env_contents: &str, remove: &[&str], add: &[(&str, String)]) -> String {
+    let mut placed: Vec<&str> = Vec::new();
+    let mut contents = String::new();
+    for line in env_contents.lines() {
+        let Some((name, _)) = line.split_once('=').filter(|(name, _)| remove.contains(name)) else {
+            contents.push_str(&format!("{line}\n"));
+            continue;
+        };
+        if placed.contains(&name) {
+            continue;
+        }
+        if let Some((name, value)) = add.iter().find(|(key, _)| *key == name) {
+            contents.push_str(&format!("{name}={value}\n"));
+            placed.push(name);
+        }
+    }
+    for (name, value) in add.iter().filter(|(name, _)| !placed.contains(name)) {
+        contents.push_str(&format!("{name}={value}\n"));
+    }
+    contents
+}
+
+/// The Docker engine this app talks to, as far as where it reads folders from.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DockerEngine {
+    /// Docker Desktop. On Windows it shares the drives into its VM and reads a
+    /// Windows path (`C:\Users\…`) as it is.
+    DockerDesktop,
+    /// Docker Engine installed in a WSL2 distro, which Companion Hub sets up on
+    /// a PC without Docker Desktop. It is a Linux daemon: it sees the Windows
+    /// drives only under `/mnt/<drive>` and refuses a Windows path ("invalid
+    /// volume specification").
+    Wsl,
+    /// Anything else: an engine on this computer's own OS or one elsewhere.
+    Other,
+}
+
+/// Which [`DockerEngine`] `docker info` describes. Docker Desktop's own WSL2
+/// backend runs a WSL kernel too, so its name is checked first.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn docker_engine_from_info(operating_system: &str, kernel_version: &str) -> DockerEngine {
+    if operating_system.contains("Docker Desktop") {
+        return DockerEngine::DockerDesktop;
+    }
+    let kernel = kernel_version.to_ascii_lowercase();
+    if kernel.contains("microsoft") || kernel.contains("wsl") {
+        DockerEngine::Wsl
+    } else {
+        DockerEngine::Other
+    }
+}
+
+/// Asks the engine what it is. None when it does not answer.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn docker_engine() -> Option<DockerEngine> {
+    let output = docker_command()
+        .args(["info", "--format", "{{.OperatingSystem}}\t{{.KernelVersion}}"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let said = String::from_utf8_lossy(&output.stdout);
+    // Only the line break is trimmed. A blank first field would take the tab
+    // with it under trim().
+    let (operating_system, kernel_version) = said.trim_end_matches(['\r', '\n']).split_once('\t')?;
+
+    Some(docker_engine_from_info(operating_system, kernel_version))
+}
+
+/// `C:\Users\me\x` as a Linux system in WSL2 reaches it: `/mnt/c/Users/me/x`.
+/// None for a path without a drive letter (a network share), which WSL mounts
+/// nowhere fixed.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn wsl_mount_path(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let mut chars = text.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?.to_ascii_lowercase();
+    if chars.next() != Some(':') {
+        return None;
+    }
+    let rest = chars.as_str().replace('\\', "/");
+    let rest = rest.trim_matches('/');
+
+    Some(if rest.is_empty() { format!("/mnt/{drive}") } else { format!("/mnt/{drive}/{rest}") })
+}
+
+/// The `.env` keys that hand compose a folder on this computer, plus the one
+/// that shows the inbox's folder on the Import page.
+///
+/// CI_IMPORT_WORK_DIR is the api's and worker's import folder. CI_REPO_DIR is
+/// the api's read-only view of Downloads (docker-compose.production.yml
+/// defaults it to `~/Downloads`). CI_DESKTOP_APP_DIR is the presence folder
+/// (docker-compose.desktop.yml defaults it to `./desktop-app`). Compose turns
+/// both defaults into Windows paths on Windows. CI_IMPORT_INBOX_HOST_DIR is
+/// display only and defaults to CI_IMPORT_WORK_DIR's value plus `/inbox`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const HOST_FOLDER_KEYS: [&str; 4] = [
+    "CI_IMPORT_WORK_DIR",
+    "CI_REPO_DIR",
+    "CI_DESKTOP_APP_DIR",
+    "CI_IMPORT_INBOX_HOST_DIR",
+];
+
+/// Where `path` lives on disk: Windows resolves a mapped network drive to its
+/// share (`\\?\UNC\server\share\…`), a `subst` drive and any junction to the
+/// folder behind them. WSL mounts only the local drives, so a folder is handed
+/// over by where it lives, not by the letter it is reached through. A folder
+/// that cannot be resolved (one not made yet) is taken as it is spelled.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn on_disk(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// A path as Explorer shows it, without the `\\?\` (or `\\?\UNC\`) prefix
+/// [`on_disk`] gives it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn as_explorer_shows(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    }
+}
+
+/// The [`HOST_FOLDER_KEYS`] lines for `engine`. A key left out keeps its
+/// compose default. `home` is the user's home folder, where compose finds `~`.
+/// `on_disk` says where a folder lives (the function of that name, or a stand-in
+/// in tests).
+///
+/// Only an engine inside WSL2 needs any of them changed. For every other
+/// engine this is the one line write_env_file writes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn host_folder_env(
+    paths: &StackPaths,
+    engine: DockerEngine,
+    home: Option<&Path>,
+    on_disk: &dyn Fn(&Path) -> PathBuf,
+) -> Result<Vec<(&'static str, String)>, String> {
+    if engine != DockerEngine::Wsl {
+        return Ok(vec![("CI_IMPORT_WORK_DIR", paths.import_work_dir.display().to_string())]);
+    }
+
+    // A folder WSL cannot reach stops the start here. Handed over anyway, the
+    // engine would make an empty folder of that name inside WSL and the stack
+    // would start on it, with imports and the presence file nowhere the person
+    // or this app can see.
+    let in_wsl = |path: &Path| {
+        let lives_at = on_disk(path);
+        wsl_mount_path(&lives_at).ok_or_else(|| {
+            let shown = as_explorer_shows(&lives_at);
+            let place = if shown == path.display().to_string() { String::new() } else { format!(" (it is {shown})") };
+            format!(
+                "Docker runs inside WSL2 here, which cannot reach {}{place}. Companion Memory needs that folder on a local drive.",
+                path.display()
+            )
+        })
+    };
+    let mut lines = vec![
+        ("CI_IMPORT_WORK_DIR", in_wsl(&paths.import_work_dir)?),
+        ("CI_DESKTOP_APP_DIR", in_wsl(&crate::presence::dir(&paths.compose_dir))?),
+        // The folder people drop exports into, as they find it in Explorer.
+        ("CI_IMPORT_INBOX_HOST_DIR", paths.import_work_dir.join("inbox").display().to_string()),
+    ];
+    if let Some(home) = home {
+        lines.push(("CI_REPO_DIR", in_wsl(&home.join("Downloads"))?));
+    }
+
+    Ok(lines)
+}
+
+/// Windows: writes the folders `.env` hands compose in the form the running
+/// engine reads them, before the `up` that mounts them.
+///
+/// Asked on every start rather than once at launch. The engine may not be up
+/// when the app starts (WSL starts it on demand). The person may also switch
+/// between Docker Desktop and an engine inside WSL2. Rewrites only what
+/// changed, so an unchanged engine leaves `.env` and the containers alone.
+#[cfg(target_os = "windows")]
+fn point_env_at_engine_folders(paths: &StackPaths) -> Result<(), String> {
+    // An engine that stopped answering since the availability check: leave
+    // `.env` alone and let compose say what is wrong. On the first start after
+    // launch that is write_env_file's Windows spelling, not the last start's.
+    let Some(engine) = docker_engine() else {
+        return Ok(());
+    };
+    // Where compose looks for `~` on Windows.
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let lines = host_folder_env(paths, engine, home.as_deref(), &on_disk)?;
+
+    if set_env_lines(paths, &HOST_FOLDER_KEYS, &lines)? {
+        let written: Vec<String> = lines.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        append_desktop_log(
+            paths,
+            "start",
+            &format!("Docker engine: {engine:?}. Folders for compose: {}", written.join(", ")),
+        );
+    }
+
+    Ok(())
 }
 
 /// Whether `model` can be written as one `.env` value: a model name as Ollama and the
@@ -486,17 +722,6 @@ fn chat_model_in(env_contents: &str) -> Option<String> {
         .find_map(|line| line.split_once('=').filter(|(name, _)| *name == CHAT_MODEL_KEY))
         .map(|(_, value)| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-/// `.env` contents with LLM_DEFAULT_CHAT_MODEL naming `model`, exactly once.
-fn with_chat_model(env_contents: &str, model: &str) -> String {
-    let mut contents: String = env_contents
-        .lines()
-        .filter(|line| !line.split_once('=').is_some_and(|(name, _)| name == CHAT_MODEL_KEY))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    contents.push_str(&format!("{CHAT_MODEL_KEY}={model}\n"));
-    contents
 }
 
 /// Extra host-tool search dirs Docker Desktop/Docker Engine installers don't
@@ -813,6 +1038,8 @@ fn start_stack_inner(paths: &StackPaths, progress: Option<&ProgressHandle>) -> R
     if let Some(version_error) = compose_version_error() {
         return Err(version_error);
     }
+    #[cfg(target_os = "windows")]
+    point_env_at_engine_folders(paths)?;
 
     if let Some(progress) = progress {
         return start_stack_streaming(paths, progress);
@@ -2516,5 +2743,221 @@ mod tests {
         };
         assert!(apply_llm_env_override(&paths, &injected).is_err());
         assert_eq!(fs::read_to_string(&env_path).unwrap(), before);
+    }
+
+    /// What `docker info` says on the three kinds of engine a Windows PC has.
+    /// Docker Desktop's WSL2 backend reports a WSL kernel as well, so only its
+    /// name tells it apart from Docker Engine installed in a WSL2 distro.
+    #[test]
+    fn docker_info_tells_docker_desktop_from_an_engine_inside_wsl2() {
+        assert_eq!(
+            docker_engine_from_info("Docker Desktop", "6.6.87.2-microsoft-standard-WSL2"),
+            DockerEngine::DockerDesktop
+        );
+        assert_eq!(
+            docker_engine_from_info("Ubuntu 22.04.1 LTS", "6.6.87.2-microsoft-standard-WSL2"),
+            DockerEngine::Wsl
+        );
+        assert_eq!(docker_engine_from_info("Ubuntu 24.04.3 LTS", "6.8.0-88-generic"), DockerEngine::Other);
+    }
+
+    #[test]
+    fn windows_folders_are_given_to_an_engine_inside_wsl2_under_mnt() {
+        let wsl = |path: &str| wsl_mount_path(Path::new(path));
+
+        assert_eq!(
+            wsl(r"C:\Users\me\AppData\Roaming\computer.ci.app.server\import-work").as_deref(),
+            Some("/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server/import-work")
+        );
+        assert_eq!(wsl(r"D:\").as_deref(), Some("/mnt/d"));
+        assert_eq!(wsl(r"E:\Exports\").as_deref(), Some("/mnt/e/Exports"));
+        assert_eq!(wsl(r"\\?\C:\Users\me").as_deref(), Some("/mnt/c/Users/me"));
+        assert_eq!(wsl("C:/Users/me/Downloads").as_deref(), Some("/mnt/c/Users/me/Downloads"));
+        // A network share has no fixed place in WSL.
+        assert_eq!(wsl(r"\\server\share\me"), None);
+        assert_eq!(wsl(r"\\?\UNC\server\share\me"), None);
+        assert_eq!(wsl("/home/me"), None);
+    }
+
+    fn windows_paths() -> StackPaths {
+        windows_paths_in(r"C:\Users\me\AppData\Roaming\computer.ci.app.server")
+    }
+
+    fn windows_paths_in(data_dir: &str) -> StackPaths {
+        let data_dir = PathBuf::from(data_dir);
+        StackPaths {
+            compose_dir: data_dir.join("compose"),
+            logs_dir: data_dir.join("logs"),
+            import_work_dir: data_dir.join("import-work"),
+            data_dir,
+        }
+    }
+
+    /// Stands in for on_disk where the folders are made up: each lives where
+    /// it is spelled.
+    fn as_spelled(path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
+
+    /// Docker Engine inside WSL2 refused the `C:\…` import folder ("invalid
+    /// volume specification"). Compose turns `~/Downloads` and
+    /// `./desktop-app` into `C:\…` paths too. Every folder the stack mounts is
+    /// now handed over as `/mnt/c/…`. The Import page still shows the inbox
+    /// as Explorer has it.
+    #[test]
+    fn an_engine_inside_wsl2_gets_every_mounted_folder_under_mnt() {
+        let paths = windows_paths();
+        let home = PathBuf::from(r"C:\Users\me");
+
+        let lines = host_folder_env(&paths, DockerEngine::Wsl, Some(&home), &as_spelled).unwrap();
+        let mut lines: Vec<(&str, &str)> = lines.iter().map(|(name, value)| (*name, value.as_str())).collect();
+        lines.sort_unstable();
+
+        let data = "/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server";
+        let inbox = r"C:\Users\me\AppData\Roaming\computer.ci.app.server\import-work".to_string()
+            + std::path::MAIN_SEPARATOR_STR
+            + "inbox";
+        assert_eq!(
+            lines,
+            [
+                ("CI_DESKTOP_APP_DIR", format!("{data}/compose/desktop-app").as_str()),
+                ("CI_IMPORT_INBOX_HOST_DIR", inbox.as_str()),
+                ("CI_IMPORT_WORK_DIR", format!("{data}/import-work").as_str()),
+                ("CI_REPO_DIR", "/mnt/c/Users/me/Downloads"),
+            ]
+        );
+        assert!(lines.iter().all(|(name, _)| HOST_FOLDER_KEYS.contains(name)));
+    }
+
+    /// Docker Desktop reads Windows paths itself, so for it nothing changes:
+    /// the one line write_env_file wrote plus the compose defaults for the rest.
+    #[test]
+    fn docker_desktop_keeps_the_folders_as_windows_has_them() {
+        let paths = windows_paths();
+        let home = PathBuf::from(r"C:\Users\me");
+
+        for engine in [DockerEngine::DockerDesktop, DockerEngine::Other] {
+            assert_eq!(
+                host_folder_env(&paths, engine, Some(&home), &as_spelled).unwrap(),
+                [("CI_IMPORT_WORK_DIR", paths.import_work_dir.display().to_string())]
+            );
+        }
+    }
+
+    /// A data folder on a network share cannot be reached from WSL. The start
+    /// says so instead of handing compose a path it will refuse.
+    #[test]
+    fn a_data_folder_wsl_cannot_reach_stops_the_start_with_a_reason() {
+        let data_dir = PathBuf::from(r"\\server\profiles\me\computer.ci.app.server");
+        let paths = StackPaths {
+            compose_dir: data_dir.join("compose"),
+            logs_dir: data_dir.join("logs"),
+            import_work_dir: data_dir.join("import-work"),
+            data_dir,
+        };
+
+        let refused = host_folder_env(&paths, DockerEngine::Wsl, None, &as_spelled).unwrap_err();
+        assert!(refused.contains("WSL2"), "{refused}");
+    }
+
+    /// A mapped network drive has a letter, but WSL does not mount it: the
+    /// engine would have made an empty `/mnt/h/…` inside WSL and started on
+    /// it. The folder is checked where it lives, so the start stops with the
+    /// share named. A `subst` drive is handed over as the folder behind it.
+    #[test]
+    fn a_folder_is_handed_to_wsl_by_where_it_lives_not_by_its_drive_letter() {
+        let lives_at = |path: &Path| {
+            let text = path.to_string_lossy();
+            PathBuf::from(text.replacen(r"H:\", r"\\?\UNC\server\home\me\", 1).replacen(r"S:\", r"\\?\D:\data\", 1))
+        };
+
+        let mapped = windows_paths_in(r"H:\AppData\Roaming\computer.ci.app.server");
+        let refused = host_folder_env(&mapped, DockerEngine::Wsl, None, &lives_at).unwrap_err();
+        assert!(refused.contains(r"H:\AppData\Roaming"), "{refused}");
+        assert!(refused.contains(r"(it is \\server\home\me\AppData\Roaming"), "{refused}");
+        assert!(!refused.contains(r"\\?\"), "{refused}");
+
+        let substituted = windows_paths_in(r"S:\AppData\Roaming\computer.ci.app.server");
+        let lines = host_folder_env(&substituted, DockerEngine::Wsl, None, &lives_at).unwrap();
+        let value = |key: &str| lines.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone());
+        assert_eq!(
+            value("CI_IMPORT_WORK_DIR").as_deref(),
+            Some("/mnt/d/data/AppData/Roaming/computer.ci.app.server/import-work")
+        );
+        // The Import page keeps the inbox as the person reaches it.
+        let inbox = value("CI_IMPORT_INBOX_HOST_DIR").unwrap_or_default();
+        assert!(inbox.starts_with(r"S:\AppData"), "{inbox}");
+    }
+
+    /// A folder that is not there yet (Downloads, on some accounts) is handed
+    /// over as it is spelled rather than stopping the start.
+    #[test]
+    fn a_folder_not_made_yet_lives_where_it_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not-made-yet");
+
+        assert_eq!(on_disk(&missing), missing);
+    }
+
+    /// What Windows gives for a real folder (`\\?\C:\…`, long names) still
+    /// reaches WSL under `/mnt/<drive>`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_real_folder_reaches_wsl_under_mnt() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_wsl = wsl_mount_path(&on_disk(dir.path())).unwrap();
+        let name = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+
+        assert!(in_wsl.starts_with("/mnt/"), "{in_wsl}");
+        assert!(in_wsl.ends_with(&format!("/{name}")), "{in_wsl}");
+    }
+
+    /// The start rewrites `.env` for the engine it finds. Switching to an
+    /// engine inside WSL2 and back leaves the file as write_env_file wrote it.
+    /// A second identical rewrite changes nothing (so the containers are not
+    /// recreated). No other line moves.
+    #[test]
+    fn the_folder_lines_follow_the_engine_and_leave_the_rest_of_env_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = scratch_paths(&dir);
+        fs::create_dir_all(&paths.compose_dir).unwrap();
+        let env_path = paths.compose_dir.join(".env");
+        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir).unwrap();
+        set_env_chat_model(&paths, "qwen3.5:122b").unwrap();
+        let as_written = fs::read_to_string(&env_path).unwrap();
+
+        let in_wsl = [
+            ("CI_IMPORT_WORK_DIR", "/mnt/c/data/import-work".to_string()),
+            ("CI_DESKTOP_APP_DIR", "/mnt/c/data/compose/desktop-app".to_string()),
+            ("CI_REPO_DIR", "/mnt/c/Users/me/Downloads".to_string()),
+        ];
+        assert!(set_env_lines(&paths, &HOST_FOLDER_KEYS, &in_wsl).unwrap());
+        assert!(!set_env_lines(&paths, &HOST_FOLDER_KEYS, &in_wsl).unwrap(), "nothing changed");
+        let for_wsl = fs::read_to_string(&env_path).unwrap();
+        let value = |key: &str| {
+            for_wsl
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .filter(|(name, _)| *name == key)
+                .map(|(_, value)| value.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(value("CI_IMPORT_WORK_DIR"), ["/mnt/c/data/import-work"]);
+        assert_eq!(value("CI_REPO_DIR"), ["/mnt/c/Users/me/Downloads"]);
+        assert_eq!(env_chat_model(&paths).as_deref(), Some("qwen3.5:122b"));
+
+        let as_is = [("CI_IMPORT_WORK_DIR", paths.import_work_dir.display().to_string())];
+        assert!(set_env_lines(&paths, &HOST_FOLDER_KEYS, &as_is).unwrap());
+        assert_eq!(fs::read_to_string(&env_path).unwrap(), as_written);
+        assert!(!set_env_lines(&paths, &HOST_FOLDER_KEYS, &as_is).unwrap());
+    }
+
+    /// The overlay mounts the presence folder from CI_DESKTOP_APP_DIR when the
+    /// app sets it. Everywhere else it mounts `./desktop-app`.
+    #[test]
+    fn the_overlay_takes_the_presence_folder_from_env() {
+        let overlay = include_str!("../resources/docker-compose.desktop.yml");
+
+        assert!(overlay.contains("- ${CI_DESKTOP_APP_DIR:-./desktop-app}:/run/ci-desktop-app:ro"));
     }
 }
