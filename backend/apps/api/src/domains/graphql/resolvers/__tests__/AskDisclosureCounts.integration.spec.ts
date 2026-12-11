@@ -245,9 +245,10 @@ describeWithDatabase(
 
     afterAll(async () => {
       if (dataSource?.isInitialized) {
-        // ci.ask_audit has no foreign key to users or asks (it is built to
-        // outlive both), so its rows go first and by hand. ON DELETE CASCADE
-        // takes the asks, answers, grants and the peer link with the users.
+        // ci.ask_audit is built to outlive both parties: it has no foreign key
+        // to users, and deleting an ask only nulls its ask_id. So its rows go
+        // first and by hand. ON DELETE CASCADE takes the asks, answers, grants
+        // and the peer link with the users.
         await dataSource.query('DELETE FROM ci.ask_audit WHERE responder_user_id = ANY($1)', [
           [owner, otherResponder],
         ]);
