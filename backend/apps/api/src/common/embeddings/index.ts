@@ -3,9 +3,11 @@ import { Module } from '@nestjs/common';
 import { LlmEndpointModule } from '@ci/domains/llm/llm-endpoint.module';
 
 import {
+  EMBED_CHECK_TIMEOUT_MS,
   EMBED_TIMEOUT_MESSAGE,
   EMBED_TIMEOUT_MS,
   EmbeddingGenerationService,
+  type EmbedderCheck,
 } from './services/EmbeddingGenerationService';
 
 @Module({
@@ -15,7 +17,8 @@ import {
 })
 export class EmbeddingModule {}
 
-export { EmbeddingGenerationService, EMBED_TIMEOUT_MS, EMBED_TIMEOUT_MESSAGE };
+export { EmbeddingGenerationService, EMBED_CHECK_TIMEOUT_MS, EMBED_TIMEOUT_MS, EMBED_TIMEOUT_MESSAGE };
+export type { EmbedderCheck };
 export {
   embedSkipReason,
   isEmbeddable,

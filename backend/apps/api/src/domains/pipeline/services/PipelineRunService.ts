@@ -270,6 +270,23 @@ export interface BulkReplayDeadLettersInput extends DeadLetterScope {
   limit?: number;
 }
 
+/**
+ * Whose letters one bulk claim may take and how often their work may already
+ * have been replayed. A person's replay is scoped by {@link DeadLetterScope};
+ * the appliance's own rerun is not scoped to anyone.
+ */
+interface BulkReplayClaim {
+  /** The caller, for the claim's scope and for the log. `null` is the appliance itself. */
+  userId: string | null;
+  includeUnattributed: boolean;
+
+  /** Claim letters whoever they belong to. Only the appliance's own rerun sets it. */
+  allAccounts: boolean;
+
+  /** Only letters whose `replay_count` is below this. `null` for no limit. */
+  maxReplayCount: number | null;
+}
+
 /** Options for {@link PipelineRunService.listRuns}. */
 export interface ListRunsOptions {
   limit?: number;
@@ -1125,7 +1142,7 @@ export class PipelineRunService {
       await this.explainUnclaimableLetter(ctx, letterId, includeUnattributed);
     }
 
-    return this.emitClaimedLetter(ctx, claimed[0]);
+    return this.emitClaimedLetter(ctx.userId, claimed[0]);
   }
 
   /**
@@ -1172,6 +1189,49 @@ export class PipelineRunService {
     ctx: UserServiceContext,
     input: BulkReplayDeadLettersInput,
   ): Promise<DeadLetterBulkReplayResult> {
+    return this.replayBatch(
+      {
+        userId: ctx.userId,
+        includeUnattributed: input.includeUnattributed === true,
+        allAccounts: false,
+        maxReplayCount: null,
+      },
+      input,
+    );
+  }
+
+  /**
+   * The appliance's own replay of named letters, whoever they belong to: the
+   * automatic rerun of search-index dead letters (`SearchIndexDeadLetterRerunCron`)
+   * calls it once the embedding model answers again.
+   *
+   * It is {@link replayDeadLetters} with a different scope, so a letter rerun
+   * on its own is claimed, routed, keyed and released on failure the same way as
+   * one replayed from the Jobs page is. Two things differ. It is not limited
+   * to one account's letters, because the rerun picks them by id after
+   * checking that each one's record and account still exist. And it claims
+   * only letters whose work was replayed fewer than `maxReplayCount` times
+   * (`replay_count`), so the limit holds at the claim even if a letter's count
+   * changed after the rerun picked it.
+   *
+   * No route reaches this: the controller calls {@link replayDeadLetters} with
+   * the signed-in caller's scope.
+   */
+  async replayDeadLettersForAppliance(
+    ids: string[],
+    options: { maxReplayCount: number },
+  ): Promise<DeadLetterBulkReplayResult> {
+    return this.replayBatch(
+      { userId: null, includeUnattributed: true, allAccounts: true, maxReplayCount: options.maxReplayCount },
+      { ids },
+    );
+  }
+
+  /** The claim and emit behind both bulk replays. See {@link replayDeadLetters}. */
+  private async replayBatch(
+    claim: BulkReplayClaim,
+    input: BulkReplayDeadLettersInput,
+  ): Promise<DeadLetterBulkReplayResult> {
     // Duplicates in `ids` would otherwise inflate `requested` and produce a
     // "skipped" entry for an id that WAS replayed, under its own other copy.
     const ids = input.ids == null ? null : [...new Set(input.ids)];
@@ -1199,11 +1259,12 @@ export class PipelineRunService {
       `WITH candidates AS (
          SELECT id
            FROM ci.pipeline_dead_letters
-          WHERE (user_id = $1::uuid OR ($6::boolean AND user_id IS NULL))
+          WHERE ($7::boolean OR user_id = $1::uuid OR ($6::boolean AND user_id IS NULL))
             AND replayed_at IS NULL
             AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
             AND ($3::text IS NULL OR event_name = $3::text)
             AND ($4::timestamptz IS NULL OR failed_at >= $4::timestamptz)
+            AND ($8::int IS NULL OR replay_count < $8::int)
           ORDER BY failed_at, id
           LIMIT $5
             FOR UPDATE SKIP LOCKED
@@ -1216,12 +1277,14 @@ export class PipelineRunService {
       RETURNING d.id, d.queue, d.event_name, d.payload, d.replayed_at)
        SELECT id, queue, event_name, payload, replayed_at FROM claimed`,
       [
-        ctx.userId,
+        claim.userId,
         ids,
         input.eventName ?? null,
         input.failedAfter ?? null,
         limit,
-        input.includeUnattributed === true,
+        claim.includeUnattributed,
+        claim.allAccounts,
+        claim.maxReplayCount,
       ],
     );
 
@@ -1230,7 +1293,7 @@ export class PipelineRunService {
 
     for (const letter of claimed) {
       try {
-        replayed.push(await this.emitClaimedLetter(ctx, letter));
+        replayed.push(await this.emitClaimedLetter(claim.userId, letter));
       } catch (err: unknown) {
         // `emitClaimedLetter` has already released this letter's claim, so it is
         // back on the replay queue and a later call can pick it up once the
@@ -1258,7 +1321,8 @@ export class PipelineRunService {
     const notAttempted = ids == null ? [] : ids.slice(limit);
 
     this.logger.warn('Bulk-replayed pipeline dead letters', {
-      userId: ctx.userId,
+      userId: claim.userId,
+      allAccounts: claim.allAccounts,
       requested: ids?.length ?? null,
       eventName: input.eventName ?? null,
       failedAfter: input.failedAfter ?? null,
@@ -1288,7 +1352,7 @@ export class PipelineRunService {
    * The caller owns the claim statement; this owns everything after it.
    */
   private async emitClaimedLetter(
-    ctx: UserServiceContext,
+    replayedBy: string | null,
     letter: DeadLetterRow,
   ): Promise<DeadLetterReplayResult> {
     const letterId = letter.id;
@@ -1363,7 +1427,8 @@ export class PipelineRunService {
       // listener), which is the case an operator needs to see in the log.
       recordedQueue: letter.queue,
       jobIds,
-      userId: ctx.userId,
+      // Who asked: the signed-in caller (null for the appliance's own rerun).
+      userId: replayedBy,
     });
 
     return {

@@ -82,6 +82,11 @@ export const RECENT_VECTORS_MAX = 256;
 
 export const EMBED_TIMEOUT_MS = 270_000;
 
+/** {@link EMBED_TIMEOUT_MESSAGE} for another deadline, with the same `ETIMEDOUT` token. */
+function embedTimeoutMessage(timeoutMs: number): string {
+  return `Ollama embed timed out after ${timeoutMs}ms (ETIMEDOUT) and the request was aborted`;
+}
+
 /**
  * Message thrown when {@link EMBED_TIMEOUT_MS} fires. THE `ETIMEDOUT` TOKEN IS
  * LOAD-BEARING — do not reword this string without reading the following.
@@ -108,7 +113,21 @@ export const EMBED_TIMEOUT_MS = 270_000;
  * The coupling is fragile and crosses a module boundary; the clean follow-up is
  * to add an explicit 'timed out' pattern to `UNREACHABLE_PATTERNS` and drop it.
  */
-export const EMBED_TIMEOUT_MESSAGE = `Ollama embed timed out after ${EMBED_TIMEOUT_MS}ms (ETIMEDOUT) and the request was aborted`;
+export const EMBED_TIMEOUT_MESSAGE = embedTimeoutMessage(EMBED_TIMEOUT_MS);
+
+/**
+ * How long {@link EmbeddingGenerationService.checkEmbedder} waits for its one
+ * short text. Far below {@link EMBED_TIMEOUT_MS}: the check decides whether to
+ * send work at all. A model that needs minutes for one sentence is not
+ * ready for a backlog. A caller that gets "no" asks again on its next tick.
+ */
+export const EMBED_CHECK_TIMEOUT_MS = 30_000;
+
+/** The text the check embeds: short and the same every time. */
+const EMBED_CHECK_TEXT = 'Is the embedding model answering?';
+
+/** What {@link EmbeddingGenerationService.checkEmbedder} found. */
+export type EmbedderCheck = { ok: true } | { ok: false; reason: string };
 
 /**
  * Generates embedding vectors, batched, on whichever engine serves the embedder.
@@ -296,6 +315,37 @@ export class EmbeddingGenerationService {
     this.target = { key, value };
 
     return value;
+  }
+
+  /**
+   * Does the embedder answer right now? One short text, embedded on the same
+   * target and in the same dialect as indexing ({@link resolveTarget}), with
+   * the request aborted after `timeoutMs`.
+   *
+   * It goes around the coalescing buffer, the remembered vectors and the
+   * concurrency limit on purpose. A remembered vector would answer "yes" from
+   * memory while the model is down. A check queued behind a full batch
+   * would measure the queue rather than the model.
+   *
+   * Quiet like `OllamaService.checkChatModel`: no log line. Every failure,
+   * including one while resolving the target, comes back as a reason rather
+   * than a throw. That check lists the chat backend's models; this one sends
+   * work, because the embedder can run on another engine than chat and a model
+   * that is listed can still fail to load.
+   */
+  async checkEmbedder(timeoutMs: number = EMBED_CHECK_TIMEOUT_MS): Promise<EmbedderCheck> {
+    try {
+      const target = await this.resolveTarget();
+      const [vector] = await this.embedOnce(target, [EMBED_CHECK_TEXT], timeoutMs);
+
+      if (vector == null || vector.length === 0) {
+        return { ok: false, reason: 'the embedder returned an empty vector' };
+      }
+
+      return { ok: true };
+    } catch (err: unknown) {
+      return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   /**
@@ -536,10 +586,14 @@ export class EmbeddingGenerationService {
     }
   }
 
-  /** One request for one batch, bounded by {@link EMBED_TIMEOUT_MS}. */
-  private async embedOnce(target: EmbedTarget, batch: string[]): Promise<number[][]> {
+  /** One request for one batch, bounded by {@link EMBED_TIMEOUT_MS} unless the caller passes a shorter deadline. */
+  private async embedOnce(
+    target: EmbedTarget,
+    batch: string[],
+    timeoutMs: number = EMBED_TIMEOUT_MS,
+  ): Promise<number[][]> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), EMBED_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     let embeddings: number[][] | undefined;
 
@@ -554,7 +608,7 @@ export class EmbeddingGenerationService {
       // row's quarantine budget. Checked on the controller rather than on the
       // error's shape so an abort is never mistaken for an unrelated failure.
       if (controller.signal.aborted) {
-        throw new Error(EMBED_TIMEOUT_MESSAGE, { cause: err });
+        throw new Error(embedTimeoutMessage(timeoutMs), { cause: err });
       }
 
       // Anything else keeps its original message so existing classification

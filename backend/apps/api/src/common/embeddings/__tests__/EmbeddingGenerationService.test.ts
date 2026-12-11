@@ -2,6 +2,7 @@
 import { isUnreachable } from '@ci/domains/pipeline/stages/index/embedVersion';
 
 import {
+  EMBED_CHECK_TIMEOUT_MS,
   EMBED_TIMEOUT_MESSAGE,
   EMBED_TIMEOUT_MS,
   EmbeddingGenerationService,
@@ -767,6 +768,25 @@ describe('EmbeddingGenerationService', () => {
       expect((err.cause as Error).name).toBe('AbortError');
     });
 
+    it('gives a check its own shorter deadline and says so in the reason', async () => {
+      jest.useFakeTimers();
+
+      embedThatOnlyEndsOnAbort();
+      const service = makeService();
+
+      const checked = service.checkEmbedder();
+      await jest.advanceTimersByTimeAsync(0);
+
+      const signal = injectedSignal();
+      await jest.advanceTimersByTimeAsync(EMBED_CHECK_TIMEOUT_MS);
+
+      expect(signal.aborted).toBe(true);
+      await expect(checked).resolves.toEqual({
+        ok: false,
+        reason: `Ollama embed timed out after ${EMBED_CHECK_TIMEOUT_MS}ms (ETIMEDOUT) and the request was aborted`,
+      });
+    });
+
     it('fails every coalesced caller of a timed-out batch', async () => {
       jest.useFakeTimers();
 
@@ -848,6 +868,48 @@ describe('EmbeddingGenerationService', () => {
       // that. Guard the evidence, not a round number.
       const SLOWEST_MEASURED_SUCCESS_MS = 217_000;
       expect(EMBED_TIMEOUT_MS).toBeGreaterThan(SLOWEST_MEASURED_SUCCESS_MS);
+    });
+  });
+
+  describe('checkEmbedder (does the model answer right now)', () => {
+    it('says yes when the embedder returns a vector', async () => {
+      const service = makeService();
+
+      await expect(service.checkEmbedder()).resolves.toEqual({ ok: true });
+      expect(embedMock).toHaveBeenCalledTimes(1);
+      expect(embedMock.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ model: 'nomic-embed-text', input: [expect.any(String)] }),
+      );
+    });
+
+    it('asks the model every time, never answering from remembered vectors', async () => {
+      const service = makeService();
+
+      await service.checkEmbedder();
+      await service.checkEmbedder();
+
+      expect(embedMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('turns a failed call into a reason instead of throwing', async () => {
+      embedMock.mockRejectedValueOnce(new Error('fetch failed'));
+      const service = makeService();
+
+      await expect(service.checkEmbedder()).resolves.toEqual({ ok: false, reason: 'fetch failed' });
+    });
+
+    it('says no when the embedder returns an empty vector', async () => {
+      embedMock.mockResolvedValueOnce({ embeddings: [[]] });
+      const service = makeService();
+
+      await expect(service.checkEmbedder()).resolves.toEqual({
+        ok: false,
+        reason: 'the embedder returned an empty vector',
+      });
+    });
+
+    it('stays well inside the indexing deadline', () => {
+      expect(EMBED_CHECK_TIMEOUT_MS).toBeLessThan(EMBED_TIMEOUT_MS);
     });
   });
 

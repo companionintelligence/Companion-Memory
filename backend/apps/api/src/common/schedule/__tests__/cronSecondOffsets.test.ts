@@ -8,6 +8,7 @@ import { JobMetricsCollector } from '@ci/domains/events/services/JobMetricsColle
 import { FeedQueueCron } from '@ci/domains/intelligence/cron/FeedQueueCron';
 import { MobileSearchDocumentDetailCron } from '@ci/domains/maintenance/cron/MobileSearchDocumentDetailCron';
 import { InitialActionsCron } from '@ci/domains/onboarding/cron/InitialActionsCron';
+import { SearchIndexDeadLetterRerunCron } from '@ci/domains/pipeline/listeners/SearchIndexDeadLetterRerunCron';
 import { AnswerInferenceCron } from '@ci/domains/smart-rotation/cron/AnswerInferenceCron';
 
 /**
@@ -39,8 +40,9 @@ import { AnswerInferenceCron } from '@ci/domains/smart-rotation/cron/AnswerInfer
  * `role: 'worker'`), and 58 by `MobileSearchDocumentDetailCron` (every 10
  * minutes at xx:x7:58, `role: 'worker'` — a subject below, not a pre-existing
  * entry). 7 is claimed by `StoredObjectDeletionSweepCron.sweepOnSchedule`
- * (hourly at xx:41:07, `role: 'worker'`). The next cron to want a second takes
- * an unclaimed odd one (e.g. 2, 12).
+ * (hourly at xx:41:07, `role: 'worker'`). 12 is claimed below by
+ * `SearchIndexDeadLetterRerunCron`. The next cron to want a second takes an
+ * unclaimed odd one (e.g. 2, 14).
  *
  * Not listed, deliberately: `DerivationCron.deriveNightly` (`25 40 4 * * *`)
  * and `OrphanCleanupCron.sweepOnSchedule` (`35 50 2 * * *`) reuse seconds 25
@@ -153,6 +155,11 @@ const SUBJECTS = [
     name: 'MobileSearchDocumentDetailCron.refreshOnSchedule',
     method: MobileSearchDocumentDetailCron.prototype.refreshOnSchedule,
     cadence: '7/10 * * * *',
+  },
+  {
+    name: 'SearchIndexDeadLetterRerunCron.rerunOnSchedule',
+    method: SearchIndexDeadLetterRerunCron.prototype.rerunOnSchedule,
+    cadence: '*/5 * * * *',
   },
 ] as const;
 

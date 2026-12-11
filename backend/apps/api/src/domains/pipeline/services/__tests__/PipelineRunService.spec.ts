@@ -1213,6 +1213,8 @@ describe('PipelineRunService.replayDeadLetters (bulk)', () => {
       failedAfter,
       DEFAULT_DEAD_LETTER_PAGE,
       false,
+      false,
+      null,
     ]);
   });
 
@@ -1221,15 +1223,45 @@ describe('PipelineRunService.replayDeadLetters (bulk)', () => {
 
     await harness.service.replayDeadLetters(CTX, { eventName: 'file.uploaded' });
 
-    expect(harness.statements[0].sql).toContain('(user_id = $1::uuid OR ($6::boolean AND user_id IS NULL))');
+    expect(harness.statements[0].sql).toContain(
+      '($7::boolean OR user_id = $1::uuid OR ($6::boolean AND user_id IS NULL))',
+    );
     expect(harness.statements[0].params[0]).toBe(USER);
     expect(harness.statements[0].params[5]).toBe(false);
+    // Only the appliance's own rerun claims across accounts.
+    expect(harness.statements[0].params[6]).toBe(false);
 
     const admin = makeHarness(() => []);
 
     await admin.service.replayDeadLetters(CTX, { eventName: 'file.uploaded', includeUnattributed: true });
 
     expect(admin.statements[0].params[5]).toBe(true);
+  });
+
+  it('replays named letters for the appliance across accounts, under the replay-count cap', async () => {
+    const payload = { name: 'person.updated', personId: 'p-1' };
+    const harness = makeHarness(() => [claimRow(LETTER_ID, { payload })], ['job-8']);
+
+    const result = await harness.service.replayDeadLettersForAppliance([LETTER_ID, LETTER_ID], {
+      maxReplayCount: 3,
+    });
+
+    expect(harness.statements[0].sql).toContain('($8::int IS NULL OR replay_count < $8::int)');
+    expect(harness.statements[0].params).toEqual([null, [LETTER_ID], null, null, 1, true, true, 3]);
+    // The same send as a person's replay: backfill priority, keyed on the letter.
+    expect(harness.send).toHaveBeenCalledWith('infer.question.answer', payload, {
+      priority: BACKFILL_JOB_PRIORITY,
+      singletonKey: `${DEAD_LETTER_REPLAY_KEY_PREFIX}${LETTER_ID}`,
+    });
+    expect(result.replayed).toHaveLength(1);
+  });
+
+  it("puts no replay-count cap on a person's replay", async () => {
+    const harness = makeHarness(() => []);
+
+    await harness.service.replayDeadLetters(CTX, { ids: [LETTER_ID] });
+
+    expect(harness.statements[0].params[7]).toBeNull();
   });
 
   it('clamps the batch ceiling, because every claimed letter re-emits a verbatim payload', async () => {

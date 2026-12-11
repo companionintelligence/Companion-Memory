@@ -78,6 +78,17 @@ export class PipelineDeadLetterEntity {
    */
   @Column({ type: 'timestamptz', name: 'replayed_at', nullable: true })
   replayedAt!: Date | null;
+
+  /**
+   * Replays of this work that came before this failure. 0 for a job that
+   * failed on its first run; a letter harvested from a replayed job gets the
+   * replayed letter's count plus one (`DeadLetterReaperListener.reap` reads
+   * the replay's singleton key). The automatic search-index rerun leaves a
+   * letter alone once this reaches `SEARCH_INDEX_RERUN_LIMIT`. Migration
+   * 20261211100418.
+   */
+  @Column({ type: 'integer', name: 'replay_count', default: 0 })
+  replayCount!: number;
 }
 
 export type PipelineDeadLetter = Readonly<PipelineDeadLetterEntity>;

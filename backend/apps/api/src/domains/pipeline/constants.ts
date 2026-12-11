@@ -789,6 +789,38 @@ export const DEAD_LETTER_REPLAYED_RETENTION_DAYS = config.queues.replayedDeadLet
  */
 export const DEAD_LETTER_PURGE_BATCH = 500;
 
+/**
+ * Cadence of the automatic rerun of search-index dead letters
+ * (`SearchIndexDeadLetterRerunCron`). Every five minutes at second 12, a
+ * second no other frequent cron holds (see `cronSecondOffsets.test.ts`).
+ *
+ * A search-index job already retries for about an hour before it becomes a
+ * dead letter, so a letter means the model was away longer than that. Five
+ * minutes after the model is back is soon enough. A tick that finds
+ * nothing to rerun costs one indexed query and never calls the model.
+ */
+export const SEARCH_INDEX_RERUN_CRON = '12 */5 * * * *';
+
+/**
+ * How many times the automatic rerun sends the same search-index work again.
+ *
+ * Counted along the replay chain (`ci.pipeline_dead_letters.replay_count`):
+ * a rerun that fails again comes back as a new letter with the count one
+ * higher. A letter at this count stays a dead letter until someone
+ * replays it by hand. Each rerun gets the queue's own hour of retries, so
+ * three of them cover a model that is away for most of an afternoon without
+ * letting one that never recovers loop forever.
+ */
+export const SEARCH_INDEX_RERUN_LIMIT = 3;
+
+/**
+ * Most search-index letters one tick sends again. Reruns ride backfill
+ * priority, but a long outage can leave thousands of letters. Putting
+ * them all back on the queue at once would bury the indexing of new records
+ * behind them. At this rate a backlog drains at 1,200 letters an hour.
+ */
+export const SEARCH_INDEX_RERUN_BATCH = 100;
+
 // ---------------------------------------------------------------------------
 // The nightly enrichment window
 // ---------------------------------------------------------------------------

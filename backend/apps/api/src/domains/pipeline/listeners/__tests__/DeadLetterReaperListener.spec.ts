@@ -15,6 +15,7 @@ import {
   PIPELINE_CONTROL_QUEUE,
 } from '../../constants';
 import { PipelineDeadLetterReapEvent } from '../../events';
+import { DEAD_LETTER_REPLAY_KEY_PREFIX } from '../../services/PipelineRunService';
 import { DeadLetterReaperListener } from '../DeadLetterReaperListener';
 
 /**
@@ -186,8 +187,13 @@ describe('DeadLetterReaperListener', () => {
       // $1 is the queue name and $2 the ceiling. The queue name is duplicated
       // from PGBossEventService's private constant; if these drift the reaper
       // silently harvests nothing forever, which is why it is asserted rather
-      // than assumed.
-      expect(insert.params).toEqual([DEAD_LETTER_QUEUE, DEAD_LETTER_REAP_BATCH]);
+      // than assumed. $3 is the singleton-key prefix a replay sends under, which
+      // the reaper reads to count a replay chain (`replay_count`).
+      expect(insert.params).toEqual([
+        DEAD_LETTER_QUEUE,
+        DEAD_LETTER_REAP_BATCH,
+        DEAD_LETTER_REPLAY_KEY_PREFIX,
+      ]);
     });
 
     it('never deletes, completes or otherwise touches pg-boss’s own copy', async () => {
@@ -261,7 +267,7 @@ describe('DeadLetterReaperListener', () => {
 
       await h.listener.reapOnRequest({ limit: 7 });
 
-      expect(h.inserts()[0].params).toEqual([DEAD_LETTER_QUEUE, 7]);
+      expect(h.inserts()[0].params).toEqual([DEAD_LETTER_QUEUE, 7, DEAD_LETTER_REPLAY_KEY_PREFIX]);
     });
 
     it.each([
@@ -273,7 +279,11 @@ describe('DeadLetterReaperListener', () => {
 
       await h.listener.reapOnRequest(payload);
 
-      expect(h.inserts()[0].params).toEqual([DEAD_LETTER_QUEUE, DEAD_LETTER_REAP_BATCH]);
+      expect(h.inserts()[0].params).toEqual([
+        DEAD_LETTER_QUEUE,
+        DEAD_LETTER_REAP_BATCH,
+        DEAD_LETTER_REPLAY_KEY_PREFIX,
+      ]);
     });
 
     it.each([
@@ -316,7 +326,11 @@ describe('DeadLetterReaperListener', () => {
 
       await h.listener.reapOnSchedule();
 
-      expect(h.inserts()[0].params).toEqual([DEAD_LETTER_QUEUE, DEAD_LETTER_REAP_BATCH]);
+      expect(h.inserts()[0].params).toEqual([
+        DEAD_LETTER_QUEUE,
+        DEAD_LETTER_REAP_BATCH,
+        DEAD_LETTER_REPLAY_KEY_PREFIX,
+      ]);
     });
 
     it('also runs the retention purge — the growth and its bound share one tick', async () => {
