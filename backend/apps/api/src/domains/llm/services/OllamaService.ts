@@ -78,7 +78,8 @@ const FORCED_PROSE_NUDGE =
  * tool registered, where the native engine still parsed a call and the round has to be asked again.
  * Telling the model to ground its answer in results that are not there invites it to make some up.
  */
-const FORCED_PROSE_NUDGE_NO_RESULTS = "Do not call any tools. Answer the user's last message now in plain prose.";
+const FORCED_PROSE_NUDGE_NO_RESULTS =
+  "Do not call any tools. Answer the user's last message now in plain prose.";
 
 /**
  * A round's messages with a closing instruction at the end of the system prompt.

@@ -525,7 +525,11 @@ describe('OllamaService.chatStream forced prose round', () => {
     // "What do you know about Jordan Lee?": two searches, then the instruction as its own system
     // message after the results. The model took it for what the user said ("the user just says:
     // Tool use for this turn is over") and answered about the Statue of Liberty.
-    const { service, driver } = await setup([[toolCallChunk()], [toolCallChunk()], [proseChunk('Nothing found.')]]);
+    const { service, driver } = await setup([
+      [toolCallChunk()],
+      [toolCallChunk()],
+      [proseChunk('Nothing found.')],
+    ]);
     const input = [
       { role: 'system', content: 'You are Companion.' },
       { role: 'user', content: 'What do you know about Jordan Lee?' },
