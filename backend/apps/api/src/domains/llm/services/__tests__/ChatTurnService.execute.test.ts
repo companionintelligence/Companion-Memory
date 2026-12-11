@@ -554,7 +554,7 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
     const { service, broker, messageService, published } = buildToolsService(chatStream, () => 4096);
 
     stop = () => {
-      broker.abort(toolsPayload.threadId);
+      broker.abort(toolsPayload.threadId, 'stopped');
     };
 
     await service.execute(toolsPayload);
