@@ -99,6 +99,23 @@ describe('useActionService — fetching by id', () => {
     expect(result.current[0].loading).toBe(false);
   });
 
+  /**
+   * The API answers an id it holds no action for with an empty 200. Today opens
+   * its window for whatever id a link names, so this has to reach the window as
+   * something to say, not as an action with no title and an open chat box.
+   */
+  it('reports an id the API holds no action for as an error', async () => {
+    mockedFetchJson.mockResolvedValue(undefined);
+
+    const { result } = renderHook(() => useActionService('gone'));
+
+    await waitFor(() => expect(result.current[0].error).toBeInstanceOf(Error));
+
+    expect((result.current[0].error as Error).message).toMatch(/isn't available/);
+    expect(result.current[0].data).toBeNull();
+    expect(result.current[0].loading).toBe(false);
+  });
+
   it('refetch() re-runs the same request on demand', async () => {
     mockedFetchJson.mockResolvedValue(ACTION);
     const { result } = renderHook(() => useActionService('41'));

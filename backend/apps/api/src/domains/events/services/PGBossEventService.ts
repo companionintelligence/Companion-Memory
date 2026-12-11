@@ -17,7 +17,12 @@ import { LoggerService } from '@ci/common/logging';
 import { serves } from '@ci/common/roles';
 import config from '@ci/configuration';
 
-import { DEAD_LETTER_QUEUE, DEFAULT_JOB_PRIORITY } from '../constants';
+import {
+  DEAD_LETTER_QUEUE,
+  DEFAULT_JOB_PRIORITY,
+  IN_PROCESS_JOB_HEARTBEAT_REFRESH_SECONDS,
+  IN_PROCESS_JOB_HEARTBEAT_SECONDS,
+} from '../constants';
 import { EventDefinitionRegistry, EventListenerRegistry } from '../event-registration';
 import { type EventPayloads } from '../event-registry';
 import {
@@ -26,6 +31,7 @@ import {
   perQueueDefaultConcurrency,
   queueWorkerProcesses,
 } from '../jobConcurrency';
+import { runInJobDelivery } from '../jobDelivery';
 import { JobSlotPool } from '../jobSlotPool';
 import { queueInventory } from '../queueInventory';
 import { EventRegistry } from '../registry';
@@ -312,6 +318,34 @@ export class PGBossEventService
 
   private stopTasks: Promise<void>[] = [];
 
+  /**
+   * Queue → ids of the jobs this process has fetched and not yet settled or
+   * handed off (`defer`). These are the jobs whose heartbeat {@link beat}
+   * refreshes: from the fetch, through any wait for a semaphore slot, to the
+   * listener's outcome. A job sent with `heartbeatSeconds` that stops being
+   * refreshed is failed by pg-boss's supervisor and retried, which is how a
+   * job lost with a dead process gets run again within minutes rather than at
+   * its queue's twelve-hour expiry.
+   */
+  private readonly heldJobs = new Map<string, Set<string>>();
+
+  /** The timer behind {@link beat}, set while workers run. */
+  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+
+  /**
+   * Stops the fetch loops the moment the process is told to stop.
+   *
+   * Nest's own shutdown runs every module's `onModuleDestroy` in turn. The
+   * modules ahead of this one (the HTTP drain among them) can take the whole
+   * of Docker's ten-second grace. Until {@link onModuleDestroy} ran, every
+   * loop kept fetching. The jobs it took in that window were the ones the
+   * kill stranded. The jobs already running carry on, beating, until they
+   * finish or the process goes.
+   */
+  private readonly stopFetchingOnSignal = (): void => {
+    this.running = false;
+  };
+
   private readonly backoffWhenFull = 150;
 
   private readonly backoffWhenEmpty = 5000;
@@ -590,6 +624,12 @@ export class PGBossEventService
       }
 
       this.logger.debug(`Initialized ${started} of ${discoveredQueues.size} work queues for this role`);
+
+      if (started > 0) {
+        this.startHeartbeat();
+        process.once('SIGTERM', this.stopFetchingOnSignal);
+        process.once('SIGINT', this.stopFetchingOnSignal);
+      }
     } catch (err: unknown) {
       this.logger.error(
         'Failed to initialize work queue client',
@@ -600,6 +640,8 @@ export class PGBossEventService
 
   async onModuleDestroy() {
     this.shutdownRequested = true;
+    process.removeListener('SIGTERM', this.stopFetchingOnSignal);
+    process.removeListener('SIGINT', this.stopFetchingOnSignal);
 
     try {
       this.logger.debug('Flushing work queues...');
@@ -610,6 +652,10 @@ export class PGBossEventService
     } catch (err: unknown) {
       this.logger.error('Failed to flush work queues', err instanceof Error ? err : new Error(String(err)));
     }
+
+    // After the flush, not before it: the jobs it waits for are still held,
+    // and a held job whose beat stopped would be failed under its own listener.
+    this.stopHeartbeat();
 
     try {
       this.logger.debug('Stopping PgBoss client...');
@@ -814,7 +860,7 @@ export class PGBossEventService
       );
     }
 
-    const jobId = await this.boss.send(queue, data, sendOptions);
+    const jobId = await this.boss.send(queue, data, this.withInProcessHeartbeat(queue, sendOptions));
 
     if (jobId == null) {
       // pg-boss reports a de-duplicated insert by RESOLVING WITH NULL, not by
@@ -909,6 +955,9 @@ export class PGBossEventService
     // send()'s resolvedData ({ ...event, name }) so executeJob + listeners consume
     // it identically.
     const priority = options?.priority ?? DEFAULT_JOB_PRIORITY;
+    const { heartbeatSeconds } = this.withInProcessHeartbeat(queue, {
+      ...(options?.heartbeatSeconds !== undefined ? { heartbeatSeconds: options.heartbeatSeconds } : {}),
+    });
 
     const jobs: JobInsert[] = events.map((event) => ({
       data: { ...event.data, name: event.name },
@@ -921,6 +970,7 @@ export class PGBossEventService
       ...(options?.startAfter !== undefined
         ? { startAfter: options.startAfter as JobInsert['startAfter'] }
         : {}),
+      ...(heartbeatSeconds !== undefined ? { heartbeatSeconds } : {}),
     }));
 
     for (let i = 0; i < jobs.length; i += PGBOSS_INSERT_CHUNK) {
@@ -1394,6 +1444,10 @@ export class PGBossEventService
       }
 
       for (const job of jobs) {
+        this.holdJob(queueName, job.id);
+      }
+
+      for (const job of jobs) {
         // Hold a per-queue slot for the whole job, and a global slot for the work
         // itself — so total in-flight respects both the per-queue and global caps.
         //
@@ -1411,6 +1465,7 @@ export class PGBossEventService
         // unhandled rejection this chain exists to prevent.
         void perQueueSemaphore(() => this.runJob(queueName, job))
           .finally(() => {
+            this.releaseHeldJob(queueName, job.id);
             this.globalSlots.release();
           })
           .catch((err: unknown) => {
@@ -1650,6 +1705,97 @@ export class PGBossEventService
     });
   }
 
+  /**
+   * `sendOptions` with the in-process heartbeat added, when `queue` runs its
+   * jobs to completion in this process and the sender set no heartbeat of its
+   * own. See {@link IN_PROCESS_JOB_HEARTBEAT_SECONDS}. A queue with a listener
+   * that acknowledges by hand is left alone: its jobs may be deferred. Nothing
+   * here beats for a deferred job.
+   */
+  private withInProcessHeartbeat<T extends { heartbeatSeconds?: number }>(queue: string, sendOptions: T): T {
+    if (
+      sendOptions.heartbeatSeconds !== undefined ||
+      !EventListenerRegistry.runsToCompletionInProcess(queue)
+    ) {
+      return sendOptions;
+    }
+
+    return { ...sendOptions, heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS };
+  }
+
+  private holdJob(queue: string, jobId: string): void {
+    let held = this.heldJobs.get(queue);
+
+    if (held == null) {
+      held = new Set();
+      this.heldJobs.set(queue, held);
+    }
+
+    held.add(jobId);
+  }
+
+  private releaseHeldJob(queue: string, jobId: string): void {
+    const held = this.heldJobs.get(queue);
+
+    if (held == null) {
+      return;
+    }
+
+    held.delete(jobId);
+
+    if (held.size === 0) {
+      this.heldJobs.delete(queue);
+    }
+  }
+
+  private startHeartbeat(): void {
+    if (this.heartbeatTimer != null) {
+      return;
+    }
+
+    this.heartbeatTimer = setInterval(() => {
+      void this.beat();
+    }, IN_PROCESS_JOB_HEARTBEAT_REFRESH_SECONDS * 1000);
+    // A beat is bookkeeping for work in flight; it must never be what keeps
+    // the process alive.
+    this.heartbeatTimer.unref?.();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer != null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = undefined;
+    }
+  }
+
+  /**
+   * Refresh `heartbeat_on` on every job this process holds, one statement per
+   * queue. pg-boss touches only rows still `active`, so a job settled between
+   * the snapshot and the statement is left alone. A job sent without a
+   * heartbeat only has a timestamp moved that nothing reads.
+   *
+   * A failed beat is logged and the next one tries again. One missed beat
+   * costs nothing: the window is five refreshes long.
+   */
+  private async beat(): Promise<void> {
+    const snapshot: Array<[string, string[]]> = [...this.heldJobs].map(([queue, ids]) => [queue, [...ids]]);
+
+    for (const [queue, ids] of snapshot) {
+      if (ids.length === 0) {
+        continue;
+      }
+
+      try {
+        await this.boss.touch(queue, ids);
+      } catch (err: unknown) {
+        this.logger.warn(
+          `Could not refresh the heartbeat of ${ids.length} job(s) on queue ${queue}; the next beat will retry`,
+          { error: err instanceof Error ? err.message : String(err) },
+        );
+      }
+    }
+  }
+
   private async flush(): Promise<void> {
     this.running = false;
 
@@ -1770,6 +1916,26 @@ export class PGBossEventService
     return jobs.some((job) => LIVE_JOB_STATES.has(job.state));
   }
 
+  async liveSingletonKeys(queue: string, singletonKeys: readonly string[]): Promise<Set<string>> {
+    if (singletonKeys.length === 0) {
+      return new Set();
+    }
+
+    // One query for the whole set. A caller draining a backfill asks about
+    // every window it still waits on every few seconds. pg-boss can only
+    // look a key up one at a time.
+    const rows = await this.dataSource.query<Array<{ singleton_key: string }>>(
+      `SELECT DISTINCT singleton_key
+         FROM pgboss.job
+        WHERE name = $1
+          AND singleton_key = ANY($2::text[])
+          AND state::text = ANY($3::text[])`,
+      [queue, [...singletonKeys], [...LIVE_JOB_STATES]],
+    );
+
+    return new Set(rows.map((row) => row.singleton_key));
+  }
+
   async touchJob(queue: string, jobId: string): Promise<boolean> {
     // pg-boss touches only an `active` job and `affected` counts the ones it moved.
     const { affected } = await this.boss.touch(queue, jobId);
@@ -1777,7 +1943,17 @@ export class PGBossEventService
     return affected > 0;
   }
 
-  private async executeJob(
+  /**
+   * Run one job's listener inside its `JobDelivery`, so a listener that
+   * holds leases of its own can tell a redelivery from a first run.
+   */
+  private executeJob(queue: string, job: JobWithMetadata<EventData>): Promise<'completed' | 'deferred'> {
+    return runInJobDelivery({ jobId: job.id, queue, retryCount: job.retryCount ?? 0 }, () =>
+      this.emitToListener(queue, job),
+    );
+  }
+
+  private async emitToListener(
     queue: string,
     job: JobWithMetadata<EventData>,
   ): Promise<'completed' | 'deferred'> {

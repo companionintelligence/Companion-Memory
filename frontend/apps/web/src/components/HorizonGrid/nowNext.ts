@@ -3,6 +3,7 @@ import { HOUR_MINUTE, type DateTimeFormatter } from '@/lib/dateTimeFormat';
 import { detectBrowserTimeZone } from '@/lib/timezone';
 
 import { isBrowserCapture } from './scheduleClusters';
+import { spanForDay } from './scheduleGeometry';
 import { eventFallsOnDay } from './scheduleToTimeline';
 import { zonedAddDays, zonedSameDay, zonedStartOfDay } from './zonedClock';
 
@@ -57,6 +58,15 @@ function eventEnd(event: ScheduleEvent): Date {
   return new Date(new Date(event.startTime).getTime() + 30 * 60_000);
 }
 
+/** All-day first, then by start. */
+function byDayOrder(a: ScheduleEvent, b: ScheduleEvent): number {
+  if (a.isAllDay !== b.isAllDay) {
+    return a.isAllDay ? -1 : 1;
+  }
+
+  return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+}
+
 /**
  * Calendar blocks for a local day, oldest first. Browser-capture ticks stay
  * out — they belong in the week grid, not in a three-line "what's next".
@@ -68,13 +78,24 @@ export function eventsOnDay(
 ): ScheduleEvent[] {
   return events
     .filter((event) => eventFallsOnDay(event, day, zone) && !isBrowserCapture(event))
-    .sort((a, b) => {
-      if (a.isAllDay !== b.isAllDay) {
-        return a.isAllDay ? -1 : 1;
-      }
+    .sort(byDayOrder);
+}
 
-      return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
-    });
+/**
+ * Calendar blocks that take up any part of a local day: the ones the day's
+ * grid draws, by the same rule (`spanForDay`).
+ *
+ * {@link eventsOnDay} files an event under the day it starts on. Picking the
+ * card's events with it dropped anything that began the day before, so an
+ * overnight flight, a hotel stay or a night shift vanished from "Now" while
+ * the grid right under the card drew it across the red line.
+ */
+function eventsDuringDay(events: readonly ScheduleEvent[], day: Date, zone: string): ScheduleEvent[] {
+  const dayStart = startOfLocalDay(day, zone);
+
+  return events
+    .filter((event) => !isBrowserCapture(event) && spanForDay(event, dayStart, zone) !== null)
+    .sort(byDayOrder);
 }
 
 /**
@@ -90,7 +111,7 @@ export function pickNowNext(
   limit = 3,
   zone: string = detectBrowserTimeZone(),
 ): NowNextPick {
-  const dayEvents = eventsOnDay(events, day, zone);
+  const dayEvents = eventsDuringDay(events, day, zone);
 
   if (dayEvents.length === 0) {
     return { items: [], remaining: 0, done: false };

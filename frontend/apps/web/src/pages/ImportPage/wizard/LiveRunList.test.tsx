@@ -61,6 +61,43 @@ describe('LiveRunList', () => {
     expect(screen.getByText(/unpack exploded/)).toBeInTheDocument();
   });
 
+  /**
+   * A stage error carries its phase and file, and it used to share the name's
+   * line as unbreakable text: it squeezed the name to nothing and ran off the
+   * page, so with several uploads nobody could tell which one failed.
+   */
+  it('keeps a failed run’s name on its line and gives the error a wrapping line of its own', async () => {
+    const error =
+      'unpack [phase=extracting file=cut.zip] cannot unpack cut.zip: the file is truncated. Upload it again.';
+
+    runsPage.value = [run({ id: 'r-cut', label: 'cut.zip', status: 'failed', error })];
+
+    render(<LiveRunList runIds={['r-cut']} />);
+
+    const name = await screen.findByText('cut.zip');
+    const message = screen.getByText(error);
+
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(name).not.toContainElement(message);
+    expect(message).not.toContainElement(name);
+    expect(message).not.toHaveClass('whitespace-nowrap');
+    expect(message).toHaveClass('break-words');
+    // On the name's own line only the short verdict sits beside it.
+    expect(name.closest('div')).not.toContainElement(message);
+  });
+
+  it('names a run with no label by what it found, or by its id', async () => {
+    runsPage.value = [
+      run({ id: 'r-found', label: null, dataSources: ['spotify'], status: 'completed', records: 3 }),
+      run({ id: 'r-bare', label: null, dataSources: [], status: 'failed', error: 'boom' }),
+    ];
+
+    render(<LiveRunList runIds={['r-found', 'r-bare']} />);
+
+    expect(await screen.findByText('spotify')).toBeInTheDocument();
+    expect(screen.getByText('r-bare')).toBeInTheDocument();
+  });
+
   it('gives a run the list has not answered for the full card, optimistically', () => {
     runsPage.value = [];
 

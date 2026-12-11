@@ -2,7 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Alert, Button, Card } from '@ci/shadcn';
 
-import { useImportApi, type DiscardedRun, type ImportRun, type UnpushedRun } from '../useImportApi';
+import {
+  isRunFinished,
+  useImportApi,
+  type ActiveImportRun,
+  type DiscardedRun,
+  type ImportRun,
+  type UnpushedRun,
+} from '../useImportApi';
 
 import { LiveRunList } from './LiveRunList';
 
@@ -20,6 +27,19 @@ export interface SyncStepProps {
    * effect. It reports upward instead and lets the one owner publish it.
    */
   onNavState?: (state: { canSync: boolean; busy: boolean; sync: () => void }) => void;
+  /** How often to look again while an upload is still being read. */
+  pollIntervalMs?: number;
+}
+
+/**
+ * A run that will land on this card once it finishes: still in flight with no
+ * push asked for. A wizard upload asks for unpack, parse and media only, since
+ * the push is this card's job. An inbox or CLI run that asked for its own push
+ * never comes here. `requestedStages` rather than the stage rows, because Sync
+ * appends `push` to it in the same statement that adds the stage.
+ */
+function willStage(run: ActiveImportRun): boolean {
+  return !isRunFinished(run) && !run.requestedStages.includes('push');
 }
 
 /**
@@ -38,9 +58,19 @@ export interface SyncStepProps {
  * decided against. Discard is that way out, and because it is irreversible it
  * asks in the row rather than firing on the first click.
  */
-export function SyncStep({ onBackToExport, showNav = true, onNavState }: SyncStepProps) {
+export function SyncStep({
+  onBackToExport,
+  showNav = true,
+  onNavState,
+  pollIntervalMs = 2_000,
+}: SyncStepProps) {
   const api = useImportApi();
   const [unpushed, setUnpushed] = useState<UnpushedRun[] | null>(null);
+  /** Uploads still being read, which join `unpushed` when they finish. */
+  const [reading, setReading] = useState<readonly ActiveImportRun[]>([]);
+  /** Set by Sync. From then on the push's own progress is the story: a late poll must not redraw the card. */
+  const syncStarted = useRef(false);
+  const readingRef = useRef(0);
   const [pushed, setPushed] = useState<ImportRun[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,22 +78,70 @@ export function SyncStep({ onBackToExport, showNav = true, onNavState }: SyncSte
   const [confirming, setConfirming] = useState<string | null>(null);
   const [discarded, setDiscarded] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  /**
+   * What is staged and what is still being read. Answers whether to look again.
+   *
+   * The card used to read the staged list once, when the step opened. A person
+   * who clicked through to Sync a few seconds after "uploaded ✓" got there
+   * while the parse was still going: the list was empty, the card said nothing
+   * was waiting and the host's primary read Done. None of that changed when the
+   * parse finished seconds later, so they finished setup with their export
+   * staged and unsaved. While any upload is still being read this keeps
+   * looking, so the run turns up here the moment it is ready.
+   *
+   * The active-imports read is best effort: if it fails, the card is what it
+   * was before, a single look at the staged list.
+   */
+  const load = useCallback(async (): Promise<boolean> => {
     if (!api.ready) {
-      return;
+      return false;
     }
 
     try {
-      setUnpushed(await api.listUnpushed());
+      const [staged, active] = await Promise.all([
+        api.listUnpushed(),
+        api.getActiveImports().catch(() => null),
+      ]);
+
+      if (syncStarted.current) {
+        return false;
+      }
+
+      const stillReading = (active?.runs ?? []).filter(willStage);
+
+      setUnpushed(staged);
+      setReading(stillReading);
+      readingRef.current = stillReading.length;
       setError(null);
+
+      return stillReading.length > 0;
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
+
+      // A blip while something is being read must not end the wait.
+      return readingRef.current > 0;
     }
   }, [api]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const tick = async () => {
+      const again = await load();
+
+      if (again && !cancelled && !syncStarted.current) {
+        timer = window.setTimeout(() => void tick(), pollIntervalMs);
+      }
+    };
+
+    void tick();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [load, pollIntervalMs]);
 
   // A ref so the reported `sync` identity is stable: `handleSync` is redeclared
   // every render, and re-reporting on every render would re-register the host
@@ -77,8 +155,10 @@ export function SyncStep({ onBackToExport, showNav = true, onNavState }: SyncSte
     try {
       const { runs } = await api.startPush();
 
+      syncStarted.current = true;
       setPushed(runs);
       setUnpushed([]);
+      setReading([]);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -112,6 +192,8 @@ export function SyncStep({ onBackToExport, showNav = true, onNavState }: SyncSte
     onNavState?.({ canSync, busy: syncBusy, sync: () => syncRef.current() });
   }, [onNavState, canSync, syncBusy]);
 
+  const readingLabel =
+    reading.length === 1 ? (reading[0].label ?? 'your upload') : `${reading.length} uploads`;
   const pendingItems = (unpushed ?? []).reduce((sum, run) => sum + run.pendingItems, 0);
   const pendingEntities = (unpushed ?? []).reduce((sum, run) => sum + run.pendingEntities, 0);
 
@@ -198,13 +280,30 @@ export function SyncStep({ onBackToExport, showNav = true, onNavState }: SyncSte
             </p>
           )}
 
+          {reading.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {reading.length === 1
+                ? `Still reading ${readingLabel}. It joins this list once it has been read.`
+                : `Still reading ${reading.length} more uploads. They join this list once they have been read.`}
+            </p>
+          )}
+
           <Button onClick={() => void handleSync()} disabled={busy || !api.ready}>
             {busy ? 'Starting…' : 'Sync to my memory'}
           </Button>
         </Card>
       )}
 
-      {unpushed != null && unpushed.length === 0 && pushed == null && (
+      {unpushed != null && unpushed.length === 0 && pushed == null && reading.length > 0 && (
+        <p
+          role="status"
+          className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground"
+        >
+          Reading {readingLabel}… It shows up here, ready to sync, once it has been read.
+        </p>
+      )}
+
+      {unpushed != null && unpushed.length === 0 && pushed == null && reading.length === 0 && (
         <p className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
           Nothing is waiting to sync — upload an export in the previous step first.
         </p>

@@ -11,14 +11,20 @@ import { UserService } from '@ci/domains/user';
 import { RUN_TOKEN_PURPOSE, runTokenMayAuthenticate } from '../runTokenAccess';
 import { JwtPayload } from '../types';
 
+import { AuthService } from './AuthService';
+
 const jwtPayloadSchema = z.object({
   sub: z.string(),
   purpose: z.unknown().optional(),
+  sid: z.string().min(1).optional(),
 });
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(private readonly userService: UserService) {
+  constructor(
+    private readonly userService: UserService,
+    private readonly authService: AuthService,
+  ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
@@ -44,10 +50,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       return null;
     }
 
-    const user = await this.userService.findById({ userId: SYSTEM_USER }, payload.sub);
+    // A token minted for a session ends with it: signing out or a password change elsewhere deletes the
+    // row, and the token stops working then rather than when it expires. A refresh keeps the row, so
+    // this never ends a session that is still signed in. A token with no `sid` has no session to ask.
+    const sessionId = result.data.sid;
+    const [user, sessionLive] = await Promise.all([
+      this.userService.findById({ userId: SYSTEM_USER }, payload.sub),
+      sessionId === undefined ? true : this.authService.isSessionLive(payload.sub, sessionId),
+    ]);
 
     if (
       !user ||
+      !sessionLive ||
       (user.credentialsResetAt &&
         (typeof payload.issuedAtMs !== 'number' ||
           !Number.isFinite(payload.issuedAtMs) ||

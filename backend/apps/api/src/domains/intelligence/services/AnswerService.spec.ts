@@ -1,3 +1,5 @@
+import { NotFoundException } from '@nestjs/common';
+
 import type { ServiceContext, UserServiceContext } from '@ci/common/context';
 import { SYSTEM_USER } from '@ci/common/context';
 
@@ -7,6 +9,13 @@ import { AnswerService } from './AnswerService';
 
 const USER = '00000000-0000-0000-0000-0000000000aa';
 const OTHER_USER = '00000000-0000-0000-0000-0000000000bb';
+
+const Q1 = '00000000-0000-0000-0000-00000000c001';
+const Q2 = '00000000-0000-0000-0000-00000000c002';
+
+/** QuestionService.findByIds as a caller who can see every question it names. */
+const seesEveryQuestion = () =>
+  jest.fn(async (_context: unknown, ids: string[]) => ids.map((id) => ({ id }) as { id: string } | null));
 
 const CONTEXT: UserServiceContext = { userId: USER } as UserServiceContext;
 const OTHER_CONTEXT: ServiceContext = { userId: OTHER_USER } as ServiceContext;
@@ -67,11 +76,13 @@ function makeService() {
   const removeManyFromFeedQueue = jest.fn<Promise<void>, [string, string[]]>(async () => {});
   const recordQuestionAnswered = jest.fn<Promise<void>, [string]>(async () => {});
   const recordManyQuestionsAnswered = jest.fn<Promise<void>, [string[]]>(async () => {});
+  const findQuestionsByIds = seesEveryQuestion();
   const questionService = {
     removeFromFeedQueue,
     removeManyFromFeedQueue,
     recordQuestionAnswered,
     recordManyQuestionsAnswered,
+    findByIds: findQuestionsByIds,
   };
 
   const service = new AnswerService(
@@ -92,6 +103,7 @@ function makeService() {
     removeManyFromFeedQueue,
     recordQuestionAnswered,
     recordManyQuestionsAnswered,
+    findQuestionsByIds,
   };
 }
 
@@ -100,8 +112,8 @@ describe('AnswerService bulk createMany', () => {
     const { service, send, insert, save } = makeService();
 
     const result = await service.createMany(CONTEXT, [
-      { id: 'a1', text: 'yes', question: { id: 'q1' } },
-      { id: 'a2', text: 'no', question: { id: 'q2' } },
+      { id: 'a1', text: 'yes', question: { id: Q1 } },
+      { id: 'a2', text: 'no', question: { id: Q2 } },
     ]);
 
     expect(insert.inserted).toBe(true);
@@ -115,9 +127,9 @@ describe('AnswerService bulk createMany', () => {
     const { service, removeFromFeedQueue, removeManyFromFeedQueue } = makeService();
 
     await service.createMany(CONTEXT, [
-      { id: 'a1', text: 'yes', question: { id: 'q1' } },
-      { id: 'a2', text: 'no', question: { id: 'q2' } },
-      { id: 'a3', text: 'maybe', question: { id: 'q1' } }, // dup question id
+      { id: 'a1', text: 'yes', question: { id: Q1 } },
+      { id: 'a2', text: 'no', question: { id: Q2 } },
+      { id: 'a3', text: 'maybe', question: { id: Q1 } }, // dup question id
     ]);
 
     // One batched DELETE, de-duplicated question ids, and NO per-row calls.
@@ -125,7 +137,7 @@ describe('AnswerService bulk createMany', () => {
     expect(removeManyFromFeedQueue).toHaveBeenCalledTimes(1);
     const [userId, ids] = removeManyFromFeedQueue.mock.calls[0];
     expect(userId).toBe(USER);
-    expect([...ids].sort()).toEqual(['q1', 'q2']);
+    expect([...ids].sort()).toEqual([Q1, Q2]);
   });
 
   it('returns an empty array (and issues no INSERT) for empty input', async () => {
@@ -144,21 +156,21 @@ describe('AnswerService single create still emits', () => {
   it('emits AnswerCreatedEvent and removes the answered question from the feed', async () => {
     const { service, send, removeFromFeedQueue } = makeService();
 
-    await service.create(CONTEXT, { id: 'a1', text: 'yes', question: { id: 'q1' } });
+    await service.create(CONTEXT, { id: 'a1', text: 'yes', question: { id: Q1 } });
 
     expect(send).toHaveBeenCalledTimes(1);
     const [, payload] = send.mock.calls[0];
     expect(payload).toEqual({ answerId: 'a1' });
-    expect(removeFromFeedQueue).toHaveBeenCalledWith(USER, 'q1');
+    expect(removeFromFeedQueue).toHaveBeenCalledWith(USER, Q1);
   });
 
   it('suppresses the event when emitCreated: false is passed (but still cleans the feed)', async () => {
     const { service, send, removeFromFeedQueue } = makeService();
 
-    await service.create(CONTEXT, { id: 'a1', text: 'yes', question: { id: 'q1' } }, { emitCreated: false });
+    await service.create(CONTEXT, { id: 'a1', text: 'yes', question: { id: Q1 } }, { emitCreated: false });
 
     expect(send).not.toHaveBeenCalled();
-    expect(removeFromFeedQueue).toHaveBeenCalledWith(USER, 'q1');
+    expect(removeFromFeedQueue).toHaveBeenCalledWith(USER, Q1);
   });
 });
 
@@ -198,24 +210,24 @@ describe('AnswerService counts the answer against its question', () => {
   it('bumps the answered question exactly once per answer — and twice for two answers', async () => {
     const mocks = makeService();
 
-    await mocks.service.create(CONTEXT, { id: 'a1', text: 'yes', question: { id: 'q1' } });
+    await mocks.service.create(CONTEXT, { id: 'a1', text: 'yes', question: { id: Q1 } });
 
-    expect(mocks.recordQuestionAnswered.mock.calls).toStrictEqual([['q1']]);
-    expect(tally(mocks).get('q1')).toBe(1);
+    expect(mocks.recordQuestionAnswered.mock.calls).toStrictEqual([[Q1]]);
+    expect(tally(mocks).get(Q1)).toBe(1);
 
-    await mocks.service.create(CONTEXT, { id: 'a2', text: 'still yes', question: { id: 'q1' } });
+    await mocks.service.create(CONTEXT, { id: 'a2', text: 'still yes', question: { id: Q1 } });
 
     expect(mocks.recordQuestionAnswered).toHaveBeenCalledTimes(2);
-    expect(tally(mocks).get('q1')).toBe(2);
+    expect(tally(mocks).get(Q1)).toBe(2);
   });
 
   it('bumps on the bulk path too, in ONE batched call that keeps duplicates', async () => {
     const mocks = makeService();
 
     await mocks.service.createMany(CONTEXT, [
-      { id: 'a1', text: 'yes', question: { id: 'q1' } },
-      { id: 'a2', text: 'no', question: { id: 'q2' } },
-      { id: 'a3', text: 'maybe', question: { id: 'q1' } },
+      { id: 'a1', text: 'yes', question: { id: Q1 } },
+      { id: 'a2', text: 'no', question: { id: Q2 } },
+      { id: 'a3', text: 'maybe', question: { id: Q1 } },
     ]);
 
     // One call, not three: the batch is folded into a single UPDATE downstream.
@@ -226,11 +238,11 @@ describe('AnswerService counts the answer against its question', () => {
     // two answers to q1 are two answers.
     const [ids] = mocks.recordManyQuestionsAnswered.mock.calls[0] as [string[]];
     expect(ids).toHaveLength(3);
-    expect([...ids].sort()).toStrictEqual(['q1', 'q1', 'q2']);
+    expect([...ids].sort()).toStrictEqual([Q1, Q1, Q2]);
 
     const counts = tally(mocks);
-    expect(counts.get('q1')).toBe(2);
-    expect(counts.get('q2')).toBe(1);
+    expect(counts.get(Q1)).toBe(2);
+    expect(counts.get(Q2)).toBe(1);
   });
 
   it('bumps even when the created event is suppressed (the import path)', async () => {
@@ -238,12 +250,12 @@ describe('AnswerService counts the answer against its question', () => {
 
     await mocks.service.create(
       CONTEXT,
-      { id: 'a1', text: 'yes', question: { id: 'q1' } },
+      { id: 'a1', text: 'yes', question: { id: Q1 } },
       { emitCreated: false },
     );
 
     expect(mocks.send).not.toHaveBeenCalled();
-    expect(mocks.recordQuestionAnswered).toHaveBeenCalledWith('q1');
+    expect(mocks.recordQuestionAnswered).toHaveBeenCalledWith(Q1);
   });
 
   it('does not bump for an empty bulk batch', async () => {
@@ -340,6 +352,8 @@ function makeServiceWithStore(rows: AnswerEntity[]) {
     removeManyFromFeedQueue: jest.fn(),
     recordQuestionAnswered: jest.fn(),
     recordManyQuestionsAnswered: jest.fn(),
+    recordAnswerRemoved: jest.fn(),
+    findByIds: seesEveryQuestion(),
   };
 
   const service = new AnswerService(
@@ -351,10 +365,10 @@ function makeServiceWithStore(rows: AnswerEntity[]) {
     questionService as any,
   );
 
-  return { service, findOne, find, delete: deleteFn, save, send };
+  return { service, findOne, find, delete: deleteFn, save, send, questionService };
 }
 
-function makeAnswer(id: string, userId: string, questionId = 'q1'): AnswerEntity {
+function makeAnswer(id: string, userId: string, questionId = Q1): AnswerEntity {
   return Object.assign(new AnswerEntity(), {
     id,
     answer: `answer-${id}`,
@@ -449,7 +463,7 @@ describe('AnswerService.create — inferred provenance', () => {
     await service.create(CONTEXT, {
       id: 'a1',
       text: 'Tea.',
-      question: { id: 'q1' },
+      question: { id: Q1 },
       answerSource: 'inferred',
       answerMethod: 'inferred',
       answerConfidence: 0.72,
@@ -485,7 +499,7 @@ describe('AnswerService.create — inferred provenance', () => {
     await service.create(CONTEXT, {
       id: 'a1',
       text: 'Tea.',
-      question: { id: 'q1' },
+      question: { id: Q1 },
       answerSource: 'inferred',
       answerMethod: 'inferred',
       answerConfidence: 0.72,
@@ -511,7 +525,7 @@ describe('AnswerService.create — the method of a typed answer', () => {
   it('records a typed answer as the user’s when no method is given', async () => {
     const { service, save } = makeService();
 
-    await service.create(CONTEXT, { id: 'a1', text: 'Thai', question: { id: 'q1' } });
+    await service.create(CONTEXT, { id: 'a1', text: 'Thai', question: { id: Q1 } });
 
     expect(savedBy(save).answerMethod).toBe('user');
   });
@@ -522,7 +536,7 @@ describe('AnswerService.create — the method of a typed answer', () => {
     await service.create(CONTEXT, {
       id: 'a1',
       text: 'Thai',
-      question: { id: 'q1' },
+      question: { id: Q1 },
       answerSource: 'user_input',
     });
 
@@ -537,7 +551,7 @@ describe('AnswerService.create — the method of a typed answer', () => {
       await service.create(CONTEXT, {
         id: 'a1',
         text: 'Thai',
-        question: { id: 'q1' },
+        question: { id: Q1 },
         answerSource: 'user_input',
         answerMethod,
       });
@@ -551,7 +565,7 @@ describe('AnswerService.create — the method of a typed answer', () => {
     async (answerSource) => {
       const { service, save } = makeService();
 
-      await service.create(CONTEXT, { id: 'a1', text: 'Thai', question: { id: 'q1' }, answerSource });
+      await service.create(CONTEXT, { id: 'a1', text: 'Thai', question: { id: Q1 }, answerSource });
 
       expect(savedBy(save).answerMethod).toBeUndefined();
     },
@@ -560,7 +574,7 @@ describe('AnswerService.create — the method of a typed answer', () => {
   it('agrees with an edit: the same typed words read the same before and after being corrected', async () => {
     const { service, save } = makeService();
 
-    await service.create(CONTEXT, { id: 'a1', text: 'Thai', question: { id: 'q1' } });
+    await service.create(CONTEXT, { id: 'a1', text: 'Thai', question: { id: Q1 } });
     const created = savedBy(save);
     // Read now: the edit below rewrites this very object.
     const methodWhenCreated = created.answerMethod;
@@ -575,8 +589,8 @@ describe('AnswerService.create — the method of a typed answer', () => {
     const { service, insert } = makeService();
 
     await service.createMany(CONTEXT, [
-      { id: 'a1', text: 'yes', question: { id: 'q1' } },
-      { id: 'a2', text: 'no', question: { id: 'q2' }, answerMethod: 'survey' },
+      { id: 'a1', text: 'yes', question: { id: Q1 } },
+      { id: 'a2', text: 'no', question: { id: Q2 }, answerMethod: 'survey' },
     ]);
 
     expect((insert.values as AnswerEntity[]).map((row) => row.answerMethod)).toEqual(['user', 'survey']);
@@ -632,17 +646,17 @@ describe('AnswerService tenancy scoping (SYSTEM_USER-conditional idiom)', () => 
 
   describe('findByQuestionId', () => {
     it('finds the caller-owned answer to a question', async () => {
-      const { service } = makeServiceWithStore([makeAnswer('a1', USER, 'q1')]);
+      const { service } = makeServiceWithStore([makeAnswer('a1', USER, Q1)]);
 
-      const result = await service.findByQuestionId(CONTEXT, 'q1');
+      const result = await service.findByQuestionId(CONTEXT, Q1);
 
       expect(result?.id).toBe('a1');
     });
 
     it("does not leak another user's answer to the same question", async () => {
-      const { service } = makeServiceWithStore([makeAnswer('a1', OTHER_USER, 'q1')]);
+      const { service } = makeServiceWithStore([makeAnswer('a1', OTHER_USER, Q1)]);
 
-      const result = await service.findByQuestionId(CONTEXT, 'q1');
+      const result = await service.findByQuestionId(CONTEXT, Q1);
 
       expect(result).toBeNull();
     });
@@ -698,5 +712,79 @@ describe('AnswerService tenancy scoping (SYSTEM_USER-conditional idiom)', () => 
       expect(result).toBe(false);
       expect(deleteFn).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('AnswerService only takes answers to a question the caller can see', () => {
+  it('refuses an answer to a question the caller cannot see, and stores and counts nothing', async () => {
+    const mocks = makeService();
+    mocks.findQuestionsByIds.mockResolvedValue([null]);
+
+    await expect(mocks.service.create(CONTEXT, { text: 'yes', question: { id: Q1 } })).rejects.toThrow(
+      NotFoundException,
+    );
+
+    expect(mocks.findQuestionsByIds).toHaveBeenCalledWith(CONTEXT, [Q1]);
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.recordQuestionAnswered).not.toHaveBeenCalled();
+    expect(mocks.removeFromFeedQueue).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('gives an id that is not a uuid the same refusal, without looking it up', async () => {
+    const mocks = makeService();
+
+    await expect(
+      mocks.service.create(CONTEXT, { text: 'yes', question: { id: 'cXVlc3Rpb246MQ==' } }),
+    ).rejects.toThrow('was not found, so the answer was refused');
+
+    expect(mocks.findQuestionsByIds).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('refuses a whole batch when one of its questions cannot be seen', async () => {
+    const mocks = makeService();
+    mocks.findQuestionsByIds.mockResolvedValue([{ id: Q1 }, null]);
+
+    await expect(
+      mocks.service.createMany(CONTEXT, [
+        { text: 'yes', question: { id: Q1 } },
+        { text: 'no', question: { id: Q2 } },
+        { text: 'maybe', question: { id: Q1 } },
+      ]),
+    ).rejects.toThrow(NotFoundException);
+
+    // Each question looked up once.
+    expect(mocks.findQuestionsByIds).toHaveBeenCalledWith(CONTEXT, [Q1, Q2]);
+    expect(mocks.insert.inserted).toBe(false);
+    expect(mocks.recordManyQuestionsAnswered).not.toHaveBeenCalled();
+  });
+});
+
+describe('AnswerService.remove takes the answer off its question', () => {
+  it("lowers the question's count when the answer is deleted", async () => {
+    const { service, questionService } = makeServiceWithStore([makeAnswer('a1', USER, Q2)]);
+
+    await expect(service.remove(CONTEXT, 'a1')).resolves.toBe(true);
+
+    expect(questionService.recordAnswerRemoved).toHaveBeenCalledTimes(1);
+    expect(questionService.recordAnswerRemoved).toHaveBeenCalledWith(Q2);
+  });
+
+  it('leaves the count alone when another remove deleted the row first', async () => {
+    const { service, questionService, delete: deleteFn } = makeServiceWithStore([makeAnswer('a1', USER)]);
+    deleteFn.mockResolvedValue({ affected: 0 });
+
+    await service.remove(CONTEXT, 'a1');
+
+    expect(questionService.recordAnswerRemoved).not.toHaveBeenCalled();
+  });
+
+  it("leaves the count alone for another account's answer it did not delete", async () => {
+    const { service, questionService } = makeServiceWithStore([makeAnswer('a1', USER)]);
+
+    await expect(service.remove(OTHER_CONTEXT, 'a1')).resolves.toBe(false);
+
+    expect(questionService.recordAnswerRemoved).not.toHaveBeenCalled();
   });
 });

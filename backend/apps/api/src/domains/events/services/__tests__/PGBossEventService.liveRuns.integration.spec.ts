@@ -104,7 +104,7 @@ describeWithDatabase(`PGBossEventService live runs on pg-boss 12 (${availability
       retryDelay: 300,
     });
 
-    service = new PGBossEventService(new EventEmitter2(), logger, {} as never);
+    service = new PGBossEventService(new EventEmitter2(), logger, scratch.dataSource);
     (service as unknown as { boss: PgBoss }).boss = boss;
   });
 
@@ -170,5 +170,27 @@ describeWithDatabase(`PGBossEventService live runs on pg-boss 12 (${availability
     expect((await stateOf(quiet)).state).toBe('retry');
     await service.completeJob(QUEUE, quiet, { ok: true }, { includeQueued: true });
     expect((await stateOf(quiet)).state).toBe('completed');
+  });
+
+  it('names the keys that still have a job waiting or running and drops each one as it finishes', async () => {
+    const someone = uuidv7();
+    const key = (hour: string) => `fn:hourly_summary:${someone}:2026-12-07T${hour}`;
+
+    await expect(service.liveSingletonKeys(QUEUE, [])).resolves.toEqual(new Set());
+
+    const running = await sendRun(someone, key('08'));
+    expect(await start()).toBe(running);
+    const finished = await sendRun(someone, key('09'));
+    expect(await start()).toBe(finished);
+    await boss.complete(QUEUE, finished);
+    await sendRun(someone, key('10'));
+
+    // `11` was never sent.
+    const all = [key('08'), key('09'), key('10'), key('11')];
+    await expect(service.liveSingletonKeys(QUEUE, all)).resolves.toEqual(new Set([key('08'), key('10')]));
+    await expect(service.liveSingletonKeys('some-other-queue', all)).resolves.toEqual(new Set());
+
+    await boss.complete(QUEUE, running);
+    await expect(service.liveSingletonKeys(QUEUE, all)).resolves.toEqual(new Set([key('10')]));
   });
 });

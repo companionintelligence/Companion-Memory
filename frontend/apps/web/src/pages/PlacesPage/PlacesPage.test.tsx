@@ -349,6 +349,25 @@ describe('PlacesPage', () => {
   });
 
   /**
+   * EmptyState is an absolute overlay centred on its nearest positioned ancestor. With none in the
+   * All places column that was the page body, which the Needs review card fills, so "No places
+   * found" was drawn across a candidate's tag box.
+   */
+  it('keeps "No places found" in a box of its own under All places', async () => {
+    renderPlaces([
+      placesMock({ totalCount: 0, edges: [] }),
+      knownPlacesMock({ knownPlaceCandidates: [candidate({ locationId: null, label: 'Unknown place' })] }),
+      noDuplicatesMock(),
+    ]);
+
+    const overlay = (await screen.findByText('No places found')).closest('.absolute');
+    const box = overlay?.parentElement;
+
+    expect(box).toHaveClass('relative');
+    expect(box?.parentElement?.firstElementChild).toHaveTextContent('All places');
+  });
+
+  /**
    * The error branch used to reuse the same confident EmptyState the genuine
    * "No places found" branch renders — a fetch failure read identically to
    * "you have none", with no way to retry. It must render the shared
