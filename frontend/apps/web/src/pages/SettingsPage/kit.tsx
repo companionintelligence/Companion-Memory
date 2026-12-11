@@ -534,7 +534,7 @@ export function SettingsLoading({ children = 'Loading…' }: { children?: ReactN
  * The keyboard pattern of a radio group: one tab stop (the checked option, or the first one
  * that can be chosen), and the arrow keys move the choice to the next or previous option.
  */
-function useRadioKeys<T extends string>(
+export function useRadioKeys<T extends string>(
   options: ReadonlyArray<{ value: T; disabled?: boolean }>,
   value: T,
   onChange: (value: T) => void,
