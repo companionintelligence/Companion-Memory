@@ -10,6 +10,7 @@ import { FeatureService } from '@ci/common/feature';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { parserAuthHeaders, sidecarAuthHeaders } from '@ci/common/sidecar/sidecarAuth';
 import config from '@ci/configuration';
+import { JOB_OWNER_SQL } from '@ci/domains/events';
 import { FileService } from '@ci/domains/files';
 import { OllamaService } from '@ci/domains/llm';
 
@@ -241,6 +242,9 @@ export class HealthController {
         // waiting job counts once it is 15 minutes past `start_after`, and an
         // active one once it has run for two hours. A large import can
         // legitimately run that long: this is a prompt to look, never a limit.
+        // The jobs counted are the caller's by the Jobs page's rule (`userId`,
+        // else `ownerId`). The answer, chat and graph jobs name their account
+        // `ownerId`. Reading `userId` alone counted none of them.
         const [row] = await this.dataSource.query(
           `SELECT
           count(*) FILTER (WHERE state = 'created')::int AS waiting,
@@ -251,7 +255,7 @@ export class HealthController {
               OR (state = 'active' AND started_on < now() - interval '2 hours')
           )::int AS delayed,
           max(completed_on) FILTER (WHERE state = 'completed') AS "lastCompletedAt"
-          FROM pgboss.job WHERE data->>'userId' = $1`,
+          FROM pgboss.job job WHERE ${JOB_OWNER_SQL} = $1`,
           [userId],
         );
 

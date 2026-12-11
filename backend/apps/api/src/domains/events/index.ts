@@ -110,3 +110,6 @@ export { currentJobDelivery, runInJobDelivery, type JobDelivery } from './jobDel
 // must not reach into `events/queueInventory` directly (no-cross-domain-internals).
 export { queueInventory, type QueueInventoryEntry } from './queueInventory';
 export { YieldGateRegistry, type YieldGate } from './yieldGates';
+// The rule for which account a job belongs to, in SQL. System status counts a
+// caller's jobs by it and must agree with the Jobs page.
+export { JOB_OWNER_SQL } from './services/JobMonitorService';
