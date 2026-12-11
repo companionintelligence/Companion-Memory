@@ -17,12 +17,20 @@ export class EventListenerRegistry {
   // state: it MUST stay in lockstep with `listeners` (see clear()).
   private static queuesByEvent = new Map<string, Set<string>>();
 
+  // Queues with at least one listener that acknowledges its jobs by hand
+  // (`@OnEvent({ autoAcknowledge: false })`). Such a listener may `defer`,
+  // leaving the job `active` while something outside this process finishes
+  // it, so the worker loop cannot vouch for that job's liveness. See
+  // `runsToCompletionInProcess`.
+  private static selfAcknowledgingQueues = new Set<string>();
+
   static register(
     eventName: string,
     className: string,
     methodName: string,
     queue: string = DEFAULT_QUEUE,
     queueOptions?: QueueOptions,
+    acknowledgesItself = false,
   ) {
     const key = `${eventName}:${queue}`;
     const existing = this.listeners.get(key);
@@ -77,6 +85,10 @@ export class EventListenerRegistry {
       this.queueOptions.set(queue, merged);
     }
 
+    if (acknowledgesItself) {
+      this.selfAcknowledgingQueues.add(queue);
+    }
+
     let queues = this.queuesByEvent.get(eventName);
 
     if (!queues) {
@@ -93,6 +105,19 @@ export class EventListenerRegistry {
 
   static getQueueOptions(queue: string): QueueOptions | undefined {
     return this.queueOptions.get(queue);
+  }
+
+  /**
+   * Whether every job on `queue` is settled by the process that fetched it,
+   * before its listener returns: true when all its listeners are
+   * auto-acknowledged. Only such a job can carry the in-process heartbeat
+   * (`IN_PROCESS_JOB_HEARTBEAT_SECONDS`), because the worker loop beats for a
+   * job only while it holds it. A listener that acknowledges by hand may
+   * defer. A deferred job's liveness is whatever finishes it out of band
+   * (a sidecar's own heartbeat, the import reaper), not this process.
+   */
+  static runsToCompletionInProcess(queue: string): boolean {
+    return !this.selfAcknowledgingQueues.has(queue);
   }
 
   /**
@@ -123,6 +148,7 @@ export class EventListenerRegistry {
     // would make a cleared registry still route events to queues whose listeners
     // no longer exist — the exact drift this index risks introducing.
     this.queuesByEvent.clear();
+    this.selfAcknowledgingQueues.clear();
   }
 }
 

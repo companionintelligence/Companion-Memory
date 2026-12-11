@@ -52,6 +52,29 @@ describe('sanitizeMessageHtml', () => {
     expect(sanitizeMessageHtml(html)).toBe('<a>x</a>');
   });
 
+  // The link-scheme test ran on every attribute, so "2" was read as a link target and dropped.
+  it('keeps the cells that span columns and rows', () => {
+    const table =
+      '<table><tbody><tr><td rowspan="2">Mon</td><td>Run</td><td>Swim</td></tr>' +
+      '<tr><td colspan="2">Sun: rest</td></tr></tbody></table>';
+
+    expect(sanitizeMessageHtml(table)).toBe(table);
+
+    const { container } = render(<>{renderMessageHtml(table)}</>);
+    const cells = container.querySelectorAll('td');
+
+    expect(cells[0].rowSpan).toBe(2);
+    expect(cells[3].colSpan).toBe(2);
+  });
+
+  it('still drops a javascript: link target next to a spanning cell', () => {
+    expect(
+      sanitizeMessageHtml(
+        '<table><tbody><tr><td colspan="2"><a href="javascript:alert(1)">x</a></td></tr></tbody></table>',
+      ),
+    ).toBe('<table><tbody><tr><td colspan="2"><a>x</a></td></tr></tbody></table>');
+  });
+
   it('keeps web, mail and phone links', () => {
     expect(sanitizeMessageHtml('<a href="https://example.com/a">a</a>')).toBe(
       '<a href="https://example.com/a">a</a>',

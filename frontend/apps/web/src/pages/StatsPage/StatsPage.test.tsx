@@ -177,6 +177,21 @@ describe('StatsPage', () => {
     expect(screen.queryByText(/No messages, payments, or posts/)).not.toBeInTheDocument();
   });
 
+  it('says a short range has no likes rather than telling you to import them', () => {
+    // Likes imported long ago are still imported. Outside All time an empty
+    // social series means "none in this range", like every other chart here.
+    h.data = emptyStats;
+    h.loading = false;
+    h.error = null;
+
+    renderWithProviders(<StatsPage />);
+    expect(screen.getByText(/No likes imported yet/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: '30 days' }));
+    expect(screen.getByText('No likes, posts or comments in this range.')).toBeInTheDocument();
+    expect(screen.queryByText(/No likes imported yet/)).not.toBeInTheDocument();
+  });
+
   it('keeps quiet when the window holds only future calendar entries', () => {
     // `time` alone is not evidence the window has activity in it — a scheduled
     // meeting is not something that happened — but a channel row is.

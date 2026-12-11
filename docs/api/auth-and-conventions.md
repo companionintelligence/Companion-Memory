@@ -51,6 +51,8 @@ The web app authenticates with **two separate JWTs**, each with a distinct job. 
 
 The **JWT passport strategy reads only the `Authorization: Bearer` header** — `ExtractJwt.fromAuthHeaderAsBearerToken()` (`domains/auth/services/JwtStrategy.ts:21`). The httpOnly session cookie is **never** copied into an `Authorization` header. The session cookie's *sole* runtime role is to mint fresh access tokens at `/authenticate/refresh` and to end the session at `/authenticate/logout`.
 
+An access token minted for a session carries the session's id as `sid`, and `JwtStrategy` looks that row up on each request (`AuthService.isSessionLive`). Once a sign-out, a password change on another device or an account recovery deletes the row, the token is refused even though it has not expired. A refresh keeps the row, so the tokens of a browser that is still signed in keep working. A token minted with no session (the native code exchange) is good until it expires.
+
 #### Cookie attributes
 
 Both cookies are set through `domains/auth/utils/authCookies.ts`, the single source of truth for their attributes — login, signup, and the OIDC callback all call the same helpers rather than repeating the option blocks:

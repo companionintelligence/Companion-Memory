@@ -275,13 +275,14 @@ interface ObservationLinkFields {
 /**
  * What a sighting links to, for {@link refuseForeignLinks}: the links an import of the account's
  * export checks. The keys on `event_id`, `place_entity_id` and the two resolution columns only
- * ask that the row exists, and the file and content columns have none.
+ * ask that the row exists, and the file and content columns have none. A file can be purged while
+ * the sighting that names it stays, so `file_id` may name no file at all.
  */
 function observationLinks(rows: readonly ObservationLinkFields[]): OwnedLink[] {
   return [
     { field: 'content_id', ...OWNED_TABLES.content, ids: rows.map((row) => row.contentId) },
     { field: 'crop_content_id', ...OWNED_TABLES.content, ids: rows.map((row) => row.cropContentId) },
-    { field: 'file_id', ...OWNED_TABLES.files, ids: rows.map((row) => row.fileId) },
+    { field: 'file_id', ...OWNED_TABLES.files, ids: rows.map((row) => row.fileId), unknownIdsPass: true },
     { field: 'event_id', ...OWNED_TABLES.events, ids: rows.map((row) => row.eventId) },
     { field: 'place_entity_id', ...OWNED_TABLES.entities, ids: rows.map((row) => row.placeEntityId) },
     { field: 'resolved_object_id', ...OWNED_TABLES.objects, ids: rows.map((row) => row.resolvedObjectId) },

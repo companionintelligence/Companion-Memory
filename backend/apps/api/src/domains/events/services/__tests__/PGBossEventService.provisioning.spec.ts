@@ -294,6 +294,29 @@ describe('PGBossEventService queue provisioning', () => {
     });
   });
 
+  // A queue that has to outlast an outage (search-index) declares a longer
+  // retry window. The cap on the backoff has to reach pg-boss in both calls,
+  // or the waits keep doubling past it on an appliance that already had the queue.
+  it("writes a queue's own retry window, its cap included, through both calls", async () => {
+    EventListenerRegistry.register('fixture.patient', 'PatientListener', 'handlePatient', 'fixture-patient', {
+      retryLimit: 10,
+      retryDelay: 30,
+      retryDelayMax: 600,
+    });
+
+    const { createQueueCalls, updateQueueCalls } = await boot();
+
+    for (const calls of [createQueueCalls, updateQueueCalls]) {
+      expect(optionsFor(calls, 'fixture-patient')).toMatchObject({
+        retryLimit: 10,
+        retryDelay: 30,
+        retryDelayMax: 600,
+        retryBackoff: true,
+      });
+      expect(optionsFor(calls, 'fixture-plain')).not.toHaveProperty('retryDelayMax');
+    }
+  });
+
   it('keeps the retry policy and dead-letter routing it already wrote', async () => {
     const { createQueueCalls } = await boot();
 
