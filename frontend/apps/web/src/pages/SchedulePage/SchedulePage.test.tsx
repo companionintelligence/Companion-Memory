@@ -1057,6 +1057,21 @@ describe('SchedulePage — dragging a planned block moves its task too', () => {
     expect(h.reschedule).not.toHaveBeenCalled();
     expect(placeOnDay).not.toHaveBeenCalled();
   });
+
+  /**
+   * The first chip of a repeating event is the stored row the whole series
+   * hangs on, not an expanded occurrence, so it carries no `seriesMasterId`.
+   * Moving it rewrote the series' start and every later occurrence followed.
+   */
+  it('refuses to move the stored first occurrence of a repeating event', async () => {
+    setSchedule({ events: [event({ isRecurring: true })] });
+
+    renderWithProviders(<SchedulePage />);
+    fireEvent.click(screen.getByText('stub-move'));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Recurring occurrences can't be moved yet."));
+    expect(h.reschedule).not.toHaveBeenCalled();
+  });
 });
 
 /**

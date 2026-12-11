@@ -27,7 +27,7 @@ import {
   sourceOf,
 } from '@/lib/activityPalette';
 import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
-import { EVENT_DRAG_TYPE, parseEventDrag } from '@/lib/scheduleDrag';
+import { EVENT_DRAG_TYPE, canMoveEvent, parseEventDrag } from '@/lib/scheduleDrag';
 import { detectBrowserTimeZone } from '@/lib/timezone';
 
 import { EventPeek } from './EventPeek';
@@ -208,6 +208,7 @@ function ClusterBlock({
   const color = lead ? eventColor(lead, colorMode) : 'var(--activity-none)';
   const count = item.spans.length;
   const label = `${count} overlapping activities`;
+  const movable = onMoveEvent ? item.spans.filter(({ event }) => canMoveEvent(event)) : [];
 
   return (
     <EventPeek
@@ -232,10 +233,10 @@ function ClusterBlock({
       // member the only way to reschedule anything in a busy hour was to widen
       // the window until the cluster broke apart.
       actions={
-        onMoveEvent
+        onMoveEvent && movable.length > 0
           ? (close) => (
               <div className="space-y-2">
-                {item.spans.map(({ event }) => (
+                {movable.map(({ event }) => (
                   <MoveEventForm
                     key={event.id}
                     event={event}
@@ -422,9 +423,8 @@ function TimedBlock({
   const { event, leftPct, widthPct, continuesFrom, continuesTo } = item.span;
   const color = eventColor(event, colorMode);
   const url = eventUrl(event);
-  // An expanded recurring occurrence backs no row, so there is nothing to
-  // reschedule: offering the drag would only ever end in a snap-back.
-  const movable = Boolean(onMoveEvent) && !event.seriesMasterId;
+  // A chip of a repeating event is not offered a move: see `canMoveEvent`.
+  const movable = Boolean(onMoveEvent) && canMoveEvent(event);
   const short = widthPct < (45 / MINUTES_PER_DAY) * 100;
   const fmt = useDateTimeFormat();
   const label = blockLabel(event, colorMode, zone, fmt);
@@ -532,8 +532,8 @@ function AllDayChip({
   const url = eventUrl(event);
   const fmt = useDateTimeFormat();
   const label = blockLabel(event, colorMode, zone, fmt);
-  // See TimedBlock: an expanded occurrence has no row to move.
-  const movable = Boolean(onMoveEvent) && !event.seriesMasterId;
+  // See TimedBlock: a chip of a repeating event has no move of its own.
+  const movable = Boolean(onMoveEvent) && canMoveEvent(event);
 
   return (
     <EventPeek
