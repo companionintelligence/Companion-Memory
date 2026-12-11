@@ -172,7 +172,10 @@ export function checkGatedWorkflowsInvariant(rootDir) {
       .filter((line) => !line.trimStart().startsWith('#'))
       .join('\n');
 
-    if (!selfTriggerLine.test(uncommentedLines)) continue;
+    if (!selfTriggerLine.test(uncommentedLines)) {
+      continue;
+    }
+
     if (!FREE_SELF_TRIGGERED_WORKFLOWS.has(file)) {
       problems.push(
         `.github/workflows/${file} has an active self-trigger (pull_request/push/schedule), ` +
@@ -181,6 +184,7 @@ export function checkGatedWorkflowsInvariant(rootDir) {
       );
       continue;
     }
+
     const runners = [...content.matchAll(/^[ \t]+runs-on:[ \t]*(\S+)[ \t]*$/gm)].map((m) => m[1]);
     const billable = runners.filter((label) => !STANDARD_RUNNER.test(label));
     if (runners.length === 0 || billable.length > 0) {
