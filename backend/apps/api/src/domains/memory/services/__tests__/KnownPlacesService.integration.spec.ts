@@ -642,6 +642,32 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
     });
   });
 
+  // updateKnownPlace refuses another account's Location now, but a relationship written before it
+  // did can still end at one. Its point belongs to that account.
+  it("gives no point for a known place whose Location is another account's", async () => {
+    const theirsId = uuidv7();
+    await dataSource.query(
+      `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+       VALUES ($1, 'Location', 'Their flat', '{}'::jsonb, $2,
+               ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)`,
+      [theirsId, strangerId, ELSEWHERE.lng, ELSEWHERE.lat],
+    );
+    await dataSource.query(
+      `INSERT INTO ci.relationships
+         (from_entity_id, to_entity_id, relationship_type, strength, properties, owner_user_id,
+          from_entity_type, to_entity_type)
+       SELECT u.entity_id, $2, 'VISITED', 0.5, '{"kind": "other"}'::jsonb, u.id, 'Person', 'Location'
+         FROM ci.users u
+        WHERE u.id = $1 AND u.entity_id IS NOT NULL`,
+      [ownerId, theirsId],
+    );
+
+    const legacy = (await service.getKnownPlaces(owner)).find((known) => known.locationId === theirsId);
+
+    expect(legacy).toBeDefined();
+    expect(legacy?.coordinates).toBeNull();
+  });
+
   /**
    * `enrich.estimate_location` copies the nearest GPS fix or located event
    * within 24 h onto an event that has no location. On the reference corpus,

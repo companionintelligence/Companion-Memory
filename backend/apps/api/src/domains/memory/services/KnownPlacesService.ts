@@ -302,6 +302,16 @@ interface KnownPlaceRow {
   location_lng: number | string | null;
 }
 
+/**
+ * The known place's Location point, for the queries that read {@link KnownPlaceRow} (`e` is the
+ * Location, `u` the caller). Only a Location the caller owns gives its point: a relationship from
+ * before `updateKnownPlace` checked ownership can end at another account's place, and its spot is
+ * not the caller's to see.
+ */
+const OWN_LOCATION_POINT_SQL = `
+         CASE WHEN e.owner_user_id = u.id THEN ST_Y(e.location_point::geometry) END AS location_lat,
+         CASE WHEN e.owner_user_id = u.id THEN ST_X(e.location_point::geometry) END AS location_lng`;
+
 // ── Measured presence (ci.position) ──────────────────────────────────────────
 // The rule is documented where it is applied: the signal and its cost bound on
 // KnownPlacesService.readMeasuredPresence, the Home pick on assignPrimaryKinds.
@@ -728,8 +738,7 @@ export class KnownPlacesService {
          r.properties        AS properties,
          e.entity_id         AS location_id,
          e.name              AS name,
-         ST_Y(e.location_point::geometry) AS location_lat,
-         ST_X(e.location_point::geometry) AS location_lng
+         ${OWN_LOCATION_POINT_SQL}
        FROM ci.relationships r
        JOIN ci.users u    ON u.entity_id = r.from_entity_id AND u.id = $1
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'
@@ -1076,7 +1085,7 @@ export class KnownPlacesService {
          r.relationship_id AS id, r.relationship_type AS relationship_type, r.strength AS strength,
          r.start_date AS start_date, r.end_date AS end_date, r.properties AS properties,
          e.entity_id AS location_id, e.name AS name,
-         ST_Y(e.location_point::geometry) AS location_lat, ST_X(e.location_point::geometry) AS location_lng
+         ${OWN_LOCATION_POINT_SQL}
        FROM ci.relationships r
        JOIN ci.users u    ON u.entity_id = r.from_entity_id AND u.id = $1
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'
