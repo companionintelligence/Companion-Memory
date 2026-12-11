@@ -137,12 +137,17 @@ fn configured_minimum(config: &tauri::Config, label: &str) -> (Option<f64>, Opti
 /// without the shadow, so the content keeps the minimum the config names, as it does on macOS
 /// and Windows.
 ///
-/// GTK objects belong to the main thread, which is where `setup` runs.
+/// `configured` names the window in tauri.conf.json whose minimum applies: the window's
+/// own label for the main window, "main" for a Memory window, which takes the main
+/// window's config under a label of its own.
+///
+/// GTK objects belong to the main thread, which is where `setup` and the new-window
+/// handler run.
 #[cfg(target_os = "linux")]
-fn hold_minimum_content_size(window: &tauri::WebviewWindow, config: &tauri::Config) {
+fn hold_minimum_content_size(window: &tauri::WebviewWindow, config: &tauri::Config, configured: &str) {
     use gtk::prelude::WidgetExt;
 
-    let (width, height) = configured_minimum(config, window.label());
+    let (width, height) = configured_minimum(config, configured);
     if width.is_none() && height.is_none() {
         return;
     }
@@ -189,13 +194,14 @@ fn deliver_cold_start_deep_link(app: &tauri::AppHandle) {
 /// the UI invites the user to open and paste into a bug report — so everything
 /// from the first `?` on is dropped. What survives is enough to confirm which
 /// URL was involved (`companion://auth/callback`, `.../api/authenticate/oidc`),
-/// which is the whole reason the line exists.
+/// which is the whole reason the line exists. A fragment goes too, from the
+/// first `#`: CI Portal's sign-in hands its tokens over in one.
 ///
 /// Split out of its callers so the redaction is pinned by a test: it is one
 /// `.split()` away from logging a live credential, and nothing else in this
 /// file would notice if it went missing.
 fn redacted_url_log_label(url: &str) -> &str {
-    url.split('?').next().unwrap_or(url)
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 /// Where the `log::` bridge and the panic hook append, once the data dir is known.
@@ -514,7 +520,7 @@ fn main() {
             let paths_for_events = paths_for_log.clone();
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "linux")]
-                hold_minimum_content_size(&window, app.config());
+                hold_minimum_content_size(&window, app.config(), "main");
 
                 let hide_target = window.clone();
                 let event_paths = paths_for_events.clone();
@@ -851,7 +857,8 @@ fn window_builder<'a>(
 enum NewWindowTarget {
     /// One of Memory's own pages: a Memory window ([`open_memory_window`]).
     Memory,
-    /// Any other http(s) address: the default browser ([`open_new_window_outside`]).
+    /// Any other http(s) address: the default browser ([`open_new_window_outside`]). A
+    /// file Memory signs as a download goes there too.
     Browser,
     /// Anything else (`mailto:`, `tel:`, `about:blank`): nowhere.
     Refused,
@@ -861,17 +868,39 @@ enum NewWindowTarget {
 /// compared on the parsed address. So `http://localhost:8642`, another port, https,
 /// `127.0.0.1.example.com` and `127.0.0.1:8642@example.com` (whose host is example.com)
 /// are all somewhere else. An address carrying a user name or password is too: Memory
-/// never links to one.
+/// never links to one. A file Memory signs as a download ([`is_signed_download`]) shows
+/// no page, so it goes to the browser as it did before Memory windows.
 fn new_window_target(url: &tauri::Url, memory: &tauri::Url) -> NewWindowTarget {
     if !is_openable_external_url(url.as_str()) {
         return NewWindowTarget::Refused;
     }
 
-    if url.origin() == memory.origin() && url.username().is_empty() && url.password().is_none() {
+    if url.origin() == memory.origin()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !is_signed_download(url)
+    {
         NewWindowTarget::Memory
     } else {
         NewWindowTarget::Browser
     }
+}
+
+/// A signed `/static/` file that Memory serves as a download. The API signs every file a
+/// browser shouldn't show inline with an `attachment` disposition
+/// (domains/files/services/downloadResponse.ts), which the link carries in its query. In
+/// a Memory window such a file would leave the window blank. On Linux it stays blank for
+/// good while WebKitGTK saves the file with nothing on screen. Elsewhere it stays blank
+/// until the download catchers ([`hand_download_to_the_browser`]) close it again.
+fn is_signed_download(url: &tauri::Url) -> bool {
+    url.path().starts_with("/static/")
+        && url.query_pairs().any(|(name, value)| {
+            name.eq_ignore_ascii_case("response-content-disposition")
+                && value
+                    .trim_start()
+                    .get(.."attachment".len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case("attachment"))
+        })
 }
 
 /// A link that asks for a new window: `target="_blank"`, a Ctrl or Shift click or
@@ -883,8 +912,9 @@ fn new_window_target(url: &tauri::Url, memory: &tauri::Url) -> NewWindowTarget {
 /// refused. Clicks only get here because the opener plugin's click script is off (see
 /// its registration in `main`).
 ///
-/// Runs on the main thread, after WebView2's own callback has returned (wry posts it),
-/// so a window can be built here.
+/// Runs on the main thread, so a window can be built here. On Windows that is after
+/// WebView2's own callback has returned (wry posts it). On macOS and Linux it runs inside
+/// the webview's callback, which builds a window there as Tauri's own example does.
 fn open_new_window(app: &tauri::AppHandle, url: &tauri::Url) {
     let memory = tauri::Url::parse(&gateway_url()).expect("the gateway address parses");
 
@@ -903,22 +933,41 @@ const MEMORY_WINDOW_LABEL_PREFIX: &str = "memory-";
 static MEMORY_WINDOWS_OPENED: AtomicU32 = AtomicU32::new(0);
 
 /// A Memory window: the main window's size and title under its own label, showing `url`.
-/// Not centred, so it doesn't land exactly on top of the main window. It uses the same
-/// WebView2 profile as every window of this app, so the page has the main window's
-/// cookies and storage. A Companion account sign-in lives in the keychain instead, which
+/// Not centred, so it doesn't land exactly on top of the main window. It opens at
+/// `position` when one is given ([`beside_the_main_window`]). It uses the same WebView2
+/// profile as every window of this app, so the page has the main window's cookies and
+/// storage. A Companion account sign-in lives in the keychain instead, which
 /// capabilities/memory-window.json lets the page reach as the main window's page does.
 fn memory_window_config(
     main: &tauri::utils::config::WindowConfig,
     label: String,
     url: tauri::Url,
+    position: Option<(f64, f64)>,
 ) -> tauri::utils::config::WindowConfig {
     tauri::utils::config::WindowConfig {
         label,
         create: true,
         url: tauri::WebviewUrl::External(url),
         center: false,
+        x: position.map(|(x, _)| x),
+        y: position.map(|(_, y)| y),
         ..main.clone()
     }
+}
+
+/// Where a Memory window opens on macOS: a little below and right of the main window.
+/// tao centres a window that names no position there, so a Memory window, the main
+/// window's size, would cover it exactly. Windows cascades a new window by itself and
+/// Linux leaves it to the window manager, so neither asks for this.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn beside_the_main_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
+    const OFFSET: f64 = 32.0;
+
+    let main = app.get_webview_window("main")?;
+    let scale = main.scale_factor().ok()?;
+    let position = main.outer_position().ok()?.to_logical::<f64>(scale);
+
+    Some((position.x + OFFSET, position.y + OFFSET))
 }
 
 /// Opens one of Memory's own pages in a new Memory window. In the main window a file's
@@ -930,10 +979,15 @@ fn open_memory_window(app: &tauri::AppHandle, url: &tauri::Url) {
         return;
     };
     let number = MEMORY_WINDOWS_OPENED.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(target_os = "macos")]
+    let position = beside_the_main_window(app);
+    #[cfg(not(target_os = "macos"))]
+    let position = None;
     let config = memory_window_config(
         &main_window_config(app),
         format!("{MEMORY_WINDOW_LABEL_PREFIX}{number}"),
         url.clone(),
+        position,
     );
     let label = redacted_url_log_label(url.as_str());
     let shown = Arc::new(ShowedAPage::default());
@@ -953,6 +1007,9 @@ fn open_memory_window(app: &tauri::AppHandle, url: &tauri::Url) {
 
     match built {
         Ok(window) => {
+            // The main window's minimum: GNOME would otherwise let this one shrink below it.
+            #[cfg(target_os = "linux")]
+            hold_minimum_content_size(&window, app.config(), "main");
             #[cfg(windows)]
             catch_blank_window_downloads(app, &window, shown, paths.clone());
             #[cfg(not(windows))]
@@ -1007,8 +1064,10 @@ impl ShowedAPage {
 ///   download bar. A window without a handler doesn't download at all.
 /// - Linux: nowhere. WebKitGTK takes download handlers on the context every window
 ///   shares. Tauri's then cancels every download in the app once the window that set it
-///   has closed. A file's Open there leaves a blank window. WebKitGTK saves the file to
-///   Downloads as it does from the main window.
+///   has closed. A file Memory signs as a download never opens a window
+///   ([`is_signed_download`]). Any other address that turns out to be one (a type
+///   WebKitGTK can't show) leaves a blank window. WebKitGTK saves the file to Downloads
+///   as it does from the main window.
 ///
 /// Runs on the main thread inside the webview's callback, so the window is closed from
 /// another thread, after the callback has returned.
@@ -1063,6 +1122,7 @@ fn catch_blank_window_downloads(
     let handle = app.clone();
     let target = window.as_ref().window();
     let log_paths = paths.clone();
+    let download_log_paths = paths.clone();
     let reached = window.with_webview(move |platform| {
         let handler = DownloadStartingEventHandler::create(Box::new(move |_webview, args| {
             let Some(args) = args else {
@@ -1072,16 +1132,28 @@ fn catch_blank_window_downloads(
                 return Ok(());
             }
 
-            let mut uri = PWSTR::null();
-            // SAFETY: WebView2 COM calls on the main thread, inside WebView2's own callback,
-            // on the args it handed over. take_pwstr frees the string Uri allocated.
-            let url = unsafe {
-                args.DownloadOperation()?.Uri(&mut uri)?;
-                let url = take_pwstr(uri);
-                args.SetCancel(true)?;
-                url
+            // A failure here leaves the download to WebView2 and the window blank, so it
+            // is logged: WebView2 drops what the handler returns.
+            let cancelled = || -> windows_core::Result<String> {
+                let mut uri = PWSTR::null();
+                // SAFETY: WebView2 COM calls on the main thread, inside WebView2's own
+                // callback, on the args it handed over. take_pwstr frees the string Uri
+                // allocated.
+                unsafe {
+                    args.DownloadOperation()?.Uri(&mut uri)?;
+                    let url = take_pwstr(uri);
+                    args.SetCancel(true)?;
+                    Ok(url)
+                }
             };
-            hand_download_to_the_browser(&handle, target.clone(), &url);
+            match cancelled() {
+                Ok(url) => hand_download_to_the_browser(&handle, target.clone(), &url),
+                Err(e) => stack_manager::append_desktop_log(
+                    &download_log_paths,
+                    "open-url",
+                    &format!("FAILED to hand a Memory window's download to the browser: {e}"),
+                ),
+            }
 
             Ok(())
         }));
@@ -1341,6 +1413,12 @@ mod tests {
         // A bare `?` still redacts to the path — the split always yields a
         // first element, so this can never fall through to logging the rest.
         assert_eq!(redacted_url_log_label("companion://x?"), "companion://x");
+        // Tokens in a fragment, with or without a query before it.
+        assert_eq!(
+            redacted_url_log_label("http://127.0.0.1:8642/oauth/callback#access_token=abc"),
+            "http://127.0.0.1:8642/oauth/callback"
+        );
+        assert_eq!(redacted_url_log_label("http://127.0.0.1:8642/x?a=1#t=2"), "http://127.0.0.1:8642/x");
     }
 
     /// The webview is the untrusted side of this boundary: a compromised page
@@ -1505,6 +1583,35 @@ mod tests {
         assert_eq!(target("http://127.0.0.1:8642/connect/openclaw?token=x"), NewWindowTarget::Memory);
         assert_eq!(target("http://127.0.0.1:8642"), NewWindowTarget::Memory);
 
+        // A file Memory signs as a download shows no page, so it goes to the browser as every
+        // file did before Memory windows. One shown inline (a PDF, an image) stays in Memory.
+        assert_eq!(
+            target(
+                "http://127.0.0.1:8642/static/files/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c\
+                 ?response-content-disposition=attachment%3B%20filename%3D%22notes.csv%22&X-Amz-Signature=abc"
+            ),
+            NewWindowTarget::Browser
+        );
+        assert_eq!(
+            target(
+                "http://127.0.0.1:8642/static/files/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c\
+                 ?response-content-disposition=ATTACHMENT&X-Amz-Signature=abc"
+            ),
+            NewWindowTarget::Browser
+        );
+        assert_eq!(
+            target(
+                "http://127.0.0.1:8642/static/files/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c\
+                 ?response-content-type=application%2Fpdf&X-Amz-Signature=abc"
+            ),
+            NewWindowTarget::Memory
+        );
+        // Only a signed file is read that way: a page whose query says the same is a page.
+        assert_eq!(
+            target("http://127.0.0.1:8642/memory/places?response-content-disposition=attachment"),
+            NewWindowTarget::Memory
+        );
+
         // Another scheme, host or port.
         assert_eq!(target("https://127.0.0.1:8642/memory/places"), NewWindowTarget::Browser);
         assert_eq!(target("http://localhost:8642/memory/places"), NewWindowTarget::Browser);
@@ -1596,16 +1703,22 @@ mod tests {
         let main = config.app.windows.iter().find(|window| window.label == "main").expect("a main window");
         let page = url("http://127.0.0.1:8642/memory/places");
 
-        let window = memory_window_config(main, format!("{MEMORY_WINDOW_LABEL_PREFIX}1"), page.clone());
+        let window = memory_window_config(main, format!("{MEMORY_WINDOW_LABEL_PREFIX}1"), page.clone(), None);
 
         assert_eq!(window.label, "memory-1");
-        assert_eq!(window.url, tauri::WebviewUrl::External(page));
+        assert_eq!(window.url, tauri::WebviewUrl::External(page.clone()));
         assert!(!window.center);
+        assert_eq!((window.x, window.y), (None, None));
         assert_eq!((window.width, window.height), (main.width, main.height));
         assert_eq!((window.min_width, window.min_height), (main.min_width, main.min_height));
         assert_eq!(window.title, main.title);
         // The main window's own config is untouched: Tauri must still leave it to the app.
         assert!(!main.create);
+
+        // On macOS it opens beside the main window rather than on top of it.
+        let beside = memory_window_config(main, format!("{MEMORY_WINDOW_LABEL_PREFIX}2"), page, Some((132.0, 64.0)));
+        assert_eq!((beside.x, beside.y), (Some(132.0), Some(64.0)));
+        assert!(!beside.center);
     }
 
     /// A Memory window gets no more than the main window's Memory page: only
@@ -1622,6 +1735,15 @@ mod tests {
 
         for entry in std::fs::read_dir(&dir).expect("capabilities/ is readable") {
             let path = entry.expect("a directory entry").path();
+            // Tauri reads json, json5 and toml capabilities, in folders below this one too,
+            // and skips any other file (a .DS_Store, an editor's swap file). This reads JSON
+            // here only, so a capability anywhere else fails the test rather than going unchecked.
+            assert!(!path.is_dir(), "{} holds capabilities this test doesn't read", path.display());
+            match path.extension().and_then(|extension| extension.to_str()) {
+                Some("json") => {}
+                Some("json5" | "toml") => panic!("{} is a capability this test doesn't read", path.display()),
+                _ => continue,
+            }
             let capability: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).expect("readable")).expect("valid JSON");
 
