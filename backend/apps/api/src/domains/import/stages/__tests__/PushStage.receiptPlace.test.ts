@@ -7,7 +7,7 @@ import {
 
 import type { StagedItem } from '../../entities/StagedItemEntity';
 import { toCanonical, type CanonicalRecord } from '../../push/canonical';
-import { PushStage, throwIfIngestFoundDatabaseAway } from '../PushStage';
+import { deletedLinkKey, PushStage, throwIfIngestFoundDatabaseAway } from '../PushStage';
 
 /*
  * WHERE an imported receipt happened.
@@ -168,6 +168,21 @@ describe('PushStage receipt places', () => {
     ]);
 
     expect(none).toEqual([{}]);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
+  it('does not make a place again by name when the place the parser staged was deleted', async () => {
+    // The run resolved the staged place and the owner deleted it before Retry. Its
+    // name is still on the receipt, and looking that up would create the place again.
+    const ingest = graphResolving({ 'place:corner shop': 'entity-place-new' });
+    const links = await stageWith(ingest).receiptPlacesFor({ userId: 'u1' }, [
+      {
+        record: recordFor({ Merchant: 'Corner Shop', Venue: 'Corner Shop' }),
+        participants: new Map([[deletedLinkKey('venue'), ['entity-place-deleted']]]),
+      },
+    ]);
+
+    expect(links).toEqual([{}]);
     expect(ingest).not.toHaveBeenCalled();
   });
 

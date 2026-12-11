@@ -219,24 +219,30 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
     };
   }
 
-  /** Stage one email with a sender and two recipients, the shape gmail emits. */
-  async function stageEmailWithParticipants(): Promise<string> {
+  /**
+   * Stage one email with a sender and two recipients, the shape gmail emits, or with
+   * the edges and headers a case asks for.
+   */
+  async function stageEmailWithParticipants(
+    participants: ReadonlyArray<readonly [handle: string, relation: string]> = [
+      ['alice@example.com', 'from'],
+      ['bob@example.com', 'to'],
+      ['carol@example.com', 'cc'],
+    ],
+    metadata: Record<string, unknown> = { Subject: 'Hello' },
+  ): Promise<string> {
     const runId = await harness.startRun();
     const { dataSource, userId } = harness;
 
     const [item] = await dataSource.query<Array<{ id: string }>>(
       `INSERT INTO ci_import.staged_items
          (run_id, user_id, data_source, classification, content_hash, occurred_at, metadata)
-       VALUES ($1::uuid, $2::uuid, 'gmail', 'email', 'msg-1', now(), '{"Subject":"Hello"}'::jsonb)
+       VALUES ($1::uuid, $2::uuid, 'gmail', 'email', 'msg-1', now(), $3::jsonb)
        RETURNING id`,
-      [runId, userId],
+      [runId, userId, JSON.stringify(metadata)],
     );
 
-    for (const [handle, relation] of [
-      ['alice@example.com', 'from'],
-      ['bob@example.com', 'to'],
-      ['carol@example.com', 'cc'],
-    ]) {
+    for (const [handle, relation] of participants) {
       const [entity] = await dataSource.query<Array<{ id: string }>>(
         `INSERT INTO ci_import.staged_entities
            (run_id, user_id, type, name, metadata, identity_key, data_source)
@@ -734,6 +740,54 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
       await dataSource.query(`DELETE FROM ci.entities WHERE owner_user_id = $1::uuid`, [strangerId]);
       await dataSource.query(`DELETE FROM ci.users WHERE id = $1::uuid`, [strangerId]);
     }
+  });
+
+  /**
+   * Mail with no delivery headers reads as the owner's sent copy until the push knows
+   * the sender is somebody else (`directionAfterSender`). A sender deleted before
+   * Retry still says so. The mail stays inbound and nobody is made its sender.
+   */
+  it('keeps a header-less mail to the owner inbound when its sender was deleted before Retry', async () => {
+    const { dataSource, userId } = harness;
+    const [{ email }] = await dataSource.query<Array<{ email: string }>>(
+      `SELECT email FROM ci.users WHERE id = $1::uuid`,
+      [userId],
+    );
+    const runId = await stageEmailWithParticipants(
+      [
+        ['alice@example.com', 'from'],
+        [email, 'to'],
+      ],
+      {
+        Subject: 'Lunch',
+        From: 'Alice <alice@example.com>',
+        To: email,
+        Direction: 'outbound',
+        DirectionBasis: 'no_delivery_trace',
+      },
+    );
+    const resolved = await resolveAndFailTheMessage(runId);
+    const [{ entity_id: selfId }] = await dataSource.query<Array<{ entity_id: string }>>(
+      `SELECT entity_id FROM ci.users WHERE id = $1::uuid`,
+      [userId],
+    );
+
+    // The owner's own address went to their self Person, as it does for real mail.
+    expect(resolved.get(email)).toBe(selfId);
+
+    await dataSource.query(
+      `DELETE FROM ci.entities WHERE entity_id = $1::uuid AND owner_user_id = $2::uuid`,
+      [resolved.get('alice@example.com'), userId],
+    );
+    await requeueFailedRows(runId);
+
+    const second = makeStage();
+    const outcome = await second.stage.run(contextFor(runId));
+    const communication = second.sent.find((entry) => entry.destination === 'communications');
+
+    expect(outcome.detail).toMatchObject({ failed: 0 });
+    expect(communication?.input.direction).toBe('inbound');
+    expect(communication?.input.from_entity_id).toBeUndefined();
   });
 
   it('resolves a handle-less entity by name, without filing it as a contact', async () => {
