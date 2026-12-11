@@ -418,12 +418,13 @@ export function SettingsStatus({
           : null;
 
   // The text stays a direct child of the <p>, so the element that holds the message is the
-  // one a ref (to scroll it into view) or a test finds by its text.
+  // one a ref (to scroll it into view) or a test finds by its text. An error that quotes an
+  // address breaks anywhere, as in SettingsNotice, so it can't widen the Settings pane.
   return (
     <p
       role={tone === 'error' ? 'alert' : 'status'}
       className={cn(
-        'relative text-sm leading-5',
+        'relative text-sm leading-5 [overflow-wrap:anywhere]',
         Icon && 'pl-5.5',
         tone === 'success' && SUCCESS_TEXT,
         tone === 'error' && 'text-destructive',
@@ -483,7 +484,11 @@ export function SettingsNotice({
       className={cn('flex items-start gap-3 rounded-lg border px-4 py-3 text-sm', box, className)}
     >
       <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div className="min-w-0 flex-1 space-y-1">
+      {/* An unbroken run such as a failed download's address wraps here. Without it the text ran on
+          under the action beside it. `anywhere` rather than break-words: the Settings pane's scroll area
+          grows to its content's narrowest width, which break-words leaves at the address's full width.
+          In a 960px window that pushed the whole page past the dialog's edge. */}
+      <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
         {title ? <p className={cn('font-medium', tone === 'info' && 'text-foreground')}>{title}</p> : null}
         {children ? <div className="leading-relaxed">{children}</div> : null}
       </div>
