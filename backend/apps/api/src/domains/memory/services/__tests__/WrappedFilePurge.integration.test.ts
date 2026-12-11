@@ -16,6 +16,7 @@ import { ContentBaseEntity } from '../../entities/ContentBaseEntity';
 import { ContentEntity } from '../../entities/ContentEntity';
 import { EventBaseEntity } from '../../entities/EventBaseEntity';
 import { EventEntity } from '../../entities/EventEntity';
+import { adoptIngestIdentity } from '../../identity';
 import { captureEventInput } from '../../listeners/CaptureContentListener';
 import { CalendarEventService } from '../CalendarEventService';
 import { ContentService } from '../ContentService';
@@ -1209,7 +1210,7 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
       await expect(contents.remove(owner, content)).resolves.toBe(true);
 
       expect(await footprint(photo)).toEqual(EMPTY);
-      // The event is gone with its node, and search was told, as for any purged event.
+      // The event is gone with its node and search was told, as for any purged event.
       expect(await eventExists(eventId)).toBe(false);
       expect(await nodeExists(eventId)).toBe(false);
       expect(announced(EventRemovedEvent)).toEqual([eventId]);
@@ -1321,6 +1322,72 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
 
       expect(await fileExists(photo.fileId)).toBe(false);
       expect(await eventExists(eventId)).toBe(true);
+    });
+
+    it('leaves an event a client posted to /v1/events, which is stamped capture too', async () => {
+      const photo = await storedPhoto('IMG_posted.jpg');
+      // What `POST /v1/events` writes for a client that sends no source_type: `capture`, the client's kind
+      // as the event type, no category, and the client's payload as the metadata.
+      const identity = adoptIngestIdentity('browser-extension', uuidv4());
+      const [posted] = await calendar.create(owner, {
+        title: 'Saved from the browser',
+        start_time: DINNER_AT,
+        event_type: 'saved_image',
+        source_type: 'capture',
+        source_system: identity.system,
+        source_id: identity.id,
+        metadata: { kind: 'saved_image', FileId: photo.fileId },
+      });
+      seeded.push(posted.id);
+      const content = await wrapper(photo.fileId, 'file', { eventId: posted.id });
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(posted.id)).toBe(true);
+      expect(announced(EventRemovedEvent)).toEqual([]);
+    });
+
+    it('keeps the capture event when someone nested another event under it', async () => {
+      const photo = await storedPhoto('IMG_the_party.jpg');
+      const eventId = await captureEvent(photo, 'IMG_the_party.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+      const speeches = await event('Speeches');
+
+      // What `update` writes: `parent_event_id` is set by an update alone.
+      await dataSource.query('UPDATE ci.events SET parent_event_id = $1 WHERE event_id = $2', [
+        eventId,
+        speeches,
+      ]);
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+      const [{ parent }] = await dataSource.query(
+        'SELECT parent_event_id AS parent FROM ci.events WHERE event_id = $1',
+        [speeches],
+      );
+      expect(parent).toBe(eventId);
+    });
+
+    it('still purges the capture event when the only hand-made link to it was retired', async () => {
+      const photo = await storedPhoto('IMG_unlinked.jpg');
+      const eventId = await captureEvent(photo, 'IMG_unlinked.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+      const friend = await node('Person', 'Not there after all');
+
+      await edge(friend, eventId, 'ATTENDED');
+      await dataSource.query(
+        'UPDATE ci.relationships SET is_active = FALSE WHERE from_entity_id = $1 AND to_entity_id = $2',
+        [friend, eventId],
+      );
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await eventExists(eventId)).toBe(false);
+      expect(await edgeExists(eventId)).toBe(false);
+      expect(announced(EventRemovedEvent)).toEqual([eventId]);
     });
 
     it('keeps the capture event when an import delivered the same event too', async () => {

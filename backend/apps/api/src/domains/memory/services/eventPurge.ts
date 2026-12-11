@@ -24,8 +24,10 @@ export interface PurgedEventAggregates {
 /**
  * Decides, once the events are locked, which of them may still go: given the ids the purge found and
  * locked (the caller's own), it answers the ones to purge. It runs in the purge's transaction, after the
- * lock and before anything is deleted, so nothing can start pointing at an event between the decision and
- * the delete: a row that names one with a foreign key waits for the lock and fails once the event is gone.
+ * lock and before anything is deleted. A row that names an event with a foreign key, or that writes the
+ * event row itself, waits for the lock and fails once the event is gone. A graph edge or a ledger row has
+ * no foreign key to the event, so the lock does not hold one off: one written between the decision and the
+ * delete goes with the event, or is left naming it.
  */
 export type EventPurgeGuard = (manager: EntityManager, eventIds: string[]) => Promise<string[]>;
 
@@ -76,8 +78,8 @@ export type EventPurgeGuard = (manager: EntityManager, eventIds: string[]) => Pr
  * that arrived from a source that syncs again will arrive again.
  *
  * Only the caller's own events are purged. An id that does not exist, or that
- * belongs to someone else, is left out of the result rather than raising, and
- * so is one that `onlyIf`, when given, does not answer ({@link EventPurgeGuard}).
+ * belongs to someone else, is left out of the result rather than raising. So
+ * is one that `onlyIf`, when given, does not answer ({@link EventPurgeGuard}).
  *
  * The teardown is the one migration 20260904035958, which re-keys the Reddit
  * connection records, already writes in SQL for its own doomed events. This is
