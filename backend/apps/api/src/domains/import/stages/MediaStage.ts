@@ -177,29 +177,50 @@ export class MediaStageStoppedError extends Error {
   }
 }
 
+/** A progress report that failed inside a batch, held until the batch has settled. */
+interface BatchFailure {
+  error?: { err: unknown };
+}
+
 /**
  * Report progress from inside a batch, where a throw would end the batch while
  * other uploads in it are still running. `progress` throws once the stage is
- * told to stop. That throw waits for {@link stopIfStopping}, after the batch has
- * settled, so the stage never returns with an upload still writing to its rows.
+ * told to stop. It can fail for other reasons too (the database away). Either
+ * way the throw waits for {@link stopIfStopping}, after the batch has settled,
+ * so the stage never returns with an upload still writing to its rows. A
+ * failure other than the stop is kept in `failure`, which also stops the rows
+ * of the batch that have not started.
  */
 async function reportUnlessStopping(
   context: StageRunContext,
   update: Parameters<StageRunContext['progress']>[0],
+  failure: BatchFailure,
 ): Promise<void> {
   try {
     await context.progress(update);
   } catch (err) {
     if (!context.stopping?.()) {
-      throw err;
+      failure.error ??= { err };
     }
   }
 }
 
-/** End the stage between batches when it was told to stop. */
-function stopIfStopping(context: StageRunContext, pass: 'media' | 'attachment'): void {
+/** Whether a row of this batch that has not started yet should be left alone. */
+function batchIsStopping(context: StageRunContext, failure: BatchFailure): boolean {
+  return failure.error != null || context.stopping?.() === true;
+}
+
+/**
+ * End the stage between batches when it was told to stop. Otherwise rethrow
+ * a progress report that failed inside the batch.
+ */
+function stopIfStopping(context: StageRunContext, pass: 'media' | 'attachment', failure: BatchFailure): void {
   if (context.stopping?.()) {
     throw new MediaStageStoppedError(pass);
+  }
+
+  if (failure.error != null) {
+    throw failure.error.err;
   }
 }
 
@@ -286,12 +307,14 @@ export class MediaStage implements ImportStageRunner {
       // dedupe is resolved by content hash inside the object store rather than
       // by arrival order — so the only thing bounding it is how many uploads the
       // object store should be asked to hold at once.
+      const failure: BatchFailure = {};
       const results = await Promise.all(
         batch.map((row) =>
           limit(async () => {
-            // Told to stop (the run was cancelled): a row not started yet is
-            // left as it is, unstored, for a retry of this stage to pick up.
-            if (context.stopping?.()) {
+            // Told to stop (the run was cancelled) or a report in this batch
+            // failed: a row not started yet is left as it is, unstored, for a
+            // retry of this stage to pick up.
+            if (batchIsStopping(context, failure)) {
               return 'stopped' as const;
             }
 
@@ -307,11 +330,15 @@ export class MediaStage implements ImportStageRunner {
               failed += 1;
             }
 
-            await reportUnlessStopping(context, {
-              processed: carriedOver + uploaded + deduped + failed,
-              total,
-              phase: 'uploading',
-            });
+            await reportUnlessStopping(
+              context,
+              {
+                processed: carriedOver + uploaded + deduped + failed,
+                total,
+                phase: 'uploading',
+              },
+              failure,
+            );
 
             return outcome;
           }),
@@ -327,7 +354,7 @@ export class MediaStage implements ImportStageRunner {
         throw new Error(`media batch resolved ${results.length} of ${batch.length} rows`);
       }
 
-      stopIfStopping(context, 'media');
+      stopIfStopping(context, 'media', failure);
     }
 
     this.logger.log('Uploaded staged media', { runId: context.runId, uploaded, deduped, failed });
@@ -488,10 +515,11 @@ export class MediaStage implements ImportStageRunner {
       // descriptor would deadlock: the outer task holds a slot while awaiting an
       // inner one that can never be scheduled once all slots are held by outer
       // tasks doing the same.
+      const failure: BatchFailure = {};
       const results = await Promise.all(
         batch.map((row) =>
           limit(async () => {
-            if (context.stopping?.()) {
+            if (batchIsStopping(context, failure)) {
               return null;
             }
 
@@ -502,11 +530,15 @@ export class MediaStage implements ImportStageRunner {
             contents += outcome.contentIds.length;
             declined += totalDrops(outcome.drops);
 
-            await reportUnlessStopping(context, {
-              processed: progress.processedBefore + rows,
-              total: progress.total,
-              phase: 'uploading',
-            });
+            await reportUnlessStopping(
+              context,
+              {
+                processed: progress.processedBefore + rows,
+                total: progress.total,
+                phase: 'uploading',
+              },
+              failure,
+            );
 
             return outcome;
           }),
@@ -517,7 +549,7 @@ export class MediaStage implements ImportStageRunner {
         throw new Error(`attachment batch resolved ${results.length} of ${batch.length} rows`);
       }
 
-      stopIfStopping(context, 'attachment');
+      stopIfStopping(context, 'attachment', failure);
     }
 
     if (rows > 0) {

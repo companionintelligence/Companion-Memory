@@ -256,7 +256,7 @@ describe('MediaStage', () => {
       }
     }, 60_000);
 
-    it('starts no upload once it is told to stop, and ends the stage', async () => {
+    it('starts no upload once it is told to stop and ends the stage', async () => {
       let stopping = false;
       const upload = jest.fn(async () => {
         // The cancel lands while the first file is being stored.
@@ -302,6 +302,34 @@ describe('MediaStage', () => {
       expect(outcome).toBeInstanceOf(MediaStageStoppedError);
       // All three were already uploading. The stage waited for every one of
       // them, so no upload writes to a row after the stage has ended.
+      expect(landed).toBe(3);
+      expect(updates.filter((update) => update.sql.includes('FileId'))).toHaveLength(3);
+    });
+
+    it('waits for the uploads already running when a progress report fails for another reason', async () => {
+      let landed = 0;
+      const upload = jest.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        landed += 1;
+
+        return { file: { id: `file-${landed}` }, deduped: false };
+      });
+      const { stage, updates } = makeStage(photos(3), { upload });
+      const context = {
+        ...contextFor(scratchDir),
+        stopping: () => false,
+        // The database goes away under the first report after an upload.
+        progress: jest.fn(async () => {
+          if (landed > 0) {
+            throw new Error('connection terminated unexpectedly');
+          }
+        }),
+      } as unknown as StageRunContext;
+
+      await expect(stage.run(context)).rejects.toThrow(/connection terminated unexpectedly/);
+
+      // The stage still fails, but only once every upload it had started has
+      // landed and stamped its row.
       expect(landed).toBe(3);
       expect(updates.filter((update) => update.sql.includes('FileId'))).toHaveLength(3);
     });

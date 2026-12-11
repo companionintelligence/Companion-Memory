@@ -139,6 +139,13 @@ export class ParseStage implements ImportStageRunner {
           ),
         );
       } catch (err) {
+        // Told to stop (the run was cancelled or the stage taken back). That
+        // is not this source's failure. The other sources are not this
+        // attempt's to parse either.
+        if (context.stopping?.()) {
+          throw err;
+        }
+
         error = describeStageFailure(err, { stage: 'parse', phase });
 
         failures.push({ dataSource: name, error });
