@@ -87,17 +87,31 @@ const FORCED_PROSE_NUDGE_NO_RESULTS =
  * The instruction used to be a system message of its own after the last tool result, where a small
  * model takes whatever comes last for what the user said. The system prompt is the one place it
  * can't be mistaken for the user. A request with no system prompt gets one holding the instruction.
- * The tools list is left out of a closing round, which changes the start of the prompt anyway, so
- * editing the system prompt costs no cached prefix the round still had.
+ * The OpenAI-compatible driver already joined every system message into the first one
+ * (`hoistSystemMessages`), so this moves the instruction on native Ollama only.
+ *
+ * A round asked again after a preamble, or after a round of thinking only, would now end on that
+ * row of the model's own. Ollama's renderer for nemotron-3-nano opens a new turn after it, with a
+ * fresh thinking block, but its parser takes a request that ends on an assistant row with text for
+ * one that continues the row, and reads all it gets as answer text: the new round's thinking would
+ * come out as the reply. The row stays in the stored turn and is left out of the request, so the
+ * round answers from the tool results.
+ *
+ * After rounds that offered tools, a closing round already leaves the tools list out, and the
+ * templates in use render it inside the system turn, so this edit costs no cached prefix the round
+ * still had. A tools-off turn asked again in prose had no tools list to drop: that rare round reads
+ * its prompt afresh.
  */
 function withClosingInstruction(messages: OllamaMessage[], instruction: string): OllamaMessage[] {
-  const [first, ...rest] = messages;
+  const last = messages[messages.length - 1];
+  const asked = last?.role === 'assistant' && !last.tool_calls?.length ? messages.slice(0, -1) : messages;
+  const [first, ...rest] = asked;
 
   if (first?.role === 'system') {
     return [{ ...first, content: `${first.content}\n\n${instruction}` }, ...rest];
   }
 
-  return [{ role: 'system', content: instruction }, ...messages];
+  return [{ role: 'system', content: instruction }, ...asked];
 }
 
 /**

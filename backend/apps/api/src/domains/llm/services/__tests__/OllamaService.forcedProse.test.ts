@@ -334,6 +334,15 @@ describe('OllamaService.chatStream forced prose round', () => {
     expect(driver.chatStream).toHaveBeenCalledTimes(4);
     expect(tool.execute).toHaveBeenCalledTimes(2);
     expect(systemPromptOf(driver.calls[3])).toContain('do not call any more tools');
+    // The round asked again ends on the tool results, not on the preamble row: a request that
+    // ends on the model's own row is one Ollama's parser continues, and the reply opened with the
+    // model's notes to itself. The row is still stored.
+    expect(driver.calls[3].messages[driver.calls[3].messages.length - 1].role).toBe('tool');
+    expect(
+      stream.messages.some(
+        (m: any) => m.role === 'assistant' && m.content.includes('Let me check one more place.'),
+      ),
+    ).toBe(true);
     // The call it was not offered never reaches the viewer as a tool block.
     expect(
       streamed.some((chunk) =>
@@ -481,6 +490,11 @@ describe('OllamaService.chatStream forced prose round', () => {
 
     expect(nudge).toContain("Answer the user's last message now in plain prose");
     expect(nudge).not.toContain('tool results');
+    // Asked again, the round ends on the question rather than on its own preamble.
+    expect(driver.calls[1].messages[driver.calls[1].messages.length - 1]).toEqual({
+      role: 'user',
+      content: 'find it',
+    });
   });
 
   it('tells the model tool use is over in the round after the tool budget is spent', async () => {
