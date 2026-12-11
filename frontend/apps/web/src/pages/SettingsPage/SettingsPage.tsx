@@ -12,6 +12,9 @@ import { appHomePath } from '@/lib/appHome';
 import { settingsPathToProfile, visibleSettingsSections } from './settingsNav';
 import { SettingsSectionBody } from './SettingsSections';
 
+/** The app layout's slot for full-window overlays, which Settings renders into. */
+const OVERLAY_SLOT = 'overlay-modal';
+
 /** An open Radix popover, dialog, alert dialog, menu or select list. */
 const OPEN_LAYER = ['dialog', 'alertdialog', 'menu', 'listbox']
   .map((role) => `[role="${role}"][data-state="open"]`)
@@ -79,9 +82,28 @@ export function SettingsPage() {
 
     const opener = document.activeElement;
 
+    // The page behind is inert while Settings is open, as it is behind the phone's nav drawer: `aria-modal` alone
+    // leaves it in the accessibility tree in Chrome on Windows, so a screen reader could still read and reach it. That
+    // page is everything beside the overlay slot in the app layout. The toaster sits outside that layout on purpose
+    // and stays usable.
+    const slot = panel.closest(`#${OVERLAY_SLOT}`);
+    const inerted: Element[] = [];
+
+    for (const el of Array.from(slot?.parentElement?.children ?? [])) {
+      if (el !== slot && !el.hasAttribute('inert')) {
+        el.setAttribute('inert', '');
+        inerted.push(el);
+      }
+    }
+
     panel.focus({ preventScroll: true });
 
     return () => {
+      // First, since an inert element cannot take focus.
+      for (const el of inerted) {
+        el.removeAttribute('inert');
+      }
+
       if (opener instanceof HTMLElement && opener.isConnected) {
         opener.focus({ preventScroll: true });
       }
@@ -155,7 +177,7 @@ export function SettingsPage() {
   }
 
   return (
-    <Portal.Slot id="overlay-modal">
+    <Portal.Slot id={OVERLAY_SLOT}>
       <div
         className="pointer-events-auto flex h-full bg-black/70 backdrop-blur-[2px] items-center justify-center"
         onClick={handleClose}

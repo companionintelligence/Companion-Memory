@@ -158,4 +158,35 @@ describe('SettingsPage as a modal window', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
   });
+
+  it('makes the page behind inert while it is open and not after it closes', () => {
+    const opener = openFromPage();
+    const dialog = screen.getByRole('dialog', { name: 'Settings' });
+
+    expect(opener).toHaveAttribute('inert');
+    expect(dialog.closest('[inert]')).toBeNull();
+
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    expect(document.querySelector('[inert]')).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it('leaves alone what was already inert behind it', () => {
+    render(
+      <MemoryRouter initialEntries={['/memory']}>
+        <OpenSettings />
+        <nav inert aria-label="Drawer" />
+        <Routes>
+          <Route path="/settings/*" element={<SettingsPage />} />
+          <Route path="*" element={null} />
+        </Routes>
+        <Portal id="overlay-modal" />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Settings' }), { key: 'Escape' });
+
+    expect(screen.getByRole('navigation', { name: 'Drawer', hidden: true })).toHaveAttribute('inert');
+  });
 });
