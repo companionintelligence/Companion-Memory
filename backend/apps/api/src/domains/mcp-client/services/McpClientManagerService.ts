@@ -50,8 +50,18 @@ export class McpClientManagerService implements OnModuleDestroy {
 
   private static readonly MAX_BACKOFF_MS = 60000;
 
-  /** One hung stdio spawn (or a server that never answers `initialize`) must not hang app boot. */
-  private static readonly CONNECT_TIMEOUT_MS = 8000;
+  /** A remote server that never answers `initialize` is given up on after this long. */
+  private static readonly REMOTE_CONNECT_TIMEOUT_MS = 8000;
+
+  /**
+   * A local server's start can include installing its package: `npx -y` downloads it the first
+   * time, and again after an update replaced the container or an edit changed the version. A GitHub
+   * server took 17 s to install with its downloads already cached. Cutting the install short leaves
+   * a half-written package in the npx cache, and every later start of that server fails with
+   * "Could not read package.json" until the folder is removed. Boot does not wait on this: the boot
+   * sweep stops waiting after {@link BOOT_SWEEP_TIMEOUT_MS} and the starts carry on.
+   */
+  private static readonly LOCAL_START_TIMEOUT_MS = 120_000;
 
   /** Overall budget for the boot-time sweep across every enabled config, of every user. */
   private static readonly BOOT_SWEEP_TIMEOUT_MS = 15000;
@@ -574,7 +584,8 @@ export class McpClientManagerService implements OnModuleDestroy {
   // ── transport plumbing ───────────────────────────────────────────────────────────────────
 
   /**
-   * Start the server and run the MCP handshake, within {@link CONNECT_TIMEOUT_MS}.
+   * Start the server and run the MCP handshake, within {@link LOCAL_START_TIMEOUT_MS} for a local
+   * server and {@link REMOTE_CONNECT_TIMEOUT_MS} for a remote one.
    *
    * The timeout closes what it gave up on. It used to race the connect from outside. A connect that
    * lost the race kept going: `npx` finished installing the package, the server answered the
@@ -589,13 +600,15 @@ export class McpClientManagerService implements OnModuleDestroy {
   ): Promise<LiveConnection> {
     const transport = this.buildTransport(draft);
     const client = new Client({ name: `ci-server-mcp-client-${label}`, version: '1.0.0' });
+    const timeoutMs =
+      draft.transport === 'stdio'
+        ? McpClientManagerService.LOCAL_START_TIMEOUT_MS
+        : McpClientManagerService.REMOTE_CONNECT_TIMEOUT_MS;
 
     try {
-      await this.withTimeout(
-        client.connect(transport),
-        McpClientManagerService.CONNECT_TIMEOUT_MS,
-        timeoutLabel,
-      );
+      // The SDK gives `initialize` a 60 s request timeout of its own, which would cut a local start
+      // short. Ours is set first, so at the same length it is the one that fires.
+      await this.withTimeout(client.connect(transport, { timeout: timeoutMs }), timeoutMs, timeoutLabel);
     } catch (error) {
       await client.close().catch(() => {});
 

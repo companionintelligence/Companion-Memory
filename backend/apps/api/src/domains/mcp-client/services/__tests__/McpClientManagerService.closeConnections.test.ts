@@ -2,12 +2,15 @@
 import { McpClientManagerService } from '../McpClientManagerService';
 
 jest.mock('../../mapping', () => ({
-  decryptedDraftFromEntity: () => ({
-    name: 'GitHub',
-    transport: 'stdio',
-    command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-github@2025.4.8'],
-  }),
+  decryptedDraftFromEntity: (row: { transport: string }) =>
+    row.transport === 'http'
+      ? { name: 'Context7', transport: 'http', url: 'https://mcp.context7.com/mcp' }
+      : {
+          name: 'GitHub',
+          transport: 'stdio',
+          command: 'npx',
+          args: ['-y', '@modelcontextprotocol/server-github@2025.4.8'],
+        },
 }));
 
 /**
@@ -65,25 +68,73 @@ describe('McpClientManagerService closes the connections it does not keep', () =
     jest.restoreAllMocks();
   });
 
-  it('closes a server whose start ran past the timeout, so its process ends', async () => {
-    jest.useFakeTimers();
-    const { service } = makeService();
-    // A transport that starts its process and then never answers `initialize`, as `npx` does
-    // while it is still installing the package.
-    const transport = {
+  /** A transport that starts its process and then never answers `initialize`. */
+  function silentTransport() {
+    return {
       start: jest.fn(async () => undefined),
       send: jest.fn(async () => undefined),
       close: jest.fn(async () => undefined),
     };
+  }
+
+  it('closes a server whose start ran past the timeout, so its process ends', async () => {
+    jest.useFakeTimers();
+    const { service } = makeService();
+    const transport = silentTransport();
     jest.spyOn(service as any, 'buildTransport').mockReturnValue(transport);
 
     const connecting = service.connect('cfg-1');
-    await jest.advanceTimersByTimeAsync(8_000);
+    await jest.advanceTimersByTimeAsync(120_000);
     await connecting;
 
     expect(transport.start).toHaveBeenCalledTimes(1);
     expect(transport.close).toHaveBeenCalled();
     expect((service as any).connections.has('cfg-1')).toBe(false);
+  });
+
+  it('gives a local server two minutes to start, so a first npx install can finish', async () => {
+    jest.useFakeTimers();
+    const { service, update } = makeService();
+    // `npx` answers nothing while it installs the package. Killing it then leaves a broken cache.
+    const transport = silentTransport();
+    jest.spyOn(service as any, 'buildTransport').mockReturnValue(transport);
+
+    const connecting = service.connect('cfg-1');
+    await jest.advanceTimersByTimeAsync(119_000);
+
+    expect(transport.close).not.toHaveBeenCalled();
+    expect(update).toHaveBeenLastCalledWith('cfg-1', { connectionStatus: 'connecting' });
+
+    await jest.advanceTimersByTimeAsync(1_000);
+    await connecting;
+
+    expect(transport.close).toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith('cfg-1', {
+      connectionStatus: 'error',
+      lastError: 'MCP connect (github) timed out after 120000ms',
+    });
+  });
+
+  it('gives a remote server 8 s to answer', async () => {
+    jest.useFakeTimers();
+    const { service, state, update } = makeService();
+    state.row = { ...ROW, slug: 'context7', transport: 'http' };
+    const transport = silentTransport();
+    jest.spyOn(service as any, 'buildTransport').mockReturnValue(transport);
+
+    const connecting = service.connect('cfg-1');
+    await jest.advanceTimersByTimeAsync(7_000);
+
+    expect(transport.close).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1_000);
+    await connecting;
+
+    expect(transport.close).toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith('cfg-1', {
+      connectionStatus: 'error',
+      lastError: 'MCP connect (context7) timed out after 8000ms',
+    });
   });
 
   it('closes a server that finished starting after it was deleted', async () => {
