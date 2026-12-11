@@ -29,6 +29,11 @@ const ROOT = process.cwd();
 const DESKTOP_OVERLAY = 'frontend/apps/desktop/src-tauri/resources/docker-compose.desktop.yml';
 /** The three files, in order, that stack_manager.rs's compose_command passes (with the `production` profile). */
 const DESKTOP_STACK = ['docker-compose.yml', 'docker-compose.production.yml', DESKTOP_OVERLAY];
+/** What stack_manager.rs passes on Windows: one more overlay, last. */
+const WINDOWS_DESKTOP_STACK = [
+  ...DESKTOP_STACK,
+  'frontend/apps/desktop/src-tauri/resources/docker-compose.desktop-windows.yml',
+];
 /** The files `make production` passes (with the `production` profile). */
 const PRODUCTION_STACK = ['docker-compose.yml', 'docker-compose.production.yml'];
 
@@ -48,8 +53,16 @@ interface RenderedVolume {
 interface Rendered {
   services: Record<
     string,
-    { ports?: RenderedPort[]; environment?: Record<string, string | null>; volumes?: RenderedVolume[] }
+    {
+      image?: string;
+      ports?: RenderedPort[];
+      environment?: Record<string, string | null>;
+      volumes?: RenderedVolume[];
+      depends_on?: Record<string, { condition?: string }>;
+      network_mode?: string;
+    }
   >;
+  volumes?: Record<string, { name?: string }>;
 }
 
 const composeAvailable = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' }).status === 0;
@@ -222,6 +235,79 @@ test('rendered as the desktop app runs it, the api reads the app’s presence fi
   );
   // The production mounts are still there: list-valued `volumes` merge by target across -f files.
   assert.ok(config.services.api.volumes?.some((volume) => volume.target === '/var/lib/ci-import'));
+});
+
+test('rendered as the desktop app runs it on Windows, import unpacks on a Docker volume and the inbox stays a folder', (t) => {
+  if (!composeAvailable) {
+    t.skip('docker compose is not installed');
+
+    return;
+  }
+
+  // Unpack sets and checks Unix permissions on every folder it extracts. A folder on a Windows
+  // drive keeps none (every import failed there). uploads/ and scratch/ move to a volume on the
+  // engine's own disk, together, so an upload still reaches its run by rename. The volume sits on
+  // the image's own scratch folder, which the entrypoint hands to the user the api runs as. The
+  // inbox stays on the bind, the one place a person can drop an export from Explorer.
+  const workDir = path.join(os.tmpdir(), 'import-work');
+  const config = render(t, WINDOWS_DESKTOP_STACK, ['production'], {
+    CI_SERVER_IMAGE_TAG: '2026.10.2',
+    CI_IMPORT_WORK_DIR: workDir,
+  });
+
+  for (const name of ['api', 'worker']) {
+    const service = config.services[name];
+    const work = service.volumes?.find((volume) => volume.target === '/var/tmp/ci-import');
+    const bind = service.volumes?.find((volume) => volume.target === '/var/lib/ci-import');
+
+    assert.equal(work?.type, 'volume', `${name} keeps uploads and scratch on a volume`);
+    assert.equal(work?.source, 'import-work');
+    assert.equal(bind?.type, 'bind', `${name} still has the folder that holds the inbox`);
+    assert.equal(bind?.source, workDir);
+    assert.equal(service.environment?.CI_IMPORT_UPLOADS_DIR, '/var/tmp/ci-import/uploads');
+    assert.equal(service.environment?.CI_IMPORT_SCRATCH_DIR, '/var/tmp/ci-import/scratch');
+    // Free space is the smaller of the volume's and the data folder's drive, and uploads and run
+    // folders an earlier version left in the data folder are still found there.
+    assert.equal(service.environment?.CI_IMPORT_HOST_DISK_DIR, '/var/lib/ci-import');
+    assert.equal(service.environment?.CI_IMPORT_PREVIOUS_WORK_DIR, '/var/lib/ci-import');
+    assert.equal(
+      service.depends_on?.['import-work-move']?.condition,
+      'service_completed_successfully',
+      `${name} starts only once the run folders an older install left on C: are on the volume`,
+    );
+  }
+  assert.equal(config.services.api.environment?.CI_IMPORT_INBOX_HOST_DIR, `${workDir}/inbox`);
+  assert.equal(config.volumes?.['import-work']?.name, 'compose-exposure-test_import-work');
+
+  // The one-shot that moves those run folders sees both sides, runs the api's own image and
+  // needs no network.
+  const move = config.services['import-work-move'];
+
+  assert.ok(move, 'the Windows stack has the step that moves old run folders onto the volume');
+  assert.equal(move.image, config.services.api.image);
+  assert.equal(move.network_mode, 'none');
+  assert.deepEqual(
+    move.volumes?.map(({ type, source, target }) => ({ type, source, target })),
+    [
+      { type: 'bind', source: workDir, target: '/var/lib/ci-import' },
+      { type: 'volume', source: 'import-work', target: '/var/tmp/ci-import' },
+    ],
+  );
+
+  // Everything else is the desktop stack as it is on macOS and Linux.
+  const elsewhere = render(t, DESKTOP_STACK, ['production'], {
+    CI_SERVER_IMAGE_TAG: '2026.10.2',
+    CI_IMPORT_WORK_DIR: workDir,
+  });
+  assert.deepEqual(
+    Object.keys(config.services)
+      .filter((name) => name !== 'import-work-move')
+      .sort(),
+    Object.keys(elsewhere.services).sort(),
+  );
+  for (const name of Object.keys(elsewhere.services)) {
+    assert.equal(config.services[name].image, elsewhere.services[name].image, `${name} runs the same image`);
+  }
 });
 
 /** Every `ports:` entry of the data services, in every compose file in the repo root. */

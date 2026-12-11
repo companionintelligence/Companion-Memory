@@ -87,16 +87,15 @@ interface DiscardCandidate extends RetentionCandidate {
    * The run was started without a media stage (`ci import x.zip --stages
    * unpack,parse`). Stages are fixed when a run starts and `retryStage` only
    * moves a stage the run has, so nothing can ever store such a run's media.
-   * A run that has one, failed or cancelled, stores it by retrying that stage.
+   * A failed run that has one stores it by retrying that stage.
    */
   readonly noMediaStage: boolean;
   /**
-   * An earlier discard already claimed this run (`cancelled` with
-   * {@link DISCARD_CLAIM_ERROR}) and stopped before it finished. Its owner has
-   * already said they want it gone, so the claim takes it again even though
-   * the stamp made it unpushable.
+   * A worker claimed the run's push stage at some point, so some of its rows
+   * may be in memory. A cancelled run like that keeps its history like any
+   * other pushed run: the discard's cancelled exceptions do not reach it.
    */
-  readonly discardClaimed: boolean;
+  readonly pushStarted: boolean;
 }
 
 /** A claimed discard, and whether it takes the run's scratch tree with it. */
@@ -171,6 +170,17 @@ export interface DiscardedRun extends RunRetirement, MediaAlreadyStored {
 const SCRATCH_TREE_REASON =
   'The run still owns a scratch tree, so its row is the only index into those bytes. ' +
   'Reclaim or move the tree before this run can be retired.';
+
+/**
+ * Why a discard leaves a run whose files an earlier version left in the old
+ * scratch folder (the Windows desktop only, see `leftBehindRunDir`). For an
+ * inbox import they can be the only copy of the export, and once the move at
+ * start has room for them they are back where a discard handles them.
+ */
+const LEFT_BEHIND_REASON =
+  "the files an earlier version unpacked for it are still in the app's import folder on this " +
+  'computer, and the app could not move them to where imports run now. They are kept with the run. ' +
+  'Free up disk space and restart the app, then discard it.';
 
 /**
  * Why a run holding unstored media is never retired either. Same shape and same
@@ -505,6 +515,9 @@ export class ImportRetentionService {
    *    time rather than restated. A run that is not pushable is refused with
    *    the reason: retention already collects it. That refusal comes after the
    *    byte guards below, because the sweep does NOT collect a run they hold.
+   *    A `cancelled` run is the exception, taken even with nothing to release:
+   *    its owner stopped it and should not have to wait out the window. Not
+   *    one whose push had started, which keeps its history like any pushed run.
    *  - **Quiet**, by the stage rows rather than the status cache. A run with a
    *    `running` stage is refused and told to cancel first; deleting a run a
    *    worker still holds would leave that worker writing to rows that no
@@ -519,11 +532,13 @@ export class ImportRetentionService {
    *    queries; a discard that stated it nowhere would be safe only for as long
    *    as a filesystem stat in another component happened to agree, and would
    *    become the one path that deletes the rows proving a photo exists only on
-   *    disk the moment that stopped being true. One exception: a run started
-   *    without a media stage and fed only by uploads, whose unstored media is
-   *    in its own scratch tree (a parse-only run), is discarded with that tree,
-   *    so the rows and the bytes they name go together. Nothing else could
-   *    ever store those bytes.
+   *    disk the moment that stopped being true. One exception: a run fed only
+   *    by uploads, whose unstored media is in its own scratch tree, is
+   *    discarded with that tree, so the rows and the bytes they name go
+   *    together. That is a run started without a media stage (a parse-only
+   *    run), since nothing else could ever store those bytes, or a cancelled
+   *    one, whose owner stopped its Store files and wants it gone. Those bytes
+   *    are this appliance's copy of what the person uploaded.
    *
    * ### What it does NOT undo: media this run already stored
    *
@@ -723,19 +738,29 @@ export class ImportRetentionService {
                                    WHERE s.run_id = r.id AND s.origin <> 'upload') AS "uploadsOnly",
                 NOT EXISTS (SELECT 1 FROM ci_import.import_stages ms
                              WHERE ms.run_id = r.id AND ms.kind = 'media') AS "noMediaStage",
-                (r.status = 'cancelled' AND r.error IS NOT DISTINCT FROM $4) AS "discardClaimed"
+                EXISTS (SELECT 1 FROM ci_import.import_stages ps
+                         WHERE ps.run_id = r.id AND ps.kind = 'push'
+                           AND ps.started_at IS NOT NULL) AS "pushStarted"
            FROM ci_import.import_runs r
           WHERE r.id = $1::uuid`,
-        [runId, [...LIVE_STAGE_STATUSES], [...FILE_CLASSIFICATIONS], DISCARD_CLAIM_ERROR],
+        [runId, [...LIVE_STAGE_STATUSES], [...FILE_CLASSIFICATIONS]],
       );
 
       if (candidate.finishedAt == null || !candidate.quiet) {
         throw new ConflictException(
-          `Import run ${runId} is still working. Cancel it first, then discard what it staged.`,
+          candidate.status === 'cancelled'
+            ? `Import run ${runId} was cancelled and its last stage is still stopping. ` +
+                'Try the discard again once that stage shows as cancelled.'
+            : `Import run ${runId} is still working. Cancel it first, then discard what it staged.`,
         );
       }
 
       const holdsTree = await this.scratch.exists(candidate.userId, candidate.id);
+      const leftBehind = await this.scratch.leftBehindDir(candidate.userId, candidate.id);
+
+      if (leftBehind != null) {
+        throw new ConflictException(`Import run ${runId}: ${LEFT_BEHIND_REASON} (${leftBehind})`);
+      }
 
       // A parse-only run of uploads (`ci import x.zip --stages unpack,parse`)
       // stages its plain files as media rows whose bytes are in its own scratch
@@ -745,17 +770,23 @@ export class ImportRetentionService {
       // are this appliance's copy of what the person uploaded and is now
       // throwing away, so the discard takes the rows and the tree together.
       // Nothing is left naming bytes that are gone, or holding bytes nothing
-      // names. Only while the Sync card offers the run, or when a discard of it
-      // already began: a run that was pushed keeps its history like any other.
+      // names. Only while the Sync card offers the run, or once it is
+      // cancelled before any push started: a run that was pushed keeps its
+      // history like any other, cancelled or not.
+      // A cancelled run of uploads is taken this way even with a media stage.
+      // A cancel stops Store files before its next file, so the rest of the
+      // run's files are unstored. Its owner stopped it to be rid of it. A
+      // discard that stopped part way also left the run cancelled, so a retry
+      // of it finishes here.
       // Still refused: a run fed by the inbox, whose tree may hold the only
-      // copy of the person's files. Also a run that HAS a media stage (failed
-      // or cancelled), which stores those files by retrying it.
+      // copy of the person's files. Also a failed run that HAS a media stage,
+      // which stores those files by retrying it.
       const takesUnstoredUploads =
         candidate.unstoredMedia &&
-        candidate.noMediaStage &&
         candidate.uploadsOnly &&
         holdsTree &&
-        (candidate.pushable || candidate.discardClaimed);
+        ((candidate.status === 'cancelled' && !candidate.pushStarted) ||
+          (candidate.noMediaStage && candidate.pushable));
 
       // The byte guards come before the "not pushable" answer, because that
       // answer promises the sweep will collect the run, and the sweep refuses
@@ -812,7 +843,17 @@ export class ImportRetentionService {
         );
       }
 
-      if (!candidate.pushable && !reclaimScratch) {
+      // A cancelled run is taken even with nothing else to release. Its owner
+      // stopped it and wants it gone. The sweep only gets to it once the
+      // history window has passed. What its media stage stored before the
+      // cancel stays, as for any discard. The reply counts it. Not once a push
+      // started: that run's rows may be in memory. It keeps its history like
+      // any other pushed run.
+      if (
+        !candidate.pushable &&
+        !reclaimScratch &&
+        (candidate.status !== 'cancelled' || candidate.pushStarted)
+      ) {
         throw new ConflictException(
           `Import run ${runId} has no parse waiting to be pushed, so there is nothing here for a discard ` +
             'to release. Retention collects this run on its own once it is past the history window.',
@@ -1147,7 +1188,9 @@ export class ImportRetentionService {
   ): Promise<boolean> {
     if (await this.scratch.exists(candidate.userId, candidate.id)) {
       skip('scratch_tree_present', candidate, {
-        scratchDir: this.scratch.dirFor(candidate.userId, candidate.id),
+        scratchDir:
+          (await this.scratch.leftBehindDir(candidate.userId, candidate.id)) ??
+          this.scratch.dirFor(candidate.userId, candidate.id),
         message: SCRATCH_TREE_REASON,
       });
 
