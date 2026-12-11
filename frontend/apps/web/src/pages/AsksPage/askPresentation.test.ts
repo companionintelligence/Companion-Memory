@@ -208,6 +208,14 @@ describe('disclosure-history presentation', () => {
     );
   });
 
+  it('says the count was sent when a ceiling held back the items an answer would have listed', () => {
+    // A `retrieval` answer capped at `count` reads "6 matching items." to the
+    // asker and sends no reference.
+    expect(disclosureMagnitudeNote('answered', 6, { itemsShared: 0, form: 'retrieval', toPeer: false })).toBe(
+      'told them 6 matched, no items sent',
+    );
+  });
+
   it('names a detail answer as a detail', () => {
     expect(disclosureMagnitudeNote('answered', 3, { itemsShared: 0, form: 'attribute', toPeer: false })).toBe(
       'shared the detail they asked for, no items sent',
