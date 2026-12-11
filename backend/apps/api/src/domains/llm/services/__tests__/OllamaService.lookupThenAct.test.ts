@@ -142,6 +142,18 @@ async function setup(rounds: any[][], options: { searchFails?: boolean } = {}) {
 
 const context: ChatRequestContext = { userId: 'user-1' };
 
+/**
+ * A round's system prompt, where the closing instruction goes. Checks on the way that no system
+ * message follows it: one sent after the tool results was read as the user's turn.
+ */
+function systemPromptOf(request: { messages: Array<{ role: string; content: string }> }): string {
+  const [first, ...rest] = request.messages;
+
+  expect(rest.some((message) => message.role === 'system')).toBe(false);
+
+  return first?.role === 'system' ? first.content : '';
+}
+
 /** The context a tool's first call ran with. */
 const invocationContext = (tool: jest.Mock) => (tool.mock.calls[0] as unknown[])[0];
 
@@ -225,9 +237,7 @@ describe('OllamaService.chatStream lookup, then act', () => {
     expect(driver.requests.map((request) => request.tools !== undefined)).toEqual([true, true, false, false]);
     expect(search).toHaveBeenCalledTimes(1);
     expect(forget).toHaveBeenCalledTimes(1);
-    expect(driver.requests[3].messages[driver.requests[3].messages.length - 1].content).toContain(
-      'do not call any more tools',
-    );
+    expect(systemPromptOf(driver.requests[3])).toContain('do not call any more tools');
     expect(messages[messages.length - 1]).toMatchObject({ role: 'assistant', content: 'All done.' });
   });
 
@@ -256,9 +266,7 @@ describe('OllamaService.chatStream lookup, then act', () => {
     expect(driver.requests.map((request) => request.tools !== undefined)).toEqual([true, true, false]);
     // A repeat means the model is looping, so the closing round is the forced one.
     expect(driver.requests[2].salvageTools).toBe(false);
-    expect(driver.requests[2].messages[driver.requests[2].messages.length - 1].content).toContain(
-      'do not call any more tools',
-    );
+    expect(systemPromptOf(driver.requests[2])).toContain('do not call any more tools');
   });
 
   it('does not offer tools again after a write: a second round is for acting on a lookup', async () => {
@@ -284,9 +292,7 @@ describe('OllamaService.chatStream lookup, then act', () => {
     await turn(service);
 
     expect(search).toHaveBeenCalledTimes(2);
-    expect(driver.requests[2].messages[driver.requests[2].messages.length - 1].content).toContain(
-      'do not call any more tools',
-    );
+    expect(systemPromptOf(driver.requests[2])).toContain('do not call any more tools');
   });
 
   it('runs one generation when the model answers without tools', async () => {
