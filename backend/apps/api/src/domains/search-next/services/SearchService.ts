@@ -1455,6 +1455,12 @@ export class SearchService {
    * is already indexed. Counted with the rest, its rarest word (a name the
    * records never mention) won the anchor and the match then read nothing,
    * when the next word would have found the person's own records.
+   *
+   * That filter costs some of the bound above. A left-out row is read and
+   * then skipped without counting toward the LIMIT, so a word carried mostly
+   * by left-out rows (every chat, every agent turn) reads all of those rows
+   * before it reaches `maxMatches` kept ones or runs out. The ceiling's
+   * calibration figures (ANCHOR_MAX_MATCHES) were measured over every row.
    */
   private async findAnchorLexeme(
     context: UserServiceContext,
