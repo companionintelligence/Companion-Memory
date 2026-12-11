@@ -745,4 +745,49 @@ describeWithDatabase(`orphaned import stage recovery (${importDatabase.target})`
     expect(pending[0].id).not.toBe(orphan.jobId);
     expect(pending[0].singleton_key).toBe(orphan.stageId);
   });
+
+  // ---------------------------------------------------------------------------
+  // A cancel whose worker died
+  // ---------------------------------------------------------------------------
+
+  it('closes a cancelled stage its dead worker never closed and completes its job', async () => {
+    // The person cancels while the unpack runs. Cancel takes the claim and
+    // leaves the row to its worker, which closes it once it has stopped. This
+    // worker was restarted first, so nothing else would ever close it: the run
+    // could be neither discarded nor tried again.
+    const orphan = await unpackWhoseWorkerDied();
+
+    expect(await service.cancel({ userId: harness.userId }, orphan.runId)).toBe(true);
+
+    // A worker still winding down in this process keeps its stage, however
+    // silent. A stage cancelled a moment ago is not yet abandoned either.
+    await silence(orphan.stageId, IMPORT_STAGE_ORPHAN_SECONDS * 3);
+    expect(
+      (await service.reclaimOrphanedStages({ liveStageIds: [orphan.stageId] })).find(
+        (entry) => entry.stageId === orphan.stageId,
+      ),
+    ).toBeUndefined();
+    await silence(orphan.stageId, IMPORT_STAGE_ORPHAN_SECONDS - 30);
+    expect(
+      (await service.reclaimOrphanedStages()).find((entry) => entry.stageId === orphan.stageId),
+    ).toBeUndefined();
+    expect((await stageRow(orphan.stageId)).status).toBe('running');
+
+    await silence(orphan.stageId);
+
+    const reaped = await service.reclaimOrphanedStages();
+
+    expect(reaped.filter((entry) => entry.stageId === orphan.stageId)).toEqual([
+      { stageId: orphan.stageId, runId: orphan.runId, kind: 'unpack', outcome: 'cancelled' },
+    ]);
+    expect(await stageRow(orphan.stageId)).toMatchObject({ status: 'cancelled', claim_token: null });
+
+    // The dead worker's job is not left `active` for the rest of its lease.
+    // Nothing queued the stage again behind the cancel.
+    expect((await jobRow(IMPORT_STAGE_QUEUE_BY_KIND.unpack, orphan.jobId)).state).toBe('completed');
+    expect(await jobsFor(orphan.stageId)).toHaveLength(1);
+
+    // Closed, so its owner can try it again.
+    expect(await service.retryStage({ userId: harness.userId }, orphan.runId, orphan.stageId)).toBe(true);
+  });
 });

@@ -6,7 +6,7 @@ import { DataSource, In, type EntityManager } from 'typeorm';
 
 import type { UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { EventService } from '@ci/domains/events';
+import { EventService, type QueuedJob } from '@ci/domains/events';
 
 import {
   IMPORT_QUEUE,
@@ -149,8 +149,11 @@ export interface StageDelivery {
  *    enqueued.
  *  - `deadLettered` — the job had no retries left: the stage failed, and
  *    pg-boss dead-lettered the job.
+ *  - `cancelled`: its run was cancelled while it ran and its worker died
+ *    before it could close the stage, so the reaper closed it as cancelled and
+ *    completed the job. See {@link ImportRunService.cancel}.
  */
-export type OrphanOutcome = 'retried' | 'awaiting' | 'reenqueued' | 'deadLettered';
+export type OrphanOutcome = 'retried' | 'awaiting' | 'reenqueued' | 'deadLettered' | 'cancelled';
 
 export interface ReclaimedStage {
   stageId: string;
@@ -793,6 +796,11 @@ export class ImportRunService {
    *  - **finished, or gone** — nothing will carry the stage, so a fresh job is
    *    enqueued (the old behaviour, now the rare fallback).
    *
+   * One more kind of stage is closed here, not re-queued: a `running` stage of
+   * a CANCELLED run whose claim {@link cancel} took, when its worker died before
+   * it could stop and close the stage itself. See
+   * {@link closeAbandonedCancelledStages}.
+   *
    * ## Why a short window is safe
    *
    * See {@link IMPORT_STAGE_ORPHAN_SECONDS}. In brief: the caller passes the
@@ -854,7 +862,119 @@ export class ImportRunService {
       }
     }
 
+    reclaimed.push(...(await this.closeAbandonedCancelledStages(liveStageIds)));
+
     return reclaimed;
+  }
+
+  /**
+   * Close the stages a cancel left `running` for a worker that is gone.
+   *
+   * {@link cancel} takes a running stage's claim and leaves the row to its
+   * worker, which stops at its next fenced write and closes the stage as
+   * `cancelled` ({@link closeCancelledStage}). A worker that died or restarted
+   * in between never does. Nothing else would: the orphan pass above reads
+   * only claimed stages of open runs. So does `resumeInterrupted`. The stage
+   * stayed `running` for good, which kept its run from being discarded or
+   * tried again and kept the retention sweep off it.
+   *
+   * The same window as an orphan, though a cancelled stage's heartbeat has no
+   * claim left to touch, so its silence starts at the cancel. What makes it
+   * safe is `liveStageIds`: this process is the only one running stages (see
+   * {@link IMPORT_STAGE_ORPHAN_SECONDS}). A worker still winding down keeps
+   * its stage there until it has closed it. Only claims a pg-boss
+   * delivery made: an in-process run writes without the claim, so a cancel
+   * does not stop it. It closes its own stage.
+   *
+   * The job is asked about before the stage is touched, as for an orphan. It
+   * is completed afterwards, since the dead worker's delivery would otherwise
+   * stay `active` for the rest of its twelve-hour lease.
+   */
+  private async closeAbandonedCancelledStages(liveStageIds: string[]): Promise<ReclaimedStage[]> {
+    const candidates = await this.dataSource.query<
+      Array<{ stageId: string; runId: string; kind: ImportStageKindName; jobId: string; queue: string }>
+    >(
+      `SELECT s.id AS "stageId", s.run_id AS "runId", s.kind,
+              s.claim_job_id AS "jobId", s.claim_queue AS "queue"
+         FROM ci_import.import_stages s
+         JOIN ci_import.import_runs r ON r.id = s.run_id
+        WHERE s.status = 'running'
+          AND s.claim_token IS NULL
+          AND s.claim_job_id IS NOT NULL
+          AND s.claim_queue IS NOT NULL
+          AND s.updated_at < now() - make_interval(secs => $1::int)
+          AND r.status = 'cancelled'
+          AND NOT (s.id = ANY($2::uuid[]))
+        ORDER BY s.updated_at`,
+      [IMPORT_STAGE_ORPHAN_SECONDS, liveStageIds],
+    );
+    const closed: ReclaimedStage[] = [];
+
+    for (const candidate of candidates) {
+      const context = {
+        runId: candidate.runId,
+        stageId: candidate.stageId,
+        kind: candidate.kind,
+        jobId: candidate.jobId,
+      };
+      let job: QueuedJob | null;
+
+      try {
+        job = await this.eventService.getJob(candidate.queue, candidate.jobId);
+
+        if (
+          !(await this.closeCancelledStage(candidate.stageId, { silentFor: IMPORT_STAGE_ORPHAN_SECONDS }))
+        ) {
+          continue;
+        }
+      } catch (err) {
+        // Still `running` and still silent, so the next tick meets it again.
+        this.logger.error('Could not close a cancelled import stage; the next sweep will try again', {
+          err,
+          ...context,
+        });
+
+        continue;
+      }
+
+      this.logger.warn('Closed a cancelled import stage whose worker was gone', {
+        ...context,
+        jobState: job?.state ?? 'missing',
+      });
+      closed.push({
+        stageId: candidate.stageId,
+        runId: candidate.runId,
+        kind: candidate.kind,
+        outcome: 'cancelled',
+      });
+
+      if (job == null || !['created', 'retry', 'active'].includes(job.state)) {
+        continue;
+      }
+
+      try {
+        await this.eventService.completeJob(
+          candidate.queue,
+          candidate.jobId,
+          {
+            reason: 'import-run-cancelled',
+            message: `import ${candidate.kind} stage ${candidate.stageId} was cancelled and its worker is gone`,
+            runId: candidate.runId,
+            stageId: candidate.stageId,
+          },
+          { includeQueued: true },
+        );
+      } catch (err) {
+        // The stage is closed, which is what mattered. A delivery of this job
+        // finds its run finished and completes without doing anything.
+        this.logger.warn('Could not complete the job of a cancelled import stage; its lease will run out', {
+          err,
+          ...context,
+        });
+      }
+    }
+
+    return closed;
   }
 
   /**
@@ -2251,7 +2371,9 @@ export class ImportRunService {
    * the row says `running`, which is true. A runner that finishes its work
    * anyway cannot complete the stage either, since completion is fenced by the
    * same token. So a cancelled run never advances, never consumes its source
-   * and keeps its scratch tree for a discard to take.
+   * and keeps its scratch tree for a discard to take. A worker that dies
+   * before it closes the stage leaves that to the orphan reaper
+   * ({@link closeAbandonedCancelledStages}).
    */
   async cancel(ctx: UserServiceContext, runId: string): Promise<boolean> {
     const rows = await this.dataSource.query<unknown[]>(
@@ -2293,8 +2415,11 @@ export class ImportRunService {
    * stopped. Only a `running` stage whose claim {@link cancel} took, of a run
    * that is still cancelled: a retry since then reopened the run, and the
    * stage is then the retry's. True when this closed it.
+   *
+   * `silentFor` is the reaper's fence: close it only if nothing has touched
+   * the row for that many seconds ({@link closeAbandonedCancelledStages}).
    */
-  async closeCancelledStage(stageId: string): Promise<boolean> {
+  async closeCancelledStage(stageId: string, options: { silentFor?: number } = {}): Promise<boolean> {
     const rows = await this.dataSource.query<unknown[]>(
       `WITH closed AS (
          UPDATE ci_import.import_stages s
@@ -2302,13 +2427,14 @@ export class ImportRunService {
           WHERE s.id = $1::uuid
             AND s.status = 'running'
             AND s.claim_token IS NULL
+            AND ($2::int IS NULL OR s.updated_at < now() - make_interval(secs => $2::int))
             AND EXISTS (
               SELECT 1 FROM ci_import.import_runs r
                WHERE r.id = s.run_id AND r.status = 'cancelled'
             )
       RETURNING s.id)
        SELECT id FROM closed`,
-      [stageId],
+      [stageId, options.silentFor ?? null],
     );
 
     return rows.length > 0;
