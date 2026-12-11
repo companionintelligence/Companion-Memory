@@ -174,9 +174,15 @@ export function AsksPage() {
   // What each answer in the drill-in sent. Read apart from the history so an
   // older Memory without the fields still shows it: see
   // ASK_DISCLOSURE_HISTORY_ANSWER_FORMS. A failure leaves every row on its count.
+  //
+  // `no-cache` for the reason useHiddenCharacterFlags gives: this answer is a
+  // partial `askDisclosureHistory` payload under the history's own cache key.
+  // Written back, it replaces the history's payload, drops `truncated` and
+  // sends the history query back to the network.
   const historyAnswers = useQuery(ASK_DISCLOSURE_HISTORY_ANSWER_FORMS, {
     variables: { input: { counterpartyKey: openRelationship?.key } },
     skip: openRelationship == null,
+    fetchPolicy: 'no-cache',
   });
   const answerOf = new Map(
     (historyAnswers.data?.askDisclosureHistory?.rows ?? []).map((row) => [
@@ -202,7 +208,13 @@ export function AsksPage() {
     // The owner's receipt of what left the box. Re-read after every decision,
     // because the whole point of the history is that it is not stale.
     void history.refetch();
-    void historyAnswers.refetch();
+    // The relationship cards count the same decisions ("2 answers · 0 items
+    // shared"), so they go stale with the history if only it is re-read.
+    disclosureSummary.refetch().catch(() => undefined);
+    // An older Memory refuses this read on every refetch. The failure shows up
+    // as `historyAnswers.error`, which already leaves each row on its count, so
+    // the rejected promise has nothing left to report.
+    historyAnswers.refetch().catch(() => undefined);
   };
 
   const householdTiers = useQuery(MY_HOUSEHOLD_TIERS);
@@ -638,6 +650,10 @@ export function AsksPage() {
             rows={rows.map((row) => {
               const asker = partyAvatar(row.peerHandle, row.askerId, peerLinks);
               const answerSent = answerOf.get(row.id);
+              // A peer asked when no local account did. The handle alone misses
+              // a federated row written without one: an approval from before
+              // the review path carried it, or a link deleted before the run.
+              const toPeer = row.peerHandle != null || row.askerId == null;
 
               return {
                 id: row.id,
@@ -645,7 +661,7 @@ export function AsksPage() {
                 askerAvatarUrl: asker.avatarUrl,
                 outcome: row.outcome as AskAuditOutcome,
                 disclosedCount: row.disclosedCount,
-                answer: answerSent ? { ...answerSent, toPeer: row.peerHandle != null } : undefined,
+                answer: answerSent ? { ...answerSent, toPeer } : undefined,
                 consentBasis: row.consentBasis,
                 createdAt: row.createdAt as string,
                 query: {
