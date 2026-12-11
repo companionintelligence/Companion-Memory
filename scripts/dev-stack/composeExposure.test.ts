@@ -58,6 +58,8 @@ interface Rendered {
       ports?: RenderedPort[];
       environment?: Record<string, string | null>;
       volumes?: RenderedVolume[];
+      depends_on?: Record<string, { condition?: string }>;
+      network_mode?: string;
     }
   >;
   volumes?: Record<string, { name?: string }>;
@@ -264,16 +266,41 @@ test('rendered as the desktop app runs it on Windows, import unpacks on a Docker
     assert.equal(bind?.source, workDir);
     assert.equal(service.environment?.CI_IMPORT_UPLOADS_DIR, '/var/tmp/ci-import/uploads');
     assert.equal(service.environment?.CI_IMPORT_SCRATCH_DIR, '/var/tmp/ci-import/scratch');
+    assert.equal(
+      service.depends_on?.['import-work-move']?.condition,
+      'service_completed_successfully',
+      `${name} starts only once the run folders an older install left on C: are on the volume`,
+    );
   }
   assert.equal(config.services.api.environment?.CI_IMPORT_INBOX_HOST_DIR, `${workDir}/inbox`);
   assert.equal(config.volumes?.['import-work']?.name, 'compose-exposure-test_import-work');
+
+  // The one-shot that moves those run folders sees both sides, runs the api's own image and
+  // needs no network.
+  const move = config.services['import-work-move'];
+
+  assert.ok(move, 'the Windows stack has the step that moves old run folders onto the volume');
+  assert.equal(move.image, config.services.api.image);
+  assert.equal(move.network_mode, 'none');
+  assert.deepEqual(
+    move.volumes?.map(({ type, source, target }) => ({ type, source, target })),
+    [
+      { type: 'bind', source: workDir, target: '/var/lib/ci-import' },
+      { type: 'volume', source: 'import-work', target: '/var/tmp/ci-import' },
+    ],
+  );
 
   // Everything else is the desktop stack as it is on macOS and Linux.
   const elsewhere = render(t, DESKTOP_STACK, ['production'], {
     CI_SERVER_IMAGE_TAG: '2026.10.2',
     CI_IMPORT_WORK_DIR: workDir,
   });
-  assert.deepEqual(Object.keys(config.services).sort(), Object.keys(elsewhere.services).sort());
+  assert.deepEqual(
+    Object.keys(config.services)
+      .filter((name) => name !== 'import-work-move')
+      .sort(),
+    Object.keys(elsewhere.services).sort(),
+  );
   for (const name of Object.keys(elsewhere.services)) {
     assert.equal(config.services[name].image, elsewhere.services[name].image, `${name} runs the same image`);
   }

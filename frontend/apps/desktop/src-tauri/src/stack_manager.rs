@@ -1680,9 +1680,10 @@ mod tests {
     /// `ci/<name>` image reference to the published `companion/<name>` one —
     /// moved earlier, the base file wins and the app tries to run images that
     /// only exist on a developer's machine. Windows adds
-    /// docker-compose.desktop-windows.yml after it; that overlay names no image,
-    /// so the rewrite still stands. The workflow below runs on Linux, which
-    /// has no fourth file. `--profile production` is what makes the
+    /// docker-compose.desktop-windows.yml after it; that overlay sets no image
+    /// on a service the others define, so the rewrite still stands. The
+    /// workflow below runs on Linux, which has no fourth file.
+    /// `--profile production` is what makes the
     /// production-only services (generate-secrets among them, which mints every
     /// credential on first boot) exist at all.
     ///
@@ -1741,18 +1742,34 @@ mod tests {
         assert_eq!(STOP_ARGS, ["stop"]);
     }
 
-    /// The Windows overlay comes after the desktop one, so an `image:` in it
-    /// would undo the desktop overlay's rewrite to the published images on
-    /// Windows only, and scripts/release/desktop-server-images.mjs (which
-    /// reads the three shared files) would not list it for the updater.
+    /// The Windows overlay comes after the desktop one, so an `image:` on a
+    /// service the shared files define would undo the desktop overlay's
+    /// rewrite to the published images on Windows only. Its one image is the
+    /// api image, for the step that moves an older install's run folders onto
+    /// the volume, and docker-compose.desktop.yml names that image already, so
+    /// scripts/release/desktop-server-images.mjs (which reads the three shared
+    /// files) still lists every image Windows pulls.
     #[test]
-    fn the_windows_overlay_moves_import_work_and_names_no_image() {
+    fn the_windows_overlay_moves_import_work_and_names_only_the_api_image() {
         let overlay = include_str!("../resources/docker-compose.desktop-windows.yml");
+        let desktop = include_str!("../resources/docker-compose.desktop.yml");
         let lines: Vec<&str> =
             overlay.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
 
-        assert!(!lines.iter().any(|line| line.starts_with("image:")), "{overlay}");
-        assert_eq!(lines.iter().filter(|line| **line == "- import-work:/var/tmp/ci-import").count(), 2);
+        let images: Vec<&&str> = lines.iter().filter(|line| line.starts_with("image:")).collect();
+        assert_eq!(
+            images,
+            [&"image: ghcr.io/companionintelligence/companion/api:${CI_SERVER_IMAGE_TAG}"],
+            "{overlay}"
+        );
+        assert!(desktop.contains(images[0]), "docker-compose.desktop.yml no longer names {}", images[0]);
+        // The api, the worker and the step that moves old run folders onto the volume.
+        assert_eq!(lines.iter().filter(|line| **line == "- import-work:/var/tmp/ci-import").count(), 3);
+        assert_eq!(
+            lines.iter().filter(|line| **line == "condition: service_completed_successfully").count(),
+            2,
+            "the api and the worker wait for the move"
+        );
         assert_eq!(
             lines.iter().filter(|line| **line == "CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads").count(),
             2

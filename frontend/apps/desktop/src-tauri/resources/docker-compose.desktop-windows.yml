@@ -1,6 +1,7 @@
 # Windows-only overlay, applied after docker-compose.desktop.yml
-# (stack_manager.rs, COMPOSE_FILES). It names no images, so it changes nothing
-# the release scripts read.
+# (stack_manager.rs, COMPOSE_FILES). The one image it names is the api image
+# docker-compose.desktop.yml already runs, so it changes nothing the release
+# scripts read.
 #
 # Import's working files live on a Docker volume here, not in the data folder.
 # Unpack makes sure nobody else can change a run's folders while it reads them:
@@ -31,19 +32,80 @@
 #
 # The api and the worker both mount it: the worker moves staged uploads into
 # run scratch, so both must see the same files.
+#
+# import-work-move runs before either of them and moves the run folders an
+# earlier version left in the data folder's scratch/ onto the volume. Every
+# import on Windows failed at Unpack there, but not before it took its source:
+# an inbox file was moved out of the inbox, unpacked and deleted, so the
+# unpacked tree in scratch/ can be the only copy of that export. The run's
+# folder is <scratch>/<user id>/<run id> on both sides, so once it is on the
+# volume, Try again carries on from the files it holds. Each folder is copied
+# under a temporary name, renamed into place and only then deleted from C:.
+# A folder that cannot be moved (no room on either disk, a copy that fails, a
+# run folder the volume already holds) stays where it is and the stack starts
+# anyway. Staged uploads are not moved: the database names each by its path,
+# and they are copies of files people still have.
 services:
+  import-work-move:
+    image: ghcr.io/companionintelligence/companion/api:${CI_SERVER_IMAGE_TAG}
+    user: root
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        from=/var/lib/ci-import/scratch
+        to=/var/tmp/ci-import/scratch
+        [ -d "$$from" ] || exit 0
+        mkdir -p "$$to" && chown node:node "$$to" || exit 0
+        for run in "$$from"/*/*; do
+          [ -d "$$run" ] || continue
+          owner=$${run%/*}; owner=$${owner##*/}; id=$${run##*/}
+          dest="$$to/$$owner/$$id"
+          tmp="$$to/$$owner/.moving-$$id"
+          [ -d "$$dest" ] && [ -z "$$(ls -A "$$dest")" ] && rmdir "$$dest"
+          if [ -e "$$dest" ]; then
+            echo "$$owner/$$id stays in the data folder: the volume already has a folder for that run"
+            continue
+          fi
+          need=$$(du -sk "$$run" | cut -f1)
+          room=$$(df -Pk "$$to" /var/lib/ci-import | awk 'NR > 1 && (min == "" || $$4 < min) { min = $$4 } END { print min + 0 }')
+          if [ "$$room" -le $$((need + need / 10)) ]; then
+            echo "$$owner/$$id stays in the data folder: $$need KB does not fit"
+            continue
+          fi
+          if mkdir -p "$$to/$$owner" && chown node:node "$$to/$$owner" && rm -rf "$$tmp" &&
+            cp -a "$$run" "$$tmp" && chown -R node:node "$$tmp" && mv "$$tmp" "$$dest"; then
+            rm -rf "$$run" && echo "moved $$owner/$$id to the volume"
+          else
+            rm -rf "$$tmp"
+            echo "$$owner/$$id stays in the data folder: it could not be copied"
+          fi
+        done
+        rmdir "$$from"/* 2>/dev/null
+        exit 0
+    volumes:
+      - ${CI_IMPORT_WORK_DIR:-./import-work}:/var/lib/ci-import
+      - import-work:/var/tmp/ci-import
+    network_mode: none
+    restart: "no"
+    profiles: [ "production" ]
   api:
     volumes:
       - import-work:/var/tmp/ci-import
     environment:
       CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads
       CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch
+    depends_on:
+      import-work-move:
+        condition: service_completed_successfully
   worker:
     volumes:
       - import-work:/var/tmp/ci-import
     environment:
       CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads
       CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch
+    depends_on:
+      import-work-move:
+        condition: service_completed_successfully
 
 volumes:
   import-work:
