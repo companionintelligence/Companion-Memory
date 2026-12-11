@@ -114,6 +114,13 @@ const ROW_DATED_TYPES: ReadonlySet<ResolvedEntity['type']> = new Set([
 ]);
 
 /**
+ * Kinds a shared saved search leaves out unless its owner picked them by name. A chat with the
+ * assistant is titled from what its owner typed to it, so a share of "all kinds" (stored as no kinds
+ * at all) carries everything else the search finds and none of the owner's chats.
+ */
+const SHARED_SEARCH_OPT_IN_TYPES: readonly IndexableEntity[] = ['thread'];
+
+/**
  * Each kind's first `limit` identifiers, in the order they came, and whether any kind had more.
  *
  * The timed browse hands back every kind's rows one kind after another, each in its own time
@@ -617,7 +624,8 @@ export class SearchResolver {
    * The viewer cannot influence which data is returned beyond paging/sort — the
    * query, entity-type and tag filters are taken verbatim from the stored saved
    * search, so a leaked token can only ever surface exactly what the owner chose
-   * to share.
+   * to share. The owner's chats stay out unless the saved search names them
+   * ({@link SHARED_SEARCH_OPT_IN_TYPES}).
    *
    * ═══ THE TOKEN IS NO LONGER THE WHOLE AUTHORIZATION ═══
    *
@@ -673,6 +681,10 @@ export class SearchResolver {
     // no restriction.
     const canPage = authorization.ceiling == null || SHARE_DISCLOSURE[authorization.ceiling].paging;
 
+    // What the owner named comes back even if it is on the opt-in list; the rest of that list stays out.
+    const namedTypes = new Set<string>(saved.entityTypes ?? []);
+    const leaveOut = new Set(SHARED_SEARCH_OPT_IN_TYPES.filter((type) => !namedTypes.has(type)));
+
     const unclamped = await this.executeSearch(
       { userId: saved.userId },
       {
@@ -697,6 +709,7 @@ export class SearchResolver {
         first: input.first,
         after: canPage ? input.after : undefined,
       },
+      { leaveOut },
     );
 
     // The ceiling's clamp knows only the four fields it clamps. That the list was cut short says a
@@ -727,7 +740,18 @@ export class SearchResolver {
   private async executeSearch(
     serviceContext: UserServiceContext,
     input: SearchInput,
-    { matchTags = false }: { matchTags?: boolean } = {},
+    {
+      matchTags = false,
+      leaveOut,
+    }: {
+      matchTags?: boolean;
+      /**
+       * Kinds dropped from the candidates whatever the type filter says. Set apart from
+       * `excludeTypes` because an exclude-list also opts the browse into the kinds it leaves in
+       * (see browseWants), and this must take a kind away without adding any.
+       */
+      leaveOut?: ReadonlySet<string>;
+    } = {},
   ): Promise<SearchResultConnection> {
     const query = input.query != null && input.query.length > 0 ? input.query : undefined;
     const tags = input.tags && input.tags.length > 0 ? input.tags : undefined;
@@ -897,6 +921,12 @@ export class SearchResolver {
       identifiers = identifiers.filter((identifier) =>
         this.matchesTypeFilter(identifier.type, input.includeTypes, input.excludeTypes),
       );
+    }
+
+    // Before paging, so the page and its total agree. The timed browse never fetches the one kind
+    // this is used for (a chat thread), so its SQL total needs no change.
+    if (leaveOut != null && leaveOut.size > 0) {
+      identifiers = identifiers.filter((identifier) => !leaveOut.has(identifier.type));
     }
 
     // Tag filter (when tags weren't the candidate source): intersect by raw type:id.

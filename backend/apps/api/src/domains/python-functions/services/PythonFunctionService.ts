@@ -103,4 +103,13 @@ export class PythonFunctionService {
 
     return this.dispatch(target, functionName, userId, args, options);
   }
+
+  /**
+   * Which of `singletonKeys` still have a run waiting, retrying or running on
+   * `target`'s queue. A key that is missing has nothing left to come: its run
+   * finished (with or without writing anything) or ran out of retries.
+   */
+  async pendingKeys(target: PythonFunctionTarget, singletonKeys: readonly string[]): Promise<Set<string>> {
+    return this.eventService.liveSingletonKeys(PYTHON_FUNCTION_QUEUES[target], singletonKeys);
+  }
 }

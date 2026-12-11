@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test/renderWithProviders';
 
 import {
+  ACCEPT_PEER_INVITE,
   APPROVE_ASK,
   ASK_ANSWER,
   ASK_AUDIT_RECEIPT,
@@ -21,8 +22,10 @@ import {
   COLLECT_PEER_ANSWER,
   CREATE_PEER_LINK,
   MY_ASK_GRANTS,
+  MY_PEER_INVITES,
   MY_PEER_LINKS,
   REVOKE_PEER_LINK,
+  ROTATE_PEER_KEY,
   RUN_ASK,
   SEND_PEER_ASK,
   UPDATE_ASK_GRANT,
@@ -456,6 +459,28 @@ describe('AsksPage', () => {
 
     expect(await screen.findByText(/Couldn.t load the asks you have sent/i)).toBeInTheDocument();
     expect(screen.queryByText(/haven’t asked anyone anything yet/i)).toBeNull();
+  });
+
+  // Ask someone is built from three reads. Its Try again used to re-read the
+  // inbox, the grants and the history, never the outbox, so one failed outbox
+  // read left the tab broken until the page was reloaded.
+  it('loads the people you can ask on Try again after the sent asks failed to load', async () => {
+    renderPage([
+      ...repeated(inboxOk([askRow({ askerId: 'globaluid-abc123' })])),
+      { request: { query: ASK_OUTBOX }, error: new Error('network down') },
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(peersOk([])),
+    ]);
+
+    await screen.findByText(/Lake trip photos\?/);
+    openTab('Ask someone');
+
+    expect(await screen.findByText(/Couldn.t load the people you can ask/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByRole('radio', { name: /Peer …abc123/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn.t load the people you can ask/i)).toBeNull();
   });
 
   it('does not claim there are no standing grants while that query is in flight', async () => {
@@ -1690,6 +1715,116 @@ describe('AsksPage', () => {
     // owner believes they have cut somebody off who is still linked.
     expect(await screen.findByText(/didn.t go through/i)).toBeInTheDocument();
     expect(screen.queryByText(/You ended this link/i)).toBeNull();
+  });
+
+  // After a new key or an accepted invite the page reads its links again. That
+  // read must not swap the tab for a loading page: doing so unmounted the cards
+  // and threw away the result, safety code included, the moment it arrived.
+  it('keeps the result of a new key on screen after the links are read again', async () => {
+    const peerReads = vi.fn();
+
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(
+        {
+          request: { query: MY_PEER_LINKS },
+          result: () => {
+            peerReads();
+
+            return { data: { myPeerLinks: [] } };
+          },
+        },
+        4,
+      ),
+      ...repeated({ request: { query: MY_PEER_INVITES }, result: { data: { myPeerInvites: [] } } }),
+      {
+        request: { query: ROTATE_PEER_KEY },
+        result: {
+          data: {
+            rotatePeerKey: {
+              __typename: 'PeerKeyRotationPayload',
+              success: true,
+              notified: [],
+              unreachable: [],
+            },
+          },
+        },
+      },
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    openTab('People I’m linked to');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Make a new key' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, make a new key' }));
+
+    // The second read of the links is the refetch the key change starts.
+    await waitFor(() => expect(peerReads).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Done. You were not linked to anyone by key yet.')).toBeInTheDocument();
+  });
+
+  it('keeps the safety code on screen after linking by invite', async () => {
+    const peerReads = vi.fn();
+
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(
+        {
+          request: { query: MY_PEER_LINKS },
+          result: () => {
+            peerReads();
+
+            return {
+              data: {
+                myPeerLinks:
+                  peerReads.mock.calls.length > 1
+                    ? [peerRow({ id: 'link-1', peerHandle: 'alice', linkedByKey: true })]
+                    : [],
+              },
+            };
+          },
+        },
+        4,
+      ),
+      ...repeated({ request: { query: MY_PEER_INVITES }, result: { data: { myPeerInvites: [] } } }),
+      {
+        request: {
+          query: ACCEPT_PEER_INVITE,
+          variables: { input: { code: 'cmi1.xyz', displayName: undefined } },
+        },
+        result: {
+          data: {
+            acceptPeerInvite: {
+              __typename: 'AcceptPeerInvitePayload',
+              success: true,
+              peerLink: {
+                __typename: 'PeerLinkType',
+                id: 'link-1',
+                peerHandle: 'alice',
+                displayName: 'Alice',
+                trustTier: 'stranger',
+                linkedByKey: true,
+                safetyCode: '1234 5678 9012',
+              },
+            },
+          },
+        },
+      },
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    openTab('People I’m linked to');
+
+    fireEvent.change(await screen.findByPlaceholderText('cmi1.…'), { target: { value: 'cmi1.xyz' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+
+    await waitFor(() => expect(peerReads).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/Linked with Alice, as Stranger/)).toBeInTheDocument();
+    expect(screen.getByText('1234 5678 9012')).toBeInTheDocument();
   });
 
   // ── Somebody else's words, next to the owner's Approve button ─────────────

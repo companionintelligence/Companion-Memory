@@ -12,6 +12,8 @@
  * be READ without a pointer.
  */
 
+import type { ScheduleEvent } from '@/api/useScheduleService';
+
 /** A committed event being dragged. Payload: {@link EventDragPayload} as JSON. */
 export const EVENT_DRAG_TYPE = 'application/x-ci-event';
 
@@ -38,4 +40,19 @@ export function parseEventDrag(raw: string): EventDragPayload | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a chip can be moved from the calendar at all.
+ *
+ * A move rewrites the one stored row behind the chip. An occurrence the server
+ * expanded from a rule backs no row (`seriesMasterId`). And the row a repeating
+ * series is stored as is the whole series: its first chip carried no
+ * `seriesMasterId`, so it was the one chip of a series that could be dragged,
+ * and moving it shifted every later occurrence with it while its note said
+ * only this one had moved. Until one occurrence can move on its own, no chip of
+ * a repeating event moves. The chip, its peek and the drop all ask this.
+ */
+export function canMoveEvent(event: Pick<ScheduleEvent, 'seriesMasterId' | 'isRecurring'>): boolean {
+  return !event.seriesMasterId && !event.isRecurring;
 }

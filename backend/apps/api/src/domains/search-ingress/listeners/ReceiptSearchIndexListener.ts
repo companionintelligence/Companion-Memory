@@ -15,6 +15,7 @@ import {
 } from '@ci/domains/memory/events';
 import { receiptSearchDocument, receiptWeightedTexts } from '@ci/domains/search-ingress/searchTexts';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 import { IndexSkipService } from '../services/IndexSkipService';
 import { VectorService } from '../services/VectorService';
@@ -42,7 +43,7 @@ export class ReceiptSearchIndexListener {
     this.logger.setContext(ReceiptSearchIndexListener.name);
   }
 
-  @OnEvent(ReceiptCreatedEvent, { queue: 'search-index' })
+  @OnEvent(ReceiptCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexReceipt(payload: ReceiptCreatedPayload | ReceiptUpdatedPayload) {
     this.logger.log('Adding new receipt to search index', {
       receiptId: payload.receiptId,
@@ -51,7 +52,7 @@ export class ReceiptSearchIndexListener {
     await this.upsertReceipt(payload);
   }
 
-  @OnEvent(ReceiptUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(ReceiptUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateReceipt(payload: ReceiptCreatedPayload | ReceiptUpdatedPayload) {
     this.logger.log('Updating receipt in search index', {
       receiptId: payload.receiptId,
@@ -60,7 +61,7 @@ export class ReceiptSearchIndexListener {
     await this.upsertReceipt(payload);
   }
 
-  @OnEvent(ReceiptRemovedEvent, { queue: 'search-index' })
+  @OnEvent(ReceiptRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexReceipt(payload: ReceiptDeletedPayload) {
     this.logger.log('Removing receipt from search index', {
       receiptId: payload.receiptId,
