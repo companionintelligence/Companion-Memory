@@ -172,6 +172,17 @@ const SCRATCH_TREE_REASON =
   'Reclaim or move the tree before this run can be retired.';
 
 /**
+ * Why a discard leaves a run whose files an earlier version left in the old
+ * scratch folder (the Windows desktop only, see `leftBehindRunDir`). For an
+ * inbox import they can be the only copy of the export, and once the move at
+ * start has room for them they are back where a discard handles them.
+ */
+const LEFT_BEHIND_REASON =
+  "the files an earlier version unpacked for it are still in the app's import folder on this " +
+  'computer, and the app could not move them to where imports run now. They are kept with the run. ' +
+  'Free up disk space and restart the app, then discard it.';
+
+/**
  * Why a run holding unstored media is never retired either. Same shape and same
  * reason as {@link SCRATCH_TREE_REASON}: deleting a staged media row is what
  * makes {@link unstoredMediaExistsSql} answer `false` forever after, and that
@@ -745,6 +756,11 @@ export class ImportRetentionService {
       }
 
       const holdsTree = await this.scratch.exists(candidate.userId, candidate.id);
+      const leftBehind = await this.scratch.leftBehindDir(candidate.userId, candidate.id);
+
+      if (leftBehind != null) {
+        throw new ConflictException(`Import run ${runId}: ${LEFT_BEHIND_REASON} (${leftBehind})`);
+      }
 
       // A parse-only run of uploads (`ci import x.zip --stages unpack,parse`)
       // stages its plain files as media rows whose bytes are in its own scratch
@@ -1172,7 +1188,9 @@ export class ImportRetentionService {
   ): Promise<boolean> {
     if (await this.scratch.exists(candidate.userId, candidate.id)) {
       skip('scratch_tree_present', candidate, {
-        scratchDir: this.scratch.dirFor(candidate.userId, candidate.id),
+        scratchDir:
+          (await this.scratch.leftBehindDir(candidate.userId, candidate.id)) ??
+          this.scratch.dirFor(candidate.userId, candidate.id),
         message: SCRATCH_TREE_REASON,
       });
 

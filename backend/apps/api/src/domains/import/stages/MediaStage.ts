@@ -18,6 +18,7 @@ import {
   platformIdentity,
 } from '@ci/domains/memory';
 
+import { freeBytesAt } from '../archive/unpack';
 import type { MediaAttachment } from '../datasources/timeline';
 import {
   communicationAttachmentsFrom,
@@ -429,14 +430,19 @@ export class MediaStage implements ImportStageRunner {
       return;
     }
 
-    let free: number;
+    // Free space as the unpack preflight reads it: on the Windows desktop, no
+    // more than the host drive holding the engine's disk has left.
+    const free = freeBytesAt(context.scratchDir);
     let total: number;
     try {
       const stats = fs.statfsSync(context.scratchDir);
 
-      free = Number(stats.bavail) * Number(stats.bsize);
       total = Number(stats.blocks) * Number(stats.bsize);
     } catch {
+      return;
+    }
+
+    if (free === null) {
       return;
     }
 
