@@ -1,0 +1,157 @@
+# Windows-only overlay, applied after docker-compose.desktop.yml
+# (stack_manager.rs, COMPOSE_FILES). The one image it names is the api image
+# docker-compose.desktop.yml already runs, so it changes nothing the release
+# scripts read.
+#
+# Import's working files live on a Docker volume here, not in the data folder.
+# Unpack makes sure nobody else can change a run's folders while it reads them:
+# it takes write access away from others on each folder and checks that the
+# change held (backend/apps/api/src/domains/import/sources/sealTree.ts). A
+# folder on C: never keeps it. Docker Engine inside WSL2 sees C: through
+# drvfs, where every folder reads 777 and chmod does nothing. Docker Desktop
+# shares C: without Unix permissions either. So with the whole
+# import-work folder on C:, every upload and every inbox import failed at
+# Unpack with "does not keep its permissions". A volume is on the engine's own
+# Linux file system, where the modes hold.
+#
+# Only the two areas the importer works in move: uploads/ (staged uploads) and
+# scratch/ (each run's working tree). They stay on one file system, so an
+# upload still moves into its run with a rename. inbox/ stays on the bind mount
+# from docker-compose.production.yml, in the data folder, because it is the
+# folder people drop exports into from Explorer. Taking a file from the inbox
+# into a run is now a copy across file systems, which the importer does by
+# itself (sources/localAcquire.ts). A folder dropped in the inbox is still
+# checked where it lies and refused, with the advice to import it as a .zip.
+#
+# The volume goes over /var/tmp/ci-import, the image's own import scratch
+# folder, because the api and the worker run as the `node` user: the image
+# makes that folder theirs and the entrypoint hands it to them on every start
+# (backend/apps/api/Dockerfile, entrypoint.sh). A volume at a new path would
+# be root's. No upload could be staged in it. Nothing else writes there:
+# it is only where scratch goes when CI_IMPORT_SCRATCH_DIR is unset.
+#
+# The api and the worker both mount it: the worker moves staged uploads into
+# run scratch, so both must see the same files.
+#
+# import-work-move runs before either of them and moves the run folders an
+# earlier version left in the data folder's scratch/ onto the volume. Every
+# import on Windows failed at Unpack there, but not before it took its source:
+# an inbox file was moved out of the inbox, unpacked and deleted, so the
+# unpacked tree in scratch/ can be the only copy of that export. The run's
+# folder is <scratch>/<user id>/<run id> on both sides, so once it is on the
+# volume, Try again carries on from the files it holds. Each folder is copied
+# under a temporary name and renamed into place. Only then is it deleted from
+# C:, after a rename to .moved-<run id> beside it. A delete that stops part way
+# (the stack stopped, a file Windows holds open) leaves that name, which the
+# next start finishes deleting. Under the run's own name, a part-deleted copy
+# would read as a run the volume already holds on every later start and stay.
+# That still happens when the rename itself fails, as it does while Windows
+# holds a file in the folder open. The folder is then deleted in place.
+# Whatever that delete cannot remove stays under the run's own name.
+# A folder that cannot be moved (no room on either disk, a copy that fails, a
+# run folder the volume already holds) stays where it is and the stack starts
+# anyway. The api keeps its run and says on Try again that the files are still
+# on this computer (CI_IMPORT_PREVIOUS_WORK_DIR, ImportScratchService.ts). For
+# a folder with no room, the size it measured goes in .too-big-<run id> beside
+# it, and later starts measure it again only once the room has grown past
+# that. Links are never followed: the importer only makes real folders at
+# these two levels. A link there could point the delete somewhere else.
+# Staged uploads are not moved: the database names each by its path. They are
+# copies of files people still have. The api still takes, discards and purges
+# them in the old uploads/ (CI_IMPORT_PREVIOUS_WORK_DIR, importRoots.ts).
+#
+# The volume is a folder inside the engine's virtual disk, which statfs reports
+# as up to 1 TB free whatever the drive holding it has left. Every byte written
+# there lands on that drive, so the importer's free-space checks also measure
+# the data folder (CI_IMPORT_HOST_DISK_DIR) and go by the smaller figure, as the
+# move does. That is C: unless the disk file was moved to another drive, where
+# it errs on the side of refusing.
+services:
+  import-work-move:
+    image: ghcr.io/companionintelligence/companion/api:${CI_SERVER_IMAGE_TAG}
+    user: root
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        from=/var/lib/ci-import/scratch
+        to=/var/tmp/ci-import/scratch
+        [ -d "$$from" ] && [ ! -L "$$from" ] || exit 0
+        mkdir -p "$$to" && chown node:node "$$to" || exit 0
+        for gone in "$$from"/*/.moved-*; do
+          [ -d "$$gone" ] && [ ! -L "$$gone" ] && [ ! -L "$${gone%/*}" ] && rm -rf "$$gone"
+        done
+        for seen in "$$from"/*/.too-big-*; do
+          [ -e "$${seen%/*}/$${seen##*/.too-big-}" ] || rm -f "$$seen"
+        done
+        for run in "$$from"/*/*; do
+          [ -d "$$run" ] && [ ! -L "$$run" ] && [ ! -L "$${run%/*}" ] || continue
+          owner=$${run%/*}; owner=$${owner##*/}; id=$${run##*/}
+          dest="$$to/$$owner/$$id"
+          tmp="$$to/$$owner/.moving-$$id"
+          [ -d "$$dest" ] && [ -z "$$(ls -A "$$dest")" ] && rmdir "$$dest"
+          if [ -e "$$dest" ]; then
+            echo "$$owner/$$id stays in the data folder: the volume already has a folder for that run"
+            continue
+          fi
+          room=$$(df -Pk "$$to" /var/lib/ci-import | awk 'NR > 1 && (min == "" || $$4 < min) { min = $$4 } END { print min + 0 }')
+          seen="$${run%/*}/.too-big-$$id"
+          was=
+          [ -f "$$seen" ] && [ ! -L "$$seen" ] && was=$$(head -c 20 "$$seen")
+          case "$$was" in
+            '' | *[!0-9]*) ;;
+            *)
+              if [ "$$room" -le $$((was + was / 10)) ]; then
+                echo "$$owner/$$id stays in the data folder: $$was KB still does not fit"
+                continue
+              fi ;;
+          esac
+          need=$$(du -sk "$$run" | cut -f1)
+          if [ "$$room" -le $$((need + need / 10)) ]; then
+            rm -f "$$seen" && echo "$$need" > "$$seen"
+            echo "$$owner/$$id stays in the data folder: $$need KB does not fit"
+            continue
+          fi
+          rm -f "$$seen"
+          if mkdir -p "$$to/$$owner" && chown node:node "$$to/$$owner" && rm -rf "$$tmp" &&
+            cp -a "$$run" "$$tmp" && chown -R node:node "$$tmp" && mv "$$tmp" "$$dest"; then
+            gone="$${run%/*}/.moved-$$id"
+            if mv -T "$$run" "$$gone" 2>/dev/null; then rm -rf "$$gone"; else rm -rf "$$run"; fi
+            echo "moved $$owner/$$id to the volume"
+          else
+            rm -rf "$$tmp"
+            echo "$$owner/$$id stays in the data folder: it could not be copied"
+          fi
+        done
+        rmdir "$$from"/* 2>/dev/null
+        exit 0
+    volumes:
+      - ${CI_IMPORT_WORK_DIR:-./import-work}:/var/lib/ci-import
+      - import-work:/var/tmp/ci-import
+    network_mode: none
+    restart: "no"
+    profiles: [ "production" ]
+  api:
+    volumes:
+      - import-work:/var/tmp/ci-import
+    environment:
+      CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads
+      CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch
+      CI_IMPORT_HOST_DISK_DIR: /var/lib/ci-import
+      CI_IMPORT_PREVIOUS_WORK_DIR: /var/lib/ci-import
+    depends_on:
+      import-work-move:
+        condition: service_completed_successfully
+  worker:
+    volumes:
+      - import-work:/var/tmp/ci-import
+    environment:
+      CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads
+      CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch
+      CI_IMPORT_HOST_DISK_DIR: /var/lib/ci-import
+      CI_IMPORT_PREVIOUS_WORK_DIR: /var/lib/ci-import
+    depends_on:
+      import-work-move:
+        condition: service_completed_successfully
+
+volumes:
+  import-work:

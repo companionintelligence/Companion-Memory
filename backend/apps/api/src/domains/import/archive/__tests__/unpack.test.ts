@@ -16,7 +16,9 @@ import path from 'node:path';
 
 import AdmZip from 'adm-zip';
 
-import { unpackArchives, InsufficientDiskError, type RejectedArchive } from '../unpack';
+import config from '@ci/configuration';
+
+import { freeBytesAt, unpackArchives, InsufficientDiskError, type RejectedArchive } from '../unpack';
 
 function zipWith(entries: Record<string, string>): Buffer {
   const zip = new AdmZip();
@@ -166,5 +168,66 @@ describe('unpackArchives', () => {
     });
     expect(await unpackArchives(d)).toHaveLength(1);
     expect(fs.existsSync(path.join(d, 'walk.gpx'))).toBe(true);
+  });
+
+  // The Windows desktop: scratch is a Docker volume whose statfs is the engine's
+  // virtual disk (up to 1 TB free), while the bytes land on the host drive.
+  describe('with import.hostDiskDir set', () => {
+    const hostDiskDir = path.join(os.tmpdir(), 'ci-unpack-host-drive');
+    let previous: string;
+
+    beforeEach(() => {
+      previous = config.import.hostDiskDir;
+      (config.import as { hostDiskDir: string }).hostDiskDir = hostDiskDir;
+    });
+
+    afterEach(() => {
+      (config.import as { hostDiskDir: string }).hostDiskDir = previous;
+    });
+
+    /** The volume reports 900GB free and the host drive `hostFree` bytes. */
+    function drives(hostFree: number | 'unreadable') {
+      jest.spyOn(fs, 'statfsSync').mockImplementation(((target: fs.PathLike) => {
+        if (String(target) !== hostDiskDir) {
+          return { bavail: 900e9, bsize: 1 };
+        }
+
+        if (hostFree === 'unreadable') {
+          throw new Error('ENOENT');
+        }
+
+        return { bavail: hostFree, bsize: 1 };
+      }) as unknown as typeof fs.statfsSync);
+    }
+
+    it('reports the smaller of the two figures', () => {
+      const d = dir();
+
+      drives(30e9);
+      expect(freeBytesAt(d)).toBe(30e9);
+    });
+
+    it("keeps the folder's own figure when the host drive is the roomier one or cannot be read", () => {
+      const d = dir();
+
+      drives(2e12);
+      expect(freeBytesAt(d)).toBe(900e9);
+      jest.restoreAllMocks();
+      drives('unreadable');
+      expect(freeBytesAt(d)).toBe(900e9);
+    });
+
+    it('refuses an export that fits the volume but not the host drive, before extracting anything', async () => {
+      const d = dir();
+      const archive = path.join(d, 'export.zip');
+      fs.writeFileSync(archive, zipWith({ 'walk.gpx': '<gpx/>' }));
+
+      // Less than the preflight's 1GB margin: the volume alone would admit it.
+      drives(1e6);
+
+      await expect(unpackArchives(d)).rejects.toThrow(InsufficientDiskError);
+      expect(fs.existsSync(path.join(d, 'walk.gpx'))).toBe(false);
+      expect(fs.existsSync(archive)).toBe(true);
+    });
   });
 });

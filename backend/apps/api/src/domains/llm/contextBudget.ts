@@ -260,6 +260,24 @@ function windowBesideTools(planned: number, toolTokens: number): number {
 }
 
 /**
+ * Whether a window as it stands holds the tool definitions and still leaves
+ * {@link MIN_WINDOW_BESIDE_TOOLS} for the rest of the turn, the same rule
+ * {@link windowBesideTools} grows a window by. The chat path asks it when the
+ * model could not be reloaded at a bigger window and the turn has to make do
+ * with the one it is loaded at.
+ */
+export function toolsFitWindow(contextTokens: number, toolDefinitionBytes: number): boolean {
+  const toolTokens = Math.ceil(Math.max(0, toolDefinitionBytes) / TOOL_DEFINITION_BYTES_PER_TOKEN);
+
+  // No tools cost no room, in any window, as in `windowBesideTools`.
+  if (toolTokens === 0) {
+    return true;
+  }
+
+  return contextTokens - toolTokens >= MIN_WINDOW_BESIDE_TOOLS;
+}
+
+/**
  * Byte cost of one persisted message as it will be sent. `tool_calls` are
  * serialized into the prompt by both drivers, so their JSON counts.
  */
