@@ -115,6 +115,31 @@ export const TOOLS_OFF_TURN_REMINDER =
 export const TOOLS_OFF_REFUSAL =
   "I can't do that here: tools aren't available in this chat (the selected model doesn't support them, or they're switched off), so I can't add, change, save, forget or delete anything, and nothing was changed. Choose a model with the wrench icon and switch tools on, then ask again. If you only wanted to talk it through, ask it as a question.";
 
+/**
+ * Shown above an answer the turn made without its tools because the model is
+ * loaded at a window too small for them and could not be reloaded in time
+ * (another caller kept it busy). Tools are still switched on; the next turn
+ * tries the reload again, which is what "ask again" offers.
+ */
+export const TOOLS_LEFT_OUT_NOTE =
+  "Tools were left out of this answer: the model is loaded with too little room for them right now and couldn't be reloaded in time. Ask again in a minute to use them.\n\n";
+
+/**
+ * A stored reply without {@link TOOLS_LEFT_OUT_NOTE}. The note is for the person. Read back on a
+ * later turn the model would take it for its own words (a small model may start its next answers
+ * the same way), and the thread title would be made from it.
+ */
+export function withoutToolsLeftOutNote(content: string): string {
+  return content.split(TOOLS_LEFT_OUT_NOTE).join('');
+}
+
+/**
+ * {@link TOOLS_OFF_REFUSAL} for that same turn: the person asked for a change
+ * and tools are switched on, but this one turn has none.
+ */
+export const TOOLS_LEFT_OUT_REFUSAL =
+  "I can't do that right now: the model is loaded with too little room for its tools and couldn't be reloaded in time, so nothing was changed. Ask again in a minute.";
+
 /** The kinds of thing a person can create or change by asking: a to-do, a reminder, a note, an event. */
 const OBJECT = String.raw`(?:tasks?|to-?dos?|reminders?|notes?|events?|appointments?|meetings?|alarms?)`;
 

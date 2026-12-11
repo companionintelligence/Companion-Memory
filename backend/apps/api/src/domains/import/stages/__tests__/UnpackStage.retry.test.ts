@@ -152,6 +152,30 @@ describe('trying an Unpack again after the upload was expanded', () => {
     await expect(failure).rejects.not.toThrow(/rename/);
   });
 
+  it('says the files are still on this computer when the move at start left them in the old folder', async () => {
+    // The Windows desktop: the first attempt ran on an earlier version, whose
+    // scratch was the import folder on C:, and the move had no room for it.
+    const old = await realpath(await tempDir('ci-unpack-previous-'));
+    const leftBehind = path.join(old, 'scratch', 'account-a', 'run-1', 'whatsapp-export');
+    const saved = config.import.previousWorkDir;
+
+    await mkdir(leftBehind, { recursive: true });
+    (config.import as { previousWorkDir: string }).previousWorkDir = old;
+
+    try {
+      const { run } = stageFor(path.join(uploads, 'drop-1', 'whatsapp-export.zip'), 'moved');
+      const failure = run();
+
+      await expect(failure).rejects.toThrow(/still in the app's import folder on this computer/);
+      await expect(failure).rejects.toThrow(/Free up disk space, restart the app and try again/);
+      await expect(failure).rejects.not.toThrow(/Import the export again/);
+    } finally {
+      (config.import as { previousWorkDir: string }).previousWorkDir = saved;
+    }
+
+    expect((await lstat(leftBehind)).isDirectory()).toBe(true);
+  });
+
   it('still takes the archive on a first attempt', async () => {
     const archive = await stageUpload('whatsapp-export.zip');
     const { run } = stageFor(archive);

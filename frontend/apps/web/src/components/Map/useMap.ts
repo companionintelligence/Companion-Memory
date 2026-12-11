@@ -4,7 +4,15 @@ import { createHookContext } from '@ci/common';
 import L, { type LatLngExpression } from 'leaflet';
 import { useMap as useLeafletMap } from 'react-leaflet';
 
-import { centerBesidePanel, fitPadding } from './framing';
+import { centerBesidePanel, coveredEdges, framedPoints, pinFitPadding } from './framing';
+
+/**
+ * The closest "Center visible pins" zooms in from a wider view. A group whose
+ * pins lie a few metres apart is still one group at the map's last zoom, so
+ * fitting its pins alone flew there with nothing new to see. Zoom to group
+ * stops at the same level.
+ */
+const CENTER_MAX_ZOOM = 17;
 
 type ReturnType = [
   {
@@ -48,20 +56,27 @@ function useMap({ autoCenterMarkers = true }: MapOptions = {}): ReturnType {
     (panelInset = 0) => {
       const mapBounds = map.getBounds();
       const visibleMarkers = markers.filter((marker) => mapBounds.contains(marker.getLatLng()));
+      // A group marker stands for several pins, which a fit that zooms in
+      // spreads apart again: frame the pins, not the group's middle.
+      const points = visibleMarkers.flatMap(framedPoints);
 
-      if (visibleMarkers.length === 0) {
+      if (points.length === 0) {
         return;
       }
 
-      if (visibleMarkers.length === 1) {
-        map.panTo(centerBesidePanel(map, visibleMarkers[0].getLatLng(), map.getZoom(), panelInset));
+      const bounds = L.latLngBounds(points);
+
+      if (bounds.getNorthEast().equals(bounds.getSouthWest())) {
+        map.panTo(centerBesidePanel(map, points[0], map.getZoom(), panelInset));
 
         return;
       }
 
-      const bounds = L.latLngBounds(visibleMarkers.map((marker) => marker.getLatLng()));
-
-      map.fitBounds(bounds, fitPadding(panelInset, 50));
+      // Never past CENTER_MAX_ZOOM, unless the map is already closer than that.
+      map.fitBounds(bounds, {
+        ...pinFitPadding(panelInset, 50, coveredEdges(map)),
+        maxZoom: Math.max(map.getZoom(), CENTER_MAX_ZOOM),
+      });
     },
     [map, markers],
   );
