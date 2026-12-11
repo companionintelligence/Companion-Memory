@@ -22,6 +22,16 @@ export interface PurgedEventAggregates {
 }
 
 /**
+ * Decides, once the events are locked, which of them may still go: given the ids the purge found and
+ * locked (the caller's own), it answers the ones to purge. It runs in the purge's transaction, after the
+ * lock and before anything is deleted. A row that names an event with a foreign key, or that writes the
+ * event row itself, waits for the lock and fails once the event is gone. A graph edge or a ledger row has
+ * no foreign key to the event, so the lock does not hold one off: one written between the decision and the
+ * delete goes with the event, or is left naming it.
+ */
+export type EventPurgeGuard = (manager: EntityManager, eventIds: string[]) => Promise<string[]>;
+
+/**
  * Permanently deletes events, and everything that has no meaning without them,
  * inside the caller's transaction.
  *
@@ -68,7 +78,8 @@ export interface PurgedEventAggregates {
  * that arrived from a source that syncs again will arrive again.
  *
  * Only the caller's own events are purged. An id that does not exist, or that
- * belongs to someone else, is left out of the result rather than raising.
+ * belongs to someone else, is left out of the result rather than raising. So
+ * is one that `onlyIf`, when given, does not answer ({@link EventPurgeGuard}).
  *
  * The teardown is the one migration 20260904035958, which re-keys the Reddit
  * connection records, already writes in SQL for its own doomed events. This is
@@ -79,10 +90,11 @@ export async function purgeEventAggregates(
   userId: string,
   requestedEventIds: string[],
   storage?: WrappedFileStorage,
+  onlyIf?: EventPurgeGuard,
 ): Promise<PurgedEventAggregates> {
   // Locked, and in a fixed order, so two purges cannot deadlock each other and
   // HBPE cannot assign a cluster to an event after this has cleared its rows.
-  const events: Array<{ id: string; startTime: Date | null }> = await manager.query(
+  const locked: Array<{ id: string; startTime: Date | null }> = await manager.query(
     `SELECT event_id AS id, start_time AS "startTime"
        FROM ci.events
       WHERE event_id = ANY($1::uuid[])
@@ -91,6 +103,15 @@ export async function purgeEventAggregates(
         FOR UPDATE`,
     [requestedEventIds, userId],
   );
+
+  let events = locked;
+
+  if (onlyIf && locked.length > 0) {
+    const lockedIds = locked.map((event) => event.id);
+    const allowed = new Set(await onlyIf(manager, lockedIds));
+
+    events = locked.filter((event) => allowed.has(event.id));
+  }
 
   if (events.length === 0) {
     return { events: [], contentIds: [], files: nothingWrapped() };
