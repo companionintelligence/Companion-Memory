@@ -44,7 +44,7 @@ const h = vi.hoisted(() => ({
   submit: vi.fn(async () => true),
   cancel: vi.fn(),
   deleteThread: vi.fn(),
-  /** `useThreadListService().awaitTitle` — keep reading the list until a chat has its title. */
+  /** `useThreadListService().awaitTitle`: keep reading the list until a chat has its title. */
   awaitTitle: vi.fn(),
   reset: vi.fn(async () => {}),
   selectedModel: 'llama3' as string | null,

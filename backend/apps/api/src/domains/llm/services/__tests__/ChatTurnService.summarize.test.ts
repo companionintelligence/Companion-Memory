@@ -115,7 +115,7 @@ describe('ChatTurnService.summarizeThread', () => {
   });
 
   /**
-   * A reply that was stopped can end mid-sentence, and a failed one says nothing about the chat. The title must not
+   * A reply that was stopped can end mid-sentence. A failed one says nothing about the chat. The title must not
    * wait on it or lean on it: it comes from what the person asked.
    */
   it('names a chat whose reply was cut from what the person asked alone', async () => {
