@@ -164,9 +164,20 @@ window that leaves less than 8192 tokens beside the tools to the smallest
 `OllamaService.resolveChatContextTokens` hands that window to every API caller
 of the chat model, utility work routed onto it included. The summary sidecar
 sends its Ollama calls to the native `/api/chat` with the same `num_ctx`
-(`CHAT_CONTEXT_TOKENS` in `ci/summary/config.py`, kept equal by
-`chatContextWindowDrift.test.ts`). `OLLAMA_CONTEXT_LENGTH` is not relied on: it
-only reaches an Ollama the desktop app starts itself.
+(`CHAT_CONTEXT_TOKENS` in `ci/summary/config.py`). `chatContextWindowDrift.test.ts`
+checks the two agree for the tool definitions measured when this was written
+(36,836 bytes). The test pins that number rather than measuring the registry,
+so it would not notice the list shrinking: below 32,768 bytes the API would plan
+16384 on a small card while the summary still asks 32768. `OLLAMA_CONTEXT_LENGTH`
+is not relied on: it only reaches an Ollama the desktop app starts itself.
+
+Two callers still ask Ollama for no window. HBPE's labeler
+(`OpenAIChatLabeler` in `ci/hbpe/inference/qwen.py`) posts to
+`/v1/chat/completions` on the chat model when `LLM_API_BASE` or
+`HBPE_LABEL_API_BASE` points at Ollama, so a labeling run loads the model at
+Ollama's default and the next chat turn or summary reloads it. A chat model a
+user picked in Settings is not grown either: background calls on it send the
+planner's window, or none when the planner cannot size the card.
 
 ### Side-finding: a 262144 request is reaching models that cannot honour it
 
