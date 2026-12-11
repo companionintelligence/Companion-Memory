@@ -195,6 +195,14 @@ export class McpClientManagerService implements OnModuleDestroy {
     // by a disconnect on every path that re-invokes it), close it before replacing.
     if (this.connections.has(configId)) {
       await this.dropConnection(configId);
+
+      // Closing the old connection can take seconds. A delete that lands meanwhile finds an empty
+      // pool, so joining it now would leave this one running with nothing to close it.
+      if (!this.isCurrentGeneration(configId, generation)) {
+        await this.closeQuietly(configId, live);
+
+        return;
+      }
     }
 
     live.transport.onclose = () => this.handleUnexpectedDisconnect(configId);
@@ -206,6 +214,13 @@ export class McpClientManagerService implements OnModuleDestroy {
 
     try {
       const discoveredTools = (await live.client.listTools()).tools.map(toDiscoveredTool);
+
+      if (!this.isCurrentGeneration(configId, generation)) {
+        // Deleted, disabled or edited while the list was read. Whatever moved the generation on
+        // has taken this connection out of the pool or will replace it. The list may be the old
+        // server's, so recording it (or "connected") would write over the newer state.
+        return;
+      }
 
       // Approvals made before descriptions were pinned get the prose of the PREVIOUS connect
       // pinned now, before this connect's list replaces it, so a description this server changes
@@ -432,6 +447,7 @@ export class McpClientManagerService implements OnModuleDestroy {
     if (live) {
       await this.closeQuietly(configId, live);
     }
+
     await this.persist(configId, { connectionStatus: 'error', lastError: message });
     this.scheduleReconnect(configId);
     await this.safeRefreshProvider();
@@ -513,7 +529,11 @@ export class McpClientManagerService implements OnModuleDestroy {
     const client = new Client({ name: `ci-server-mcp-client-${label}`, version: '1.0.0' });
 
     try {
-      await this.withTimeout(client.connect(transport), McpClientManagerService.CONNECT_TIMEOUT_MS, timeoutLabel);
+      await this.withTimeout(
+        client.connect(transport),
+        McpClientManagerService.CONNECT_TIMEOUT_MS,
+        timeoutLabel,
+      );
     } catch (error) {
       await client.close().catch(() => {});
 

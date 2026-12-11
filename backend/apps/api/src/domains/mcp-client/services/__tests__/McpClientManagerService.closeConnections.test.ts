@@ -40,7 +40,13 @@ describe('McpClientManagerService closes the connections it does not keep', () =
       update,
       manager: { query: jest.fn(async () => [{ role: 'admin' }]) },
     };
-    const logger = { setContext: jest.fn(), debug: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const logger = {
+      setContext: jest.fn(),
+      debug: jest.fn(),
+      log: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    };
     const service = new McpClientManagerService(
       repo as any,
       {} as any,
@@ -107,11 +113,14 @@ describe('McpClientManagerService closes the connections it does not keep', () =
     expect(live.client.close).toHaveBeenCalledTimes(1);
     expect(live.client.listTools).not.toHaveBeenCalled();
     expect((service as any).connections.has('cfg-1')).toBe(false);
-    expect(update).not.toHaveBeenCalledWith('cfg-1', expect.objectContaining({ connectionStatus: 'connected' }));
+    expect(update).not.toHaveBeenCalledWith(
+      'cfg-1',
+      expect.objectContaining({ connectionStatus: 'connected' }),
+    );
     expect((service as any).reconnectTimers.has('cfg-1')).toBe(false);
   });
 
-  it("closes a connection whose tools/list fails, instead of only dropping it from the pool", async () => {
+  it('closes a connection whose tools/list fails, instead of only dropping it from the pool', async () => {
     jest.useFakeTimers();
     const { service } = makeService();
     const live = fakeLive(async () => {
@@ -141,5 +150,74 @@ describe('McpClientManagerService closes the connections it does not keep', () =
 
     expect(live.client.close).toHaveBeenCalledTimes(1);
     expect((service as any).connections.has('cfg-1')).toBe(false);
+  });
+
+  /** Lets the pending promise chain run until `ready()` holds. */
+  async function until(ready: () => boolean) {
+    for (let i = 0; i < 200 && !ready(); i++) {
+      await Promise.resolve();
+    }
+
+    expect(ready()).toBe(true);
+  }
+
+  it('closes a second connect that a delete overtook while the first connection was closing', async () => {
+    const { service, state } = makeService();
+    const first = fakeLive();
+    const second = fakeLive();
+    const openConnection = jest.spyOn(service as any, 'openConnection').mockResolvedValueOnce(first);
+    await service.connect('cfg-1');
+
+    // Closing a stdio server waits for its process to exit, which can take seconds.
+    let firstClosed!: () => void;
+    first.client.close.mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          firstClosed = () => resolve(undefined);
+        }),
+    );
+    openConnection.mockResolvedValueOnce(second);
+    const connecting = service.connect('cfg-1');
+    await until(() => first.client.close.mock.calls.length > 0);
+
+    state.row = null;
+    await service.onConfigChanged('cfg-1', 'deleted');
+
+    firstClosed();
+    await connecting;
+
+    expect(second.client.close).toHaveBeenCalledTimes(1);
+    expect(second.client.listTools).not.toHaveBeenCalled();
+    expect((service as any).connections.has('cfg-1')).toBe(false);
+  });
+
+  it('records nothing from a tools/list that comes back after the server was disabled', async () => {
+    const { service, state, update } = makeService();
+    let listed!: (value: unknown) => void;
+    const live = fakeLive(
+      () =>
+        new Promise((resolve) => {
+          listed = resolve;
+        }),
+    );
+    jest.spyOn(service as any, 'openConnection').mockResolvedValue(live);
+
+    const connecting = service.connect('cfg-1');
+    await until(() => live.client.listTools.mock.calls.length > 0);
+
+    (state.row as Record<string, unknown>).enabled = false;
+    await service.onConfigChanged('cfg-1', 'toggled');
+
+    listed({ tools: [{ name: 'create_issue', inputSchema: { type: 'object' } }] });
+    await connecting;
+
+    expect(live.client.close).toHaveBeenCalledTimes(1);
+    expect(state.row).toEqual(
+      expect.objectContaining({ connectionStatus: 'disconnected', discoveredTools: [] }),
+    );
+    expect(update).not.toHaveBeenCalledWith(
+      'cfg-1',
+      expect.objectContaining({ connectionStatus: 'connected' }),
+    );
   });
 });
