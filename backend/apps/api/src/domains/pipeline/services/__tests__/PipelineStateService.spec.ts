@@ -1,4 +1,4 @@
-import { SOURCE_CHANGE_GRACE_SECONDS, TRANSIENT_FAILURE_REASONS } from '../../constants';
+import { CLAIM_LEASE_SECONDS, SOURCE_CHANGE_GRACE_SECONDS, TRANSIENT_FAILURE_REASONS } from '../../constants';
 import { PipelineStateService } from '../PipelineStateService';
 
 /**
@@ -329,6 +329,33 @@ describe('PipelineStateService.claim', () => {
     await h.service.claim(makeStage() as never, ENTITY_TYPE, [], USER);
 
     expect(h.query).not.toHaveBeenCalled();
+  });
+
+  it('holds the full claim lease unless told otherwise', async () => {
+    const h = makeHarness();
+
+    await h.service.claim(makeStage() as never, ENTITY_TYPE, [srcId(1)], USER);
+
+    expect(h.writtenParams().at(-1)).toBe(CLAIM_LEASE_SECONDS);
+  });
+
+  // A redelivered slice takes back rows its lost delivery left `running` once
+  // they are older than the shorter lease, instead of claiming nothing and
+  // leaving them for the next sweep.
+  it('binds the shorter lease a redelivery asks for', async () => {
+    const h = makeHarness();
+
+    await h.service.claim(makeStage() as never, ENTITY_TYPE, [srcId(1)], USER, 240);
+
+    expect(h.writtenParams().at(-1)).toBe(240);
+  });
+
+  it('never binds a lease longer than the default', async () => {
+    const h = makeHarness();
+
+    await h.service.claim(makeStage() as never, ENTITY_TYPE, [srcId(1)], USER, CLAIM_LEASE_SECONDS * 4);
+
+    expect(h.writtenParams().at(-1)).toBe(CLAIM_LEASE_SECONDS);
   });
 });
 

@@ -6,6 +6,7 @@ import {
   BACKFILL_JOB_PRIORITY,
   DEFAULT_JOB_PRIORITY,
   DEFAULT_QUEUE,
+  IN_PROCESS_JOB_HEARTBEAT_SECONDS,
   INTERACTIVE_JOB_PRIORITY,
 } from '../../constants';
 import { EventListenerRegistry } from '../../event-registration';
@@ -180,7 +181,10 @@ describe('event routing', () => {
 
       for (const call of bossSend.mock.calls) {
         expect(call[1]).toEqual({ fileId: 'f1', name: 'file.uploaded' });
-        expect(call[2]).toEqual({ priority: DEFAULT_JOB_PRIORITY });
+        expect(call[2]).toEqual({
+          priority: DEFAULT_JOB_PRIORITY,
+          heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
+        });
       }
     });
 
@@ -201,7 +205,101 @@ describe('event routing', () => {
         priority: DEFAULT_JOB_PRIORITY,
         singletonKey: 'infer:u1:q1',
         retentionSeconds: 3600,
+        heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
       });
+    });
+
+    // A job the worker loop runs to completion beats while it is held, so it
+    // carries the window pg-boss fails it on once the beats stop: a restart
+    // mid-job used to leave it `active` until the twelve-hour expiry.
+    it('gives a job on a queue of auto-acknowledged listeners the in-process heartbeat', async () => {
+      EventListenerRegistry.register('person.created', 'EmbedListener', 'onCreated', 'pipeline-embed');
+      const service = makePgBossService();
+
+      await (service.send.bind(service) as LooseSend)('person.created', { userId: 'u1' });
+
+      expect(bossSend.mock.calls[0][2]).toStrictEqual({
+        priority: DEFAULT_JOB_PRIORITY,
+        heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
+      });
+    });
+
+    // Such a listener may defer. Nothing in this process beats for a
+    // deferred job: a heartbeat here would fail every job an external
+    // executor takes longer than five minutes over.
+    it('gives a job on a queue with a self-acknowledging listener no heartbeat', async () => {
+      EventListenerRegistry.register(
+        'python.function.run',
+        'DispatchListener',
+        'onRun',
+        'py-fn-summary',
+        undefined,
+        true,
+      );
+      const service = makePgBossService();
+
+      await (service.send.bind(service) as LooseSend)('python.function.run', { userId: 'u1' });
+
+      expect(bossSend.mock.calls[0][2]).toStrictEqual({ priority: DEFAULT_JOB_PRIORITY });
+    });
+
+    it('stamps the heartbeat per target queue when one event fans out to both kinds', async () => {
+      EventListenerRegistry.register('note.created', 'IndexListener', 'onCreated', 'search-index');
+      EventListenerRegistry.register(
+        'note.created',
+        'AgentListener',
+        'onCreated',
+        'agent-dispatch',
+        undefined,
+        true,
+      );
+      const service = makePgBossService();
+
+      await (service.send.bind(service) as LooseSend)('note.created', { userId: 'u1' });
+
+      const optionsByQueue = Object.fromEntries(
+        bossSend.mock.calls.map((call: unknown[]) => [call[0] as string, call[2]]),
+      );
+
+      expect(optionsByQueue).toStrictEqual({
+        'search-index': {
+          priority: DEFAULT_JOB_PRIORITY,
+          heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
+        },
+        'agent-dispatch': { priority: DEFAULT_JOB_PRIORITY },
+      });
+    });
+
+    it('gives every bulk-enqueued job on an auto-acknowledged queue the heartbeat', async () => {
+      EventListenerRegistry.register('person.created', 'EmbedListener', 'onCreated', 'pipeline-embed');
+      EventListenerRegistry.register(
+        'python.function.run',
+        'DispatchListener',
+        'onRun',
+        'py-fn-hbpe',
+        undefined,
+        true,
+      );
+      const service = makePgBossService();
+      const insert = jest.fn(async () => undefined);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (service as any).boss.insert = insert;
+
+      await service.sendMany('pipeline-embed', [
+        { name: 'person.created', data: { userId: 'u1' } },
+        { name: 'person.created', data: { userId: 'u2' } },
+      ]);
+      await service.sendMany('py-fn-hbpe', [{ name: 'python.function.run', data: { userId: 'u1' } }]);
+
+      const [embedJobs, hbpeJobs] = insert.mock.calls.map(
+        (call: unknown[]) => call[1] as Array<Record<string, unknown>>,
+      );
+
+      expect(embedJobs.map((job) => job.heartbeatSeconds)).toEqual([
+        IN_PROCESS_JOB_HEARTBEAT_SECONDS,
+        IN_PROCESS_JOB_HEARTBEAT_SECONDS,
+      ]);
+      expect(hbpeJobs.map((job) => 'heartbeatSeconds' in job)).toEqual([false]);
     });
 
     // A deferred job whose executor reports in carries its own heartbeat window,
