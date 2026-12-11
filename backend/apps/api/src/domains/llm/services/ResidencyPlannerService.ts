@@ -72,6 +72,9 @@ const PLANNED_WINDOW_STICKY_MS = 120_000;
 /** The boot report must never hold the boot open. Same bound as the chat-model preflight. */
 const PREFLIGHT_TIMEOUT_MS = 5_000;
 
+/** How long a chat turn waits to learn the window its model is loaded at before planning without it. */
+const RESIDENT_LOOKUP_TIMEOUT_MS = 5_000;
+
 /**
  * Bytes to hold back for the embedding model when it is not resident and its
  * catalog entry cannot be read. `nomic-embed-text` is 274 MB of weights and a
@@ -342,6 +345,33 @@ export class ResidencyPlannerService implements OnModuleInit {
         error: err instanceof Error ? err.message : String(err),
       });
 
+      return null;
+    }
+  }
+
+  /**
+   * The window `model` is loaded at right now, from `/api/ps`. `null` when it
+   * is not loaded, planning is off or the backend cannot be asked. A request
+   * that names any other `num_ctx` makes Ollama reload the model first. That
+   * reload waits until every other request on the runner is done, so the chat
+   * path asks before it sends one. Never throws. Gives up after
+   * {@link RESIDENT_LOOKUP_TIMEOUT_MS}, since every chat turn waits on it,
+   * even one whose window CI-Hub configured.
+   */
+  async residentContextTokens(model: string = config.llm.chatModel): Promise<number | null> {
+    if (!this.enabled) {
+      return null;
+    }
+
+    try {
+      const snapshot = await withTimeout(
+        this.takeSnapshot(),
+        RESIDENT_LOOKUP_TIMEOUT_MS,
+        `Ollama did not list its loaded models within ${RESIDENT_LOOKUP_TIMEOUT_MS}ms`,
+      );
+
+      return snapshot.residents.find((entry) => sameModel(entry.name, model))?.contextLength ?? null;
+    } catch {
       return null;
     }
   }

@@ -18,6 +18,7 @@ import {
   platformIdentity,
 } from '@ci/domains/memory';
 
+import { freeBytesAt } from '../archive/unpack';
 import type { MediaAttachment } from '../datasources/timeline';
 import {
   communicationAttachmentsFrom,
@@ -169,6 +170,61 @@ const PREFLIGHT_HEADROOM_FACTOR = 0.5;
 const STORE_RESERVE_FRACTION = 0.02;
 const STORE_RESERVE_CAP_BYTES = 100 * 1024 ** 3; // 100 GiB
 
+/** Raised once a batch has settled when the stage was told to stop part way through it. */
+export class MediaStageStoppedError extends Error {
+  constructor(pass: 'media' | 'attachment') {
+    super(`The ${pass} pass stopped before its next file: this import was cancelled`);
+    this.name = 'MediaStageStoppedError';
+  }
+}
+
+/** A progress report that failed inside a batch, held until the batch has settled. */
+interface BatchFailure {
+  error?: { err: unknown };
+}
+
+/**
+ * Report progress from inside a batch, where a throw would end the batch while
+ * other uploads in it are still running. `progress` throws once the stage is
+ * told to stop. It can fail for other reasons too (the database away). Either
+ * way the throw waits for {@link stopIfStopping}, after the batch has settled,
+ * so the stage never returns with an upload still writing to its rows. A
+ * failure other than the stop is kept in `failure`, which also stops the rows
+ * of the batch that have not started.
+ */
+async function reportUnlessStopping(
+  context: StageRunContext,
+  update: Parameters<StageRunContext['progress']>[0],
+  failure: BatchFailure,
+): Promise<void> {
+  try {
+    await context.progress(update);
+  } catch (err) {
+    if (!context.stopping?.()) {
+      failure.error ??= { err };
+    }
+  }
+}
+
+/** Whether a row of this batch that has not started yet should be left alone. */
+function batchIsStopping(context: StageRunContext, failure: BatchFailure): boolean {
+  return failure.error != null || context.stopping?.() === true;
+}
+
+/**
+ * End the stage between batches when it was told to stop. Otherwise rethrow
+ * a progress report that failed inside the batch.
+ */
+function stopIfStopping(context: StageRunContext, pass: 'media' | 'attachment', failure: BatchFailure): void {
+  if (context.stopping?.()) {
+    throw new MediaStageStoppedError(pass);
+  }
+
+  if (failure.error != null) {
+    throw failure.error.err;
+  }
+}
+
 @Injectable()
 export class MediaStage implements ImportStageRunner {
   readonly kind = 'media' as const;
@@ -252,9 +308,17 @@ export class MediaStage implements ImportStageRunner {
       // dedupe is resolved by content hash inside the object store rather than
       // by arrival order — so the only thing bounding it is how many uploads the
       // object store should be asked to hold at once.
+      const failure: BatchFailure = {};
       const results = await Promise.all(
         batch.map((row) =>
           limit(async () => {
+            // Told to stop (the run was cancelled) or a report in this batch
+            // failed: a row not started yet is left as it is, unstored, for a
+            // retry of this stage to pick up.
+            if (batchIsStopping(context, failure)) {
+              return 'stopped' as const;
+            }
+
             const outcome = await this.uploadOne(context, row, attachmentPaths);
 
             // Counted here, inside the limiter, so progress advances as each
@@ -267,11 +331,15 @@ export class MediaStage implements ImportStageRunner {
               failed += 1;
             }
 
-            await context.progress({
-              processed: carriedOver + uploaded + deduped + failed,
-              total,
-              phase: 'uploading',
-            });
+            await reportUnlessStopping(
+              context,
+              {
+                processed: carriedOver + uploaded + deduped + failed,
+                total,
+                phase: 'uploading',
+              },
+              failure,
+            );
 
             return outcome;
           }),
@@ -286,6 +354,8 @@ export class MediaStage implements ImportStageRunner {
       if (results.length !== batch.length) {
         throw new Error(`media batch resolved ${results.length} of ${batch.length} rows`);
       }
+
+      stopIfStopping(context, 'media', failure);
     }
 
     this.logger.log('Uploaded staged media', { runId: context.runId, uploaded, deduped, failed });
@@ -360,14 +430,19 @@ export class MediaStage implements ImportStageRunner {
       return;
     }
 
-    let free: number;
+    // Free space as the unpack preflight reads it: on the Windows desktop, no
+    // more than the host drive holding the engine's disk has left.
+    const free = freeBytesAt(context.scratchDir);
     let total: number;
     try {
       const stats = fs.statfsSync(context.scratchDir);
 
-      free = Number(stats.bavail) * Number(stats.bsize);
       total = Number(stats.blocks) * Number(stats.bsize);
     } catch {
+      return;
+    }
+
+    if (free === null) {
       return;
     }
 
@@ -446,9 +521,14 @@ export class MediaStage implements ImportStageRunner {
       // descriptor would deadlock: the outer task holds a slot while awaiting an
       // inner one that can never be scheduled once all slots are held by outer
       // tasks doing the same.
+      const failure: BatchFailure = {};
       const results = await Promise.all(
         batch.map((row) =>
           limit(async () => {
+            if (batchIsStopping(context, failure)) {
+              return null;
+            }
+
             const outcome = await this.settleAttachments(context, row);
 
             rows += 1;
@@ -456,11 +536,15 @@ export class MediaStage implements ImportStageRunner {
             contents += outcome.contentIds.length;
             declined += totalDrops(outcome.drops);
 
-            await context.progress({
-              processed: progress.processedBefore + rows,
-              total: progress.total,
-              phase: 'uploading',
-            });
+            await reportUnlessStopping(
+              context,
+              {
+                processed: progress.processedBefore + rows,
+                total: progress.total,
+                phase: 'uploading',
+              },
+              failure,
+            );
 
             return outcome;
           }),
@@ -470,6 +554,8 @@ export class MediaStage implements ImportStageRunner {
       if (results.length !== batch.length) {
         throw new Error(`attachment batch resolved ${results.length} of ${batch.length} rows`);
       }
+
+      stopIfStopping(context, 'attachment', failure);
     }
 
     if (rows > 0) {
