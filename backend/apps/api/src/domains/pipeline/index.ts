@@ -30,6 +30,8 @@
  * - **`PipelineSliceListener`** — ONE generic worker serving every stage.
  * - **`DeadLetterReaperListener`** — finally consumes pg-boss's dead-letter
  *   queue, which nothing has ever read.
+ * - **`SearchIndexDeadLetterRerunCron`** sends search-index dead letters back
+ *   to their queue once the embedding model answers again, a few times at most.
  *
  * @module PipelineModule
  */
@@ -65,6 +67,7 @@ import { FilePreviewSweepRequestListener } from './listeners/FilePreviewSweepReq
 import { GraphEdgeSweepRequestListener } from './listeners/GraphEdgeSweepRequestListener';
 import { PipelineSliceListener } from './listeners/PipelineSliceListener';
 import { PIPELINE_TICK, PipelineTickCron } from './listeners/PipelineTickCron';
+import { SearchIndexDeadLetterRerunCron } from './listeners/SearchIndexDeadLetterRerunCron';
 import { SearchIndexSweepRequestListener } from './listeners/SearchIndexSweepRequestListener';
 import { StageArrivalListener } from './listeners/StageArrivalListener';
 import { UnfurlSweepRequestListener } from './listeners/UnfurlSweepRequestListener';
@@ -330,6 +333,7 @@ const stageProviders: Provider[] = [
     // (Phase 5) replaces the cron, not the tick.
     { provide: PIPELINE_TICK, useExisting: PipelineControlService },
     DeadLetterReaperListener,
+    SearchIndexDeadLetterRerunCron,
     // The linkage writers that are NOT stages (the maintenance linkers) cannot
     // report a `done` for `STAGE_REOPENS` to act on, so they re-open the edge
     // legs' decisions themselves, in their own transaction, through this
@@ -387,6 +391,7 @@ export type { StartSweepInput, SweepHopResult } from './services/PipelineDispatc
 export { StageRegistry, STAGE_REGISTRY, assertStageRegistryComplete } from './services/StageRegistry';
 export { PipelineSliceListener } from './listeners/PipelineSliceListener';
 export { DeadLetterReaperListener } from './listeners/DeadLetterReaperListener';
+export { SearchIndexDeadLetterRerunCron } from './listeners/SearchIndexDeadLetterRerunCron';
 export {
   DEAD_LETTER_QUEUE,
   DEFAULT_SLICE_SIZE,
