@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode } from 'react';
+import { type MouseEvent, type ReactNode, useMemo } from 'react';
 
 import { NoteIcon } from '@/components/icons';
 import { gql, useFragment, type FragmentType } from '@/graphql';
@@ -22,12 +22,14 @@ interface Props {
 
 export function NoteRow({ note, time, onClick }: Props) {
   const data = useFragment(NOTE_FRAGMENT, note);
+  // Parsing a long note is the costliest part of a row, so it runs again only when the note changes.
+  const preview = useMemo(() => (data.content ? notePreviewText(data.content) : null), [data.content]);
 
   return (
     <EntityRow
       icon={<NoteIcon />}
       title={data.title || 'Untitled note'}
-      subtitle={data.content ? notePreviewText(data.content) : null}
+      subtitle={preview}
       time={time}
       onClick={onClick}
     />

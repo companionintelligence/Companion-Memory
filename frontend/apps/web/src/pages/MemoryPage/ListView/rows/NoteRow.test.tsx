@@ -26,7 +26,7 @@ describe('NoteRow', () => {
     expect(container).toHaveTextContent(/^Trip ideas$/);
   });
 
-  it.each(['  \n\t ', '<p>&nbsp;</p>', '<p></p>'])(
+  it.each(['  \n\t ', '<p>&nbsp;</p>', '<p></p>', '<p>\u200b</p>', '<p>&shy;\u2060</p>'])(
     'shows no preview line for a blank note (%j)',
     (content) => {
       renderWithProviders(<NoteRow note={makeNote(content)} />);
@@ -80,6 +80,24 @@ describe('notePreviewText', () => {
         '<section>Lisbon</section><article>Porto</article><table><thead><tr><th>Day</th></tr></thead><tbody><tr><td>Faro</td></tr></tbody></table>',
       ),
     ).toBe('Lisbon Porto Day Faro');
+  });
+
+  it('keeps the text of a block that carries an is attribute', () => {
+    expect(notePreviewText('<p is="x-note">Hello</p><div is="x-card">World</div>')).toBe('Hello World');
+  });
+
+  it('puts a space between centered lines, fieldsets, dialogs and search blocks', () => {
+    expect(
+      notePreviewText(
+        '<center>One</center><center>Two</center><fieldset><legend>Title</legend>Body</fieldset><search>Find</search><dialog>Ask</dialog>',
+      ),
+    ).toBe('One Two Title Body Find Ask');
+  });
+
+  it('keeps an emoji joined by zero-width joiners whole', () => {
+    expect(notePreviewText('<p>Family \u{1F468}\u200D\u{1F469}\u200D\u{1F467}</p>')).toBe(
+      'Family \u{1F468}\u200D\u{1F469}\u200D\u{1F467}',
+    );
   });
 
   it('reads plain text as it is', () => {
