@@ -12,6 +12,7 @@ mod update_signature;
 mod updater;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -415,7 +416,7 @@ fn main() {
         // Without its click handler. That script turned every `target="_blank"` click into a
         // `plugin:opener|open_url` call, which the Memory page is deliberately not granted
         // (capabilities/oidc-remote-deep-link.json), so the click was cancelled and went nowhere.
-        // Those clicks now reach build_main_window's new-window handler.
+        // Those clicks now reach the windows' new-window handler (build_window).
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_deep_link::init())
         // OS keychain for the web app's device key (`secure_set` / `secure_remove`, granted to
@@ -600,6 +601,13 @@ fn ensure_local_model_then_start_stack(
 
 #[tauri::command]
 fn get_gateway_url_command() -> String {
+    gateway_url()
+}
+
+/// The local Memory every page of this app comes from. bootstrap.js sends the main window
+/// here once the stack is up (get_gateway_url_command). A link to it that asks for a new
+/// window opens in a Memory window rather than the browser ([`new_window_target`]).
+fn gateway_url() -> String {
     format!("http://127.0.0.1:{}", stack_manager::GATEWAY_PORT)
 }
 
@@ -805,38 +813,143 @@ fn launcher_outcome(
 }
 
 /// Builds the window tauri.conf.json describes (`create: false` there, so Tauri
-/// leaves it to this), with a handler for links that ask for a new window. Only
-/// a builder takes one. Called first thing in `setup`, which is where Tauri
-/// would have made it.
+/// leaves it to this), with a handler for links that ask for a new window. Called
+/// first thing in `setup`, which is where Tauri would have made it.
 fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let config = app
-        .config()
+    build_window(app, &main_window_config(app))?;
+
+    Ok(())
+}
+
+fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowConfig {
+    app.config()
         .app
         .windows
         .iter()
         .find(|window| window.label == "main")
         .cloned()
-        .expect("tauri.conf.json describes the main window");
+        .expect("tauri.conf.json describes the main window")
+}
+
+/// Builds a window from `config` with the handler for links that ask for a new
+/// window ([`open_new_window`]). Only a builder takes one. The main window and every
+/// Memory window get it, so a link in a Memory window is routed the same way.
+fn build_window(
+    app: &tauri::AppHandle,
+    config: &tauri::utils::config::WindowConfig,
+) -> tauri::Result<tauri::WebviewWindow> {
     let handle = app.clone();
 
-    tauri::WebviewWindowBuilder::from_config(app, &config)?
+    tauri::WebviewWindowBuilder::from_config(app, config)?
         .on_new_window(move |url, _features| {
-            open_new_window_outside(&handle, url.as_str());
+            open_new_window(&handle, &url);
             tauri::webview::NewWindowResponse::Deny
         })
-        .build()?;
+        .build()
+}
 
-    Ok(())
+/// Where a link that asks for a new window goes.
+#[derive(Debug, PartialEq, Eq)]
+enum NewWindowTarget {
+    /// One of Memory's own pages: a Memory window ([`open_memory_window`]).
+    Memory,
+    /// Any other http(s) address: the default browser ([`open_new_window_outside`]).
+    Browser,
+    /// Anything else (`mailto:`, `tel:`, `about:blank`): nowhere.
+    Refused,
+}
+
+/// Memory's own pages are the ones on `memory`'s origin: the same scheme, host and port,
+/// compared on the parsed address. So `http://localhost:8642`, another port, https,
+/// `127.0.0.1.example.com` and `127.0.0.1:8642@example.com` (whose host is example.com)
+/// are all somewhere else. An address carrying a user name or password is too: Memory
+/// never links to one.
+fn new_window_target(url: &tauri::Url, memory: &tauri::Url) -> NewWindowTarget {
+    if !is_openable_external_url(url.as_str()) {
+        return NewWindowTarget::Refused;
+    }
+
+    if url.origin() == memory.origin() && url.username().is_empty() && url.password().is_none() {
+        NewWindowTarget::Memory
+    } else {
+        NewWindowTarget::Browser
+    }
 }
 
 /// A link that asks for a new window: `target="_blank"`, a Ctrl or Shift click or
 /// `window.open`. In a browser that is a new tab. Help > Support and Docs, a file's
-/// Open, the import guides and links in chat replies are built that way. This window
-/// has no tabs and WebView2 drops the request unless a handler takes it, so http(s)
-/// ones go to the default browser the way the sign-in button's address does
-/// ([`open_external_url_command`]). Anything else is refused. The app never opens a
-/// second window of its own. Clicks only get here because the opener plugin's click
-/// script is off (see its registration in `main`).
+/// Open, the import guides and links in chat replies are built that way. These windows
+/// have no tabs and WebView2 drops the request unless a handler takes it. Memory's own
+/// pages open in a Memory window, which leaves this one where it was and is signed in
+/// as it is. Other http(s) addresses go to the default browser. Anything else is
+/// refused. Clicks only get here because the opener plugin's click script is off (see
+/// its registration in `main`).
+///
+/// Runs on the main thread, after WebView2's own callback has returned (wry posts it),
+/// so a window can be built here.
+fn open_new_window(app: &tauri::AppHandle, url: &tauri::Url) {
+    let memory = tauri::Url::parse(&gateway_url()).expect("the gateway address parses");
+
+    match new_window_target(url, &memory) {
+        NewWindowTarget::Memory => open_memory_window(app, url),
+        NewWindowTarget::Browser | NewWindowTarget::Refused => open_new_window_outside(app, url.as_str()),
+    }
+}
+
+/// Labels of the windows that show Memory's own pages beside the main one: `memory-1`,
+/// `memory-2` and on. capabilities/memory-window.json grants them by this prefix and no
+/// other capability names them.
+const MEMORY_WINDOW_LABEL_PREFIX: &str = "memory-";
+
+/// How many Memory windows this run has opened. A closed window's label is never reused.
+static MEMORY_WINDOWS_OPENED: AtomicU32 = AtomicU32::new(0);
+
+/// A Memory window: the main window's size and title under its own label, showing `url`.
+/// Not centred, so it doesn't land exactly on top of the main window. It uses the same
+/// WebView2 profile as every window of this app, so the page has the main window's
+/// cookies and storage. A Companion account sign-in lives in the keychain instead, which
+/// capabilities/memory-window.json lets the page reach as the main window's page does.
+fn memory_window_config(
+    main: &tauri::utils::config::WindowConfig,
+    label: String,
+    url: tauri::Url,
+) -> tauri::utils::config::WindowConfig {
+    tauri::utils::config::WindowConfig {
+        label,
+        create: true,
+        url: tauri::WebviewUrl::External(url),
+        center: false,
+        ..main.clone()
+    }
+}
+
+/// Opens one of Memory's own pages in a new Memory window. In the main window a file's
+/// Open would replace the page the person was on with the bare file. The browser is
+/// usually not signed in to Memory. If the window can't be built the address goes to
+/// the browser like any other link.
+fn open_memory_window(app: &tauri::AppHandle, url: &tauri::Url) {
+    let Some(paths) = app.try_state::<StackPathsState>().map(|state| state.0.clone()) else {
+        return;
+    };
+    let number = MEMORY_WINDOWS_OPENED.fetch_add(1, Ordering::Relaxed) + 1;
+    let config = memory_window_config(
+        &main_window_config(app),
+        format!("{MEMORY_WINDOW_LABEL_PREFIX}{number}"),
+        url.clone(),
+    );
+    let label = redacted_url_log_label(url.as_str());
+
+    match build_window(app, &config) {
+        Ok(_) => stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window in Memory {label}")),
+        Err(e) => {
+            stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED new window in Memory {label}: {e}"));
+            open_new_window_outside(app, url.as_str());
+        }
+    }
+}
+
+/// An address [`open_new_window`] sends to the default browser, the way the sign-in
+/// button's address goes there ([`open_external_url_command`]). Only http(s) ones.
 ///
 /// Runs on the main thread, so the browser is started on another one.
 fn open_new_window_outside(app: &tauri::AppHandle, url: &str) {
@@ -1212,6 +1325,138 @@ mod tests {
         let main = config.app.windows.iter().find(|window| window.label == "main").expect("a main window");
         assert!(!main.create, "Tauri would make a second main window, without the handler");
         assert_eq!(config.app.windows.len(), 1);
+    }
+
+    fn url(address: &str) -> tauri::Url {
+        tauri::Url::parse(address).expect("a valid address")
+    }
+
+    /// Memory's own pages open in a Memory window, where the person is signed in. The check
+    /// is the whole origin: a look-alike host, another port or https is somewhere else and
+    /// goes to the browser like any outside link.
+    #[test]
+    fn only_memorys_own_origin_opens_in_a_memory_window() {
+        let memory = url("http://127.0.0.1:8642");
+        let target = |address: &str| new_window_target(&url(address), &memory);
+
+        // A file's Open (a signed /static/ link), a page and an agent chat's connect page.
+        assert_eq!(
+            target("http://127.0.0.1:8642/static/files/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c?X-Amz-Signature=abc"),
+            NewWindowTarget::Memory
+        );
+        assert_eq!(target("http://127.0.0.1:8642/memory/places"), NewWindowTarget::Memory);
+        assert_eq!(target("http://127.0.0.1:8642/connect/openclaw?token=x"), NewWindowTarget::Memory);
+        assert_eq!(target("http://127.0.0.1:8642"), NewWindowTarget::Memory);
+
+        // Another scheme, host or port.
+        assert_eq!(target("https://127.0.0.1:8642/memory/places"), NewWindowTarget::Browser);
+        assert_eq!(target("http://localhost:8642/memory/places"), NewWindowTarget::Browser);
+        assert_eq!(target("http://[::1]:8642/memory/places"), NewWindowTarget::Browser);
+        assert_eq!(target("http://127.0.0.1:8643/memory/places"), NewWindowTarget::Browser);
+        assert_eq!(target("http://127.0.0.1/memory/places"), NewWindowTarget::Browser);
+
+        // Look-alikes: the host is what counts, not how the address starts or what it carries.
+        assert_eq!(target("http://127.0.0.1.example.com:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://127.0.0.1:8642@example.com/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://example.com/?next=http://127.0.0.1:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://user@127.0.0.1:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://user:secret@127.0.0.1:8642/"), NewWindowTarget::Browser);
+
+        // Outside links still go to the browser. Other schemes go nowhere.
+        assert_eq!(target("https://ci.computer/support"), NewWindowTarget::Browser);
+        assert_eq!(target("mailto:someone@example.com"), NewWindowTarget::Refused);
+        assert_eq!(target("tel:+15551234567"), NewWindowTarget::Refused);
+        assert_eq!(target("about:blank"), NewWindowTarget::Refused);
+        assert_eq!(target("javascript:alert(1)"), NewWindowTarget::Refused);
+        assert_eq!(target("file:///C:/Windows/win.ini"), NewWindowTarget::Refused);
+    }
+
+    /// The origin the routing compares with is the one bootstrap.js sends the main window
+    /// to, so the two can't drift apart.
+    #[test]
+    fn the_address_the_main_window_is_sent_to_is_memorys_own() {
+        let memory = url(&gateway_url());
+        let page = url(&format!("{}/memory/places", get_gateway_url_command()));
+
+        assert_eq!(new_window_target(&page, &memory), NewWindowTarget::Memory);
+        assert_eq!(memory.port(), Some(stack_manager::GATEWAY_PORT));
+    }
+
+    /// A Memory window is the main window's config under a label of its own: one that
+    /// capabilities/memory-window.json names and the main window's capabilities don't.
+    #[test]
+    fn a_memory_window_is_the_main_window_under_its_own_label() {
+        let config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json parses");
+        let main = config.app.windows.iter().find(|window| window.label == "main").expect("a main window");
+        let page = url("http://127.0.0.1:8642/memory/places");
+
+        let window = memory_window_config(main, format!("{MEMORY_WINDOW_LABEL_PREFIX}1"), page.clone());
+
+        assert_eq!(window.label, "memory-1");
+        assert_eq!(window.url, tauri::WebviewUrl::External(page));
+        assert!(!window.center);
+        assert_eq!((window.width, window.height), (main.width, main.height));
+        assert_eq!((window.min_width, window.min_height), (main.min_width, main.min_height));
+        assert_eq!(window.title, main.title);
+        // The main window's own config is untouched: Tauri must still leave it to the app.
+        assert!(!main.create);
+    }
+
+    /// A Memory window gets no more than the main window's Memory page: only
+    /// memory-window.json names it, for the same origins, with a subset of the
+    /// permissions the main window's remote capabilities grant and without the deep-link
+    /// take. Every other capability names the main window alone, so none of them (the
+    /// bootstrap page's included) reaches a Memory window.
+    #[test]
+    fn a_memory_window_reaches_no_more_than_the_main_windows_page() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut memory_window = None;
+        let mut main_remote_urls = Vec::new();
+        let mut main_remote_permissions = std::collections::BTreeSet::new();
+
+        for entry in std::fs::read_dir(&dir).expect("capabilities/ is readable") {
+            let path = entry.expect("a directory entry").path();
+            let capability: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("readable")).expect("valid JSON");
+
+            if capability["identifier"] == "memory-window" {
+                memory_window = Some(capability);
+                continue;
+            }
+
+            assert_eq!(capability["windows"], serde_json::json!(["main"]), "{} names other windows", path.display());
+
+            if capability["local"] == false {
+                main_remote_urls.push(capability["remote"]["urls"].clone());
+                for permission in capability["permissions"].as_array().expect("a permission list") {
+                    main_remote_permissions.insert(permission.as_str().expect("a permission name").to_string());
+                }
+            }
+        }
+
+        let memory_window = memory_window.expect("capabilities/memory-window.json");
+        assert_eq!(memory_window["windows"], serde_json::json!([format!("{MEMORY_WINDOW_LABEL_PREFIX}*")]));
+        assert_eq!(memory_window["local"], false);
+        assert!(!main_remote_urls.is_empty());
+        for urls in &main_remote_urls {
+            assert_eq!(&memory_window["remote"]["urls"], urls, "a Memory window would be granted another origin");
+        }
+
+        let permissions: Vec<&str> = memory_window["permissions"]
+            .as_array()
+            .expect("a permission list")
+            .iter()
+            .map(|permission| permission.as_str().expect("a permission name"))
+            .collect();
+        for permission in &permissions {
+            assert!(
+                main_remote_permissions.contains(*permission),
+                "{permission} is more than the main window's page has"
+            );
+        }
+        assert!(!permissions.contains(&"allow-take-pending-deep-link-command"));
+        assert!(permissions.contains(&"allow-device-access-token-command"), "a keychain sign-in would be signed out there");
     }
 
     /// The Linux size request is built from these numbers, so a config that stopped naming a
