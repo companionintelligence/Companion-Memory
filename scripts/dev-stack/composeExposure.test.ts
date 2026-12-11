@@ -233,7 +233,7 @@ test('rendered as the desktop app runs it on Docker inside WSL2, every folder it
 
   // What stack_manager.rs's host_folder_env writes into `.env` on Windows when Docker Engine runs
   // inside WSL2. That engine refuses a `C:\…` source, and compose turns `~/Downloads` and
-  // `./desktop-app` into one, so each folder the api and worker mount must come from these values.
+  // `./desktop-app` into one, so each folder the stack mounts must come from these values.
   const folders = {
     CI_IMPORT_WORK_DIR: '/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server/import-work',
     CI_REPO_DIR: '/mnt/c/Users/me/Downloads',
@@ -242,11 +242,21 @@ test('rendered as the desktop app runs it on Docker inside WSL2, every folder it
   const config = render(t, DESKTOP_STACK, ['production'], { CI_SERVER_IMAGE_TAG: '2026.10.2', ...folders });
 
   for (const service of ['api', 'worker']) {
-    const binds = (config.services[service].volumes ?? []).filter((volume) => volume.type === 'bind');
+    assert.ok(
+      config.services[service].volumes?.some((volume) => volume.type === 'bind'),
+      `${service} mounts a folder`,
+    );
+  }
 
-    assert.ok(binds.length > 0, `${service} mounts a folder`);
+  // Every service, so a folder a later change mounts into another one fails here too. Not
+  // powersync: its `./infrastructure/powersync` never reaches the engine, because the app scales it
+  // to 0 (UP_ARGS in stack_manager.rs).
+  for (const [service, { volumes }] of Object.entries(config.services)) {
+    if (service === 'powersync') {
+      continue;
+    }
 
-    for (const { source, target } of binds) {
+    for (const { source, target } of (volumes ?? []).filter((volume) => volume.type === 'bind')) {
       assert.ok(
         Object.values(folders).includes(source ?? ''),
         `${service} mounts ${source} at ${target}, which the app did not write`,
