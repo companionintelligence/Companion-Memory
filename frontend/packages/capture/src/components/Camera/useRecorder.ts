@@ -14,6 +14,16 @@ function pickVideoRecorderMimeType(): string | undefined {
   return candidates.find((type) => MediaRecorder.isTypeSupported(type));
 }
 
+/**
+ * The recorder's type without its parameters. With sound, Chromium reports
+ * `video/mp4;codecs=avc1,opus` (Firefox `video/webm;codecs=vp8,opus`). The
+ * unquoted comma isn't valid in a multipart part's Content-Type, so the api's
+ * upload parser drops the whole value and stores the clip as `text/plain`.
+ */
+function baseMimeType(type: string): string {
+  return type.split(';')[0].trim().toLowerCase() || 'video/webm';
+}
+
 interface Props {
   onFrameCaptured?: (file: File, mode: RecordingMode) => void;
   onRecordingFinished?: (file: File, mode: RecordingMode) => void;
@@ -76,7 +86,7 @@ function useRecorder({ onFrameCaptured, onRecordingFinished }: Props): ReturnTyp
         });
 
         recorder.addEventListener('stop', () => {
-          const type = recorder.mimeType || mimeType || 'video/webm';
+          const type = baseMimeType(recorder.mimeType || mimeType || 'video/webm');
           const ext = type.includes('mp4') ? 'mp4' : 'webm';
           const blob = new Blob(chunksRef.current, { type });
           const timestamp = Date.now().toString(36).toUpperCase();
