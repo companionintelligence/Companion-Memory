@@ -6,6 +6,12 @@ export type DeletionScope = 'connection' | 'account';
 /**
  * `started`: an account delete ended the account and handed its rows to the
  * purge; the `completed` row that follows carries the counts.
+ *
+ * `failed`, for an account: with no `started` row before it, the delete did not
+ * end the account and changed nothing. After a `started` row, the immediate
+ * delete's purge stopped on the error it names, having removed the rows it
+ * counts; the account stays ended and a `completed` row follows once the hourly
+ * purge finishes it.
  */
 export type DeletionStatus = 'started' | 'completed' | 'failed';
 

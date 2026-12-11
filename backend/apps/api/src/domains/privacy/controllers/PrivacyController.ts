@@ -123,9 +123,11 @@ export class PrivacyController {
 
     return {
       // `deleting`: the account is ended and its purge is still running (or will be finished by the
-      // hourly purge). Nobody can sign in to it either way.
+      // hourly purge). Nobody can sign in to it either way. `purgeError` says why the purge stopped
+      // when it stopped on an error, and the counts are what it removed before that.
       status: result.status,
       userDeleted: result.userDeleted,
+      purgeError: result.purgeError,
       totalDeleted: result.totalDeleted,
       deletedCounts: result.deletedCounts,
       detachedCounts: result.detachedCounts,
