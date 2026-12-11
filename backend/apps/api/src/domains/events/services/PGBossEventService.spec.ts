@@ -2,7 +2,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 
 import type { LoggerService } from '@ci/common/logging';
 
-import { DEFAULT_JOB_PRIORITY } from '../constants';
+import { DEFAULT_JOB_PRIORITY, IN_PROCESS_JOB_HEARTBEAT_SECONDS } from '../constants';
 
 import { PGBossEventService } from './PGBossEventService';
 
@@ -57,12 +57,19 @@ describe('PGBossEventService.sendMany', () => {
     ]);
 
     expect(insert).toHaveBeenCalledTimes(1);
+    // The heartbeat is the in-process one every job the worker loop runs to
+    // completion carries; see IN_PROCESS_JOB_HEARTBEAT_SECONDS.
     expect(insert.mock.calls[0][1]).toEqual([
       {
         data: { communicationId: 'c1', name: 'communication.created' },
         priority: DEFAULT_JOB_PRIORITY,
+        heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
       },
-      { data: { eventId: 'e1', name: 'event.created' }, priority: DEFAULT_JOB_PRIORITY },
+      {
+        data: { eventId: 'e1', name: 'event.created' },
+        priority: DEFAULT_JOB_PRIORITY,
+        heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
+      },
     ]);
   });
 
@@ -75,7 +82,11 @@ describe('PGBossEventService.sendMany', () => {
     });
 
     expect(insert.mock.calls[0][1]).toEqual([
-      { data: { communicationId: 'c1', name: 'communication.created' }, priority: -5 },
+      {
+        data: { communicationId: 'c1', name: 'communication.created' },
+        priority: -5,
+        heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
+      },
     ]);
   });
 
@@ -99,12 +110,14 @@ describe('PGBossEventService.sendMany', () => {
         priority: DEFAULT_JOB_PRIORITY,
         singletonKey: 'batch-key',
         startAfter,
+        heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
       },
       {
         data: { eventId: 'e1', name: 'event.created' },
         priority: DEFAULT_JOB_PRIORITY,
         singletonKey: 'batch-key',
         startAfter,
+        heartbeatSeconds: IN_PROCESS_JOB_HEARTBEAT_SECONDS,
       },
     ]);
   });

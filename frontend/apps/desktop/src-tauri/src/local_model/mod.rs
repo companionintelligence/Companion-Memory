@@ -33,6 +33,11 @@ pub mod bridge_relay;
 /// Compiled everywhere, like bridge_relay.
 pub mod container_reach;
 
+/// Windows: the Ollama the containers reach, which with Docker Engine inside
+/// WSL is not the one on this computer, asked from inside them. Compiled
+/// everywhere, like bridge_relay.
+pub mod containers_ollama;
+
 #[cfg(target_os = "macos")]
 pub mod apple_bridge;
 
@@ -140,6 +145,11 @@ pub struct LocalModelHandles {
     /// check_container_reach. See container_reach for why the host cannot
     /// answer this itself.
     container_check: Mutex<Option<container_reach::Target>>,
+    /// Windows only in practice: resolve_once could not ask the Ollama the
+    /// containers reach which models it has, so the chat model `.env` names
+    /// is checked against it once the stack is up. Run by
+    /// check_containers_model.
+    containers_model_check: Mutex<bool>,
     #[cfg(target_os = "macos")]
     apple_bridge: Mutex<Option<apple_bridge::AppleBridgeHandle>>,
     /// Set once resolution finishes — read by get_local_model_status_command
@@ -158,6 +168,7 @@ impl Default for LocalModelHandles {
             ollama_child: Mutex::new(None),
             ollama_relay: Mutex::new(None),
             container_check: Mutex::new(None),
+            containers_model_check: Mutex::new(false),
             #[cfg(target_os = "macos")]
             apple_bridge: Mutex::new(None),
             status: Mutex::new(None),
@@ -218,6 +229,91 @@ impl LocalModelHandles {
         if probe(&target) {
             *pending = None;
         }
+    }
+
+    /// Windows: once the stack is up, checks the chat model `.env` names
+    /// against the Ollama the containers reach, when resolve_once could not
+    /// ask that Ollama before the start. If it does not serve that model, names
+    /// one it does and recreates the containers that read it. Blocking: a
+    /// `docker exec`, and a `docker compose up` when the model changes.
+    ///
+    /// Both callers of ensure_local_model_then_start_stack reach this, as does
+    /// the tray's Start. The check stays owed while the api container is not
+    /// running yet.
+    pub fn check_containers_model(&self, paths: &crate::stack_manager::StackPaths) {
+        let list = || {
+            let served = containers_ollama::served_models();
+            if let Ok(served) = &served {
+                log_whether_containers_ollama_differs(served);
+            }
+            served
+        };
+        self.check_containers_model_with(paths, list, |paths| {
+            crate::stack_manager::apply_env_change(paths).map(|_| ())
+        });
+    }
+
+    /// check_containers_model with the list and the restart passed in.
+    fn check_containers_model_with(
+        &self,
+        paths: &crate::stack_manager::StackPaths,
+        list: impl FnOnce() -> Result<Vec<String>, containers_ollama::Unanswered>,
+        restart: impl FnOnce(&crate::stack_manager::StackPaths) -> Result<(), String>,
+    ) {
+        let mut owed = self
+            .containers_model_check
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !*owed {
+            return;
+        }
+
+        let served = match list() {
+            Ok(served) => served,
+            Err(containers_ollama::Unanswered::NotRunning) => return,
+            Err(containers_ollama::Unanswered::Failed(detail)) => {
+                *owed = false;
+                log_containers_unreachable(&detail);
+                return;
+            }
+        };
+        *owed = false;
+
+        let current = crate::stack_manager::env_chat_model(paths);
+        if current
+            .as_deref()
+            .is_some_and(|current| served.iter().any(|name| ollama_sidecar::same_model(name, current)))
+        {
+            log::info!(
+                "{} has {}, the chat model Memory runs on.",
+                containers_ollama::OLLAMA,
+                current.unwrap_or_default()
+            );
+            return;
+        }
+        // Logs what it lacks, the embedding model included.
+        ollama_sidecar::chat_model_for(&served, containers_ollama::OLLAMA);
+        let Some(wanted) = containers_ollama::model_to_ask_for(&served) else {
+            return;
+        };
+
+        log::warn!(
+            "{} does not have {}, which Memory was started on. Restarting Memory on {wanted}.",
+            containers_ollama::OLLAMA,
+            current.as_deref().unwrap_or("the chat model it was given")
+        );
+        if let Err(e) = crate::stack_manager::set_env_chat_model(paths, &wanted).and_then(|()| restart(paths)) {
+            log::error!("Could not restart Memory on {wanted}: {e}");
+        }
+    }
+
+    /// Records that the chat model is to be checked once the stack is up.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    fn owe_containers_model_check(&self) {
+        *self
+            .containers_model_check
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = true;
     }
 
     pub fn shutdown(&self) {
@@ -353,8 +449,23 @@ fn resolve_and_start(
 
         // Nothing is pulled into an Ollama this app does not own. If it lacks
         // the default model, name one it has instead: asking for a model it
-        // does not serve failed every background job.
-        env.chat_model = ollama_sidecar::host_ollama_chat_model(ollama_sidecar::OLLAMA_PORT);
+        // does not serve failed every background job. On Windows the
+        // containers may reach another Ollama, which is asked first, below.
+        #[cfg(not(target_os = "windows"))]
+        {
+            env.chat_model = ollama_sidecar::host_ollama_chat_model(ollama_sidecar::OLLAMA_PORT);
+        }
+    }
+
+    // Windows: the model comes from the Ollama the containers reach, whichever
+    // Ollama answered here. See containers_ollama.
+    #[cfg(target_os = "windows")]
+    match containers_chat_model(handles) {
+        Some(chosen) => env.chat_model = chosen,
+        None if host_ollama_running => {
+            env.chat_model = ollama_sidecar::host_ollama_chat_model(ollama_sidecar::OLLAMA_PORT);
+        }
+        None => {}
     }
 
     let detail = match chat_backend {
@@ -373,6 +484,61 @@ fn resolve_and_start(
     };
 
     Ok((LocalModelResolution { chat_backend, detail }, env))
+}
+
+/// Windows: the chat model to write, from the Ollama the containers reach, as
+/// host_ollama_chat_model picks one (None: the default stays). The outer None
+/// means that Ollama could not be asked before the start: the api container
+/// is not running, or it reached no Ollama. The check is then owed for when
+/// the stack is up (check_containers_model).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn containers_chat_model(handles: &LocalModelHandles) -> Option<Option<String>> {
+    match containers_ollama::served_models() {
+        Ok(served) => {
+            log_whether_containers_ollama_differs(&served);
+            Some(ollama_sidecar::chat_model_for(&served, containers_ollama::OLLAMA))
+        }
+        Err(containers_ollama::Unanswered::NotRunning) => {
+            log::info!(
+                "Memory's api container is not running yet. The chat model is checked against the Ollama \
+                 its containers reach once it is."
+            );
+            handles.owe_containers_model_check();
+            None
+        }
+        Err(containers_ollama::Unanswered::Failed(detail)) => {
+            log::info!(
+                "Could not ask the Ollama Memory's containers reach which models it has ({detail}). \
+                 Asking again once Memory has started."
+            );
+            handles.owe_containers_model_check();
+            None
+        }
+    }
+}
+
+/// Says so in the log when the containers reach another Ollama than the one
+/// on this computer's 127.0.0.1.
+fn log_whether_containers_ollama_differs(served: &[String]) {
+    let on_this_computer = ollama_sidecar::served_model_names(ollama_sidecar::OLLAMA_PORT).ok();
+    if containers_ollama::differs_from(on_this_computer.as_deref(), served) {
+        log::info!(
+            "{} is not the Ollama on this computer (it lists {}). Memory's chat model is chosen from it \
+             and \"Download recommended model\" downloads into it.",
+            containers_ollama::OLLAMA,
+            if served.is_empty() { "no models".to_string() } else { served.join(", ") }
+        );
+    }
+}
+
+/// A started Memory whose containers reach no Ollama.
+fn log_containers_unreachable(detail: &str) {
+    log::warn!(
+        "Memory's containers could not reach an Ollama at host.docker.internal:{} ({detail}). Chat and \
+         background work need one there. With Docker Engine installed inside WSL, that is an Ollama \
+         running in WSL and listening on more than 127.0.0.1, not the one on Windows.",
+        ollama_sidecar::OLLAMA_PORT
+    );
 }
 
 /// Which backend answers chat, split from the probes that feed it so the
@@ -581,5 +747,129 @@ mod tests {
         }
 
         assert_eq!(attempts.get(), 1);
+    }
+
+    fn env_with_chat_model(dir: &tempfile::TempDir, model: &str) -> crate::stack_manager::StackPaths {
+        std::fs::write(
+            dir.path().join(".env"),
+            format!("COMPOSE_PROJECT_NAME=ci-server-desktop\nLLM_DEFAULT_CHAT_MODEL={model}\nCI_LOCAL_ONLY=true\n"),
+        )
+        .unwrap();
+        crate::stack_manager::StackPaths {
+            data_dir: dir.path().to_path_buf(),
+            compose_dir: dir.path().to_path_buf(),
+            logs_dir: dir.path().to_path_buf(),
+            import_work_dir: dir.path().to_path_buf(),
+        }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// What the app saw on Windows with Docker Engine inside WSL: it picked
+    /// qwen2.5vl:7b from the Ollama on Windows, and the containers' Ollama
+    /// inside WSL had other models.
+    #[test]
+    fn a_model_the_containers_ollama_lacks_is_replaced_and_memory_restarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = env_with_chat_model(&dir, "qwen2.5vl:7b");
+        let handles = LocalModelHandles::default();
+        handles.owe_containers_model_check();
+        let restarts = std::cell::Cell::new(0);
+
+        handles.check_containers_model_with(
+            &paths,
+            || Ok(names(&["nemotron-3-nano:4b", "nomic-embed-text:latest", "llama3:latest"])),
+            |_| {
+                restarts.set(restarts.get() + 1);
+                Ok(())
+            },
+        );
+
+        assert_eq!(
+            crate::stack_manager::env_chat_model(&paths).as_deref(),
+            Some("nemotron-3-nano:4b")
+        );
+        assert_eq!(restarts.get(), 1);
+
+        // Done: a later start does not ask again.
+        handles.check_containers_model_with(&paths, || panic!("asked twice"), |_| panic!("restarted twice"));
+    }
+
+    #[test]
+    fn a_model_the_containers_ollama_has_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = env_with_chat_model(&dir, "llama3");
+        let handles = LocalModelHandles::default();
+        handles.owe_containers_model_check();
+
+        handles.check_containers_model_with(
+            &paths,
+            || Ok(names(&["nemotron-3-nano:4b", "llama3:latest"])),
+            |_| panic!("nothing to restart"),
+        );
+
+        assert_eq!(crate::stack_manager::env_chat_model(&paths).as_deref(), Some("llama3"));
+    }
+
+    /// Nothing is asked unless resolve_once could not ask before the start.
+    #[test]
+    fn the_check_runs_only_when_owed() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = env_with_chat_model(&dir, "qwen2.5vl:7b");
+
+        LocalModelHandles::default().check_containers_model_with(
+            &paths,
+            || panic!("not owed"),
+            |_| panic!("not owed"),
+        );
+    }
+
+    #[test]
+    fn the_check_waits_for_the_api_container_and_gives_up_on_an_ollama_it_cannot_reach() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = env_with_chat_model(&dir, "qwen2.5vl:7b");
+        let handles = LocalModelHandles::default();
+        handles.owe_containers_model_check();
+        let asked = std::cell::Cell::new(0);
+
+        handles.check_containers_model_with(
+            &paths,
+            || {
+                asked.set(asked.get() + 1);
+                Err(containers_ollama::Unanswered::NotRunning)
+            },
+            |_| panic!("nothing to restart"),
+        );
+        handles.check_containers_model_with(
+            &paths,
+            || {
+                asked.set(asked.get() + 1);
+                Err(containers_ollama::Unanswered::Failed("curl: (7) Failed to connect".to_string()))
+            },
+            |_| panic!("nothing to restart"),
+        );
+        handles.check_containers_model_with(&paths, || panic!("asked after giving up"), |_| panic!("restarted"));
+
+        assert_eq!(asked.get(), 2);
+        assert_eq!(crate::stack_manager::env_chat_model(&paths).as_deref(), Some("qwen2.5vl:7b"));
+    }
+
+    /// No chat model at all: no name is better than another, so `.env` stays.
+    #[test]
+    fn an_ollama_without_a_chat_model_leaves_env_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = env_with_chat_model(&dir, "qwen2.5vl:7b");
+        let handles = LocalModelHandles::default();
+        handles.owe_containers_model_check();
+
+        handles.check_containers_model_with(
+            &paths,
+            || Ok(names(&["nomic-embed-text:latest"])),
+            |_| panic!("nothing to restart"),
+        );
+
+        assert_eq!(crate::stack_manager::env_chat_model(&paths).as_deref(), Some("qwen2.5vl:7b"));
     }
 }

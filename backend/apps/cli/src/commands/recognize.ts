@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { CliError, type CliContext } from '../context';
@@ -35,20 +36,38 @@ export async function recognizeCommand(
     return;
   }
 
+  // What the target is HERE, which is what `ci import` would upload. A folder
+  // cannot be uploaded (`ci import` refuses it). Nor can a path that is not on
+  // this machine. So only a file is pointed at `ci import`.
+  const kind = await localKind(target);
+
   if (!result.allowed) {
+    const reason = result.reason ?? `${target} cannot be read by the appliance.`;
+
+    if (kind === 'file') {
+      throw new CliError(
+        `${reason}\n` +
+          `\nTwo ways forward:\n` +
+          `  • put the archive in the import inbox and run \`ci inbox\`\n` +
+          `  • or import the file directly with \`ci import ${target}\`, which uploads the\n` +
+          `    bytes and needs no configured root at all.`,
+      );
+    }
+
     throw new CliError(
-      `${result.reason ?? `${target} cannot be read by the appliance.`}\n` +
-        `\nTwo ways forward:\n` +
-        `  • put the archive in the import inbox and run \`ci inbox\`\n` +
-        `  • or import the file directly with \`ci import ${target}\`, which uploads the\n` +
-        `    bytes and needs no configured root at all.`,
+      `${reason}\n` +
+        (kind === 'directory'
+          ? `\nMove the folder into the import inbox and run \`ci inbox --start\`.`
+          : `\nPut it in the import inbox and run \`ci inbox --start\`.`),
     );
   }
 
   if (result.recognized.length === 0) {
     ctx.term.out(`No importer recognizes ${result.path}.`);
     ctx.term.out(
-      `\nThat is not always a dead end: \`ci import\` still stages it, and the parse stage\n` +
+      `\nThat is not always a dead end: ` +
+        (kind === 'directory' ? `the inbox (\`ci inbox --start\`)` : `\`ci import\``) +
+        ` still stages it, and the parse stage\n` +
         `looks again inside the unpacked tree. Run \`ci datasources --catalog\` to see which\n` +
         `services this appliance knows about.`,
     );
@@ -67,6 +86,17 @@ export async function recognizeCommand(
     ]),
   );
   ctx.term.out(`\n${result.recognized.length} match(es) under ${result.path}.`);
+}
+
+/** Whether `target` is a file or a folder on this machine, or neither (not here). */
+async function localKind(target: string): Promise<'file' | 'directory' | null> {
+  try {
+    const info = await stat(path.resolve(target));
+
+    return info.isFile() ? 'file' : info.isDirectory() ? 'directory' : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

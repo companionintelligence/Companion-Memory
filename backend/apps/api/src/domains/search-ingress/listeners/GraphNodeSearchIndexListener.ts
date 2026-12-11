@@ -5,6 +5,7 @@ import { LoggerService } from '@ci/common/logging';
 import { type EventPayloads, Events, OnEvent } from '@ci/domains/events';
 import { type IndexableEntity } from '@ci/domains/search-next';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 import { VectorService } from '../services/VectorService';
 import { type WeightedText } from '../types';
@@ -74,7 +75,10 @@ export class GraphNodeSearchIndexListener {
     this.logger.setContext(GraphNodeSearchIndexListener.name);
   }
 
-  @OnEvent(Events.GRAPH_NODE_UPSERTED, { queue: 'search-index' })
+  @OnEvent(Events.GRAPH_NODE_UPSERTED, {
+    queue: SEARCH_INDEX_QUEUE,
+    queueOptions: SEARCH_INDEX_QUEUE_OPTIONS,
+  })
   async indexGraphNode(payload: EventPayloads[Events.GRAPH_NODE_UPSERTED]) {
     const { node } = payload;
 

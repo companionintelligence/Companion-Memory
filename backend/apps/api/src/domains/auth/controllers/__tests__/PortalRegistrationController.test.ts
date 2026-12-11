@@ -11,6 +11,7 @@ import { UserService } from '@ci/domains/user';
 
 import { ApiKeyService } from '../../services/ApiKeyService';
 import { ApiKeyStrategy } from '../../services/ApiKeyStrategy';
+import { AuthService } from '../../services/AuthService';
 import { JwtStrategy } from '../../services/JwtStrategy';
 import { PortalRegistrationService } from '../../services/PortalRegistrationService';
 import { SIGN_IN_PROVENANCE, type ValidatedApiKey } from '../../types';
@@ -66,6 +67,8 @@ const portalVerifier = { enabled: false, verifyAndProvision: jest.fn() };
     { provide: ApiKeyService, useValue: apiKeyService },
     { provide: UserService, useValue: userService },
     { provide: PORTAL_TOKEN_VERIFIER, useValue: portalVerifier },
+    // The tokens here carry no session, so JwtStrategy never asks whether one is signed in.
+    { provide: AuthService, useValue: { isSessionLive: jest.fn() } },
     JwtStrategy,
     ApiKeyStrategy,
   ],

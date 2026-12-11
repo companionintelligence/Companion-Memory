@@ -21,15 +21,24 @@ interface DispatchCall {
 interface FakeOptions {
   /** Pre-existing summary period_starts (epoch ms), per period type. */
   existing?: Partial<Record<PeriodType, number[]>>;
-  /** UTC day-starts the activity pre-check should report as non-empty. */
+  /** UTC day-starts whose every hour the activity pre-check should report as non-empty. */
   activityDays?: Date[];
+  /** Single UTC hour-starts the activity pre-check should report as non-empty. */
+  activityHours?: Date[];
   /** MIN/MAX(time) the auto-range query should answer when no explicit bounds are given. */
   minMax?: { min: Date; max: Date } | null;
   /** Dispatches that should be reported as "already pending" (dedup) instead of newly enqueued. */
   dedupeKeys?: Set<string>;
-  /** Dispatches that should never land a summary row (simulates a stuck/failed job). */
+  /**
+   * Dispatches whose job finishes without a summary row: the summary service
+   * found nothing in the window or the job ran out of retries.
+   */
   neverLandKeys?: Set<string>;
+  /** Dispatches whose job stays waiting or running and never lands a row. */
+  stuckKeys?: Set<string>;
 }
+
+const HOUR_MS = 60 * 60 * 1000;
 
 function makeService(opts: FakeOptions = {}) {
   const store: Record<PeriodType, Set<number>> = {
@@ -39,18 +48,35 @@ function makeService(opts: FakeOptions = {}) {
     monthly: new Set(opts.existing?.monthly ?? []),
   };
   const activityDays = opts.activityDays ?? [];
+  const activityHourStarts = [
+    ...new Set([
+      ...activityDays.flatMap((day) => Array.from({ length: 24 }, (_, h) => day.getTime() + h * HOUR_MS)),
+      ...(opts.activityHours ?? []).map((hour) => hour.getTime()),
+    ]),
+  ].sort((a, b) => a - b);
   const minMax = opts.minMax ?? null;
   const dedupeKeys = opts.dedupeKeys ?? new Set<string>();
   const neverLandKeys = opts.neverLandKeys ?? new Set<string>();
+  const stuckKeys = opts.stuckKeys ?? new Set<string>();
   const dispatched: DispatchCall[] = [];
 
-  const query = jest.fn(async (sql: string) => {
+  const query = jest.fn(async (sql: string, params: unknown[] = []) => {
     if (sql.includes('MIN(t)')) {
       return [{ min_t: minMax?.min ?? null, max_t: minMax?.max ?? null }];
     }
 
+    // The pre-check's own bounds, as the SQL applies them: [start, end).
+    const [, from, to] = params as [string, Date, Date];
+    const inRange = activityHourStarts.filter((t) => t >= from.getTime() && t < to.getTime());
+
+    if (sql.includes("date_trunc('hour'")) {
+      return inRange.map((t) => ({ hour: new Date(t) }));
+    }
+
     if (sql.includes("date_trunc('day'")) {
-      return activityDays.map((day) => ({ day }));
+      const days = new Set(inRange.map((t) => t - (t % (24 * HOUR_MS))));
+
+      return [...days].map((t) => ({ day: new Date(t) }));
     }
 
     return [];
@@ -109,9 +135,9 @@ function makeService(opts: FakeOptions = {}) {
 
       // A dedup (singletonKey collision) means a job is ALREADY pending for
       // this window — it still lands its row on its own, just not as a NEW
-      // enqueue from this call. Only `neverLandKeys` simulates a job that
-      // never completes (exhausted retries).
-      if (!neverLandKeys.has(singletonKey)) {
+      // enqueue from this call. `neverLandKeys` and `stuckKeys` are the jobs
+      // that never write one.
+      if (!neverLandKeys.has(singletonKey) && !stuckKeys.has(singletonKey)) {
         const periodType = FUNCTION_TO_PERIOD[functionName];
         store[periodType].add(new Date(args.start_time as string).getTime());
       }
@@ -120,7 +146,12 @@ function makeService(opts: FakeOptions = {}) {
     },
   );
 
-  const pythonFunctionService = { dispatch };
+  // Every job but a stuck one has finished by the time anything asks.
+  const pendingKeys = jest.fn(
+    async (_target: string, keys: readonly string[]) => new Set(keys.filter((key) => stuckKeys.has(key))),
+  );
+
+  const pythonFunctionService = { dispatch, pendingKeys };
   const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
   const service = new SummaryBackfillService(
@@ -219,20 +250,20 @@ describe('SummaryBackfillService.backfill', () => {
     });
   });
 
-  it('skips the daily rollup and reports the day when its hourly dispatch never lands', async () => {
+  it('skips the daily rollup and reports the day when its hourly jobs never finish', async () => {
     const day1 = new Date('2023-01-16T00:00:00.000Z');
     const start = day1;
     const end = new Date('2023-01-17T00:00:00.000Z');
 
-    // Every hourly window for this day is dispatched but never lands a row —
-    // simulates every job failing out its retries.
-    const neverLandKeys = new Set<string>();
+    // Every hourly window for this day is dispatched but its job stays queued
+    // or running past the drain timeout.
+    const stuckKeys = new Set<string>();
     for (let h = 0; h < 24; h += 1) {
       const hour = new Date(day1.getTime() + h * 60 * 60 * 1000);
-      neverLandKeys.add(`fn:hourly_summary:${USER}:${hour.toISOString().slice(0, 13)}`);
+      stuckKeys.add(`fn:hourly_summary:${USER}:${hour.toISOString().slice(0, 13)}`);
     }
 
-    const { service, dispatched } = makeService({ activityDays: [day1], neverLandKeys });
+    const { service, dispatched } = makeService({ activityDays: [day1], stuckKeys });
 
     const result = await service.backfill(USER, {
       startTime: start,
@@ -270,5 +301,58 @@ describe('SummaryBackfillService.backfill', () => {
     // Deduped does not mean lost: the row still lands (another job owns it).
     expect(result.hourly.landed).toBe(1);
     expect(result.hourly.drained).toBe(true);
+  });
+
+  describe('imported history', () => {
+    // An account whose history holds one imported event at 09:00 on its first day.
+    const start = new Date('2026-12-07T00:00:00.000Z');
+    const end = new Date('2026-12-09T00:00:00.000Z');
+    const nine = new Date('2026-12-07T09:00:00.000Z');
+    const nineKey = `fn:hourly_summary:${USER}:2026-12-07T09`;
+
+    it('queues a job only for the hour that holds something', async () => {
+      const { service, dispatched } = makeService({ activityHours: [nine] });
+
+      const result = await service.backfill(USER, { startTime: start, endTime: end });
+
+      expect(
+        dispatched.filter((d) => d.functionName === 'hourly_summary').map((d) => d.singletonKey),
+      ).toEqual([nineKey]);
+      expect(result.daysWithActivity).toBe(1);
+      expect(result.hourly).toMatchObject({ enqueued: 1, landed: 1, expected: 1, drained: true });
+      expect(result.daily).toMatchObject({ enqueued: 1, landed: 1, drained: true });
+    });
+
+    it('stops waiting once a job has finished without storing a summary', async () => {
+      // The summary service stored nothing for the hour. Nothing else is coming,
+      // so the drain has no reason to sit out its timeout.
+      const { service } = makeService({ activityHours: [nine], neverLandKeys: new Set([nineKey]) });
+
+      const startedAt = Date.now();
+      const result = await service.backfill(USER, {
+        startTime: start,
+        endTime: end,
+        drainTimeoutMs: 3_000,
+        drainPollIntervalMs: 1,
+      });
+
+      expect(Date.now() - startedAt).toBeLessThan(1_000);
+      expect(result.hourly).toMatchObject({ enqueued: 1, landed: 0, expected: 1, drained: true });
+      expect(result.daysWithoutLandedHourly).toEqual(['2026-12-07']);
+      expect(result.daily.enqueued).toBe(0);
+    });
+
+    it('queues only that hour again on a second call when the first stored nothing', async () => {
+      const { service, dispatched } = makeService({
+        activityHours: [nine],
+        neverLandKeys: new Set([nineKey]),
+      });
+      const options = { startTime: start, endTime: end, drainTimeoutMs: 3_000, drainPollIntervalMs: 1 };
+
+      await service.backfill(USER, options);
+      await service.backfill(USER, options);
+
+      expect(dispatched.map((d) => d.singletonKey)).toEqual([nineKey, nineKey]);
+    });
   });
 });

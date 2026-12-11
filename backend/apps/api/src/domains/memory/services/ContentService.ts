@@ -149,10 +149,11 @@ function wrappedFileId(
  * file is what decides that the file goes when the content is deleted (`ContentService.remove`, `purge`),
  * and the purge only ever takes the deleter's own files; but a row that wrapped somebody else's file
  * would still show it, and keep it in use. So a writer may only point content at a file of its own. An
- * id that names no file is left alone, as `refuseForeignLinks` leaves one.
+ * id that names no file passes ({@link OwnedLink.unknownIdsPass}): a remote platform's own id can be a
+ * uuid too.
  */
 function fileLink(ids: ReadonlyArray<string | undefined>): OwnedLink {
-  return { field: 'external_id', ...OWNED_TABLES.files, ids };
+  return { field: 'external_id', ...OWNED_TABLES.files, ids, unknownIdsPass: true };
 }
 
 /**

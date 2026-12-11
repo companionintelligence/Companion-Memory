@@ -115,11 +115,21 @@ SUMMARY_SOURCES: tuple[SummarySource, ...] = (
         FROM ci.events ev
         JOIN ci.entities base ON base.entity_id = ev.event_id
         WHERE ev.user_id = :user_id
-          AND GREATEST(ev.created_at, ev.updated_at) >= :start
-          AND GREATEST(ev.created_at, ev.updated_at) < :end
+          AND (
+            (
+                GREATEST(ev.created_at, ev.updated_at) >= :start
+                AND GREATEST(ev.created_at, ev.updated_at) < :end
+            )
+            OR (
+                ev.start_time >= :start
+                AND ev.start_time < :end
+                AND ev.is_predicted IS NOT TRUE
+                AND ev.is_inferred IS NOT TRUE
+            )
+          )
           AND ev.is_deleted = false
           AND ev.source_system IS DISTINCT FROM 'macos_activity'
-        ORDER BY GREATEST(ev.created_at, ev.updated_at) DESC
+        ORDER BY GREATEST(ev.created_at, ev.updated_at) DESC, ev.start_time DESC
         LIMIT :limit
         """,
     ),

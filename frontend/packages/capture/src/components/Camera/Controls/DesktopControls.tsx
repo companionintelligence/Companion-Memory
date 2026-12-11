@@ -7,7 +7,6 @@ import {
   Mic,
   MicOff,
   Package,
-  Settings,
   SwitchCamera,
   Video,
   VideoOff,
@@ -110,8 +109,6 @@ export function DesktopControls({ onRecordingModeChange }: Props) {
           }
           onClick={swapCamera}
         />
-
-        <Icon icon={Settings} tooltip="Settings" />
       </div>
     </Tooltip.Provider>
   );
