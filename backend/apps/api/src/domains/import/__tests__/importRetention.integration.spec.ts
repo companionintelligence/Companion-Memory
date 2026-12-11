@@ -1189,10 +1189,12 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       await writeFile(sourcePath, 'a later export');
 
       const unpack = new UnpackStage(dataSource, harness.stagedSources, stubLogger() as never);
+      // The retry carries on from what the first attempt expanded rather than
+      // looking for the archive again.
       const retried = await unpack
         .run({ userId, runId, stageId: randomUUID(), scratchDir: dir, progress: async () => undefined })
         .then(
-          () => null,
+          (result) => result,
           (err: Error) => err,
         );
       const discarded = await retention.discardRun({ userId }, runId).then(
@@ -1203,8 +1205,28 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       // What came out of the first file is still there, and the newcomer was left alone.
       expect(await readFile(path.join(dir, 'all.mbox'), 'utf8')).toBe('mail');
       expect(await readFile(sourcePath, 'utf8')).toBe('a later export');
-      expect(retried?.message).toMatch(/already took retried\.zip/);
+      expect(retried).not.toBeInstanceOf(Error);
+      expect(retried).toMatchObject({ detail: expect.objectContaining({ resumedFromExpanded: true }) });
       expect(discarded?.message).toMatch(/no longer whole/);
+
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it('leaves the inbox alone when a retried unpack has nothing left to carry on from', async () => {
+      const { runId, sourcePath, dir } = await failedInboxRun('emptied.zip');
+
+      await writeFile(sourcePath, 'a later export');
+
+      const unpack = new UnpackStage(dataSource, harness.stagedSources, stubLogger() as never);
+      const retried = await unpack
+        .run({ userId, runId, stageId: randomUUID(), scratchDir: dir, progress: async () => undefined })
+        .then(
+          () => null,
+          (err: Error) => err,
+        );
+
+      expect(retried?.message).toMatch(/already unpacked .*Import the export again/);
+      expect(await readFile(sourcePath, 'utf8')).toBe('a later export');
 
       await rm(dir, { recursive: true, force: true });
     });
