@@ -500,18 +500,41 @@ export class PlaceService {
       // cluster should land on that row, the same way findOrCreateForGeocode
       // converges a rename, instead of surfacing the unique-index failure as
       // an internal server error.
+      //
+      // The place holding the cell counts whatever the distance. Below about
+      // 25 degrees of latitude two corners of one cell are more than
+      // SAME_NAME_MERGE_METRES apart, yet the conflict below tells people to
+      // use its name. So does the place a merged-away holder was merged into,
+      // which the conflict names for that cell. A live place wins over an
+      // archived one of the same name, then the nearest.
       const existing: Array<{ entity_id: string }> = await this.placeRepository.manager.query(
-        `SELECT entity_id
-           FROM ci.entities
-          WHERE entity_type = 'Location'
-            AND owner_user_id = $1
-            AND merged_into_entity_id IS NULL
-            AND lower(btrim(name)) = lower(btrim($2))
-            AND location_point IS NOT NULL
-            AND ST_DWithin(
-                  location_point,
-                  ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography,
-                  $5)
+        `SELECT place.entity_id
+           FROM ci.entities place
+          WHERE place.entity_type = 'Location'
+            AND place.owner_user_id = $1
+            AND place.merged_into_entity_id IS NULL
+            AND lower(btrim(place.name)) = lower(btrim($2))
+            AND (
+                  (place.location_point IS NOT NULL
+                   AND (ST_DWithin(
+                          place.location_point,
+                          ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography,
+                          $5)
+                        OR ST_SnapToGrid(place.location_point::geometry, 0.001) =
+                           ST_SnapToGrid(ST_SetSRID(ST_MakePoint($3, $4), 4326), 0.001)))
+                  OR EXISTS (
+                       SELECT 1
+                         FROM ci.entities held
+                        WHERE held.entity_type = 'Location'
+                          AND held.owner_user_id = $1
+                          AND held.merged_into_entity_id = place.entity_id
+                          AND held.location_point IS NOT NULL
+                          AND ST_SnapToGrid(held.location_point::geometry, 0.001) =
+                              ST_SnapToGrid(ST_SetSRID(ST_MakePoint($3, $4), 4326), 0.001))
+                )
+          ORDER BY (place.is_active IS DISTINCT FROM FALSE) DESC,
+                   ST_Distance(place.location_point, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)
+                     ASC NULLS LAST
           LIMIT 1`,
         [context.userId, name, input.lng, input.lat, SAME_NAME_MERGE_METRES],
       );
@@ -1286,10 +1309,11 @@ export class PlaceService {
    * without one rather than being replaced by the lookup's own error.
    *
    * `movable` is false for a spot the person cannot move: a frequent place they
-   * are naming. There the way out is the place already there, and naming the
+   * are naming. There the way out is the place already there. Naming the
    * frequent place after it lands on it (createKnownPlaceLocation), which
    * editing that place alone would not do: the frequent place would stay in
-   * Needs review.
+   * Needs review. That holds for the place a merged-away holder was merged
+   * into as well.
    */
   private async nearbyPlaceConflict(
     ownerUserId: unknown,
@@ -1302,7 +1326,9 @@ export class PlaceService {
 
     if (holder?.merged) {
       return new ConflictException(
-        `This spot is held by a place you merged into "${holder.name}". ${rule}, so edit "${holder.name}" instead${orMove}.`,
+        movable
+          ? `This spot is held by a place you merged into "${holder.name}". ${rule}, so edit "${holder.name}" instead${orMove}.`
+          : `This spot is held by a place you merged into "${holder.name}". ${rule}, so save this one as "${holder.name}" instead.`,
       );
     }
 
