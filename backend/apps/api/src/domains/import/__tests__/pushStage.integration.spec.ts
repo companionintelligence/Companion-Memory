@@ -1,3 +1,4 @@
+import { OWNED_TABLES, refuseForeignLinks } from '@ci/common/persistence';
 import {
   EntityIdentifierEntity,
   EntityIdentifierService,
@@ -608,6 +609,75 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
       resolved.get('bob@example.com'),
       resolved.get('carol@example.com'),
     ]);
+  });
+
+  /**
+   * A run's entities are resolved once, and the mapping outlives the row it names: a
+   * person deleted while the push runs on, or before Retry re-sends the rows an
+   * earlier attempt could not write, is still in `entity_mappings`, and Retry only
+   * re-resolves the entities that FAILED. The messages service takes only the owner's
+   * own rows as a sender or recipient (`refuseForeignLinks`), so a message that still
+   * named the deleted person was refused, and refused again on every retry.
+   */
+  it('leaves off a sender whose person was deleted after the entities were resolved', async () => {
+    const runId = await stageEmailWithParticipants();
+    const { dataSource, userId } = harness;
+
+    // The first attempt resolves the people and then cannot write the message.
+    const first = makeStage({
+      communicationCreate: jest.fn(async () => {
+        throw new Error('communications rejected this record');
+      }),
+    });
+
+    await first.stage.run(contextFor(runId));
+
+    const resolved = new Map(
+      (
+        await dataSource.query<Array<{ identity_key: string; server_entity_id: string }>>(
+          `SELECT s.identity_key, m.server_entity_id
+             FROM ci_import.entity_mappings m
+             JOIN ci_import.staged_entities s ON s.id = m.staged_entity_id
+            WHERE s.run_id = $1::uuid`,
+          [runId],
+        )
+      ).map((row) => [row.identity_key, row.server_entity_id]),
+    );
+
+    // The owner deletes the sender before retrying, as deleting a person does.
+    await dataSource.query(
+      `DELETE FROM ci.entities WHERE entity_id = $1::uuid AND owner_user_id = $2::uuid`,
+      [resolved.get('alice@example.com'), userId],
+    );
+    // What Retry does to the run's failed rows (`ImportRunService.resetFailedRows`).
+    await dataSource.query(
+      `UPDATE ci_import.staged_items
+          SET push_status = 'pending', push_error = NULL, pushed_at = NULL
+        WHERE run_id = $1::uuid AND push_status = 'failed'`,
+      [runId],
+    );
+
+    const second = makeStage();
+    const outcome = await second.stage.run(contextFor(runId));
+    const communication = second.sent.find((entry) => entry.destination === 'communications');
+    const from = communication?.input.from_entity_id as string | undefined;
+    const to = communication?.input.to_entity_ids as string[] | undefined;
+
+    expect(outcome.detail).toMatchObject({ failed: 0 });
+    expect(from).toBeUndefined();
+    expect(to).toEqual([resolved.get('bob@example.com'), resolved.get('carol@example.com')]);
+    // The check the messages service runs before it writes.
+    await expect(
+      refuseForeignLinks(
+        dataSource,
+        userId,
+        [
+          { field: 'from_entity_id', ...OWNED_TABLES.entities, ids: [from] },
+          { field: 'to_entity_ids', ...OWNED_TABLES.entities, ids: to ?? [] },
+        ],
+        'message',
+      ),
+    ).resolves.toBeUndefined();
   });
 
   it('resolves a handle-less entity by name, without filing it as a contact', async () => {

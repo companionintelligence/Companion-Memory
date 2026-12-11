@@ -1785,7 +1785,8 @@ export class PushStage implements ImportStageRunner {
    *
    * Joined through `entity_mappings`, so an edge whose entity was skipped or
    * failed simply contributes nothing — the record still pushes, with the
-   * participants that did resolve.
+   * participants that did resolve. The same goes for an entity that resolved
+   * and has since been deleted (see {@link participantsForMany}).
    */
   private async participantsFor(stagedItemId: string): Promise<Map<string, string[]>> {
     return (await this.participantsForMany([stagedItemId])).get(stagedItemId) ?? new Map();
@@ -1922,9 +1923,15 @@ export class PushStage implements ImportStageRunner {
     }
 
     const rows = await this.dataSource.query<
-      Array<{ item_id: string; relation: string | null; server_entity_id: string; depicts?: boolean }>
+      Array<{
+        item_id: string;
+        relation: string | null;
+        server_entity_id: string;
+        owner_id: string;
+        depicts?: boolean;
+      }>
     >(
-      `SELECT r.item_id, r.relation, m.server_entity_id,
+      `SELECT r.item_id, r.relation, m.server_entity_id, m.user_id AS owner_id,
               (r.relation = 'includes' AND s.type = 'person') AS depicts
          FROM ci_import.staged_relationships r
          JOIN ci_import.entity_mappings m ON m.staged_entity_id = r.entity_id
@@ -1932,8 +1939,13 @@ export class PushStage implements ImportStageRunner {
         WHERE r.item_id = ANY($1::uuid[])`,
       [stagedItemIds],
     );
+    const live = await this.mappedEntitiesStillThere(rows);
 
     for (const row of rows) {
+      if (!live.has(`${row.owner_id}:${row.server_entity_id}`)) {
+        continue;
+      }
+
       const relations = [row.relation ?? 'participant', ...(row.depicts ? [DEPICTED_PEOPLE] : [])];
       let byRelation = byItem.get(row.item_id);
 
@@ -1954,6 +1966,38 @@ export class PushStage implements ImportStageRunner {
     }
 
     return byItem;
+  }
+
+  /**
+   * The mapped entities that are still rows of their owner, as `owner:entity` keys.
+   *
+   * A mapping is written once, when the run's entities resolve, and nothing takes it
+   * back when that person or place is deleted later: while the push runs on, or
+   * before Retry re-sends the rows an earlier attempt could not write (Retry
+   * re-resolves only the entities that failed). The services take only the owner's
+   * own rows as a sender, recipient, participant or place (`refuseForeignLinks`), so
+   * a record that still named the deleted row was refused, on every retry. Read in
+   * a statement of its own so the participant query, and the order it returns the
+   * recipients in, stay as they were.
+   */
+  private async mappedEntitiesStillThere(
+    rows: ReadonlyArray<{ server_entity_id: string; owner_id: string }>,
+  ): Promise<Set<string>> {
+    const pairs = [...new Map(rows.map((row) => [`${row.owner_id}:${row.server_entity_id}`, row])).values()];
+
+    if (pairs.length === 0) {
+      return new Set();
+    }
+
+    const found = await this.dataSource.query<Array<{ entity_id: string; owner_id: string }>>(
+      `SELECT t.entity_id::text AS entity_id, t.owner_id::text AS owner_id
+         FROM unnest($1::uuid[], $2::uuid[]) AS t(entity_id, owner_id)
+        WHERE EXISTS (SELECT 1 FROM ci.entities e
+                       WHERE e.entity_id = t.entity_id AND e.owner_user_id = t.owner_id)`,
+      [pairs.map((row) => row.server_entity_id), pairs.map((row) => row.owner_id)],
+    );
+
+    return new Set(found.map((row) => `${row.owner_id}:${row.entity_id}`));
   }
 
   private async pendingCount(runId: string): Promise<number> {
