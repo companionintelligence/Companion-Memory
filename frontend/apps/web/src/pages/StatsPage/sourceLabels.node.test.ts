@@ -80,6 +80,38 @@ describe('groupSourcesByKind', () => {
     ]);
   });
 
+  it('counts one app once when its entities carry two spellings of its name', () => {
+    // The ledger spells a source `import:telegram`; an importer's own
+    // `properties.Source` says "Telegram". Same app, so one row with the total.
+    const split: SourceCount[] = [
+      { source: 'import:linkedin', kind: 'imported', count: 4 },
+      { source: 'Telegram', kind: 'imported', count: 2 },
+      { source: 'LinkedIn', kind: 'imported', count: 2 },
+      { source: 'import:telegram', kind: 'imported', count: 1 },
+      { source: 'gmail', kind: 'imported', count: 3 },
+    ];
+
+    expect(groupSourcesByKind(split)[0].rows).toEqual([
+      { key: 'import:linkedin', label: 'LinkedIn', count: 6 },
+      { key: 'Telegram', label: 'Telegram', count: 3 },
+      { key: 'gmail', label: 'Gmail', count: 3 },
+    ]);
+  });
+
+  it('keeps the same name apart when it arrived as different kinds of source', () => {
+    const rows: SourceCount[] = [
+      { source: 'import:files', kind: 'imported', count: 5 },
+      { source: 'files', kind: 'derived', count: 7 },
+    ];
+
+    const counts = groupSourcesByKind(rows).map((group) => [group.kind, group.rows.map((row) => row.count)]);
+
+    expect(counts).toEqual([
+      ['imported', [5]],
+      ['derived', [7]],
+    ]);
+  });
+
   it('drops kinds with no rows', () => {
     expect(groupSourcesByKind(rows).map((g) => g.kind)).not.toContain('unknown');
   });
