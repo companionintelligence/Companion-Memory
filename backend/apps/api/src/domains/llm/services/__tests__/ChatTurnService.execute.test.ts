@@ -1,8 +1,8 @@
 import { Channel } from '@ci/common/rpc';
-import { Events, INTERACTIVE_JOB_PRIORITY } from '@ci/domains/events';
+import { Events, INTERACTIVE_JOB_PRIORITY, runInJobDelivery } from '@ci/domains/events';
 import { LiveChangesService } from '@ci/domains/live-changes';
 
-import { LLM_BACKGROUND_QUEUE } from '../../constants';
+import { LLM_BACKGROUND_QUEUE, LLM_QUEUE } from '../../constants';
 import { LlmFirstResponseTimeoutError } from '../../firstResponseDeadline';
 import { ChatGenerationBroker } from '../ChatGenerationBroker';
 import {
@@ -920,6 +920,47 @@ describe('ChatTurnService.execute names a new chat however its first turn ended'
     chatStream.mockImplementation(async () => streamFrom([], [], noResponse));
 
     await expect(service.execute(payload)).rejects.toBe(noResponse);
+
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  // The queue runs a failed turn again (`LLM_QUEUE_OPTIONS.retryLimit`). A title queued on each failed attempt took
+  // the one model slot during the retry's backoff, ahead of the retry itself.
+  it('leaves the title of a failed turn the queue runs again to that run', async () => {
+    const noResponse = new LlmFirstResponseTimeoutError('gemma4:e4b', 90_000);
+    const { service, chatStream, eventService } = build();
+    chatStream.mockImplementation(async () => streamFrom([], [], noResponse));
+
+    await expect(
+      runInJobDelivery({ jobId: 'job-1', queue: LLM_QUEUE, retryCount: 2, retryLimit: 3 }, () =>
+        service.execute(payload),
+      ),
+    ).rejects.toBe(noResponse);
+
+    expect(eventService.send).not.toHaveBeenCalled();
+  });
+
+  it('names a failed chat on the attempt the queue does not run again', async () => {
+    const noResponse = new LlmFirstResponseTimeoutError('gemma4:e4b', 90_000);
+    const { service, chatStream, eventService } = build();
+    chatStream.mockImplementation(async () => streamFrom([], [], noResponse));
+
+    await expect(
+      runInJobDelivery({ jobId: 'job-1', queue: LLM_QUEUE, retryCount: 3, retryLimit: 3 }, () =>
+        service.execute(payload),
+      ),
+    ).rejects.toBe(noResponse);
+
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  it('names a stopped chat on an attempt the queue would have run again', async () => {
+    const { service, broker, chatStream, eventService } = build();
+    chatStream.mockImplementation(stoppedPartWay(broker, 'stopped'));
+
+    await runInJobDelivery({ jobId: 'job-1', queue: LLM_QUEUE, retryCount: 0, retryLimit: 3 }, () =>
+      service.execute(payload),
+    );
 
     expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
   });

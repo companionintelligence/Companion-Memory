@@ -26,7 +26,7 @@ import {
   type Thread,
 } from '@ci/domains/conversations';
 import { DescriptiveQuestionService } from '@ci/domains/daily-metrics';
-import { Events, EventService, INTERACTIVE_JOB_PRIORITY } from '@ci/domains/events';
+import { currentJobDelivery, Events, EventService, INTERACTIVE_JOB_PRIORITY } from '@ci/domains/events';
 import { FileService } from '@ci/domains/files';
 import { ActionService } from '@ci/domains/intelligence';
 import { CREDENTIAL_RECHECK_MS, LiveChangesService } from '@ci/domains/live-changes';
@@ -192,6 +192,16 @@ function isBlankAssistantContent(content: string | null | undefined): boolean {
  */
 function titlesAfter(reason: ChatTurnStopReason | undefined): boolean {
   return reason === undefined || reason === 'stopped';
+}
+
+/**
+ * Whether the queue runs the job this code is in again once it fails: pg-boss retries a job while its `retry_count`
+ * is below its `retry_limit`. False outside a queued job, or when the delivery does not say.
+ */
+function failureRetried(): boolean {
+  const delivery = currentJobDelivery();
+
+  return delivery?.retryLimit != null && delivery.retryCount < delivery.retryLimit;
 }
 
 /**
@@ -557,7 +567,14 @@ export class ChatTurnService {
       // failed (a model that never answered), used to leave the chat on its
       // "Chat · <time>" name for good. Only a turn whose key or session was
       // revoked, or whose chat was deleted, gets nothing more.
-      const titled = !thread.name?.trim() && titlesAfter(this.broker.stopReason(signal));
+      //
+      // A failed attempt that the queue runs again leaves the title to that
+      // run. Queued now, the title call took the one model slot during the
+      // retry's backoff (the thread reads `failed`, which background model
+      // work does not wait for) and ate into the retry's first-response
+      // deadline. The last attempt names the chat whether it fails or not.
+      const titled =
+        !thread.name?.trim() && titlesAfter(this.broker.stopReason(signal)) && !(failed && failureRetried());
 
       // Before the title is queued: the thread may be idle already (Stop sets it), and a turn asked for now must get
       // a session of its own, not this one, which is done.
