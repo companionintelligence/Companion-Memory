@@ -2,7 +2,6 @@
 import { isUnreachable } from '@ci/domains/pipeline/stages/index/embedVersion';
 
 import {
-  EMBED_CHECK_TIMEOUT_MS,
   EMBED_TIMEOUT_MESSAGE,
   EMBED_TIMEOUT_MS,
   EmbeddingGenerationService,
@@ -768,7 +767,7 @@ describe('EmbeddingGenerationService', () => {
       expect((err.cause as Error).name).toBe('AbortError');
     });
 
-    it('gives a check its own shorter deadline and says so in the reason', async () => {
+    it('gives a check the same deadline as indexing and turns the timeout into a reason', async () => {
       jest.useFakeTimers();
 
       embedThatOnlyEndsOnAbort();
@@ -778,13 +777,13 @@ describe('EmbeddingGenerationService', () => {
       await jest.advanceTimersByTimeAsync(0);
 
       const signal = injectedSignal();
-      await jest.advanceTimersByTimeAsync(EMBED_CHECK_TIMEOUT_MS);
+      await jest.advanceTimersByTimeAsync(EMBED_TIMEOUT_MS - 1);
+      expect(signal.aborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
 
       expect(signal.aborted).toBe(true);
-      await expect(checked).resolves.toEqual({
-        ok: false,
-        reason: `Ollama embed timed out after ${EMBED_CHECK_TIMEOUT_MS}ms (ETIMEDOUT) and the request was aborted`,
-      });
+      await expect(checked).resolves.toEqual({ ok: false, reason: EMBED_TIMEOUT_MESSAGE });
     });
 
     it('fails every coalesced caller of a timed-out batch', async () => {
@@ -906,10 +905,6 @@ describe('EmbeddingGenerationService', () => {
         ok: false,
         reason: 'the embedder returned an empty vector',
       });
-    });
-
-    it('stays well inside the indexing deadline', () => {
-      expect(EMBED_CHECK_TIMEOUT_MS).toBeLessThan(EMBED_TIMEOUT_MS);
     });
   });
 

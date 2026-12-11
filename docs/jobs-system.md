@@ -355,8 +355,9 @@ unreplayed letters from the search-index queue, oldest first, whose record and
 its owner still exist (`searchIndexRecordIsLive` in
 `search-ingress/deadLetterRecords.ts`; a removal event is never picked). When
 there are some it embeds one short text
-(`EmbeddingGenerationService.checkEmbedder`, 30 s) and replays them through
-the same claim and send as the Jobs page only if that answers. Letters from
+(`EmbeddingGenerationService.checkEmbedder`, under indexing's own 270 s
+deadline) and replays them through the same claim and send as the Jobs page
+only if that answers. Letters from
 every other queue wait for a person. A replay, manual or automatic, sends its
 job with the singleton key `dead-letter-replay:<letter id>`. pg-boss keeps
 that key on the dead-letter copy when the replay fails too. The reaper reads it
