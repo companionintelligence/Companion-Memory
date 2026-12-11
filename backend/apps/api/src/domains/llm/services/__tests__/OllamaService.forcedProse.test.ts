@@ -335,7 +335,7 @@ describe('OllamaService.chatStream forced prose round', () => {
     expect(tool.execute).toHaveBeenCalledTimes(2);
     expect(systemPromptOf(driver.calls[3])).toContain('do not call any more tools');
     // The round asked again ends on the tool results, not on the preamble row: a request that
-    // ends on the model's own row is one Ollama's parser continues, and the reply opened with the
+    // ends on the model's own row is one Ollama's parser continues. The reply then opened with the
     // model's notes to itself. The row is still stored.
     expect(driver.calls[3].messages[driver.calls[3].messages.length - 1].role).toBe('tool');
     expect(

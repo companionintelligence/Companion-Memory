@@ -52,8 +52,10 @@ import {
 } from './servedModels';
 
 /**
- * Added to the REQUEST (never stored) for the forced prose round — the one
- * extra generation granted when the tool-round cap lands on tool calls.
+ * Added to the REQUEST (never stored) for a round that closes a tools turn:
+ * the round after the tool budget is spent and the forced prose round. The
+ * forced round is the one extra generation granted when the tool-round cap
+ * lands on tool calls or a round has to be asked again in prose.
  * Withholding the tools alone does not stop the loop on the native path:
  * Ollama parses the model's tool-call template tokens whether or not tools
  * were advertised, so an eager model keeps searching until the cap kills the
@@ -93,14 +95,15 @@ const FORCED_PROSE_NUDGE_NO_RESULTS =
  * A round asked again after a preamble, or after a round of thinking only, would now end on that
  * row of the model's own. Ollama's renderer for nemotron-3-nano opens a new turn after it, with a
  * fresh thinking block, but its parser takes a request that ends on an assistant row with text for
- * one that continues the row, and reads all it gets as answer text: the new round's thinking would
+ * one that continues the row. It reads all it gets as answer text, so the new round's thinking would
  * come out as the reply. The row stays in the stored turn and is left out of the request, so the
  * round answers from the tool results.
  *
- * After rounds that offered tools, a closing round already leaves the tools list out, and the
- * templates in use render it inside the system turn, so this edit costs no cached prefix the round
+ * After rounds that offered tools, a closing round already leaves the tools list out. The templates
+ * in use render that list inside the system turn, so this edit costs no cached prefix the round
  * still had. A tools-off turn asked again in prose had no tools list to drop: that rare round reads
- * its prompt afresh.
+ * its prompt afresh. So does the turn after it on a single-slot Ollama, because the request left in
+ * the cache now differs from the next turn's inside the system prompt.
  */
 function withClosingInstruction(messages: OllamaMessage[], instruction: string): OllamaMessage[] {
   const last = messages[messages.length - 1];
