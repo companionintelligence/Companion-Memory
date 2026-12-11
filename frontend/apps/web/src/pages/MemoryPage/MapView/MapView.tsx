@@ -26,8 +26,10 @@ import {
   MAP_TOP_BAR_ATTRIBUTE,
   centerBesidePanel,
   coveredEdges,
+  fitClearOfPlaybackBar,
   fitPadding,
   pinFitPadding,
+  publishTopBarClearance,
   setGroupedPoints,
 } from '@/components/Map/framing';
 import { MAP_CARD_CLASS } from '@/components/Map/mapCard';
@@ -988,13 +990,23 @@ function OwnedAreaLayer({ mode, onModeChange }: { mode: AreaMode; onModeChange: 
 // The bar itself lets pointer events through, so the map still pans from the
 // gaps; its children take them back. Presses on it must not reach the map
 // (useMapIsolation) — and that is on the BAR, so every button in it is covered
-// without each one asking.
+// without each one asking. It also says how far down it reaches
+// (publishTopBarClearance), so the location history's caption can sit below
+// the row however many lines it wraps onto.
 function MapTopBar({ children, className }: { children: ReactNode; className?: string }) {
   const isolate = useMapIsolation();
+  const setBarRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      isolate(el);
+
+      return el ? publishTopBarClearance(el) : undefined;
+    },
+    [isolate],
+  );
 
   return (
     <div
-      ref={isolate}
+      ref={setBarRef}
       {...{ [MAP_TOP_BAR_ATTRIBUTE]: '' }}
       className={cn(
         // -m-2 / p-2: the row clips its own overflow, and the buttons' shadows
@@ -1225,6 +1237,10 @@ function FitBoundsToPins({
 }) {
   const map = useLeafletMap();
   const fittedSignature = useRef<string | null>(null);
+  // Stops the last fit waiting for the playback bar (fitClearOfPlaybackBar).
+  // Only a new fit or unmounting stops it: the effect below also reruns for a
+  // new array holding the same pins, which must not lose the refit.
+  const cancelRefit = useRef<(() => void) | null>(null);
   const lastAreaBound = useRef(false);
   const lastAreaKey = useRef<string | null>(null);
   const signature = fitSignature(pins);
@@ -1262,14 +1278,20 @@ function FitBoundsToPins({
     });
 
     if (action === 'pins') {
-      const points = pins.map((pin) => [pin.coords.lat, pin.coords.lng] as [number, number]);
+      const bounds = L.latLngBounds(pins.map((pin) => [pin.coords.lat, pin.coords.lng] as [number, number]));
 
-      map.fitBounds(L.latLngBounds(points), {
-        ...pinFitPadding(panelInset, FIT_PADDING_PX, coveredEdges(map)),
-        maxZoom: 13,
-      });
+      cancelRefit.current?.();
+      cancelRefit.current = fitClearOfPlaybackBar(map, () =>
+        map.fitBounds(bounds, {
+          ...pinFitPadding(panelInset, FIT_PADDING_PX, coveredEdges(map)),
+          maxZoom: 13,
+        }),
+      );
     } else if (action === 'area' && areaBounds != null) {
-      map.fitBounds(areaBounds, fitPadding(panelInset, 0, coveredEdges(map)));
+      cancelRefit.current?.();
+      cancelRefit.current = fitClearOfPlaybackBar(map, () =>
+        map.fitBounds(areaBounds, fitPadding(panelInset, 0, coveredEdges(map))),
+      );
     }
 
     // Adopted even when nothing moved: this set (and this area) is now the one
@@ -1278,6 +1300,8 @@ function FitBoundsToPins({
     lastAreaBound.current = areaBound;
     lastAreaKey.current = areaKey;
   }, [skip, signature, pins, areas, areaBound, areaKey, map, panelInset]);
+
+  useEffect(() => () => cancelRefit.current?.(), []);
 
   return null;
 }

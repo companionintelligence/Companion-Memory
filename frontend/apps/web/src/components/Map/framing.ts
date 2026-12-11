@@ -1,4 +1,4 @@
-import type { LatLngExpression, Map as LeafletMap, Marker as LeafletMarker } from 'leaflet';
+import type { LatLng, LatLngExpression, Map as LeafletMap, Marker as LeafletMarker } from 'leaflet';
 
 /** Room, in px, that framing leaves between the pins and the edge of the map. */
 export const FIT_PADDING_PX = 60;
@@ -8,6 +8,9 @@ export const MAP_TOP_BAR_ATTRIBUTE = 'data-map-top-bar';
 
 /** Set on the map container by the playback bar: how far up from the bottom edge it reaches. */
 export const PLAYBACK_CLEARANCE_VAR = '--playback-bar-clearance';
+
+/** Set on the map container by the top bar: how far down from the top edge it reaches. */
+export const MAP_TOP_BAR_CLEARANCE_VAR = '--map-top-bar-clearance';
 
 /** How far, in px, the map's own controls reach in from its top and bottom edges. */
 export interface CoveredEdges {
@@ -40,12 +43,106 @@ export function coveredEdges(map: Pick<LeafletMap, 'getContainer'>): CoveredEdge
   const box = container.getBoundingClientRect();
   const topBar = container.querySelector<HTMLElement>(`[${MAP_TOP_BAR_ATTRIBUTE}]`);
   const top = topBar ? topBar.getBoundingClientRect().bottom - box.top : 0;
-  const bottom = Number.parseFloat(container.style.getPropertyValue(PLAYBACK_CLEARANCE_VAR));
 
   return {
     top: Number.isFinite(top) && top > 0 ? top : 0,
-    bottom: Number.isFinite(bottom) && bottom > 0 ? bottom : 0,
+    bottom: playbackClearance(container),
     ...(box.height > 0 ? { mapHeight: box.height } : {}),
+  };
+}
+
+/** What the playback bar says it covers of the map's bottom edge, in px: 0 while there is no bar. */
+function playbackClearance(container: HTMLElement): number {
+  const bottom = Number.parseFloat(container.style.getPropertyValue(PLAYBACK_CLEARANCE_VAR));
+
+  return Number.isFinite(bottom) && bottom > 0 ? bottom : 0;
+}
+
+/**
+ * Runs `fit`, then runs it once more when the playback bar first shows up on
+ * the map, if the map still shows what `fit` left. The bar only appears once
+ * the pins it steps through have arrived, after the fit to those pins. When an
+ * account has no location history or the history's extent answers late, that
+ * fit left no room for the bar and the bar could cover the lowest pins.
+ * Someone who has panned or zoomed since keeps their view.
+ *
+ * `fit` has to measure `coveredEdges` when it runs. Returns a cancel.
+ */
+export function fitClearOfPlaybackBar(map: LeafletMap, fit: () => void): () => void {
+  const container = map.getContainer();
+
+  if (playbackClearance(container) > 0 || typeof MutationObserver === 'undefined') {
+    fit();
+
+    return () => {};
+  }
+
+  let fitted: { center: LatLng; zoom: number } | null = null;
+  const onFitEnd = () => {
+    fitted = { center: map.getCenter(), zoom: map.getZoom() };
+  };
+
+  const refit = () => fit();
+  const observer = new MutationObserver(() => {
+    if (playbackClearance(container) <= 0) {
+      return;
+    }
+
+    observer.disconnect();
+
+    if (fitted == null) {
+      // The bar came up while the fit was still moving the map: fit again where it stops.
+      map.off('moveend', onFitEnd);
+      map.once('moveend', refit);
+
+      return;
+    }
+
+    const zoom = map.getZoom();
+    const moved = map.project(map.getCenter(), zoom).distanceTo(map.project(fitted.center, zoom));
+
+    if (zoom === fitted.zoom && moved < 1) {
+      fit();
+    }
+  });
+
+  map.once('moveend', onFitEnd);
+  fit();
+  observer.observe(container, { attributes: true, attributeFilter: ['style'] });
+
+  return () => {
+    observer.disconnect();
+    map.off('moveend', onFitEnd);
+    map.off('moveend', refit);
+  };
+}
+
+/**
+ * Keeps {@link MAP_TOP_BAR_CLEARANCE_VAR} on the top bar's map container at
+ * how far down the bar reaches, for what has to sit below it. On a phone the
+ * row wraps onto a second or third line when the area tools are out. The
+ * location history's caption sat at a fixed height and covered the last line.
+ * Returns the cleanup that takes the property off again.
+ */
+export function publishTopBarClearance(bar: HTMLElement): () => void {
+  const host = bar.parentElement;
+
+  if (host == null) {
+    return () => {};
+  }
+
+  const update = () => {
+    host.style.setProperty(MAP_TOP_BAR_CLEARANCE_VAR, `${bar.offsetTop + bar.offsetHeight}px`);
+  };
+
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+
+  observer?.observe(bar);
+  update();
+
+  return () => {
+    observer?.disconnect();
+    host.style.removeProperty(MAP_TOP_BAR_CLEARANCE_VAR);
   };
 }
 
