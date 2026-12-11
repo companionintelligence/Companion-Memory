@@ -1068,9 +1068,11 @@ export class OllamaService implements OnModuleInit {
     // read. One more generation, tools off, instead of storing a blank
     // assistant row and leaving the chat looking cut off before the lookup.
     let scheduleForcedProse = false;
-    // The forced round is a round asked again: it runs with thinking off, and the row it was asked
-    // again after (kept because it had something visible) is replaced when it answers.
+    // The forced round is a round asked again. The row it was asked again after (kept because it had
+    // something visible) is replaced when it answers. A round that ran out of room is asked again
+    // with thinking off.
     let askedAgain = false;
+    let askedAfterOutOfRoom = false;
     let askedAfter: { message: OllamaMessage; think: string } | undefined;
     // A backend failure inside the generator is logged and the stream ends
     // quietly (an empty assistant row) rather than throwing at the consumer —
@@ -1190,9 +1192,11 @@ export class OllamaService implements OnModuleInit {
               )
             : roundMessages;
         // A round asked again is the round it repeats with the row it wrote left out (see
-        // withClosingInstruction): byte for byte the same request. A model that only thought, or ran
-        // out of room thinking, would be asked to do that again. Thinking off is what changes.
-        const roundThinking = enableThinking && !askedAgain;
+        // withClosingInstruction): byte for byte the same request, which sampling still answers
+        // differently. One that ran out of room thinking would run out again, so it goes with thinking
+        // off. The others keep it. With thinking off, nemotron-3-nano wrote its reasoning as the reply
+        // in 2 of 7 rounds asked again, once ending on a literal "</think>" that was stored as the answer.
+        const roundThinking = enableThinking && !(askedAgain && askedAfterOutOfRoom);
 
         try {
           if (openAiDriver) {
@@ -1365,6 +1369,7 @@ export class OllamaService implements OnModuleInit {
 
           if (askAgainInProse) {
             scheduleForcedProse = true;
+            askedAfterOutOfRoom = lastChunk?.done_reason === 'length';
             stopLoop = false;
             streamError = undefined;
           }

@@ -334,11 +334,10 @@ describe('OllamaService.chatStream forced prose round', () => {
     expect(driver.chatStream).toHaveBeenCalledTimes(4);
     expect(tool.execute).toHaveBeenCalledTimes(2);
     expect(systemPromptOf(driver.calls[3])).toContain('do not call any more tools');
-    // The round asked again ends on the tool results, not on the preamble row, and runs with
-    // thinking off: sent with thinking on, it was byte for byte the round it repeats.
+    // The round asked again ends on the tool results, not on the preamble row. It keeps thinking
+    // on: with it off, nemotron-3-nano wrote its reasoning as the reply.
     expect(driver.calls[3].messages[driver.calls[3].messages.length - 1].role).toBe('tool');
-    expect(driver.calls[2].enableThinking).toBe(true);
-    expect(driver.calls[3].enableThinking).toBe(false);
+    expect(driver.calls[3].enableThinking).toBe(true);
     // Its answer takes the preamble's place, with the preamble's thinking.
     expect(
       stream.messages.some(
@@ -609,11 +608,10 @@ describe('OllamaService.chatStream forced prose round', () => {
 
     expect(forced.tools).toBeUndefined();
     expect(systemPromptOf(forced)).toContain('Tool use for this turn is over');
-    // Asked again from the tool results, not from the row of thinking, and with thinking off: the
-    // same request again thought again. The answer is stored with the thinking that came before it.
+    // Asked again from the tool results, not from the row of thinking. The answer is stored with the
+    // thinking that came before it.
     expect(forced.messages[forced.messages.length - 1].role).toBe('tool');
-    expect(driver.calls[2].enableThinking).toBe(true);
-    expect(forced.enableThinking).toBe(false);
+    expect(forced.enableThinking).toBe(true);
     expect(messages.filter((m: any) => m.role === 'assistant' && !m.tool_calls?.length)).toEqual([
       {
         role: 'assistant',
@@ -703,7 +701,7 @@ describe('OllamaService.chatStream forced prose round', () => {
       return { messages: await drain(stream), driver };
     };
 
-    // Thinking on: asked again with it off, which is a different request.
+    // Thinking on: asked again with it off. With it on, the same request would run out the same way.
     const thinking = await run(true);
 
     expect(thinking.driver.chatStream).toHaveBeenCalledTimes(4);
