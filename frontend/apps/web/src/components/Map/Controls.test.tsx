@@ -3,6 +3,7 @@ import L from 'leaflet';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Controls } from './Controls';
+import { setGroupedPoints } from './framing';
 import { MapProvider } from './useMap';
 
 // No <MapContainer> here: the controls drive a stand-in map holding two markers, one in
@@ -20,6 +21,7 @@ const h = vi.hoisted(() => ({
     panTo: vi.fn(),
     zoomIn: vi.fn(),
     zoomOut: vi.fn(),
+    getContainer: vi.fn(),
   },
 }));
 
@@ -40,7 +42,25 @@ beforeEach(() => {
   h.map.unproject.mockImplementation((point: L.PointExpression, zoom: number) =>
     L.CRS.EPSG3857.pointToLatLng(L.point(point), zoom),
   );
+  h.map.getContainer.mockReturnValue(document.createElement('div'));
 });
+
+/**
+ * The events map's container: its top row of buttons ends 56 px down and the playback bar reaches
+ * 74 px up. jsdom lays nothing out, so the top row's rect is given.
+ */
+function eventsMapContainer(): HTMLElement {
+  const container = document.createElement('div');
+  const topBar = document.createElement('div');
+
+  topBar.setAttribute('data-map-top-bar', '');
+  topBar.getBoundingClientRect = () => DOMRect.fromRect({ x: 312, y: 4, width: 700, height: 52 });
+  container.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 0, width: 1100, height: 600 });
+  container.append(topBar);
+  container.style.setProperty('--playback-bar-clearance', '74px');
+
+  return container;
+}
 
 function renderControls(panelInset?: number) {
   render(
@@ -52,12 +72,14 @@ function renderControls(panelInset?: number) {
 }
 
 describe('Center visible pins', () => {
-  it('frames the visible pins with even padding on a map nothing covers', () => {
+  // A pin's head rises 62 px above its point, so the top keeps 62 + 12 px where the other edges keep 50.
+  it('frames the visible pins with room above for the highest head on a map nothing covers', () => {
     renderControls();
 
     expect(h.map.fitBounds).toHaveBeenCalledWith(expect.any(L.LatLngBounds), {
-      paddingTopLeft: [50, 50],
+      paddingTopLeft: [50, 74],
       paddingBottomRight: [50, 50],
+      maxZoom: 17,
     });
   });
 
@@ -65,9 +87,70 @@ describe('Center visible pins', () => {
     renderControls(300);
 
     expect(h.map.fitBounds).toHaveBeenCalledWith(expect.any(L.LatLngBounds), {
-      paddingTopLeft: [350, 50],
+      paddingTopLeft: [350, 74],
       paddingBottomRight: [50, 50],
+      maxZoom: 17,
     });
+  });
+
+  // A flat 50 px top and bottom put a pin under the row of buttons along the top and a group
+  // half under the playback bar.
+  it('frames them clear of the top row of buttons and the playback bar on the events map', () => {
+    h.map.getContainer.mockReturnValue(eventsMapContainer());
+    renderControls(300);
+
+    expect(h.map.fitBounds).toHaveBeenCalledWith(expect.any(L.LatLngBounds), {
+      paddingTopLeft: [350, 130],
+      paddingBottomRight: [50, 124],
+      maxZoom: 17,
+    });
+  });
+
+  // The group marker sits at the middle of its pins. Framing that point let the pins spread past
+  // the frame once the fit zoomed in and the group split up.
+  it('frames the pins of a group rather than the group marker', () => {
+    const groupPins: [number, number][] = [
+      [37.72, -122.44],
+      [37.81, -122.42],
+    ];
+    const group = L.marker([37.765, -122.43]);
+
+    setGroupedPoints(group, groupPins);
+    h.map.eachLayer.mockImplementation((visit: (layer: L.Layer) => void) => visit(group));
+    renderControls();
+
+    const [bounds] = h.map.fitBounds.mock.calls[0] as [L.LatLngBounds];
+
+    expect(bounds.equals(L.latLngBounds(groupPins))).toBe(true);
+    expect(h.map.panTo).not.toHaveBeenCalled();
+  });
+
+  // Pins a few metres apart stay one group at any zoom. Fitting them alone took the map to its
+  // last zoom level with the same group still showing.
+  it('stops short of the closest zoom for a group whose pins almost touch', () => {
+    const group = L.marker([37.7749, -122.4194]);
+
+    setGroupedPoints(group, [
+      [37.77489, -122.41941],
+      [37.77491, -122.41939],
+    ]);
+    h.map.eachLayer.mockImplementation((visit: (layer: L.Layer) => void) => visit(group));
+    renderControls();
+
+    expect(h.map.fitBounds).toHaveBeenCalledWith(
+      expect.any(L.LatLngBounds),
+      expect.objectContaining({ maxZoom: 17 }),
+    );
+  });
+
+  it('does not zoom out a map that is already closer than that', () => {
+    h.map.getZoom.mockReturnValue(18);
+    renderControls();
+
+    expect(h.map.fitBounds).toHaveBeenCalledWith(
+      expect.any(L.LatLngBounds),
+      expect.objectContaining({ maxZoom: 18 }),
+    );
   });
 
   it('centres a single visible pin on the map when nothing covers it', () => {

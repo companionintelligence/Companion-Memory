@@ -204,6 +204,19 @@ describe('PositionTraceLayer', () => {
     expect(wrapper).toHaveClass('device:bottom-[calc(var(--playback-bar-clearance,0.5rem)+0.5rem)]');
     expect(wrapper).not.toHaveClass('device:bottom-4');
   });
+
+  it('keeps its status line below the top row of buttons on a phone however far the row wraps', () => {
+    setResult({ loading: true });
+    render(<PositionTraceLayer enabled fitToTrace={false} />);
+
+    // The row publishes how far down it reaches (framing.test.ts covers that
+    // half). At a fixed top-24 the status covered the row's third line on a
+    // 360 px phone with the area tools out.
+    const wrapper = screen.getByText('Loading your location history…').parentElement;
+
+    expect(wrapper).toHaveClass('top-[max(6rem,var(--map-top-bar-clearance,0px))]');
+    expect(wrapper).not.toHaveClass('top-24');
+  });
 });
 
 describe('TraceToggleControl', () => {

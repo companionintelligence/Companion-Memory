@@ -338,7 +338,14 @@ describe('NotePage — leaving with changes Memory does not have', () => {
     expect(screen.queryByText('Somewhere else')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByText('Elsewhere'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Leave' }));
+
+    const leave = await screen.findByRole('button', { name: 'Leave' });
+
+    // Leave throws the unsaved text away: a destructive confirm, never the teal primary.
+    expect(leave).toHaveClass('bg-destructive');
+    expect(leave).not.toHaveClass('ci-primary-surface');
+
+    fireEvent.click(leave);
 
     expect(await screen.findByText('Somewhere else')).toBeInTheDocument();
   });
