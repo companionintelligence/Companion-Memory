@@ -394,10 +394,7 @@ export function ObjectIdentifierList({ itemId, identifiers, onChanged, readOnly 
           <AlertDialog.Footer>
             <AlertDialog.Cancel disabled={removing}>Cancel</AlertDialog.Cancel>
             <AlertDialog.Action
-              // AlertDialog.Action renders the DEFAULT button variant, so the
-              // destructive styling the Dialog-based delete modals get from
-              // `variant="destructive"` has to be spelled out here.
-              className="bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive/60"
+              variant="destructive"
               disabled={removing}
               onClick={(e) => {
                 // Radix auto-closes on Action click; keep it open so the
@@ -426,6 +423,7 @@ export function ObjectIdentifierList({ itemId, identifiers, onChanged, readOnly 
           <AlertDialog.Footer>
             <AlertDialog.Cancel disabled={merging}>Cancel</AlertDialog.Cancel>
             <AlertDialog.Action
+              variant="destructive"
               disabled={merging}
               onClick={(e) => {
                 // Radix auto-closes on Action click; keep it open so an

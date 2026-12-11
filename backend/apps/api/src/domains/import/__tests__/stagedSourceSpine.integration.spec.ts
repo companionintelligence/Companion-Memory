@@ -465,6 +465,35 @@ describeWithDatabase(`staged source runs (${importDatabase.target})`, () => {
       expect((await rowByRunId(run.id))?.status).toBe('consumed');
     });
 
+    it('does not consume a unit whose run was cancelled just before its close-out', async () => {
+      // The cancel lands between the last stage's completion and `advance`.
+      // The run stays `cancelled`, so nothing will push what it staged, and the
+      // unpacked tree is the only copy of the unit. It stays `moved` for a
+      // discard to decide on, rather than `consumed` for the reclaim to take.
+      const source = await seedInboxUnit('cancelled-at-the-end.zip', 'file');
+      const { run } = await startInbox(source, 'file');
+
+      await dataSource.query(`UPDATE ci_import.staged_sources SET status = 'moved' WHERE run_id = $1::uuid`, [
+        run.id,
+      ]);
+      await dataSource.query(
+        `INSERT INTO ci_import.staged_items
+           (run_id, user_id, data_source, classification, content_hash, occurred_at, metadata)
+         VALUES ($1::uuid, $2::uuid, 'generic', 'note', 'consume-cancelled', now(), '{}'::jsonb)`,
+        [run.id, userId],
+      );
+      await dataSource.query(
+        `UPDATE ci_import.import_stages SET status = 'completed', finished_at = now() WHERE run_id = $1::uuid`,
+        [run.id],
+      );
+
+      expect(await harness.service.cancel({ userId }, run.id)).toBe(true);
+      await harness.service.finishRun(run.id);
+
+      expect(await harness.service.closedAs(run.id)).toBe('cancelled');
+      expect((await rowByRunId(run.id))?.status).toBe('moved');
+    });
+
     it('releases rather than consumes when the run staged nothing at all', async () => {
       // The data-loss guard from the consolidation audit: an inbox unit no
       // parser recognized still closes `partial`, and `consumed` would send the

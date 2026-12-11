@@ -446,9 +446,10 @@ export class ImportStageListener implements OnApplicationBootstrap {
     this.liveClaims.set(stage.id, claimToken);
 
     // Whether this worker still owns the stage. Flipped by a fenced heartbeat or
-    // progress write that finds the token gone — the orphan reaper decided this
-    // worker was dead and handed the stage to a retry. Logged once, when it is
-    // first noticed, because it is the line that explains everything after it.
+    // progress write that finds the token gone: the run was cancelled, or the
+    // orphan reaper decided this worker was dead and handed the stage to a
+    // retry. Logged once, when it is first noticed, because it is the line that
+    // explains everything after it.
     let claimLost = false;
     let claimEnded = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -460,7 +461,8 @@ export class ImportStageListener implements OnApplicationBootstrap {
 
       claimLost = true;
       this.logger.warn(
-        'This worker lost its import stage to the orphan reaper; stopping at the next checkpoint',
+        'This worker lost its import stage (its run was cancelled, or the orphan reaper took it back); ' +
+          'stopping at the next checkpoint',
         { runId: payload.runId, stageId: stage.id, kind: stage.kind },
       );
     };
@@ -561,9 +563,23 @@ export class ImportStageListener implements OnApplicationBootstrap {
         // file that does not exist, unrecoverably. Checked against the rows
         // rather than the run's stage list, because a run whose stages omit
         // `media` is precisely the case that lost the bytes.
+        //
+        // And not unless the run closed `completed` or `partial`, the only
+        // closes that consume its source. A cancel that landed between this
+        // stage's completion and `advance` leaves the run `cancelled`: nothing
+        // will push what it staged, and the tree may be the only copy of an
+        // inbox unit. It waits for a discard, which knows what it may take.
+        const closedAs = await this.runs.closedAs(payload.runId);
         const unstoredMedia = await this.runs.hasUnstoredMedia(payload.runId);
 
-        if (!(await this.runs.pulledRecords(payload.runId))) {
+        if (closedAs !== 'completed' && closedAs !== 'partial') {
+          this.logger.warn('Import run did not close as completed; keeping its scratch tree', {
+            runId: payload.runId,
+            userId: payload.userId,
+            status: closedAs,
+            scratchDir,
+          });
+        } else if (!(await this.runs.pulledRecords(payload.runId))) {
           this.logger.warn('Import staged no records; keeping its scratch tree rather than reclaiming it', {
             runId: payload.runId,
             userId: payload.userId,
@@ -653,6 +669,41 @@ export class ImportStageListener implements OnApplicationBootstrap {
         stageId: stage.id,
         kind: stage.kind,
       });
+
+      return 'skipped';
+    }
+
+    // The run was cancelled under this attempt: `cancel` takes a running
+    // stage's claim so its worker stops. Nobody re-issued the job, so it
+    // completes like any delivery with nothing left to do. The stage is
+    // closed as `cancelled` now that the work has stopped.
+    if (
+      current != null &&
+      (current.status === 'cancelled' || (await this.runs.closeCancelledStage(stage.id).catch(() => false)))
+    ) {
+      this.logger.log('Import stage stopped because its run was cancelled', {
+        runId: payload.runId,
+        stageId: stage.id,
+        kind: stage.kind,
+        at,
+      });
+
+      return 'skipped';
+    }
+
+    // Still `running` with no claim: a cancel took it. The reaper never leaves
+    // a stage like this, since it re-queues or re-claims what it takes back.
+    // It was not closed here because the run was tried again before this
+    // worker stopped (a retry of a later stage reopens it) or the close
+    // failed. Nobody re-issued this job either way, so it completes rather
+    // than sitting `active` for the rest of its lease. The stage is left to
+    // the reaper or to the recovery sweep once the run is open again.
+    if (current != null && current.status === 'running' && current.claimToken == null) {
+      this.logger.warn(
+        'Import stage stopped after its run was cancelled but could not be closed here; ' +
+          'leaving it to the recovery sweep',
+        { runId: payload.runId, stageId: stage.id, kind: stage.kind, at },
+      );
 
       return 'skipped';
     }
@@ -768,6 +819,7 @@ export class ImportStageListener implements OnApplicationBootstrap {
       runId: payload.runId,
       stageId,
       scratchDir,
+      stopping: () => claim.isLost(),
       progress: async (update) => {
         if (claim.isLost()) {
           throw new StageClaimLostError(stageId);
