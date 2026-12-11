@@ -342,11 +342,6 @@ export class ChatTurnService {
           withinLoadedWindow,
         });
 
-        if (prepared.toolsLeftOut && !notice) {
-          notice = TOOLS_LEFT_OUT_NOTE;
-          this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: notice });
-        }
-
         model = prepared.model;
         grounding = prepared.grounding;
         // Send retrieval health independently of generated prose, and persist
@@ -367,14 +362,20 @@ export class ChatTurnService {
             threadId: payload.threadId,
             model: prepared.model,
           });
+          // Says why on its own, so it goes without the note below.
           const refusal = prepared.toolsLeftOut ? TOOLS_LEFT_OUT_REFUSAL : TOOLS_OFF_REFUSAL;
 
-          // The refusal says why on its own; the note above it would say it twice.
-          notice = '';
           latestText = refusal;
           this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: refusal });
 
           break;
+        }
+
+        // Once per turn, ahead of the model's words. A later ask in the same
+        // turn (a smaller prompt after an overflow) adds to the same reply.
+        if (prepared.toolsLeftOut && !notice) {
+          notice = TOOLS_LEFT_OUT_NOTE;
+          this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: notice });
         }
 
         const stream = await this.ollamaService.chatStream(requestContext, prepared.messages, {
@@ -423,7 +424,7 @@ export class ChatTurnService {
           if ((latestText || latestThink) && now - lastPersist >= 500) {
             lastPersist = now;
             await this.messageService.update(serviceContext, payload.assistantMessageId, {
-              content: persistedAssistantContent(latestThink, latestText),
+              content: persistedAssistantContent(latestThink, notice + latestText),
             });
           }
         }

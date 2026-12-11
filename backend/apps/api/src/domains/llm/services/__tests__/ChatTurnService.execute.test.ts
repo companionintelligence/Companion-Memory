@@ -355,6 +355,14 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
       'assistant-msg',
       expect.objectContaining({ content: `${TOOLS_LEFT_OUT_NOTE}Jordan Lee is your friend.` }),
     );
+    // The row saved while the reply streams has the note too, so a reload
+    // mid-reply shows what the live view showed.
+    const savedContents = messageService.update.mock.calls
+      .map((call) => (call[2] as { content?: unknown }).content)
+      .filter((content): content is string => typeof content === 'string');
+
+    expect(savedContents.length).toBeGreaterThan(1);
+    expect(savedContents.every((content) => content.startsWith(TOOLS_LEFT_OUT_NOTE))).toBe(true);
   });
 
   it('keeps the tools when the reload landed while the first ask waited', async () => {
@@ -375,15 +383,24 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
 
   it('refuses a change it cannot make without its tools and says why', async () => {
     const chatStream = jest.fn().mockImplementationOnce(async () => noResponse());
-    const { service, published } = buildToolsService(chatStream, () => 4096, 'Add a task to buy oat milk');
+    const { service, published, messageService } = buildToolsService(
+      chatStream,
+      () => 4096,
+      'Add a task to buy oat milk',
+    );
 
     await service.execute(toolsPayload);
 
     expect(chatStream).toHaveBeenCalledTimes(1);
+    // The refusal gives the reason itself: no note above it, live or stored.
     expect(published.filter((chunk) => chunk.channel === Channel.TEXT).map((chunk) => chunk.text)).toEqual([
-      TOOLS_LEFT_OUT_NOTE,
       TOOLS_LEFT_OUT_REFUSAL,
     ]);
+    expect(messageService.update).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'assistant-msg',
+      expect.objectContaining({ content: TOOLS_LEFT_OUT_REFUSAL }),
+    );
   });
 
   it('does not touch a turn whose window the model is already loaded at', async () => {
