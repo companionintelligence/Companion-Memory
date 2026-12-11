@@ -357,9 +357,9 @@ its owner still exist (`searchIndexRecordIsLive` in
 there are some it embeds one short text
 (`EmbeddingGenerationService.checkEmbedder`, under indexing's own 270 s
 deadline) and replays them through the same claim and send as the Jobs page
-only if that answers. The first letter it cannot send (the queue paused on the
-Jobs page, for example) ends the pass and the rest of the batch is released
-unsent for the next one. Letters from
+only if that answers. The first letter it cannot send (the queue set to Off on
+the Jobs page, for example) ends the pass and the rest of the batch is released
+unsent for the next one. A paused queue still takes the jobs. Letters from
 every other queue wait for a person. A replay, manual or automatic, sends its
 job with the singleton key `dead-letter-replay:<letter id>`. pg-boss keeps
 that key on the dead-letter copy when the replay fails too. The reaper reads it

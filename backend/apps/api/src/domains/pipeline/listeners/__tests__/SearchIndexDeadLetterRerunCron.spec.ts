@@ -139,7 +139,7 @@ describe('SearchIndexDeadLetterRerunCron', () => {
       claimed: 2,
       limit: 2,
       replayed: [],
-      failed: [{ id: 'letter-1', eventName: 'person.updated', reason: 'queue search-index is paused' }],
+      failed: [{ id: 'letter-1', eventName: 'person.updated', reason: 'queue search-index is off' }],
       skipped: [],
       notAttempted: ['letter-2'],
     });
@@ -154,7 +154,7 @@ describe('SearchIndexDeadLetterRerunCron', () => {
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(logger.warn).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ failed: 1, notSent: 1, sendFailure: 'queue search-index is paused' }),
+      expect.objectContaining({ failed: 1, notSent: 1, sendFailure: 'queue search-index is off' }),
     );
   });
 

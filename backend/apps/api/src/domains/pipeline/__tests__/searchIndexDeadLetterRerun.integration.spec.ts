@@ -363,7 +363,7 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
   });
 
   it('stops at the first letter it cannot send and leaves every letter due', async () => {
-    // A paused or suppressed search-index queue: send() enqueues nothing.
+    // A search-index queue set to Off or suppressed: send() enqueues nothing.
     const person = await seedPerson(await seedAccount());
     const letters: string[] = [];
 

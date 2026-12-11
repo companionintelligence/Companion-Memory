@@ -1226,9 +1226,9 @@ export class PipelineRunService {
    * changed after the rerun picked it.
    *
    * It also stops at the first letter it cannot send. Every letter of one rerun
-   * goes to the same queue, and what refuses one send (the queue paused on the
-   * Jobs page, `CI_QUEUE_SUPPRESS`, a listener that is not loaded) refuses the
-   * rest. Sending them anyway would fail and release every letter of the batch
+   * goes to the same queue, and what refuses one send (the queue set to Off on
+   * the Jobs page, `CI_QUEUE_SUPPRESS`, a listener that is not loaded) refuses
+   * the rest. Pause does not refuse a send: the job is queued and waits. Sending them anyway would fail and release every letter of the batch
    * on every pass. The letters after the failed one are released unsent and
    * listed in `notAttempted`. A person's replay keeps going past a failure, as
    * it always has: its letters can go to different queues.

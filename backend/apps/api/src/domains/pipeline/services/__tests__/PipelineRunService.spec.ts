@@ -1291,11 +1291,11 @@ describe('PipelineRunService.replayDeadLetters (bulk)', () => {
   });
 
   it("stops the appliance's replay at the first send that fails and releases the rest unsent", async () => {
-    // A paused or suppressed queue refuses every letter of a rerun alike.
+    // A queue set to Off or suppressed refuses every letter of a rerun alike.
     // Sending the other 99 would only fail and release each of them on every pass.
     const harness = makeHarness(() => [claimRow(LETTER_ID), claimRow(LETTER_2), claimRow(LETTER_3)]);
 
-    harness.send.mockRejectedValueOnce(new Error('queue search-index is paused'));
+    harness.send.mockRejectedValueOnce(new Error('queue search-index is off'));
 
     const result = await harness.service.replayDeadLettersForAppliance([LETTER_ID, LETTER_2, LETTER_3], {
       maxReplayCount: 3,
@@ -1305,7 +1305,7 @@ describe('PipelineRunService.replayDeadLetters (bulk)', () => {
     expect(result.claimed).toBe(3);
     expect(result.replayed).toEqual([]);
     expect(result.failed).toEqual([
-      { id: LETTER_ID, eventName: 'infer.question.answer', reason: 'queue search-index is paused' },
+      { id: LETTER_ID, eventName: 'infer.question.answer', reason: 'queue search-index is off' },
     ]);
     expect(result.notAttempted).toEqual([LETTER_2, LETTER_3]);
     expect(result.skipped).toEqual([]);
