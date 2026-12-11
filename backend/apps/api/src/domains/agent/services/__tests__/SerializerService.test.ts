@@ -42,4 +42,23 @@ describe('SerializerService note lines', () => {
     expect(serializer.serialize(note(null, null))).toBe('[Note] Untitled');
     expect(serializer.serialize(note('<p></p>', 'Empty'))).toBe('[Note] Empty');
   });
+
+  it('never ends the cut on half of an emoji', () => {
+    // A lone high surrogate is written to jsonb as `\ud83d`, which Postgres refuses. These lines
+    // are stored as the answer's sources.
+    const line = serializer.serialize(note(`<p>${'a'.repeat(119)}\u{1F642} more</p>`, 'Mood'))!;
+
+    expect(line).toBe(`[Note] Mood — ${'a'.repeat(119)}`);
+    expect(JSON.stringify(line)).not.toMatch(/\\ud[89ab]/i);
+  });
+
+  it('gives a note folded into a Content node its text but leaves other content as it is', () => {
+    const content = (type: string, text: string): ResolvedEntity =>
+      ({ type: 'content', id: 'c-1', entity: { id: 'c-1', title: 'Groceries', type, text } }) as unknown as ResolvedEntity;
+
+    expect(serializer.serialize(content('note', '<p>Milk</p><p>Eggs &amp; bread</p>'))).toBe(
+      '[Content] Groceries — Milk Eggs & bread',
+    );
+    expect(serializer.serialize(content('document', 'a <b> c'))).toBe('[Content] Groceries — a <b> c');
+  });
 });
