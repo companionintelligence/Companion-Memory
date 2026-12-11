@@ -466,7 +466,7 @@ pub(crate) enum DockerEngine {
     /// drives only under `/mnt/<drive>` and refuses a Windows path ("invalid
     /// volume specification").
     Wsl,
-    /// Anything else: an engine on this computer's own OS, or one elsewhere.
+    /// Anything else: an engine on this computer's own OS or one elsewhere.
     Other,
 }
 
@@ -538,8 +538,31 @@ const HOST_FOLDER_KEYS: [&str; 4] = [
     "CI_IMPORT_INBOX_HOST_DIR",
 ];
 
+/// Where `path` lives on disk: Windows resolves a mapped network drive to its
+/// share (`\\?\UNC\server\share\…`), a `subst` drive and any junction to the
+/// folder behind them. WSL mounts only the local drives, so a folder is handed
+/// over by where it lives, not by the letter it is reached through. A folder
+/// that cannot be resolved (one not made yet) is taken as it is spelled.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn on_disk(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// A path as Explorer shows it, without the `\\?\` (or `\\?\UNC\`) prefix
+/// [`on_disk`] gives it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn as_explorer_shows(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    }
+}
+
 /// The [`HOST_FOLDER_KEYS`] lines for `engine`. A key left out keeps its
 /// compose default. `home` is the user's home folder, where compose finds `~`.
+/// `on_disk` says where a folder lives (the function of that name, or a stand-in
+/// in tests).
 ///
 /// Only an engine inside WSL2 needs any of them changed. For every other
 /// engine this is the one line write_env_file writes.
@@ -548,15 +571,23 @@ fn host_folder_env(
     paths: &StackPaths,
     engine: DockerEngine,
     home: Option<&Path>,
+    on_disk: &dyn Fn(&Path) -> PathBuf,
 ) -> Result<Vec<(&'static str, String)>, String> {
     if engine != DockerEngine::Wsl {
         return Ok(vec![("CI_IMPORT_WORK_DIR", paths.import_work_dir.display().to_string())]);
     }
 
+    // A folder WSL cannot reach stops the start here. Handed over anyway, the
+    // engine would make an empty folder of that name inside WSL and the stack
+    // would start on it, with imports and the presence file nowhere the person
+    // or this app can see.
     let in_wsl = |path: &Path| {
-        wsl_mount_path(path).ok_or_else(|| {
+        let lives_at = on_disk(path);
+        wsl_mount_path(&lives_at).ok_or_else(|| {
+            let shown = as_explorer_shows(&lives_at);
+            let place = if shown == path.display().to_string() { String::new() } else { format!(" (it is {shown})") };
             format!(
-                "Docker runs inside WSL2 here, which cannot reach {}. Companion Memory needs that folder on a drive with a letter.",
+                "Docker runs inside WSL2 here, which cannot reach {}{place}. Companion Memory needs that folder on a local drive.",
                 path.display()
             )
         })
@@ -591,7 +622,7 @@ fn point_env_at_engine_folders(paths: &StackPaths) -> Result<(), String> {
     };
     // Where compose looks for `~` on Windows.
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    let lines = host_folder_env(paths, engine, home.as_deref())?;
+    let lines = host_folder_env(paths, engine, home.as_deref(), &on_disk)?;
 
     if set_env_lines(paths, &HOST_FOLDER_KEYS, &lines)? {
         let written: Vec<String> = lines.iter().map(|(name, value)| format!("{name}={value}")).collect();
@@ -2606,13 +2637,23 @@ mod tests {
     }
 
     fn windows_paths() -> StackPaths {
-        let data_dir = PathBuf::from(r"C:\Users\me\AppData\Roaming\computer.ci.app.server");
+        windows_paths_in(r"C:\Users\me\AppData\Roaming\computer.ci.app.server")
+    }
+
+    fn windows_paths_in(data_dir: &str) -> StackPaths {
+        let data_dir = PathBuf::from(data_dir);
         StackPaths {
             compose_dir: data_dir.join("compose"),
             logs_dir: data_dir.join("logs"),
             import_work_dir: data_dir.join("import-work"),
             data_dir,
         }
+    }
+
+    /// Stands in for on_disk where the folders are made up: each lives where
+    /// it is spelled.
+    fn as_spelled(path: &Path) -> PathBuf {
+        path.to_path_buf()
     }
 
     /// Docker Engine inside WSL2 refused the `C:\…` import folder ("invalid
@@ -2625,7 +2666,7 @@ mod tests {
         let paths = windows_paths();
         let home = PathBuf::from(r"C:\Users\me");
 
-        let lines = host_folder_env(&paths, DockerEngine::Wsl, Some(&home)).unwrap();
+        let lines = host_folder_env(&paths, DockerEngine::Wsl, Some(&home), &as_spelled).unwrap();
         let mut lines: Vec<(&str, &str)> = lines.iter().map(|(name, value)| (*name, value.as_str())).collect();
         lines.sort_unstable();
 
@@ -2654,7 +2695,7 @@ mod tests {
 
         for engine in [DockerEngine::DockerDesktop, DockerEngine::Other] {
             assert_eq!(
-                host_folder_env(&paths, engine, Some(&home)).unwrap(),
+                host_folder_env(&paths, engine, Some(&home), &as_spelled).unwrap(),
                 [("CI_IMPORT_WORK_DIR", paths.import_work_dir.display().to_string())]
             );
         }
@@ -2672,8 +2713,60 @@ mod tests {
             data_dir,
         };
 
-        let refused = host_folder_env(&paths, DockerEngine::Wsl, None).unwrap_err();
+        let refused = host_folder_env(&paths, DockerEngine::Wsl, None, &as_spelled).unwrap_err();
         assert!(refused.contains("WSL2"), "{refused}");
+    }
+
+    /// A mapped network drive has a letter, but WSL does not mount it: the
+    /// engine would have made an empty `/mnt/h/…` inside WSL and started on
+    /// it. The folder is checked where it lives, so the start stops with the
+    /// share named. A `subst` drive is handed over as the folder behind it.
+    #[test]
+    fn a_folder_is_handed_to_wsl_by_where_it_lives_not_by_its_drive_letter() {
+        let lives_at = |path: &Path| {
+            let text = path.to_string_lossy();
+            PathBuf::from(text.replacen(r"H:\", r"\\?\UNC\server\home\me\", 1).replacen(r"S:\", r"\\?\D:\data\", 1))
+        };
+
+        let mapped = windows_paths_in(r"H:\AppData\Roaming\computer.ci.app.server");
+        let refused = host_folder_env(&mapped, DockerEngine::Wsl, None, &lives_at).unwrap_err();
+        assert!(refused.contains(r"H:\AppData\Roaming"), "{refused}");
+        assert!(refused.contains(r"(it is \\server\home\me\AppData\Roaming"), "{refused}");
+        assert!(!refused.contains(r"\\?\"), "{refused}");
+
+        let substituted = windows_paths_in(r"S:\AppData\Roaming\computer.ci.app.server");
+        let lines = host_folder_env(&substituted, DockerEngine::Wsl, None, &lives_at).unwrap();
+        let value = |key: &str| lines.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone());
+        assert_eq!(
+            value("CI_IMPORT_WORK_DIR").as_deref(),
+            Some("/mnt/d/data/AppData/Roaming/computer.ci.app.server/import-work")
+        );
+        // The Import page keeps the inbox as the person reaches it.
+        let inbox = value("CI_IMPORT_INBOX_HOST_DIR").unwrap_or_default();
+        assert!(inbox.starts_with(r"S:\AppData"), "{inbox}");
+    }
+
+    /// A folder that is not there yet (Downloads, on some accounts) is handed
+    /// over as it is spelled rather than stopping the start.
+    #[test]
+    fn a_folder_not_made_yet_lives_where_it_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not-made-yet");
+
+        assert_eq!(on_disk(&missing), missing);
+    }
+
+    /// What Windows gives for a real folder (`\\?\C:\…`, long names) still
+    /// reaches WSL under `/mnt/<drive>`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_real_folder_reaches_wsl_under_mnt() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_wsl = wsl_mount_path(&on_disk(dir.path())).unwrap();
+        let name = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+
+        assert!(in_wsl.starts_with("/mnt/"), "{in_wsl}");
+        assert!(in_wsl.ends_with(&format!("/{name}")), "{in_wsl}");
     }
 
     /// The start rewrites `.env` for the engine it finds. Switching to an
