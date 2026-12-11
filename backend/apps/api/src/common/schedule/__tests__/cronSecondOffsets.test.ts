@@ -42,7 +42,7 @@ import { AnswerInferenceCron } from '@ci/domains/smart-rotation/cron/AnswerInfer
  * entry). 7 is claimed by `StoredObjectDeletionSweepCron.sweepOnSchedule`
  * (hourly at xx:41:07, `role: 'worker'`). 12 is claimed below by
  * `SearchIndexDeadLetterRerunCron`. The next cron to want a second takes an
- * unclaimed odd one (e.g. 2, 14).
+ * unclaimed off-grid one (e.g. 2, 14).
  *
  * Not listed, deliberately: `DerivationCron.deriveNightly` (`25 40 4 * * *`)
  * and `OrphanCleanupCron.sweepOnSchedule` (`35 50 2 * * *`) reuse seconds 25

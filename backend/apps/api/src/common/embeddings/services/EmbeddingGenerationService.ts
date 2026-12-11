@@ -316,11 +316,13 @@ export class EmbeddingGenerationService {
    * memory while the model is down. A check queued behind a full batch would
    * measure the queue rather than the model.
    *
-   * Quiet like `OllamaService.checkChatModel`: no log line. Every failure,
-   * including one while resolving the target, comes back as a reason rather
-   * than a throw. That check lists the chat backend's models; this one sends
-   * work, because the embedder can run on another engine than chat and a model
-   * that is listed can still fail to load.
+   * Quiet like `OllamaService.checkChatModel`: no log line of its own.
+   * Resolving the target still logs as it does for indexing. It logs once when
+   * it picks an engine. It warns each time the chat backend fails to list its
+   * models. Every failure, including one while resolving the target, comes
+   * back as a reason rather than a throw. That check lists the chat backend's
+   * models; this one sends work, because the embedder can run on another engine
+   * than chat and a model that is listed can still fail to load.
    */
   async checkEmbedder(): Promise<EmbedderCheck> {
     try {
