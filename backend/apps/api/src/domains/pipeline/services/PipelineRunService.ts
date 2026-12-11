@@ -1390,6 +1390,10 @@ export class PipelineRunService {
    * `jsonb_object_agg` over zero rows yields NULL rather than `{}`, hence the
    * COALESCE — the shape must not change just because a run has not been
    * planned yet.
+   *
+   * The total is the SUM of the per-status counts. The inner query has one row
+   * per status, so `count(*)` over it counted statuses: a run of 40 done and 4
+   * cancelled shards reported `shardCount: 2`.
    */
   private runSelect(): string {
     return `SELECT r.id,
@@ -1403,7 +1407,7 @@ export class PipelineRunService {
                    COALESCE(s.by_status, '{}'::jsonb) AS shards_by_status
               FROM ci.pipeline_runs r
               LEFT JOIN LATERAL (
-                     SELECT count(*)::int AS total,
+                     SELECT sum(g.n)::int AS total,
                             jsonb_object_agg(g.status, g.n) AS by_status
                        FROM (SELECT status, count(*)::int AS n
                                FROM ci.pipeline_shards
