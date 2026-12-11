@@ -261,6 +261,22 @@ describeWithDatabase(`SearchService scoping against a live Postgres (${availabil
     });
   });
 
+  describe('searchAnchored', () => {
+    it('anchors on a word the kept rows carry, not one found only in left-out rows', async () => {
+      // A chat's row holds the question being asked, so every word in it is indexed at least once.
+      // "zorblax", "mention" and "ever" are in the chat alone; counted, one of them was the anchor
+      // and the match, which leaves chats out, read nothing.
+      await seedVector(userA, 'thread', 'Did Jordan ever mention Zorblax?');
+      const noteId = await seedVector(userA, 'note', 'Jordan Lee shopping list');
+
+      const results = await service.searchAnchored(contextA, 'Did Jordan ever mention Zorblax?', {
+        excludeTypes: ['message', 'thread'],
+      });
+
+      expect(results).toEqual([{ id: noteId, type: 'note' }]);
+    });
+  });
+
   describe('hybridSearch (mode: hybrid)', () => {
     it("fuses both channels but still never leaks another user's row", async () => {
       const entityIdA = randomUUID();
