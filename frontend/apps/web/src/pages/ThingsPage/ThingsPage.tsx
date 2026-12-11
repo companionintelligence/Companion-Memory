@@ -482,6 +482,7 @@ function DuplicateGroupCard({
           <AlertDialog.Footer>
             <AlertDialog.Cancel disabled={loading}>Cancel</AlertDialog.Cancel>
             <AlertDialog.Action
+              variant="destructive"
               disabled={loading || pendingTargetId == null}
               onClick={(e) => {
                 // Radix auto-closes on Action click; keep the dialog open so a

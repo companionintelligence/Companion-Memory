@@ -271,7 +271,15 @@ describe('SecondaryNavigation', () => {
 
     // Asked again, a yes does it — once.
     fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Log out' }));
+
+    const confirm = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Log out' });
+
+    // Red, as a destructive confirm. The primary surface is unlayered CSS that
+    // beats any bg-destructive utility, so it must not be on the button at all.
+    expect(confirm).toHaveClass('bg-destructive');
+    expect(confirm).not.toHaveClass('ci-primary-surface');
+
+    fireEvent.click(confirm);
 
     expect(logout).toHaveBeenCalledTimes(1);
   });
