@@ -326,14 +326,15 @@ class Summarizer:
         if self.dossier_agent is not None:
             return self.dossier_agent
 
-        # Create model pointing to your self-hosted endpoint
-        # Use httpx async client with longer timeout for LLM calls
-        import httpx
+        # Create model pointing to your self-hosted endpoint, with a longer
+        # timeout for LLM calls. On Ollama the client sends them to the native
+        # API with the chat model's shared window (see ollama_native).
+        from .ollama_native import chat_http_client
 
         # Configured (Hub-injected) model, else discovered from the endpoint. First,
         # because it raises until there is one and a client built before it would leak.
         model_name = resolve_llm_model()
-        http_client = httpx.AsyncClient(timeout=180.0)  # 3 minutes
+        http_client = chat_http_client(timeout=180.0)  # 3 minutes
         model = OpenAIChatModel(
             model_name,
             provider=OpenAIProvider(

@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 import httpx
 from pydantic import Field, field_validator
@@ -17,7 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from ci.sidecar.llm_host import resolve_env as resolve_llm_host_env
 from ci.sidecar.llm_host import resolve_url as resolve_llm_url
 
-from .llm_endpoint_env import apply_persisted_llm_endpoint
+from .llm_endpoint_env import apply_persisted_llm_endpoint, persisted_backend
 
 apply_persisted_llm_endpoint()
 
@@ -233,6 +233,96 @@ def _default_llm_api_base() -> str:
         logger.warning("LLM_API_BASE (default): %s", note)
 
     return fixed
+
+
+# Ollama's port. The API compares LLM_API_BASE with it to pick its driver
+# (DEFAULT_OLLAMA_PORT in domains/llm/services/LlmEndpointService.ts).
+DEFAULT_OLLAMA_PORT = 11434
+
+# The env var CI-Hub exports with the chat model's context window
+# (NUM_CTX_ENV_VAR in the API's domains/llm/contextBudget.ts).
+NUM_CTX_ENV_VAR = "CI_LLM_NUM_CTX"
+
+# The context window to load the chat model at when CI_LLM_NUM_CTX is unset: the
+# window the API's chat asks for to fit its tool definitions (about 9,200
+# tokens today), which is the top rung of CHAT_CONTEXT_LADDER in the API's
+# domains/llm/residency/footprint.ts. The API asks the same for every other call
+# to the chat model (OllamaService.resolveChatContextTokens). Ollama reloads a
+# model to change its window but only once nothing is running on it, so a
+# caller asking for any other window keeps chat waiting while it has work.
+# chatContextWindowDrift.test.ts in the API keeps the two equal.
+CHAT_CONTEXT_TOKENS = 32768
+
+
+def parse_num_ctx(raw: str | None) -> int | None:
+    """
+    A CI_LLM_NUM_CTX value as a window, else None. Anything but a positive whole
+    number (empty, `auto`, `-1`, `65536.5`) is absent. Mirrors parseNumCtx in the
+    API's contextBudget.ts.
+    """
+    text = (raw or "").strip()
+    if not re.fullmatch(r"[0-9]+", text):
+        return None
+    value = int(text)
+    return value if 0 < value <= 2**53 - 1 else None
+
+
+def resolve_chat_num_ctx() -> int:
+    """The `num_ctx` every chat request to Ollama names: CI_LLM_NUM_CTX, else CHAT_CONTEXT_TOKENS."""
+    return parse_num_ctx(os.getenv(NUM_CTX_ENV_VAR)) or CHAT_CONTEXT_TOKENS
+
+
+def _url_port(parsed: ParseResult) -> int:
+    """
+    The URL's port, or its scheme's when it names none: 443 for https, else 80.
+    Mirrors `portFromUrl` in the API's LlmEndpointService.ts. Raises ValueError
+    on a malformed port, as `ParseResult.port` does.
+    """
+    if parsed.port:
+        return parsed.port
+    return 443 if parsed.scheme.lower() == "https" else 80
+
+
+def _ollama_port() -> int:
+    host = (os.getenv("OLLAMA_HOST") or "").strip()
+    if not host:
+        return DEFAULT_OLLAMA_PORT
+    has_scheme = "://" in host
+    try:
+        parsed = urlparse(host if has_scheme else f"http://{host}")
+        port = parsed.port
+        # A URL that names its scheme but no port is on the scheme's port, as
+        # the API reads OLLAMA_HOST. A bare host keeps Ollama's own port.
+        if not port and has_scheme:
+            port = _url_port(parsed)
+    except ValueError:
+        port = None
+    return port or DEFAULT_OLLAMA_PORT
+
+
+def ollama_native_base(llm_api_base: str | None = None) -> str | None:
+    """
+    The root of Ollama's native API behind the chat endpoint, such as
+    `http://host.docker.internal:11434`. None when the endpoint isn't Ollama.
+
+    The API's rule for the same choice: an endpoint saved in its Settings is
+    what it was saved as. An endpoint from the environment is Ollama when it
+    is on the Ollama port, OLLAMA_HOST's or else 11434
+    (`envPointsToOpenAiCompat` in LlmEndpointService.ts). CI-Hub's pool, vLLM,
+    Lemonade, llama.cpp and the Apple on-device server listen elsewhere and
+    stay on their OpenAI-compatible API.
+    """
+    base = (llm_api_base if llm_api_base is not None else settings.llm_api_base).strip()
+    try:
+        parsed = urlparse(base)
+        if not parsed.scheme or not parsed.netloc:
+            return None
+        port = _url_port(parsed)
+    except ValueError:
+        return None
+    saved = persisted_backend()
+    is_ollama = saved == "ollama" if saved is not None else port == _ollama_port()
+    return f"{parsed.scheme}://{parsed.netloc}" if is_ollama else None
 
 
 def _default_output_mode() -> str:
