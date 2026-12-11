@@ -1,7 +1,8 @@
-import { All, Controller, NotFoundException, Req, Res } from '@nestjs/common';
+import { All, Controller, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 
 import { createPwsHandler } from './handler';
 import type { PwsHandler } from './handler';
@@ -84,7 +85,7 @@ export class PwsController {
   @All(['', '*splat'])
   async handle(@Req() req: Request, @Res() res: Response): Promise<void> {
     if (!(await this.features.isFeatureEnabled('pws.storage'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();

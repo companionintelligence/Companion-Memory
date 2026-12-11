@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 
 import { SYSTEM_USER } from '@ci/common/context';
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 import { requestOrigin } from '@ci/common/http/requestOrigin';
 import { UserService } from '@ci/domains/user';
 
@@ -51,7 +52,7 @@ export class WebIdController {
     // Flag off => the whole Solid surface 404s, indistinguishable from "no such
     // route", so nothing about the facade is observable until it's turned on.
     if (!(await this.features.isFeatureEnabled('solid.protocol'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     const origin = this.webIds.resolveOrigin(requestOrigin(req));
@@ -74,7 +75,7 @@ export class WebIdController {
   @Options('profile/:userId')
   async optionsProfile(@Res() res: Response): Promise<void> {
     if (!(await this.features.isFeatureEnabled('solid.protocol'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     setSolidProfileHeaders(res);

@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { requestOrigin } from '@ci/common/http/requestOrigin';
 import { GraphNodeEntity, GraphQueryService } from '@ci/domains/memory';
@@ -121,7 +122,7 @@ export class StorageController {
    */
   private async authorizeOwner(userId: string, context: RequestContext): Promise<string> {
     if (!(await this.features.isFeatureEnabled('solid.protocol'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     const { userId: authUserId } = toServiceContext(context);

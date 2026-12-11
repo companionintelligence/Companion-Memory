@@ -4,6 +4,7 @@ import { json, urlencoded } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 
 import { BODY_LIMIT_KEY } from '../decorators';
+import { FeatureService } from '../feature/services/FeatureService';
 
 /** An express request carrying the unparsed body, for signature verification. */
 export interface RawBodyRequest extends Request {
@@ -132,6 +133,21 @@ export function transportHasBody(headers: Request['headers']): boolean {
   return !/^\d+$/.test(String(length).trim()) || Number(length) > 0;
 }
 
+/** The protocols whose paths take bodies their own way while they are switched on. */
+type BodyProtocol = 'pws.storage' | 'didcomm.messaging';
+
+function bodyProtocolOf(requestPaths: string[]): BodyProtocol | undefined {
+  if (requestPaths.some((path) => path === '/pws' || path.startsWith('/pws/'))) {
+    return 'pws.storage';
+  }
+
+  if (requestPaths.some((path) => path === '/didcomm' || path.startsWith('/didcomm/'))) {
+    return 'didcomm.messaging';
+  }
+
+  return undefined;
+}
+
 /**
  * Whether `req` is for the single Apollo-mounted POST /graphql endpoint. The
  * Apollo driver mounts it via `app.use('/graphql', …)`, so inside that mount
@@ -162,9 +178,12 @@ export function isGraphqlRequest(req: Request): boolean {
  */
 @Injectable()
 export class BodyParserMiddleware implements NestMiddleware {
-  constructor(private readonly reflector: Reflector) {}
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly features: FeatureService,
+  ) {}
 
-  use(req: Request, res: Response, next: NextFunction) {
+  use(req: Request, res: Response, next: NextFunction): void | Promise<void> {
     // Get the route handler from the request
     // Note: This is available after routing is resolved
     const handler = req.route?.stack?.[0]?.handle;
@@ -191,12 +210,6 @@ export class BodyParserMiddleware implements NestMiddleware {
       path.toLowerCase(),
     );
 
-    // Portable Web Spaces verifies Digest: mh=... over raw request bytes and handles
-    // arbitrary binary/text/JSON payloads up to 25MB directly inside createNodeRequestHandler.
-    if (requestPaths.some((path) => path === '/pws' || path.startsWith('/pws/'))) {
-      return next();
-    }
-
     // Use the route's own limit, then the GraphQL / v1 bulk-ingest limits,
     // else default to 100kb.
     const bodyLimit =
@@ -211,7 +224,6 @@ export class BodyParserMiddleware implements NestMiddleware {
     const isSignedPeerRoute = requestPaths.some(
       (path) => path === SIGNED_PEER_PREFIX || path.startsWith(`${SIGNED_PEER_PREFIX}/`),
     );
-    const isDidcommRoute = requestPaths.some((path) => path === '/didcomm' || path.startsWith('/didcomm/'));
 
     // Only `json()` keeps the bytes, so a body of any other type on the signed
     // surface would reach the signature check with nothing to digest. Every
@@ -225,6 +237,34 @@ export class BodyParserMiddleware implements NestMiddleware {
       throw new UnsupportedMediaTypeException();
     }
 
+    // Portable Web Spaces and DIDComm take bodies their own way, but only while they are switched
+    // on. Switched off, their paths are parsed like an address with no route, so a bad or oversized
+    // body gets the same answer there as anywhere else.
+    const protocol = bodyProtocolOf(requestPaths);
+
+    if (protocol == null) {
+      return this.parse(req, res, next, bodyLimit, isSignedPeerRoute, false);
+    }
+
+    return this.features.isFeatureEnabled(protocol).then((on) => {
+      // Portable Web Spaces verifies Digest: mh=... over raw request bytes and handles
+      // arbitrary binary/text/JSON payloads up to 25MB directly inside createNodeRequestHandler.
+      if (on && protocol === 'pws.storage') {
+        return next();
+      }
+
+      this.parse(req, res, next, bodyLimit, isSignedPeerRoute, on && protocol === 'didcomm.messaging');
+    });
+  }
+
+  private parse(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+    bodyLimit: string,
+    isSignedPeerRoute: boolean,
+    isDidcommRoute: boolean,
+  ): void {
     // Chain both parsers so each checks the Content-Type header and only the
     // matching one actually parses the body. `next` is called exactly once at the end.
     json({

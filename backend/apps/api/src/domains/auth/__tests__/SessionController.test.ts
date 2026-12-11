@@ -9,6 +9,7 @@ import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 
+import { FeatureService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { BodyParserMiddleware } from '@ci/common/middleware';
 import config from '@ci/configuration';
@@ -113,6 +114,8 @@ const mockHubBridge = {
     // 429ing the assertions in this file.
     { provide: LoginThrottleService, useValue: mockLoginThrottle },
     { provide: HubForwardAuthBridgeService, useValue: mockHubBridge },
+    // BodyParserMiddleware reads the protocol switches for /pws and /didcomm.
+    FeatureService,
   ],
 })
 class TestModule implements NestModule {

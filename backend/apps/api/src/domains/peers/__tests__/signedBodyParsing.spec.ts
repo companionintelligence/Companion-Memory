@@ -5,6 +5,7 @@ import { UnsupportedMediaTypeException } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
 import type { Request, Response } from 'express';
 
+import { FeatureService } from '@ci/common/feature';
 import {
   BodyParserMiddleware,
   type RawBodyRequest,
@@ -56,7 +57,10 @@ function incoming(bytes: Buffer, headers: Record<string, string>): RawBodyReques
 
 /** Run the REAL middleware (real express parsers) and resolve once it calls `next`. */
 function parse(req: RawBodyRequest): Promise<void> {
-  const middleware = new BodyParserMiddleware({ get: () => undefined } as unknown as Reflector);
+  const middleware = new BodyParserMiddleware(
+    { get: () => undefined } as unknown as Reflector,
+    new FeatureService(),
+  );
 
   return new Promise((resolve, reject) => {
     try {

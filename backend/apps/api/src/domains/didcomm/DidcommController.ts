@@ -1,6 +1,7 @@
-import { BadRequestException, Body, Controller, Get, NotFoundException, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post } from '@nestjs/common';
 
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 
 import { DidcommAgent } from './agent';
 import { DISCOVER_FEATURES_PROTOCOL } from './discoverFeatures';
@@ -53,7 +54,7 @@ export class DidcommController {
   @Get('did')
   async getDid(): Promise<{ did: string; protocols: string[]; accept: string[] }> {
     if (!(await this.features.isFeatureEnabled('didcomm.messaging'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     return {
@@ -69,7 +70,7 @@ export class DidcommController {
     @Body() body: CreateOobInvitationBody = {},
   ): Promise<{ invitation: DidcommMessage; invitationUrl?: string }> {
     if (!(await this.features.isFeatureEnabled('didcomm.messaging'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     try {
@@ -108,7 +109,7 @@ export class DidcommController {
     @Body() body: { url?: string },
   ): Promise<{ valid: boolean; invitation?: DidcommMessage; code?: string; error?: string }> {
     if (!(await this.features.isFeatureEnabled('didcomm.messaging'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     if (typeof body?.url !== 'string' || body.url.trim().length === 0) {
@@ -142,7 +143,7 @@ export class DidcommController {
     error?: string;
   }> {
     if (!(await this.features.isFeatureEnabled('didcomm.messaging'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     try {
