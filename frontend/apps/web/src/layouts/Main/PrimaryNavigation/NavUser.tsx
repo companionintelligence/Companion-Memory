@@ -57,10 +57,7 @@ export function NavUserMenu() {
           </AlertDialog.Header>
           <AlertDialog.Footer>
             <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-            <AlertDialog.Action
-              variant="destructive"
-              onClick={() => void logout()}
-            >
+            <AlertDialog.Action variant="destructive" onClick={() => void logout()}>
               Log out
             </AlertDialog.Action>
           </AlertDialog.Footer>

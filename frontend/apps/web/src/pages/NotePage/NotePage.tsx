@@ -982,8 +982,7 @@ export function RemoteNotePage() {
           </AlertDialog.Header>
           <AlertDialog.Footer>
             <AlertDialog.Cancel>Stay</AlertDialog.Cancel>
-            <AlertDialog.Action variant="destructive" onClick={leaveGuard.leave}
-            >
+            <AlertDialog.Action variant="destructive" onClick={leaveGuard.leave}>
               Leave
             </AlertDialog.Action>
           </AlertDialog.Footer>

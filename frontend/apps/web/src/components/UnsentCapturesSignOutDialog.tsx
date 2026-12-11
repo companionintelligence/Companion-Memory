@@ -45,10 +45,7 @@ export function UnsentCapturesSignOutDialog() {
         </AlertDialog.Header>
         <AlertDialog.Footer>
           <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-          <AlertDialog.Action
-            variant="destructive"
-            onClick={() => void confirmSignOut()}
-          >
+          <AlertDialog.Action variant="destructive" onClick={() => void confirmSignOut()}>
             {notificationError ? 'Retry sign out' : 'Sign out'}
           </AlertDialog.Action>
         </AlertDialog.Footer>
