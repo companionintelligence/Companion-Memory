@@ -13,7 +13,7 @@ jest.mock('../../mapping', () => ({
 /**
  * Every connection the manager opens has to be closed by somebody, or its server process runs in
  * the api container until a restart. A deleted GitHub server's `npm exec` was found still running
- * ten minutes after the delete: the delete closes the connection in the pool, and these are the
+ * ten minutes after the delete: the delete closes the connection in the pool. These are the
  * connections that never got there.
  */
 describe('McpClientManagerService closes the connections it does not keep', () => {
@@ -54,7 +54,7 @@ describe('McpClientManagerService closes the connections it does not keep', () =
       logger as any,
     );
 
-    return { service, state, update };
+    return { service, state, update, repo };
   }
 
   function fakeLive(listTools: () => Promise<unknown> = async () => ({ tools: [] })) {
@@ -219,5 +219,92 @@ describe('McpClientManagerService closes the connections it does not keep', () =
       'cfg-1',
       expect.objectContaining({ connectionStatus: 'connected' }),
     );
+  });
+
+  it('records nothing when the server is disabled while the approvals are read', async () => {
+    // ROW has `approvedTools: []`, so the connect reads the approvals again after tools/list.
+    const { service, state, update, repo } = makeService();
+    let read!: (value: unknown) => void;
+    repo.findOne
+      .mockImplementationOnce(async () => ({ ...state.row }))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            read = resolve;
+          }) as any,
+      );
+    const live = fakeLive();
+    jest.spyOn(service as any, 'openConnection').mockResolvedValue(live);
+
+    const connecting = service.connect('cfg-1');
+    await until(() => repo.findOne.mock.calls.length >= 2);
+
+    (state.row as Record<string, unknown>).enabled = false;
+    await service.onConfigChanged('cfg-1', 'toggled');
+
+    read({ ...state.row });
+    await connecting;
+
+    expect(live.client.close).toHaveBeenCalledTimes(1);
+    expect(state.row).toEqual(expect.objectContaining({ connectionStatus: 'disconnected' }));
+    expect(update).not.toHaveBeenCalledWith(
+      'cfg-1',
+      expect.objectContaining({ connectionStatus: 'connected' }),
+    );
+  });
+
+  it('says disconnected, not connecting, for a server disabled while it was starting', async () => {
+    const { service, state } = makeService();
+    const live = fakeLive();
+    let started!: (value: unknown) => void;
+    const openConnection = jest.spyOn(service as any, 'openConnection').mockReturnValue(
+      new Promise((resolve) => {
+        started = resolve;
+      }),
+    );
+
+    const connecting = service.connect('cfg-1');
+    await until(() => openConnection.mock.calls.length > 0);
+    expect(state.row).toEqual(expect.objectContaining({ connectionStatus: 'connecting' }));
+
+    (state.row as Record<string, unknown>).enabled = false;
+    await service.onConfigChanged('cfg-1', 'toggled');
+
+    started(live);
+    await connecting;
+
+    expect(live.client.close).toHaveBeenCalledTimes(1);
+    expect(state.row).toEqual(expect.objectContaining({ connectionStatus: 'disconnected' }));
+  });
+
+  it("leaves the newer connection alone when an overtaken connect's owner lookup fails", async () => {
+    jest.useFakeTimers();
+    const { service, state, update, repo } = makeService();
+    let lookupFailed!: (error: Error) => void;
+    repo.manager.query.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          lookupFailed = reject;
+        }) as any,
+    );
+    const live = fakeLive();
+    jest.spyOn(service as any, 'openConnection').mockResolvedValue(live);
+
+    const overtaken = service.connect('cfg-1');
+    await until(() => repo.manager.query.mock.calls.length > 0);
+
+    // An edit reconnects the server while the first connect still waits on the owner lookup.
+    await service.onConfigChanged('cfg-1', 'updated');
+    await until(() =>
+      update.mock.calls.some(([, patch]) => (patch as Record<string, unknown>).connectionStatus === 'connected'),
+    );
+
+    lookupFailed(new Error('connection terminated'));
+    await overtaken;
+
+    expect(live.client.close).not.toHaveBeenCalled();
+    expect((service as any).connections.get('cfg-1')).toBe(live);
+    expect((service as any).reconnectTimers.has('cfg-1')).toBe(false);
+    expect(state.row).toEqual(expect.objectContaining({ connectionStatus: 'connected' }));
   });
 });
