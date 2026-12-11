@@ -266,6 +266,10 @@ test('rendered as the desktop app runs it on Windows, import unpacks on a Docker
     assert.equal(bind?.source, workDir);
     assert.equal(service.environment?.CI_IMPORT_UPLOADS_DIR, '/var/tmp/ci-import/uploads');
     assert.equal(service.environment?.CI_IMPORT_SCRATCH_DIR, '/var/tmp/ci-import/scratch');
+    // Free space is the smaller of the volume's and the data folder's drive, and uploads and run
+    // folders an earlier version left in the data folder are still found there.
+    assert.equal(service.environment?.CI_IMPORT_HOST_DISK_DIR, '/var/lib/ci-import');
+    assert.equal(service.environment?.CI_IMPORT_PREVIOUS_WORK_DIR, '/var/lib/ci-import');
     assert.equal(
       service.depends_on?.['import-work-move']?.condition,
       'service_completed_successfully',

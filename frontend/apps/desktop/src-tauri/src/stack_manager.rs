@@ -1817,6 +1817,10 @@ mod tests {
             lines.iter().filter(|line| **line == "CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch").count(),
             2
         );
+        // The bind mount that held uploads/ and scratch/ before, on the drive the engine's disk is on.
+        for setting in ["CI_IMPORT_HOST_DISK_DIR: /var/lib/ci-import", "CI_IMPORT_PREVIOUS_WORK_DIR: /var/lib/ci-import"] {
+            assert_eq!(lines.iter().filter(|line| **line == setting).count(), 2, "{setting}");
+        }
     }
 
     #[test]

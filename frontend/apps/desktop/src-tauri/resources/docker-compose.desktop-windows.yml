@@ -50,10 +50,22 @@
 # Whatever that delete cannot remove stays under the run's own name.
 # A folder that cannot be moved (no room on either disk, a copy that fails, a
 # run folder the volume already holds) stays where it is and the stack starts
-# anyway. Links are never followed: the importer only makes real folders at
+# anyway. The api keeps its run and says on Try again that the files are still
+# on this computer (CI_IMPORT_PREVIOUS_WORK_DIR, ImportScratchService.ts). For
+# a folder with no room, the size it measured goes in .too-big-<run id> beside
+# it, and later starts measure it again only once the room has grown past
+# that. Links are never followed: the importer only makes real folders at
 # these two levels. A link there could point the delete somewhere else.
 # Staged uploads are not moved: the database names each by its path. They are
-# copies of files people still have.
+# copies of files people still have. The api still takes, discards and purges
+# them in the old uploads/ (CI_IMPORT_PREVIOUS_WORK_DIR, importRoots.ts).
+#
+# The volume is a folder inside the engine's virtual disk, which statfs reports
+# as up to 1 TB free whatever the drive holding it has left. Every byte written
+# there lands on that drive, so the importer's free-space checks also measure
+# the data folder (CI_IMPORT_HOST_DISK_DIR) and go by the smaller figure, as the
+# move does. That is C: unless the disk file was moved to another drive, where
+# it errs on the side of refusing.
 services:
   import-work-move:
     image: ghcr.io/companionintelligence/companion/api:${CI_SERVER_IMAGE_TAG}
@@ -68,6 +80,9 @@ services:
         for gone in "$$from"/*/.moved-*; do
           [ -d "$$gone" ] && [ ! -L "$$gone" ] && [ ! -L "$${gone%/*}" ] && rm -rf "$$gone"
         done
+        for seen in "$$from"/*/.too-big-*; do
+          [ -e "$${seen%/*}/$${seen##*/.too-big-}" ] || rm -f "$$seen"
+        done
         for run in "$$from"/*/*; do
           [ -d "$$run" ] && [ ! -L "$$run" ] && [ ! -L "$${run%/*}" ] || continue
           owner=$${run%/*}; owner=$${owner##*/}; id=$${run##*/}
@@ -78,12 +93,25 @@ services:
             echo "$$owner/$$id stays in the data folder: the volume already has a folder for that run"
             continue
           fi
-          need=$$(du -sk "$$run" | cut -f1)
           room=$$(df -Pk "$$to" /var/lib/ci-import | awk 'NR > 1 && (min == "" || $$4 < min) { min = $$4 } END { print min + 0 }')
+          seen="$${run%/*}/.too-big-$$id"
+          was=
+          [ -f "$$seen" ] && [ ! -L "$$seen" ] && was=$$(head -c 20 "$$seen")
+          case "$$was" in
+            '' | *[!0-9]*) ;;
+            *)
+              if [ "$$room" -le $$((was + was / 10)) ]; then
+                echo "$$owner/$$id stays in the data folder: $$was KB still does not fit"
+                continue
+              fi ;;
+          esac
+          need=$$(du -sk "$$run" | cut -f1)
           if [ "$$room" -le $$((need + need / 10)) ]; then
+            rm -f "$$seen" && echo "$$need" > "$$seen"
             echo "$$owner/$$id stays in the data folder: $$need KB does not fit"
             continue
           fi
+          rm -f "$$seen"
           if mkdir -p "$$to/$$owner" && chown node:node "$$to/$$owner" && rm -rf "$$tmp" &&
             cp -a "$$run" "$$tmp" && chown -R node:node "$$tmp" && mv "$$tmp" "$$dest"; then
             gone="$${run%/*}/.moved-$$id"
@@ -108,6 +136,8 @@ services:
     environment:
       CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads
       CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch
+      CI_IMPORT_HOST_DISK_DIR: /var/lib/ci-import
+      CI_IMPORT_PREVIOUS_WORK_DIR: /var/lib/ci-import
     depends_on:
       import-work-move:
         condition: service_completed_successfully
@@ -117,6 +147,8 @@ services:
     environment:
       CI_IMPORT_UPLOADS_DIR: /var/tmp/ci-import/uploads
       CI_IMPORT_SCRATCH_DIR: /var/tmp/ci-import/scratch
+      CI_IMPORT_HOST_DISK_DIR: /var/lib/ci-import
+      CI_IMPORT_PREVIOUS_WORK_DIR: /var/lib/ci-import
     depends_on:
       import-work-move:
         condition: service_completed_successfully
