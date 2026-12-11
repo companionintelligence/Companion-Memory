@@ -232,7 +232,7 @@ test('rendered as the desktop app runs it on Docker inside WSL2, every folder it
   }
 
   // What stack_manager.rs's host_folder_env writes into `.env` on Windows when Docker Engine runs
-  // inside WSL2. That engine refuses a `C:\…` source, and compose turns `~/Downloads` and
+  // inside WSL2. That engine refuses a `C:\…` source. Compose turns `~/Downloads` and
   // `./desktop-app` into one, so each folder the stack mounts must come from these values.
   const folders = {
     CI_IMPORT_WORK_DIR: '/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server/import-work',

@@ -372,6 +372,9 @@ pub fn apply_llm_env_override(paths: &StackPaths, llm_env: &crate::local_model::
     env_line_value("LLM_API_KEY", api_key)?;
     let addition = format!("LLM_API_BASE={api_base}\nLLM_API_KEY={api_key}\n");
     use std::io::Write;
+    // A rewrite that read `.env` before this append would rename its copy over
+    // the file and drop these two lines.
+    let _rewrite = ENV_REWRITE.lock().unwrap_or_else(|p| p.into_inner());
     fs::OpenOptions::new()
         .append(true)
         .open(&env_path)
@@ -398,8 +401,8 @@ pub fn set_env_chat_model(paths: &StackPaths, model: &str) -> Result<(), String>
 }
 
 /// One rewrite of `.env` at a time. The chat model and the folder paths are
-/// rewritten from different threads, and each reads the file before it writes
-/// it back.
+/// rewritten from different threads. Each reads the file before it writes it
+/// back. apply_llm_env_override's append must not land in between either.
 static ENV_REWRITE: Mutex<()> = Mutex::new(());
 
 /// Rewrites `.env` so that the keys in `remove` have the lines in `add` and no
@@ -425,7 +428,7 @@ fn set_env_lines(paths: &StackPaths, remove: &[&str], add: &[(&str, String)]) ->
     Ok(true)
 }
 
-/// `.env` contents without the lines for the keys in `remove`, and with one
+/// `.env` contents without the lines for the keys in `remove` but with one
 /// line for each key in `add`. A key `add` names keeps the place of its first
 /// line, so writing the same values again gives the same file. New keys go
 /// at the end.
@@ -493,7 +496,9 @@ pub(crate) fn docker_engine() -> Option<DockerEngine> {
         return None;
     }
     let said = String::from_utf8_lossy(&output.stdout);
-    let (operating_system, kernel_version) = said.trim().split_once('\t')?;
+    // Only the line break is trimmed. A blank first field would take the tab
+    // with it under trim().
+    let (operating_system, kernel_version) = said.trim_end_matches(['\r', '\n']).split_once('\t')?;
 
     Some(docker_engine_from_info(operating_system, kernel_version))
 }
@@ -551,7 +556,7 @@ fn host_folder_env(
     let in_wsl = |path: &Path| {
         wsl_mount_path(path).ok_or_else(|| {
             format!(
-                "Docker runs inside WSL2 here, which cannot reach {}. Companion Memory needs its data folder on a drive with a letter.",
+                "Docker runs inside WSL2 here, which cannot reach {}. Companion Memory needs that folder on a drive with a letter.",
                 path.display()
             )
         })
@@ -572,14 +577,15 @@ fn host_folder_env(
 /// Windows: writes the folders `.env` hands compose in the form the running
 /// engine reads them, before the `up` that mounts them.
 ///
-/// Asked on every start rather than once at launch: the engine may not be up
-/// when the app starts (WSL starts it on demand), and the person may switch
+/// Asked on every start rather than once at launch. The engine may not be up
+/// when the app starts (WSL starts it on demand). The person may also switch
 /// between Docker Desktop and an engine inside WSL2. Rewrites only what
 /// changed, so an unchanged engine leaves `.env` and the containers alone.
 #[cfg(target_os = "windows")]
 fn point_env_at_engine_folders(paths: &StackPaths) -> Result<(), String> {
     // An engine that stopped answering since the availability check: leave
-    // `.env` as the last start wrote it and let compose say what is wrong.
+    // `.env` alone and let compose say what is wrong. On the first start after
+    // launch that is write_env_file's Windows spelling, not the last start's.
     let Some(engine) = docker_engine() else {
         return Ok(());
     };
@@ -2610,7 +2616,7 @@ mod tests {
     }
 
     /// Docker Engine inside WSL2 refused the `C:\…` import folder ("invalid
-    /// volume specification"), and compose turns `~/Downloads` and
+    /// volume specification"). Compose turns `~/Downloads` and
     /// `./desktop-app` into `C:\…` paths too. Every folder the stack mounts is
     /// now handed over as `/mnt/c/…`. The Import page still shows the inbox
     /// as Explorer has it.
@@ -2640,7 +2646,7 @@ mod tests {
     }
 
     /// Docker Desktop reads Windows paths itself, so for it nothing changes:
-    /// the one line write_env_file wrote, and the compose defaults for the rest.
+    /// the one line write_env_file wrote plus the compose defaults for the rest.
     #[test]
     fn docker_desktop_keeps_the_folders_as_windows_has_them() {
         let paths = windows_paths();
@@ -2654,8 +2660,8 @@ mod tests {
         }
     }
 
-    /// A data folder on a network share cannot be reached from WSL, and the
-    /// start says so instead of handing compose a path it will refuse.
+    /// A data folder on a network share cannot be reached from WSL. The start
+    /// says so instead of handing compose a path it will refuse.
     #[test]
     fn a_data_folder_wsl_cannot_reach_stops_the_start_with_a_reason() {
         let data_dir = PathBuf::from(r"\\server\profiles\me\computer.ci.app.server");
@@ -2671,9 +2677,9 @@ mod tests {
     }
 
     /// The start rewrites `.env` for the engine it finds. Switching to an
-    /// engine inside WSL2 and back leaves the file as write_env_file wrote it,
-    /// a second identical rewrite changes nothing (so the containers are not
-    /// recreated), and no other line moves.
+    /// engine inside WSL2 and back leaves the file as write_env_file wrote it.
+    /// A second identical rewrite changes nothing (so the containers are not
+    /// recreated). No other line moves.
     #[test]
     fn the_folder_lines_follow_the_engine_and_leave_the_rest_of_env_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -2711,7 +2717,7 @@ mod tests {
     }
 
     /// The overlay mounts the presence folder from CI_DESKTOP_APP_DIR when the
-    /// app sets it, and from `./desktop-app` everywhere else.
+    /// app sets it. Everywhere else it mounts `./desktop-app`.
     #[test]
     fn the_overlay_takes_the_presence_folder_from_env() {
         let overlay = include_str!("../resources/docker-compose.desktop.yml");
