@@ -287,6 +287,15 @@ function clampStrength(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+/**
+ * Whether `a` is the point `b`, to well under a millimetre. A point read from
+ * PostGIS and sent back through GraphQL comes back as the same double; the
+ * tolerance only absorbs a client that rounds in its last digit.
+ */
+function samePoint(a: { lat: number; lng: number }, b: { lat: number; lng: number } | null): boolean {
+  return b != null && Math.abs(a.lat - b.lat) < 1e-9 && Math.abs(a.lng - b.lng) < 1e-9;
+}
+
 /** Row shape returned by the known-place relationship⋈entity queries. */
 interface KnownPlaceRow {
   id: string;
@@ -305,8 +314,8 @@ interface KnownPlaceRow {
 /**
  * The known place's Location point, for the queries that read {@link KnownPlaceRow} (`e` is the
  * Location, `u` the caller). Only a Location the caller owns gives its point: a relationship from
- * before `updateKnownPlace` checked ownership can end at another account's place, and its spot is
- * not the caller's to see.
+ * before `updateKnownPlace` checked ownership can end at another account's place. Its spot is not
+ * the caller's to see.
  */
 const OWN_LOCATION_POINT_SQL = `
          CASE WHEN e.owner_user_id = u.id THEN ST_Y(e.location_point::geometry) END AS location_lat,
@@ -785,7 +794,8 @@ export class KnownPlacesService {
     // checks its end: a client naming another account's Location got that place's name and
     // coordinates back as its own known place. Not found either way, so the answer does not say
     // whether the id exists.
-    if (locationId && !(await this.ownsLocation(context, locationId))) {
+    const ownLocation = locationId ? await this.ownLocation(context, locationId) : null;
+    if (locationId && !ownLocation) {
       throw new NotFoundException(`Location ${locationId} was not found`);
     }
 
@@ -818,10 +828,14 @@ export class KnownPlacesService {
 
     const relationshipType = relationshipForKind(input.kind);
     const strength = clampStrength(input.confidence ?? 0.5);
-    const coordinates =
+    const given =
       input.coordinates && Number.isFinite(input.coordinates.lat) && Number.isFinite(input.coordinates.lng)
         ? input.coordinates
         : null;
+    // A place with no spot of its own reads its Location's point (rowToKnownPlace),
+    // and the Places edit sends back what it read. Storing that copy would pin
+    // the known place there, so moving the place later would leave it behind.
+    const coordinates = given && !samePoint(given, ownLocation?.point ?? null) ? given : null;
 
     // Everything the old table carried that isn't a first-class relationship
     // column rides in properties: the user's label, the role nuance (for
@@ -883,21 +897,34 @@ export class KnownPlacesService {
     });
   }
 
-  /** Whether `locationId` is a Location entity this account owns. */
-  private async ownsLocation(context: UserServiceContext, locationId: string): Promise<boolean> {
+  /**
+   * `locationId` when it is a Location entity this account owns, with its point
+   * when it has one. Null when it is not one of this account's Locations.
+   */
+  private async ownLocation(
+    context: UserServiceContext,
+    locationId: string,
+  ): Promise<{ point: { lat: number; lng: number } | null } | null> {
     if (!isUuid(locationId)) {
-      return false;
+      return null;
     }
 
-    const rows: Array<{ owned: boolean }> = await this.dataSource.query(
-      `SELECT EXISTS (
-         SELECT 1 FROM ci.entities
-          WHERE entity_id = $1::uuid AND owner_user_id = $2 AND entity_type = 'Location'
-       ) AS owned`,
-      [locationId, context.userId],
-    );
+    const rows: Array<{ lat: number | string | null; lng: number | string | null }> =
+      await this.dataSource.query(
+        `SELECT ST_Y(location_point::geometry) AS lat, ST_X(location_point::geometry) AS lng
+         FROM ci.entities
+        WHERE entity_id = $1::uuid AND owner_user_id = $2 AND entity_type = 'Location'`,
+        [locationId, context.userId],
+      );
 
-    return rows[0]?.owned === true;
+    if (rows.length === 0) {
+      return null;
+    }
+
+    const lat = rows[0].lat == null ? NaN : Number(rows[0].lat);
+    const lng = rows[0].lng == null ? NaN : Number(rows[0].lng);
+
+    return { point: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null };
   }
 
   /**
@@ -1046,13 +1073,19 @@ export class KnownPlacesService {
     const coordsRaw = props.coordinates;
     // Only a place confirmed from a frequent-place candidate stores the spot on
     // the relationship. One added any other way (Add relationship, a chat
-    // memory, the home question) has only its Location's point, and without it
+    // memory, the home question) has only its Location's point. Without it
     // Places could not tell that a candidate on the same spot is this place.
-    const locationLat = row.location_lat == null ? NaN : Number(row.location_lat);
-    const locationLng = row.location_lng == null ? NaN : Number(row.location_lng);
+    // A stored pair that is not two numbers is no spot. Number(null) is 0, a
+    // real place. NaN fails the whole GraphQL list.
+    const toNumber = (value: unknown): number =>
+      value === null || value === undefined || value === '' ? NaN : Number(value);
+    const storedLng = Array.isArray(coordsRaw) && coordsRaw.length === 2 ? toNumber(coordsRaw[0]) : NaN;
+    const storedLat = Array.isArray(coordsRaw) && coordsRaw.length === 2 ? toNumber(coordsRaw[1]) : NaN;
+    const locationLat = toNumber(row.location_lat);
+    const locationLng = toNumber(row.location_lng);
     const coordinates =
-      Array.isArray(coordsRaw) && coordsRaw.length === 2
-        ? { lng: Number(coordsRaw[0]), lat: Number(coordsRaw[1]) }
+      Number.isFinite(storedLat) && Number.isFinite(storedLng)
+        ? { lng: storedLng, lat: storedLat }
         : Number.isFinite(locationLat) && Number.isFinite(locationLng)
           ? { lng: locationLng, lat: locationLat }
           : null;

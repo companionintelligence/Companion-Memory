@@ -61,6 +61,8 @@ const HOME = { lat: 34.0522, lng: -118.2437 };
 const OFFICE = { lat: 34.0195, lng: -118.4912 };
 const ELSEWHERE = { lat: 40.7128, lng: -74.006 };
 const SUMMIT = { lat: 35.01, lng: -116.01 };
+const MEADOW = { lat: 36.02, lng: -117.02 };
+const MEADOW_MOVED = { lat: 36.03, lng: -117.03 };
 
 // The traveller's week. Friday night ends in a red-eye into LAX, the kind of
 // night the estimator fills from a handful of airport GPS fixes.
@@ -622,8 +624,8 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
   });
 
   // Only a place confirmed from a candidate stores its spot on the relationship. One added any
-  // other way had `coordinates: null`, so Places kept offering a frequent place on the same spot,
-  // and naming that candidate could never save.
+  // other way had `coordinates: null`, so Places kept offering a frequent place on the same spot.
+  // Naming that candidate could never save.
   it("gives a known place added without coordinates its Location's point", async () => {
     const summitId = uuidv7();
     await dataSource.query(
@@ -633,18 +635,64 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
       [summitId, ownerId, SUMMIT.lng, SUMMIT.lat],
     );
 
-    const place = await service.updateKnownPlace(owner, { label: 'Summit', kind: 'other', locationId: summitId });
+    const place = await service.updateKnownPlace(owner, {
+      label: 'Summit',
+      kind: 'other',
+      locationId: summitId,
+    });
 
     expect(place.coordinates).toEqual(SUMMIT);
-    expect((await service.getKnownPlaces(owner)).find((known) => known.locationId === summitId)).toMatchObject({
+    expect(
+      (await service.getKnownPlaces(owner)).find((known) => known.locationId === summitId),
+    ).toMatchObject({
       label: 'Summit',
       coordinates: SUMMIT,
     });
   });
 
+  // The Places edit sends back the coordinates it read. For a place with no spot of its own those
+  // are its Location's point. Stored, that copy kept the known place where the place used to be.
+  it("keeps following its Location's point after an edit sends that point back", async () => {
+    const meadowId = uuidv7();
+    await dataSource.query(
+      `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+       VALUES ($1, 'Location', 'Meadow', '{}'::jsonb, $2,
+               ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)`,
+      [meadowId, ownerId, MEADOW.lng, MEADOW.lat],
+    );
+    const added = await service.updateKnownPlace(owner, {
+      label: 'Meadow',
+      kind: 'other',
+      locationId: meadowId,
+    });
+
+    await service.updateKnownPlace(owner, {
+      knownPlaceId: added.id,
+      label: 'Meadow',
+      kind: 'other',
+      locationId: meadowId,
+      coordinates: added.coordinates,
+    });
+    await dataSource.query(
+      `UPDATE ci.entities SET location_point = ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography
+        WHERE entity_id = $1`,
+      [meadowId, MEADOW_MOVED.lng, MEADOW_MOVED.lat],
+    );
+
+    const moved = (await service.getKnownPlaces(owner)).find((known) => known.locationId === meadowId);
+
+    expect(moved?.coordinates).toEqual(MEADOW_MOVED);
+  });
+
   // updateKnownPlace refuses another account's Location now, but a relationship written before it
   // did can still end at one. Its point belongs to that account.
   it("gives no point for a known place whose Location is another account's", async () => {
+    // The relationship starts at the owner's self node, which an earlier case provisions.
+    const [self] = await dataSource.query(`SELECT entity_id FROM ci.users WHERE id = $1`, [ownerId]);
+    if (!self?.entity_id) {
+      await provisioner.ensureSelfEntityForOwner(owner);
+    }
+
     const theirsId = uuidv7();
     await dataSource.query(
       `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
