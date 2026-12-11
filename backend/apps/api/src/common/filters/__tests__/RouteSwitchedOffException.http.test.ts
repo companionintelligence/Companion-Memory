@@ -83,8 +83,8 @@ describe('a route whose feature switch is off', () => {
   let app: INestApplication;
   const logger = { setContext: jest.fn(), warn: jest.fn(), error: jest.fn(), log: jest.fn() };
 
-  // The pieces of application.ts that run before a handler: the app-wide guard and filter, and the
-  // middleware in the order App.configure applies it.
+  // The pieces of application.ts that run before a handler: the app-wide guard, the app-wide filter
+  // and the middleware in the order App.configure applies it.
   @Module({
     controllers: [
       DidcommController,
@@ -135,6 +135,17 @@ describe('a route whose feature switch is off', () => {
 
   afterAll(async () => {
     await app.close();
+  });
+
+  it('logs a switched-off route the way it logs an address with no route, stack included', async () => {
+    logger.warn.mockClear();
+
+    await ask(app, 'get', '/nothing/did', 'no');
+    await ask(app, 'get', '/didcomm/did', 'no');
+
+    const [missing, switchedOff] = logger.warn.mock.calls.map(([error]) => error as Error);
+
+    expect(switchedOff.stack).toBe(missing.stack?.replace('/nothing/did', '/didcomm/did'));
   });
 
   it('leaves an address with no route to Nest, which answers it in its own words', async () => {

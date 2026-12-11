@@ -68,5 +68,28 @@ function asMissingRoute(exception: unknown, host: ArgumentsHost): unknown {
 
   const request = host.switchToHttp().getRequest<Request>();
 
-  return new NotFoundException(`Cannot ${request.method} ${request.originalUrl ?? request.url}`);
+  return withoutStackTrace(
+    () => new NotFoundException(`Cannot ${request.method} ${request.originalUrl ?? request.url}`),
+  );
+}
+
+/**
+ * Creates an error with no stack frames, as Nest does for the not-found exception of an address with no
+ * route. The logger writes the stack, so one captured here would set the log line apart from that one.
+ */
+function withoutStackTrace<T>(create: () => T): T {
+  const descriptor = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit');
+
+  if (!descriptor?.writable) {
+    return create();
+  }
+
+  const { stackTraceLimit } = Error;
+  Error.stackTraceLimit = 0;
+
+  try {
+    return create();
+  } finally {
+    Error.stackTraceLimit = stackTraceLimit;
+  }
 }
