@@ -345,22 +345,55 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
       expect((await service.getStage(stages[0].id))?.phase).toBe('acquiring');
     });
 
-    it('cancels queued stages but leaves a running one to its worker', async () => {
+    it("cancels queued stages and takes a running one's claim, so its worker stops", async () => {
       const { run, stages } = await startRun(await stageDrop());
+      const token = await service.claimStage(stages[0].id);
 
-      await service.beginStage(stages[0].id);
-
+      expect(token).not.toBeNull();
       expect(await service.cancel({ userId }, run.id)).toBe(true);
 
-      const rows = await dataSource.query<Array<{ seq: number; status: string }>>(
-        `SELECT seq, status FROM ci_import.import_stages WHERE run_id = $1::uuid ORDER BY seq`,
+      const rows = await dataSource.query<Array<{ seq: number; status: string; claimToken: string | null }>>(
+        `SELECT seq, status, claim_token AS "claimToken" FROM ci_import.import_stages
+          WHERE run_id = $1::uuid ORDER BY seq`,
         [run.id],
       );
 
-      // Marking the running stage cancelled underneath its worker would make the
-      // row lie while the work continued.
-      expect(rows[0].status).toBe('running');
+      // The running row still says running: its worker has not stopped yet.
+      // Marking it cancelled underneath the worker would make it lie.
+      expect(rows[0]).toMatchObject({ status: 'running', claimToken: null });
       expect(rows[1].status).toBe('cancelled');
+
+      // Every write the worker makes under its old claim now misses, which is
+      // how it learns to stop. Its completion cannot land either, so the run
+      // never advances, consumes its source or loses its tree.
+      expect(await service.touchStage(stages[0].id, token!)).toBe(false);
+      expect(await service.recordProgress(stages[0].id, { processed: 1, total: 2 }, token!)).toBe(false);
+      expect(await service.completeStage(stages[0].id, { processed: 2, total: 2, detail: {} }, token!)).toBe(
+        false,
+      );
+
+      // Once it has stopped, the worker closes the stage as cancelled.
+      expect(await service.closeCancelledStage(stages[0].id)).toBe(true);
+      expect((await service.getStage(stages[0].id))?.status).toBe('cancelled');
+    });
+
+    it('closes only a stage whose claim a cancel took, of a run that is still cancelled', async () => {
+      const { run, stages } = await startRun(await stageDrop());
+
+      await service.claimStage(stages[0].id);
+
+      // Running under its claim, run not cancelled: not this method's to close.
+      expect(await service.closeCancelledStage(stages[0].id)).toBe(false);
+
+      await service.cancel({ userId }, run.id);
+      // Tried again before the old worker stopped: the stage is the retry's now.
+      await dataSource.query(
+        `UPDATE ci_import.import_runs SET status = 'queued', finished_at = NULL WHERE id = $1::uuid`,
+        [run.id],
+      );
+
+      expect(await service.closeCancelledStage(stages[0].id)).toBe(false);
+      expect((await service.getStage(stages[0].id))?.status).toBe('running');
     });
   });
 
@@ -621,8 +654,8 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
     });
 
     it('leaves a cancelled run alone, running stage and all', async () => {
-      // Cancel deliberately does not touch a running stage (the worker notices
-      // at its next transition); recovery must not resurrect the run.
+      // Cancel leaves a running stage's row running and takes only its claim
+      // (the worker stops at its next write); recovery must not resurrect the run.
       const { run, stages } = await startRun(await stageDrop());
 
       await service.beginStage(stages[0].id);

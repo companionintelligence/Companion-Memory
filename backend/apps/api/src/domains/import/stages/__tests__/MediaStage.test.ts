@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { StageRunContext } from '../../types';
-import { MediaStage } from '../MediaStage';
+import { MediaStage, MediaStageStoppedError } from '../MediaStage';
 
 /**
  * What matters here is the ledger, not the upload: this stage exists because
@@ -49,6 +49,8 @@ function makeStage(
     sharedPathStillPending?: boolean;
     /** Paths the attachment pass still has to be able to read, so the reclaim defers. */
     attachmentPathsInUse?: string[];
+    /** The class under test, for a copy loaded with a different concurrency. */
+    stageClass?: typeof MediaStage;
   } = {},
 ) {
   const updates: Array<{ sql: string; params: unknown[] }> = [];
@@ -179,7 +181,12 @@ function makeStage(
   };
 
   return {
-    stage: new MediaStage(dataSource as never, files as never, contents as never, logger as never),
+    stage: new (options.stageClass ?? MediaStage)(
+      dataSource as never,
+      files as never,
+      contents as never,
+      logger as never,
+    ),
     updates,
     settled,
     files,
@@ -208,6 +215,124 @@ describe('MediaStage', () => {
 
   afterEach(() => {
     fs.rmSync(scratchDir, { recursive: true, force: true });
+  });
+
+  describe('when the run is cancelled part way', () => {
+    const photos = (count: number) =>
+      Array.from({ length: count }, (_unused, i) => {
+        const localPath = path.join(scratchDir, `photo-${i + 1}.jpg`);
+
+        fs.writeFileSync(localPath, `jpeg-${i + 1}`);
+
+        return {
+          id: `row-${i + 1}`,
+          filename: `photo-${i + 1}.jpg`,
+          mediaType: 'image/jpeg',
+          sizeBytes: 6,
+          localPath,
+        };
+      });
+
+    // One upload at a time, so "the next file" is a real point in time. Loaded
+    // once, here, rather than inside the test: a fresh copy of the module graph
+    // can take longer than a test's five seconds on a busy machine.
+    let OneAtATime!: typeof MediaStage;
+
+    beforeAll(() => {
+      const before = process.env.CI_IMPORT_MEDIA_CONCURRENCY;
+
+      process.env.CI_IMPORT_MEDIA_CONCURRENCY = '1';
+
+      try {
+        jest.isolateModules(() => {
+          OneAtATime = (jest.requireActual('../MediaStage') as { MediaStage: typeof MediaStage }).MediaStage;
+        });
+      } finally {
+        if (before == null) {
+          delete process.env.CI_IMPORT_MEDIA_CONCURRENCY;
+        } else {
+          process.env.CI_IMPORT_MEDIA_CONCURRENCY = before;
+        }
+      }
+    }, 60_000);
+
+    it('starts no upload once it is told to stop and ends the stage', async () => {
+      let stopping = false;
+      const upload = jest.fn(async () => {
+        // The cancel lands while the first file is being stored.
+        stopping = true;
+
+        return { file: { id: 'file-1' }, deduped: false };
+      });
+      const { stage, updates } = makeStage(photos(3), { upload, stageClass: OneAtATime });
+      const context = { ...contextFor(scratchDir), stopping: () => stopping } as StageRunContext;
+
+      await expect(stage.run(context)).rejects.toThrow(/stopped before its next file/);
+
+      // The file in flight is stored and its row says so. The other two are
+      // left unstored for a retry of the stage, with nothing written to them.
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(updates.filter((update) => update.sql.includes('FileId'))).toHaveLength(1);
+    });
+
+    it('lets the uploads already running finish before it stops', async () => {
+      let stopping = false;
+      let landed = 0;
+      const upload = jest.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        landed += 1;
+
+        return { file: { id: `file-${landed}` }, deduped: false };
+      });
+      const { stage, updates } = makeStage(photos(3), { upload });
+      const context = {
+        ...contextFor(scratchDir),
+        stopping: () => stopping,
+        // The first report finds the claim gone, which is how a cancel is seen.
+        progress: jest.fn(async () => {
+          if (landed > 0) {
+            stopping = true;
+            throw new Error('Import stage was reclaimed from this worker; stopping');
+          }
+        }),
+      } as unknown as StageRunContext;
+
+      const outcome = await stage.run(context).catch((err: unknown) => err);
+
+      expect(outcome).toBeInstanceOf(MediaStageStoppedError);
+      // All three were already uploading. The stage waited for every one of
+      // them, so no upload writes to a row after the stage has ended.
+      expect(landed).toBe(3);
+      expect(updates.filter((update) => update.sql.includes('FileId'))).toHaveLength(3);
+    });
+
+    it('waits for the uploads already running when a progress report fails for another reason', async () => {
+      let landed = 0;
+      const upload = jest.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        landed += 1;
+
+        return { file: { id: `file-${landed}` }, deduped: false };
+      });
+      const { stage, updates } = makeStage(photos(3), { upload });
+      const context = {
+        ...contextFor(scratchDir),
+        stopping: () => false,
+        // The database goes away under the first report after an upload.
+        progress: jest.fn(async () => {
+          if (landed > 0) {
+            throw new Error('connection terminated unexpectedly');
+          }
+        }),
+      } as unknown as StageRunContext;
+
+      await expect(stage.run(context)).rejects.toThrow(/connection terminated unexpectedly/);
+
+      // The stage still fails, but only once every upload it had started has
+      // landed and stamped its row.
+      expect(landed).toBe(3);
+      expect(updates.filter((update) => update.sql.includes('FileId'))).toHaveLength(3);
+    });
   });
 
   it('stores a media file and points the staged row at it', async () => {
