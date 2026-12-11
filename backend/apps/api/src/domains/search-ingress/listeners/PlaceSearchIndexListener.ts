@@ -17,6 +17,8 @@ import { EmbeddingService } from '@ci/domains/search-ingress/services/EmbeddingS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 @Injectable()
 export class PlaceSearchIndexListener {
   constructor(
@@ -29,7 +31,7 @@ export class PlaceSearchIndexListener {
     this.logger.setContext(PlaceSearchIndexListener.name);
   }
 
-  @OnEvent(PlaceCreatedEvent, { queue: 'search-index' })
+  @OnEvent(PlaceCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexPlace(payload: PlaceCreatedPayload | PlaceUpdatedPayload) {
     this.logger.log('Adding new place to search index', {
       placeId: payload.placeId,
@@ -38,7 +40,7 @@ export class PlaceSearchIndexListener {
     await this.upsertPlace(payload);
   }
 
-  @OnEvent(PlaceUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(PlaceUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updatePlace(payload: PlaceCreatedPayload | PlaceUpdatedPayload) {
     this.logger.log('Updating place in search index', {
       placeId: payload.placeId,
@@ -47,7 +49,7 @@ export class PlaceSearchIndexListener {
     await this.upsertPlace(payload);
   }
 
-  @OnEvent(PlaceRemovedEvent, { queue: 'search-index' })
+  @OnEvent(PlaceRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexPlace(payload: PlaceDeletedPayload) {
     this.logger.log('Removing place in search index', {
       placeId: payload.placeId,

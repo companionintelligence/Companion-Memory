@@ -57,6 +57,13 @@ const MESSAGE_ATTRIBUTES = ['href', 'title', 'colspan', 'rowspan'];
 /** Web, mail and phone links. `javascript:`, `data:` and the rest are dropped with the attribute. */
 const MESSAGE_LINK_SCHEMES = /^(?:https?:|mailto:|tel:)/i;
 
+/**
+ * The attributes above that hold no address. DOMPurify tests `ALLOWED_URI_REGEXP` against every
+ * allowed attribute it doesn't know to be URI-safe (it knows `title`), so without this a cell's
+ * `colspan="2"` failed the link-scheme test and the cell spanned one column.
+ */
+const MESSAGE_NON_URI_ATTRIBUTES = ['colspan', 'rowspan'];
+
 const parserOptions: HTMLReactParserOptions = {
   replace(node) {
     // Out of the app, and without telling the site which message the link was in.
@@ -80,6 +87,7 @@ export function sanitizeMessageHtml(html: string): string {
     ALLOW_ARIA_ATTR: false,
     // DOMPurify's own FORBID_CONTENTS stays in force: a `<style>` or `<script>` goes with what it holds.
     ALLOWED_URI_REGEXP: MESSAGE_LINK_SCHEMES,
+    ADD_URI_SAFE_ATTR: MESSAGE_NON_URI_ATTRIBUTES,
   });
 }
 

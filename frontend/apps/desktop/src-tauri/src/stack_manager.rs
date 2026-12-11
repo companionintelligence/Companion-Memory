@@ -120,6 +120,24 @@ const COMPOSE_FILES: [&str; 3] = [
 ];
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
+/// Where desktop.log goes once it passes [`MAX_LOG_BYTES`]. One older file is
+/// kept, so the launch and update lines just before the cap survive it.
+const PREVIOUS_LOG_NAME: &str = "desktop.log.1";
+
+/// What Docker prints for one image layer while it downloads: `<layer id> <status>`,
+/// as in ` ec4b85b90c55 Downloading 1.381kB`. One pull prints one of these per
+/// layer per tick, tens of thousands of lines for a first start.
+const LAYER_PROGRESS: [&str; 8] = [
+    "Pulling fs layer",
+    "Waiting",
+    "Downloading",
+    "Verifying Checksum",
+    "Download complete",
+    "Extracting",
+    "Pull complete",
+    "Already exists",
+];
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StackStatus {
@@ -936,7 +954,7 @@ fn run_compose_up(paths: &StackPaths, progress: &ProgressHandle) -> Result<(), S
         .wait()
         .map_err(|e| format!("Failed to wait for docker compose up: {e}"))?;
 
-    append_desktop_log(paths, "start", &transcript.join("\n"));
+    append_desktop_log(paths, "start", &transcript_for_log(&transcript));
 
     if !status.success() {
         return Err(describe_compose_failure(&transcript));
@@ -1343,12 +1361,45 @@ pub fn is_user_stopped(paths: &StackPaths) -> bool {
 }
 
 fn describe_output(output: &Output) -> String {
+    let stderr: Vec<String> = String::from_utf8_lossy(&output.stderr).lines().map(str::to_string).collect();
     format!(
         "exit={:?} stdout={} stderr={}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).trim(),
-        String::from_utf8_lossy(&output.stderr).trim()
+        transcript_for_log(&stderr).trim()
     )
+}
+
+/// Whether `line` is one layer's download progress (see [`LAYER_PROGRESS`]).
+fn is_layer_progress(line: &str) -> bool {
+    let Some((id, status)) = line.trim().split_once(' ') else {
+        return false;
+    };
+    id.len() >= 8
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && LAYER_PROGRESS.iter().any(|step| status.trim_start().starts_with(step))
+}
+
+/// A compose transcript as desktop.log keeps it: without the per-layer download
+/// progress, which made up nearly all of the file and pushed the app's own
+/// lines out at the size cap. The lines that say which image is pulled and
+/// which container started or failed stay, as does anything a layer says that
+/// is not progress (an error). A note says how many lines were left out.
+fn transcript_for_log(transcript: &[String]) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut left_out = 0usize;
+    for line in transcript {
+        if is_layer_progress(line) {
+            left_out += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    let mut text = kept.join("\n");
+    if left_out > 0 {
+        text.push_str(&format!("\n({left_out} image layer progress lines not logged)"));
+    }
+    text
 }
 
 pub fn append_desktop_log(paths: &StackPaths, op: &str, message: &str) {
@@ -1367,10 +1418,12 @@ pub fn append_desktop_log_in(logs_dir: &Path, op: &str, message: &str) {
     let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
     let line = format!("[{timestamp}] {op}: {message}\n");
 
-    // Simple size-based rotation — just start over past the cap, no need for
-    // anything fancier at this app's log volume.
+    // Past the cap the file becomes desktop.log.1, replacing the one before,
+    // and a new desktop.log starts. Deleting it lost the launch and update
+    // history support asks for after a bad update. If it can't be moved, it is
+    // deleted as before, so the log never grows without bound.
     if let Ok(meta) = fs::metadata(&log_path) {
-        if meta.len() > MAX_LOG_BYTES {
+        if meta.len() > MAX_LOG_BYTES && fs::rename(&log_path, logs_dir.join(PREVIOUS_LOG_NAME)).is_err() {
             let _ = fs::remove_file(&log_path);
         }
     }
@@ -2179,12 +2232,12 @@ mod tests {
 
     /// desktop.log is append-only for the life of the install, so without the
     /// size cap it is unbounded — and it is written from a `log::` bridge that
-    /// fires on every warning the shell produces. Rotation here is "start
-    /// over", so what matters is that it actually triggers and that the line
-    /// which triggered it survives; losing that one would hide the very event
-    /// that was being logged.
+    /// fires on every warning the shell produces. Past the cap the file moves
+    /// to desktop.log.1 and a new one starts. The rotation has to trigger and
+    /// the line which triggered it has to survive. What came before it has to
+    /// survive too: the launch and update lines support asks for.
     #[test]
-    fn the_desktop_log_starts_over_once_it_passes_its_size_cap() {
+    fn the_desktop_log_moves_aside_once_it_passes_its_size_cap() {
         let dir = tempfile::tempdir().unwrap();
         let logs_dir = dir.path();
         let log_path = logs_dir.join("desktop.log");
@@ -2200,13 +2253,69 @@ mod tests {
         assert_eq!(both.lines().count(), 2);
 
         // Now push it past the cap and write once more.
-        fs::write(&log_path, vec![b'x'; (MAX_LOG_BYTES + 1) as usize]).unwrap();
+        let mut full = both.into_bytes();
+        full.resize((MAX_LOG_BYTES + 1) as usize, b'x');
+        fs::write(&log_path, &full).unwrap();
         append_desktop_log_in(logs_dir, "panic", "something went wrong (main.rs:1)");
 
         let rotated = fs::read_to_string(&log_path).unwrap();
         assert!(rotated.len() < MAX_LOG_BYTES as usize, "the log should have been rotated away");
         assert!(rotated.contains("panic: something went wrong (main.rs:1)"));
-        assert_eq!(rotated.lines().count(), 1, "rotation starts over rather than trimming");
+        assert_eq!(rotated.lines().count(), 1, "the new file starts with the line that rotated it");
+
+        let previous = fs::read_to_string(logs_dir.join(PREVIOUS_LOG_NAME)).unwrap();
+        assert!(previous.contains("launch: v0.1.0 starting"), "the history before the cap is kept");
+        assert_eq!(previous.len(), (MAX_LOG_BYTES + 1) as usize);
+
+        // The next rotation replaces desktop.log.1: one older file, not one per rotation.
+        fs::write(&log_path, vec![b'y'; (MAX_LOG_BYTES + 1) as usize]).unwrap();
+        append_desktop_log_in(logs_dir, "launch", "v0.1.1 starting");
+        let previous = fs::read_to_string(logs_dir.join(PREVIOUS_LOG_NAME)).unwrap();
+        assert!(previous.starts_with('y') && !previous.contains("launch: v0.1.0"));
+        assert_eq!(fs::read_dir(logs_dir).unwrap().count(), 2);
+    }
+
+    /// One image download printed a line per layer per tick: 30,890 lines in one
+    /// `start:` entry on a first start, which pushed everything else out at the
+    /// size cap. What the log keeps of a pull is a line per image and container.
+    #[test]
+    fn a_compose_transcript_is_logged_without_layer_progress() {
+        let transcript: Vec<String> = [
+            " Image ghcr.io/companionintelligence/companion/api:2026.12.1 Pulling ",
+            " ec4b85b90c55 Pulling fs layer ",
+            " 82b4e27b427a Waiting ",
+            " ec4b85b90c55 Downloading 1.381kB",
+            " ec4b85b90c55 Downloading [====>      ]  41.2MB/98MB",
+            " ec4b85b90c55 Verifying Checksum ",
+            " ec4b85b90c55 Download complete ",
+            " ec4b85b90c55 Extracting 32.77kB",
+            " ec4b85b90c55 Pull complete ",
+            " 26452eb91eb3 Already exists ",
+            " 82b4e27b427a failed to register layer: no space left on device",
+            " Image ghcr.io/companionintelligence/companion/api:2026.12.1 Pulled ",
+            " Container ci-server-desktop-database-1 Healthy ",
+            " Container ci-server-desktop-api-1 Started ",
+        ]
+        .iter()
+        .map(|line| line.to_string())
+        .collect();
+
+        assert_eq!(
+            transcript_for_log(&transcript),
+            [
+                " Image ghcr.io/companionintelligence/companion/api:2026.12.1 Pulling ",
+                " 82b4e27b427a failed to register layer: no space left on device",
+                " Image ghcr.io/companionintelligence/companion/api:2026.12.1 Pulled ",
+                " Container ci-server-desktop-database-1 Healthy ",
+                " Container ci-server-desktop-api-1 Started ",
+                "(9 image layer progress lines not logged)",
+            ]
+            .join("\n")
+        );
+
+        // A transcript with no pull in it is logged as it was.
+        let plain = vec![" Container ci-server-desktop-api-1 Running ".to_string()];
+        assert_eq!(transcript_for_log(&plain), plain[0]);
     }
 
     /// What the UI's log pane renders. The tail is the interesting end — a
