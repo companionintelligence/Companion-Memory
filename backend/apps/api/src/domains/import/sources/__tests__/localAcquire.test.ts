@@ -1098,3 +1098,56 @@ describe('a stopped acquire, with another item under the name since', () => {
     expect(await readdir(scratch)).toEqual(['all.mbox']);
   });
 });
+
+/**
+ * The Windows desktop moved uploads/ onto a Docker volume, and a row an
+ * earlier version wrote still names its upload in the old folder. That folder
+ * (`<import.previousWorkDir>/uploads`) is one the importer owned, so it is a
+ * staging area for taking such an upload. The rest of the old folder is not.
+ */
+describe('acquireLocalUnit with import.previousWorkDir set', () => {
+  async function withPreviousWorkDir<T>(dir: string, run: () => Promise<T>): Promise<T> {
+    const previous = config.import.previousWorkDir;
+
+    (config.import as { previousWorkDir: string }).previousWorkDir = dir;
+
+    try {
+      return await withInbox(path.join(dir, 'inbox'), run);
+    } finally {
+      (config.import as { previousWorkDir: string }).previousWorkDir = previous;
+    }
+  }
+
+  it('takes an upload an earlier version staged in the old uploads folder', async () => {
+    const old = await realpath(await tempDir('ci-previous-work-'));
+    const scratch = path.join(await realpath(await tempDir('ci-acquire-')), 'scratch');
+    const source = path.join(old, 'uploads', 'drop-1', 'export.zip');
+
+    await mkdir(path.dirname(source), { recursive: true });
+    await writeFile(source, 'bytes');
+
+    await withPreviousWorkDir(old, async () => {
+      const result = await acquireLocalUnit({ sourcePath: source, scratchDir: scratch, sizeBytes: 5, log });
+
+      expect(await readFile(result.destPath, 'utf8')).toBe('bytes');
+      await expect(stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it("still refuses a row naming the old scratch folder, which holds runs' files", async () => {
+    const old = await realpath(await tempDir('ci-previous-work-'));
+    const scratch = path.join(await realpath(await tempDir('ci-acquire-')), 'scratch');
+    const victim = path.join(old, 'scratch', 'someone', 'run-1', 'export.zip');
+
+    await mkdir(path.dirname(victim), { recursive: true });
+    await writeFile(victim, 'theirs');
+
+    await withPreviousWorkDir(old, async () => {
+      await expect(
+        acquireLocalUnit({ sourcePath: victim, scratchDir: scratch, sizeBytes: 6, log }),
+      ).rejects.toBeInstanceOf(PathOutsideImportRootsError);
+    });
+
+    expect(await readFile(victim, 'utf8')).toBe('theirs');
+  });
+});

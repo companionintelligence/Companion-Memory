@@ -1,4 +1,4 @@
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { Injectable } from '@nestjs/common';
@@ -46,15 +46,21 @@ export class ImportScratchService {
     return path.join(config.import.scratchDir, userId, runId);
   }
 
-  /** Bytes currently held under the run's directory, or 0 when there is none. */
+  /**
+   * Whether the run still has a working folder: its own, or one an earlier
+   * version left in the old scratch folder (see {@link leftBehindDir}).
+   */
   async exists(userId: string, runId: string): Promise<boolean> {
-    try {
-      const info = await stat(this.dirFor(userId, runId));
-
-      return info.isDirectory();
-    } catch {
-      return false;
+    if (await isDirectory(this.dirFor(userId, runId))) {
+      return true;
     }
+
+    return (await this.leftBehindDir(userId, runId)) != null;
+  }
+
+  /** {@link leftBehindRunDir} for this run. */
+  async leftBehindDir(userId: string, runId: string): Promise<string | null> {
+    return leftBehindRunDir(userId, runId, this.dirFor(userId, runId));
   }
 
   /**
@@ -82,4 +88,51 @@ export class ImportScratchService {
       return false;
     }
   }
+}
+
+async function isDirectory(dir: string): Promise<boolean> {
+  try {
+    return (await stat(dir)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A run's folder where an earlier version kept scratch, when it is still there
+ * and the run's own folder (`ownDir`) holds nothing. Null everywhere but the
+ * Windows desktop (`import.previousWorkDir` unset).
+ *
+ * There scratch moved from the import folder on C: onto a Docker volume, and a
+ * step at start moves each run's folder across. One it could not move (no room
+ * on either disk, a copy that failed) stays at
+ * `<previousWorkDir>/scratch/<user>/<run>`, and for an inbox import that can be
+ * the only copy of the export. Nothing reads or writes the files there: this
+ * only lets a run that has them be kept, and be told apart from one whose files
+ * are gone. A link is not a folder here, as in the move.
+ */
+export async function leftBehindRunDir(
+  userId: string,
+  runId: string,
+  ownDir: string,
+): Promise<string | null> {
+  const previous = config.import.previousWorkDir.trim();
+
+  if (previous === '') {
+    return null;
+  }
+
+  const dir = path.join(previous, 'scratch', userId, runId);
+
+  try {
+    if (!(await lstat(dir)).isDirectory() || (await lstat(path.dirname(dir))).isSymbolicLink()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const own = await readdir(ownDir).catch(() => []);
+
+  return own.length === 0 ? dir : null;
 }

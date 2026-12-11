@@ -7,6 +7,8 @@
 // new version's `docker compose up` pulls. It is read from the compose files the release bundles
 // (scripts/sync-compose-resources.cjs writes them into src-tauri/resources/), at the image tag it
 // bundles, with the same three files and the same profile stack_manager.rs starts the stack with.
+// On Windows stack_manager.rs adds a fourth, docker-compose.desktop-windows.yml, whose one image is
+// the api image these three already name (its own test in stack_manager.rs holds it to that).
 // `--scale powersync=0` doesn't stop compose from pulling powersync's image, so that one is listed
 // too.
 //
@@ -19,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-/** The compose files stack_manager.rs passes, in its order (COMPOSE_FILES). */
+/** The compose files stack_manager.rs passes on every platform, in its order (COMPOSE_FILES). */
 export const COMPOSE_FILES = [
   'docker-compose.yml',
   'docker-compose.production.yml',

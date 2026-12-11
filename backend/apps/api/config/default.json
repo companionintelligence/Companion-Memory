@@ -182,6 +182,8 @@
     "maxArchiveEntries": 2000000,
     "maxArchiveBytes": 107374182400,
     "databaseDataDir": "",
+    "hostDiskDir": "",
+    "previousWorkDir": "",
     "retention": {
       "enabled": true,
       "stagingDays": 7,
