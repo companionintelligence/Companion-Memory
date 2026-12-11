@@ -509,6 +509,42 @@ describe('utility tier resolution', () => {
 
     expect(chatMock.mock.calls[0]![0]).toMatchObject({ think: true });
   });
+
+  it('asks a round again in prose with thinking off, so the retry is not the request it repeats', async () => {
+    const service = makeService();
+    const streamOf = (message: Record<string, unknown>) =>
+      Object.assign(
+        (async function* () {
+          yield { model: MODEL, message: { role: 'assistant', ...message }, done: true, done_reason: 'stop' };
+        })(),
+        { abort: jest.fn() },
+      );
+
+    // No tool is registered, so the call Ollama parses out of the first round is dropped and the
+    // round is asked again in prose.
+    chatMock
+      .mockResolvedValueOnce(
+        streamOf({
+          content: '',
+          thinking: 'I should search.',
+          tool_calls: [{ function: { name: 'knowledge_search', arguments: {} } }],
+        }),
+      )
+      .mockResolvedValueOnce(streamOf({ content: 'Here is what I know.' }));
+
+    const stream = await service.chatStream(context, messages, { model: MODEL, enableThinking: true });
+
+    for await (const chunk of stream) {
+      expect(chunk.message.tool_calls).toBeUndefined();
+    }
+
+    expect(chatMock).toHaveBeenCalledTimes(2);
+    expect(chatMock.mock.calls[0]![0]).toMatchObject({ think: true });
+    expect(chatMock.mock.calls[1]![0]).toMatchObject({ think: false });
+    expect(stream.messages).toEqual([
+      { role: 'assistant', content: '<think>I should search.</think>Here is what I know.' },
+    ]);
+  });
 });
 
 /**
