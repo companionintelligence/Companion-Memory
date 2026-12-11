@@ -1,4 +1,4 @@
-import { DataSource } from 'typeorm';
+import { DataSource, type FindOptionsWhere } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import type { LoggerService } from '@ci/common/logging';
@@ -32,8 +32,8 @@ import { AskResolver } from '../AskResolver';
  * row carries `itemsShared` and `answerForm`, the second read from the ask's
  * answer row by `AskAnswerService.formsByAskIds`. That read does not scope by
  * user itself; it trusts the ask ids of rows `listForResponder` already scoped.
- * So this runs the whole path, through the resolver, with a second responder on
- * the same box and the asker looking too, and checks nobody sees anybody else's
+ * So this runs the whole path through the resolver, with a second responder on
+ * the same box and the asker looking too. It checks nobody sees anybody else's
  * rows, counts or forms.
  *
  * Opt-in: set `ASKS_TEST_DATABASE_URL` (or `DATABASE_URL` / `DATABASE_PASSWORD`,
@@ -72,7 +72,6 @@ describeWithDatabase(
     let askService: AskService;
     let answerService: AskAnswerService;
     let auditService: AskAuditService;
-    let expiryService: AskExpiryService;
     let peerAsk: PeerAskService;
     let resolver: AskResolver;
     const executor = { execute: jest.fn() };
@@ -201,12 +200,6 @@ describeWithDatabase(
         dataSource,
         noopLogger,
       );
-      expiryService = new AskExpiryService(
-        dataSource.getRepository(AskEntity),
-        auditService,
-        dataSource,
-        noopLogger,
-      );
 
       const link = await dataSource.getRepository(PeerLinkEntity).findOneByOrFail({ id: linkId });
       peerAsk = new PeerAskService(
@@ -252,8 +245,12 @@ describeWithDatabase(
 
     afterAll(async () => {
       if (dataSource?.isInitialized) {
-        // ON DELETE CASCADE takes the asks, answers, audits, grants and the peer
-        // link with the users.
+        // ci.ask_audit has no foreign key to users or asks (it is built to
+        // outlive both), so its rows go first and by hand. ON DELETE CASCADE
+        // takes the asks, answers, grants and the peer link with the users.
+        await dataSource.query('DELETE FROM ci.ask_audit WHERE responder_user_id = ANY($1)', [
+          [owner, otherResponder],
+        ]);
         await dataSource.query('DELETE FROM ci.asks WHERE peer_link_id = $1', [linkId]);
         await dataSource.query('DELETE FROM ci.users WHERE id = ANY($1)', [[owner, asker, otherResponder]]);
         // Before `destroy()`: the lock is held on a runner from this pool.
@@ -262,7 +259,7 @@ describeWithDatabase(
       }
     });
 
-    it('counts every answer once, only items that crossed as items, and nothing across accounts', async () => {
+    it('counts every answer once, only items that crossed as items and nothing across accounts', async () => {
       // ── The owner's asks from a local account ─────────────────────────────
       // "Do you have any…?" approved over 4 matches: the asker learns "at least one".
       const existence = await localAsk(asker, owner, {
@@ -321,8 +318,17 @@ describeWithDatabase(
       const elsewhere = await localAsk(asker, otherResponder, { queryType: 'content', prompt: 'Any maps?' });
       await approveAndRun(otherResponder, elsewhere, 3);
 
+      // Only this test's ask. The sweep reads overdue asks through the
+      // repository it is given, so one narrowed to that id leaves every other
+      // ask in the database alone. None of them can push it out of a batch.
+      const asks = dataSource.getRepository(AskEntity);
+      const thisAskOnly = Object.create(asks) as typeof asks;
+      thisAskOnly.find = (options) =>
+        asks.find({ ...options, where: { ...(options?.where as FindOptionsWhere<AskEntity>), id: expired } });
       const afterDeadline = new Date(Date.now() + (DEFAULT_ASK_TTL_HOURS * 60 + 1) * 60 * 1000);
-      await expiryService.sweep(afterDeadline);
+      expect(
+        await new AskExpiryService(thisAskOnly, auditService, dataSource, noopLogger).sweep(afterDeadline),
+      ).toBe(1);
 
       // ── The owner's card ──────────────────────────────────────────────────
       const { summaries } = await resolver.askDisclosureSummary(as(owner));
