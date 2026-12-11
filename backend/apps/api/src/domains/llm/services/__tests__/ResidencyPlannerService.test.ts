@@ -554,6 +554,29 @@ describe('load watchdog and cooldown', () => {
   });
 });
 
+describe('ResidencyPlannerService.residentContextTokens', () => {
+  it('answers the window the chat model is loaded at, whatever the GPU counters say', async () => {
+    // The run that stalled: no counters inside the container, the model loaded at 4096.
+    psMock.mockResolvedValue({
+      models: [{ name: 'qwen3.6:27b', size_vram: QWEN_RESIDENT_32K, context_length: 4096 }],
+    });
+    probeMock.mockResolvedValue(null);
+    const { service } = loadService();
+
+    await expect(service.residentContextTokens()).resolves.toBe(4096);
+  });
+
+  it('answers null when the model is not loaded, the planner is off or the backend cannot be asked', async () => {
+    psMock.mockResolvedValue({ models: [] });
+    probeMock.mockResolvedValue(null);
+    await expect(loadService().service.residentContextTokens()).resolves.toBeNull();
+    await expect(loadService({ mode: 'off' }).service.residentContextTokens()).resolves.toBeNull();
+
+    psMock.mockRejectedValue(new Error('ECONNREFUSED'));
+    await expect(loadService().service.residentContextTokens()).resolves.toBeNull();
+  });
+});
+
 describe('ResidencyPlannerService.resolveChatContextTokens', () => {
   const residentChatAndEmbed = {
     models: [
