@@ -172,6 +172,17 @@ describe('SettingsStatus', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent('Saved');
   });
+
+  it('lets an error that quotes an address break anywhere, so it cannot widen the pane', () => {
+    render(
+      <SettingsStatus tone="error">
+        Could not fetch the update feed: error sending request for url
+        (https://dl.ci.computer/memory/v2026.12.5/manifest.json.sig)
+      </SettingsStatus>,
+    );
+
+    expect(screen.getByRole('alert')).toHaveClass('[overflow-wrap:anywhere]');
+  });
 });
 
 describe('SettingsNotice', () => {

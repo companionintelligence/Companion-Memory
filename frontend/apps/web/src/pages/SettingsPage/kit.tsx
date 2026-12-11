@@ -418,12 +418,13 @@ export function SettingsStatus({
           : null;
 
   // The text stays a direct child of the <p>, so the element that holds the message is the
-  // one a ref (to scroll it into view) or a test finds by its text.
+  // one a ref (to scroll it into view) or a test finds by its text. An error that quotes an
+  // address breaks anywhere, as in SettingsNotice, so it can't widen the Settings pane.
   return (
     <p
       role={tone === 'error' ? 'alert' : 'status'}
       className={cn(
-        'relative text-sm leading-5',
+        'relative text-sm leading-5 [overflow-wrap:anywhere]',
         Icon && 'pl-5.5',
         tone === 'success' && SUCCESS_TEXT,
         tone === 'error' && 'text-destructive',
