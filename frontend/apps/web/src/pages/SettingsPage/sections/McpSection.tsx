@@ -449,6 +449,19 @@ function buildServerPayload(
   return body;
 }
 
+/** How often the list reads the status again while a server is still starting. */
+const STARTING_POLL_MS = 3000;
+
+/**
+ * Switched on and neither connected nor failed: the API is starting it or about to. A local
+ * server's first start installs its package and can take a minute or two.
+ */
+function isStarting(server: Pick<McpServerConfig, 'enabled' | 'connectionStatus'>): boolean {
+  return (
+    server.enabled && (server.connectionStatus === 'connecting' || server.connectionStatus === 'disconnected')
+  );
+}
+
 /**
  * A server added from the catalog carries the entry's `catalogSlug`; rows created before the API
  * derived `source: 'catalog'` from it were stored as `user_added`, so accept either signal.
@@ -805,6 +818,37 @@ export function McpSection() {
       fetchCatalog();
     }
   }, [fetchCatalog, needsWebSignIn]);
+
+  // The list read each server's status once, so a server added from the catalog said "Disconnected"
+  // until the page was reloaded, long after it had connected. While any server is starting, read
+  // the list again. Only the rows still starting take the new copy, so a reply that left before the
+  // user switched a server off or approved its tools can't undo that.
+  const anyStarting = servers.some(isStarting);
+
+  useEffect(() => {
+    if (!anyStarting || needsWebSignIn) {
+      return undefined;
+    }
+
+    const refreshStarting = async () => {
+      try {
+        const fresh = await fetchJson<McpServerConfig[]>('/api/mcp/servers', { headers: headers() });
+        const byId = new Map((fresh ?? []).map((server) => [server.id, server]));
+
+        setServers((prev) =>
+          prev.map((server) => (isStarting(server) ? (byId.get(server.id) ?? server) : server)),
+        );
+      } catch {
+        // The next tick tries again. A failed reread must not put the list into its error state.
+      }
+    };
+
+    const timer = setInterval(() => {
+      void refreshStarting();
+    }, STARTING_POLL_MS);
+
+    return () => clearInterval(timer);
+  }, [anyStarting, headers, needsWebSignIn]);
 
   const toggleToolsExpanded = (id: string) => {
     setExpandedTools((prev) => {

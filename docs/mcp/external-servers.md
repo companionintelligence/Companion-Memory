@@ -336,10 +336,11 @@ status columns honest so the settings list never has to live-probe.
 
 | Constant | Value | Why |
 |---|---|---|
-| `CONNECT_TIMEOUT_MS` | 8 s (`:50`) | One hung stdio spawn, or a server that never answers `initialize`, must not hang app boot |
-| `BOOT_SWEEP_TIMEOUT_MS` | 15 s (`:53`) | Total budget for the boot sweep across every enabled config of every user |
-| `INITIAL_BACKOFF_MS` | 2 s (`:45`) | Reconnect backoff doubles: 2 → 4 → 8 … |
-| `MAX_BACKOFF_MS` | 60 s (`:47`) | …capped here |
+| `REMOTE_CONNECT_TIMEOUT_MS` | 8 s (`:54`) | An http server that never answers `initialize` is given up on and retried |
+| `LOCAL_START_TIMEOUT_MS` | 120 s (`:64`) | A stdio start can include `npx` installing the package. Cutting the install short leaves a broken npx cache that fails every later start |
+| `BOOT_SWEEP_TIMEOUT_MS` | 15 s (`:67`) | Total budget for the boot sweep across every enabled config of every user |
+| `INITIAL_BACKOFF_MS` | 2 s (`:49`) | Reconnect backoff doubles: 2 → 4 → 8 … |
+| `MAX_BACKOFF_MS` | 60 s (`:51`) | …capped here |
 
 The boot sweep runs from `McpToolsRegistrationService.onModuleInit`, **after**
 the provider is registered (`services/McpToolsRegistrationService.ts:161-167`).

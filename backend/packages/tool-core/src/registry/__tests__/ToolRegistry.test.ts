@@ -484,6 +484,179 @@ describe('ToolRegistry', () => {
     });
   });
 
+  /**
+   * An MCP server's tools change at runtime. The provider is refreshed each time one connects,
+   * fails or reconnects. The refresh used to drop the provider's tools and then wait for the new
+   * list, so a call the model had just been offered could land in that wait and get TOOL_NOT_FOUND.
+   */
+  describe('refreshing a provider', () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+
+      return { promise, resolve, reject };
+    }
+
+    /** Lets every promise chain that can move on do so. */
+    function flushPromises() {
+      return new Promise((resolve) => setImmediate(resolve));
+    }
+
+    /** A provider whose list is whatever `tools` holds when it is read. */
+    function liveProvider(initial: Record<string, any>) {
+      const provider = fakeProvider(initial);
+      const state = { tools: new Map(Object.entries(initial)) };
+      provider.name = 'mcp';
+      provider.getTool = (name: string) => state.tools.get(name);
+      provider.getAvailableTools = jest.fn(async () => [...state.tools.values()].map((t) => t.schema));
+
+      return { provider, state };
+    }
+
+    it('keeps the tools callable while the new list is read, then swaps it in', async () => {
+      const { registry } = makeRegistry();
+      const recall = fakeTool('mcp.self.recall');
+      const { provider, state } = liveProvider({ 'mcp.self.recall': recall });
+      await registry.registerProvider(provider);
+
+      const read = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => read.promise);
+      const refresh = registry.refreshProvider('mcp');
+
+      // The model was offered the tool before the refresh began; its call lands mid-refresh.
+      expect(registry.hasTool('mcp_self_recall')).toBe(true);
+      const result = await registry.executeTool('mcp_self_recall', context, {});
+      expect(result.success).toBe(true);
+      expect(recall.execute).toHaveBeenCalledTimes(1);
+
+      const search = fakeTool('mcp.self.search');
+      state.tools = new Map([['mcp.self.search', search]]);
+      read.resolve([search.schema]);
+      await refresh;
+
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_search']);
+    });
+
+    // The refresh that fails may be the one after an approval was revoked, so the old list can't
+    // be trusted: offering none of it is the safe side, as before.
+    it("offers none of the provider's tools when the new list can't be read", async () => {
+      const { registry } = makeRegistry();
+      await registry.registerProvider(fakeProvider({ 'memory.recall': fakeTool('memory.recall') }));
+      const { provider } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      provider.getAvailableTools.mockRejectedValueOnce(new Error('connection pool exhausted'));
+      await registry.refreshProvider('mcp');
+
+      expect(registry.getRegisteredToolNames()).toEqual(['memory_recall']);
+
+      await registry.refreshProvider('mcp');
+
+      expect(registry.getRegisteredToolNames()).toEqual(['memory_recall', 'mcp_self_recall']);
+    });
+
+    it('leaves a failed older read to the newer refresh still on its way', async () => {
+      const { registry } = makeRegistry();
+      const { provider } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      const failing = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => failing.promise);
+      const older = registry.refreshProvider('mcp');
+
+      const newerRead = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => newerRead.promise);
+      const newer = registry.refreshProvider('mcp');
+
+      let olderReturned = false;
+      void older.then(() => {
+        olderReturned = true;
+      });
+      failing.reject(new Error('connection pool exhausted'));
+      await flushPromises();
+
+      // The newer read is still out, so the tools stay callable and the older refresh waits for it.
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_recall']);
+      expect(olderReturned).toBe(false);
+
+      const search = fakeTool('mcp.self.search');
+      provider.getTool = (name: string) => (name === 'mcp.self.search' ? search : undefined);
+      newerRead.resolve([search.schema]);
+      await Promise.all([older, newer]);
+
+      expect(olderReturned).toBe(true);
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_search']);
+    });
+
+    // Revoking an approval awaits a refresh and then answers that the tool is revoked. When another
+    // refresh started meanwhile, the revoke's own read is dropped for the newer one, so its await
+    // has to last until that one has put its list in.
+    it('returns from an overtaken refresh only once the newer list is in', async () => {
+      const { registry } = makeRegistry();
+      const { provider, state } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      const revokeRead = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => revokeRead.promise);
+      const revoke = registry.refreshProvider('mcp').then(() => registry.hasTool('mcp_self_recall'));
+
+      const otherRead = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => otherRead.promise);
+      const other = registry.refreshProvider('mcp');
+
+      state.tools = new Map();
+      revokeRead.resolve([]);
+      await flushPromises();
+
+      // The revoke's read is superseded and the newer one is still out: the tool is still there,
+      // so the revoke must not have returned yet.
+      expect(registry.hasTool('mcp_self_recall')).toBe(true);
+
+      otherRead.resolve([]);
+
+      await expect(revoke).resolves.toBe(false);
+      await other;
+    });
+
+    it('drops a list read by an older refresh that finishes after a newer one', async () => {
+      const { registry } = makeRegistry();
+      const { provider, state } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      const stale = deferred<any[]>();
+      provider.getAvailableTools.mockImplementationOnce(() => stale.promise);
+      const older = registry.refreshProvider('mcp');
+
+      const search = fakeTool('mcp.self.search');
+      state.tools = new Map([['mcp.self.search', search]]);
+      await registry.refreshProvider('mcp');
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_search']);
+
+      // The older read comes back last, with the list from before the server changed.
+      state.tools = new Map([['mcp.self.recall', fakeTool('mcp.self.recall')]]);
+      stale.resolve([state.tools.get('mcp.self.recall').schema]);
+      await older;
+
+      expect(registry.getRegisteredToolNames()).toEqual(['mcp_self_search']);
+    });
+
+    it("leaves other providers' tools alone", async () => {
+      const { registry } = makeRegistry();
+      await registry.registerProvider(fakeProvider({ 'memory.recall': fakeTool('memory.recall') }));
+      const { provider, state } = liveProvider({ 'mcp.self.recall': fakeTool('mcp.self.recall') });
+      await registry.registerProvider(provider);
+
+      state.tools = new Map();
+      await registry.refreshProvider('mcp');
+
+      expect(registry.getRegisteredToolNames()).toEqual(['memory_recall']);
+    });
+  });
+
   it('logs an egress warning when an external intent runs, and none when it does not', async () => {
     const logger = makeLogger();
     const registry = new ToolRegistryCore(logger, recordingSink().double, openGate().double);
