@@ -12,7 +12,7 @@ mod update_signature;
 mod updater;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -936,15 +936,30 @@ fn open_memory_window(app: &tauri::AppHandle, url: &tauri::Url) {
         url.clone(),
     );
     let label = redacted_url_log_label(url.as_str());
-    let handle = app.clone();
+    let shown = Arc::new(ShowedAPage::default());
     let built = window_builder(app, &config).and_then(|builder| {
-        builder
-            .on_download(move |webview, event| memory_window_download(&handle, &webview, event))
-            .build()
+        let page_loads = shown.clone();
+        let builder = builder.on_page_load(move |_window, payload| page_loads.page_load(payload.event()));
+
+        #[cfg(target_os = "macos")]
+        let builder = {
+            let handle = app.clone();
+            let shown = shown.clone();
+            builder.on_download(move |webview, event| memory_window_download(&handle, webview.window(), &shown, event))
+        };
+
+        builder.build()
     });
 
     match built {
-        Ok(_) => stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window in Memory {label}")),
+        Ok(window) => {
+            #[cfg(windows)]
+            catch_blank_window_downloads(app, &window, shown, paths.clone());
+            #[cfg(not(windows))]
+            let _ = window;
+
+            stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window in Memory {label}"));
+        }
         Err(e) => {
             stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED new window in Memory {label}: {e}"));
             open_new_window_outside(app, url.as_str());
@@ -952,44 +967,142 @@ fn open_memory_window(app: &tauri::AppHandle, url: &tauri::Url) {
     }
 }
 
-/// A Memory window opened on a file Memory sends as a download (a CSV, say) never shows
-/// a page: WebView2 saves the file and the window stays blank. So a download in a window
-/// that hasn't shown a page is cancelled, its address goes to the browser (where every
-/// file went before Memory windows) and the blank window closes. A download from a page
-/// the window shows goes ahead. With this handler WebView2 shows no download bar, so the
-/// file lands in the Downloads folder without one.
+/// Whether a Memory window has shown a page yet. A Memory window opened on a file Memory
+/// sends as a download (a CSV, say) never does: the webview saves the file and the window
+/// stays blank.
 ///
-/// Runs on the main thread inside WebView2's callback, so the window is closed from
-/// another thread, after the callback has returned.
-fn memory_window_download(
-    app: &tauri::AppHandle,
-    webview: &tauri::Webview,
-    event: tauri::webview::DownloadEvent<'_>,
-) -> bool {
-    let tauri::webview::DownloadEvent::Requested { url, .. } = event else {
-        return true;
-    };
-    if showed_a_page(webview.url().ok().as_ref()) {
-        return true;
+/// Set when a page load starts, which every platform reports only once a navigation has
+/// committed (WebView2's ContentLoading, WKWebView's didCommitNavigation, WebKitGTK's
+/// Committed). A navigation that turned into a download never commits. WebView2 still
+/// reports it as finished, so a finished load alone doesn't count. This is read instead
+/// of the webview's address, which wry's macOS `url()` unwraps and would panic on for a
+/// window that never had one.
+#[derive(Default)]
+struct ShowedAPage(AtomicBool);
+
+impl ShowedAPage {
+    fn page_load(&self, event: tauri::webview::PageLoadEvent) {
+        if event == tauri::webview::PageLoadEvent::Started {
+            self.0.store(true, Ordering::Relaxed);
+        }
     }
 
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// A download that starts in a Memory window that hasn't shown a page: the address the
+/// window was opened on is a download. It is cancelled by the caller, its address goes to
+/// the browser (where every file went before Memory windows) and the blank window closes.
+/// A download from a page the window shows is left to the webview, as in the main window.
+///
+/// Where that download is caught differs by platform:
+/// - Windows: WebView2's own DownloadStarting event ([`catch_blank_window_downloads`]).
+///   Tauri's download handler would hide WebView2's download bar for every download in
+///   the window, so a file saved from a page there would reach Downloads with nothing on
+///   screen.
+/// - macOS: Tauri's download handler ([`memory_window_download`]). WKWebView has no
+///   download bar. A window without a handler doesn't download at all.
+/// - Linux: nowhere. WebKitGTK takes download handlers on the context every window
+///   shares. Tauri's then cancels every download in the app once the window that set it
+///   has closed. A file's Open there leaves a blank window. WebKitGTK saves the file to
+///   Downloads as it does from the main window.
+///
+/// Runs on the main thread inside the webview's callback, so the window is closed from
+/// another thread, after the callback has returned.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn hand_download_to_the_browser(app: &tauri::AppHandle, window: tauri::Window, url: &str) {
     if let Some(paths) = app.try_state::<StackPathsState>().map(|state| state.0.clone()) {
-        let label = redacted_url_log_label(url.as_str());
+        let label = redacted_url_log_label(url);
         stack_manager::append_desktop_log(&paths, "open-url", &format!("download in a new Memory window, sent to the browser {label}"));
     }
-    open_new_window_outside(app, url.as_str());
-    let window = webview.window();
+    open_new_window_outside(app, url);
     std::thread::spawn(move || {
         let _ = window.close();
     });
-
-    false
 }
 
-/// Whether a window whose address is `shown` has shown a page. A new window starts on
-/// about:blank and stays there when what it was sent to turns out to be a download.
-fn showed_a_page(shown: Option<&tauri::Url>) -> bool {
-    shown.is_some_and(|url| url.scheme() != "about")
+/// Tauri's download handler for a Memory window on macOS ([`hand_download_to_the_browser`]).
+/// Returns whether the download goes ahead.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn memory_window_download(
+    app: &tauri::AppHandle,
+    window: tauri::Window,
+    shown: &ShowedAPage,
+    event: tauri::webview::DownloadEvent<'_>,
+) -> bool {
+    match event {
+        tauri::webview::DownloadEvent::Requested { url, .. } if !shown.get() => {
+            hand_download_to_the_browser(app, window, url.as_str());
+            false
+        }
+        _ => true,
+    }
+}
+
+/// WebView2's DownloadStarting event for a Memory window on Windows
+/// ([`hand_download_to_the_browser`]). A download the handler leaves alone keeps WebView2's
+/// own download bar, which Tauri's handler would take away.
+///
+/// Called on the main thread right after the window is built (open_memory_window runs in
+/// the new-window handler), where `with_webview` runs at once. So the handler is in place
+/// before WebView2 can report the response to the window's first navigation.
+#[cfg(windows)]
+fn catch_blank_window_downloads(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    shown: Arc<ShowedAPage>,
+    paths: stack_manager::StackPaths,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
+    use webview2_com::{take_pwstr, DownloadStartingEventHandler};
+    use windows_core::{Interface, PWSTR};
+
+    let handle = app.clone();
+    let target = window.as_ref().window();
+    let log_paths = paths.clone();
+    let reached = window.with_webview(move |platform| {
+        let handler = DownloadStartingEventHandler::create(Box::new(move |_webview, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            if shown.get() {
+                return Ok(());
+            }
+
+            let mut uri = PWSTR::null();
+            // SAFETY: WebView2 COM calls on the main thread, inside WebView2's own callback,
+            // on the args it handed over. take_pwstr frees the string Uri allocated.
+            let url = unsafe {
+                args.DownloadOperation()?.Uri(&mut uri)?;
+                let url = take_pwstr(uri);
+                args.SetCancel(true)?;
+                url
+            };
+            hand_download_to_the_browser(&handle, target.clone(), &url);
+
+            Ok(())
+        }));
+
+        let mut token = 0i64;
+        // SAFETY: WebView2 COM calls on the main thread, where with_webview runs this.
+        let added = unsafe {
+            platform
+                .controller()
+                .CoreWebView2()
+                .and_then(|webview| webview.cast::<ICoreWebView2_4>())
+                .and_then(|webview| webview.add_DownloadStarting(&handler, &mut token))
+        };
+        if let Err(e) = added {
+            stack_manager::append_desktop_log(&log_paths, "open-url", &format!("FAILED to watch a Memory window's downloads: {e}"));
+        }
+    });
+
+    if let Err(e) = reached {
+        stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED to watch a Memory window's downloads: {e}"));
+    }
 }
 
 /// An address [`open_new_window`] sends to the default browser, the way the sign-in
@@ -1405,7 +1518,6 @@ mod tests {
         assert_eq!(target("http://example.com/?next=http://127.0.0.1:8642/"), NewWindowTarget::Browser);
         assert_eq!(target("http://user@127.0.0.1:8642/"), NewWindowTarget::Browser);
         assert_eq!(target("http://user:secret@127.0.0.1:8642/"), NewWindowTarget::Browser);
-
         // Outside links still go to the browser. Other schemes go nowhere.
         assert_eq!(target("https://ci.computer/support"), NewWindowTarget::Browser);
         assert_eq!(target("mailto:someone@example.com"), NewWindowTarget::Refused);
@@ -1426,17 +1538,25 @@ mod tests {
         assert_eq!(memory.port(), Some(stack_manager::GATEWAY_PORT));
     }
 
-    /// A Memory window still on about:blank was sent to a download (a CSV's Open), so
-    /// the download goes to the browser and the window closes. One showing a page keeps
-    /// its downloads.
+    /// A Memory window that hasn't shown a page was sent to a download (a CSV's Open), so
+    /// the download goes to the browser and the window closes. One that has shown a page
+    /// keeps its downloads. A navigation that turned into a download is reported as
+    /// finished by WebView2 but never as started, so only a start counts.
     #[test]
     fn only_a_window_left_blank_hands_its_download_to_the_browser() {
-        assert!(!showed_a_page(Some(&url("about:blank"))));
-        assert!(!showed_a_page(None));
-        assert!(showed_a_page(Some(&url("http://127.0.0.1:8642/memory/places"))));
-        assert!(showed_a_page(Some(&url(
-            "http://127.0.0.1:8642/static/companion/6c3f7378-0000-0000-0000-000000000000?X-Amz-Expires=300"
-        ))));
+        use tauri::webview::PageLoadEvent;
+
+        let shown = ShowedAPage::default();
+        assert!(!shown.get());
+
+        shown.page_load(PageLoadEvent::Finished);
+        assert!(!shown.get());
+
+        shown.page_load(PageLoadEvent::Started);
+        assert!(shown.get());
+
+        shown.page_load(PageLoadEvent::Finished);
+        assert!(shown.get());
     }
 
     /// A Memory window is the main window's config under a label of its own: one that
