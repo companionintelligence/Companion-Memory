@@ -5,6 +5,7 @@ import {
   In,
   IsNull,
   Repository,
+  type EntityManager,
   type FindOptionsWhere,
   type ObjectLiteral,
   type SelectQueryBuilder,
@@ -191,6 +192,51 @@ const CAPTURE_EVENT_SOURCE_TYPE = 'capture';
 interface RemovedItemEvent {
   eventId: string;
   ownerId: string;
+}
+
+/**
+ * Of these events, the ones that are still nothing but a phone capture's, once the purge has locked them
+ * ({@link ContentService.purgeCaptureEvent}). An event is, when all of these hold:
+ *
+ *  - it is the owner's, a capture made it (`source_type`) and it names one of the files the delete took;
+ *  - no content row and no file is still linked to it;
+ *  - nobody has put people, an organizer or a task on it. No link to it was made by hand either. The edges
+ *    `deterministicEdgeMatrix` derives from the rows (a content row's `DOCUMENTS`, the place's
+ *    `LOCATED_AT`) carry `derived_from` and say nothing the rows don't, so they don't count;
+ *  - nothing but a capture delivered it: an import or a connection that ledgered the same event keeps it.
+ */
+async function captureEventsStillTheirOwn(
+  manager: EntityManager,
+  eventIds: string[],
+  ownerId: string,
+  deletedFileIds: string[],
+): Promise<string[]> {
+  const rows: Array<{ event_id: string }> = await manager.query(
+    `SELECT e.event_id
+       FROM ci.events e
+      WHERE e.event_id = ANY($1::uuid[])
+        AND e.user_id = $2
+        AND e.source_type = $3
+        AND e.metadata ->> 'FileId' = ANY($4::text[])
+        AND cardinality(COALESCE(e.participant_entity_ids, '{}')) = 0
+        AND e.organizer_entity_id IS NULL
+        AND e.task_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM ci.content c WHERE c.event_id = e.event_id)
+        AND NOT EXISTS (SELECT 1 FROM ci.files f WHERE f.event_id = e.event_id)
+        AND NOT EXISTS (
+              SELECT 1 FROM ci.relationships r
+               WHERE (r.from_entity_id = e.event_id OR r.to_entity_id = e.event_id)
+                 AND NOT (COALESCE(r.properties, '{}'::jsonb) ? 'derived_from'))
+        AND NOT EXISTS (
+              SELECT 1 FROM ci.record_sources s
+               WHERE s.user_id = e.user_id
+                 AND s.record_table = 'events'
+                 AND s.record_id = e.event_id
+                 AND s.source_type <> $3)`,
+    [eventIds, ownerId, CAPTURE_EVENT_SOURCE_TYPE, deletedFileIds],
+  );
+
+  return rows.map((row) => row.event_id);
 }
 
 @Injectable()
@@ -1738,11 +1784,12 @@ export class ContentService {
    * file's purge never counts the event as a user of the file, and never takes it either. Deleting the
    * photo used to leave that event behind, titled after the photo, with no picture and nothing related.
    *
-   * The event goes only while it is still nothing but that capture's: the owner's, made by a capture
-   * (`source_type`), for one of the files the delete took, and with no content row and no file of its own
-   * still linked to it. A file that was kept because something else uses it keeps its event too. Purged
-   * the way the event's own purge goes ({@link CalendarEventService.purge}), which says so to search and
-   * the timeline.
+   * The event goes only while it is still nothing but that capture's ({@link captureEventsStillTheirOwn}):
+   * the owner's, made by a capture, for one of the files the delete took, with nothing else linked to it,
+   * no people, organizer, task or hand-made link on it. No import or connection delivered it. A file
+   * that was kept because something else uses it keeps its event too. Purged the way the event's own purge
+   * goes ({@link CalendarEventService.purge}), which says so to search and the timeline. It is decided inside
+   * that purge once the event is locked, so nothing can be linked to it between the check and the delete.
    *
    * After the commit, on its own: the item and its file are gone whatever happens here, so a failure is
    * logged and the delete still answers `true`, leaving the event as it was before this existed.
@@ -1753,23 +1800,10 @@ export class ContentService {
     }
 
     try {
-      const captureEvents: Array<{ event_id: string }> = await this.eventRepository.manager.query(
-        `SELECT e.event_id
-           FROM ci.events e
-          WHERE e.event_id = $1
-            AND e.user_id = $2
-            AND e.source_type = $3
-            AND e.metadata ->> 'FileId' = ANY($4::text[])
-            AND NOT EXISTS (SELECT 1 FROM ci.content c WHERE c.event_id = e.event_id)
-            AND NOT EXISTS (SELECT 1 FROM ci.files f WHERE f.event_id = e.event_id)`,
-        [itemEvent.eventId, itemEvent.ownerId, CAPTURE_EVENT_SOURCE_TYPE, deletedFileIds],
-      );
-
-      if (captureEvents.length === 0) {
-        return;
-      }
-
-      await this.calendarEvents.purge({ userId: itemEvent.ownerId }, [itemEvent.eventId]);
+      await this.calendarEvents.purge({ userId: itemEvent.ownerId }, [itemEvent.eventId], {
+        onlyIf: (manager, eventIds) =>
+          captureEventsStillTheirOwn(manager, eventIds, itemEvent.ownerId, deletedFileIds),
+      });
     } catch (error) {
       this.logger.warn(
         `Deleted a captured item but could not purge the event its capture made (${itemEvent.eventId}); it stays: ${error instanceof Error ? error.message : String(error)}`,

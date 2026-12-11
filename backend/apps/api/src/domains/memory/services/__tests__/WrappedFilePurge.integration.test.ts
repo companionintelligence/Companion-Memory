@@ -8,7 +8,6 @@ import { FileRemovedEvent } from '@ci/domains/files/events';
 import { ContentRemovedEvent, EventRemovedEvent } from '@ci/domains/memory/events';
 import { UserEntity } from '@ci/domains/user';
 
-
 import { createSyntheticTestUser } from '../../../__tests__/support/applianceUser';
 import { databaseAvailability, dataSourceConnection } from '../../../__tests__/support/databaseConnection';
 import { acquireSchemaWriteLock, type SchemaLock } from '../../../__tests__/support/schemaLock';
@@ -394,6 +393,15 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
     );
   }
 
+  /** An edge the way `deterministicEdgeMatrix` derives one from the rows: it says where it came from. */
+  async function derivedEdge(from: string, to: string, type: string, derivedFrom: string): Promise<void> {
+    await dataSource.query(
+      `INSERT INTO ci.relationships (from_entity_id, to_entity_id, relationship_type, owner_user_id, properties)
+       VALUES ($1, $2, $3, $4, jsonb_build_object('derived_from', $5::text, 'layer', 'L0'))`,
+      [from, to, type, ownerId, derivedFrom],
+    );
+  }
+
   /**
    * A `ci.files` row. `bucket` and `key` are both null for a file that came from a source with an
    * `external_id`: its bytes were never stored here.
@@ -676,6 +684,8 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
   const nodeExists = (id: string) => exists('SELECT count(*) FROM ci.entities WHERE entity_id = $1', id);
   const contentExists = (id: string) => exists('SELECT count(*) FROM ci.content WHERE id = $1', id);
   const eventExists = (id: string) => exists('SELECT count(*) FROM ci.events WHERE event_id = $1', id);
+  const edgeExists = (id: string) =>
+    exists('SELECT count(*) FROM ci.relationships WHERE from_entity_id = $1 OR to_entity_id = $1', id);
 
   /** The ids a purge announced, by event name. */
   const announced = (name: string): string[] =>
@@ -1172,7 +1182,11 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
      * The `media` event `CaptureContentListener` makes for a capture, built by its own builder. It names the
      * file only through `metadata.FileId`; `ci.files.event_id` stays empty, as it does for a real capture.
      */
-    async function captureEvent(photo: Photo, filename: string, hash: string): Promise<string> {
+    async function captureEvent(
+      photo: Pick<Photo, 'fileId'>,
+      filename: string,
+      hash: string,
+    ): Promise<string> {
       const input = captureEventInput(
         { id: photo.fileId, filename, contentType: 'image/jpeg', hash } as never,
         { at: DINNER_AT, source: 'Device' },
@@ -1257,11 +1271,129 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
       expect(await eventExists(eventId)).toBe(true);
       expect(await fileExists(photo.fileId)).toBe(true);
     });
+
+    it('keeps the capture event when someone linked it to a person by hand', async () => {
+      const photo = await storedPhoto('IMG_with_a_friend.jpg');
+      const eventId = await captureEvent(photo, 'IMG_with_a_friend.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+      const friend = await node('Person', 'A friend');
+
+      // What the person page's "Add relationship" writes: an edge with no `derived_from`.
+      await edge(friend, eventId, 'ATTENDED');
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+      expect(await edgeExists(eventId)).toBe(true);
+      expect(announced(EventRemovedEvent)).toEqual([]);
+    });
+
+    it('still purges the capture event when the only links to it are ones the graph derived', async () => {
+      const photo = await storedPhoto('IMG_geotagged.jpg');
+      const eventId = await captureEvent(photo, 'IMG_geotagged.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+      const place = await node('Location', 'Where it was taken');
+
+      await derivedEdge(content, eventId, 'DOCUMENTS', 'content.event_id');
+      await derivedEdge(eventId, place, 'LOCATED_AT', 'events.location_entity_id');
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await eventExists(eventId)).toBe(false);
+      expect(await edgeExists(eventId)).toBe(false);
+      // The place is a record in its own right and stays.
+      expect(await nodeExists(place)).toBe(true);
+    });
+
+    it('keeps the capture event when people are on it', async () => {
+      const photo = await storedPhoto('IMG_at_the_table.jpg');
+      const eventId = await captureEvent(photo, 'IMG_at_the_table.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+      const friend = await node('Person', 'Someone at the table');
+
+      await dataSource.query(
+        'UPDATE ci.events SET participant_entity_ids = ARRAY[$2::uuid] WHERE event_id = $1',
+        [eventId, friend],
+      );
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+    });
+
+    it('keeps the capture event when an import delivered the same event too', async () => {
+      const photo = await storedPhoto('IMG_also_imported.jpg');
+      const eventId = await captureEvent(photo, 'IMG_also_imported.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+
+      await dataSource.query(
+        `INSERT INTO ci.record_sources (user_id, record_table, record_id, source_type, source_system, source_id)
+         VALUES ($1, 'events', $2, 'import', 'file', $3)`,
+        [ownerId, eventId, `sha256:${uuidv4()}`],
+      );
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+    });
+
+    it('never purges another account’s event, even one the deleted item hung off', async () => {
+      const stranger = { userId: strangerId } as UserServiceContext;
+      const theirs = await fileRow('IMG_theirs.jpg', strangerId);
+      // The owner's capture event, naming the stranger's file, with the stranger's item hanging off it.
+      const eventId = await captureEvent({ fileId: theirs.id }, 'IMG_theirs.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(theirs.id, 'file', { forUser: strangerId, eventId });
+
+      await expect(contents.remove(stranger, content)).resolves.toBe(true);
+
+      expect(await fileExists(theirs.id)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+      expect(announced(EventRemovedEvent)).toEqual([]);
+    });
   });
 
   // ── an event: its photos go with it ───────────────────────────────────────
 
   describe('purging an event', () => {
+    it('purges only the events its guard answers, decided while they are locked', async () => {
+      const kept = await event('Kept by the guard');
+      const gone = await event('Let go by the guard');
+      const [theirs] = await calendar.create({ userId: strangerId } as UserServiceContext, {
+        title: 'Someone else’s',
+        start_time: DINNER_AT,
+      });
+      const asked: string[][] = [];
+      let keyShare: string | undefined;
+
+      const purged = await calendar.purge(owner, [kept, gone, theirs.id], {
+        onlyIf: async (_manager, ids) => {
+          asked.push(sorted(ids));
+          // What a row that names the event with a foreign key needs, from another connection: refused
+          // while the purge holds its lock, so nothing can be linked to the event after this answers.
+          keyShare = await dataSource
+            .query('SELECT event_id FROM ci.events WHERE event_id = $1 FOR KEY SHARE NOWAIT', [gone])
+            .then(
+              () => 'granted',
+              (error: Error) => error.message,
+            );
+
+          return ids.filter((id) => id === gone);
+        },
+      });
+
+      // Only the caller's own events reach the guard.
+      expect(asked).toEqual([sorted([kept, gone])]);
+      expect(keyShare).toMatch(/could not obtain lock/);
+      expect(purged.eventIds).toEqual([gone]);
+      expect(await eventExists(gone)).toBe(false);
+      expect(await eventExists(kept)).toBe(true);
+      expect(await eventExists(theirs.id)).toBe(true);
+      expect(announced(EventRemovedEvent)).toEqual([gone]);
+    });
+
     it('removes the files its content wraps, with everything that points at them, and leaves another event’s photo alone', async () => {
       const trip = await event('Trip');
       const other = await event('Dinner');

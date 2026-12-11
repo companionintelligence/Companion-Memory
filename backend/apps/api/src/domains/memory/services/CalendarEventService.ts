@@ -58,7 +58,7 @@ import { CreateEventDto, UpdateEventDto, SearchEventDto, type SourceAssertedFiel
 
 import { CtiAggregate, detailChanged } from './CtiAggregate';
 import { resolveEventLocationReopener } from './eventLocationReopener';
-import { type PurgedEventAggregates, purgeEventAggregates } from './eventPurge';
+import { type EventPurgeGuard, type PurgedEventAggregates, purgeEventAggregates } from './eventPurge';
 import { resolveEventStatusReopener } from './eventStatusReopener';
 import { resolveEventTimeReopener } from './eventTimeReopener';
 import { STORED_OBJECTS, StoredObjectsDeletedError, type StoredObjects } from './filePurge';
@@ -2934,6 +2934,10 @@ export class CalendarEventService {
    * re-serialise the days the events were on, and the ids that were not the
    * caller's, or no longer exist, are simply left out of the result.
    *
+   * `options.onlyIf` narrows the purge to the events that may still go, decided
+   * inside the transaction once they are locked ({@link EventPurgeGuard}). The
+   * ones it leaves out stay as they were and are left out of the result too.
+   *
    * @throws {StoredObjectsDeletedError} if the stored files were deleted and the rows
    *   then could not be. The events named in it are still there, and purging them
    *   again finishes the job. Anything that failed before that left everything as it was.
@@ -2943,6 +2947,7 @@ export class CalendarEventService {
   async purge(
     context: UserServiceContext,
     ids: string[],
+    options: { onlyIf?: EventPurgeGuard } = {},
   ): Promise<{ eventIds: string[]; contentIds: string[]; files: WrappedFilesPurged }> {
     const requested = Array.from(new Set(ids));
 
@@ -2957,12 +2962,18 @@ export class CalendarEventService {
 
     try {
       purged = await this.eventRepository.manager.transaction((manager) =>
-        purgeEventAggregates(manager, context.userId, requested, {
-          objects: this.storedObjects,
-          onObjectsDeleted: (named) => {
-            objectsGoneFor = named;
+        purgeEventAggregates(
+          manager,
+          context.userId,
+          requested,
+          {
+            objects: this.storedObjects,
+            onObjectsDeleted: (named) => {
+              objectsGoneFor = named;
+            },
           },
-        }),
+          options.onlyIf,
+        ),
       );
     } catch (error) {
       throw objectsGoneFor.length > 0 ? new StoredObjectsDeletedError(objectsGoneFor, error) : error;
