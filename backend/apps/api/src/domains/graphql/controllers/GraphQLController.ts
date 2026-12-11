@@ -1,4 +1,5 @@
-import { Controller, Get, Header } from '@nestjs/common';
+import { Controller, Get, Res } from '@nestjs/common';
+import type { Response } from 'express';
 
 import { FeatureService } from '@ci/common/feature';
 import { RouteSwitchedOffException } from '@ci/common/filters';
@@ -19,13 +20,18 @@ export class GraphQLController {
    * would break the "open in a new tab" it exists for. Off in production by
    * default (`config/production.json`); a 404 there, like every other
    * flag-dark route.
+   *
+   * The content type is set here and not with `@Header`, which Nest applies before the handler
+   * runs. A switched-off answer would then start out as HTML. Nest logs a warning when it turns
+   * that into the JSON 404, which an address with no route gets without one.
    */
   @Get('graphiql')
-  @Header('Content-Type', 'text/html; charset=utf-8')
-  async graphiql(): Promise<string> {
+  async graphiql(@Res({ passthrough: true }) res: Response): Promise<string> {
     if (!(await this.features.isFeatureEnabled('graphql.ide'))) {
       throw new RouteSwitchedOffException();
     }
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
 
     return GRAPHIQL_HTML;
   }
