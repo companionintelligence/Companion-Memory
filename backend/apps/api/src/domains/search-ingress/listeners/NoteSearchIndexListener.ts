@@ -17,6 +17,8 @@ import { EmbeddingService } from '@ci/domains/search-ingress/services/EmbeddingS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 @Injectable()
 export class NoteSearchIndexListener {
   constructor(
@@ -29,7 +31,7 @@ export class NoteSearchIndexListener {
     this.logger.setContext(NoteSearchIndexListener.name);
   }
 
-  @OnEvent(NoteCreatedEvent, { queue: 'search-index' })
+  @OnEvent(NoteCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexNote(payload: NoteCreatedPayload) {
     this.logger.log('Adding new note to search index', {
       noteId: payload.noteId,
@@ -38,7 +40,7 @@ export class NoteSearchIndexListener {
     await this.upsertNote(payload.noteId);
   }
 
-  @OnEvent(NoteUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(NoteUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateNote(payload: NoteUpdatedPayload) {
     this.logger.log('Updating note in search index', {
       noteId: payload.noteId,
@@ -47,7 +49,7 @@ export class NoteSearchIndexListener {
     await this.upsertNote(payload.noteId);
   }
 
-  @OnEvent(NoteRemovedEvent, { queue: 'search-index' })
+  @OnEvent(NoteRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexNote(payload: NoteRemovedPayload) {
     this.logger.log('Removing note in search index', {
       noteId: payload.noteId,

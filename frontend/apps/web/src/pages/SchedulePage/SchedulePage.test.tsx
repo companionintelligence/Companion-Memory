@@ -445,6 +445,41 @@ describe('SchedulePage — what the footer is allowed to claim', () => {
     expect(screen.getByText(/Couldn't reach the rhythm forecast/)).toBeInTheDocument();
     expect(screen.queryByText(/HBPE rhythm forecast is off/)).not.toBeInTheDocument();
   });
+
+  /**
+   * `generatedAt` is null while the schedule read is still on its way, not only
+   * after it failed. Every load flashed the failure line, and a slow forecast
+   * showed it for the whole wait, seconds before anything had failed.
+   */
+  it('says the forecast is loading, not unreachable, until the schedule read answers', () => {
+    setSchedule({ generatedAt: null, rhythm: [], loading: true, fetching: true });
+
+    renderWithProviders(<SchedulePage />);
+
+    expect(screen.getByText('Loading the rhythm forecast…')).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't reach the rhythm forecast/)).not.toBeInTheDocument();
+  });
+
+  it('waits for the occupancy forecast too, since it can date the layer on its own', () => {
+    h.forecast = [{ data: null, loading: true, stalled: false }, { refetch: vi.fn() }];
+    setSchedule({ generatedAt: null, rhythm: [] });
+
+    renderWithProviders(<SchedulePage />);
+
+    expect(screen.getByText('Loading the rhythm forecast…')).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't reach the rhythm forecast/)).not.toBeInTheDocument();
+  });
+
+  it('keeps saying the forecast failed while a poll re-reads a week it failed for', () => {
+    // A poll keeps the last answer on screen (`fetching` stays false), so the
+    // footer must not blink to "loading" every 30 seconds.
+    setSchedule({ generatedAt: null, rhythm: [], loading: true, fetching: false });
+
+    renderWithProviders(<SchedulePage />);
+
+    expect(screen.getByText(/Couldn't reach the rhythm forecast/)).toBeInTheDocument();
+    expect(screen.queryByText('Loading the rhythm forecast…')).not.toBeInTheDocument();
+  });
 });
 
 /** Open the slot drawer and click the one possibility on the rail. */
@@ -1056,6 +1091,21 @@ describe('SchedulePage — dragging a planned block moves its task too', () => {
     expect(screen.queryByText(/Recurring occurrences can't be moved yet/)).not.toBeInTheDocument();
     expect(h.reschedule).not.toHaveBeenCalled();
     expect(placeOnDay).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The first chip of a repeating event is the stored row the whole series
+   * hangs on, not an expanded occurrence, so it carries no `seriesMasterId`.
+   * Moving it rewrote the series' start and every later occurrence followed.
+   */
+  it('refuses to move the stored first occurrence of a repeating event', async () => {
+    setSchedule({ events: [event({ isRecurring: true })] });
+
+    renderWithProviders(<SchedulePage />);
+    fireEvent.click(screen.getByText('stub-move'));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Recurring occurrences can't be moved yet."));
+    expect(h.reschedule).not.toHaveBeenCalled();
   });
 });
 

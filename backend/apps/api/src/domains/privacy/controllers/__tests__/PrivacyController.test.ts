@@ -35,6 +35,7 @@ const RESULT: AccountDeletionResult = {
   totalDeleted: 4,
   deletedObjects: 2,
   userDeleted: true,
+  purgeError: null,
   auditId: 'audit-1',
 };
 
@@ -56,6 +57,7 @@ describe('PrivacyController.deleteMyAccount', () => {
     expect(response).toEqual({
       status: 'deleted',
       userDeleted: true,
+      purgeError: null,
       totalDeleted: 4,
       deletedCounts: { 'ci.communications': 3, 'ci.users': 1 },
       detachedCounts: { 'ci.ask_audit': 1 },
@@ -96,6 +98,33 @@ describe('PrivacyController.deleteMyAccount', () => {
     });
 
     expect(response).toMatchObject({ status: 'deleting', userDeleted: false, auditId: 'audit-1' });
+  });
+
+  it('says why the purge stopped, and what it removed before that', async () => {
+    const error =
+      'update or delete on table "events" violates foreign key constraint "l1_event_cluster_event_id_fkey"';
+    const { controller } = makeController({
+      ...RESULT,
+      status: 'deleting',
+      deletedCounts: { 'ci.notes': 3 },
+      detachedCounts: {},
+      totalDeleted: 3,
+      deletedObjects: 8,
+      userDeleted: false,
+      purgeError: error,
+    });
+
+    const response = await controller.deleteMyAccount({ userId: 'user-1' } as never, OWNER_REQUEST, {
+      confirmEmail: 'owner@example.com',
+    });
+
+    expect(response).toMatchObject({
+      status: 'deleting',
+      userDeleted: false,
+      purgeError: error,
+      totalDeleted: 3,
+      deletedObjects: 8,
+    });
   });
 
   it('passes a failed delete through untouched', async () => {

@@ -163,7 +163,7 @@ vi.mock('@/api', async (importOriginal) => {
 vi.mock('./useThreadListService', () => ({
   useThreadListService: () => [
     { threads: h.threads, loading: false, error: null },
-    { refetch: vi.fn(), delete: h.deleteThread },
+    { refetch: vi.fn(), delete: h.deleteThread, awaitTitle: vi.fn() },
   ],
 }));
 

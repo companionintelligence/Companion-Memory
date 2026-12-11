@@ -29,7 +29,7 @@ import { ChatMessage } from './ChatMessage';
 import { ConversationExport } from './ConversationExport';
 import type { ExportMessage } from './conversationExportFormat';
 import { GroundingSources, parseGrounding } from './GroundingSources';
-import { streamingMarkdownRenderer } from './streamingRenderer';
+import { streamingMarkdownRenderer, writeStreamingMarkdown } from './streamingRenderer';
 import { useConditionalAutoscroll } from './useConditionalAutoscroll';
 import { Channel, type Decoded, createStreamProcessor } from './utils';
 
@@ -321,7 +321,7 @@ export function Chat({
           accumulatedTextRef.current += payload;
         }
 
-        smd.parser_write(parser, payload);
+        writeStreamingMarkdown(parser, payload);
         if (chunk.channel === Channel.TEXT) {
           exportAnswerRef.current += payload;
         }

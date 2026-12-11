@@ -712,7 +712,7 @@ fn pull_model(port: u16, model: &str) -> Result<(), String> {
 /// ends without it (Ollama stopped, the connection dropped) or that carries an
 /// `{"error":…}` line is a failed pull. Both used to read as finished: an error
 /// line has no `status`, so it was skipped as progress noise.
-pub fn pull_model_reporting(port: u16, model: &str, mut on_progress: impl FnMut(PullProgress)) -> Result<(), String> {
+pub fn pull_model_reporting(port: u16, model: &str, on_progress: impl FnMut(PullProgress)) -> Result<(), String> {
     // No proxy: this is the host's own Ollama on loopback (see is_running_on).
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(60 * 60))
@@ -737,9 +737,19 @@ pub fn pull_model_reporting(port: u16, model: &str, mut on_progress: impl FnMut(
         return Err(format!("Pull of {model} failed: HTTP {status}{said}"));
     }
 
+    read_pull_progress(model, std::io::BufReader::new(response), on_progress)
+}
+
+/// Reads `/api/pull`'s stream of JSON lines, however it arrives: straight from
+/// Ollama, or through the api container (containers_ollama::pull_reporting).
+/// See pull_model_reporting for what counts as finished.
+pub(super) fn read_pull_progress(
+    model: &str,
+    mut reader: impl BufRead,
+    mut on_progress: impl FnMut(PullProgress),
+) -> Result<(), String> {
     let mut layers: std::collections::HashMap<String, (u64, u64)> = std::collections::HashMap::new();
     let mut finished = false;
-    let mut reader = std::io::BufReader::new(response);
     let mut line = String::new();
     loop {
         line.clear();
@@ -852,7 +862,7 @@ impl TagsModel {
 
 /// The models an Ollama runs locally, in the order `/api/tags` lists them.
 /// Cloud models are left out; see TagsModel::is_local.
-fn served_model_names(port: u16) -> Result<Vec<String>, String> {
+pub(super) fn served_model_names(port: u16) -> Result<Vec<String>, String> {
     // No proxy, for the same reason as pull_model_reporting.
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -866,7 +876,15 @@ fn served_model_names(port: u16) -> Result<Vec<String>, String> {
     if !response.status().is_success() {
         return Err(format!("Listing models failed: HTTP {}", response.status()));
     }
-    let tags: TagsResponse = response.json().map_err(|e| format!("Unreadable model list: {e}"))?;
+    let body = response.text().map_err(|e| format!("Unreadable model list: {e}"))?;
+
+    parse_tags(&body)
+}
+
+/// The local models in an `/api/tags` answer, in its order. Cloud models are
+/// left out; see TagsModel::is_local.
+pub(super) fn parse_tags(body: &str) -> Result<Vec<String>, String> {
+    let tags: TagsResponse = serde_json::from_str(body).map_err(|e| format!("Unreadable model list: {e}"))?;
 
     Ok(tags.models.into_iter().filter(TagsModel::is_local).map(|model| model.name).collect())
 }
@@ -874,7 +892,7 @@ fn served_model_names(port: u16) -> Result<Vec<String>, String> {
 /// Ollama reads a bare name as its `:latest` tag. Compares with the suffix
 /// stripped, like the api's sameBaseModel (servedModels.ts), so a registry
 /// host with a port (`localhost:5000/model`) is not mistaken for a tag.
-fn same_model(served: &str, wanted: &str) -> bool {
+pub(super) fn same_model(served: &str, wanted: &str) -> bool {
     let base = |name: &str| name.strip_suffix(":latest").unwrap_or(name).to_string();
 
     base(served) == base(wanted)
@@ -902,7 +920,7 @@ fn is_chat_model_name(name: &str) -> bool {
 /// The default wins wherever it sits in the list. `/api/tags` lists the most
 /// recently pulled model first, which on a machine that also runs large models
 /// is often one far too slow for background work.
-fn choose_host_chat_model(served: &[String]) -> Option<String> {
+pub(super) fn choose_host_chat_model(served: &[String]) -> Option<String> {
     if served.iter().any(|name| same_model(name, DEFAULT_CHAT_MODEL)) {
         return None;
     }
@@ -915,17 +933,12 @@ fn choose_host_chat_model(served: &[String]) -> Option<String> {
 }
 
 /// The models of RECOMMENDED_MODELS that `served` lacks, in that order.
-fn missing_recommended_models(served: &[String]) -> Vec<String> {
+pub(super) fn missing_recommended_models(served: &[String]) -> Vec<String> {
     RECOMMENDED_MODELS
         .iter()
         .filter(|wanted| !served.iter().any(|name| same_model(name, wanted)))
         .map(|wanted| wanted.to_string())
         .collect()
-}
-
-/// The recommended models a user's own Ollama on `port` does not have.
-pub fn host_ollama_missing_models(port: u16) -> Result<Vec<String>, String> {
-    served_model_names(port).map(|served| missing_recommended_models(&served))
 }
 
 /// What to write as the chat model when reusing the user's own Ollama.
@@ -938,34 +951,40 @@ pub fn host_ollama_missing_models(port: u16) -> Result<Vec<String>, String> {
 /// model. The embedding model search needs is logged the same way and has no
 /// substitute: the index is built with it.
 pub fn host_ollama_chat_model(port: u16) -> Option<String> {
-    let served = match served_model_names(port) {
-        Ok(served) => served,
+    match served_model_names(port) {
+        Ok(served) => chat_model_for(&served, "Your Ollama"),
         Err(e) => {
             log::warn!("Could not ask your Ollama which models it has ({e}); asking it for {DEFAULT_CHAT_MODEL}.");
-            return None;
+            None
         }
-    };
+    }
+}
 
+/// host_ollama_chat_model's choice from a list already read, with its log
+/// lines. `ollama` names the Ollama the list came from, as a sentence's
+/// subject: "Your Ollama", or on Windows the one Memory's containers reach
+/// (containers_ollama), which need not be the one on this computer.
+pub(super) fn chat_model_for(served: &[String], ollama: &str) -> Option<String> {
     if !served.iter().any(|name| same_model(name, DEFAULT_EMBED_MODEL)) {
         log::warn!(
-            "Your Ollama does not have {DEFAULT_EMBED_MODEL}, which search needs. \
+            "{ollama} does not have {DEFAULT_EMBED_MODEL}, which search needs. \
              Download it with \"Download recommended model\" in Settings > Model, \
              or run `ollama pull {DEFAULT_EMBED_MODEL}`."
         );
     }
 
-    let chosen = choose_host_chat_model(&served);
+    let chosen = choose_host_chat_model(served);
     match &chosen {
         None if served.iter().any(|name| same_model(name, DEFAULT_CHAT_MODEL)) => log::info!(
-            "Your Ollama has {DEFAULT_CHAT_MODEL}, the recommended model; chat and background work use it."
+            "{ollama} has {DEFAULT_CHAT_MODEL}, the recommended model; chat and background work use it."
         ),
         Some(model) => log::warn!(
-            "Your Ollama does not have {DEFAULT_CHAT_MODEL}; chat and background work will use {model}, \
+            "{ollama} does not have {DEFAULT_CHAT_MODEL}; chat and background work will use {model}, \
              the first local chat model it lists. Download the recommended model with \
              \"Download recommended model\" in Settings > Model, or run `ollama pull {DEFAULT_CHAT_MODEL}`."
         ),
         None => log::warn!(
-            "Your Ollama has no local chat model; background work will fail until it has one. \
+            "{ollama} has no local chat model; background work will fail until it has one. \
              Download the recommended model with \"Download recommended model\" in Settings > Model, \
              or run `ollama pull {DEFAULT_CHAT_MODEL}`."
         ),

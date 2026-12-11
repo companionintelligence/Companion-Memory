@@ -1399,6 +1399,10 @@ describe('PipelineRunService.replayDeadLetters against a de-duplicating queue', 
       return false;
     }
 
+    async liveSingletonKeys(): Promise<Set<string>> {
+      return new Set();
+    }
+
     async touchJob(): Promise<boolean> {
       return false;
     }
@@ -1564,6 +1568,10 @@ describe('PipelineRunService replay of an event with several listener queues', (
 
     async hasLiveJobForUser(): Promise<boolean> {
       return false;
+    }
+
+    async liveSingletonKeys(): Promise<Set<string>> {
+      return new Set();
     }
 
     async touchJob(): Promise<boolean> {

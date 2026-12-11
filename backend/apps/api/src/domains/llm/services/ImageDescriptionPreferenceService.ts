@@ -2,12 +2,34 @@ import { Injectable, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 
 import { type UserServiceContext } from '@ci/common/context';
+import config from '@ci/configuration';
 import { EventService } from '@ci/domains/events';
 import { ImageDescriptionBackfillRequestEvent } from '@ci/domains/files';
 import { PersonService, UserContextService, ensureSelfEntityId } from '@ci/domains/memory';
 
 import { ChatModelPreferenceService } from './ChatModelPreferenceService';
 import { OllamaService } from './OllamaService';
+
+/**
+ * The model server could not say which model vision work runs on or whether it
+ * sees images, so the setting's automatic default is unknown. Background vision
+ * work still fails with it, as before; {@link ImageDescriptionPreferenceService.readForSettings}
+ * answers with the person's own choice instead.
+ */
+export class VisionModelUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super('Could not reach the model server to resolve the vision model', { cause });
+    this.name = 'VisionModelUnavailableError';
+  }
+}
+
+/** What Settings > Model shows for "Describe images". */
+export interface ImageDescriptionSetting {
+  /** `null` when the model server is down and the person never chose for their model. */
+  enabled: boolean | null;
+  /** The model server could not be reached, so `enabled` is only what the person chose. */
+  modelUnavailable: boolean;
+}
 
 /**
  * Settings → Model "Describe images".
@@ -96,6 +118,31 @@ export class ImageDescriptionPreferenceService {
   }
 
   /**
+   * The setting as Settings > Model shows it.
+   *
+   * Reading it asks the model server which model vision work runs on. With the
+   * server down that read failed, the endpoint answered 500 and the page showed
+   * "Could not load image-description setting." under a switch that read off.
+   * Now the page gets the person's own choice for the chat model they picked
+   * (or the appliance default) marked `modelUnavailable`. When they never chose,
+   * `enabled` is `null`. Any other failure still throws.
+   */
+  async readForSettings(userId: string): Promise<ImageDescriptionSetting> {
+    try {
+      return { enabled: await this.isEnabled(userId), modelUnavailable: false };
+    } catch (err) {
+      if (!(err instanceof VisionModelUnavailableError)) {
+        throw err;
+      }
+    }
+
+    const model = (await this.chatModelPreference?.getChatModel(userId)) ?? config.llm.chatModel;
+    const override = model ? (await this.readOverrides(userId))[model] : undefined;
+
+    return { enabled: typeof override === 'boolean' ? override : null, modelUnavailable: true };
+  }
+
+  /**
    * Sets (or clears, passing `enabled: null`) the explicit override for
    * whichever model {@link OllamaService.resolveVisionModel} currently
    * resolves to. Firing the one-time backfill on a false→true transition is
@@ -151,15 +198,34 @@ export class ImageDescriptionPreferenceService {
       return false;
     }
 
-    const context = { userId } as UserServiceContext;
-    const [self, { model, supportsVision }] = await Promise.all([
-      this.personService.findById(context, selfIdentity.entityId),
-      this.ollamaService.resolveVisionModel(userId),
+    const [overrides, { model, supportsVision }] = await Promise.all([
+      this.readOverrides(userId, selfIdentity.entityId),
+      this.resolveVisionModel(userId),
     ]);
-    const planner = (self?.properties?.planner ?? {}) as Record<string, unknown>;
-    const overrides = (planner.image_description_overrides as Record<string, unknown> | undefined) ?? {};
     const override = overrides[model];
 
     return typeof override === 'boolean' ? override : supportsVision;
+  }
+
+  private async resolveVisionModel(userId: string): Promise<{ model: string; supportsVision: boolean }> {
+    try {
+      return await this.ollamaService.resolveVisionModel(userId);
+    } catch (err) {
+      throw new VisionModelUnavailableError(err);
+    }
+  }
+
+  /** The person's per-model choices, keyed by model id. Empty with no self entity. */
+  private async readOverrides(userId: string, selfEntityId?: string): Promise<Record<string, unknown>> {
+    const entityId = selfEntityId ?? (await this.userContextService.getSelfIdentity(userId))?.entityId;
+
+    if (!entityId) {
+      return {};
+    }
+
+    const self = await this.personService.findById({ userId } as UserServiceContext, entityId);
+    const planner = (self?.properties?.planner ?? {}) as Record<string, unknown>;
+
+    return (planner.image_description_overrides as Record<string, unknown> | undefined) ?? {};
   }
 }

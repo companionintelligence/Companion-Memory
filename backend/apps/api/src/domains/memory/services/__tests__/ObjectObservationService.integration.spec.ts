@@ -115,6 +115,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
       await dataSource.query('DELETE FROM ci.object_observations WHERE user_id = $1', [owner.userId]);
       await dataSource.query('DELETE FROM ci.objects WHERE user_id = $1', [owner.userId]);
       await dataSource.query('DELETE FROM ci.product_models WHERE user_id = $1', [owner.userId]);
+      await dataSource.query('DELETE FROM ci.content WHERE user_id = $1', [owner.userId]);
       await dataSource.query('DELETE FROM ci.entities WHERE owner_user_id = $1', [owner.userId]);
       await dataSource.query('DELETE FROM ci.users WHERE id = $1', [owner.userId]);
       // Before destroy(): the lock is held on a runner from this pool.
@@ -122,6 +123,20 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
       await dataSource.destroy();
     }
   });
+
+  /** A photo of the owner's for a sighting to be on: `content_id` names one of the account's own rows. */
+  const insertPhoto = async (): Promise<string> => {
+    const contentId = uuidv7();
+
+    // A content row stands on its entity (content_id_entities_fk).
+    await dataSource.query(
+      `INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name) VALUES ($1, 'Content', $2, 'A photo')`,
+      [contentId, owner.userId],
+    );
+    await dataSource.query('INSERT INTO ci.content (id, user_id) VALUES ($1, $2)', [contentId, owner.userId]);
+
+    return contentId;
+  };
 
   const countRows = async (contentId: string): Promise<number> => {
     const [{ count }] = await dataSource.query(
@@ -160,7 +175,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
   };
 
   it('GUARD 1 (triple arbiter) — a re-detection with the same source triple UPDATES the row, never inserts a second one', async () => {
-    const contentId = uuidv7();
+    const contentId = await insertPhoto();
     const identity = platformIdentity('cv-server', `det-${contentId}`);
 
     const [first] = (
@@ -193,7 +208,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
   });
 
   it('GUARD 1 (detection-key arbiter) — a re-detection with the same content/detector/bbox UPDATES the row, never inserts a second one', async () => {
-    const contentId = uuidv7();
+    const contentId = await insertPhoto();
     const bbox = { x: 0.1, y: 0.2, w: 0.3, h: 0.4 };
 
     const [first] = (
@@ -224,7 +239,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
   });
 
   it('GUARD 2 (exclusion list) — resolution survives a re-detection on an UNCONFIRMED row, while detection columns refresh', async () => {
-    const contentId = uuidv7();
+    const contentId = await insertPhoto();
     const bbox = { x: 0.5, y: 0.5, w: 0.1, h: 0.1 };
 
     const [created] = (
@@ -266,7 +281,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
   });
 
   it('GUARD 3 (confirmation freeze) — a re-detection on a CONFIRMED row changes nothing, not even the detection columns', async () => {
-    const contentId = uuidv7();
+    const contentId = await insertPhoto();
     const bbox = { x: 0.6, y: 0.1, w: 0.2, h: 0.2 };
 
     const [created] = (
@@ -306,7 +321,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
   });
 
   it('GUARD 4 (jsonb merge) — attributes and metadata MERGE across a re-detection instead of replacing', async () => {
-    const contentId = uuidv7();
+    const contentId = await insertPhoto();
     const bbox = { x: 0.2, y: 0.2, w: 0.1, h: 0.1 };
 
     const [created] = (
@@ -343,7 +358,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
   });
 
   it('GUARD 5 (ST_MakePoint argument order) — coordinates land as (lon, lat), not transposed', async () => {
-    const contentId = uuidv7();
+    const contentId = await insertPhoto();
     // London. Distinct enough in both axes that a lon/lat swap cannot pass by
     // coincidence (lat is in-range as a longitude too, near-Greenwich, so this
     // specifically is NOT a case where a transposition would accidentally
@@ -409,7 +424,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
         {
           observedAt: new Date('2026-05-02T10:00:00.000Z'),
           label,
-          contentId: uuidv7(),
+          contentId: await insertPhoto(),
           detector: 'yolov8',
           bbox: { x: 0.2, y: 0.2, w: 0.3, h: 0.3 },
         },
@@ -524,7 +539,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
           {
             observedAt: new Date(observedAt),
             label,
-            contentId: uuidv7(),
+            contentId: await insertPhoto(),
             detector: 'yolov8',
             bbox: { x: 0.2, y: 0.2, w: 0.3, h: 0.3 },
             ...(placeEntityId !== undefined && { placeEntityId }),
@@ -601,7 +616,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
         const sightingId = await sighting('lamp', '2026-05-06T09:00:00.000Z');
 
         await expect(service.confirm(owner, sightingId, true, { resolvedObjectId: theirs })).rejects.toThrow(
-          /belongs to another account/,
+          /is not a row of ci.objects in this account/,
         );
         // The write's own account check, reached without the refusal in front of it.
         await touchObjectLastSeen(dataSource, owner.userId, theirs, {
@@ -650,7 +665,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
         {
           observedAt: new Date('2026-05-02T10:00:00.000Z'),
           label: 'mug',
-          contentId: uuidv7(),
+          contentId: await insertPhoto(),
           detector: 'yolov8',
           bbox: { x: 0.2, y: 0.2, w: 0.3, h: 0.3 },
         },
@@ -714,12 +729,36 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
           },
         ]),
       ).rejects.toThrow(
-        `content_id ${theirPhoto} is a row of ci.content that belongs to another account or to none, so the sighting was refused.`,
+        `content_id ${theirPhoto} is not a row of ci.content in this account, so the sighting was refused.`,
       );
     } finally {
       await dataSource.query('DELETE FROM ci.content WHERE id = $1', [theirPhoto]);
       await dataSource.query('DELETE FROM ci.entities WHERE entity_id = $1', [theirPhoto]);
       await dataSource.query('DELETE FROM ci.users WHERE id = $1', [other]);
     }
+  });
+
+  // A sighting on a photo that names no content row is refused like one on another account's photo,
+  // while a file id that names no file is taken: files are purged while the sightings in them stay.
+  it('refuses a photo that does not exist, and takes a file that is gone', async () => {
+    const missing = uuidv7();
+    const detection = (link: Record<string, string>, key: string) => ({
+      observedAt: new Date('2026-05-01T10:00:00.000Z'),
+      label: 'coffee mug',
+      sourceType: 'cv_detection' as const,
+      sourceSystem: platformIdentity('cv-server', key).system,
+      sourceId: platformIdentity('cv-server', key).id,
+      ...link,
+    });
+
+    await expect(
+      service.createMany(owner, [detection({ contentId: missing }, `det-${missing}`)]),
+    ).rejects.toThrow(
+      `content_id ${missing} is not a row of ci.content in this account, so the sighting was refused.`,
+    );
+
+    const { written } = await service.createMany(owner, [detection({ fileId: missing }, `file-${missing}`)]);
+
+    expect(written).toHaveLength(1);
   });
 });
