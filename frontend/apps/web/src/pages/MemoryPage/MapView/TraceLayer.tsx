@@ -6,7 +6,7 @@ import { Route } from '@ci/shadcn/icons';
 import L from 'leaflet';
 import { CircleMarker, Polyline, Tooltip, useMap as useLeafletMap, useMapEvents } from 'react-leaflet';
 
-import { fitPadding } from '@/components/Map/framing';
+import { FIT_PADDING_PX, coveredEdges, fitPadding } from '@/components/Map/framing';
 import { gql } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 
@@ -299,7 +299,7 @@ export function PositionTraceLayer({
     fitted.current = true;
     map.fitBounds(
       L.latLngBounds(points.map((point) => [point.latitude, point.longitude] as [number, number])),
-      { ...fitPadding(panelInset), maxZoom: 13 },
+      { ...fitPadding(panelInset, FIT_PADDING_PX, coveredEdges(map)), maxZoom: 13 },
     );
   }, [enabled, fitToTrace, points, map, panelInset]);
 
@@ -331,8 +331,11 @@ function TraceStatus({ text }: { text: string }) {
   // reaches, which changes with its provenance line, a Retry button and the
   // safe-area inset, so the status sits half a rem above whatever that is. With
   // no bar the property is unset and the fallback keeps it 1rem off the corner.
+  // On a phone it sits under the map's top row of buttons, 6rem down or lower
+  // when the row wraps further than that: the row sets --map-top-bar-clearance
+  // to how far down it reaches (publishTopBarClearance in Map/framing).
   return (
-    <div className="pointer-events-none absolute left-3 right-14 top-24 z-400 device:bottom-[calc(var(--playback-bar-clearance,0.5rem)+0.5rem)] device:left-auto device:right-4 device:top-auto">
+    <div className="pointer-events-none absolute left-3 right-14 top-[max(6rem,var(--map-top-bar-clearance,0px))] z-400 device:bottom-[calc(var(--playback-bar-clearance,0.5rem)+0.5rem)] device:left-auto device:right-4 device:top-auto">
       <div className="rounded-md border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground shadow-md">
         {text}
       </div>
