@@ -77,7 +77,8 @@ function renderModal(mocks: MockedResponse[] = []) {
 /** Type a query and select the (single, mocked) search result. */
 async function selectAlice() {
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'ali' } });
-  fireEvent.click(await screen.findByText('Alice'));
+  // 5s, not the 1s default: the first test of a cold run renders the whole dialog and missed 1s.
+  fireEvent.click(await screen.findByText('Alice', {}, { timeout: 5000 }));
 }
 
 /**
@@ -180,17 +181,16 @@ describe('AddRelationshipModal — creating the edge', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Business partner' }));
 
     fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
+    // Disabled while the create is in flight, so a second click cannot send it twice.
+    expect(screen.getByRole('button', { name: /^add$/i })).toBeDisabled();
 
     await waitFor(() => expect(createHandler).toHaveBeenCalled());
     await waitFor(() => expect(onClose).toHaveBeenCalledWith(false));
   });
 
   it('leaves the selection in place — nothing is silently lost — when the create fails', async () => {
-    // There is currently no visible error message on this path (see the
-    // follow-up filed alongside this test): the mutation's rejection is only
-    // caught to stop it becoming an unhandled promise. What IS real and worth
-    // pinning is that the failure does not eat the user's picks the way a
-    // reset-then-fail bug would.
+    // The failure says so in the dialog and does not eat the user's picks the
+    // way a reset-then-fail bug would.
     const { onClose } = renderModal([
       {
         request: { query: CREATE_RELATIONSHIP, variables: () => true },
@@ -204,18 +204,72 @@ describe('AddRelationshipModal — creating the edge', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /^add$/i })).not.toBeDisabled());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not add the relationship. Try again.');
+    expect(screen.getByRole('button', { name: /^add$/i })).not.toBeDisabled();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByText('Alice')).toBeInTheDocument();
   });
+
+  it('keeps the dialog open when the server answers success: false', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { onClose } = renderModal([
+      {
+        request: { query: CREATE_RELATIONSHIP, variables: () => true },
+        result: { data: { createRelationship: { success: false, relationship: null } } },
+      } as unknown as MockedResponse,
+    ]);
+
+    await selectAlice();
+    openRelationshipType();
+    fireEvent.click(await screen.findByRole('option', { name: 'Business partner' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
+
+    await waitFor(() =>
+      expect(consoleError).toHaveBeenCalledWith('Failed to create relationship: the server saved nothing'),
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not add the relationship. Try again.');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+  });
+
+  it('leaves new picks alone when a create sent before Cancel comes back afterwards', async () => {
+    const createHandler = vi.fn(() => ({
+      data: { createRelationship: { success: true, relationship: null } },
+    }));
+    const { onClose } = renderModal([
+      {
+        request: { query: CREATE_RELATIONSHIP, variables: () => true },
+        result: createHandler,
+        delay: 200,
+      } as unknown as MockedResponse,
+    ]);
+
+    await selectAlice();
+    openRelationshipType();
+    fireEvent.click(await screen.findByRole('option', { name: 'Business partner' }));
+    fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
+
+    // Cancel while the create is in flight, then pick again in the still-open dialog.
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await selectAlice();
+
+    // The mocked answer lands 200ms after Add. Give it time to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+
+    expect(createHandler).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+  });
 });
+
+const SYSTEM_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /**
  * Run `fn` with the process time zone pinned, restoring it afterwards by assignment (deleting
  * `process.env.TZ` leaves Node on the last zone set). Build every Date inside `fn`.
  */
-const SYSTEM_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
-
 async function withTimeZone(timeZone: string, fn: () => Promise<void>): Promise<void> {
   const previous = process.env.TZ;
   process.env.TZ = timeZone;
@@ -228,8 +282,9 @@ async function withTimeZone(timeZone: string, fn: () => Promise<void>): Promise<
 }
 
 /**
- * The day the server keeps for a sent date: the DateTime scalar reads it with `new Date(value)`, and
- * the `date` column gets that instant's UTC day (`dateOnly` in RelationshipService).
+ * The day the server keeps for a sent date. The DateTime scalar reads it with `new Date(value)`.
+ * `createRelationship` then saves that Date through TypeORM, which writes the `date` column with the
+ * API process's local day. The API containers run in UTC, so that is the instant's UTC day.
  */
 function storedDay(value: unknown): string {
   return new Date(value as string).toISOString().slice(0, 10);
@@ -237,7 +292,7 @@ function storedDay(value: unknown): string {
 
 /**
  * With today faked as `today` (local, in the pinned zone), click `start` on the Start calendar and
- * `end` on the End calendar, add, and return the days the server would store from what was sent.
+ * `end` on the End calendar, then add. Returns the days the server would store from what was sent.
  * Both calendars open on today's month.
  */
 async function storedDaysFor(today: [number, number, number], start: RegExp, end: RegExp): Promise<string[]> {
@@ -280,7 +335,7 @@ async function storedDaysFor(today: [number, number, number], start: RegExp, end
 
 describe('AddRelationshipModal: start and end dates', () => {
   // The picker gives local midnight. Sent as toISOString(), midnight on the 10th in Karachi (UTC+5)
-  // was 2026-12-09T19:00:00Z, and the server kept that UTC date: both days were saved one early.
+  // was 2026-12-09T19:00:00Z. The server kept that UTC date, so both days were saved one early.
   it.each(['Asia/Karachi', 'Pacific/Kiritimati', 'UTC', 'America/Los_Angeles'])(
     'sends the days picked on the calendar in %s',
     async (timeZone) => {
@@ -315,4 +370,24 @@ describe('AddRelationshipModal: start and end dates', () => {
       });
     },
   );
+
+  // The `valid_date_range` check refuses an end before the start, so the calendars do not offer one.
+  it('offers no end day before the start day and no start day after the end day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 5, 12));
+
+    try {
+      renderModal();
+      await selectAlice();
+
+      fireEvent.click(screen.getAllByRole('button', { name: /December 15(th)?, 2026/ })[0]);
+      expect(screen.getAllByRole('button', { name: /December 10(th)?, 2026/ })[1]).toBeDisabled();
+      expect(screen.getAllByRole('button', { name: /December 15(th)?, 2026/ })[1]).not.toBeDisabled();
+
+      fireEvent.click(screen.getAllByRole('button', { name: /December 20(th)?, 2026/ })[1]);
+      expect(screen.getAllByRole('button', { name: /December 21(st)?, 2026/ })[0]).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
