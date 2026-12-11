@@ -483,9 +483,11 @@ export function SettingsNotice({
       className={cn('flex items-start gap-3 rounded-lg border px-4 py-3 text-sm', box, className)}
     >
       <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      {/* break-words: an unbroken run such as a failed download's address wraps here. Without it the
-          text ran on under the action beside it. */}
-      <div className="min-w-0 flex-1 space-y-1 break-words">
+      {/* An unbroken run such as a failed download's address wraps here. Without it the text ran on
+          under the action beside it. `anywhere` rather than break-words: the Settings pane's scroll area
+          grows to its content's narrowest width, which break-words leaves at the address's full width.
+          In a 960px window that pushed the whole page past the dialog's edge. */}
+      <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
         {title ? <p className={cn('font-medium', tone === 'info' && 'text-foreground')}>{title}</p> : null}
         {children ? <div className="leading-relaxed">{children}</div> : null}
       </div>
