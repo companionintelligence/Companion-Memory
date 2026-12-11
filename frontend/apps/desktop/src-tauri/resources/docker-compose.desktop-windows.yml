@@ -43,7 +43,8 @@
 # under a temporary name, renamed into place and only then deleted from C:.
 # A folder that cannot be moved (no room on either disk, a copy that fails, a
 # run folder the volume already holds) stays where it is and the stack starts
-# anyway. Staged uploads are not moved: the database names each by its path,
+# anyway. Links are never followed: the importer only makes real folders at
+# these two levels, and a link there could point the delete somewhere else. Staged uploads are not moved: the database names each by its path,
 # and they are copies of files people still have.
 services:
   import-work-move:
@@ -54,10 +55,10 @@ services:
       - |
         from=/var/lib/ci-import/scratch
         to=/var/tmp/ci-import/scratch
-        [ -d "$$from" ] || exit 0
+        [ -d "$$from" ] && [ ! -L "$$from" ] || exit 0
         mkdir -p "$$to" && chown node:node "$$to" || exit 0
         for run in "$$from"/*/*; do
-          [ -d "$$run" ] || continue
+          [ -d "$$run" ] && [ ! -L "$$run" ] && [ ! -L "$${run%/*}" ] || continue
           owner=$${run%/*}; owner=$${owner##*/}; id=$${run##*/}
           dest="$$to/$$owner/$$id"
           tmp="$$to/$$owner/.moving-$$id"
