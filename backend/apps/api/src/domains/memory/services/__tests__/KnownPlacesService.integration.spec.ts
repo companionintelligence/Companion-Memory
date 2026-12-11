@@ -684,36 +684,94 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
     expect(moved?.coordinates).toEqual(MEADOW_MOVED);
   });
 
-  // updateKnownPlace refuses another account's Location now, but a relationship written before it
-  // did can still end at one. Its point belongs to that account.
-  it("gives no point for a known place whose Location is another account's", async () => {
-    // The relationship starts at the owner's self node, which an earlier case provisions.
-    const [self] = await dataSource.query(`SELECT entity_id FROM ci.users WHERE id = $1`, [ownerId]);
-    if (!self?.entity_id) {
-      await provisioner.ensureSelfEntityForOwner(owner);
+  // updateKnownPlace takes only the account's own Locations now. A relationship written before it
+  // checked can end at one that is not, and then only what the relationship itself holds is read.
+  describe("a known place whose Location is not the account's", () => {
+    const keeperId = uuidv7();
+    const keeper = { userId: keeperId } as UserServiceContext;
+    const theirsId = uuidv7();
+    const orphanId = uuidv7();
+    const ownHomeId = uuidv7();
+
+    async function linkFromSelf(locationId: string, type: string, properties: Record<string, unknown>) {
+      await dataSource.query(
+        `INSERT INTO ci.relationships
+           (from_entity_id, to_entity_id, relationship_type, strength, properties, owner_user_id,
+            from_entity_type, to_entity_type)
+         SELECT u.entity_id, $2, $3, 0.5, $4::jsonb, u.id, 'Person', 'Location'
+           FROM ci.users u
+          WHERE u.id = $1`,
+        [keeperId, locationId, type, JSON.stringify(properties)],
+      );
     }
 
-    const theirsId = uuidv7();
-    await dataSource.query(
-      `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
-       VALUES ($1, 'Location', 'Their flat', '{}'::jsonb, $2,
-               ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)`,
-      [theirsId, strangerId, ELSEWHERE.lng, ELSEWHERE.lat],
-    );
-    await dataSource.query(
-      `INSERT INTO ci.relationships
-         (from_entity_id, to_entity_id, relationship_type, strength, properties, owner_user_id,
-          from_entity_type, to_entity_type)
-       SELECT u.entity_id, $2, 'VISITED', 0.5, '{"kind": "other"}'::jsonb, u.id, 'Person', 'Location'
-         FROM ci.users u
-        WHERE u.id = $1 AND u.entity_id IS NOT NULL`,
-      [ownerId, theirsId],
-    );
+    beforeAll(async () => {
+      await dataSource.query(`INSERT INTO ci.users (id, name, email, timezone) VALUES ($1, $2, $3, 'UTC')`, [
+        keeperId,
+        'Legacy known-places fixture',
+        `legacy.${keeperId}@example.invalid`,
+      ]);
+      await provisioner.ensureSelfEntityForOwner(keeper);
 
-    const legacy = (await service.getKnownPlaces(owner)).find((known) => known.locationId === theirsId);
+      // The stranger's place, and one a deleted account left behind (ON DELETE SET NULL).
+      await dataSource.query(
+        `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+         VALUES ($1, 'Location', 'Their flat', '{}'::jsonb, $2,
+                 ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography),
+                ($5, 'Location', 'Old address', '{}'::jsonb, NULL,
+                 ST_SetSRID(ST_MakePoint($6, $7), 4326)::geography)`,
+        [theirsId, strangerId, ELSEWHERE.lng, ELSEWHERE.lat, orphanId, OFFICE.lng, OFFICE.lat],
+      );
+      await linkFromSelf(theirsId, 'LIVES_IN', { kind: 'home', label: 'My flat' });
+      await linkFromSelf(orphanId, 'VISITED', { kind: 'other' });
+    });
 
-    expect(legacy).toBeDefined();
-    expect(legacy?.coordinates).toBeNull();
+    afterAll(async () => {
+      await dataSource.query('DELETE FROM ci.relationships WHERE owner_user_id = $1', [keeperId]);
+      await dataSource.query('UPDATE ci.users SET entity_id = NULL WHERE id = $1', [keeperId]);
+      await dataSource.query('DELETE FROM ci.entities WHERE owner_user_id = $1 OR entity_id = $2', [
+        keeperId,
+        orphanId,
+      ]);
+      await dataSource.query('DELETE FROM ci.users WHERE id = $1', [keeperId]);
+    });
+
+    it('reads its label from the relationship and gives it no point', async () => {
+      const places = await service.getKnownPlaces(keeper);
+
+      expect(places.find((place) => place.locationId === theirsId)).toMatchObject({
+        kind: 'home',
+        label: 'My flat',
+        coordinates: null,
+      });
+      expect(places.find((place) => place.locationId === orphanId)).toMatchObject({
+        label: 'Unknown place',
+        coordinates: null,
+      });
+    });
+
+    it('does not reuse that Location for a new Home', async () => {
+      await dataSource.query(
+        `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+         VALUES ($1, 'Location', 'New flat', '{}'::jsonb, $2,
+                 ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)`,
+        [ownHomeId, keeperId, HOME.lng, HOME.lat],
+      );
+      createKnownPlaceLocation.mockResolvedValueOnce({ id: ownHomeId });
+
+      const home = await service.updateKnownPlace(keeper, {
+        label: 'New flat',
+        kind: 'home',
+        coordinates: HOME,
+      });
+
+      expect(createKnownPlaceLocation).toHaveBeenCalledWith(keeper, {
+        name: 'New flat',
+        lat: HOME.lat,
+        lng: HOME.lng,
+      });
+      expect(home).toMatchObject({ locationId: ownHomeId, label: 'New flat', coordinates: HOME });
+    });
   });
 
   /**

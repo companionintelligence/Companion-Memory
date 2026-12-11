@@ -305,6 +305,7 @@ interface KnownPlaceRow {
   end_date: string | null;
   properties: Record<string, unknown> | null;
   location_id: string;
+  /** The Location's name; null when the Location is not the caller's (see {@link OWN_LOCATION_SQL}). */
   name: string | null;
   /** The Location's own point, for a relationship that carries no coordinates of its own. */
   location_lat: number | string | null;
@@ -312,12 +313,14 @@ interface KnownPlaceRow {
 }
 
 /**
- * The known place's Location point, for the queries that read {@link KnownPlaceRow} (`e` is the
- * Location, `u` the caller). Only a Location the caller owns gives its point: a relationship from
- * before `updateKnownPlace` checked ownership can end at another account's place. Its spot is not
- * the caller's to see.
+ * The known place's Location name and point, for the queries that read {@link KnownPlaceRow} (`e`
+ * is the Location, `u` the caller). They are read from the caller's own Locations only. A
+ * relationship written before `updateKnownPlace` checked the Location can end at one that is not,
+ * and then the known place keeps the label stored with it and has no point. Every Location has an
+ * owner: a NULL one is left behind by a deleted account (`ON DELETE SET NULL`), not a shared place.
  */
-const OWN_LOCATION_POINT_SQL = `
+const OWN_LOCATION_SQL = `
+         CASE WHEN e.owner_user_id = u.id THEN e.name END AS name,
          CASE WHEN e.owner_user_id = u.id THEN ST_Y(e.location_point::geometry) END AS location_lat,
          CASE WHEN e.owner_user_id = u.id THEN ST_X(e.location_point::geometry) END AS location_lng`;
 
@@ -746,8 +749,7 @@ export class KnownPlacesService {
          r.end_date          AS end_date,
          r.properties        AS properties,
          e.entity_id         AS location_id,
-         e.name              AS name,
-         ${OWN_LOCATION_POINT_SQL}
+         ${OWN_LOCATION_SQL}
        FROM ci.relationships r
        JOIN ci.users u    ON u.entity_id = r.from_entity_id AND u.id = $1
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'
@@ -944,10 +946,16 @@ export class KnownPlacesService {
 
     const relationshipType = relationshipForKind(kind);
 
+    // Only one of this account's own Locations is reused, the same rule updateKnownPlace applies
+    // to a locationId it is given (see OWN_LOCATION_SQL for the relationships that end elsewhere).
     const rows: Array<{ to_entity_id: string }> = await this.dataSource.query(
       `SELECT r.to_entity_id
          FROM ci.relationships r
          JOIN ci.users u ON u.entity_id = r.from_entity_id
+         JOIN ci.entities e
+           ON e.entity_id = r.to_entity_id
+          AND e.entity_type = 'Location'
+          AND e.owner_user_id = $1
         WHERE u.id = $1
           AND r.owner_user_id = $1
           AND r.relationship_type = $2
@@ -1117,8 +1125,8 @@ export class KnownPlacesService {
       `SELECT
          r.relationship_id AS id, r.relationship_type AS relationship_type, r.strength AS strength,
          r.start_date AS start_date, r.end_date AS end_date, r.properties AS properties,
-         e.entity_id AS location_id, e.name AS name,
-         ${OWN_LOCATION_POINT_SQL}
+         e.entity_id AS location_id,
+         ${OWN_LOCATION_SQL}
        FROM ci.relationships r
        JOIN ci.users u    ON u.entity_id = r.from_entity_id AND u.id = $1
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'
