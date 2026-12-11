@@ -797,7 +797,10 @@ export const DEAD_LETTER_PURGE_BATCH = 500;
  * A search-index job already retries for about an hour before it becomes a
  * dead letter, so a letter means the model was away longer than that. Five
  * minutes after the model is back is soon enough. A tick that finds
- * nothing to rerun costs one indexed query and never calls the model.
+ * nothing to rerun costs one query and never calls the model. The query reads
+ * `pipeline_dead_letters_rerun_due_idx`, which holds only the letters a rerun
+ * can still pick, so replayed and capped letters add nothing to it. Letters
+ * whose record is gone stay in that index and are checked again every tick.
  */
 export const SEARCH_INDEX_RERUN_CRON = '12 */5 * * * *';
 
@@ -810,6 +813,10 @@ export const SEARCH_INDEX_RERUN_CRON = '12 */5 * * * *';
  * replays it by hand. Each rerun gets the queue's own hour of retries, so
  * three of them cover a model that is away for most of an afternoon without
  * letting one that never recovers loop forever.
+ *
+ * `pipeline_dead_letters_rerun_due_idx` (migration 20261211100418) has this
+ * number in its predicate. Raising it needs a new index, or the rerun's query
+ * goes back to walking every search-index letter.
  */
 export const SEARCH_INDEX_RERUN_LIMIT = 3;
 

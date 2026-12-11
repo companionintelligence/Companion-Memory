@@ -285,6 +285,20 @@ describeWithDatabase('automatic rerun of search-index dead letters', () => {
     expect(checkEmbedder).not.toHaveBeenCalled();
   });
 
+  it('has an index that holds only the letters a pass can pick', async () => {
+    // The index names the limit as a number. If SEARCH_INDEX_RERUN_LIMIT moves
+    // and the index does not, the planner can no longer use it and every pass
+    // walks all the queue's letters again.
+    const rows = (await runner.query(
+      `SELECT pg_get_indexdef(to_regclass('ci.pipeline_dead_letters_rerun_due_idx')) AS definition`,
+    )) as Array<{ definition: string | null }>;
+    const definition = rows[0]?.definition ?? '';
+
+    expect(definition).toContain('(queue, failed_at)');
+    expect(definition).toContain('(replayed_at IS NULL)');
+    expect(definition).toContain(`(replay_count < ${SEARCH_INDEX_RERUN_LIMIT})`);
+  });
+
   it('leaves every other dead letter alone', async () => {
     const account = await seedAccount();
     const person = await seedPerson(account);
