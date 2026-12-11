@@ -456,6 +456,106 @@ describe('JobMonitorService.getDashboard', () => {
     ]);
   });
 
+  // The answer, chat and graph events name their account `ownerId`, not `userId`.
+  it("shows a member the failures of their own jobs that name them ownerId but nobody else's", async () => {
+    const timestamp = new Date('2026-08-17T00:00:00.000Z');
+    const failed = (id: string, data: Record<string, unknown>) => ({
+      id,
+      name: 'answer-inference',
+      state: 'failed',
+      priority: 0,
+      retryLimit: 3,
+      retryCount: 3,
+      retryDelay: 10,
+      retryBackoff: true,
+      createdOn: timestamp,
+      startAfter: timestamp,
+      policy: 'standard',
+      data: { name: 'infer.question.answer', workType: null, ...data },
+      output: { message: `failed: ${id}` },
+    });
+    const { service } = makeService({
+      jobEntities: [
+        failed('mine', { ownerId: 'user-1' }),
+        failed('mine-blank-user', { userId: '', ownerId: 'user-1' }),
+        failed('theirs', { ownerId: 'user-2' }),
+        failed('user-wins', { userId: 'user-2', ownerId: 'user-1' }),
+      ],
+    });
+
+    const member = await service.getDashboard(context, { userId: 'user-1', admin: false });
+
+    expect(member.jobs.map((job) => [job.id, job.failure?.message ?? null])).toEqual([
+      ['mine', 'failed: mine'],
+      ['mine-blank-user', 'failed: mine-blank-user'],
+      ['theirs', null],
+      ['user-wins', null],
+    ]);
+  });
+
+  // pg-boss writes the failures it decides itself (an expired job, a lost
+  // heartbeat) as `{ value: { message } }`.
+  it("reads pg-boss's own failure from under `value`", async () => {
+    const timestamp = new Date('2026-08-17T00:00:00.000Z');
+    const { service } = makeService({
+      jobEntities: [
+        {
+          id: 'hung',
+          name: 'py-fn-hbpe',
+          state: 'failed',
+          priority: 0,
+          retryLimit: 3,
+          retryCount: 3,
+          retryDelay: 10,
+          retryBackoff: true,
+          createdOn: timestamp,
+          startAfter: timestamp,
+          data: { name: 'python.function.run', userId: 'user-1' },
+          output: { value: { message: 'job heartbeat timeout' } },
+        },
+        {
+          id: 'letter',
+          name: 'dead-letter',
+          state: 'created',
+          priority: 0,
+          retryLimit: 0,
+          retryCount: 0,
+          retryDelay: 0,
+          retryBackoff: false,
+          createdOn: timestamp,
+          startAfter: timestamp,
+          data: { name: 'python.function.run', userId: 'user-1' },
+          output: null,
+          sourceOutput: { value: { message: 'job timed out' } },
+        },
+        {
+          id: 'not-a-failure',
+          name: 'py-fn-summary',
+          state: 'completed',
+          priority: 0,
+          retryLimit: 3,
+          retryCount: 0,
+          retryDelay: 10,
+          retryBackoff: true,
+          createdOn: timestamp,
+          startAfter: timestamp,
+          data: { name: 'python.function.run', userId: 'user-1' },
+          // A success payload that happens to hold `value`: no message, no failure.
+          output: { value: { summary: 'a private summary' } },
+        },
+      ],
+    });
+
+    const { jobs } = await service.getDashboard(context, { userId: 'user-1', admin: false });
+
+    expect(jobs.map((job) => [job.id, job.failure?.message ?? null])).toEqual([
+      ['hung', 'job heartbeat timeout'],
+      ['letter', 'job timed out'],
+      ['not-a-failure', null],
+    ]);
+    expect(JSON.stringify(jobs)).not.toContain('a private summary');
+  });
+
   it('projects a deferred success payload to no failure at all', async () => {
     const timestamp = new Date('2026-08-17T00:00:00.000Z');
 

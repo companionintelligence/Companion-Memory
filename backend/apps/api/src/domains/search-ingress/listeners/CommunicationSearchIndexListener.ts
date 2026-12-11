@@ -18,6 +18,7 @@ import {
   communicationWeightedTexts,
 } from '@ci/domains/search-ingress/searchTexts';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 import { IndexSkipService } from '../services/IndexSkipService';
 import { VectorService } from '../services/VectorService';
@@ -36,7 +37,7 @@ export class CommunicationSearchIndexListener {
     this.logger.setContext(CommunicationSearchIndexListener.name);
   }
 
-  @OnEvent(CommunicationCreatedEvent, { queue: 'search-index' })
+  @OnEvent(CommunicationCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexCreate(payload: CommunicationCreatedPayload) {
     this.logger.log('Adding new communication to search index', {
       communicationId: payload.communicationId,
@@ -45,7 +46,7 @@ export class CommunicationSearchIndexListener {
     await this.indexUpsert(payload);
   }
 
-  @OnEvent(CommunicationUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(CommunicationUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexUpdate(payload: CommunicationUpdatedPayload) {
     this.logger.log('Updating communication in search index', {
       communicationId: payload.communicationId,
@@ -54,7 +55,7 @@ export class CommunicationSearchIndexListener {
     await this.indexUpsert(payload);
   }
 
-  @OnEvent(CommunicationRemovedEvent, { queue: 'search-index' })
+  @OnEvent(CommunicationRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexRemove(payload: CommunicationDeletedPayload) {
     this.logger.log('Removing communication in search index', {
       communicationId: payload.communicationId,

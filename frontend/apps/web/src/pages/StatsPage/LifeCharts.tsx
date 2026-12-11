@@ -18,6 +18,7 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 import { labelForSource } from '@/lib/sourceNames';
 
 import { formatCount, formatHours, formatMinorUnits } from './statsFormat';
+import type { StatsRange } from './statsRange';
 import type { ConversationRow, LifeInsight, SocialRow, SpendRow, TimeSeries } from './useStatsService';
 
 const PALETTE = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)'];
@@ -296,9 +297,12 @@ export function ConversationChart({ rows }: { rows: readonly ConversationRow[] }
 export function SocialChart({
   rows,
   granularity,
+  range,
 }: {
   rows: readonly SocialRow[];
   granularity: 'week' | 'month';
+  /** The import hint is only true at All time: a shorter range can be empty with likes imported. */
+  range: StatsRange;
 }) {
   const { data, sources } = pivotSocial(rows);
   const config: ChartConfig = Object.fromEntries(
@@ -317,7 +321,9 @@ export function SocialChart({
         </Card.Description>
       </Card.Header>
       <Card.Content>
-        {rows.length === 0 ? (
+        {rows.length === 0 && range !== 'all' ? (
+          <p className="py-2 text-sm text-muted-foreground">No likes, posts or comments in this range.</p>
+        ) : rows.length === 0 ? (
           <p className="py-2 text-sm text-muted-foreground">
             No likes imported yet. Instagram, TikTok, and YouTube exports include them; X likes are not
             imported.

@@ -75,7 +75,10 @@ revokes every OAuth grant first. It uses the same two halves, with the deadline 
    waits up to 30 s and answers `status: "deleted"` with the counts, or
    `status: "deleting"` while the purge carries on. A failed pass is retried once at
    once (a row written for the account by a job that was already running when it
-   ended refuses the user row's delete the first time). Whichever run removes the
+   ended refuses the user row's delete the first time). When the second pass fails
+   too, the answer is still `deleting`, with `purgeError` naming the error and the
+   counts of what the two passes removed, and a `failed` row follows the `started`
+   one in `ci.data_deletion_audit` with the same error and counts. Whichever run removes the
    last row, inline or the hourly cron after an interruption, appends the
    `completed` audit row. Its counts are that run's: rows an interrupted run
    removed before it stopped are not in them (the same holds for
@@ -169,7 +172,13 @@ rules below are asserted in unit tests rather than discovered in production.
    first, so a batch cannot delete a parent row while a child still points at it.
 5. **Order children before parents**, topologically, from the same catalog. Mandatory
    for `NO ACTION` edges; preferred for `CASCADE` ones, so the child stays inside the
-   batch loop instead of firing one unbounded cascade.
+   batch loop instead of firing one unbounded cascade. Multi-column keys count: the CTI
+   detail tables (`ci.events`, `ci.content`, `ci.communications`, `ci.objects`) cascade
+   from their `ci.entities` base row on `(id, entity_type)`. While the plan read
+   single-column keys only, it deleted the entities first, and the cascade into `ci.events`
+   stopped on `l1_event_cluster_event_id_fkey` for any account HBPE had clustered. A
+   multi-column key only orders the deletes; one that would need a scoped delete makes
+   the plan refuse to run.
 6. **Delete `ci.users` last.** Its success is the proof: if any table holding this
    account's rows was missing from the plan, this statement raises a foreign-key
    violation naming the constraint, rather than passing silently.

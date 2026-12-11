@@ -27,7 +27,7 @@ import {
   sourceOf,
 } from '@/lib/activityPalette';
 import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
-import { EVENT_DRAG_TYPE, parseEventDrag } from '@/lib/scheduleDrag';
+import { EVENT_DRAG_TYPE, canMoveEvent, parseEventDrag } from '@/lib/scheduleDrag';
 import { detectBrowserTimeZone } from '@/lib/timezone';
 
 import { EventPeek } from './EventPeek';
@@ -208,6 +208,7 @@ function ClusterBlock({
   const color = lead ? eventColor(lead, colorMode) : 'var(--activity-none)';
   const count = item.spans.length;
   const label = `${count} overlapping activities`;
+  const movable = onMoveEvent ? item.spans.filter(({ event }) => canMoveEvent(event)) : [];
 
   return (
     <EventPeek
@@ -232,10 +233,10 @@ function ClusterBlock({
       // member the only way to reschedule anything in a busy hour was to widen
       // the window until the cluster broke apart.
       actions={
-        onMoveEvent
+        onMoveEvent && movable.length > 0
           ? (close) => (
               <div className="space-y-2">
-                {item.spans.map(({ event }) => (
+                {movable.map(({ event }) => (
                   <MoveEventForm
                     key={event.id}
                     event={event}
@@ -257,7 +258,8 @@ function ClusterBlock({
         aria-label={label}
         title={label}
         className={cn(
-          'absolute z-[5] cursor-pointer overflow-hidden rounded-md border text-[11px] leading-5',
+          'pointer-events-auto absolute z-[5] cursor-pointer overflow-hidden',
+          'rounded-md border text-[11px] leading-5',
           'text-foreground shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring',
           'hover:z-30 focus-within:z-30 hover:brightness-110',
         )}
@@ -422,9 +424,8 @@ function TimedBlock({
   const { event, leftPct, widthPct, continuesFrom, continuesTo } = item.span;
   const color = eventColor(event, colorMode);
   const url = eventUrl(event);
-  // An expanded recurring occurrence backs no row, so there is nothing to
-  // reschedule: offering the drag would only ever end in a snap-back.
-  const movable = Boolean(onMoveEvent) && !event.seriesMasterId;
+  // A chip of a repeating event is not offered a move: see `canMoveEvent`.
+  const movable = Boolean(onMoveEvent) && canMoveEvent(event);
   const short = widthPct < (45 / MINUTES_PER_DAY) * 100;
   const fmt = useDateTimeFormat();
   const label = blockLabel(event, colorMode, zone, fmt);
@@ -472,7 +473,7 @@ function TimedBlock({
             : undefined
         }
         className={cn(
-          'absolute z-[5] overflow-hidden border text-[11px] leading-4',
+          'pointer-events-auto absolute z-[5] overflow-hidden border text-[11px] leading-4',
           'text-foreground shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring',
           'hover:z-30 focus-within:z-30',
           movable && 'cursor-grab active:cursor-grabbing hover:brightness-110',
@@ -532,8 +533,8 @@ function AllDayChip({
   const url = eventUrl(event);
   const fmt = useDateTimeFormat();
   const label = blockLabel(event, colorMode, zone, fmt);
-  // See TimedBlock: an expanded occurrence has no row to move.
-  const movable = Boolean(onMoveEvent) && !event.seriesMasterId;
+  // See TimedBlock: a chip of a repeating event has no move of its own.
+  const movable = Boolean(onMoveEvent) && canMoveEvent(event);
 
   return (
     <EventPeek
@@ -687,11 +688,13 @@ function RhythmWash({
     return wash;
   }
 
+  // A hover tooltip and nothing on a tap. EventPeek would open a window on a
+  // phone, and a tap on the hours already means "add something here": both
+  // would open at once.
   return (
-    <EventPeek
-      label={label}
-      side="right"
-      content={
+    <Tooltip>
+      <Tooltip.Trigger asChild>{wash}</Tooltip.Trigger>
+      <Tooltip.Content side="right">
         <div className="w-52 space-y-1 text-left">
           <p className="text-xs font-medium">
             {dayStart.toLocaleDateString([], { weekday: 'long', timeZone: zone })} — usually
@@ -714,10 +717,8 @@ function RhythmWash({
             </div>
           ))}
         </div>
-      }
-    >
-      {wash}
-    </EventPeek>
+      </Tooltip.Content>
+    </Tooltip>
   );
 }
 
@@ -899,7 +900,14 @@ const DayLane = memo(function DayLane({
         </>
       )}
 
-      <div role="list" aria-label={`Committed time on ${dayLabel}`} className="absolute inset-0">
+      {/* Spans the whole column, above the rhythm, so it must not take the
+          pointer where it holds no chip: the tinted hours and their tooltips
+          live underneath. The chips take it back with pointer-events-auto. */}
+      <div
+        role="list"
+        aria-label={`Committed time on ${dayLabel}`}
+        className="pointer-events-none absolute inset-0"
+      >
         {packed.map((item, index) =>
           item.kind === 'cluster' ? (
             <ClusterBlock

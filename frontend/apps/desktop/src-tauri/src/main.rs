@@ -412,13 +412,19 @@ fn main() {
             // never comes through here: see deliver_cold_start_deep_link.
             app.deep_link().handle_cli_arguments(args.iter());
         }))
-        .plugin(tauri_plugin_opener::init())
+        // Without its click handler. That script turned every `target="_blank"` click into a
+        // `plugin:opener|open_url` call, which the Memory page is deliberately not granted
+        // (capabilities/oidc-remote-deep-link.json), so the click was cancelled and went nowhere.
+        // Those clicks now reach build_main_window's new-window handler.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_deep_link::init())
         // OS keychain for the web app's device key (`secure_set` / `secure_remove`, granted to
         // the remote origin in capabilities/remote-device-key.json). The page reads it only
         // through device_secure_get_command, which never returns the key (device_key.rs).
         .plugin(tauri_plugin_ci_auth::init())
         .setup(|app| {
+            build_main_window(app.handle())?;
+
             let resource_dir = app.path().resource_dir()?;
             let data_dir = app.path().app_data_dir()?;
 
@@ -580,9 +586,13 @@ fn ensure_local_model_then_start_stack(
 
     // Linux: with the api container up, check from inside it that it reaches
     // the model. After the start has reported ready, so the splash never waits
-    // on it. See local_model::container_reach. The tray's Start does the same.
+    // on it. See local_model::container_reach. Windows: check the chat model
+    // against the Ollama the containers reach, if that could not be done
+    // before the start (local_model::containers_ollama). The tray's Start does
+    // the same.
     if started.is_ok() {
         handles.check_container_reach();
+        handles.check_containers_model(paths);
     }
 
     started
@@ -792,6 +802,61 @@ fn launcher_outcome(
             Err(e) => return Err(format!("{launcher}: {e}")),
         }
     }
+}
+
+/// Builds the window tauri.conf.json describes (`create: false` there, so Tauri
+/// leaves it to this), with a handler for links that ask for a new window. Only
+/// a builder takes one. Called first thing in `setup`, which is where Tauri
+/// would have made it.
+fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+        .expect("tauri.conf.json describes the main window");
+    let handle = app.clone();
+
+    tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .on_new_window(move |url, _features| {
+            open_new_window_outside(&handle, url.as_str());
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+
+    Ok(())
+}
+
+/// A link that asks for a new window: `target="_blank"`, a Ctrl or Shift click or
+/// `window.open`. In a browser that is a new tab. Help > Support and Docs, a file's
+/// Open, the import guides and links in chat replies are built that way. This window
+/// has no tabs and WebView2 drops the request unless a handler takes it, so http(s)
+/// ones go to the default browser the way the sign-in button's address does
+/// ([`open_external_url_command`]). Anything else is refused. The app never opens a
+/// second window of its own. Clicks only get here because the opener plugin's click
+/// script is off (see its registration in `main`).
+///
+/// Runs on the main thread, so the browser is started on another one.
+fn open_new_window_outside(app: &tauri::AppHandle, url: &str) {
+    let Some(paths) = app.try_state::<StackPathsState>().map(|state| state.0.clone()) else {
+        return;
+    };
+    if !is_openable_external_url(url) {
+        // Only the scheme: the rest of a mailto: link is someone's address.
+        let scheme = url.split_once(':').map_or("?", |(scheme, _)| scheme);
+        stack_manager::append_desktop_log(&paths, "open-url", &format!("REJECTED new window {scheme}: link, not http(s)"));
+        return;
+    }
+
+    let label = redacted_url_log_label(url).to_string();
+    let app = app.clone();
+    let url = url.to_string();
+    std::thread::spawn(move || match open_in_browser(&app, &url) {
+        Ok(()) => stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window {label}")),
+        Err(e) => stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED new window {label}: {e}")),
+    });
 }
 
 /// Open an arbitrary URL in the system's default browser. The one caller today is
@@ -1134,6 +1199,19 @@ mod tests {
 
         let verbose = ShellLogger { level: log::LevelFilter::Trace };
         assert!(verbose.enabled(&metadata(log::Level::Trace)));
+    }
+
+    /// Tauri builds a config window before `setup` and with no new-window handler, so
+    /// a link that asks for one did nothing. build_main_window makes this one with a
+    /// handler, which only works while the config leaves it out.
+    #[test]
+    fn the_app_builds_the_main_window_itself() {
+        let config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json parses");
+
+        let main = config.app.windows.iter().find(|window| window.label == "main").expect("a main window");
+        assert!(!main.create, "Tauri would make a second main window, without the handler");
+        assert_eq!(config.app.windows.len(), 1);
     }
 
     /// The Linux size request is built from these numbers, so a config that stopped naming a

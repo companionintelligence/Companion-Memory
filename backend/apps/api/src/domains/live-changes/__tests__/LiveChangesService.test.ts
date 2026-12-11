@@ -361,6 +361,43 @@ describe('LiveChangesService', () => {
     });
   });
 
+  describe('endStreams', () => {
+    it('closes every tracked stream once and refuses new ones', () => {
+      const { service, logger } = makeService();
+      const first = jest.fn();
+      const second = jest.fn();
+      const gone = jest.fn();
+      service.trackStream(first);
+      service.trackStream(second);
+      service.trackStream(gone)();
+
+      expect(service.acceptsStreams).toBe(true);
+
+      service.endStreams();
+      service.endStreams();
+
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(gone).not.toHaveBeenCalled();
+      expect(service.acceptsStreams).toBe(false);
+      expect(logger.log).toHaveBeenCalledWith('Live change streams ended for shutdown', { count: 2 });
+    });
+
+    it('closes the rest when one close throws', () => {
+      const { service, logger } = makeService();
+      const after = jest.fn();
+      service.trackStream(() => {
+        throw new Error('socket gone');
+      });
+      service.trackStream(after);
+
+      service.endStreams();
+
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith('Live change stream did not close', { error: 'socket gone' });
+    });
+  });
+
   describe('the listening connection', () => {
     beforeEach(() => {
       jest.useFakeTimers();
