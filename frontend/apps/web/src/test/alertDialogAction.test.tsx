@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 /**
  * AlertDialog.Action used to render the default button variant whatever it was
  * given. Its `ci-primary-surface` rule is unlayered CSS, so it beat the
- * `bg-destructive` utility the destructive confirms added, and Log out, Leave and
+ * `bg-destructive` utility the destructive confirms added. Log out, Leave and
  * the rest came out teal. The action now takes the button's `variant`.
  */
 function renderAction(variant?: 'destructive') {

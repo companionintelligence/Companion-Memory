@@ -102,15 +102,17 @@ function AlertDialogDescription({
  * The dialog's confirm button. Pass `variant="destructive"` when confirming
  * deletes, discards or signs out. A `bg-destructive` class can't do it: the
  * default variant's `ci-primary-surface` is unlayered CSS, so it beats
- * Tailwind's layered utilities whatever the class order, and the button
- * stays teal.
+ * Tailwind's layered utilities whatever the class order. The button would
+ * stay teal.
  */
 function AlertDialogAction({
   className,
   variant,
   ...props
-}: React.ComponentProps<typeof AlertDialogPrimitive.Action> &
-  Pick<VariantProps<typeof buttonVariants>, 'variant'>) {
+}: React.ComponentProps<typeof AlertDialogPrimitive.Action> & {
+  // No `null`: cva drops every variant class for it, which leaves a bare button.
+  variant?: Exclude<VariantProps<typeof buttonVariants>['variant'], null>;
+}) {
   return <AlertDialogPrimitive.Action className={cn(buttonVariants({ variant }), className)} {...props} />;
 }
 
