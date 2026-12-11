@@ -235,6 +235,49 @@ function storedDay(value: unknown): string {
   return new Date(value as string).toISOString().slice(0, 10);
 }
 
+/**
+ * With today faked as `today` (local, in the pinned zone), click `start` on the Start calendar and
+ * `end` on the End calendar, add, and return the days the server would store from what was sent.
+ * Both calendars open on today's month.
+ */
+async function storedDaysFor(today: [number, number, number], start: RegExp, end: RegExp): Promise<string[]> {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(today[0], today[1], today[2], 12));
+
+  try {
+    const sent = vi.fn();
+    renderModal([
+      {
+        request: {
+          query: CREATE_RELATIONSHIP,
+          variables: (variables: { input: Record<string, unknown> }) => {
+            sent(variables.input);
+
+            return true;
+          },
+        },
+        result: { data: { createRelationship: { success: true, relationship: null } } },
+      } as unknown as MockedResponse,
+    ]);
+
+    await selectAlice();
+    openRelationshipType();
+    fireEvent.click(await screen.findByRole('option', { name: 'Business partner' }));
+
+    // Two calendars on the same month: the first is Start, the second End.
+    fireEvent.click(screen.getAllByRole('button', { name: start })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: end })[1]);
+    fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
+
+    await waitFor(() => expect(sent).toHaveBeenCalled());
+    const input = sent.mock.calls[0][0] as { startDate: unknown; endDate: unknown };
+
+    return [storedDay(input.startDate), storedDay(input.endDate)];
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe('AddRelationshipModal: start and end dates', () => {
   // The picker gives local midnight. Sent as toISOString(), midnight on the 10th in Karachi (UTC+5)
   // was 2026-12-09T19:00:00Z, and the server kept that UTC date: both days were saved one early.
@@ -242,40 +285,33 @@ describe('AddRelationshipModal: start and end dates', () => {
     'sends the days picked on the calendar in %s',
     async (timeZone) => {
       await withTimeZone(timeZone, async () => {
-        vi.useFakeTimers({ toFake: ['Date'] });
-        vi.setSystemTime(new Date(2026, 11, 5, 12));
+        const days = await storedDaysFor([2026, 11, 5], /December 10(th)?, 2026/, /December 20(th)?, 2026/);
+        expect(days).toEqual(['2026-12-10', '2026-12-20']);
+      });
+    },
+  );
 
-        try {
-          const sent = vi.fn();
-          renderModal([
-            {
-              request: {
-                query: CREATE_RELATIONSHIP,
-                variables: (variables: { input: Record<string, unknown> }) => {
-                  sent(variables.input);
-
-                  return true;
-                },
-              },
-              result: { data: { createRelationship: { success: true, relationship: null } } },
-            } as unknown as MockedResponse,
-          ]);
-
-          await selectAlice();
-          openRelationshipType();
-          fireEvent.click(await screen.findByRole('option', { name: 'Business partner' }));
-
-          // Two calendars, both on December 2026: the first is Start, the second End.
-          fireEvent.click(screen.getAllByRole('button', { name: /December 10(th)?, 2026/ })[0]);
-          fireEvent.click(screen.getAllByRole('button', { name: /December 20(th)?, 2026/ })[1]);
-          fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
-
-          await waitFor(() => expect(sent).toHaveBeenCalled());
-          const input = sent.mock.calls[0][0] as { startDate: unknown; endDate: unknown };
-          expect([storedDay(input.startDate), storedDay(input.endDate)]).toEqual(['2026-12-10', '2026-12-20']);
-        } finally {
-          vi.useRealTimers();
-        }
+  // Clocks jump from midnight to 01:00 on these days, so the picker hands back 01:00 for the start.
+  it.each([
+    {
+      timeZone: 'Asia/Beirut',
+      today: [2026, 2, 20],
+      start: /March 29(th)?, 2026/,
+      end: /March 31(st)?, 2026/,
+      want: ['2026-03-29', '2026-03-31'],
+    },
+    {
+      timeZone: 'America/Santiago',
+      today: [2026, 8, 1],
+      start: /September 6(th)?, 2026/,
+      end: /September 8(th)?, 2026/,
+      want: ['2026-09-06', '2026-09-08'],
+    },
+  ] as const)(
+    'keeps a day whose midnight a DST change skips in $timeZone',
+    async ({ timeZone, today, start, end, want }) => {
+      await withTimeZone(timeZone, async () => {
+        expect(await storedDaysFor([...today], start, end)).toEqual(want);
       });
     },
   );
