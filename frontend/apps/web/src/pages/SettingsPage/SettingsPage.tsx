@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { Portal, buildApiUrl, useDeviceLayout, usePageTitle } from '@ci/common';
 import { IconButton, ScrollArea } from '@ci/shadcn';
@@ -70,7 +70,15 @@ export function SettingsPage() {
     location.state as { backgroundLocation?: { pathname: string; search: string; hash: string } } | null
   )?.backgroundLocation;
 
+  // Set when Settings is closed back to the page behind it, the only time focus goes back to what opened it. A link
+  // inside Settings to another page (View jobs, Manage sources) leaves focus to that page.
+  const returningRef = useRef(false);
+  const backgroundRef = useRef(backgroundLocation);
+
+  backgroundRef.current = backgroundLocation;
+
   const handleClose = useCallback(() => {
+    returningRef.current = true;
     navigate(backgroundLocation ?? appHomePath());
   }, [backgroundLocation, navigate]);
 
@@ -83,18 +91,23 @@ export function SettingsPage() {
   // in the same commit the panel comes one commit later. The effects run again when it arrives.
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const titleId = useId();
+  // Kept across a panel that is replaced while Settings stays open, when focus has already moved into the old one.
+  const openerRef = useRef<Element | null>(null);
 
-  useEffect(() => {
+  // A layout effect so that inert comes off in the same commit that closes Settings, before the page shown next
+  // focuses anything of its own (`autoFocus` runs before passive effects and cannot focus inside an inert page).
+  useLayoutEffect(() => {
     if (!panel) {
       return;
     }
 
-    const opener = document.activeElement;
+    openerRef.current ??= document.activeElement;
 
     // The page behind is inert while Settings is open, as it is behind the phone's nav drawer: `aria-modal` alone
     // leaves it in the accessibility tree in Chrome on Windows, so a screen reader could still read and reach it. That
-    // page is everything beside the overlay slot in the app layout. The toaster sits outside that layout on purpose
-    // and stays usable.
+    // page is everything beside the overlay slot in the app layout: the rail, the header and the page itself. The
+    // toaster and the skip link sit outside that layout and are not made inert. The toaster is there on purpose and
+    // stays usable.
     const slot = panel.closest(`#${OVERLAY_SLOT}`);
     const inerted: Element[] = [];
 
@@ -113,7 +126,13 @@ export function SettingsPage() {
         el.removeAttribute('inert');
       }
 
-      if (opener instanceof HTMLElement && opener.isConnected) {
+      // Closed, or the browser went back to the page Settings was opened over.
+      const backTo = backgroundRef.current;
+      const returning =
+        returningRef.current || (backTo != null && window.location.pathname === backTo.pathname);
+      const opener = openerRef.current;
+
+      if (returning && opener instanceof HTMLElement && opener.isConnected) {
         opener.focus({ preventScroll: true });
       }
     };

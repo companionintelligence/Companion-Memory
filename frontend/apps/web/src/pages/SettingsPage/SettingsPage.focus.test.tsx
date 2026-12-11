@@ -15,14 +15,19 @@ vi.mock('@ci/common', async (importOriginal) => ({
 }));
 
 vi.mock('@/common/feature', () => ({ useFeatures: () => ({ isFeatureEnabled: () => false }) }));
-vi.mock('./SettingsSections', () => ({
-  SettingsSectionBody: () => (
-    <>
-      <input aria-label="Display name" />
-      <button type="button">Save name</button>
-    </>
-  ),
-}));
+vi.mock('./SettingsSections', async () => {
+  const { Link } = await import('react-router-dom');
+
+  return {
+    SettingsSectionBody: () => (
+      <>
+        <Link to="/jobs">View jobs</Link>
+        <input aria-label="Display name" />
+        <button type="button">Save name</button>
+      </>
+    ),
+  };
+});
 
 /**
  * Settings over a page with a search box and a rail button behind it, as the app shows it. The overlay slot comes
@@ -176,6 +181,15 @@ describe('SettingsPage as a modal window', () => {
 
     expect(event).toBe(true);
     expect(action).toHaveFocus();
+  });
+
+  it('leaves focus to the page a link inside it goes to', () => {
+    const opener = openFromPage();
+
+    fireEvent.click(screen.getByRole('link', { name: 'View jobs' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(opener).not.toHaveFocus();
   });
 
   it('gives focus back to what opened it when it closes', () => {
