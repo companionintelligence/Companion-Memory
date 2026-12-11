@@ -59,6 +59,7 @@ function makeService({
     resolveUtilityModel: jest.fn(async () => utility ?? { model: CHAT_MODEL }),
     noteUtilityOutcome: jest.fn(),
   };
+  const logger = makeLogger();
   const service = new OllamaService(
     { getOpenAiDriver: () => null, getOllamaHost: () => 'http://localhost:11434' } as any,
     new ToolRegistry(
@@ -66,7 +67,7 @@ function makeService({
       { send: jest.fn().mockResolvedValue([]) } as any,
       { evaluate: jest.fn(), propose: jest.fn() } as any,
     ),
-    makeLogger(),
+    logger,
     { isFeatureEnabled: jest.fn(async () => false) } as any,
     new ModelTierRouter(),
     undefined,
@@ -75,7 +76,7 @@ function makeService({
 
   jest.spyOn(service, 'toolDefinitionBytes').mockReturnValue(TOOL_DEFINITION_BYTES);
 
-  return { service, planner };
+  return { service, planner, logger };
 }
 
 const context: ChatRequestContext = { userId: 'user-1' };
@@ -138,6 +139,20 @@ describe("a background call to the chat model asks for chat's window", () => {
     expect(chatMock.mock.calls[0]![0]).toMatchObject({ model: CHAT_MODEL, options: { num_ctx: 32_768 } });
   });
 
+  it('tells the residency watchdog the window a load of the chat model asked for', async () => {
+    const { service, planner } = makeService({
+      planned: 4_096,
+      utility: { model: CHAT_MODEL, numCtx: 4_096, kind: 'load' },
+    });
+
+    await service.chat(context, messages, { tier: 'utility' });
+
+    expect(planner.noteUtilityOutcome).toHaveBeenCalledWith(
+      { model: CHAT_MODEL, numCtx: 32_768, kind: 'load' },
+      { ok: true },
+    );
+  });
+
   it('leaves a separate utility model on the window its plan chose', async () => {
     const { service } = makeService({
       planned: 4_096,
@@ -180,6 +195,40 @@ describe('resolveChatContextTokens', () => {
     const { service } = makeService({ planned: 4_096 });
 
     await expect(service.resolveChatContextTokens(CHAT_MODEL)).resolves.toBe(16_384);
+  });
+
+  it('logs the grown window once, next to the window the planner chose', async () => {
+    const { service, logger } = makeService({ planned: 4_096 });
+
+    await service.resolveChatContextTokens();
+    await service.resolveChatContextTokens();
+
+    expect(logger.log).toHaveBeenCalledTimes(1);
+    expect(logger.log).toHaveBeenCalledWith(
+      `Chat window for "${CHAT_MODEL}": 32768 tokens for every caller, grown from the planner's 4096 to leave room for 9209 tokens of tool definitions`,
+    );
+  });
+
+  it('says when the planner could not size the card', async () => {
+    const { service, logger } = makeService({ planned: null });
+
+    await service.resolveChatContextTokens();
+
+    expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('(the planner could not size it)'));
+  });
+
+  it('keeps answering when the tool definitions cannot be measured', async () => {
+    const { service, logger } = makeService({ planned: 8_192 });
+
+    jest.spyOn(service, 'toolDefinitionBytes').mockImplementation(() => {
+      throw new TypeError('Do not know how to serialize a BigInt');
+    });
+
+    await expect(service.resolveChatContextTokens()).resolves.toBe(8_192);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Could not measure the tool definitions; the chat window is not grown for them',
+      { error: 'Do not know how to serialize a BigInt' },
+    );
   });
 
   it("answers the planner's window for any other model", async () => {
