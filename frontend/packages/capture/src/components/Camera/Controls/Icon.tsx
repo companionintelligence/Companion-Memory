@@ -4,6 +4,7 @@ import { type LucideIcon } from '@ci/shadcn/icons';
 
 interface Props {
   icon: LucideIcon;
+  /** The button's accessible name, also shown as its tooltip on desktop. */
   tooltip?: string;
   className?: string;
   onClick?: () => void;
@@ -21,6 +22,7 @@ export function Icon({ icon: Icon, tooltip, className, onClick }: Props) {
         isMobile ? 'h-10 w-10' : '',
       )}
       onClick={onClick}
+      aria-label={tooltip}
       asChild={isMobile}
     >
       <Icon

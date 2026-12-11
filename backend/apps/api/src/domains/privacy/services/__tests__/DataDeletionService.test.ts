@@ -640,6 +640,7 @@ describe('DataDeletionService.deleteAccount', () => {
       totalDeleted: 2,
       deletedObjects: 0,
       userDeleted: true,
+      purgeError: null,
       auditId: savedAudits[0].id,
     });
   });
@@ -812,6 +813,59 @@ describe('DataDeletionService.deleteAccount', () => {
       'Purge of an ended account did not finish; the hourly purge will retry it',
       expect.objectContaining({ userId: 'user-1', status: 'failed' }),
     );
+  });
+
+  it('says why a purge that stopped part way stopped, what it removed, and records it as failed', async () => {
+    // Both passes stop on the same foreign key after deleting the stored objects and some rows.
+    // The answer used to report nothing deleted, and the audit kept only its `started` row.
+    const error =
+      'update or delete on table "events" violates foreign key constraint "l1_event_cluster_event_id_fkey"';
+    const { service, savedAudits, journal } = makeService({
+      connections: [],
+      store: {},
+      purgeOutcomes: [
+        { status: 'failed', deletedRows: { 'ci.notes': 3 }, deletedObjects: 8, error },
+        { status: 'failed', deletedRows: {}, deletedObjects: 0, error },
+      ],
+    });
+
+    const result = await service.deleteAccount(OWN);
+
+    expect(result).toMatchObject({
+      status: 'deleting',
+      userDeleted: false,
+      purgeError: error,
+      deletedCounts: { 'ci.notes': 3 },
+      totalDeleted: 3,
+      deletedObjects: 8,
+    });
+    expect(journal.filter((entry) => entry.startsWith('audit:') || entry.startsWith('tx:audit:'))).toEqual([
+      'tx:audit:started',
+      'audit:failed',
+    ]);
+    expect(savedAudits[1]).toEqual(
+      expect.objectContaining({
+        scope: 'account',
+        subjectUserId: 'user-1',
+        status: 'failed',
+        error,
+        deletedCounts: { 'ci.notes': 3 },
+        totalDeleted: 3,
+      }),
+    );
+  });
+
+  it('records no failure when the second pass finishes the purge', async () => {
+    const { service, savedAudits } = makeService({
+      connections: [],
+      store: {},
+      purgeOutcomes: [{ status: 'failed', deletedRows: {}, error: 'boom' }, {}],
+    });
+
+    const result = await service.deleteAccount(OWN);
+
+    expect(result).toMatchObject({ status: 'deleted', purgeError: null });
+    expect(savedAudits.map((audit) => audit.status)).toEqual(['started']);
   });
 
   it('says deleting while another worker holds the purge', async () => {

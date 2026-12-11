@@ -7,6 +7,7 @@ import {
   NestModule,
   OnApplicationBootstrap,
   OnApplicationShutdown,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
@@ -50,7 +51,7 @@ import { IdentikeyModule } from '@ci/domains/identikey';
 import { ImportModule } from '@ci/domains/import';
 import { IngestModule } from '@ci/domains/ingest';
 import { IntelligenceModule } from '@ci/domains/intelligence';
-import { LiveChangesModule } from '@ci/domains/live-changes';
+import { LiveChangesModule, LiveChangesService } from '@ci/domains/live-changes';
 import { LLMModule } from '@ci/domains/llm';
 import { MaintenanceModule } from '@ci/domains/maintenance';
 import { McpModule } from '@ci/domains/mcp';
@@ -184,8 +185,11 @@ import { flushTelemetry, isTelemetryEnabled } from '@ci/instrument';
     },
   ],
 })
-export class App implements NestModule, OnApplicationBootstrap, OnApplicationShutdown {
-  constructor(private readonly logger: LoggerService) {
+export class App implements NestModule, OnApplicationBootstrap, OnModuleDestroy, OnApplicationShutdown {
+  constructor(
+    private readonly logger: LoggerService,
+    private readonly liveChanges: LiveChangesService,
+  ) {
     this.logger.setContext('application');
   }
 
@@ -257,6 +261,17 @@ export class App implements NestModule, OnApplicationBootstrap, OnApplicationShu
     this.logger.log('Application started', {
       bindings,
     });
+  }
+
+  /**
+   * The first thing a stop does. Nest destroys the root module before the
+   * ones it imports, so this runs before the GraphQL module drains the HTTP
+   * server. That drain waits up to ten seconds for open requests, and an open
+   * live-update stream never finishes by itself: with one open the api took
+   * the whole ten and `docker stop` killed it.
+   */
+  onModuleDestroy() {
+    this.liveChanges.endStreams();
   }
 
   async onApplicationShutdown(signal?: string) {

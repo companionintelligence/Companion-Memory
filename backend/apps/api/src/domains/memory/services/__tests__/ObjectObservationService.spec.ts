@@ -105,7 +105,7 @@ function makeService(): Harness {
   // stays out of the statements the tests count and script.
   const dataSource = {
     query: (sql: string, params: unknown[]) =>
-      sql.includes('IS DISTINCT FROM') ? Promise.resolve([]) : query(sql, params),
+      sql.includes('unowned_link') ? Promise.resolve([]) : query(sql, params),
   } as unknown as DataSource;
 
   const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };

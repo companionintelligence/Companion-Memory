@@ -17,6 +17,8 @@ import { EmbeddingService } from '@ci/domains/search-ingress/services/EmbeddingS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 /**
  * Indexes ci.tasks into ci_search so the planner answers recall questions —
  * "what am I supposed to be doing about the Fenwick contract?" — without a tool
@@ -47,21 +49,21 @@ export class TaskSearchIndexListener {
     this.logger.setContext(TaskSearchIndexListener.name);
   }
 
-  @OnEvent(TaskCreatedEvent, { queue: 'search-index' })
+  @OnEvent(TaskCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexTask(payload: TaskCreatedPayload) {
     this.logger.log('Adding new task to search index', { taskId: payload.taskId });
 
     await this.upsertTask(payload.taskId, payload.userId);
   }
 
-  @OnEvent(TaskUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(TaskUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateTask(payload: TaskUpdatedPayload) {
     this.logger.log('Updating task in search index', { taskId: payload.taskId });
 
     await this.upsertTask(payload.taskId, payload.userId);
   }
 
-  @OnEvent(TaskRemovedEvent, { queue: 'search-index' })
+  @OnEvent(TaskRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexTask(payload: TaskRemovedPayload) {
     this.logger.log('Removing task from search index', { taskId: payload.taskId });
 

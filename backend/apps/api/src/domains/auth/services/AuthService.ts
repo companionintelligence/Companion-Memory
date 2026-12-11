@@ -395,6 +395,19 @@ export class AuthService {
   }
 
   /**
+   * Whether the session an access token was minted for (its `sid`) is still signed in: its row in
+   * `ci.sessions` exists, belongs to `userId` and has not run out. Signing out, a password change
+   * that signs the other devices out, account recovery and the Hub bridge replacing a session all
+   * delete the row. A refresh keeps it (the rotated cookie carries the same id), so the access
+   * tokens of a session that is still signed in stay good.
+   */
+  async isSessionLive(userId: string, sessionId: string): Promise<boolean> {
+    return this.sessionRepository.exists({
+      where: { id: sessionId, user: { id: userId }, expires_at: MoreThan(new Date()) },
+    });
+  }
+
+  /**
    * When the session behind `token` was established — its sign-in time, which
    * survives token rotation because the row does. `null` when the token names
    * no live session of this user. Read by `AccountController.requireReauth`
@@ -410,10 +423,13 @@ export class AuthService {
   }
 
   /**
-   * `sessionId` is the session the token is minted for, carried as `sid`. The
+   * `sessionId` is the session the token is minted for, carried as `sid`.
+   * JwtStrategy refuses the token once that session is signed out
+   * ({@link isSessionLive}), so a sign-out or a password change that signs the
+   * other devices out ends it at once rather than when it expires. The
    * live-update stream and chat (generate, re-attach and the turn it queues)
-   * read it, to refuse or end when that session is signed out; every other
-   * request takes the token as it is until it expires.
+   * read it too, to end a response already under way. A token minted with no
+   * session (the native code exchange) is good until it expires.
    *
    * `issuedAtMs` is when the caller authenticated the request that mints the
    * token. JwtStrategy rejects a token whose `issuedAtMs` is not later than the

@@ -48,6 +48,7 @@ import {
   sourceLabel,
   sourceOf,
 } from '@/lib/activityPalette';
+import { canMoveEvent } from '@/lib/scheduleDrag';
 import { usePlanTasks } from '@/pages/PlanPage/usePlanTasks';
 
 const NO_OCCUPANCY: ForecastBucket[] = [];
@@ -123,6 +124,12 @@ const PLANNED_BLOCK = 'planned_block';
  * mean the call failed, never "not started yet". Only once the flag is on, the
  * data resolved, `coversWindow` holds AND the window actually contains a
  * pattern the grid will draw does the success copy apply.
+ *
+ * "Can only mean the call failed" holds once the call has answered. Until then
+ * `generatedAt` is null as well, and reading that as a failure flashed "Couldn't
+ * reach" on every load and held it for the whole wait on a slow forecast,
+ * seconds before anything had failed. `pending` says an answer is still on its
+ * way.
  */
 function rhythmFooter(
   generatedAt: string | null,
@@ -130,6 +137,7 @@ function rhythmFooter(
   hbpeEnabled: boolean,
   pipelineRunning = false,
   hasRhythmSignal = false,
+  pending = false,
 ): string {
   if (!hbpeEnabled) {
     return 'HBPE rhythm forecast is off — showing committed time only.';
@@ -137,6 +145,10 @@ function rhythmFooter(
 
   if (pipelineRunning && !hasRhythmSignal) {
     return 'Predict is still running — the day colours will fill in. This can take a while.';
+  }
+
+  if (!generatedAt && pending) {
+    return 'Loading the rhythm forecast…';
   }
 
   if (!generatedAt) {
@@ -336,7 +348,7 @@ export function SchedulePage({ embedded = false }: SchedulePageProps = {}) {
   // on the day(s) those bins actually fall on — not a second strip above the
   // calendar. Pipeline status still comes from this call because weekForecast
   // does not name nightly/Predict steps.
-  const [{ data: occupancy, stalled: occupancyStalled }] = useForecastService();
+  const [{ data: occupancy, loading: occupancyLoading, stalled: occupancyStalled }] = useForecastService();
   const occupancyBuckets = hbpeEnabled ? (occupancy?.buckets ?? NO_OCCUPANCY) : NO_OCCUPANCY;
   const pipelineRunning = Boolean(
     hbpeEnabled && Boolean(occupancy?.systemStatus?.includes(':')) && !occupancyStalled,
@@ -354,6 +366,10 @@ export function SchedulePage({ embedded = false }: SchedulePageProps = {}) {
   // What the footer dates the rhythm layer by: the week forecast, or the
   // occupancy histogram when only that one answered with something to draw.
   const rhythmGeneratedAt = generatedAt ?? (hasOccupancySignal ? (occupancy?.generatedAt ?? null) : null);
+  // Either answer can still date the layer, so it is unknown until both are in.
+  // `fetching` is the schedule read with nothing to show yet; a poll over an
+  // answer already on screen is not pending.
+  const rhythmPending = fetching || (occupancyLoading && !occupancy);
   // With HBPE on, no date means the forecast call failed (see rhythmFooter). The
   // footer that says so lives on the schedule surface. A read that reported an
   // error takes the error path instead, since `error` can't say which field failed.
@@ -470,8 +486,10 @@ export function SchedulePage({ embedded = false }: SchedulePageProps = {}) {
 
       // An expanded occurrence has no row behind it, so `rescheduleEvent`'s
       // findOne misses, the mutation resolves null, the refetch puts the chip
-      // back where it was and nothing explains why. Say so instead.
-      if (moved?.seriesMasterId) {
+      // back where it was and nothing explains why. The stored first chip of a
+      // series is the series, so moving it would move every occurrence. Say so
+      // instead of doing either.
+      if (moved && !canMoveEvent(moved)) {
         toast.error("Recurring occurrences can't be moved yet.");
 
         return;
@@ -746,6 +764,7 @@ export function SchedulePage({ embedded = false }: SchedulePageProps = {}) {
           hbpeEnabled,
           pipelineRunning,
           hasRhythmSignal,
+          rhythmPending,
         )}
       />
     );

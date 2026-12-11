@@ -496,4 +496,83 @@ describe('OAuthSection', () => {
     // A save that would leave the pair half-empty is refused outright, not just discouraged.
     expect(within(google).getByRole('button', { name: /save credentials/i })).toBeDisabled();
   });
+
+  describe('checks each field as it is after every key press', () => {
+    /** Type `text` into `field` one key at a time. */
+    function typeKeys(field: HTMLElement, text: string) {
+      for (let i = 1; i <= text.length; i++) {
+        fireEvent.change(field, { target: { value: text.slice(0, i) } });
+      }
+    }
+
+    /** Delete what `field` holds with Backspace, one key at a time. */
+    function backspaceAll(field: HTMLElement) {
+      const value = (field as HTMLInputElement).value;
+
+      for (let i = value.length - 1; i >= 0; i--) {
+        fireEvent.change(field, { target: { value: value.slice(0, i) } });
+      }
+    }
+
+    it('says the Client ID is required as soon as a saved one is deleted key by key', async () => {
+      renderWithProviders(<OAuthSection />, {
+        mocks: [
+          providersMock([
+            {
+              id: 'prov-google',
+              name: 'Google',
+              providerKeys: {
+                id: 'pk-google',
+                clientId: 'the-id',
+                hasClientSecret: true,
+                clientSecretHint: 'cret',
+              },
+            },
+          ]),
+        ],
+      });
+
+      await screen.findByText('Google');
+      await waitFor(() =>
+        expect(within(providerCard('Google')).getByLabelText('Client ID')).toHaveValue('the-id'),
+      );
+      const google = providerCard('Google');
+
+      backspaceAll(within(google).getByLabelText('Client ID'));
+
+      expect(within(google).getByLabelText('Client ID')).toHaveValue('');
+      expect(within(google).getByText('Client ID is required')).toBeInTheDocument();
+    });
+
+    it('drops "Client Secret is required" at the first character of the secret', async () => {
+      renderWithProviders(<OAuthSection />, { mocks: [providersMock(BASE_PROVIDERS)] });
+
+      await screen.findByText('Facebook');
+      const facebook = providerCard('Facebook');
+
+      typeKeys(within(facebook).getByLabelText('Client ID'), 'app-123');
+      expect(within(facebook).getByText('Client Secret is required')).toBeInTheDocument();
+
+      typeKeys(within(facebook).getByLabelText('Client secret'), 's');
+
+      expect(within(facebook).queryByText('Client Secret is required')).not.toBeInTheDocument();
+    });
+
+    it('checks a pasted Client ID straight away', async () => {
+      renderWithProviders(<OAuthSection />, { mocks: [providersMock(BASE_PROVIDERS)] });
+
+      await screen.findByText('Facebook');
+      const facebook = providerCard('Facebook');
+      const secret = within(facebook).getByLabelText('Client secret');
+
+      typeKeys(secret, 'sec');
+      expect(within(facebook).getByText('Client ID is required')).toBeInTheDocument();
+
+      fireEvent.change(within(facebook).getByLabelText('Client ID'), {
+        target: { value: 'pasted-client-id' },
+      });
+
+      expect(within(facebook).queryByText('Client ID is required')).not.toBeInTheDocument();
+    });
+  });
 });

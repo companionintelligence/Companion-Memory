@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 
 import { LoggerService } from '@ci/common/logging';
-import { computeChunkSize } from '@ci/common/persistence';
+import { computeChunkSize, OWNED_TABLES, refuseForeignLinks } from '@ci/common/persistence';
 
 import { EntityIdentifierEntity } from '../entities/EntityIdentifierEntity';
 import { type IdentifierKind, normalizeIdentifier } from '../utils/normalizeIdentifier';
@@ -350,6 +350,11 @@ export class EntityIdentifierService {
    * Returns the entity id the identifier resolves to after the call (the given
    * entity on success, the prior claimant on conflict), or null when the value
    * doesn't normalize to a usable identifier.
+   *
+   * The entity has to be one of the owner's own: the link-communications
+   * backfill points the owner's messages at the entity an identifier row
+   * names. Any other id is refused with a 400 (`refuseForeignLinks`) before the
+   * value is looked at.
    */
   async addForEntity(
     ownerUserId: string,
@@ -358,6 +363,13 @@ export class EntityIdentifierService {
     rawValue: string,
     label?: string | null,
   ): Promise<string | null> {
+    await refuseForeignLinks(
+      this.repository.manager,
+      ownerUserId,
+      [{ field: 'personId', ...OWNED_TABLES.entities, ids: [entityId] }],
+      'identifier',
+    );
+
     const valueNormalized = normalizeIdentifier(kind, rawValue);
     if (valueNormalized == null) {
       return null;

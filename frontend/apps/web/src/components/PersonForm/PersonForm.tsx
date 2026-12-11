@@ -169,8 +169,11 @@ export function PersonForm({
   refusedContacts = [],
 }: Props) {
   const uid = useId();
+  // The suggestion lists need ids of their own: `${uid}-pronouns` is the
+  // Pronouns input's, and a datalist rendered first with that id took the
+  // label's `for` and left the input unnamed.
   const genderListId = `${uid}-genders`;
-  const pronounListId = `${uid}-pronouns`;
+  const pronounListId = `${uid}-pronoun-options`;
   const contactLabelListId = `${uid}-contact-labels`;
   const addressLabelListId = `${uid}-address-labels`;
 

@@ -13,6 +13,12 @@ so prompt clipping cannot hide the material being summarized.
 - The time predicate means "new or materially changed in this summary window"
   where the table exposes creation/update timestamps; event occurrence times
   remain present in the projected row.
+- `events` also matches an event that starts in the window, unless it is
+  predicted or inferred. Imported history is written at import time, so its
+  `created_at` says nothing about when it happened; without the start-time
+  match an hour of imported events read as empty and the summary backfill
+  stored nothing for it. The backfill's own pre-check finds an event's hour by
+  `start_time` too, so both sides agree on which hours hold something.
 - Raw capture logs and generated products are deliberately absent. In
   particular, `capture_events`, `summaries`, `insights`, `activity_rollup`, and
   `agent_memories` would duplicate material or create feedback loops.

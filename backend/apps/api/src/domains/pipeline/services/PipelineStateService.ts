@@ -362,8 +362,21 @@ export class PipelineStateService {
    * moves it back is the transient REFUND in `complete()`/`fail()`, which is
    * what keeps a provider outage from spending a budget sized for poison
    * records. `stage_version` is deliberately left alone — see the class comment.
+   *
+   * `leaseSeconds` shortens the lease for one claim. A slice that pg-boss
+   * redelivered passes `REDELIVERED_JOB_MIN_SILENCE_SECONDS` here: an earlier
+   * delivery that lost its heartbeat claimed these rows and died with its
+   * process at least that long ago. The full {@link CLAIM_LEASE_SECONDS}
+   * would only make the retry claim nothing and leave the rows for the next
+   * sweep, an hour away on the `index.*` legs. Never longer than the default.
    */
-  async claim(stage: StageRef, entityType: string, ids: string[], userId: string | null): Promise<string[]> {
+  async claim(
+    stage: StageRef,
+    entityType: string,
+    ids: string[],
+    userId: string | null,
+    leaseSeconds: number = CLAIM_LEASE_SECONDS,
+  ): Promise<string[]> {
     const uniqueIds = [...new Set(ids)];
 
     if (uniqueIds.length === 0) {
@@ -392,7 +405,7 @@ export class PipelineStateService {
         WHERE (ps.status <> 'running' OR ps.updated_at < now() - make_interval(secs => $6::float8))
           AND (ps.stage_version < $5::int OR ps.status IN ('pending', 'running', 'failed'))
        RETURNING ps.entity_id`,
-      [entityType, stage.id, userId, uniqueIds, stage.version, CLAIM_LEASE_SECONDS],
+      [entityType, stage.id, userId, uniqueIds, stage.version, Math.min(leaseSeconds, CLAIM_LEASE_SECONDS)],
     );
 
     const claimed = rows.map((row) => String(row.entity_id));

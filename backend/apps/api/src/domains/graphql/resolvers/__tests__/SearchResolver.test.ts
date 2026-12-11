@@ -134,6 +134,7 @@ function makeResolver() {
     itemService,
     productModelService,
     receiptService,
+    savedSearchService,
   };
 }
 
@@ -796,5 +797,87 @@ describe('SearchResolver.search — the How filter narrows every sourced kind', 
     expect(contentService.idsMatchingSourceSystems).toHaveBeenCalledWith(ctx, ['c1', 'c2'], ['reddit']);
     // The event-only who / where restriction must not have been triggered.
     expect(eventService.getEntitiesForEvents).not.toHaveBeenCalled();
+  });
+});
+
+describe("SearchResolver.search — a shared saved search and the owner's chats", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  const stamp = new Date('2026-03-01');
+
+  function withNoteAndChat(made: ReturnType<typeof makeResolver>) {
+    made.searchService.search.mockResolvedValue([
+      { type: 'thread', id: 't1' },
+      { type: 'note', id: 'n1' },
+    ]);
+    made.tagService.getEntitiesForTags.mockResolvedValue([
+      { type: 'thread', id: 't1' },
+      { type: 'note', id: 'n1' },
+    ]);
+    made.entityResolutionService.resolve.mockResolvedValue(
+      resolveMap([
+        { type: 'thread', id: 't1', entity: { id: 't1', updatedAt: stamp, createdAt: stamp } },
+        { type: 'note', id: 'n1', entity: { id: 'n1', updatedAt: stamp, createdAt: stamp } },
+      ]),
+    );
+
+    return made;
+  }
+
+  it.each([
+    ['stored as no kinds', []],
+    ['stored as null', null],
+  ])('leaves the chats out of an all-kinds share (%s)', async (_label, entityTypes) => {
+    const { resolver, savedSearchService } = withNoteAndChat(makeResolver());
+    savedSearchService.findByShareToken.mockResolvedValue({
+      userId: 'owner-1',
+      query: 'cafe',
+      entityTypes,
+      tags: null,
+      filters: {},
+    });
+
+    const result = await resolver.search(ctx, { shareToken: 'tok' } as SearchInput);
+
+    expect(nodeIds(result)).toEqual(['note:n1']);
+    expect(result.totalCount).toBe(1);
+  });
+
+  it('leaves the chats out of a share found by tag', async () => {
+    const { resolver, savedSearchService } = withNoteAndChat(makeResolver());
+    savedSearchService.findByShareToken.mockResolvedValue({
+      userId: 'owner-1',
+      query: null,
+      entityTypes: [],
+      tags: ['lunch'],
+      filters: {},
+    });
+
+    const result = await resolver.search(ctx, { shareToken: 'tok' } as SearchInput);
+
+    expect(nodeIds(result)).toEqual(['note:n1']);
+  });
+
+  it('keeps the chats when the owner picked them for the share', async () => {
+    const { resolver, savedSearchService } = withNoteAndChat(makeResolver());
+    savedSearchService.findByShareToken.mockResolvedValue({
+      userId: 'owner-1',
+      query: 'cafe',
+      entityTypes: ['thread', 'note'],
+      tags: null,
+      filters: {},
+    });
+
+    const result = await resolver.search(ctx, { shareToken: 'tok' } as SearchInput);
+
+    expect(nodeIds(result).sort()).toEqual(['note:n1', 'thread:t1']);
+  });
+
+  it("still finds the owner's own chats when the owner searches", async () => {
+    const { resolver } = withNoteAndChat(makeResolver());
+
+    const result = await resolver.search(ctx, { query: 'cafe' } as SearchInput);
+
+    expect(nodeIds(result).sort()).toEqual(['note:n1', 'thread:t1']);
   });
 });
