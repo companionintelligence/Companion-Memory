@@ -29,6 +29,8 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import AdmZip from 'adm-zip';
 
+import config from '@ci/configuration';
+
 import {
   ArchiveEscapeError,
   assertEntryInside,
@@ -275,8 +277,27 @@ const PREFLIGHT_MARGIN_BYTES = 1 * 1024 ** 3; // 1 GiB
  * Free bytes for unprivileged writes on the filesystem holding `dir`, or null
  * when statfs isn't available — the caller then skips the preflight (the guard
  * must never be the thing that breaks extraction).
+ *
+ * When `import.hostDiskDir` is set, the smaller of that figure and the free
+ * space where `hostDiskDir` is. On the Windows desktop `dir` is a Docker
+ * volume, whose own figure is the engine's virtual disk (up to 1 TB). The
+ * bytes land in that disk's file on the host drive, so the drive's free space
+ * is the real limit. An unreadable `hostDiskDir` leaves `dir`'s figure alone.
  */
 export function freeBytesAt(dir: string): number | null {
+  const free = statfsFreeBytes(dir);
+
+  if (free === null) {
+    return null;
+  }
+
+  const hostDiskDir = config.import.hostDiskDir.trim();
+  const hostFree = hostDiskDir === '' ? null : statfsFreeBytes(hostDiskDir);
+
+  return hostFree === null ? free : Math.min(free, hostFree);
+}
+
+function statfsFreeBytes(dir: string): number | null {
   try {
     const s = fs.statfsSync(dir);
 

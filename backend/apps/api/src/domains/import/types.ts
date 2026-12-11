@@ -81,4 +81,13 @@ export interface StageRunContext {
    * record for the length of a 40GB import.
    */
   progress(update: { processed: number; total?: number | null; phase?: string }): Promise<void>;
+
+  /**
+   * Whether this attempt has to stop: its run was cancelled, or the stage was
+   * taken back from this worker. Once it is true `progress` throws. A runner
+   * that works on several units at once asks this before starting each one,
+   * so nothing new starts once it is told to stop. Absent where nothing can
+   * stop the runner (a direct call).
+   */
+  stopping?(): boolean;
 }

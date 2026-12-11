@@ -151,8 +151,7 @@ export function PhoneChatBar({
           <AlertDialog.Footer>
             <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
             <AlertDialog.Action
-              // The confirm carries its own destructive styling: AlertDialog.Action is a primary button.
-              className="bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive/60"
+              variant="destructive"
               onClick={() => {
                 if (pendingDelete) {
                   onDeleteThread(pendingDelete.id);
