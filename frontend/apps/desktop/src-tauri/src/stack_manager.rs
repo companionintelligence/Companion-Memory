@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -714,12 +714,14 @@ pub fn start_stack(paths: &StackPaths) -> Result<(), String> {
 /// down, because that start may have read `.env` before the change.
 ///
 /// A stack the person stopped from the tray stays stopped (its next start reads
-/// the new `.env`), as does one the app is quitting on. Returns whether it ran
-/// the `up`.
+/// the new `.env`), as do one whose Stop is still running and one the app is
+/// quitting on. The marker is only written once `compose stop` returns. An `up`
+/// before then would bring back what the stop takes down. Returns whether it
+/// ran the `up`.
 pub fn apply_env_change(paths: &StackPaths) -> Result<bool, String> {
     let _in_flight = START_IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner());
 
-    if is_user_stopped(paths) || NO_NEW_STARTS.load(Ordering::SeqCst) {
+    if is_user_stopped(paths) || is_stopping() || NO_NEW_STARTS.load(Ordering::SeqCst) {
         log::info!("apply_env_change: the stack is stopped or the app is quitting; its next start reads the new .env");
         return Ok(false);
     }
@@ -1106,12 +1108,31 @@ fn compose_version_error_in(raw: &str) -> Option<String> {
 /// network that is gone, and in that second case the subnet is new anyway.
 const STOP_ARGS: [&str; 1] = ["stop"];
 
-/// How many stops are under way. A stop takes a while, because Docker waits
-/// for each container to exit. All that time the health check may still
-/// answer and the user-stopped marker is not written yet (it is written once
-/// compose returns), so without this the stop read as Running and then as
-/// Starting.
-static STOPS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// The stops under way and when the latest one began. A stop takes a while,
+/// because Docker waits for each container to exit. All that time the health
+/// check may still answer and the user-stopped marker is not written yet (it
+/// is written once compose returns), so without this the stop read as Running
+/// and then as Starting.
+static STOPS_IN_FLIGHT: Mutex<Stops> = Mutex::new(Stops { count: 0, latest: None });
+
+struct Stops {
+    count: usize,
+    latest: Option<Instant>,
+}
+
+fn stops() -> std::sync::MutexGuard<'static, Stops> {
+    STOPS_IN_FLIGHT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// How long `probe_status` says Stopping without asking Docker. `compose stop`
+/// gives each container 10 seconds to exit before it kills it, one dependency
+/// level after another. The stack has five levels (gateway, api, the services
+/// and the database below them), so a stop where every level waits out its
+/// 10 seconds takes about 50. One took 10 here. A stop still running after
+/// this is stuck: an engine that stopped answering holds it open for good. The
+/// tray then goes back to what Docker and the health check say, so the menu is
+/// no longer greyed out until Quit.
+const STOPPING_TRUSTED_FOR: Duration = Duration::from_secs(90);
 
 /// A stop under way, from `begin` until it is dropped. `probe_status` reports
 /// Stopping while one is held. The tray takes one when Stop Stack is clicked, so
@@ -1120,19 +1141,37 @@ pub struct StopInFlight(());
 
 impl StopInFlight {
     pub fn begin() -> Self {
-        STOPS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        let mut stops = stops();
+        stops.count += 1;
+        stops.latest = Some(Instant::now());
         StopInFlight(())
     }
 }
 
 impl Drop for StopInFlight {
     fn drop(&mut self) {
-        STOPS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        let mut stops = stops();
+        stops.count -= 1;
+        if stops.count == 0 {
+            stops.latest = None;
+        }
     }
 }
 
 fn is_stopping() -> bool {
-    STOPS_IN_FLIGHT.load(Ordering::SeqCst) > 0
+    stops().count > 0
+}
+
+/// How long ago the latest stop under way began, if one is.
+fn stopping_for() -> Option<Duration> {
+    stops().latest.map(|began| began.elapsed())
+}
+
+/// Whether a stop that began this long ago still reads as Stopping. Counted
+/// from the latest Stop, so a second click on a stop that hangs reads as
+/// Stopping again for as long.
+fn trust_stopping(stopping_for: Option<Duration>) -> bool {
+    stopping_for.is_some_and(|elapsed| elapsed < STOPPING_TRUSTED_FOR)
 }
 
 pub fn stop_stack(paths: &StackPaths) -> Result<(), String> {
@@ -1187,24 +1226,74 @@ fn is_starting() -> bool {
 /// the user-stopped marker file rather than container inspection, since a
 /// container that's still pulling its image looks identical to a stopped one
 /// from the health endpoint's perspective — both simply don't answer yet.
-/// A stop under way is `Stopping` whatever the health check says.
+/// A stop under way is `Stopping` whatever the health check says, for up to
+/// STOPPING_TRUSTED_FOR.
 ///
 /// Asking Docker takes seconds: `docker --version` and `docker info` took 6 to
 /// 10 together on a Windows engine inside WSL2. So a stop under way answers
-/// without asking. A Stop or Start clicked while a probe waits on Docker is
-/// read again once it is done, not one probe later.
+/// without asking, as does a start under way on a stack that was stopped: that
+/// reads as Starting until `up` returns and clears the marker (Running if
+/// Memory answers before then). A Stop or Start clicked while a probe waits on Docker
+/// is read again once it is done, not one probe later. Docker is asked off the
+/// async runtime, so those seconds do not hold one of its threads. An engine
+/// that does not answer within DOCKER_PROBE_LIMIT reads as not running.
 pub async fn probe_status(paths: &StackPaths) -> StackStatus {
-    if is_stopping() {
+    if trust_stopping(stopping_for()) {
         return StackStatus::Stopping;
     }
-    if !is_docker_installed() {
-        return StackStatus::DockerNotInstalled;
+    if is_starting() && is_user_stopped(paths) {
+        return status_from(false, is_healthy().await, true, true);
     }
-    if !is_docker_available() {
-        return StackStatus::DockerNotRunning;
+    let docker = tokio::task::spawn_blocking(|| {
+        if !is_docker_installed() {
+            Some(StackStatus::DockerNotInstalled)
+        } else if !docker_answers_within(DOCKER_PROBE_LIMIT) {
+            Some(StackStatus::DockerNotRunning)
+        } else {
+            None
+        }
+    })
+    .await
+    .unwrap_or(Some(StackStatus::DockerNotRunning));
+    if let Some(docker) = docker {
+        return docker;
     }
     let healthy = is_healthy().await;
-    status_from(is_stopping(), healthy, is_starting(), is_user_stopped(paths))
+    status_from(trust_stopping(stopping_for()), healthy, is_starting(), is_user_stopped(paths))
+}
+
+/// How long the tray's probe waits for `docker info`. It answers in a few
+/// seconds here. An engine that takes the connection and never replies holds
+/// it open with no end: the tray's status then stayed on its last read.
+const DOCKER_PROBE_LIMIT: Duration = Duration::from_secs(20);
+
+/// `docker info` for the tray, given up on (and killed) after `limit`.
+fn docker_answers_within(limit: Duration) -> bool {
+    let mut info = docker_command();
+    info.arg("info");
+    succeeds_within(info, limit)
+}
+
+/// Runs `command` without its output. True if it exits successfully within
+/// `limit`. One still running then is killed, so a probe every few seconds
+/// against an engine that hangs does not pile up processes.
+fn succeeds_within(mut command: Command, limit: Duration) -> bool {
+    let spawned = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = spawned else {
+        return false;
+    };
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// `probe_status` once Docker answers, from what it found. A stop under way
@@ -1657,6 +1746,30 @@ mod tests {
 
         assert_eq!(apply_env_change(&paths), Ok(false));
         assert!(is_user_stopped(&paths));
+    }
+
+    /// The same while the Stop still runs. `compose stop` writes the marker
+    /// only once it returns. An `up` before that would bring back the
+    /// containers it stops.
+    #[test]
+    fn an_env_change_leaves_a_stack_that_is_stopping_alone() {
+        let _counters = hold_counters_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = scratch_paths(&dir);
+        let stopping = StopInFlight::begin();
+
+        assert_eq!(apply_env_change(&paths), Ok(false));
+        assert!(!is_user_stopped(&paths), "the stop writes the marker, not this");
+
+        drop(stopping);
+    }
+
+    /// STOPS_IN_FLIGHT and STARTS_UNDER_WAY are process-wide and cargo runs the
+    /// tests of this binary on parallel threads, so a test that reads either
+    /// as zero must not overlap one that holds it.
+    fn hold_counters_for_test() -> std::sync::MutexGuard<'static, ()> {
+        static COUNTERS: Mutex<()> = Mutex::new(());
+        COUNTERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Every key write_env_file generates, in one list.
@@ -2408,6 +2521,7 @@ mod tests {
     /// different moments. Stopping lasts until the last one is dropped.
     #[test]
     fn a_stop_reads_as_stopping_until_every_holder_lets_go() {
+        let _counters = hold_counters_for_test();
         assert!(!is_stopping());
         let clicked = StopInFlight::begin();
         assert!(is_stopping());
@@ -2418,9 +2532,73 @@ mod tests {
         assert!(!is_stopping());
     }
 
+    /// A stop that is stuck must not grey out the menu until Quit. Stopping is
+    /// read without asking Docker only for STOPPING_TRUSTED_FOR, which is past
+    /// the longest `compose stop` that still ends on its own.
+    #[test]
+    fn a_stop_reads_as_stopping_without_asking_docker_only_for_a_while() {
+        let ms = Duration::from_millis;
+        assert!(!trust_stopping(None), "no stop under way");
+        assert!(trust_stopping(Some(Duration::ZERO)));
+        assert!(trust_stopping(Some(ms(10_000))), "a stop that took 10 seconds here");
+        assert!(trust_stopping(Some(ms(55_000))), "all five levels of the stack waiting out their 10 seconds");
+        assert!(trust_stopping(Some(STOPPING_TRUSTED_FOR - ms(1))));
+        assert!(!trust_stopping(Some(STOPPING_TRUSTED_FOR)));
+        assert!(!trust_stopping(Some(STOPPING_TRUSTED_FOR * 10)), "a stop on an engine that stopped answering");
+    }
+
+    /// The time counts from the latest Stop. A second click on a stop that
+    /// hangs reads as Stopping again. The time ends with the last holder.
+    #[test]
+    fn a_stop_counts_its_time_from_the_latest_click() {
+        let _counters = hold_counters_for_test();
+        assert_eq!(stopping_for(), None);
+
+        let first = StopInFlight::begin();
+        std::thread::sleep(Duration::from_millis(50));
+        let since_first = stopping_for().expect("a stop is under way");
+        assert!(since_first >= Duration::from_millis(50));
+
+        let second = StopInFlight::begin();
+        assert!(stopping_for().expect("two stops are under way") < since_first);
+
+        drop(second);
+        assert!(stopping_for().is_some(), "the first stop still runs");
+        drop(first);
+        assert_eq!(stopping_for(), None);
+    }
+
+    /// The tray's Docker probe gives up on a command that does not finish and
+    /// kills it, so probes against an engine that hangs do not pile up.
+    #[test]
+    fn a_probe_command_that_hangs_is_given_up_on_in_time() {
+        #[cfg(windows)]
+        let (finishes, hangs) = {
+            let mut finishes = Command::new("cmd");
+            finishes.args(["/C", "exit 0"]);
+            let mut hangs = Command::new("ping");
+            hangs.args(["-n", "30", "127.0.0.1"]);
+            (finishes, hangs)
+        };
+        #[cfg(not(windows))]
+        let (finishes, hangs) = {
+            let finishes = Command::new("true");
+            let mut hangs = Command::new("sleep");
+            hangs.arg("30");
+            (finishes, hangs)
+        };
+
+        assert!(succeeds_within(finishes, Duration::from_secs(10)));
+
+        let started = Instant::now();
+        assert!(!succeeds_within(hangs, Duration::from_millis(500)));
+        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+    }
+
     /// The tray's click and the `up` itself each hold a start, as with a stop.
     #[test]
     fn a_start_reads_as_starting_until_every_holder_lets_go() {
+        let _counters = hold_counters_for_test();
         assert!(!is_starting());
         let clicked = StartUnderWay::begin();
         assert!(is_starting());
@@ -2453,6 +2631,8 @@ mod tests {
         assert_eq!(status(false, false, true, true), format!("{Starting:?}"));
         // `up` returned and Memory does not answer yet. Also a first start.
         assert_eq!(status(false, false, false, false), format!("{Starting:?}"));
+        // A Start after a Stop that `up` is still finishing, once Memory answers.
+        assert_eq!(status(false, true, true, true), format!("{Running:?}"));
         // An `.env` change runs `up` on a Memory that answers.
         assert_eq!(status(false, true, true, false), format!("{Running:?}"));
         assert_eq!(status(false, true, false, false), format!("{Running:?}"));

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Notify;
@@ -26,6 +26,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(9);
 
 /// The tray icon's name: its tooltip and what a screen reader announces.
 const TRAY_NAME: &str = "Companion Memory";
+
+/// The tray icon's id, so the status loop can look it up on the main thread.
+const TRAY_ID: &str = "companion-memory";
 
 /// Wakes the status loop before its next poll, so Start and Stop show at once.
 struct StatusRefresh(Arc<Notify>);
@@ -87,7 +90,7 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     let refresh = Arc::new(Notify::new());
     app.manage(StatusRefresh(refresh.clone()));
 
-    let tray = TrayIconBuilder::new()
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(true)
@@ -98,8 +101,10 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     // the icon's accessible name, so a builder tooltip was read out twice
     // ("Companion Memory Companion Memory: Running").
     let _ = tray.set_tooltip(Some(TRAY_NAME));
+    // Not handed to the status loop: see set_tray_tooltip.
+    drop(tray);
 
-    spawn_status_loop(app.clone(), tray, refresh, status, start, stop);
+    spawn_status_loop(app.clone(), refresh, status, start, stop);
 
     Ok(())
 }
@@ -231,8 +236,12 @@ fn run_in_background(
     let paths = state.0.clone();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(join_error) = tokio::task::spawn_blocking(move || op(paths)).await {
-            log::error!("tray action panicked: {join_error}");
+        match tokio::task::spawn_blocking(move || op(paths)).await {
+            Ok(Ok(())) => {}
+            // A preflight refusal (port taken, Docker down, Compose too old)
+            // reaches no other log.
+            Ok(Err(e)) => log::error!("tray action failed: {e}"),
+            Err(join_error) => log::error!("tray action panicked: {join_error}"),
         }
         refresh_status(&handle);
     });
@@ -247,13 +256,13 @@ fn refresh_status(app: &AppHandle) {
 
 fn spawn_status_loop(
     app: AppHandle,
-    tray: TrayIcon<tauri::Wry>,
     refresh: Arc<Notify>,
     status_item: MenuItem<tauri::Wry>,
     start_item: MenuItem<tauri::Wry>,
     stop_item: MenuItem<tauri::Wry>,
 ) {
     tauri::async_runtime::spawn(async move {
+        let mut shown_tooltip = String::new();
         loop {
             let paths = app.state::<StackPathsState>().0.clone();
             let status = stack_manager::probe_status(&paths).await;
@@ -262,7 +271,14 @@ fn spawn_status_loop(
             let _ = status_item.set_text(format!("Status: {label}"));
             let _ = start_item.set_enabled(start_enabled);
             let _ = stop_item.set_enabled(stop_enabled);
-            let _ = tray.set_tooltip(Some(tooltip(&label)));
+
+            // Only when it changes: each set is a name change a screen reader
+            // can announce.
+            let next_tooltip = tooltip(&label);
+            if next_tooltip != shown_tooltip {
+                set_tray_tooltip(&app, next_tooltip.clone());
+                shown_tooltip = next_tooltip;
+            }
 
             tokio::select! {
                 _ = tokio::time::sleep(POLL_INTERVAL) => {}
@@ -278,6 +294,22 @@ fn tooltip(label: &str) -> String {
     format!("{TRAY_NAME}: {label}")
 }
 
+/// Sets the icon's tooltip from the main thread, looking the icon up there.
+///
+/// The loop does not keep a handle of its own. Tauri removes the icon from the
+/// Windows notification area when the last handle is dropped at Quit. The
+/// loop's task is never dropped, so a handle held here left a dead icon behind
+/// after every Quit and update. The handle also counts its references without
+/// atomics, so cloning it off the main thread raced the app's own copy.
+fn set_tray_tooltip(app: &AppHandle, text: String) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = handle.tray_by_id(TRAY_ID) {
+            let _ = tray.set_tooltip(Some(text));
+        }
+    });
+}
+
 fn describe_status(status: &stack_manager::StackStatus) -> (String, bool, bool) {
     use stack_manager::StackStatus::*;
     match status {
@@ -285,7 +317,9 @@ fn describe_status(status: &stack_manager::StackStatus) -> (String, bool, bool) 
         DockerNotRunning => ("Docker not running".to_string(), false, false),
         Stopped => ("Stopped".to_string(), true, false),
         // Neither while compose stops the containers: a Start now would race
-        // the stop and a second Stop would only queue behind it.
+        // the stop and a second Stop would run a second `compose stop`
+        // alongside the first. A stop that is stuck reads as Stopping only for
+        // 90 seconds, then as what Docker says (see probe_status).
         Stopping => ("Stopping…".to_string(), false, false),
         Starting => ("Starting…".to_string(), false, true),
         Running => ("Running".to_string(), false, true),
