@@ -12,7 +12,7 @@ function makeNote(content: string | null, title = 'Trip ideas') {
 }
 
 describe('NoteRow', () => {
-  it('keeps the note\'s heading and paragraphs apart in its preview', () => {
+  it("keeps the note's heading and paragraphs apart in its preview", () => {
     renderWithProviders(
       <NoteRow note={makeNote('<h1>nav-Trip ideas</h1><p>Lisbon, Porto</p><p> Faro</p>')} />,
     );
@@ -24,6 +24,24 @@ describe('NoteRow', () => {
     const { container } = renderWithProviders(<NoteRow note={makeNote(null)} />);
 
     expect(container).toHaveTextContent(/^Trip ideas$/);
+  });
+
+  it.each(['  \n\t ', '<p>&nbsp;</p>', '<p></p>'])(
+    'shows no preview line for a blank note (%j)',
+    (content) => {
+      renderWithProviders(<NoteRow note={makeNote(content)} />);
+
+      expect(screen.getByTestId('entity-row-title').nextElementSibling).toBeNull();
+    },
+  );
+
+  it('shows markup typed into a note as text', () => {
+    const { container } = renderWithProviders(
+      <NoteRow note={makeNote('<p>&lt;img src=x onerror=alert(1)&gt; &lt;b&gt;bold&lt;/b&gt;</p>')} />,
+    );
+
+    expect(screen.getByText('<img src=x onerror=alert(1)> <b>bold</b>')).toBeInTheDocument();
+    expect(container.querySelector('img, b')).toBeNull();
   });
 });
 
@@ -46,6 +64,22 @@ describe('notePreviewText', () => {
     expect(
       notePreviewText('<style>p{color:red}</style><p>Fish &amp; chips</p><script>alert(1)</script>'),
     ).toBe('Fish & chips');
+  });
+
+  it('drops style, svg and math wherever they sit in the note', () => {
+    expect(
+      notePreviewText(
+        '<p>Milk</p><style>p{color:red}</style><p>Eggs</p><svg><title>icon</title></svg><math><mi>x</mi></math>',
+      ),
+    ).toBe('Milk Eggs');
+  });
+
+  it('puts a space between sections and table cells', () => {
+    expect(
+      notePreviewText(
+        '<section>Lisbon</section><article>Porto</article><table><thead><tr><th>Day</th></tr></thead><tbody><tr><td>Faro</td></tr></tbody></table>',
+      ),
+    ).toBe('Lisbon Porto Day Faro');
   });
 
   it('reads plain text as it is', () => {
