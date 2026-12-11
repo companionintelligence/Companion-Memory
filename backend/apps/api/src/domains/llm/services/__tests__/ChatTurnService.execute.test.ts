@@ -1,6 +1,7 @@
 import { Channel } from '@ci/common/rpc';
 import { LiveChangesService } from '@ci/domains/live-changes';
 
+import { NUM_CTX_ENV_VAR } from '../../contextBudget';
 import { LlmFirstResponseTimeoutError } from '../../firstResponseDeadline';
 import { TOOLS_LEFT_OUT_NOTE, TOOLS_LEFT_OUT_REFUSAL } from '../../toolsOff';
 import { ChatGenerationBroker } from '../ChatGenerationBroker';
@@ -24,8 +25,8 @@ const payload = {
 };
 
 function streamFrom(
-  chunks: Array<{ message: { content?: string; thinking?: string } }>,
-  accumulated: Array<{ role: string; content: string }>,
+  chunks: Array<{ message: { content?: string; thinking?: string; tool_calls?: unknown[] } }>,
+  accumulated: Array<{ role: string; content: string; tool_calls?: unknown[] }>,
   error?: Error,
 ) {
   const generator = (async function* () {
@@ -288,11 +289,27 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
   // About 9,500 tokens of tool definitions, as measured on the run.
   const TOOL_BYTES = 38_036;
   const toolsPayload = { ...payload, enableTools: true };
+  const originalNumCtx = process.env[NUM_CTX_ENV_VAR];
+
+  beforeEach(() => {
+    // Every case here plans the first ask's window; a CI-Hub value in the shell would configure it.
+    delete process.env[NUM_CTX_ENV_VAR];
+  });
+
+  afterEach(() => {
+    if (originalNumCtx === undefined) {
+      delete process.env[NUM_CTX_ENV_VAR];
+    } else {
+      process.env[NUM_CTX_ENV_VAR] = originalNumCtx;
+    }
+  });
 
   function buildToolsService(
     chatStream: jest.Mock,
     resident: () => number | null,
     userText = 'What do you know about Jordan Lee?',
+    // What `resolveModel` answers for the tools it was asked for: a model without them says no, a pinned demo model yes.
+    modelTools: (requested: boolean) => boolean = (requested) => requested,
   ) {
     const messageService = {
       findByThreadId: jest.fn(),
@@ -309,7 +326,7 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
       resolveModel: jest.fn(async (_ctx: unknown, options: { enableTools: boolean }) => ({
         model: payload.model,
         enableThinking: true,
-        enableTools: options.enableTools,
+        enableTools: modelTools(options.enableTools),
       })),
       residentChatContextTokens: jest.fn(async () => resident()),
       resolveChatContextTokens: jest.fn(async () => resident()),
@@ -443,6 +460,132 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
 
     expect(published).toContainEqual({ channel: Channel.TEXT, text: NO_RESPONSE_TEXT });
     expect(published).not.toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
+  });
+
+  it('keeps the tools in a configured window the model is loaded at, though they leave it less than the default', async () => {
+    // 16384 less ~9,500 tokens of tools is under the 8k a grown window keeps. The first ask used it with
+    // tools all the same, so asking again there is no reload and no reason to drop them.
+    process.env[NUM_CTX_ENV_VAR] = '16384';
+    const chatStream = jest
+      .fn()
+      .mockImplementationOnce(async () => noResponse())
+      .mockImplementationOnce(async () =>
+        streamFrom([{ message: { content: 'Found him.' } }], [{ role: 'assistant', content: 'Found him.' }]),
+      );
+    const { service, published } = buildToolsService(chatStream, () => 16_384);
+
+    await service.execute(toolsPayload);
+
+    expect(chatStream).toHaveBeenCalledTimes(2);
+    for (const call of chatStream.mock.calls) {
+      expect(call[2]).toEqual(expect.objectContaining({ numCtx: 16_384, enableTools: true }));
+    }
+
+    expect(published).not.toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
+  });
+
+  it('sends no tools to a pinned demo model that turns them on whatever it is asked', async () => {
+    const chatStream = jest
+      .fn()
+      .mockImplementationOnce(async () => noResponse())
+      .mockImplementationOnce(async () =>
+        streamFrom([{ message: { content: 'Hello.' } }], [{ role: 'assistant', content: 'Hello.' }]),
+      );
+    const { service, published } = buildToolsService(chatStream, () => 4096, undefined, () => true);
+
+    await service.execute(toolsPayload);
+
+    expect(chatStream.mock.calls[1][2]).toEqual(expect.objectContaining({ numCtx: 4096, enableTools: false }));
+    expect(published).toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
+  });
+
+  it('says nothing about tools to a model that has none', async () => {
+    const chatStream = jest
+      .fn()
+      .mockImplementationOnce(async () => noResponse())
+      .mockImplementationOnce(async () =>
+        streamFrom([{ message: { content: 'Hello.' } }], [{ role: 'assistant', content: 'Hello.' }]),
+      );
+    const { service, published } = buildToolsService(chatStream, () => 4096, undefined, () => false);
+
+    await service.execute(toolsPayload);
+
+    expect(chatStream.mock.calls[1][2]).toEqual(expect.objectContaining({ numCtx: 4096, enableTools: false }));
+    expect(published).not.toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
+    expect(published).not.toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_REFUSAL });
+    expect(published).toContainEqual({ channel: Channel.TEXT, text: 'Hello.' });
+  });
+
+  it('neither shows nor stores the note when the ask inside the loaded window gets no response either', async () => {
+    const chatStream = jest.fn().mockImplementation(async () => noResponse());
+    const { service, messageService, published } = buildToolsService(chatStream, () => 4096);
+
+    await service.execute(toolsPayload);
+
+    expect(chatStream).toHaveBeenCalledTimes(MAX_FIRST_RESPONSE_ATTEMPTS);
+    expect(published.filter((chunk) => chunk.channel === Channel.TEXT).map((chunk) => chunk.text)).toEqual([
+      NO_RESPONSE_TEXT,
+    ]);
+    expect(messageService.update).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'assistant-msg',
+      expect.objectContaining({ content: NO_RESPONSE_TEXT }),
+    );
+  });
+
+  it('neither shows nor stores the note when the turn is stopped before the model says anything', async () => {
+    let stop = () => {};
+
+    const chatStream = jest
+      .fn()
+      .mockImplementationOnce(async () => noResponse())
+      .mockImplementationOnce(async () => {
+        stop();
+
+        return streamFrom([], []);
+      });
+    const { service, broker, messageService, published } = buildToolsService(chatStream, () => 4096);
+
+    stop = () => {
+      broker.abort(toolsPayload.threadId);
+    };
+
+    await service.execute(toolsPayload);
+
+    expect(chatStream).toHaveBeenCalledTimes(2);
+    expect(published).not.toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
+    expect(messageService.update).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'assistant-msg',
+      expect.objectContaining({ content: '', canceled: true }),
+    );
+  });
+
+  it('does not ask again once a round ran its tool calls, even when the next round gets no response', async () => {
+    // Round one called a tool and it ran; the round after it waited out the deadline. Asking again from the
+    // top would run the call twice. A reply saying the model never started would be false.
+    const toolCall = { function: { name: 'create_task', arguments: { title: 'Buy oat milk' } } };
+    const chatStream = jest.fn(async () =>
+      streamFrom(
+        [{ message: { tool_calls: [toolCall] } }],
+        [
+          { role: 'assistant', content: '', tool_calls: [toolCall] },
+          { role: 'tool', content: '{"ok":true}' },
+          { role: 'assistant', content: '' },
+        ],
+        new LlmFirstResponseTimeoutError(payload.model, 90_000),
+      ),
+    );
+    const { service, published, threadService } = buildToolsService(chatStream, () => 32_768);
+
+    await service.execute(toolsPayload);
+
+    expect(chatStream).toHaveBeenCalledTimes(1);
+    expect(published).not.toContainEqual({ channel: Channel.TEXT, text: NO_RESPONSE_TEXT });
+    expect(published).toContainEqual({ channel: Channel.TEXT, text: EMPTY_TURN_FALLBACK_TEXT });
+    expect(threadService.update as jest.Mock).not.toHaveBeenCalledWith(expect.anything(), 'thread-1', {
+      generationStatus: 'failed',
+    });
   });
 });
 

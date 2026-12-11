@@ -240,6 +240,7 @@ describe('toolsFitWindow', () => {
 
   it('fits a turn with no tools in any window', () => {
     expect(toolsFitWindow(TIER_PROFILES.on_device.maxContextTokens, 0)).toBe(true);
+    expect(toolsFitWindow(4096, 0)).toBe(true);
   });
 });
 

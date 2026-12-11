@@ -328,6 +328,10 @@ export class ChatTurnService {
     // Said above the answer when that left the tools out. Kept apart from
     // `latestText`, which is only what the model wrote.
     let notice = '';
+    // The note goes out with the model's first words and is stored only once
+    // it has gone out, so a turn that gets none (no response or a Stop before
+    // the first word) neither shows nor keeps it.
+    let noticeShown = false;
     // The backend never started answering, however often it was asked.
     let noResponse = false;
     const stopWatching = this.watchAsker(payload);
@@ -370,11 +374,11 @@ export class ChatTurnService {
           break;
         }
 
-        // Once per turn, ahead of the model's words. A later ask in the same
-        // turn (a smaller prompt after an overflow) adds to the same reply.
-        if (prepared.toolsLeftOut && !notice) {
-          notice = TOOLS_LEFT_OUT_NOTE;
-          this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: notice });
+        // Each ask decides it until the note has gone out. After that a later
+        // ask in the same turn (a smaller prompt after an overflow) adds to the
+        // same reply.
+        if (!noticeShown) {
+          notice = prepared.toolsLeftOut ? TOOLS_LEFT_OUT_NOTE : '';
         }
 
         const stream = await this.ollamaService.chatStream(requestContext, prepared.messages, {
@@ -392,6 +396,11 @@ export class ChatTurnService {
         const scrubber = new UntrustedMarkerScrubber();
         const showText = (text: string) => {
           if (text) {
+            if (notice && !noticeShown) {
+              noticeShown = true;
+              this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: notice });
+            }
+
             latestText += text;
             this.broker.publish(payload.threadId, { channel: Channel.TEXT, text });
           }
@@ -423,7 +432,7 @@ export class ChatTurnService {
           if ((latestText || latestThink) && now - lastPersist >= 500) {
             lastPersist = now;
             await this.messageService.update(serviceContext, payload.assistantMessageId, {
-              content: persistedAssistantContent(latestThink, notice + latestText),
+              content: persistedAssistantContent(latestThink, (noticeShown ? notice : '') + latestText),
             });
           }
         }
@@ -435,7 +444,13 @@ export class ChatTurnService {
         // retry when nothing was published yet — a mid-stream retry would
         // duplicate text the viewer has already seen.
         const streamError = stream.error;
-        const nothingEmitted = latestText === '' && latestThink === '';
+        // A round whose tool calls ran was shown (the TOOL channel) and may have
+        // changed data. Asking again from the top would run those calls a second
+        // time. A reply saying nothing was done would be false.
+        const toolsRan = stream.messages.some(
+          (message) => message.role === 'tool' || (message.tool_calls?.length ?? 0) > 0,
+        );
+        const nothingEmitted = latestText === '' && latestThink === '' && !toolsRan;
 
         if (
           streamError &&
@@ -475,7 +490,7 @@ export class ChatTurnService {
 
             this.logger.warn(
               prepared.reloadsModel
-                ? 'LLM backend did not reload the model at the bigger window in time; asking again inside the window it is loaded at'
+                ? 'LLM backend did not reload the model at the window this ask named in time; asking again inside the window it is loaded at'
                 : 'LLM backend sent no response in time; asking again',
               {
                 threadId: payload.threadId,
@@ -549,8 +564,10 @@ export class ChatTurnService {
         }
       }
 
-      // Stored as it was shown: the note first, after any thinking.
-      if (notice) {
+      // Stored as it was shown: the note first, after any thinking. A note that
+      // never went out is not stored, so a turn stopped before the model said
+      // anything stays blank and is marked canceled.
+      if (noticeShown) {
         const firstAssistant = generated.findIndex((message) => message.role === 'assistant');
 
         if (firstAssistant < 0) {
@@ -921,29 +938,43 @@ export class ChatTurnService {
     const toolDefinitionBytes = payload.enableTools
       ? (this.ollamaService.toolDefinitionBytes?.(requestContext) ?? 0)
       : 0;
-    // Inside the loaded window the tools go only when they fit it as it is.
-    const toolsLeftOut =
-      options.withinLoadedWindow === true &&
-      residentContextTokens != null &&
-      toolDefinitionBytes > 0 &&
-      !toolsFitWindow(residentContextTokens, toolDefinitionBytes);
-    const withinResident = options.withinLoadedWindow === true && residentContextTokens != null;
-    const budget = resolveContextBudget({
+    const plannedBudget = resolveContextBudget({
       shrinkLevel: options.shrinkLevel,
-      measuredContextTokens: withinResident ? residentContextTokens : measuredContextTokens,
+      measuredContextTokens,
       // Every round that offers tools sends their definitions, about 5,400
       // tokens for today's list. That is more than half of the 8k default
       // window. Left out of this plan they took the room kept for the answer.
       // Sized from the request, before `resolveModel` decides. A model without
       // tools still gets the grown window here (a bigger `num_ctx` it does not
       // need). A pinned demo model that turns tools on gets no reserve at all.
-      toolDefinitionBytes: toolsLeftOut ? 0 : toolDefinitionBytes,
-      windowCanGrow: !withinResident && (this.ollamaService.chatWindowCanGrow?.() ?? true),
-      // A configured window is a decision, but so is the window the model is
-      // loaded at once a reload of it has failed: planning past it is what
-      // stalled the turn.
-      ...(withinResident && { env: { ...process.env, [NUM_CTX_ENV_VAR]: undefined } }),
+      toolDefinitionBytes,
+      windowCanGrow: this.ollamaService.chatWindowCanGrow?.() ?? true,
     });
+    // After an ask got no response, a plan that names a window other than the
+    // loaded one is made again inside the loaded one. A plan already at the
+    // loaded window needs no reload, so it stands as it is, tools and all.
+    const withinResident =
+      options.withinLoadedWindow === true &&
+      residentContextTokens != null &&
+      plannedBudget.maxContextTokens !== residentContextTokens;
+    // Inside the loaded window the tools go only when they fit it as it is.
+    const windowLeavesNoRoomForTools =
+      withinResident &&
+      residentContextTokens != null &&
+      toolDefinitionBytes > 0 &&
+      !toolsFitWindow(residentContextTokens, toolDefinitionBytes);
+    const budget = withinResident
+      ? resolveContextBudget({
+          shrinkLevel: options.shrinkLevel,
+          measuredContextTokens: residentContextTokens,
+          toolDefinitionBytes: windowLeavesNoRoomForTools ? 0 : toolDefinitionBytes,
+          windowCanGrow: false,
+          // A configured window is a decision, but so is the window the model is
+          // loaded at once a reload of it has failed: planning past it is what
+          // stalled the turn.
+          env: { ...process.env, [NUM_CTX_ENV_VAR]: undefined },
+        })
+      : plannedBudget;
     const reloadsModel = residentContextTokens != null && budget.maxContextTokens !== residentContextTokens;
 
     // Which messages re-send their attachments is settled over the whole thread, BEFORE admission,
@@ -982,12 +1013,18 @@ export class ChatTurnService {
       ),
     );
 
-    const { model, enableThinking, enableTools } = await this.ollamaService.resolveModel(requestContext, {
+    const resolved = await this.ollamaService.resolveModel(requestContext, {
       messages: inputMessages,
       requestedModel: payload.model,
       enableThinking: payload.enableThinking,
-      enableTools: payload.enableTools && !toolsLeftOut,
+      // Asked as the person asked, so a model with no tools still reads as one.
+      enableTools: payload.enableTools,
     });
+    const { model, enableThinking } = resolved;
+    // Taken off here rather than in the ask: a pinned demo model turns tools on
+    // whatever it is asked. The note goes only to a turn whose model had them.
+    const enableTools = resolved.enableTools && !windowLeavesNoRoomForTools;
+    const toolsLeftOut = windowLeavesNoRoomForTools && resolved.enableTools;
 
     let leadingAssistantMessages: OllamaMessage[] = [];
     let conversationMessages = inputMessages;

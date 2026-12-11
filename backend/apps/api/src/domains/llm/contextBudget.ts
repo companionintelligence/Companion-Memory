@@ -269,6 +269,11 @@ function windowBesideTools(planned: number, toolTokens: number): number {
 export function toolsFitWindow(contextTokens: number, toolDefinitionBytes: number): boolean {
   const toolTokens = Math.ceil(Math.max(0, toolDefinitionBytes) / TOOL_DEFINITION_BYTES_PER_TOKEN);
 
+  // No tools cost no room, in any window, as in `windowBesideTools`.
+  if (toolTokens === 0) {
+    return true;
+  }
+
   return contextTokens - toolTokens >= MIN_WINDOW_BESIDE_TOOLS;
 }
 
