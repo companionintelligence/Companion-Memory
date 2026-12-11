@@ -108,9 +108,12 @@ export function activityLine(summary: RelationshipSummary): string {
  * holds.
  *
  * Answers are automatic and reviewed ones together; {@link activityLine} keeps
- * the two apart. The window clause is about items and appears only once an item
- * has left: after "0 items shared" it adds nothing and reads as "nothing
- * happened".
+ * the two apart. The window clause counts items once an item has left. Before
+ * that "none in the last 30 days" after "0 items shared" reads as "nothing
+ * happened" about someone answered twice today, so it counts their asks
+ * instead: a peer's Companion and a yes-or-no asker never get an item, and
+ * whether they are still asking is the recent fact about them. Asks, because
+ * the window counts every outcome and a decline is not an answer.
  */
 export function magnitudeLine(summary: RelationshipSummary, windowDays: number): string {
   const answered = summary.autoAnswered + summary.reviewed;
@@ -118,7 +121,10 @@ export function magnitudeLine(summary: RelationshipSummary, windowDays: number):
   const items = `${summary.itemsDisclosed} item${summary.itemsDisclosed === 1 ? '' : 's'} shared`;
 
   if (summary.itemsDisclosed === 0) {
-    return `${answers} · ${items}`;
+    const asked = summary.asksInWindow;
+    const recentAsks = asked === 0 ? 'no asks' : `${asked} ask${asked === 1 ? '' : 's'}`;
+
+    return `${answers} · ${items} · ${recentAsks} in the last ${windowDays} days`;
   }
 
   const recent = summary.itemsInWindow === 0 ? 'none' : String(summary.itemsInWindow);
@@ -138,16 +144,29 @@ export function magnitudeLine(summary: RelationshipSummary, windowDays: number):
  *
  * Null below the threshold so the line appears only when it is telling the
  * owner something they did not already read off the two numbers.
+ *
+ * Until an item has left it is about their asks, as {@link magnitudeLine} is:
+ * "everything they have ever received" would describe nothing.
  */
 export function accelerationNote(summary: RelationshipSummary): string | null {
-  if (summary.itemsDisclosed <= 0 || summary.itemsInWindow <= 0) {
+  const byAsks = summary.itemsDisclosed <= 0;
+  const recent = byAsks ? summary.asksInWindow : summary.itemsInWindow;
+  const all = byAsks ? summary.total : summary.itemsDisclosed;
+
+  if (all <= 0 || recent <= 0) {
     return null;
   }
 
-  const share = summary.itemsInWindow / summary.itemsDisclosed;
+  const share = recent / all;
 
   if (share < 0.6) {
     return null;
+  }
+
+  if (byAsks) {
+    return share >= 0.999
+      ? 'Every ask they have sent came in this window.'
+      : `${Math.round(share * 100)}% of their asks came in this window.`;
   }
 
   if (share >= 0.999) {

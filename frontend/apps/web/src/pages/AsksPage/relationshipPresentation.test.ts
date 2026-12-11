@@ -140,25 +140,58 @@ describe('magnitudeLine', () => {
    * "0 items shared · none in the last 30 days", which sounds like nothing
    * happened with someone answered twice that day.
    */
-  it('counts answers that sent no items, and leaves out the window', () => {
+  it('counts answers that sent no items and their recent asks', () => {
     const line = magnitudeLine(
-      summary({ autoAnswered: 0, reviewed: 2, declined: 0, itemsDisclosed: 0, itemsInWindow: 0 }),
+      summary({
+        total: 2,
+        autoAnswered: 0,
+        reviewed: 2,
+        declined: 0,
+        itemsDisclosed: 0,
+        asksInWindow: 2,
+        itemsInWindow: 0,
+      }),
       30,
     );
 
-    expect(line).toBe('2 answers · 0 items shared');
+    expect(line).toBe('2 answers · 0 items shared · 2 asks in the last 30 days');
   });
 
   it('singularizes one answer that sent no items', () => {
     expect(
-      magnitudeLine(summary({ autoAnswered: 1, reviewed: 0, itemsDisclosed: 0, itemsInWindow: 0 }), 30),
-    ).toBe('1 answer · 0 items shared');
+      magnitudeLine(
+        summary({ autoAnswered: 1, reviewed: 0, itemsDisclosed: 0, asksInWindow: 1, itemsInWindow: 0 }),
+        30,
+      ),
+    ).toBe('1 answer · 0 items shared · 1 ask in the last 30 days');
   });
 
   it('counts automatic and reviewed answers together', () => {
     expect(
       magnitudeLine(summary({ autoAnswered: 3, reviewed: 1, itemsDisclosed: 0, itemsInWindow: 0 }), 30),
-    ).toBe('4 answers · 0 items shared');
+    ).toBe('4 answers · 0 items shared · 4 asks in the last 30 days');
+  });
+
+  it('counts a declined ask in the window as an ask, not an answer', () => {
+    expect(
+      magnitudeLine(
+        summary({
+          autoAnswered: 1,
+          reviewed: 0,
+          declined: 1,
+          itemsDisclosed: 0,
+          asksInWindow: 2,
+          itemsInWindow: 0,
+        }),
+        30,
+      ),
+    ).toBe('1 answer · 0 items shared · 2 asks in the last 30 days');
+  });
+
+  it('says "no asks" for a quiet window before any item left', () => {
+    expect(magnitudeLine(summary({ itemsDisclosed: 0, asksInWindow: 0, itemsInWindow: 0 }), 30)).toBe(
+      '9 answers · 0 items shared · no asks in the last 30 days',
+    );
   });
 
   it('says so when nothing was answered', () => {
@@ -170,11 +203,12 @@ describe('magnitudeLine', () => {
           declined: 2,
           expired: 1,
           itemsDisclosed: 0,
+          asksInWindow: 0,
           itemsInWindow: 0,
         }),
         30,
       ),
-    ).toBe('No answers · 0 items shared');
+    ).toBe('No answers · 0 items shared · no asks in the last 30 days');
   });
 });
 
@@ -196,7 +230,31 @@ describe('accelerationNote', () => {
   });
 
   it('is silent when nothing was ever disclosed', () => {
-    expect(accelerationNote(summary({ itemsDisclosed: 0, itemsInWindow: 0 }))).toBeNull();
+    expect(accelerationNote(summary({ itemsDisclosed: 0, asksInWindow: 0, itemsInWindow: 0 }))).toBeNull();
+  });
+
+  /**
+   * A peer's Companion and a yes-or-no asker never get an item. Until one has
+   * left, how many of their asks are recent is what says it is speeding up.
+   */
+  describe('before any item has left', () => {
+    const noItems = { itemsDisclosed: 0, itemsInWindow: 0 };
+
+    it('speaks about their asks when most are recent', () => {
+      expect(accelerationNote(summary({ ...noItems, total: 10, asksInWindow: 8 }))).toBe(
+        '80% of their asks came in this window.',
+      );
+    });
+
+    it('has a distinct wording when every ask is recent', () => {
+      expect(accelerationNote(summary({ ...noItems, total: 2, asksInWindow: 2 }))).toBe(
+        'Every ask they have sent came in this window.',
+      );
+    });
+
+    it('is silent when recent asks are a small share', () => {
+      expect(accelerationNote(summary({ ...noItems, total: 10, asksInWindow: 4 }))).toBeNull();
+    });
   });
 
   /**

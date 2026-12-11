@@ -1498,7 +1498,7 @@ describe('AsksPage', () => {
     expect(screen.getByText('2 answers · 4 items shared · 4 in the last 30 days')).toBeInTheDocument();
   });
 
-  it('counts answers that sent no items on the card, so two yeses do not read as nothing', async () => {
+  it('counts answers that sent no items on the card, so two yeses today do not read as nothing', async () => {
     // Two yeses to "Do you have any…?" earlier today: the asker learned "at
     // least one" each time and received no item.
     renderPage([
@@ -1514,9 +1514,13 @@ describe('AsksPage', () => {
     await screen.findByText(/No one is waiting on you/i);
     openTab('What I’ve shared');
 
-    expect(await screen.findByText('2 answers · 0 items shared')).toBeInTheDocument();
+    expect(
+      await screen.findByText('2 answers · 0 items shared · 2 asks in the last 30 days'),
+    ).toBeInTheDocument();
     expect(screen.getByText('2 you reviewed')).toBeInTheDocument();
     expect(screen.queryByText(/none in the last/)).toBeNull();
+    // Both asks came this month, and the card still says it is going on.
+    expect(screen.getByText('Every ask they have sent came in this window.')).toBeInTheDocument();
   });
 
   it('does not read a single audit row until a relationship is opened', async () => {
