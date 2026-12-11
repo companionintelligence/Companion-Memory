@@ -75,7 +75,6 @@ function ChatPageContent() {
   const resolvedThreadId = useRef<string | null>(null);
   const hasSetInitialMessages = useRef(false);
   const lastProcessedResponseRef = useRef<string>('');
-  const threadTitleRefreshTimeoutRef = useRef<number | null>(null);
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -112,7 +111,7 @@ function ChatPageContent() {
 
   const [
     { threads, loading: threadsLoading, error: threadsError },
-    { refetch: refetchThreads, delete: deleteThread },
+    { refetch: refetchThreads, delete: deleteThread, awaitTitle },
   ] = useThreadListService();
   // Whether the phone is answering for itself (the Memory server away, a replica on hand).
   const answersFromDevice = useAnswersFromDevice();
@@ -318,30 +317,20 @@ function ChatPageContent() {
     [authToken, authenticated, dispatchJob, isDispatch, refetchThread, submitChatRequest],
   );
 
-  useEffect(() => {
-    return () => {
-      if (threadTitleRefreshTimeoutRef.current != null) {
-        window.clearTimeout(threadTitleRefreshTimeoutRef.current);
-      }
-    };
-  }, []);
-
   const handleResponseFinished = useCallback(
     (text: string) => {
       if (text.trim() && text !== lastProcessedResponseRef.current) {
         lastProcessedResponseRef.current = text;
       }
 
-      refetchThreads();
-      if (threadTitleRefreshTimeoutRef.current != null) {
-        window.clearTimeout(threadTitleRefreshTimeoutRef.current);
-      }
-
-      threadTitleRefreshTimeoutRef.current = window.setTimeout(() => {
+      // A new chat's title comes from a background job after the reply, often more than a few seconds later.
+      if (resolvedThreadId.current) {
+        awaitTitle(resolvedThreadId.current);
+      } else {
         refetchThreads();
-      }, 5000);
+      }
     },
-    [refetchThreads],
+    [awaitTitle, refetchThreads],
   );
 
   /**

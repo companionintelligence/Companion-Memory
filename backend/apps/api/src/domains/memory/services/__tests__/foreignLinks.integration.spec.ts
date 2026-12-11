@@ -60,7 +60,7 @@ const logger = () =>
   }) as unknown as LoggerService;
 
 const refused = (field: string, id: string, table: string, what: string) =>
-  `${field} ${id} is a row of ${table} that belongs to another account or to none, so the ${what} was refused.`;
+  `${field} ${id} is not a row of ${table} in this account, so the ${what} was refused.`;
 
 describeWithDb(`Writes that link to another account's rows, in Postgres (${availability.target})`, () => {
   let dataSource: DataSource;
@@ -236,6 +236,19 @@ describeWithDb(`Writes that link to another account's rows, in Postgres (${avail
       expect(await count('SELECT count(*) AS n FROM ci.communications WHERE user_id = $1')).toBe(0);
     });
 
+    // An id that names nobody gets the answer another account's person gets.
+    it("refuses a message from a person that does not exist, in the words another account's person gets", async () => {
+      const nobody = uuidv7();
+
+      await expect(
+        communications.createMany(owner, [message('from nobody', { from_entity_id: nobody })]),
+      ).rejects.toThrow(refused('from_entity_id', nobody, 'ci.entities', 'message'));
+      await expect(
+        communications.create(owner, message('to nobody', { to_entity_ids: [myPerson, nobody] })),
+      ).rejects.toThrow(refused('to_entity_ids', nobody, 'ci.entities', 'message'));
+      expect(await count('SELECT count(*) AS n FROM ci.communications WHERE user_id = $1')).toBe(0);
+    });
+
     it("refuses a message sent from another account's device", async () => {
       await expect(
         communications.createMany(owner, [message('from their phone', { device_id: theirDevice })]),
@@ -286,6 +299,21 @@ describeWithDb(`Writes that link to another account's rows, in Postgres (${avail
       await expect(
         events.create(owner, [event('dinner'), event('their place', { location_entity_id: theirPlace })]),
       ).rejects.toThrow(refused('location_entity_id', theirPlace, 'ci.entities', 'event'));
+      expect(await count('SELECT count(*) AS n FROM ci.events WHERE user_id = $1')).toBe(0);
+    });
+
+    // A place or organizer that does not exist gets the answer another account's place gets, whether
+    // or not the column has a key.
+    it("gives a place or organizer that does not exist the answer another account's place gets", async () => {
+      const nowhere = uuidv7();
+      const nobody = uuidv7();
+
+      await expect(events.create(owner, [event('nowhere', { location_entity_id: nowhere })])).rejects.toThrow(
+        refused('location_entity_id', nowhere, 'ci.entities', 'event'),
+      );
+      await expect(events.create(owner, [event('no one', { organizer_entity_id: nobody })])).rejects.toThrow(
+        refused('organizer_entity_id', nobody, 'ci.entities', 'event'),
+      );
       expect(await count('SELECT count(*) AS n FROM ci.events WHERE user_id = $1')).toBe(0);
     });
 
@@ -397,6 +425,14 @@ describeWithDb(`Writes that link to another account's rows, in Postgres (${avail
         }),
       ).resolves.toHaveLength(1);
       expect(await count('SELECT count(*) AS n FROM ci.content WHERE user_id = $1')).toBe(2);
+    });
+
+    // A remote platform's own id can be a uuid, so one that names no file is no link at all.
+    it('takes content whose uuid external_id names no file', async () => {
+      await expect(
+        contents.create(owner, { type: 'media', text: 'remote', external_id: uuidv7() }),
+      ).resolves.toHaveLength(1);
+      expect(await count('SELECT count(*) AS n FROM ci.content WHERE user_id = $1')).toBe(1);
     });
 
     it("refuses an update that points content at another account's file, whoever asks", async () => {

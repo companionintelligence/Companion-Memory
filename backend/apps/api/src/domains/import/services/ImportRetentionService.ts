@@ -851,9 +851,9 @@ export class ImportRetentionService {
   }
 
   /**
-   * What a discard can do with a run whose only source is an inbox FILE that
+   * What a discard can do with a run whose only source is an inbox unit that
    * the run took and never finished with (`claimed`, `moved`, or `released`
-   * by an earlier discard or by a cancel):
+   * by an earlier discard, a cancel or a failure before the move). For a FILE:
    *
    *  - the file is still whole in scratch (a failed unpack, a file that is not
    *    an archive, or an acquire that stopped before its last rename): put it
@@ -869,9 +869,14 @@ export class ImportRetentionService {
    *  - it is in neither: `'unpacked'`, refused by the caller, because the
    *    tree is then the only copy of whatever the file became;
    *  - anything else: `null`, the general scratch-tree refusal. That covers no
-   *    source or several, an upload among them, a `consumed` unit (the run
-   *    finished and its history is not a discard's to take) and a directory
-   *    unit, which the unpack changes in place.
+   *    source or several, an upload among them and a `consumed` unit (the run
+   *    finished and its history is not a discard's to take).
+   *
+   * A FOLDER is never put back, because the unpack changes it in place. Its
+   * tree goes only when the claim never moved it, nothing of it is in the
+   * tree under any of the acquire's names and the folder is still in the
+   * inbox: a run that failed before the move, on a folder the server could
+   * not lock, say. Anything else is `null`.
    *
    * Read inside the claim's transaction, under its row lock and decided by
    * the filesystem first, the row second: a `released` claim can still have
@@ -896,7 +901,7 @@ export class ImportRetentionService {
     if (
       sources.length !== 1 ||
       source.origin !== 'inbox' ||
-      source.kind !== 'file' ||
+      !['file', 'directory'].includes(source.kind) ||
       !['claimed', 'moved', 'released'].includes(source.status)
     ) {
       return null;
@@ -920,6 +925,12 @@ export class ImportRetentionService {
     // `markMoved` does not: its file left the inbox under a `released` row.
     // Telling that apart from a claim that never moved needs a record of the
     // move, which the row does not keep.
+    if (source.kind === 'directory') {
+      return unitPath == null && source.status !== 'moved' && (await dirExists(source.sourcePath))
+        ? { sourceId: source.id, sourcePath: source.sourcePath, unitPath: null }
+        : null;
+    }
+
     if (unitPath != null || (source.status !== 'moved' && (await fileExists(source.sourcePath)))) {
       return { sourceId: source.id, sourcePath: source.sourcePath, unitPath };
     }
@@ -1377,6 +1388,15 @@ function cutoff(now: Date, days: number): Date {
 async function fileExists(target: string): Promise<boolean> {
   try {
     return (await lstat(target)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Is there a folder at `target`? A symlink is not one. */
+async function dirExists(target: string): Promise<boolean> {
+  try {
+    return (await lstat(target)).isDirectory();
   } catch {
     return false;
   }

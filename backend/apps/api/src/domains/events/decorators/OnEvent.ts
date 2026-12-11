@@ -40,7 +40,14 @@ export function OnEvent<E extends string>(event: E, opts?: Opts) {
     const className = (target as Function).constructor?.name ?? 'UnknownClass';
     const methodName = String(key);
 
-    EventListenerRegistry.register(event as string, className, methodName, queue, queueOptions);
+    EventListenerRegistry.register(
+      event as string,
+      className,
+      methodName,
+      queue,
+      queueOptions,
+      !autoAcknowledge,
+    );
 
     const originalMethod = descriptor.value;
 

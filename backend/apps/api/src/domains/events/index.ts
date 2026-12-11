@@ -91,14 +91,25 @@ export type { Acknowledgement, EventSendOptions, QueuedJob, QueuedJobState, Queu
 // that enqueues work has to be able to say whether it is interactive or a
 // backfill. Exporting them here keeps callers off `events/constants` directly,
 // which the no-cross-domain-internals dependency rule forbids.
-export { DEFAULT_JOB_PRIORITY, INTERACTIVE_JOB_PRIORITY, BACKFILL_JOB_PRIORITY } from './constants';
+export {
+  DEFAULT_JOB_PRIORITY,
+  INTERACTIVE_JOB_PRIORITY,
+  BACKFILL_JOB_PRIORITY,
+  REDELIVERED_JOB_MIN_SILENCE_SECONDS,
+} from './constants';
 // EventListenerRegistry is the live record of `@OnEvent` queue declarations.
 // Other domains' tests assert policy/role off it; exporting here keeps them
 // off `events/event-registration` internals (no-cross-domain-internals).
 export { defineEvent, EventListenerRegistry } from './event-registration';
+// The job a listener runs under, for the few listeners that hold leases of
+// their own and need to know whether this is a redelivery.
+export { currentJobDelivery, runInJobDelivery, type JobDelivery } from './jobDelivery';
 // The queue inventory folds the listener registry together with the taxonomy —
 // which events are on a queue, which process serves it, whether anything on it
 // is interactive. Exported because the Jobs surface and its tests need it and
 // must not reach into `events/queueInventory` directly (no-cross-domain-internals).
 export { queueInventory, type QueueInventoryEntry } from './queueInventory';
 export { YieldGateRegistry, type YieldGate } from './yieldGates';
+// The rule for which account a job belongs to, in SQL. System status counts a
+// caller's jobs by it and must agree with the Jobs page.
+export { JOB_OWNER_SQL } from './services/JobMonitorService';

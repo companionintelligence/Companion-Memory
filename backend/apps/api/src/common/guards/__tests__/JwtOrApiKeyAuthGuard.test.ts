@@ -1,6 +1,7 @@
 import {
   ForbiddenException,
   InternalServerErrorException,
+  ServiceUnavailableException,
   UnauthorizedException,
   type ExecutionContext,
 } from '@nestjs/common';
@@ -127,8 +128,23 @@ describe('JwtOrApiKeyAuthGuard.getRequest', () => {
 describe('JwtOrApiKeyAuthGuard.handleRequest', () => {
   const guard = new JwtOrApiKeyAuthGuard(makePortal(), makeReflector());
 
-  it('throws UnauthorizedException when passport reports an error, even with a user present', () => {
-    expect(() => guard.handleRequest(new Error('boom'), { id: 'u1' })).toThrow(UnauthorizedException);
+  it('throws UnauthorizedException when a strategy refuses on purpose, even with a user present', () => {
+    expect(() => guard.handleRequest(new UnauthorizedException('revoked'), { id: 'u1' })).toThrow(
+      UnauthorizedException,
+    );
+    expect(() => guard.handleRequest(new ForbiddenException('no'), null)).toThrow(UnauthorizedException);
+  });
+
+  // A strategy that throws anything else could not check the credential (the
+  // database is down, say). That says nothing about the credential, so it is a
+  // 503. It is never a 401 and never a pass.
+  it('throws ServiceUnavailableException when a strategy could not check the credential', () => {
+    expect(() => guard.handleRequest(new Error('connect ECONNREFUSED'), { id: 'u1' })).toThrow(
+      ServiceUnavailableException,
+    );
+    expect(() => guard.handleRequest(new Error('connect ECONNREFUSED'), null)).toThrow(
+      ServiceUnavailableException,
+    );
   });
 
   it('throws UnauthorizedException when there is no user and no error', () => {

@@ -149,4 +149,34 @@ describe('Markdown', () => {
 
     expect(screen.getByRole('link', { name: 'Squirrel' })).toHaveAttribute('href', '/content/abc-123');
   });
+
+  it.each([
+    ['a script URL', 'javascript:alert(1)'],
+    ['a data URL', 'data:text/html;base64,PGI+aGk8L2I+'],
+    ["the app's own deep-link scheme", 'companion://oidc/callback?code=x'],
+  ])('keeps a link to %s as plain text, never a link to the page already open', (_label, target) => {
+    // react-markdown empties a target it refuses. `href=""` reloaded the app.
+    const { container } = render(
+      <MemoryRouter>
+        <Markdown>{`Try [a link](${target}) here.`}</Markdown>
+      </MemoryRouter>,
+    );
+
+    expect(container.querySelector('a')).toBeNull();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(container).toHaveTextContent(/^Try a link here\.$/);
+  });
+
+  it('puts no syntax-tree node on the elements it renders', () => {
+    const { container } = render(
+      <MemoryRouter>
+        <Markdown>
+          {'[in](/content/abc) [out](https://example.com/x) ![photo](/api/files/abc/thumbnail)'}
+        </Markdown>
+      </MemoryRouter>,
+    );
+
+    expect(container.querySelectorAll('a, img')).toHaveLength(3);
+    expect(container.querySelector('[node]')).toBeNull();
+  });
 });
