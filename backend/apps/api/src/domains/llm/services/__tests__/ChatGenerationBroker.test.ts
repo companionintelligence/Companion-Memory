@@ -148,7 +148,7 @@ describe('ChatGenerationBroker', () => {
     const { res } = mockResponse();
 
     broker.pipeToResponse(res as never, 'thread-1');
-    broker.abort('thread-1');
+    broker.abort('thread-1', 'stopped');
 
     expect(jest.getTimerCount()).toBe(0);
   });
@@ -170,11 +170,58 @@ describe('ChatGenerationBroker', () => {
     const { res } = mockResponse();
 
     broker.pipeToResponse(res as never, 'thread-1');
-    broker.abort('thread-1');
+    broker.abort('thread-1', 'stopped');
 
     expect(signal.aborted).toBe(true);
     expect(res.end).toHaveBeenCalled();
     expect(broker.has('thread-1')).toBe(true);
+  });
+
+  /**
+   * What the worker does once a turn stops depends on why: a new chat the person stopped still gets its title, one
+   * whose key or session was revoked or that was deleted gets nothing more.
+   */
+  describe('why a turn was stopped', () => {
+    it('has no reason for a turn nothing stopped', () => {
+      const broker = new ChatGenerationBroker();
+      const signal = broker.signal('thread-1');
+
+      expect(broker.stopReason(signal)).toBeUndefined();
+    });
+
+    it.each(['stopped', 'revoked', 'removed'] as const)('keeps %s for the turn it stopped', (reason) => {
+      const broker = new ChatGenerationBroker();
+      const signal = broker.signal('thread-1');
+
+      broker.abort('thread-1', reason);
+      broker.complete('thread-1');
+
+      expect(broker.stopReason(signal)).toBe(reason);
+    });
+
+    it('takes a revoke that lands after a Stop, never a Stop after a revoke', () => {
+      const broker = new ChatGenerationBroker();
+      const stopped = broker.signal('thread-1');
+      broker.abort('thread-1', 'stopped');
+      broker.abort('thread-1', 'revoked');
+      broker.complete('thread-1');
+      const revoked = broker.signal('thread-1');
+      broker.abort('thread-1', 'revoked');
+      broker.abort('thread-1', 'stopped');
+
+      expect(broker.stopReason(stopped)).toBe('revoked');
+      expect(broker.stopReason(revoked)).toBe('revoked');
+    });
+
+    it('marks the turn of a deleted chat as removed', () => {
+      const broker = new ChatGenerationBroker();
+      const signal = broker.signal('thread-1');
+
+      broker.onThreadRemoved({ threadId: 'thread-1' });
+
+      expect(signal.aborted).toBe(true);
+      expect(broker.stopReason(signal)).toBe('removed');
+    });
   });
 
   it('replays snapshot then live chunks to a late viewer', () => {

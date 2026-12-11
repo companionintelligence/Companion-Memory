@@ -136,6 +136,8 @@ describe('OllamaController generate attach', () => {
     await controller.cancel(context as never, 'thread-1');
 
     expect(signal.aborted).toBe(true);
+    // A Stop, which still lets a new chat be named (ChatTurnService.execute).
+    expect(broker.stopReason(signal)).toBe('stopped');
     expect(chatTurnService.setGenerationStatus).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-1' }),
       'thread-1',
@@ -391,6 +393,8 @@ describe('OllamaController generate attach', () => {
       await revoke();
 
       expect(signal.aborted).toBe(true);
+      // Unlike a Stop, a revoke leaves a new chat unnamed.
+      expect(broker.stopReason(signal)).toBe('revoked');
       expect(res.end).toHaveBeenCalled();
     });
 

@@ -45,6 +45,28 @@ export function titleExcerptFromMessage(content: string): string {
 export const THREAD_TITLE_SYSTEM_PROMPT =
   'Name this conversation for a sidebar label. Reply with three words, plus or minus a few. No punctuation, no quotes, no explanation.';
 
+/**
+ * The title request for a conversation that ends on the person's own message, as one user turn.
+ *
+ * Handed over as chat turns, that last message reads to a small model as a request to answer, so the "title" was the
+ * answer: on `nemotron-3-nano:4b` "Write a haiku about rain" came back as a haiku and "What is 17 times 23?" as a sum.
+ * Quoted as a transcript with the instruction after it, the same model gave a label each time.
+ */
+export function quotedTitleRequest(excerpts: ReadonlyArray<{ role: string; content: string }>): string {
+  const lines = excerpts.map(
+    ({ role, content }) => `${role === 'user' ? 'Person' : 'Assistant'}: ${content}`,
+  );
+
+  return [
+    'Conversation:',
+    '"""',
+    ...lines,
+    '"""',
+    '',
+    'Name this conversation for a sidebar label. Do not answer it or continue it.',
+  ].join('\n');
+}
+
 /** Longest stand-in title: about one sidebar line. */
 export const PROVISIONAL_TITLE_MAX_LENGTH = 60;
 

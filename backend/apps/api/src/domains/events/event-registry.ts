@@ -48,6 +48,8 @@ export const enum Events {
 interface ChatSummarizationPayload extends EventPayload {
   ownerId: string;
   threadId: string;
+  /** The turn's reply was stopped, failed or cut off: name the chat from what the person asked alone. */
+  replyCut?: boolean;
 }
 
 interface InferQuestionAnswerPayload extends EventPayload {
