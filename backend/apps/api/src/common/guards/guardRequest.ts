@@ -1,4 +1,10 @@
-import { type ExecutionContext, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import {
+  type ExecutionContext,
+  HttpException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { GqlExecutionContext } from '@nestjs/graphql';
 
 import type { ApiKeyScopedRequest } from './apiKeyScopeEnforcement';
@@ -33,11 +39,25 @@ export function requestFromContext(context: ExecutionContext, guardName: string)
   throw new InternalServerErrorException(`${guardName} does not support context type: ${context.getType()}`);
 }
 
+/** What a caller is told when its credential could not be checked at all. */
+export const CREDENTIAL_CHECK_UNAVAILABLE = 'Memory cannot check credentials right now. Try again shortly.';
+
 /**
- * Passport's `handleRequest` for a guard that answers 401 to any failure: an
- * error from the strategy, or no user, with nothing about why in the response.
+ * Passport's `handleRequest` for the session and api-key guards.
+ *
+ * No user is a 401 with nothing about why in the response. So is a refusal a
+ * strategy raised on purpose (an `HttpException`). Any other error means the
+ * strategy could not check the credential at all, most often because the
+ * database is down. That is a 503. A 401 there told every api-key client its
+ * key was bad. A client that drops its key on a 401 then had to be set up
+ * again after a short outage. The 503 never lets a request through: there is
+ * still no user.
  */
 export function userOrUnauthorized<TUser>(err: unknown, user: TUser): TUser {
+  if (err && !(err instanceof HttpException)) {
+    throw new ServiceUnavailableException(CREDENTIAL_CHECK_UNAVAILABLE, { cause: err });
+  }
+
   if (err || !user) {
     throw new UnauthorizedException();
   }
