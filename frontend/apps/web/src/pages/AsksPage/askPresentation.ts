@@ -357,9 +357,10 @@ export interface DisclosedAnswerShape {
  * any…?" over 9 matches sends no item and tells a local asker only "they have
  * at least one", so with `answer` known only `itemsShared` is printed as items
  * and the rest is said by what the form sent: a yes, a count (a peer's
- * Companion is told how many for that form) or a detail. Without `answer` (an
- * older Memory) the row falls back to the count, which overstates rather than
- * hides.
+ * Companion is told how many for that form) or a detail. Without `answer` this
+ * falls back to the count, which overstates a yes. The history page does not
+ * call it that way for an answer: its row waits until the answer is read
+ * (`answerPending`).
  */
 export function disclosureMagnitudeNote(
   outcome: AskAuditOutcome,

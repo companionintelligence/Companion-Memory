@@ -329,8 +329,8 @@ export const ASK_DISCLOSURE_HISTORY = gql(`
  * much matched, which overstated a yes over 9 matches as "9 items shared".
  *
  * Its own document for the reason {@link ASK_INBOX_HIDDEN_CHARACTERS} is one: a
- * Memory older than these fields fails only this read, and the history still
- * loads with the count it always showed.
+ * Memory older than these fields fails only this read. The history still loads,
+ * with the result line of each answer held back rather than read off the count.
  */
 export const ASK_DISCLOSURE_HISTORY_ANSWER_FORMS = gql(`
   query AskDisclosureHistoryAnswerForms($input: AskDisclosureHistoryInput) {

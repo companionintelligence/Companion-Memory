@@ -173,7 +173,8 @@ export function AsksPage() {
   });
   // What each answer in the drill-in sent. Read apart from the history so an
   // older Memory without the fields still shows it: see
-  // ASK_DISCLOSURE_HISTORY_ANSWER_FORMS. A failure leaves every row on its count.
+  // ASK_DISCLOSURE_HISTORY_ANSWER_FORMS. Until a row's answer is read (loading,
+  // failed, or a row newer than the last read) its result line waits.
   //
   // `no-cache` for the reason useHiddenCharacterFlags gives: this answer is a
   // partial `askDisclosureHistory` payload under the history's own cache key.
@@ -212,7 +213,7 @@ export function AsksPage() {
     // shared"), so they go stale with the history if only it is re-read.
     disclosureSummary.refetch().catch(() => undefined);
     // An older Memory refuses this read on every refetch. The failure shows up
-    // as `historyAnswers.error`, which already leaves each row on its count, so
+    // as `historyAnswers.error`, which already holds each row's result line, so
     // the rejected promise has nothing left to report.
     historyAnswers.refetch().catch(() => undefined);
   };
@@ -633,7 +634,11 @@ export function AsksPage() {
   } else if (tab === 'history' && openRelationship != null) {
     // ── Drill-in: one relationship's individual disclosures ──────────────
     if (history.error) {
-      content = <LoadFailure what="what you have shared" onRetry={() => void history.refetch()} />;
+      const retry = () => {
+        void history.refetch();
+        historyAnswers.refetch().catch(() => undefined);
+      };
+      content = <LoadFailure what="what you have shared" onRetry={retry} />;
     } else if (history.loading) {
       content = <LoadingPage />;
     } else {
@@ -662,6 +667,8 @@ export function AsksPage() {
                 outcome: row.outcome as AskAuditOutcome,
                 disclosedCount: row.disclosedCount,
                 answer: answerSent ? { ...answerSent, toPeer } : undefined,
+                // A decline or an expiry sent nothing whatever the answer says.
+                answerPending: answerSent == null && row.outcome !== 'declined' && row.outcome !== 'expired',
                 consentBasis: row.consentBasis,
                 createdAt: row.createdAt as string,
                 query: {

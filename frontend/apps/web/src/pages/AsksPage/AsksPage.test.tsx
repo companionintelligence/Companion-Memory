@@ -1324,6 +1324,7 @@ describe('AsksPage', () => {
       ...repeated(peersOk([])),
       ...repeated(summaryOk([summaryRow()])),
       ...repeated(historyOk([auditRow({ outcome: 'answered', disclosedCount: 0 })])),
+      ...repeated(historyAnswersOk([{ id: 'audit-1', itemsShared: 0, answerForm: null }])),
     ]);
 
     await screen.findByText(/No one is waiting on you/i);
@@ -1359,12 +1360,48 @@ describe('AsksPage', () => {
     await openRelationship();
 
     // "Do you have any…?" over 9 matches told the asker "they have at least one".
-    // The rows render first and the answers' forms land a moment later.
+    // The rows render first. Their result lines wait for the answers' forms,
+    // so the 9 never shows as items while those load.
+    expect(await screen.findAllByText(/Lake trip photos\?/)).toHaveLength(2);
+    expect(screen.queryByText('Result: 9 items shared.')).toBeNull();
     await waitFor(() => {
       expect(screen.getByText('Result: answered yes, no items sent.')).toBeInTheDocument();
       expect(screen.getByText('Result: 2 items shared.')).toBeInTheDocument();
     });
     expect(screen.queryByText('Result: 9 items shared.')).toBeNull();
+  });
+
+  it('holds the result line rather than print the count when what an answer sent cannot be read', async () => {
+    // A Memory without `itemsShared` refuses that read. The history still loads.
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(peersOk([])),
+      ...repeated(summaryOk([summaryRow()])),
+      ...repeated(
+        historyOk([
+          auditRow({ id: 'audit-yes', disclosedCount: 9 }),
+          auditRow({ id: 'audit-no', outcome: 'declined', disclosedCount: 0 }),
+        ]),
+      ),
+      ...repeated({
+        request: {
+          query: ASK_DISCLOSURE_HISTORY_ANSWER_FORMS,
+          variables: { input: { counterpartyKey: SUMMARY_KEY } },
+        },
+        error: new Error('Cannot query field "itemsShared" on type "AskAuditType".'),
+      }),
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    await openRelationship();
+
+    expect(await screen.findAllByText(/Lake trip photos\?/)).toHaveLength(2);
+    // The decline needs no answer to say what it sent.
+    expect(await screen.findByText('Result: nothing was shared.')).toBeInTheDocument();
+    expect(screen.queryByText(/items shared/)).toBeNull();
+    expect(screen.queryAllByText(/^Result:/)).toHaveLength(1);
   });
 
   it('lets the owner demote a LOCAL grantee — the control G6 said did not exist', async () => {

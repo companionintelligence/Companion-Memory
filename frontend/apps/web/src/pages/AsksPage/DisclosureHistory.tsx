@@ -29,6 +29,12 @@ export interface DisclosureRow {
   disclosedCount: number;
   /** What the answer sent, when the Memory reports it. See {@link disclosureMagnitudeNote}. */
   answer?: DisclosedAnswerShape;
+  /**
+   * What this answer sent has not been read (yet). The result line waits
+   * rather than print the count, which for a yes over 9 matches says "9 items
+   * shared".
+   */
+  answerPending?: boolean;
   consentBasis?: string | null;
   createdAt: string;
   query: {
@@ -135,7 +141,9 @@ export function DisclosureHistory({ rows, onLoadReceipt }: Props) {
                     <PeerText attribution="Data class they named:" text={row.query.dataClass} />
                   </p>
                 ) : null}
-                <p>Result: {disclosureMagnitudeNote(row.outcome, row.disclosedCount, row.answer)}.</p>
+                {row.answerPending ? null : (
+                  <p>Result: {disclosureMagnitudeNote(row.outcome, row.disclosedCount, row.answer)}.</p>
+                )}
                 {row.consentBasis ? (
                   // The basis is an opaque grant id, and it is still worth
                   // showing: it is the thread an owner pulls to find WHICH rule
