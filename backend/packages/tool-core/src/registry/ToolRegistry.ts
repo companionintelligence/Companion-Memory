@@ -53,6 +53,9 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
   /** How many refreshes each provider has started; see {@link refreshProvider}. */
   private readonly refreshGenerations = new Map<string, number>();
 
+  /** The newest refresh each provider has started, for an older one to wait on. */
+  private readonly latestRefreshes = new Map<string, Promise<void>>();
+
   constructor(
     protected readonly logger: ToolCoreLogger,
     private readonly invocations: ToolInvocationSink,
@@ -166,7 +169,9 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
    * provider had no tools at all: a call the model had been offered a moment earlier came back
    * TOOL_NOT_FOUND. MCP servers that keep failing to connect refresh on every retry, so the gap
    * came round again and again. When refreshes overlap, a list read by an older one is dropped
-   * rather than put over a newer one.
+   * rather than put over a newer one. The older one still returns only once the newest has put its
+   * list in. A caller that revoked an approval or disabled a server awaits this and then reports
+   * the change done, so the tool must be gone by then.
    *
    * A list that can't be read still leaves the provider with no tools. The refresh may be the one
    * that follows a revoked approval or a server whose tools changed, so the tools on file may be
@@ -183,6 +188,24 @@ export class ToolRegistryCore<TTool extends ToolHandle = ToolHandle> {
     const generation = (this.refreshGenerations.get(providerName) ?? 0) + 1;
     this.refreshGenerations.set(providerName, generation);
 
+    const refresh = this.readAndSwap(provider, generation);
+    this.latestRefreshes.set(providerName, refresh);
+    await refresh;
+
+    // Refreshes that started while this one read put nothing in yet. Wait until the newest has.
+    let settled = refresh;
+    let latest = this.latestRefreshes.get(providerName);
+
+    while (latest && latest !== settled) {
+      await latest.catch(() => undefined);
+      settled = latest;
+      latest = this.latestRefreshes.get(providerName);
+    }
+  }
+
+  /** One refresh: read the provider's list, then swap it in unless a newer refresh has started. */
+  private async readAndSwap(provider: ToolProvider<TTool>, generation: number): Promise<void> {
+    const providerName = provider.name;
     let fresh: TTool[] = [];
     let readFailed = false;
     let readError: unknown;
