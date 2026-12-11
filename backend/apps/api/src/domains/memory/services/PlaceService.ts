@@ -1285,8 +1285,11 @@ export class PlaceService {
    * context), or when the lookup itself fails, the conflict still goes out
    * without one rather than being replaced by the lookup's own error.
    *
-   * `movable` is false for a spot the person cannot move, such as a frequent
-   * place they are naming: there the only way out is the place already there.
+   * `movable` is false for a spot the person cannot move: a frequent place they
+   * are naming. There the way out is the place already there, and naming the
+   * frequent place after it lands on it (createKnownPlaceLocation), which
+   * editing that place alone would not do: the frequent place would stay in
+   * Needs review.
    */
   private async nearbyPlaceConflict(
     ownerUserId: unknown,
@@ -1305,7 +1308,9 @@ export class PlaceService {
 
     if (holder) {
       return new ConflictException(
-        `"${holder.name}" is already saved at this spot. ${rule}, so edit that place instead${orMove}.`,
+        movable
+          ? `"${holder.name}" is already saved at this spot. ${rule}, so edit that place instead${orMove}.`
+          : `"${holder.name}" is already saved at this spot. ${rule}, so save this one as "${holder.name}" instead.`,
       );
     }
 

@@ -182,7 +182,7 @@ describeWithDb(`PlaceService — a place next to another, in Postgres (${availab
 
   it('names the place in the cell when a frequent place is named on its spot, not the new name', async () => {
     const owner = await newOwner();
-    await service.create(owner, { name: 'Summit', locationPoint: point(SPOT_A) });
+    const [summit] = await service.create(owner, { name: 'Summit', locationPoint: point(SPOT_A) });
 
     const err = await conflictOf(
       service.createKnownPlaceLocation(owner, { name: 'Summit Twin', lng: SPOT_B[0], lat: SPOT_B[1] }),
@@ -190,7 +190,26 @@ describeWithDb(`PlaceService — a place next to another, in Postgres (${availab
 
     expect(err).toBeInstanceOf(ConflictException);
     expect((err as Error).message).toBe(
-      '"Summit" is already saved at this spot. Memory keeps one place per spot about 100 m across, so edit that place instead.',
+      '"Summit" is already saved at this spot. Memory keeps one place per spot about 100 m across, so save this one as "Summit" instead.',
+    );
+    // The advice works: that name lands on the place there.
+    await expect(
+      service.createKnownPlaceLocation(owner, { name: 'Summit', lng: SPOT_B[0], lat: SPOT_B[1] }),
+    ).resolves.toEqual({ id: summit.id });
+  });
+
+  it('offers no move for a frequent place whose spot is held by a place nobody can name', async () => {
+    const owner = await newOwner();
+    const [archived] = await service.create(owner, { name: 'Gone', locationPoint: point(SPOT_A) });
+    await dataSource.query('UPDATE ci.entities SET is_active = FALSE WHERE entity_id = $1', [archived.id]);
+
+    const err = await conflictOf(
+      service.createKnownPlaceLocation(owner, { name: 'Summit Twin', lng: SPOT_B[0], lat: SPOT_B[1] }),
+    );
+
+    expect(err).toBeInstanceOf(ConflictException);
+    expect((err as Error).message).toBe(
+      'Another place is already saved at this spot. Memory keeps one place per spot about 100 m across.',
     );
   });
 
