@@ -308,6 +308,9 @@ export class McpClientManagerService implements OnModuleDestroy {
       // closes what it opens without writing again, so a server disabled meanwhile would keep
       // saying "Connecting…".
       await this.persist(configId, { connectionStatus: 'disconnected' });
+      // The provider lists every enabled server's stored tools, connected or not. A server that
+      // was waiting to retry still has them on offer until the registry reads the list again.
+      await this.safeRefreshProvider();
     }
   }
 

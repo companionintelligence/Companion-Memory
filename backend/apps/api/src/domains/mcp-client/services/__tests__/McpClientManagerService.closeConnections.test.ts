@@ -47,14 +47,10 @@ describe('McpClientManagerService closes the connections it does not keep', () =
       warn: jest.fn(),
       error: jest.fn(),
     };
-    const service = new McpClientManagerService(
-      repo as any,
-      {} as any,
-      { refreshProvider: jest.fn(async () => undefined) } as any,
-      logger as any,
-    );
+    const toolRegistry = { refreshProvider: jest.fn(async () => undefined) };
+    const service = new McpClientManagerService(repo as any, {} as any, toolRegistry as any, logger as any);
 
-    return { service, state, update, repo };
+    return { service, state, update, repo, toolRegistry };
   }
 
   function fakeLive(listTools: () => Promise<unknown> = async () => ({ tools: [] })) {
@@ -253,6 +249,16 @@ describe('McpClientManagerService closes the connections it does not keep', () =
     );
   });
 
+  it('takes back the tools of a server that is disabled while it waits to retry', async () => {
+    const { service, state, toolRegistry } = makeService();
+
+    (state.row as Record<string, unknown>).enabled = false;
+    await service.onConfigChanged('cfg-1', 'toggled');
+
+    expect(toolRegistry.refreshProvider).toHaveBeenCalledWith('mcp');
+    expect(state.row).toEqual(expect.objectContaining({ connectionStatus: 'disconnected' }));
+  });
+
   it('says disconnected, not connecting, for a server disabled while it was starting', async () => {
     const { service, state } = makeService();
     const live = fakeLive();
@@ -296,7 +302,9 @@ describe('McpClientManagerService closes the connections it does not keep', () =
     // An edit reconnects the server while the first connect still waits on the owner lookup.
     await service.onConfigChanged('cfg-1', 'updated');
     await until(() =>
-      update.mock.calls.some(([, patch]) => (patch as Record<string, unknown>).connectionStatus === 'connected'),
+      update.mock.calls.some(
+        ([, patch]) => (patch as Record<string, unknown>).connectionStatus === 'connected',
+      ),
     );
 
     lookupFailed(new Error('connection terminated'));
@@ -306,5 +314,69 @@ describe('McpClientManagerService closes the connections it does not keep', () =
     expect((service as any).connections.get('cfg-1')).toBe(live);
     expect((service as any).reconnectTimers.has('cfg-1')).toBe(false);
     expect(state.row).toEqual(expect.objectContaining({ connectionStatus: 'connected' }));
+  });
+
+  /**
+   * A transport that answers the handshake and `tools/list` like a server would, never answers
+   * `tools/call` and reports its own close the way the stdio transport does when the process ends.
+   */
+  function serverThatHangsOnCalls() {
+    const transport: any = {
+      start: jest.fn(async () => undefined),
+      close: jest.fn(async () => {
+        transport.onclose?.();
+      }),
+      send: jest.fn(async (message: any) => {
+        const answer = (result: unknown) =>
+          queueMicrotask(() => transport.onmessage?.({ jsonrpc: '2.0', id: message.id, result }));
+
+        if (message.method === 'initialize') {
+          answer({
+            protocolVersion: message.params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'fake', version: '1.0.0' },
+          });
+        } else if (message.method === 'tools/list') {
+          answer({ tools: [{ name: 'create_issue', inputSchema: { type: 'object' } }] });
+        }
+      }),
+    };
+
+    return transport;
+  }
+
+  it('fails a tool call still waiting when the server exits, instead of after 60 s', async () => {
+    const { service } = makeService();
+    const transport = serverThatHangsOnCalls();
+    jest.spyOn(service as any, 'buildTransport').mockReturnValue(transport);
+    await service.connect('cfg-1');
+    expect((service as any).connections.has('cfg-1')).toBe(true);
+
+    const call = service.callTool('cfg-1', 'create_issue', {});
+    await until(() => transport.send.mock.calls.some(([m]: any[]) => m.method === 'tools/call'));
+
+    // The process ended on its own.
+    transport.onclose();
+
+    await expect(call).rejects.toThrow(/Connection closed/);
+    expect((service as any).connections.has('cfg-1')).toBe(false);
+    await service.onModuleDestroy();
+  });
+
+  it('fails a tool call still waiting when its server is disabled', async () => {
+    const { service, state } = makeService();
+    const transport = serverThatHangsOnCalls();
+    jest.spyOn(service as any, 'buildTransport').mockReturnValue(transport);
+    await service.connect('cfg-1');
+
+    const call = service.callTool('cfg-1', 'create_issue', {});
+    await until(() => transport.send.mock.calls.some(([m]: any[]) => m.method === 'tools/call'));
+
+    (state.row as Record<string, unknown>).enabled = false;
+    await service.onConfigChanged('cfg-1', 'toggled');
+
+    await expect(call).rejects.toThrow(/Connection closed/);
+    expect(transport.close).toHaveBeenCalledTimes(1);
+    expect((service as any).reconnectTimers.has('cfg-1')).toBe(false);
   });
 });
