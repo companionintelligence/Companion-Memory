@@ -107,4 +107,17 @@ describe('PythonFunctionService', () => {
       { queue: 'py-fn-hbpe', singletonKey: 'fn:hbpe:user-1:2026-11-16', heartbeatSeconds: 300 },
     );
   });
+
+  it("asks the target's queue which keys still have a run waiting or running", async () => {
+    const eventService = {
+      liveSingletonKeys: jest.fn().mockResolvedValue(new Set(['fn:hourly_summary:user-1:2026-12-07T10'])),
+    } as unknown as EventService;
+    const service = new PythonFunctionService(eventService, logger);
+    const keys = ['fn:hourly_summary:user-1:2026-12-07T09', 'fn:hourly_summary:user-1:2026-12-07T10'];
+
+    await expect(service.pendingKeys('summary', keys)).resolves.toEqual(
+      new Set(['fn:hourly_summary:user-1:2026-12-07T10']),
+    );
+    expect(eventService.liveSingletonKeys).toHaveBeenCalledWith('py-fn-summary', keys);
+  });
 });
