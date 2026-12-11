@@ -290,3 +290,79 @@ describe('releaseUpload', () => {
     expect(repo.delete).toHaveBeenCalledWith({ id: 'row-e' });
   });
 });
+
+/**
+ * The Windows desktop moved uploads/ onto a Docker volume. A row an earlier
+ * version wrote still names its file under the old folder, which stays
+ * mounted at `<import.previousWorkDir>/uploads`. Refusing it there left the
+ * upload unstartable and undeletable, and the purge warned about it forever.
+ */
+describe('an upload staged before uploads/ moved (import.previousWorkDir)', () => {
+  let previousWorkDir: string;
+  let saved: string;
+
+  beforeEach(async () => {
+    previousWorkDir = await mkdtemp(path.join(os.tmpdir(), 'ci-previous-work-'));
+    saved = config.import.previousWorkDir;
+    (config.import as { previousWorkDir: string }).previousWorkDir = previousWorkDir;
+  });
+
+  afterEach(() => {
+    (config.import as { previousWorkDir: string }).previousWorkDir = saved;
+  });
+
+  async function seedOldDropDir(dropId: string): Promise<string> {
+    const dir = path.join(previousWorkDir, 'uploads', dropId);
+
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'export.zip'), 'bytes');
+
+    return path.join(dir, 'export.zip');
+  }
+
+  it('is purged past its TTL like any other', async () => {
+    const filePath = await seedOldDropDir('drop-old');
+    const { service } = build([
+      { id: 'row-old', dropId: 'drop-old', sourcePath: filePath, status: 'staged' },
+    ]);
+
+    expect(await service.purgeExpired()).toBe(1);
+    await expect(stat(path.dirname(filePath))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('can be discarded, and its emptied wrapper is reclaimed after a run takes it', async () => {
+    const filePath = await seedOldDropDir('drop-gone');
+    const { service } = build([
+      { id: 'row-gone', dropId: 'drop-gone', sourcePath: filePath, status: 'staged' },
+    ]);
+
+    expect(await service.releaseUpload({ userId: 'u' }, 'drop-gone')).toBe(true);
+    await expect(stat(path.dirname(filePath))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const emptied = path.join(previousWorkDir, 'uploads', 'drop-moved');
+
+    await mkdir(emptied, { recursive: true });
+    await service.reclaimMovedUploadDir({ origin: 'upload', sourcePath: path.join(emptied, 'x.zip') });
+    await expect(stat(emptied)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('opens nothing else in the old folder: a row naming its inbox or scratch is still refused', async () => {
+    for (const area of ['inbox', 'scratch']) {
+      const victim = path.join(previousWorkDir, area, 'someone', 'export.zip');
+
+      await mkdir(path.dirname(victim), { recursive: true });
+      await writeFile(victim, 'theirs');
+
+      const { service, repo } = build([
+        { id: `row-${area}`, dropId: area, sourcePath: victim, status: 'staged' },
+      ]);
+
+      expect(await service.purgeExpired()).toBe(0);
+      expect((await stat(victim)).size).toBe(6);
+      expect(repo.update).toHaveBeenLastCalledWith(
+        { id: `row-${area}`, status: 'expired' },
+        { status: 'staged' },
+      );
+    }
+  });
+});
