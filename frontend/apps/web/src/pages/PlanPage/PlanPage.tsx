@@ -491,11 +491,7 @@ export function PlanPage() {
           <AlertDialog.Footer>
             <AlertDialog.Cancel disabled={deleting}>Cancel</AlertDialog.Cancel>
             <AlertDialog.Action
-              // The confirm has to carry its own destructive styling:
-              // AlertDialog.Action renders the DEFAULT button variant, unlike
-              // the `variant="destructive"` Button the Dialog-based delete
-              // modals use.
-              className="bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive/60"
+              variant="destructive"
               disabled={deleting}
               onClick={(e) => {
                 // Radix auto-closes on Action click; keep it open so the
