@@ -14,7 +14,7 @@ import {
   type StagedSourceKind,
   type StagedSourceStatus,
 } from '../entities/StagedSourceEntity';
-import { uploadsRoot } from '../sources/importRoots';
+import { isInsideUploadsRoots, uploadsRoot } from '../sources/importRoots';
 
 /**
  * How long a staged-but-never-imported upload survives the purge sweep. Long
@@ -488,9 +488,8 @@ export class StagedSourceService {
     }
 
     const dropDir = path.dirname(path.resolve(source.sourcePath));
-    const relative = path.relative(uploadsRoot(), dropDir);
 
-    if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+    if (!isInsideUploadsRoots(dropDir)) {
       return;
     }
 
@@ -587,15 +586,16 @@ export class StagedSourceService {
   /**
    * The one place upload bytes are removed outside the acquisition move.
    * Defense in depth at the deletion site: containment against the uploads
-   * root is checked HERE — segment-wise, on the resolved path — so a row
-   * edited to point elsewhere is refused where the deleting happens.
+   * roots is checked HERE — segment-wise, on the resolved path — so a row
+   * edited to point elsewhere is refused where the deleting happens. The
+   * roots include the folder an earlier version staged uploads in, where
+   * there is one (see `uploadsRoots`), so its uploads can still be purged.
    * Idempotent: a directory already gone is a no-op, not an error.
    */
   private async removeDropDir(dropDir: string): Promise<void> {
     const resolved = path.resolve(dropDir);
-    const relative = path.relative(uploadsRoot(), resolved);
 
-    if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+    if (!isInsideUploadsRoots(resolved)) {
       throw new Error(`Refusing to delete outside the uploads directory: ${dropDir}`);
     }
 
