@@ -81,6 +81,15 @@ fn describe_compose_line(line: &str) -> Option<String> {
             .map(|name| format!("{verb} {}", name.trim()))
     };
 
+    // Windows only (docker-compose.desktop-windows.yml). The api and the worker
+    // wait for this step. On the first start after an upgrade it can spend
+    // many minutes copying an earlier install's import working files off C:.
+    // Compose prints nothing while it does, so say what the wait is for instead
+    // of leaving "Started …import-work-move-1" on the splash.
+    if line.contains("import-work-move") && (line.ends_with("Started") || line.ends_with("Waiting")) {
+        return Some(IMPORT_WORK_MOVE_STEP.to_string());
+    }
+
     if let Some(step) = service_step("Pulled") {
         return Some(step.replace("Pulled ", "Downloaded "));
     }
@@ -95,6 +104,35 @@ fn describe_compose_line(line: &str) -> Option<String> {
     }
 
     None
+}
+
+/// What the splash says while import-work-move runs. See [`describe_compose_line`].
+const IMPORT_WORK_MOVE_STEP: &str = "Checking for files from earlier imports to move. This can take a while…";
+
+/// [`describe_compose_line`] for the splash, keeping [`IMPORT_WORK_MOVE_STEP`]
+/// up until compose reports that step `Exited`. Services that do not wait for
+/// it go on printing "Started …" while it copies. Shown as they come, the last
+/// of those would sit on the splash for the whole move.
+fn compose_step(line: &str, moving: &mut bool) -> Option<String> {
+    let trimmed = line.trim();
+
+    if trimmed.contains("import-work-move") && trimmed.ends_with("Exited") {
+        *moving = false;
+    }
+
+    let step = describe_compose_line(line)?;
+
+    if step == IMPORT_WORK_MOVE_STEP {
+        *moving = true;
+
+        return Some(step);
+    }
+
+    if *moving {
+        None
+    } else {
+        Some(step)
+    }
 }
 
 /// The only port CI-Server's production compose stack publishes to the host
@@ -945,10 +983,11 @@ fn run_compose_up(paths: &StackPaths, progress: &ProgressHandle) -> Result<(), S
         .map_err(|e| format!("Failed to run docker compose up: {e}"))?;
 
     let mut transcript = Vec::new();
+    let mut moving = false;
 
     if let Some(stderr) = child.stderr.take() {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if let Some(step) = describe_compose_line(&line) {
+            if let Some(step) = compose_step(&line, &mut moving) {
                 let phase = if step.starts_with("Downloading") { "pulling" } else { "starting" };
                 set_progress(progress, phase, step);
             }
@@ -1675,17 +1714,17 @@ mod tests {
 
     /// The compose invocation itself, pinned argument for argument.
     ///
-    /// The `-f` order is load-bearing: docker-compose.desktop.yml MUST come
+    /// The `-f` order matters: docker-compose.desktop.yml MUST come
     /// after the two base files, because it is the overlay that rewrites every
-    /// `ci/<name>` image reference to the published `companion/<name>` one —
-    /// moved earlier, the base file wins and the app tries to run images that
+    /// `ci/<name>` image reference to the published `companion/<name>` one.
+    /// Moved earlier, the base file wins and the app tries to run images that
     /// only exist on a developer's machine. Windows adds
     /// docker-compose.desktop-windows.yml after it; that overlay sets no image
     /// on a service the others define, so the rewrite still stands. The
     /// workflow below runs on Linux, which has no fourth file.
-    /// `--profile production` is what makes the
-    /// production-only services (generate-secrets among them, which mints every
-    /// credential on first boot) exist at all.
+    /// `--profile production` is what makes the production-only services
+    /// (generate-secrets among them, which mints every credential on first
+    /// boot) exist at all.
     ///
     /// ⚠️ `.github/workflows/desktop-e2e.yml` re-types this entire invocation by
     /// hand in five places spread over four steps ("Start the desktop stack",
@@ -1746,7 +1785,7 @@ mod tests {
     /// service the shared files define would undo the desktop overlay's
     /// rewrite to the published images on Windows only. Its one image is the
     /// api image, for the step that moves an older install's run folders onto
-    /// the volume, and docker-compose.desktop.yml names that image already, so
+    /// the volume. docker-compose.desktop.yml names that image already, so
     /// scripts/release/desktop-server-images.mjs (which reads the three shared
     /// files) still lists every image Windows pulls.
     #[test]
@@ -2094,6 +2133,50 @@ mod tests {
             describe_compose_line(" Container ci-server-desktop-api-1  Waiting until healthy "),
             Some("Waiting for services to become healthy…".to_string()),
         );
+    }
+
+    #[test]
+    fn the_wait_for_the_import_work_move_says_what_it_is() {
+        // The api waits on this one-shot, which can copy for many minutes after an upgrade.
+        let moving = Some("Checking for files from earlier imports to move. This can take a while…".to_string());
+
+        assert_eq!(describe_compose_line(" Container ci-server-desktop-import-work-move-1  Started "), moving);
+        assert_eq!(describe_compose_line(" Container ci-server-desktop-import-work-move-1  Waiting "), moving);
+        assert_eq!(describe_compose_line(" Container ci-server-desktop-import-work-move-1  Exited "), None);
+        assert_eq!(
+            describe_compose_line(" Container ci-server-desktop-api-1  Started "),
+            Some("Started Container ci-server-desktop-api-1".to_string()),
+        );
+    }
+
+    #[test]
+    fn the_move_message_stays_up_until_the_move_has_exited() {
+        // Services that do not wait for the move keep starting while it copies.
+        let mut moving = false;
+        let shown: Vec<Option<String>> = [
+            " Container ci-server-desktop-import-work-move-1  Started ",
+            " Container ci-server-desktop-hbpe-service-1  Started ",
+            " Container ci-server-desktop-import-work-move-1  Waiting ",
+            " Container ci-server-desktop-migrate-database-1  Started ",
+            " Container ci-server-desktop-import-work-move-1  Exited ",
+            " Container ci-server-desktop-api-1  Started ",
+        ]
+        .iter()
+        .map(|line| compose_step(line, &mut moving))
+        .collect();
+
+        assert_eq!(
+            shown,
+            [
+                Some(IMPORT_WORK_MOVE_STEP.to_string()),
+                None,
+                Some(IMPORT_WORK_MOVE_STEP.to_string()),
+                None,
+                None,
+                Some("Started Container ci-server-desktop-api-1".to_string()),
+            ],
+        );
+        assert!(!moving);
     }
 
     #[test]

@@ -244,7 +244,7 @@ test('rendered as the desktop app runs it on Windows, import unpacks on a Docker
     return;
   }
 
-  // Unpack sets and checks Unix permissions on every folder it extracts, and a folder on a Windows
+  // Unpack sets and checks Unix permissions on every folder it extracts. A folder on a Windows
   // drive keeps none (every import failed there). uploads/ and scratch/ move to a volume on the
   // engine's own disk, together, so an upload still reaches its run by rename. The volume sits on
   // the image's own scratch folder, which the entrypoint hands to the user the api runs as. The
