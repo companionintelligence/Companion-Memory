@@ -16,7 +16,7 @@ import {
   UNCLASSIFIED_CATEGORY,
 } from '../taxonomy';
 
-import { type JobFailureViewer, jobFailureFor } from './JobMonitorService';
+import { JOB_OWNER_SQL, type JobFailureViewer, jobFailureFor } from './JobMonitorService';
 
 export interface JobListItemDto {
   readonly id: string;
@@ -751,27 +751,30 @@ export class JobQueryService {
       // Event name, queue name, the caller's own job id, and their failure
       // message. NOT free-form payload: that is user content. `jobId` is the
       // Memory-owned dispatch id operators paste from a Chat thread — scoped
-      // to `data->>'userId'` the same way failure text is.
+      // to the job's owner (`userId`, else `ownerId`; see `jobOwnerId`) the
+      // same way failure text is.
       builder.andWhere(
         new Brackets((where) => {
           where
             .where(`job.data->>'name' ILIKE :term`, { term })
             .orWhere('job.name ILIKE :term', { term })
-            .orWhere(`job.id::text ILIKE :term AND job.data->>'userId' = :userId`, { term, userId })
-            .orWhere(`job.data->>'jobId' ILIKE :term AND job.data->>'userId' = :userId`, {
+            .orWhere(`job.id::text ILIKE :term AND ${JOB_OWNER_SQL} = :userId`, { term, userId })
+            .orWhere(`job.data->>'jobId' ILIKE :term AND ${JOB_OWNER_SQL} = :userId`, {
               term,
               userId,
             })
-            .orWhere(`job.output->>'message' ILIKE :term AND job.data->>'userId' = :userId`, {
-              term,
-              userId,
-            })
+            // pg-boss's own failures (expiry, a lost heartbeat) keep their
+            // message under `value`; see `failureIn`.
+            .orWhere(
+              `COALESCE(job.output->>'message', job.output#>>'{value,message}') ILIKE :term AND ${JOB_OWNER_SQL} = :userId`,
+              { term, userId },
+            )
             // A dead-lettered row shows the failure it was copied for, so it
             // must be findable by it too.
-            .orWhere(`job.source_output->>'message' ILIKE :term AND job.data->>'userId' = :userId`, {
-              term,
-              userId,
-            });
+            .orWhere(
+              `COALESCE(job.source_output->>'message', job.source_output#>>'{value,message}') ILIKE :term AND ${JOB_OWNER_SQL} = :userId`,
+              { term, userId },
+            );
         }),
       );
     }

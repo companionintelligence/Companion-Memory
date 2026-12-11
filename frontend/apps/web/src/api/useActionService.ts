@@ -6,6 +6,8 @@ import { useAuth } from '@/hooks';
 
 import { type Action } from './types';
 
+const ACTION_NOT_FOUND = "This action isn't available. It may have been deleted.";
+
 export function useActionService(id: string | null) {
   const [{ authToken }] = useAuth();
 
@@ -30,7 +32,14 @@ export function useActionService(id: string | null) {
           },
         });
 
-        setData(data ?? null);
+        // The API answers an id it holds no action for (deleted, or someone
+        // else's) with an empty 200. A link can name any id, so report that as
+        // an error the window can show, not as an action with nothing in it.
+        if (data == null) {
+          throw new Error(ACTION_NOT_FOUND);
+        }
+
+        setData(data);
       } catch (err) {
         setError(err);
       } finally {

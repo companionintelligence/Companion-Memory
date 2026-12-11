@@ -31,6 +31,11 @@ function fk(
   };
 }
 
+/** {@link fk} as a multi-column key, read as its first column pair (`purgeCatalog.ts`). */
+function composite(edge: FkEdge, constraintName: string): FkEdge {
+  return { ...edge, constraintName, composite: true };
+}
+
 function userColumn(
   table: string,
   column: string,
@@ -395,6 +400,40 @@ describe('buildPurgePlan', () => {
       );
     });
 
+    it('deletes a CTI detail table before the base table it cascades from on a multi-column key', () => {
+      // ci.events cascades from ci.entities on (event_id, entity_type). With that key unseen,
+      // ci.entities sorted first, and its delete cascaded into ci.events while
+      // hbpe.l1_event_cluster still pointed at them: l1_event_cluster_event_id_fkey stopped
+      // the purge part way.
+      const plan = buildPurgePlan({
+        usersTable: USERS,
+        userColumns: [
+          userColumn('ci.entities', 'owner_user_id', 'n'),
+          userColumn('ci.events', 'user_id', 'c'),
+          userColumn('hbpe.l1_clusters', 'user_id', 'a'),
+        ],
+        edges: [
+          fk('ci.entities', 'owner_user_id', 'ci.users', 'n'),
+          fk('ci.events', 'user_id', 'ci.users', 'c'),
+          fk('hbpe.l1_clusters', 'user_id', 'ci.users', 'a'),
+          fk('hbpe.l1_event_cluster', 'event_id', 'ci.events', 'a', 'event_id'),
+          fk('hbpe.l1_event_cluster', 'cluster_id', 'hbpe.l1_clusters', 'a', 'cluster_id'),
+          composite(
+            fk('ci.events', 'event_id', 'ci.entities', 'c', 'entity_id'),
+            'events_event_id_entities_fk',
+          ),
+        ],
+      });
+
+      const entities = indexOf(plan, 'delete:ci.entities:owner_user_id');
+
+      expect(indexOf(plan, 'delete:hbpe.l1_event_cluster:event_id->ci.events.event_id')).toBeLessThan(
+        entities,
+      );
+      expect(indexOf(plan, 'delete:ci.events:user_id')).toBeLessThan(entities);
+      expect(plan.warnings).toEqual([]);
+    });
+
     it('is stable across catalog orderings', () => {
       const userColumns = [
         userColumn('ci.messages', 'user_id', 'c'),
@@ -452,6 +491,42 @@ describe('buildPurgePlan', () => {
       expect(plan.warnings).toHaveLength(1);
       expect(plan.warnings[0]).toMatch(/Cascade ordering hints dropped/);
       expect(plan.purgedTables).toEqual(['ci.a', 'ci.b']);
+    });
+
+    it('refuses a multi-column blocking key from a table it would not otherwise delete', () => {
+      // Deleting such a table's rows needs a scope over every column of the key, which the plan
+      // does not build. Refusing up front beats the foreign key stopping the purge part way.
+      const plan = buildPurgePlan({
+        usersTable: USERS,
+        userColumns: [userColumn('ci.entities', 'owner_user_id', 'n')],
+        edges: [
+          fk('ci.entities', 'owner_user_id', 'ci.users', 'n'),
+          composite(fk('ci.pins', 'entity_id', 'ci.entities', 'a', 'entity_id'), 'pins_entity_fk'),
+        ],
+      });
+
+      expect(plan.warnings).toEqual([
+        'ci.pins blocks ci.entities through the multi-column key pins_entity_fk, which the purge cannot scope a delete by.',
+      ]);
+      // Not followed on its first column alone, which could match rows the key does not.
+      expect(plan.purgedTables).toEqual(['ci.entities']);
+    });
+
+    it('accepts a multi-column blocking key between two tables it deletes, by ordering them', () => {
+      const plan = buildPurgePlan({
+        usersTable: USERS,
+        userColumns: [userColumn('ci.entities', 'owner_user_id', 'n'), userColumn('ci.pins', 'user_id', 'c')],
+        edges: [
+          fk('ci.entities', 'owner_user_id', 'ci.users', 'n'),
+          fk('ci.pins', 'user_id', 'ci.users', 'c'),
+          composite(fk('ci.pins', 'entity_id', 'ci.entities', 'a', 'entity_id'), 'pins_entity_fk'),
+        ],
+      });
+
+      expect(plan.warnings).toEqual([]);
+      expect(indexOf(plan, 'delete:ci.pins:user_id')).toBeLessThan(
+        indexOf(plan, 'delete:ci.entities:owner_user_id'),
+      );
     });
   });
 });

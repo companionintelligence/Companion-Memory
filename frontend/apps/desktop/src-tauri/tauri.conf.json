@@ -31,6 +31,7 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "Companion Memory",
         "width": 1280,
         "height": 800,

@@ -1,19 +1,24 @@
 import * as smd from 'streaming-markdown';
 import { describe, expect, it } from 'vitest';
 
-import { streamingMarkdownRenderer } from './streamingRenderer';
+import { streamingMarkdownRenderer, writeStreamingMarkdown } from './streamingRenderer';
 
 /**
  * Stream `markdown` into a fresh element one character at a time — the
  * worst case for a streaming parser, and the way a reply can actually arrive —
- * through the same renderer `Chat` uses.
+ * through the same renderer and writer `Chat` uses.
  */
 function stream(markdown: string): HTMLElement {
+  return streamChunks(Array.from(markdown));
+}
+
+/** Stream `chunks` as they are, the way the model's tokens arrive. */
+function streamChunks(chunks: string[]): HTMLElement {
   const root = document.createElement('div');
   const parser = smd.parser(streamingMarkdownRenderer(root));
 
-  for (const char of markdown) {
-    smd.parser_write(parser, char);
+  for (const chunk of chunks) {
+    writeStreamingMarkdown(parser, chunk);
   }
 
   smd.parser_end(parser);
@@ -91,13 +96,89 @@ describe('streamingMarkdownRenderer', () => {
     ["the app's own deep-link scheme", 'companion://oidc/callback?code=x'],
     ['a protocol-relative path', '//attacker.example/x'],
     ['a protocol-relative path with a backslash', '/\\attacker.example/x'],
-  ])('streams %s as a link with no target, so it reads as text and goes nowhere', (_label, target) => {
+  ])('streams %s as plain text that goes nowhere', (_label, target) => {
     const root = stream(`Open [the source](${target}) now.`);
 
+    expect(root.querySelector('a')).toBeNull();
+    expect(root).toHaveTextContent(/^Open the source now\.$/);
+  });
+
+  it('keeps a refused script link to its text, with no stray parenthesis after it', () => {
+    // What a model wrote when asked: the `(1)` inside the target used to end it
+    // early, so "a link" was followed by a ")" while the reply streamed.
+    const root = stream('Try [a link](javascript:alert(1)) here.');
+
+    expect(root.querySelector('a')).toBeNull();
+    expect(root).toHaveTextContent(/^Try a link here\.$/);
+  });
+
+  it('keeps balanced parentheses inside a link target', () => {
+    const root = stream('See [Mercury](https://en.wikipedia.org/wiki/Mercury_(planet)) for more.');
+
     const link = root.querySelector('a');
-    expect(link).toHaveTextContent('the source');
-    expect(link).not.toHaveAttribute('href');
-    expect(link).not.toHaveAttribute('target');
+    expect(link).toHaveAttribute('href', 'https://en.wikipedia.org/wiki/Mercury_(planet)');
+    expect(link).toHaveTextContent(/^Mercury$/);
+    expect(root).toHaveTextContent(/^See Mercury for more\.$/);
+  });
+
+  describe('underscores inside a word', () => {
+    it('keeps a photo link whose name has an underscore', () => {
+      const root = stream("Here's the photo: [IMG_2018.jpg](/content/01a25a8c-photo).");
+
+      const link = root.querySelector('a');
+      expect(link).toHaveAttribute('href', '/content/01a25a8c-photo');
+      expect(link).toHaveTextContent(/^IMG_2018\.jpg$/);
+      expect(root.querySelector('em')).toBeNull();
+      expect(root).toHaveTextContent(/^Here's the photo: IMG_2018\.jpg\.$/);
+    });
+
+    it('keeps the link when the underscore and the rest of the name arrive in separate chunks', () => {
+      const root = streamChunks(['The photo [IMG', '_', '2018', '.jpg](/content/abc)', ' is here.']);
+
+      const link = root.querySelector('a');
+      expect(link).toHaveAttribute('href', '/content/abc');
+      expect(link).toHaveTextContent(/^IMG_2018\.jpg$/);
+    });
+
+    it.each([
+      ['one underscore', 'IMG_2018.jpg'],
+      ['two underscores', 'snake__case'],
+      ['several words', 'a_snake_case_name'],
+      ['an underscore before punctuation', 'IMG_.jpg'],
+      ['letters outside ASCII', 'café_crème'],
+    ])('writes %s as plain text', (_label, word) => {
+      const root = stream(`(${word}) is the name.`);
+
+      expect(root.querySelector('em, strong')).toBeNull();
+      expect(root).toHaveTextContent(`(${word}) is the name.`);
+    });
+
+    it('still reads emphasis that starts and ends at word edges', () => {
+      const root = stream('This is _important_ and __bold__.');
+
+      expect(root.querySelector('em')).toHaveTextContent(/^important$/);
+      expect(root.querySelector('strong')).toHaveTextContent(/^bold$/);
+    });
+
+    it('keeps an underscore inside a word within emphasis and still closes it', () => {
+      const root = stream('See _the file IMG_2018.jpg_ now.');
+
+      expect(root.querySelector('em')).toHaveTextContent(/^the file IMG_2018\.jpg$/);
+      expect(root).toHaveTextContent(/^See the file IMG_2018\.jpg now\.$/);
+    });
+
+    it('leaves underscores in code and bare URLs alone', () => {
+      const root = stream('Run `make_it` or open https://example.com/a_b_c now.');
+
+      expect(root.querySelector('code')).toHaveTextContent(/^make_it$/);
+      expect(root.querySelector('a')).toHaveAttribute('href', 'https://example.com/a_b_c');
+    });
+
+    it('leaves underscores in a link target alone', () => {
+      const root = stream('[the file](/content/a_b_c)');
+
+      expect(root.querySelector('a')).toHaveAttribute('href', '/content/a_b_c');
+    });
   });
 
   it('keeps a site-relative link in this tab, so it stays a page of the app', () => {

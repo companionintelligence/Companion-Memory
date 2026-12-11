@@ -402,7 +402,7 @@ describeWithDb(`ReceiptService — provenance and line upserts, in Postgres (${a
     const theirContent = uuidv7();
     const theirProduct = uuidv7();
     const refused = (field: string, id: string, table: string) =>
-      `${field} ${id} is a row of ${table} that belongs to another account or to none, so the receipt was refused.`;
+      `${field} ${id} is not a row of ${table} in this account, so the receipt was refused.`;
 
     beforeAll(async () => {
       await dataSource.query(`INSERT INTO ci.users (id, name, email) VALUES ($1, $2, $3)`, [

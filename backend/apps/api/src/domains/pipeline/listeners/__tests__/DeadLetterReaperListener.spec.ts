@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 import { DataSource, type QueryRunner } from 'typeorm';
 
@@ -797,6 +799,25 @@ describe('DeadLetterReaperListener', () => {
       expect(letter.error).toContain('job failed by timeout in active state');
     });
 
+    // pg-boss writes the failures it decides itself, a job past its expiry or
+    // whose heartbeat stopped, as `{ value: { message } }`. The letter used to
+    // store that object as text. Dead letters showed it as the cause.
+    it.each([
+      ['pg-boss 12 keeps it', { sourceOutput: { value: { message: 'job heartbeat timeout' } } }],
+      ['pg-boss 10 kept it', { output: { value: { message: 'job heartbeat timeout' } } }],
+    ])("files pg-boss's own failure as its message, where %s", async (_label, failure) => {
+      const id = await seedDeadLetter({
+        data: { name: 'python.function.run' },
+        sourceName: 'py-fn-hbpe',
+        ...failure,
+      });
+
+      await listener.reap();
+
+      const [letter] = await lettersFor([id]);
+      expect(letter.error).toBe('job heartbeat timeout');
+    });
+
     it.each([
       ['a blank `source_name`', ''],
       ['a `source_name` that is the dead-letter queue itself', DEAD_LETTER_QUEUE],
@@ -1132,6 +1153,71 @@ describe('DeadLetterReaperListener', () => {
     // The retention purge
     // -----------------------------------------------------------------------
     //
+    // The letters stored before the reaper read `value.message` still hold the
+    // JSON. The migration that rewrites them runs here as dbmate runs it.
+    describe('the migration that rewrites the letters stored as JSON', () => {
+      const MIGRATION = path.resolve(
+        __dirname,
+        '../../../../../db/postgres/migrations/20261210153922_plain_text_pgboss_dead_letter_errors.sql',
+      );
+
+      function migrationUpSql(): string {
+        const sql = readFileSync(MIGRATION, 'utf8');
+        const down = sql.indexOf('-- migrate:down');
+
+        if (down === -1) {
+          throw new Error(`${MIGRATION} has no migrate:down marker.`);
+        }
+
+        return sql.slice(0, down);
+      }
+
+      async function seedLetter(error: string): Promise<string> {
+        const id = randomUUID();
+
+        await runner.query(
+          `INSERT INTO ci.pipeline_dead_letters (id, queue, event_name, payload, error, failed_at)
+           VALUES ($1::uuid, $2, 'python.function.run', '{}'::jsonb, $3, '2000-01-01T00:00:00Z')`,
+          [id, DEAD_LETTER_QUEUE, error],
+        );
+
+        return id;
+      }
+
+      async function errorOf(id: string): Promise<string | null> {
+        const rows = (await runner.query(`SELECT error FROM ci.pipeline_dead_letters WHERE id = $1::uuid`, [
+          id,
+        ])) as Array<{ error: string }>;
+
+        return rows[0]?.error ?? null;
+      }
+
+      it("gives pg-boss's own failures their message and leaves every other error as it was", async () => {
+        const heartbeat = await seedLetter('{"value": {"message": "job heartbeat timeout"}}');
+        const expiry = await seedLetter('{"value": {"message": "job timed out"}}');
+        const message = await seedLetter('fetch failed\nTypeError: fetch failed\n    at parse (a.ts:1:1)');
+        // Starts like the JSON but is a message and its stack: the cast must not run on it.
+        const lookalike = await seedLetter('{"value": {"message": "x"}\nError: x\n    at f (a.ts:1:1)');
+        const noMessage = await seedLetter('{"value": {"code": "E1"}}');
+        const blankMessage = await seedLetter('{"value": {"message": ""}}');
+        const placeholder = await seedLetter('pg-boss job exhausted its retries with no recorded output');
+
+        await runner.query(migrationUpSql());
+
+        expect(await errorOf(heartbeat)).toBe('job heartbeat timeout');
+        expect(await errorOf(expiry)).toBe('job timed out');
+        expect(await errorOf(message)).toBe('fetch failed\nTypeError: fetch failed\n    at parse (a.ts:1:1)');
+        expect(await errorOf(lookalike)).toBe('{"value": {"message": "x"}\nError: x\n    at f (a.ts:1:1)');
+        expect(await errorOf(noMessage)).toBe('{"value": {"code": "E1"}}');
+        expect(await errorOf(blankMessage)).toBe('{"value": {"message": ""}}');
+        expect(await errorOf(placeholder)).toBe('pg-boss job exhausted its retries with no recorded output');
+
+        // Running it again changes nothing.
+        await runner.query(migrationUpSql());
+        expect(await errorOf(heartbeat)).toBe('job heartbeat timeout');
+      });
+    });
+
     // Everything that matters about this leg is in the WHERE clause, so it can
     // only be demonstrated against real Postgres. A mock would agree that
     // `replayed_at IS NOT NULL` excludes an unreplayed row; Postgres is the only

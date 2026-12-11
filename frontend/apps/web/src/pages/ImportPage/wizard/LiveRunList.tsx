@@ -1,5 +1,6 @@
 import { Check, X } from '@ci/shadcn/icons';
 
+import { runStatusLabel } from '../runFormat';
 import { isRunFinished, useRunsProgress, type ImportRun } from '../useImportApi';
 
 import { LiveRun } from './LiveRun';
@@ -60,26 +61,40 @@ export function LiveRunList({ runIds, services }: LiveRunListProps) {
  * `failed`/`cancelled` are loud; `partial` keeps the check but says so — it is
  * a terminal SUCCESS state (one skipped row sets it), and rendering it as a
  * failure would tell most people their completed import broke.
+ *
+ * The verdict on the right is always short. A failure's error gets a line of
+ * its own under the name, where it wraps. It used to sit on the name's line as
+ * unbreakable text: a stage error carries its phase and file
+ * (`unpack [phase=extracting file=cut.zip] cannot unpack …`), so it took the
+ * whole row, squeezed the name to nothing and ran off the right edge. With
+ * several uploads nobody could tell which one had failed.
  */
 function FinishedRow({ run }: { run: ImportRun }) {
   const failed = run.status === 'failed' || run.status === 'cancelled';
+  const name = run.label ?? (run.dataSources.length > 0 ? run.dataSources.join(', ') : run.id);
+  const error = failed ? run.error : null;
 
   return (
-    <li className="flex items-center justify-between gap-3">
-      <span className="flex min-w-0 flex-1 items-center gap-2">
-        {failed ? (
-          <X className="h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden />
-        ) : (
-          <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-        )}
-        <span className="truncate" title={run.label ?? run.id}>
-          {run.label ?? run.dataSources.join(', ') ?? run.id}
+    <li className="space-y-0.5">
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          {failed ? (
+            <X className="h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden />
+          ) : (
+            <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
+          )}
+          <span className="truncate" title={name}>
+            {name}
+          </span>
         </span>
-      </span>
-      <span className="whitespace-nowrap text-xs text-muted-foreground">
-        {failed ? (run.error ?? run.status) : run.records != null ? `${run.records} records` : 'parsed'}
-        {run.status === 'partial' ? ' · partial' : ''}
-      </span>
+        <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+          {failed ? runStatusLabel(run.status) : run.records != null ? `${run.records} records` : 'parsed'}
+          {run.status === 'partial' ? ' · partial' : ''}
+        </span>
+      </div>
+      {error != null && error.length > 0 && (
+        <p className="pl-5.5 text-xs break-words text-muted-foreground">{error}</p>
+      )}
     </li>
   );
 }

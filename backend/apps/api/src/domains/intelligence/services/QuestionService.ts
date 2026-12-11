@@ -1404,7 +1404,8 @@ export class QuestionService {
   /**
    * Bump `times_answered` on the question a newly recorded answer belongs to —
    * the counterpart of the `times_asked` bump in
-   * {@link recordFeedQuestionPresentation}, and the only writer of that column.
+   * {@link recordFeedQuestionPresentation}. It and {@link recordAnswerRemoved}
+   * are the only writers of that column.
    *
    * Counts ANSWERS RECORDED, not distinct questions answered and not distinct
    * people: `ci.questions` is an appliance-wide catalogue (a row is shared until
@@ -1421,6 +1422,22 @@ export class QuestionService {
       `
       UPDATE ci.questions
       SET times_answered = times_answered + 1
+      WHERE question_id = $1;
+      `,
+      [questionId],
+    );
+  }
+
+  /**
+   * Take a deleted answer off its question's `times_answered`: the reverse of
+   * {@link recordQuestionAnswered}, called by `AnswerService.remove`. Relative for the same reason,
+   * and never below zero, as a count that started before answers were counted can be short.
+   */
+  async recordAnswerRemoved(questionId: string): Promise<void> {
+    await this.dataSource.query(
+      `
+      UPDATE ci.questions
+      SET times_answered = GREATEST(times_answered - 1, 0)
       WHERE question_id = $1;
       `,
       [questionId],

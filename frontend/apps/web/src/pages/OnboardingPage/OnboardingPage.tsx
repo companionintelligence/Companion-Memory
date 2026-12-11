@@ -85,6 +85,9 @@ const DEFAULT_FORM_VALUES: OnboardingFormData = {
   activity_preference: null,
 };
 
+/** How long typing has to pause before the step's answers are saved. */
+export const DRAFT_SAVE_DELAY_MS = 750;
+
 function normalizePeopleDraft(people: OnboardingFormData['people']): OnboardingFormData['people'] {
   if (people == null || people.length === 0) {
     return DEFAULT_PEOPLE;
@@ -163,18 +166,98 @@ export function OnboardingPage() {
   }, [userLoading, hydrated, fetchProgress, form, stepKeys]);
 
   const persistProgress = useCallback(
-    async (nextIndex: number, draftOverride?: OnboardingFormData) => {
+    async (nextIndex: number, options?: { keepalive?: boolean }) => {
       const key = stepKeys[nextIndex] ?? 'intro';
-      const draft = draftOverride ?? form.getValues();
+      const draft = form.getValues();
 
       if (currentStepKey === 'time-and-place' && !draft.timezone) {
         draft.timezone = BROWSER_TIMEZONE;
       }
 
-      await saveProgress(key, draft as Record<string, unknown>);
+      await saveProgress(key, draft as Record<string, unknown>, options);
     },
     [currentStepKey, form, saveProgress, stepKeys],
   );
+
+  // The latest of each for the timers and page listeners below, which outlive
+  // the render that set them up.
+  const persistRef = useRef(persistProgress);
+  const stepIndexRef = useRef(stepIndex);
+
+  useEffect(() => {
+    persistRef.current = persistProgress;
+    stepIndexRef.current = stepIndex;
+  });
+
+  /**
+   * One save at a time, in the order they were asked for.
+   *
+   * A step change and a save of what was typed can both be in flight, and two
+   * PUTs can land out of order. Chained, a slow save of the step being left can
+   * never land after the save of the step that follows it.
+   */
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+
+  const queueSave = useCallback((index: number, persist: typeof persistProgress = persistRef.current) => {
+    saveQueue.current = saveQueue.current.then(() => persist(index));
+  }, []);
+
+  /** A save of the current step's answers, waiting for typing to pause. */
+  const pendingDraftSave = useRef<number | undefined>(undefined);
+
+  /**
+   * Save the step's answers as they are typed, not only when the step changes.
+   *
+   * Only `goToStep` used to save. A reload showed "Welcome back. Everything
+   * you've entered is saved." over the step the person was on with its answers
+   * gone, because only the steps they had already left were ever written.
+   * Now a pause in typing saves the current step, and the page going away
+   * (reload, closed tab, a phone backgrounding the app) saves anything typed
+   * since. Subscribed after the hydrate's `form.reset`, so loading a draft
+   * does not write it straight back.
+   */
+  useEffect(() => {
+    if (!hydrated) {
+      return;
+    }
+
+    const subscription = form.watch(() => {
+      window.clearTimeout(pendingDraftSave.current);
+      pendingDraftSave.current = window.setTimeout(() => {
+        pendingDraftSave.current = undefined;
+        queueSave(stepIndexRef.current);
+      }, DRAFT_SAVE_DELAY_MS);
+    });
+
+    // Not through the queue: the page is going, and a save chained behind
+    // another may never start.
+    const flush = () => {
+      if (pendingDraftSave.current === undefined) {
+        return;
+      }
+
+      window.clearTimeout(pendingDraftSave.current);
+      pendingDraftSave.current = undefined;
+      void persistRef.current(stepIndexRef.current, { keepalive: true });
+    };
+
+    const flushWhenHidden = () => {
+      if (document.visibilityState === 'hidden') {
+        flush();
+      }
+    };
+
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', flushWhenHidden);
+
+    return () => {
+      subscription.unsubscribe();
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', flushWhenHidden);
+      window.clearTimeout(pendingDraftSave.current);
+      pendingDraftSave.current = undefined;
+    };
+  }, [form, hydrated, queueSave]);
 
   const scrollToTop = useCallback(() => {
     requestAnimationFrame(() => {
@@ -188,27 +271,23 @@ export function OnboardingPage() {
    * The save used to be awaited before the step changed, which made every
    * footer press wait on a network write — and the footer is now the ONE
    * control row, so a single failed PUT deadened Back, Skip and the primary at
-   * once with nothing on screen to say so. `saveProgress` no longer throws;
-   * the ref below keeps a slow write from clobbering a newer one, since two
-   * quick presses now put two PUTs in flight and they can land out of order.
+   * once with nothing on screen to say so. `saveProgress` no longer throws.
+   * Two quick presses put two saves in the queue, which keeps them in order.
+   * A save of typed answers still waiting is dropped: this one carries the
+   * whole draft anyway.
    */
-  const progressSeq = useRef(0);
-
   const goToStep = useCallback(
     (nextIndex: number) => {
       dismissWelcomeBackBanner();
       setStepIndex(nextIndex);
       scrollToTop();
 
-      const seq = ++progressSeq.current;
-
-      void persistProgress(nextIndex).then(() => {
-        if (seq !== progressSeq.current) {
-          return;
-        }
-      });
+      window.clearTimeout(pendingDraftSave.current);
+      pendingDraftSave.current = undefined;
+      // This render's persist: it knows the step being left.
+      queueSave(nextIndex, persistProgress);
     },
-    [dismissWelcomeBackBanner, persistProgress, scrollToTop],
+    [dismissWelcomeBackBanner, persistProgress, queueSave, scrollToTop],
   );
 
   const handleNext = useCallback(() => {

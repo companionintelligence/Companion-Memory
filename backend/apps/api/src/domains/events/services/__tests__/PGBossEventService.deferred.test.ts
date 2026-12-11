@@ -1,7 +1,7 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
 import type { LoggerService } from '@ci/common/logging';
-import type { Acknowledgement } from '@ci/domains/events';
+import { currentJobDelivery, type Acknowledgement, type JobDelivery } from '@ci/domains/events';
 
 import { PGBossEventService } from '../PGBossEventService';
 
@@ -21,8 +21,9 @@ function runJob(
   queue: string,
   name: string,
   extra: Record<string, unknown> = {},
+  retryCount?: number,
 ): Promise<Outcome> {
-  const job = { id: 'job-1', data: { name, ...extra } };
+  const job = { id: 'job-1', data: { name, ...extra }, ...(retryCount !== undefined ? { retryCount } : {}) };
 
   return (service as unknown as { executeJob: (q: string, j: unknown) => Promise<Outcome> }).executeJob(
     queue,
@@ -55,6 +56,26 @@ describe('PGBossEventService deferred completion', () => {
     emitter.on('my.event:my-queue', (_payload, ack: Acknowledgement) => ack.fail(new Error('nope')));
 
     await expect(runJob(service, 'my-queue', 'my.event')).rejects.toThrow('nope');
+  });
+
+  // A listener that holds leases of its own (the pipeline slice) reads this
+  // to tell a redelivery of a job whose process died from a first run.
+  it('runs the listener inside its delivery, retry count included', async () => {
+    const seen: Array<JobDelivery | undefined> = [];
+
+    emitter.on('my.event:my-queue', (_payload, ack: Acknowledgement) => {
+      seen.push(currentJobDelivery());
+      ack.done();
+    });
+
+    await runJob(service, 'my-queue', 'my.event');
+    await runJob(service, 'my-queue', 'my.event', {}, 2);
+
+    expect(seen).toEqual([
+      { jobId: 'job-1', queue: 'my-queue', retryCount: 0 },
+      { jobId: 'job-1', queue: 'my-queue', retryCount: 2 },
+    ]);
+    expect(currentJobDelivery()).toBeUndefined();
   });
 
   it('resolves completed when no listener is registered (skip)', async () => {

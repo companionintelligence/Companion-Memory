@@ -135,6 +135,11 @@ export function ModelSection() {
   const [imageDescriptionLoading, setImageDescriptionLoading] = useState(true);
   const [imageDescriptionSaving, setImageDescriptionSaving] = useState(false);
   const [imageDescriptionError, setImageDescriptionError] = useState<string | null>(null);
+  // The model server could not be reached. The switch shows the person's saved choice (`'saved'`) or nothing they
+  // chose (`'unknown'`) and stays put until the server is back.
+  const [imageDescriptionModelDown, setImageDescriptionModelDown] = useState<'saved' | 'unknown' | null>(
+    null,
+  );
   const [memoryGovernanceEnabled, setMemoryGovernanceEnabled] = useState(true);
   const [memoryRecencyDecayEnabled, setMemoryRecencyDecayEnabled] = useState(true);
   const [contrastiveDecisionEnabled, setContrastiveDecisionEnabled] = useState(true);
@@ -175,12 +180,19 @@ export function ModelSection() {
     // A message left by an earlier load or save no longer describes what this
     // reload is about to show.
     setImageDescriptionError(null);
-    void fetchJson<{ enabled: boolean }>('/api/personalization/image-description', {
-      headers,
-    })
+    setImageDescriptionModelDown(null);
+    void fetchJson<{ enabled: boolean | null; modelUnavailable?: boolean }>(
+      '/api/personalization/image-description',
+      {
+        headers,
+      },
+    )
       .then((payload) => {
         if (!cancelled) {
           setImageDescriptionEnabled(payload?.enabled === true);
+          setImageDescriptionModelDown(
+            payload?.modelUnavailable ? (typeof payload.enabled === 'boolean' ? 'saved' : 'unknown') : null,
+          );
         }
       })
       .catch(() => {
@@ -689,12 +701,28 @@ export function ModelSection() {
               id="model-image-description"
               checked={imageDescriptionEnabled}
               onCheckedChange={(checked) => void handleImageDescriptionToggle(checked)}
-              disabled={imageDescriptionLoading || imageDescriptionSaving || chatModelSaving || !ready}
+              disabled={
+                imageDescriptionLoading ||
+                imageDescriptionSaving ||
+                chatModelSaving ||
+                !ready ||
+                imageDescriptionModelDown !== null
+              }
             />
           }
         >
           {imageDescriptionError ? (
             <SettingsStatus tone="error">{imageDescriptionError}</SettingsStatus>
+          ) : imageDescriptionModelDown === 'saved' ? (
+            <SettingsStatus>
+              The model server can't be reached. This is your saved choice. You can change it once the server
+              is back.
+            </SettingsStatus>
+          ) : imageDescriptionModelDown === 'unknown' ? (
+            <SettingsStatus>
+              The model server can't be reached, so Memory can't check whether your model understands images.
+              You can change this once the server is back.
+            </SettingsStatus>
           ) : null}
         </SettingsRow>
       </SettingsGroup>

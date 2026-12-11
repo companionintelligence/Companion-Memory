@@ -11,6 +11,7 @@ import {
 } from '@ci/domains/agent/events';
 import { OnEvent } from '@ci/domains/events';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 
 /**
@@ -36,7 +37,7 @@ export class MessageSearchIndexListener {
     this.logger.setContext(MessageSearchIndexListener.name);
   }
 
-  @OnEvent(AgentMemoryCreatedEvent, { queue: 'search-index' })
+  @OnEvent(AgentMemoryCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexMessage(payload: AgentMemoryCreatedPayload) {
     this.logger.log('Adding agent-memory fragment to search index', {
       memoryId: payload.memoryId,
@@ -82,7 +83,7 @@ export class MessageSearchIndexListener {
     });
   }
 
-  @OnEvent(AgentMemoryRemovedEvent, { queue: 'search-index' })
+  @OnEvent(AgentMemoryRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async removeMessage(payload: AgentMemoryRemovedPayload) {
     this.logger.log('Removing agent-memory fragment from search index', {
       memoryId: payload.memoryId,

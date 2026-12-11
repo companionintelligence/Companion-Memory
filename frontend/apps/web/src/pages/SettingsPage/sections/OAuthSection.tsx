@@ -247,24 +247,21 @@ export function OAuthSection() {
   }, [providersData]);
 
   const updateSetting = (key: string, value: string) => {
-    let updatedSettings: OAuthState = settings;
+    // The next state is worked out here, before it is set, so the checks below read the value just typed. Filled in
+    // inside a `setSettings` updater, it was only there when React ran the updater, which is often not until the
+    // next render: the checks then read the field as it was one keystroke earlier.
+    const keys = key.split('.');
+    const updatedSettings = { ...settings };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let current: any = updatedSettings;
 
-    setSettings((prev) => {
-      const keys = key.split('.');
-      const updated = { ...prev };
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let current: any = updated;
+    for (let i = 0; i < keys.length - 1; i++) {
+      current[keys[i]] = { ...current[keys[i]] };
+      current = current[keys[i]];
+    }
 
-      for (let i = 0; i < keys.length - 1; i++) {
-        current[keys[i]] = { ...current[keys[i]] };
-        current = current[keys[i]];
-      }
-
-      current[keys[keys.length - 1]] = value;
-      updatedSettings = updated;
-
-      return updated;
-    });
+    current[keys[keys.length - 1]] = value;
+    setSettings(updatedSettings);
 
     if (key.startsWith('oauth.')) {
       const parts = key.split('.');
