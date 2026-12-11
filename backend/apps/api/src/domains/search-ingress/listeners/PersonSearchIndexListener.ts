@@ -15,6 +15,7 @@ import {
 } from '@ci/domains/memory/events';
 import { personSearchDocument, personWeightedTexts } from '@ci/domains/search-ingress/searchTexts';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 import { IndexSkipService } from '../services/IndexSkipService';
 import { VectorService } from '../services/VectorService';
@@ -33,7 +34,7 @@ export class PersonSearchIndexListener {
     this.logger.setContext(PersonSearchIndexListener.name);
   }
 
-  @OnEvent(PersonCreatedEvent, { queue: 'search-index' })
+  @OnEvent(PersonCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexPerson(payload: PersonCreatedPayload | PersonUpdatedPayload) {
     this.logger.log('Adding new person to search index', {
       personId: payload.personId,
@@ -42,7 +43,7 @@ export class PersonSearchIndexListener {
     await this.upsertPerson(payload);
   }
 
-  @OnEvent(PersonUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(PersonUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updatePerson(payload: PersonCreatedPayload | PersonUpdatedPayload) {
     this.logger.log('Updating person in search index', {
       personId: payload.personId,
@@ -51,7 +52,7 @@ export class PersonSearchIndexListener {
     await this.upsertPerson(payload);
   }
 
-  @OnEvent(PersonRemovedEvent, { queue: 'search-index' })
+  @OnEvent(PersonRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexPerson(payload: PersonDeletedPayload) {
     this.logger.log('Removing person in search index', {
       personId: payload.personId,

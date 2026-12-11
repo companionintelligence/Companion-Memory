@@ -38,7 +38,7 @@ if (!availability.available) {
 jest.setTimeout(60_000);
 
 const refused = (field: string, id: string, table: string) =>
-  `${field} ${id} is a row of ${table} that belongs to another account or to none, so the position was refused.`;
+  `${field} ${id} is not a row of ${table} in this account, so the position was refused.`;
 
 describeWithDb(
   `PositionService links to another account's rows, in Postgres (${availability.target})`,

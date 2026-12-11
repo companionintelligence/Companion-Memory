@@ -311,7 +311,10 @@ function formFromServer(server: McpServerConfig): FormState {
       label: e.label,
       secret: !!e.secret,
       isSet: !!e.isSet,
-      value: '',
+      // A plain value comes back in the read and is sent back as it stands, so it has to start in the field: an
+      // empty start saved every plain value as "". A secret never comes back; it stays empty and is kept unless
+      // the person clicks Change (see buildEnvPayload).
+      value: e.secret ? '' : (e.value ?? ''),
       editingSecret: false,
     })),
     url: server.url ?? '',
@@ -865,6 +868,13 @@ export function McpSection() {
     } finally {
       setApprovingId(null);
     }
+  };
+
+  // Every edit clears the error the last Add or Save left: it was about what the form held then. "URL is required"
+  // stayed on screen above a filled-in URL.
+  const editForm = (patch: Partial<FormState>) => {
+    setForm((prev) => ({ ...prev, ...patch }));
+    setDialogError(null);
   };
 
   const closeDialog = () => {
@@ -1430,18 +1440,14 @@ export function McpSection() {
 
             <div className="grid gap-2">
               <Label htmlFor="mcp-name">Name</Label>
-              <Input
-                id="mcp-name"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-              />
+              <Input id="mcp-name" value={form.name} onChange={(e) => editForm({ name: e.target.value })} />
             </div>
 
             <div className="grid gap-2">
               <Label htmlFor="mcp-transport">Transport</Label>
               <Select
                 value={form.transport}
-                onValueChange={(value) => setForm({ ...form, transport: value as McpTransport })}
+                onValueChange={(value) => editForm({ transport: value as McpTransport })}
               >
                 <Select.Trigger id="mcp-transport" className="w-full">
                   <Select.Value />
@@ -1461,7 +1467,7 @@ export function McpSection() {
                     id="mcp-command"
                     placeholder="uvx some-mcp-server@latest"
                     value={form.command}
-                    onChange={(e) => setForm({ ...form, command: e.target.value })}
+                    onChange={(e) => editForm({ command: e.target.value })}
                     className="font-mono text-base md:text-sm"
                   />
                 </div>
@@ -1471,13 +1477,13 @@ export function McpSection() {
                     id="mcp-args"
                     rows={3}
                     value={form.argsText}
-                    onChange={(e) => setForm({ ...form, argsText: e.target.value })}
+                    onChange={(e) => editForm({ argsText: e.target.value })}
                     className="font-mono text-base md:text-sm"
                   />
                 </div>
                 <div className="grid gap-2">
                   <Label>Environment variables</Label>
-                  <EnvRowsEditor rows={form.env} onChange={(env) => setForm({ ...form, env })} />
+                  <EnvRowsEditor rows={form.env} onChange={(env) => editForm({ env })} />
                 </div>
               </>
             ) : (
@@ -1488,10 +1494,10 @@ export function McpSection() {
                     id="mcp-url"
                     placeholder="https://example.com/mcp"
                     value={form.url}
-                    onChange={(e) => setForm({ ...form, url: e.target.value })}
+                    onChange={(e) => editForm({ url: e.target.value })}
                   />
                 </div>
-                <AuthFieldsEditor auth={form.auth} onChange={(auth) => setForm({ ...form, auth })} />
+                <AuthFieldsEditor auth={form.auth} onChange={(auth) => editForm({ auth })} />
               </>
             )}
 
@@ -1502,7 +1508,7 @@ export function McpSection() {
               <Switch
                 id="mcp-enabled"
                 checked={form.enabled}
-                onCheckedChange={(enabled) => setForm({ ...form, enabled })}
+                onCheckedChange={(enabled) => editForm({ enabled })}
               />
             </div>
 

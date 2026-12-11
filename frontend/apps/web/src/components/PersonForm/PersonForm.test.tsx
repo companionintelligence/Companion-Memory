@@ -21,6 +21,30 @@ function Harness({
 }
 
 describe('PersonForm', () => {
+  it('names the Pronouns field by its label, with its suggestions attached', () => {
+    render(<Harness />);
+
+    const pronouns = screen.getByLabelText('Pronouns');
+
+    expect(pronouns.tagName).toBe('INPUT');
+    expect(screen.getByRole('combobox', { name: 'Pronouns' })).toBe(pronouns);
+
+    const list = document.getElementById(pronouns.getAttribute('list') ?? '');
+
+    expect(list?.tagName).toBe('DATALIST');
+    expect(list).not.toBe(pronouns);
+  });
+
+  it('gives every element in the form an id of its own', () => {
+    const { container } = render(<Harness />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Add email/ }));
+
+    const ids = Array.from(container.querySelectorAll('[id]'), (element) => element.id);
+
+    expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
+  });
+
   it('starts with no contact or address rows', () => {
     render(<Harness />);
 

@@ -118,6 +118,79 @@ describe('pickNowNext', () => {
     expect(pick.done).toBe(false);
   });
 
+  /**
+   * The card picked the day's events by the day they START on, so anything
+   * that began yesterday never reached the in-progress check: the card said
+   * "That's all for today." over a grid drawing the event across the now line.
+   */
+  it('lists an event that began yesterday and is still running as now', () => {
+    const events = [
+      event({
+        id: 'overnight',
+        title: 'Night shift',
+        startTime: new Date(2026, 7, 18, 18, 45).toISOString(),
+        endTime: new Date(2026, 7, 19, 19, 45).toISOString(),
+      }),
+      event({
+        id: 'later',
+        startTime: new Date(2026, 7, 19, 21).toISOString(),
+        endTime: new Date(2026, 7, 19, 22).toISOString(),
+      }),
+    ];
+    const sevenPm = new Date(2026, 7, 19, 19);
+
+    const pick = pickNowNext(events, sevenPm, sevenPm);
+
+    expect(pick.items.map((item) => [item.event.id, item.status])).toEqual([
+      ['overnight', 'now'],
+      ['later', 'next'],
+    ]);
+    expect(pick.done).toBe(false);
+  });
+
+  it('says the day is done once an event carried over from yesterday has ended', () => {
+    const pick = pickNowNext(
+      [
+        event({
+          startTime: new Date(2026, 7, 18, 22).toISOString(),
+          endTime: new Date(2026, 7, 19, 9).toISOString(),
+        }),
+      ],
+      wednesday,
+      wednesday,
+    );
+
+    expect(pick).toEqual({ items: [], remaining: 0, done: true });
+  });
+
+  it('keeps an event that ended at midnight on the day before', () => {
+    const pick = pickNowNext(
+      [
+        event({
+          startTime: new Date(2026, 7, 18, 22).toISOString(),
+          endTime: new Date(2026, 7, 19, 0).toISOString(),
+        }),
+      ],
+      wednesday,
+      wednesday,
+    );
+
+    expect(pick).toEqual({ items: [], remaining: 0, done: false });
+  });
+
+  it('lists an all-day event on every day it covers', () => {
+    const stay = event({
+      id: 'stay',
+      title: 'Hotel',
+      isAllDay: true,
+      startTime: new Date(2026, 7, 18).toISOString(),
+      endTime: new Date(2026, 7, 21).toISOString(),
+    });
+
+    expect(pickNowNext([stay], wednesday, wednesday).items.map((item) => item.event.id)).toEqual(['stay']);
+    expect(pickNowNext([stay], new Date(2026, 7, 21, 9), wednesday).items).toEqual([]);
+  });
+
   it('caps at three and reports the rest', () => {
     const events = [9, 11, 13, 15, 17].map((hour, index) =>
       event({
