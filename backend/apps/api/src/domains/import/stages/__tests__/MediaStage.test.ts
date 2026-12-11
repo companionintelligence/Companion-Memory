@@ -233,16 +233,30 @@ describe('MediaStage', () => {
         };
       });
 
-    it('starts no upload once it is told to stop, and ends the stage', async () => {
-      // One upload at a time, so "the next file" is a real point in time.
-      let OneAtATime!: typeof MediaStage;
+    // One upload at a time, so "the next file" is a real point in time. Loaded
+    // once, here, rather than inside the test: a fresh copy of the module graph
+    // can take longer than a test's five seconds on a busy machine.
+    let OneAtATime!: typeof MediaStage;
+
+    beforeAll(() => {
+      const before = process.env.CI_IMPORT_MEDIA_CONCURRENCY;
 
       process.env.CI_IMPORT_MEDIA_CONCURRENCY = '1';
-      jest.isolateModules(() => {
-        OneAtATime = (jest.requireActual('../MediaStage') as { MediaStage: typeof MediaStage }).MediaStage;
-      });
-      delete process.env.CI_IMPORT_MEDIA_CONCURRENCY;
 
+      try {
+        jest.isolateModules(() => {
+          OneAtATime = (jest.requireActual('../MediaStage') as { MediaStage: typeof MediaStage }).MediaStage;
+        });
+      } finally {
+        if (before == null) {
+          delete process.env.CI_IMPORT_MEDIA_CONCURRENCY;
+        } else {
+          process.env.CI_IMPORT_MEDIA_CONCURRENCY = before;
+        }
+      }
+    }, 60_000);
+
+    it('starts no upload once it is told to stop, and ends the stage', async () => {
       let stopping = false;
       const upload = jest.fn(async () => {
         // The cancel lands while the first file is being stored.
