@@ -1,12 +1,10 @@
 import { Injectable } from '@nestjs/common';
 
+import { htmlToText } from '@ci/common/htmlToText';
 import { type BrowserActivity } from '@ci/domains/browser-activity';
 import { type Thread } from '@ci/domains/conversations';
 import { type ResolvedEntity } from '@ci/domains/entity-resolution';
 import { type SignedFile } from '@ci/domains/files';
-// The function's own file, not the `@ci/domains/import` barrel, which brings
-// the importers and their Nest modules with it.
-import { htmlToText } from '@ci/domains/import/datasources/htmlToText';
 import { type Answer } from '@ci/domains/intelligence';
 import {
   type Communication,
