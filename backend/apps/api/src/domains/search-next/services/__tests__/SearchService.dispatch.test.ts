@@ -272,4 +272,31 @@ describe('SearchService.searchAnchored', () => {
     // ceiling + 1, so "exactly at the ceiling" is distinguishable from "over".
     expect(params[2]).toBe(1001);
   });
+
+  it('counts a word only in the rows the match will read', async () => {
+    // A chat's row holds the question being asked. Counted, it made a name found only in chats the
+    // anchor for a lookup that leaves chats out.
+    const { service, query } = makeAnchoredService([{ lexeme: 'jordan', df: 1 }]);
+
+    await service.searchAnchored(CONTEXT, 'Did Jordan ever mention Zorblax?', {
+      excludeTypes: ['message', 'thread'],
+    });
+
+    const [anchorSql, anchorParams] = query.mock.calls[0] as [string, unknown[]];
+    const [matchSql, matchParams] = query.mock.calls[1] as [string, unknown[]];
+    expect(anchorSql).toMatch(/v\.entity_type != ALL\(\$4\)/);
+    expect(anchorParams[3]).toEqual(['message', 'thread']);
+    expect(matchSql).toMatch(/v\.entity_type != ALL\(\$4\)/);
+    expect(matchParams[3]).toEqual(['message', 'thread']);
+  });
+
+  it('counts every row when the caller names no types', async () => {
+    const { service, query } = makeAnchoredService([{ lexeme: 'cuisin', df: 58 }]);
+
+    await service.searchAnchored(CONTEXT, 'What is your favorite cuisine?');
+
+    const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(sql).not.toMatch(/entity_type/);
+    expect(params).toHaveLength(3);
+  });
 });

@@ -1595,7 +1595,18 @@ Communication style:
         // 'grounded' is the precision-first strategy: its floors are set for a
         // caller that puts these lines in front of a model AS EVIDENCE, which
         // is exactly what this is. `query` is clipped to the DTO's own bound.
-        recallService.recall({ userId }, { query: query.slice(0, 2000) }, { strategy: 'grounded' }),
+        //
+        // Chats are left out. A chat's line is its title, "[Thread] Untitled"
+        // more often than not, which is evidence for nothing. And a new chat is
+        // indexed as soon as its first message is saved, so the lookup found
+        // the chat being answered: "View 1 memory source" under a reply about a
+        // name Memory had never seen, with the amber "no matching memories"
+        // note kept off the screen.
+        recallService.recall(
+          { userId },
+          { query: query.slice(0, 2000) },
+          { strategy: 'grounded', excludeTypes: ['thread'] },
+        ),
         GROUNDED_RECALL_TIMEOUT_MS,
         `Grounded recall exceeded ${GROUNDED_RECALL_TIMEOUT_MS}ms`,
       );
