@@ -1188,16 +1188,23 @@ fn is_starting() -> bool {
 /// container that's still pulling its image looks identical to a stopped one
 /// from the health endpoint's perspective — both simply don't answer yet.
 /// A stop under way is `Stopping` whatever the health check says.
+///
+/// Asking Docker takes seconds: `docker --version` and `docker info` took 6 to
+/// 10 together on a Windows engine inside WSL2. So a stop under way answers
+/// without asking. A Stop or Start clicked while a probe waits on Docker is
+/// read again once it is done, not one probe later.
 pub async fn probe_status(paths: &StackPaths) -> StackStatus {
+    if is_stopping() {
+        return StackStatus::Stopping;
+    }
     if !is_docker_installed() {
         return StackStatus::DockerNotInstalled;
     }
     if !is_docker_available() {
         return StackStatus::DockerNotRunning;
     }
-    let stopping = is_stopping();
-    let healthy = !stopping && is_healthy().await;
-    status_from(stopping, healthy, is_starting(), is_user_stopped(paths))
+    let healthy = is_healthy().await;
+    status_from(is_stopping(), healthy, is_starting(), is_user_stopped(paths))
 }
 
 /// `probe_status` once Docker answers, from what it found. A stop under way
