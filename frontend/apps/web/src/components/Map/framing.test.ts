@@ -10,7 +10,8 @@ function mapWith({ topBarBottom, clearance }: { topBarBottom?: number; clearance
   if (topBarBottom != null) {
     const bar = document.createElement('div');
     bar.setAttribute('data-map-top-bar', '');
-    bar.getBoundingClientRect = () => DOMRect.fromRect({ x: 312, y: 104, width: 700, height: topBarBottom - 104 });
+    bar.getBoundingClientRect = () =>
+      DOMRect.fromRect({ x: 312, y: 104, width: 700, height: topBarBottom - 104 });
     container.append(bar);
   }
 

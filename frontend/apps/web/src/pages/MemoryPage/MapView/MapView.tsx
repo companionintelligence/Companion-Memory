@@ -666,7 +666,13 @@ function ClusterMarker({
   );
 
   return (
-    <LeafletMarker ref={registerPins} position={position} icon={icon} eventHandlers={eventHandlers} zIndexOffset={300}>
+    <LeafletMarker
+      ref={registerPins}
+      position={position}
+      icon={icon}
+      eventHandlers={eventHandlers}
+      zIndexOffset={300}
+    >
       <Popup
         className="custom-popup memory-map-cluster-popup"
         minWidth={288}
