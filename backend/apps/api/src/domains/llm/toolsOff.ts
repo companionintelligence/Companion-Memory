@@ -125,6 +125,15 @@ export const TOOLS_LEFT_OUT_NOTE =
   "Tools were left out of this answer: the model is loaded with too little room for them right now and couldn't be reloaded in time. Ask again in a minute to use them.\n\n";
 
 /**
+ * A stored reply without {@link TOOLS_LEFT_OUT_NOTE}. The note is for the person. Read back on a
+ * later turn the model would take it for its own words (a small model may start its next answers
+ * the same way), and the thread title would be made from it.
+ */
+export function withoutToolsLeftOutNote(content: string): string {
+  return content.split(TOOLS_LEFT_OUT_NOTE).join('');
+}
+
+/**
  * {@link TOOLS_OFF_REFUSAL} for that same turn: the person asked for a change
  * and tools are switched on, but this one turn has none.
  */

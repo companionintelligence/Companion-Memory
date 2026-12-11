@@ -88,6 +88,7 @@ import {
   TOOLS_OFF_TURN_CONTEXT_HEADER,
   TOOLS_OFF_TURN_REMINDER,
   isWriteRequest,
+  withoutToolsLeftOutNote,
 } from '../toolsOff';
 
 import { ChatGenerationBroker } from './ChatGenerationBroker';
@@ -1178,10 +1179,11 @@ export class ChatTurnService {
     // person typed and not a document somebody else wrote — the order the Live snapshots message
     // already keeps relative to the newest question.
     const stubs = [attachmentStub(omitted), attachmentNoRoomStub(noRoom)].filter(Boolean);
+    // A note shown above an earlier reply is not the model's to read back.
+    const words =
+      message.role === 'assistant' && message.content ? withoutToolsLeftOutNote(message.content) : message.content;
     const content =
-      attachmentBlock || stubs.length > 0
-        ? [attachmentBlock, message.content, ...stubs].filter(Boolean).join('\n\n')
-        : message.content;
+      attachmentBlock || stubs.length > 0 ? [attachmentBlock, words, ...stubs].filter(Boolean).join('\n\n') : words;
 
     return {
       role: message.role,
