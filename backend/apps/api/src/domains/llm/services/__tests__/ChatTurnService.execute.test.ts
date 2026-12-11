@@ -914,12 +914,12 @@ describe('ChatTurnService.execute names a new chat however its first turn ended'
     expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
   });
 
-  it('names a chat whose turn failed because the model never answered', async () => {
-    const noResponse = new LlmFirstResponseTimeoutError('gemma4:e4b', 90_000);
+  it('names a chat whose turn failed, from what was asked', async () => {
+    const down = new Error('connect ECONNREFUSED 127.0.0.1:11434');
     const { service, chatStream, eventService } = build();
-    chatStream.mockImplementation(async () => streamFrom([], [], noResponse));
+    chatStream.mockRejectedValue(down);
 
-    await expect(service.execute(payload)).rejects.toBe(noResponse);
+    await expect(service.execute(payload)).rejects.toBe(down);
 
     expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
   });
@@ -927,29 +927,29 @@ describe('ChatTurnService.execute names a new chat however its first turn ended'
   // The queue runs a failed turn again (`LLM_QUEUE_OPTIONS.retryLimit`). A title queued on each failed attempt took
   // the one model slot during the retry's backoff, ahead of the retry itself.
   it('leaves the title of a failed turn the queue runs again to that run', async () => {
-    const noResponse = new LlmFirstResponseTimeoutError('gemma4:e4b', 90_000);
+    const down = new Error('connect ECONNREFUSED 127.0.0.1:11434');
     const { service, chatStream, eventService } = build();
-    chatStream.mockImplementation(async () => streamFrom([], [], noResponse));
+    chatStream.mockRejectedValue(down);
 
     await expect(
       runInJobDelivery({ jobId: 'job-1', queue: LLM_QUEUE, retryCount: 2, retryLimit: 3 }, () =>
         service.execute(payload),
       ),
-    ).rejects.toBe(noResponse);
+    ).rejects.toBe(down);
 
     expect(eventService.send).not.toHaveBeenCalled();
   });
 
   it('names a failed chat on the attempt the queue does not run again', async () => {
-    const noResponse = new LlmFirstResponseTimeoutError('gemma4:e4b', 90_000);
+    const down = new Error('connect ECONNREFUSED 127.0.0.1:11434');
     const { service, chatStream, eventService } = build();
-    chatStream.mockImplementation(async () => streamFrom([], [], noResponse));
+    chatStream.mockRejectedValue(down);
 
     await expect(
       runInJobDelivery({ jobId: 'job-1', queue: LLM_QUEUE, retryCount: 3, retryLimit: 3 }, () =>
         service.execute(payload),
       ),
-    ).rejects.toBe(noResponse);
+    ).rejects.toBe(down);
 
     expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
   });
@@ -966,12 +966,12 @@ describe('ChatTurnService.execute names a new chat however its first turn ended'
   });
 
   it('still fails the turn with its own error when the title cannot be queued', async () => {
-    const noResponse = new LlmFirstResponseTimeoutError('gemma4:e4b', 90_000);
+    const down = new Error('connect ECONNREFUSED 127.0.0.1:11434');
     const { service, chatStream, eventService } = build();
-    chatStream.mockImplementation(async () => streamFrom([], [], noResponse));
+    chatStream.mockRejectedValue(down);
     eventService.send.mockRejectedValue(new Error('queue down'));
 
-    await expect(service.execute(payload)).rejects.toBe(noResponse);
+    await expect(service.execute(payload)).rejects.toBe(down);
   });
 
   it('names a chat from what was asked when the fallback stood in for the reply', async () => {
