@@ -13,9 +13,20 @@ const PLAYBACK_CLEARANCE_VAR = '--playback-bar-clearance';
 export interface CoveredEdges {
   top: number;
   bottom: number;
+  /** The map's height, in px, when it was measured: the padding has to leave room inside it. */
+  mapHeight?: number;
 }
 
 const NOTHING_COVERED: CoveredEdges = { top: 0, bottom: 0 };
+
+/**
+ * The least height, in px, a fit leaves between its top and bottom padding.
+ * With no height left, Leaflet's `fitBounds` takes the pins to fit at any
+ * zoom and flies to the closest one, often with none of them in view. On a
+ * short window the top row of buttons and the playback bar together can be
+ * taller than the map.
+ */
+const MIN_FRAME_PX = 64;
 
 /**
  * How much of the map's top and bottom the controls lying over it cover: the
@@ -26,13 +37,15 @@ const NOTHING_COVERED: CoveredEdges = { top: 0, bottom: 0 };
  */
 export function coveredEdges(map: Pick<LeafletMap, 'getContainer'>): CoveredEdges {
   const container = map.getContainer();
+  const box = container.getBoundingClientRect();
   const topBar = container.querySelector<HTMLElement>(`[${MAP_TOP_BAR_ATTRIBUTE}]`);
-  const top = topBar ? topBar.getBoundingClientRect().bottom - container.getBoundingClientRect().top : 0;
+  const top = topBar ? topBar.getBoundingClientRect().bottom - box.top : 0;
   const bottom = Number.parseFloat(container.style.getPropertyValue(PLAYBACK_CLEARANCE_VAR));
 
   return {
     top: Number.isFinite(top) && top > 0 ? top : 0,
     bottom: Number.isFinite(bottom) && bottom > 0 ? bottom : 0,
+    ...(box.height > 0 ? { mapHeight: box.height } : {}),
   };
 }
 
@@ -43,6 +56,11 @@ export function coveredEdges(map: Pick<LeafletMap, 'getContainer'>): CoveredEdge
  * says the controls along the top and bottom take. Even `padding` framed pins
  * against the whole map and put some of them under the panel, the top row of
  * buttons or the playback bar.
+ *
+ * When `covered` knows the map's height and the top and bottom would leave
+ * less than {@link MIN_FRAME_PX} of it, both shrink in proportion until they
+ * leave that much. A pin may then sit partly under a control, which beats
+ * a fit that loses every pin.
  */
 export function fitPadding(
   panelInset = 0,
@@ -53,9 +71,20 @@ export function fitPadding(
   paddingTopLeft: [number, number];
   paddingBottomRight: [number, number];
 } {
+  let top = topEdge + covered.top;
+  let bottom = edge + covered.bottom;
+  const room = covered.mapHeight == null ? Infinity : Math.max(covered.mapHeight - MIN_FRAME_PX, 0);
+
+  if (top + bottom > room) {
+    const scale = room / (top + bottom);
+
+    top = Math.floor(top * scale);
+    bottom = Math.floor(bottom * scale);
+  }
+
   return {
-    paddingTopLeft: [edge + panelInset, topEdge + covered.top],
-    paddingBottomRight: [edge, edge + covered.bottom],
+    paddingTopLeft: [edge + panelInset, top],
+    paddingBottomRight: [edge, bottom],
   };
 }
 

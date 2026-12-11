@@ -21,6 +21,28 @@ describe('fitPadding', () => {
       paddingBottomRight: [60, 134],
     });
   });
+
+  it('keeps all of that on a map with room for it', () => {
+    expect(fitPadding(300, 60, { top: 56, bottom: 74, mapHeight: 600 })).toEqual({
+      paddingTopLeft: [360, 116],
+      paddingBottomRight: [60, 134],
+    });
+  });
+
+  // 116 + 134 px on a 220 px map left Leaflet no height to frame in.
+  it('shrinks the top and bottom in proportion to leave 64 px to frame in on a short map', () => {
+    expect(fitPadding(300, 60, { top: 56, bottom: 74, mapHeight: 220 })).toEqual({
+      paddingTopLeft: [360, 72],
+      paddingBottomRight: [60, 83],
+    });
+  });
+
+  it('drops the top and bottom on a map shorter than that', () => {
+    expect(fitPadding(300, 60, { top: 56, bottom: 74, mapHeight: 50 })).toEqual({
+      paddingTopLeft: [360, 0],
+      paddingBottomRight: [60, 0],
+    });
+  });
 });
 
 describe('pinFitPadding', () => {
