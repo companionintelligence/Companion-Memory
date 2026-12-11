@@ -1228,7 +1228,8 @@ export class PipelineRunService {
    * It also stops at the first letter it cannot send. Every letter of one rerun
    * goes to the same queue, and what refuses one send (the queue set to Off on
    * the Jobs page, `CI_QUEUE_SUPPRESS`, a listener that is not loaded) refuses
-   * the rest. Pause does not refuse a send: the job is queued and waits. Sending them anyway would fail and release every letter of the batch
+   * the rest. Pause does not refuse a send: the job is queued and waits.
+   * Sending the rest anyway would fail and release every letter of the batch
    * on every pass. The letters after the failed one are released unsent and
    * listed in `notAttempted`. A person's replay keeps going past a failure, as
    * it always has: its letters can go to different queues.
@@ -1593,6 +1594,21 @@ export class PipelineRunService {
    * one letter that reads as replayed and can be re-armed by clearing the
    * column.
    */
+  private async releaseReplayClaim(letterId: string): Promise<void> {
+    try {
+      await this.dataSource.query(
+        `UPDATE ci.pipeline_dead_letters SET replayed_at = NULL WHERE id = $1::uuid`,
+        [letterId],
+      );
+    } catch (err: unknown) {
+      this.logger.error(
+        `Failed to release the replay claim on dead letter ${letterId}; it now reads as replayed but was ` +
+          `not re-emitted. Clear replayed_at to retry.`,
+        err instanceof Error ? err : new Error(String(err)),
+      );
+    }
+  }
+
   /** {@link releaseReplayClaim} for many letters, in one statement. */
   private async releaseReplayClaims(letterIds: string[]): Promise<void> {
     if (letterIds.length === 0) {
@@ -1608,21 +1624,6 @@ export class PipelineRunService {
       this.logger.error(
         `Failed to release the replay claim on ${letterIds.length} dead letters; they now read as replayed ` +
           `but were not re-emitted. Clear replayed_at to retry.`,
-        err instanceof Error ? err : new Error(String(err)),
-      );
-    }
-  }
-
-  private async releaseReplayClaim(letterId: string): Promise<void> {
-    try {
-      await this.dataSource.query(
-        `UPDATE ci.pipeline_dead_letters SET replayed_at = NULL WHERE id = $1::uuid`,
-        [letterId],
-      );
-    } catch (err: unknown) {
-      this.logger.error(
-        `Failed to release the replay claim on dead letter ${letterId}; it now reads as replayed but was ` +
-          `not re-emitted. Clear replayed_at to retry.`,
         err instanceof Error ? err : new Error(String(err)),
       );
     }
