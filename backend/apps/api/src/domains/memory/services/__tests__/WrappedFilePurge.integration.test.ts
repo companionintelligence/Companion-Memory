@@ -1407,6 +1407,88 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
       expect(await eventExists(eventId)).toBe(true);
     });
 
+    it('keeps the capture event when someone renamed it', async () => {
+      const photo = await storedPhoto('IMG_renamed.jpg');
+      const eventId = await captureEvent(photo, 'IMG_renamed.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+
+      await calendar.update(owner, eventId, { title: 'Dinner at the harbour' });
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+      expect(announced(EventRemovedEvent)).toEqual([]);
+    });
+
+    it('keeps the capture event when someone wrote a description on it', async () => {
+      const photo = await storedPhoto('IMG_described.jpg');
+      const eventId = await captureEvent(photo, 'IMG_described.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+
+      // The event page sends the title back with every save.
+      await calendar.update(owner, eventId, {
+        title: 'IMG_described.jpg',
+        description: 'The table by the window',
+      });
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+      expect(announced(EventRemovedEvent)).toEqual([]);
+    });
+
+    it('still purges the capture event after a save that changed nothing on it', async () => {
+      const photo = await storedPhoto('IMG_saved.jpg');
+      const eventId = await captureEvent(photo, 'IMG_saved.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+
+      // The title as it is and an emptied description: what the event page sends when nothing was typed.
+      await calendar.update(owner, eventId, { title: 'IMG_saved.jpg', description: '  ' });
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await eventExists(eventId)).toBe(false);
+      expect(announced(EventRemovedEvent)).toEqual([eventId]);
+    });
+
+    it('keeps the capture event when someone moved it to another time', async () => {
+      const photo = await storedPhoto('IMG_moved.jpg');
+      const eventId = await captureEvent(photo, 'IMG_moved.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+
+      await dataSource.query(
+        `UPDATE ci.events SET start_time = start_time + interval '1 hour', last_moved_at = now() WHERE event_id = $1`,
+        [eventId],
+      );
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+    });
+
+    it('keeps the capture event when someone tagged it', async () => {
+      const photo = await storedPhoto('IMG_tagged.jpg');
+      const eventId = await captureEvent(photo, 'IMG_tagged.jpg', `sha-${uuidv4()}`);
+      const content = await wrapper(photo.fileId, 'file', { eventId });
+      const [{ id: tag }]: Array<{ id: string }> = await dataSource.query(
+        `INSERT INTO ci_search.tags (id, label, user_id) VALUES (gen_random_uuid(), $1, $2) RETURNING id`,
+        [`capture-spec-${uuidv4()}`, ownerId],
+      );
+
+      await dataSource.query(
+        `INSERT INTO ci_search.entity_tag (entity_type, entity_id, tag_id) VALUES ('event', $1, $2)`,
+        [eventId, tag],
+      );
+
+      await expect(contents.remove(owner, content)).resolves.toBe(true);
+
+      expect(await fileExists(photo.fileId)).toBe(false);
+      expect(await eventExists(eventId)).toBe(true);
+    });
+
     it('never purges another account’s event, even one the deleted item hung off', async () => {
       const stranger = { userId: strangerId } as UserServiceContext;
       const theirs = await fileRow('IMG_theirs.jpg', strangerId);
