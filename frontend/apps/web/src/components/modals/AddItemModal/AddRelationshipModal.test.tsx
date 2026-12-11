@@ -283,8 +283,7 @@ async function withTimeZone(timeZone: string, fn: () => Promise<void>): Promise<
 
 /**
  * The day the server keeps for a sent date. The DateTime scalar reads it with `new Date(value)`.
- * `createRelationship` then saves that Date through TypeORM, which writes the `date` column with the
- * API process's local day. The API containers run in UTC, so that is the instant's UTC day.
+ * RelationshipService then saves that instant's UTC day in the `date` column.
  */
 function storedDay(value: unknown): string {
   return new Date(value as string).toISOString().slice(0, 10);
