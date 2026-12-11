@@ -347,11 +347,11 @@ export class ResidencyPlannerService implements OnModuleInit {
   }
 
   /**
-   * The window `model` is loaded at right now, from `/api/ps`, or `null` when
-   * it is not loaded, planning is off, or the backend cannot be asked. A
-   * request that names any other `num_ctx` makes Ollama reload the model
-   * first, and that reload waits until every other request on the runner is
-   * done, so the chat path asks before it sends one. Never throws.
+   * The window `model` is loaded at right now, from `/api/ps`. `null` when it
+   * is not loaded, planning is off or the backend cannot be asked. A request
+   * that names any other `num_ctx` makes Ollama reload the model first. That
+   * reload waits until every other request on the runner is done, so the chat
+   * path asks before it sends one. Never throws.
    */
   async residentContextTokens(model: string = config.llm.chatModel): Promise<number | null> {
     if (!this.enabled) {

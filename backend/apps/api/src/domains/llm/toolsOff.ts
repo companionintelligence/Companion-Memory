@@ -125,8 +125,8 @@ export const TOOLS_LEFT_OUT_NOTE =
   "Tools were left out of this answer: the model is loaded with too little room for them right now and couldn't be reloaded in time. Ask again in a minute to use them.\n\n";
 
 /**
- * {@link TOOLS_OFF_REFUSAL} for that same turn: the person asked for a change,
- * tools are switched on, and this one turn has none.
+ * {@link TOOLS_OFF_REFUSAL} for that same turn: the person asked for a change
+ * and tools are switched on, but this one turn has none.
  */
 export const TOOLS_LEFT_OUT_REFUSAL =
   "I can't do that right now: the model is loaded with too little room for its tools and couldn't be reloaded in time, so nothing was changed. Ask again in a minute.";

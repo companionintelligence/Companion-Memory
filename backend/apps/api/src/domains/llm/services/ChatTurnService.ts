@@ -206,8 +206,8 @@ function isBlankAssistantContent(content: string | null | undefined): boolean {
  *
  * Past this the turn ENDS with {@link NO_RESPONSE_TEXT} as its reply and the
  * thread reads `failed`, but the job is not failed: a queue retry asked the
- * same backend the same thing again, and every account's chat waited behind
- * it on the one-slot `llm` queue (measured 2026-12-09: three asks of 90 s in
+ * same backend the same thing again. Every account's chat waited behind it
+ * on the one-slot `llm` queue (measured 2026-12-09: three asks of 90 s in
  * each of three runs, 13.5 minutes, with the reload starved by the summary
  * service the whole time). Never the empty-turn fallback prose either, which
  * would tell the person the model answered when it never started.
@@ -880,7 +880,7 @@ export class ChatTurnService {
       shrinkLevel: number;
       /**
        * Plan inside the window the model is loaded at: no growing it for the
-       * tools, and no tools when they do not fit it. Set after an ask got no
+       * tools and no tools when they do not fit it. Set after an ask got no
        * response.
        */
       withinLoadedWindow?: boolean;
@@ -892,7 +892,7 @@ export class ChatTurnService {
     enableTools: boolean;
     budget: ContextBudget;
     grounding: MessageGrounding;
-    /** The window the model is loaded at on Ollama, or null (not loaded, or not Ollama). */
+    /** The window the model is loaded at on Ollama. Null when it is not loaded or the backend is not Ollama. */
     residentContextTokens: number | null;
     /** True when the request names a window other than the loaded one, so Ollama has to reload first. */
     reloadsModel: boolean;

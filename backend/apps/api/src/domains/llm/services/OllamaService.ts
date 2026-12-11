@@ -1585,8 +1585,8 @@ export class OllamaService implements OnModuleInit {
   }
 
   /**
-   * The window the chat model is loaded at on Ollama right now, or `null`
-   * (not loaded, an OpenAI-compatible backend, no planner). See
+   * The window the chat model is loaded at on Ollama right now. `null` when
+   * it is not loaded, the backend is OpenAI-compatible or there is no planner. See
    * {@link ResidencyPlannerService.residentContextTokens}. Never throws.
    */
   async residentChatContextTokens(model?: string): Promise<number | null> {

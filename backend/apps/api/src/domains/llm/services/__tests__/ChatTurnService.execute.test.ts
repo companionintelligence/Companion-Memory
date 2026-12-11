@@ -217,7 +217,7 @@ describe('ChatTurnService.execute providers', () => {
   it('asks again when the backend never started answering, then ends the turn with a reply that says so', async () => {
     // The measured failure: the request sat in Ollama's scheduler with no
     // response until a timeout tore it down. Fallback prose read as if the
-    // model had answered, and a failed job was run again by the queue while
+    // model had answered. A failed job was run again by the queue while
     // every account's chat waited behind it. A no-response is now one more
     // ask and then a turn that says what happened, with the thread `failed`
     // and nothing left for the queue to retry.
@@ -281,8 +281,8 @@ describe('ChatTurnService.execute providers', () => {
  * The measured stall: the chat model sat loaded at 4096 tokens (the summary
  * service's calls go through Ollama's OpenAI-compatible API, which always
  * loads the server default), while a turn with tools asked for 32768. Ollama
- * reloads only once nothing else runs on the model, and the summary service
- * kept it busy, so the ask got no response, and nor did the two asks after it.
+ * reloads only once nothing else runs on the model. The summary service kept
+ * it busy, so the ask got no response. Nor did the two asks after it.
  */
 describe('ChatTurnService.execute when the model is loaded at a smaller window than a turn with tools needs', () => {
   // About 9,500 tokens of tool definitions, as measured on the run.
