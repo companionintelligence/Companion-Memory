@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 
 import { Portal, buildApiUrl, useDeviceLayout, usePageTitle } from '@ci/common';
 import { IconButton, ScrollArea } from '@ci/shadcn';
@@ -65,13 +65,14 @@ export function SettingsPage() {
   // Settings is a modal window over a dimmed page, so it is announced as one and keeps the keyboard. Focus moves into
   // it when it opens. Tab and Shift+Tab go round its own controls instead of on to the search box and the rail behind
   // it. Focus goes back to what opened it when it closes.
-  const panelRef = useRef<HTMLDivElement>(null);
+  //
+  // The panel is kept in state rather than a plain ref because it can reach the page a commit after this component
+  // mounts: Portal.Slot renders nothing until the overlay slot it fills is in the page, so when the app layout mounts
+  // in the same commit the panel comes one commit later. The effects run again when it arrives.
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   const titleId = useId();
-  const showPanel = isMobile === false;
 
   useEffect(() => {
-    const panel = panelRef.current;
-
     if (!panel) {
       return;
     }
@@ -85,14 +86,16 @@ export function SettingsPage() {
         opener.focus({ preventScroll: true });
       }
     };
-  }, [showPanel]);
+  }, [panel]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const panel = panelRef.current;
+    if (!panel) {
+      return;
+    }
 
+    const onKeyDown = (e: KeyboardEvent) => {
       // A menu, list or dialog open inside Settings sits outside this panel and looks after its own focus.
-      if (e.key !== 'Tab' || !panel || document.querySelector(OPEN_LAYER)) {
+      if (e.key !== 'Tab' || document.querySelector(OPEN_LAYER)) {
         return;
       }
 
@@ -123,7 +126,7 @@ export function SettingsPage() {
     window.addEventListener('keydown', onKeyDown, true);
 
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, []);
+  }, [panel]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -158,7 +161,7 @@ export function SettingsPage() {
         onClick={handleClose}
       >
         <div
-          ref={panelRef}
+          ref={setPanel}
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}

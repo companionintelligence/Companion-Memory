@@ -1,23 +1,18 @@
 import type { ReactNode } from 'react';
 
+import { Portal } from '@ci/common';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createPortal } from 'react-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 import { SettingsPage } from './SettingsPage';
 
-vi.mock('@ci/common', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@ci/common')>();
-  // Rendered in place: the slot it fills lives in the app layout, which this test does not mount.
-  const Slot = ({ children }: { children?: ReactNode }) => <>{children}</>;
-
-  return {
-    ...actual,
-    Portal: Object.assign(Slot, { Slot }),
-    useDeviceLayout: () => ({ isMobile: false }),
-    usePageTitle: () => undefined,
-  };
-});
+vi.mock('@ci/common', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@ci/common')>()),
+  useDeviceLayout: () => ({ isMobile: false }),
+  usePageTitle: () => undefined,
+}));
 
 vi.mock('@/common/feature', () => ({ useFeatures: () => ({ isFeatureEnabled: () => false }) }));
 vi.mock('./SettingsSections', () => ({
@@ -29,8 +24,12 @@ vi.mock('./SettingsSections', () => ({
   ),
 }));
 
-/** Settings over a page with a search box and a rail button behind it, as the app shows it. */
-function renderSettings() {
+/**
+ * Settings over a page with a search box and a rail button behind it, as the app shows it. The overlay slot comes
+ * after the routes, as in the app layout, so it is not in the page yet when Settings first renders. `layer` stands for
+ * a select list or dialog opened from inside Settings, which Radix renders at the end of the body.
+ */
+function renderSettings(layer?: ReactNode) {
   render(
     <MemoryRouter initialEntries={['/settings/appearance']}>
       <input aria-label="Search memory" />
@@ -38,10 +37,42 @@ function renderSettings() {
       <Routes>
         <Route path="/settings/*" element={<SettingsPage />} />
       </Routes>
+      <Portal id="overlay-modal" />
+      {layer ? createPortal(layer, document.body) : null}
     </MemoryRouter>,
   );
 
   return screen.getByRole('dialog', { name: 'Settings' });
+}
+
+function OpenSettings() {
+  const navigate = useNavigate();
+
+  return (
+    <button type="button" onClick={() => navigate('/settings/appearance')}>
+      Open settings
+    </button>
+  );
+}
+
+/** A page with a button that opens Settings over it. Returns that button once Settings is open. */
+function openFromPage() {
+  render(
+    <MemoryRouter initialEntries={['/memory']}>
+      <OpenSettings />
+      <Routes>
+        <Route path="/settings/*" element={<SettingsPage />} />
+        <Route path="*" element={null} />
+      </Routes>
+      <Portal id="overlay-modal" />
+    </MemoryRouter>,
+  );
+  const opener = screen.getByRole('button', { name: 'Open settings' });
+
+  opener.focus();
+  fireEvent.click(opener);
+
+  return opener;
 }
 
 const tab = (shiftKey = false) =>
@@ -100,5 +131,31 @@ describe('SettingsPage as a modal window', () => {
     // Not handled: the browser moves focus on to the next control itself.
     expect(event).toBe(true);
     expect(field).toHaveFocus();
+  });
+
+  it('leaves Tab to a list, menu or dialog opened from inside it', () => {
+    renderSettings(
+      <div role="listbox" data-state="open">
+        <button type="button">Europe/Berlin</button>
+      </div>,
+    );
+    const option = screen.getByRole('button', { name: 'Europe/Berlin' });
+
+    option.focus();
+    const event = fireEvent.keyDown(option, { key: 'Tab' });
+
+    expect(event).toBe(true);
+    expect(option).toHaveFocus();
+  });
+
+  it('gives focus back to what opened it when it closes', () => {
+    const opener = openFromPage();
+
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toHaveFocus();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
   });
 });
