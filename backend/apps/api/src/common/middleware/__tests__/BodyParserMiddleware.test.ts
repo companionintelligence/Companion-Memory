@@ -4,6 +4,7 @@ import { json, urlencoded } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 
 import { BODY_LIMIT_KEY } from '../../decorators';
+import type { FeatureService } from '../../feature/services/FeatureService';
 import { BodyParserMiddleware, isSignedPeerContentType, transportHasBody } from '../BodyParserMiddleware';
 
 // Stub the express parsers: capture the options they're constructed with and
@@ -13,31 +14,61 @@ jest.mock('express', () => ({
   urlencoded: jest.fn(() => (_req: Request, _res: Response, next: NextFunction) => next()),
 }));
 
-function runMiddleware(
-  url: string,
-  contentType = 'application/json',
-): { jsonLimit?: string; urlencodedLimit?: string; parsersInvoked: boolean } {
-  jest.clearAllMocks();
+/** The switches the middleware reads, through a stand-in for FeatureService. */
+const switches: Record<string, boolean> = {};
+const features = {
+  isFeatureEnabled: jest.fn(async (name: string) => switches[name] === true),
+} as unknown as FeatureService;
 
-  const middleware = new BodyParserMiddleware({ get: () => undefined } as unknown as Reflector);
-  const req = {
+function requestFor(url: string, contentType: string): Request {
+  return {
     originalUrl: url,
     url,
     path: url,
     baseUrl: '',
     headers: { 'content-type': contentType },
   } as unknown as Request;
-  const next = jest.fn();
+}
 
-  middleware.use(req, {} as Response, next);
-
-  expect(next).toHaveBeenCalledTimes(1);
-
+function parsersSeen(): { jsonLimit?: string; urlencodedLimit?: string; parsersInvoked: boolean } {
   return {
     jsonLimit: (json as jest.Mock).mock.calls[0]?.[0]?.limit,
     urlencodedLimit: (urlencoded as jest.Mock).mock.calls[0]?.[0]?.limit,
     parsersInvoked: (json as jest.Mock).mock.calls.length > 0,
   };
+}
+
+function runMiddleware(
+  url: string,
+  contentType = 'application/json',
+): { jsonLimit?: string; urlencodedLimit?: string; parsersInvoked: boolean } {
+  jest.clearAllMocks();
+
+  const middleware = new BodyParserMiddleware({ get: () => undefined } as unknown as Reflector, features);
+  const next = jest.fn();
+
+  middleware.use(requestFor(url, contentType), {} as Response, next);
+
+  expect(next).toHaveBeenCalledTimes(1);
+
+  return parsersSeen();
+}
+
+/** {@link runMiddleware} for /pws and /didcomm, where the parsing waits on the protocol's switch. */
+async function runSwitchedMiddleware(
+  url: string,
+  contentType = 'application/json',
+): Promise<{ jsonLimit?: string; urlencodedLimit?: string; parsersInvoked: boolean }> {
+  jest.clearAllMocks();
+
+  const middleware = new BodyParserMiddleware({ get: () => undefined } as unknown as Reflector, features);
+  const next = jest.fn();
+
+  await middleware.use(requestFor(url, contentType), {} as Response, next);
+
+  expect(next).toHaveBeenCalledTimes(1);
+
+  return parsersSeen();
 }
 
 describe('BodyParserMiddleware limits', () => {
@@ -115,7 +146,7 @@ function runMiddlewareWithRoute(
 
   const handler = () => undefined;
   const reflectorGet = jest.fn((key: string) => (key === BODY_LIMIT_KEY ? routeLimit : undefined));
-  const middleware = new BodyParserMiddleware({ get: reflectorGet } as unknown as Reflector);
+  const middleware = new BodyParserMiddleware({ get: reflectorGet } as unknown as Reflector, features);
   const req = {
     originalUrl: url,
     url,
@@ -179,7 +210,7 @@ describe('BodyParserMiddleware per-route @BodyLimit override', () => {
 describe('BodyParserMiddleware signed peer surface', () => {
   function run(url: string, headers: Record<string, string>) {
     jest.clearAllMocks();
-    const middleware = new BodyParserMiddleware({ get: () => undefined } as unknown as Reflector);
+    const middleware = new BodyParserMiddleware({ get: () => undefined } as unknown as Reflector, features);
     const req = { originalUrl: url, url, path: url, baseUrl: '', headers } as unknown as Request;
     const next = jest.fn();
 
@@ -334,16 +365,28 @@ describe('BodyParserMiddleware NDJSON streaming bypass', () => {
     });
   });
 
-  it('leaves raw streams untouched for Portable Web Spaces (/pws and /pws/*)', () => {
+  it('leaves raw streams untouched for Portable Web Spaces (/pws and /pws/*) while it is switched on', async () => {
+    switches['pws.storage'] = true;
+
     for (const url of ['/pws', '/pws/service', '/pws/space/s-1/notes/n-1']) {
       for (const contentType of ['application/json', 'application/octet-stream']) {
-        expect(runMiddleware(url, contentType).parsersInvoked).toBe(false);
+        expect((await runSwitchedMiddleware(url, contentType)).parsersInvoked).toBe(false);
       }
     }
   });
 
-  it('configures DIDComm JSON media types on /didcomm routes only', () => {
-    runMiddleware('/didcomm/message', 'application/didcomm-encrypted+json');
+  it('parses /pws like any other address while Portable Web Spaces is switched off', async () => {
+    switches['pws.storage'] = false;
+
+    for (const url of ['/pws', '/pws/space/s-1/notes/n-1']) {
+      expect(await runSwitchedMiddleware(url)).toEqual(runMiddleware('/zzz/space'));
+    }
+  });
+
+  it('configures DIDComm JSON media types on /didcomm routes only, while DIDComm is switched on', async () => {
+    switches['didcomm.messaging'] = true;
+
+    await runSwitchedMiddleware('/didcomm/message', 'application/didcomm-encrypted+json');
     expect((json as jest.Mock).mock.calls[0]?.[0]?.type).toEqual([
       'application/json',
       'application/didcomm-encrypted+json',
@@ -352,6 +395,13 @@ describe('BodyParserMiddleware NDJSON streaming bypass', () => {
     ]);
 
     runMiddleware('/api/health', 'application/json');
+    expect((json as jest.Mock).mock.calls[0]?.[0]?.type).toBe('application/json');
+  });
+
+  it('parses only application/json on /didcomm while DIDComm is switched off', async () => {
+    switches['didcomm.messaging'] = false;
+
+    await runSwitchedMiddleware('/didcomm/message', 'application/didcomm-encrypted+json');
     expect((json as jest.Mock).mock.calls[0]?.[0]?.type).toBe('application/json');
   });
 });
@@ -371,7 +421,7 @@ describe('BodyParserMiddleware signed peer prefix', () => {
 
   it('keeps the raw body for an absolute-form request, matched by its parsed path', () => {
     jest.clearAllMocks();
-    const middleware = new BodyParserMiddleware({ get: () => undefined } as unknown as Reflector);
+    const middleware = new BodyParserMiddleware({ get: () => undefined } as unknown as Reflector, features);
     const req = {
       originalUrl: 'http://host/agent/v1/ask',
       url: 'http://host/agent/v1/ask',

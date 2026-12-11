@@ -6,6 +6,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 
 import { ContextService } from '@ci/common/context';
+import { FeatureService } from '@ci/common/feature';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { BodyParserMiddleware } from '@ci/common/middleware';
 import { BrowserActivityService } from '@ci/domains/browser-activity';
@@ -155,7 +156,7 @@ describe('Bulk ingest routes (/v1/*)', () => {
       ContextService.run({ traceId: 'test-trace-id', userId: 'test-user-id' }, () => next());
     });
 
-    const bodyParser = new BodyParserMiddleware(new Reflector());
+    const bodyParser = new BodyParserMiddleware(new Reflector(), new FeatureService());
     app.use((req: Request, res: Response, next: NextFunction) => bodyParser.use(req, res, next));
 
     await app.init();
