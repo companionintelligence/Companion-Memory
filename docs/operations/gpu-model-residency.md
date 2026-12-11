@@ -171,13 +171,13 @@ so it would not notice the list shrinking: below 32,768 bytes the API would plan
 16384 on a small card while the summary still asks 32768. `OLLAMA_CONTEXT_LENGTH`
 is not relied on: it only reaches an Ollama the desktop app starts itself.
 
-Two callers still ask Ollama for no window. HBPE's labeler
+Two callers still miss the shared window. HBPE's labeler
 (`OpenAIChatLabeler` in `ci/hbpe/inference/qwen.py`) posts to
 `/v1/chat/completions` on the chat model when `LLM_API_BASE` or
 `HBPE_LABEL_API_BASE` points at Ollama, so a labeling run loads the model at
 Ollama's default and the next chat turn or summary reloads it. A chat model a
 user picked in Settings is not grown either: background calls on it send the
-planner's window, or none when the planner cannot size the card.
+planner's window (none when the planner cannot size the card).
 
 ### Side-finding: a 262144 request is reaching models that cannot honour it
 
