@@ -93,6 +93,16 @@ export abstract class EventService {
   abstract hasLiveJobForUser(queue: string, userId: string): Promise<boolean>;
 
   /**
+   * Which of `singletonKeys` still name a job on `queue` that is waiting,
+   * retrying or running. A key missing from the answer has no such job: it
+   * finished, failed for good or was never sent. A caller waiting on work it
+   * dispatched under those keys reads that as "nothing more is coming".
+   * Always empty where there is no persistent queue (LocalEventService runs
+   * every job before `send` returns).
+   */
+  abstract liveSingletonKeys(queue: string, singletonKeys: readonly string[]): Promise<Set<string>>;
+
+  /**
    * Record that the external run behind an `active` deferred job is still
    * going. For a job sent with `heartbeatSeconds`, pg-boss fails (and so
    * retries) it once active and its last heartbeat is older than that. True when

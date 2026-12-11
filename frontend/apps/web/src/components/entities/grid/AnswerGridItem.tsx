@@ -38,9 +38,14 @@ export function AnswerGridItem({ answer, onClick }: Props) {
       </EntityGridItem.Header>
 
       <EntityGridItem.Content className="overflow-hidden">
-        <div className="shrink-0">
-          <div className="line-clamp-2 leading-tight italic text-muted-foreground">{data.question.text}</div>
-        </div>
+        {/* Null when this account cannot read the question the answer names. */}
+        {data.question && (
+          <div className="shrink-0">
+            <div className="line-clamp-2 leading-tight italic text-muted-foreground">
+              {data.question.text}
+            </div>
+          </div>
+        )}
 
         <div className="grow min-h-0 relative overflow-hidden">
           <div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-transparent via-transparent to-card/90" />
@@ -63,7 +68,7 @@ export function AnswerGridItem({ answer, onClick }: Props) {
           confidence={data.answerConfidence}
           rationale={data.answerRationale}
           details={{
-            question: data.question.text,
+            question: data.question?.text ?? '',
             answerText: data.answer,
             record: data,
           }}

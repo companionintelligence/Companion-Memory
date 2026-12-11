@@ -91,7 +91,7 @@ impl Reach {
 }
 
 /// The api container of the appliance's compose project.
-fn api_container() -> String {
+pub(super) fn api_container() -> String {
     format!("{}-api-1", crate::stack_manager::PROJECT_NAME)
 }
 
@@ -126,7 +126,7 @@ fn probe_args(container: &str, port: u16) -> Vec<String> {
 /// Docker's own refusal to exec, as opposed to anything curl said. The last
 /// one is the OCI runtime's, for a container that stopped between Docker's
 /// check and the exec; Docker exits 126 with it.
-fn container_not_running(said: &str) -> bool {
+pub(super) fn container_not_running(said: &str) -> bool {
     [
         "No such container",
         "is not running",

@@ -11,6 +11,7 @@ import { UserService } from '@ci/domains/user';
 
 import { ApiKeyService } from '../../services/ApiKeyService';
 import { ApiKeyStrategy } from '../../services/ApiKeyStrategy';
+import { AuthService } from '../../services/AuthService';
 import { JwtStrategy } from '../../services/JwtStrategy';
 import { SIGN_IN_PROVENANCE, type ValidatedApiKey } from '../../types';
 import { mintDeviceAccessToken, verifyDeviceAccessToken } from '../../utils/deviceAccessToken';
@@ -116,6 +117,8 @@ const mockPortalTokenVerifier = {
     { provide: ApiKeyService, useValue: mockApiKeyService },
     { provide: UserService, useValue: mockUserService },
     { provide: PORTAL_TOKEN_VERIFIER, useValue: mockPortalTokenVerifier },
+    // The tokens here carry no session, so JwtStrategy never asks whether one is signed in.
+    { provide: AuthService, useValue: { isSessionLive: jest.fn() } },
     // Instantiating this registers the real 'jwt' passport strategy that
     // JwtOrPortalAuthGuard's `AuthGuard('jwt')` base delegates to — the actual
     // production authentication path, not a stand-in.

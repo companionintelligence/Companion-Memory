@@ -495,6 +495,10 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
 
       expect(result.status).toBe('deleting');
       expect(result.userDeleted).toBe(false);
+      // The answer says why it stopped and what it removed, rather than nothing at all.
+      expect(result.purgeError).toContain('note delete refused');
+      expect(result.deletedObjects).toBe(1);
+      expect(result.deletedCounts).toMatchObject({ 'ci.agent_memories': 1, 'ci.files': 1 });
 
       // Ended: nobody can sign in to it, whatever is left of it.
       expect(await userService.findById({ userId: SYSTEM_USER }, victim)).toBeNull();
@@ -509,7 +513,12 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
       );
       expect(purge).toMatchObject({ attempts: 2, completed_at: null });
       expect(purge.last_error).toContain('note delete refused');
-      expect((await audits(victim)).map((row) => row.status)).toEqual(['started']);
+      // The audit says the purge stopped, why, and what it had removed.
+      const stopped = await audits(victim);
+      expect(stopped.map((row) => row.status)).toEqual(['started', 'failed']);
+      expect(stopped[1].error).toContain('note delete refused');
+      expect(stopped[1].deleted_counts).toMatchObject({ 'ci.agent_memories': 1, 'ci.files': 1 });
+      expect(stopped[1].total_deleted).toBe(result.totalDeleted);
 
       // The hourly purge, once the backoff has passed.
       const summary = await purgeService.purgeDueAccounts(new Date(Date.now() + 2 * 60 * 60 * 1000));
@@ -518,8 +527,8 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
       expect(await count('ci.users', 'id = $1', [victim])).toBe(0);
       expect(await count('ci.notes', 'user_id = $1', [victim])).toBe(0);
       const record = await audits(victim);
-      expect(record.map((row) => row.status)).toEqual(['started', 'completed']);
-      expect(record[1].deleted_counts).toMatchObject({ 'ci.notes': 1, 'ci.users': 1 });
+      expect(record.map((row) => row.status)).toEqual(['started', 'failed', 'completed']);
+      expect(record[2].deleted_counts).toMatchObject({ 'ci.notes': 1, 'ci.users': 1 });
     });
   });
 
