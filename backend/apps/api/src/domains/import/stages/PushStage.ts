@@ -1971,14 +1971,20 @@ export class PushStage implements ImportStageRunner {
   /**
    * The mapped entities that are still rows of their owner, as `owner:entity` keys.
    *
-   * A mapping is written once, when the run's entities resolve, and nothing takes it
-   * back when that person or place is deleted later: while the push runs on, or
-   * before Retry re-sends the rows an earlier attempt could not write (Retry
-   * re-resolves only the entities that failed). The services take only the owner's
-   * own rows as a sender, recipient, participant or place (`refuseForeignLinks`), so
-   * a record that still named the deleted row was refused, on every retry. Read in
-   * a statement of its own so the participant query, and the order it returns the
-   * recipients in, stay as they were.
+   * A mapping can outlive the row it names. Deleting a person or place from its page
+   * (`PersonService.remove`, `PlaceService.remove`) leaves the run's mapping behind.
+   * Only the permanent purge (`purgeGraphEntities`) takes it back. The delete can come
+   * while the push runs on or before Retry re-sends the rows an earlier attempt could
+   * not write (Retry re-resolves only the entities that failed). The services take
+   * only the owner's own rows as a sender, recipient, participant or place
+   * (`refuseForeignLinks`), so a record that still named the deleted row was refused
+   * on every retry.
+   *
+   * The test is that check's own: the row exists and is the owner's. A person who was
+   * merged into another one or archived still has a row, so the link to it stays as before.
+   *
+   * Read in a statement of its own so the participant query stays as it was, with the
+   * recipients in the order it returns them.
    */
   private async mappedEntitiesStillThere(
     rows: ReadonlyArray<{ server_entity_id: string; owner_id: string }>,

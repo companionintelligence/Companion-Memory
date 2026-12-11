@@ -16,6 +16,7 @@ import {
 } from '@ci/domains/maintenance/events';
 import { GraphDeltaWriter } from '@ci/domains/memory';
 
+import { createSyntheticTestUser } from '../../__tests__/support/applianceUser';
 import { buildContact, parseContentLine, unfoldContentLines, type ContentLine } from '../datasources/vcard';
 import { PushStage } from '../stages/PushStage';
 import { CONTACT_IDENTIFIER_KEYS, CONTACT_NAMES_KEY, markSharedContactHandles } from '../staging/identity';
@@ -612,18 +613,11 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
   });
 
   /**
-   * A run's entities are resolved once, and the mapping outlives the row it names: a
-   * person deleted while the push runs on, or before Retry re-sends the rows an
-   * earlier attempt could not write, is still in `entity_mappings`, and Retry only
-   * re-resolves the entities that FAILED. The messages service takes only the owner's
-   * own rows as a sender or recipient (`refuseForeignLinks`), so a message that still
-   * named the deleted person was refused, and refused again on every retry.
+   * Run the push once with a messages service that cannot write. That first attempt
+   * resolves the people and leaves the message failed. Returns what each staged
+   * handle resolved to.
    */
-  it('leaves off a sender whose person was deleted after the entities were resolved', async () => {
-    const runId = await stageEmailWithParticipants();
-    const { dataSource, userId } = harness;
-
-    // The first attempt resolves the people and then cannot write the message.
+  async function resolveAndFailTheMessage(runId: string): Promise<Map<string, string>> {
     const first = makeStage({
       communicationCreate: jest.fn(async () => {
         throw new Error('communications rejected this record');
@@ -632,9 +626,9 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
 
     await first.stage.run(contextFor(runId));
 
-    const resolved = new Map(
+    return new Map(
       (
-        await dataSource.query<Array<{ identity_key: string; server_entity_id: string }>>(
+        await harness.dataSource.query<Array<{ identity_key: string; server_entity_id: string }>>(
           `SELECT s.identity_key, m.server_entity_id
              FROM ci_import.entity_mappings m
              JOIN ci_import.staged_entities s ON s.id = m.staged_entity_id
@@ -643,19 +637,37 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
         )
       ).map((row) => [row.identity_key, row.server_entity_id]),
     );
+  }
+
+  /** What Retry does to the run's failed rows (`ImportRunService.resetFailedRows`). */
+  async function requeueFailedRows(runId: string): Promise<void> {
+    await harness.dataSource.query(
+      `UPDATE ci_import.staged_items
+          SET push_status = 'pending', push_error = NULL, pushed_at = NULL
+        WHERE run_id = $1::uuid AND push_status = 'failed'`,
+      [runId],
+    );
+  }
+
+  /**
+   * A run's entities are resolved once and the mapping outlives the row it names. A
+   * person deleted while the push runs on or before Retry re-sends the rows an earlier
+   * attempt could not write is still in `entity_mappings`. Retry only re-resolves the
+   * entities that FAILED. The messages service takes only the owner's own rows as a
+   * sender or recipient (`refuseForeignLinks`), so a message that still named the
+   * deleted person was refused. It was refused again on every retry.
+   */
+  it('leaves off a sender whose person was deleted after the entities were resolved', async () => {
+    const runId = await stageEmailWithParticipants();
+    const { dataSource, userId } = harness;
+    const resolved = await resolveAndFailTheMessage(runId);
 
     // The owner deletes the sender before retrying, as deleting a person does.
     await dataSource.query(
       `DELETE FROM ci.entities WHERE entity_id = $1::uuid AND owner_user_id = $2::uuid`,
       [resolved.get('alice@example.com'), userId],
     );
-    // What Retry does to the run's failed rows (`ImportRunService.resetFailedRows`).
-    await dataSource.query(
-      `UPDATE ci_import.staged_items
-          SET push_status = 'pending', push_error = NULL, pushed_at = NULL
-        WHERE run_id = $1::uuid AND push_status = 'failed'`,
-      [runId],
-    );
+    await requeueFailedRows(runId);
 
     const second = makeStage();
     const outcome = await second.stage.run(contextFor(runId));
@@ -678,6 +690,50 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
         'message',
       ),
     ).resolves.toBeUndefined();
+  });
+
+  /**
+   * A row that exists is not enough: it has to be the run owner's, as the services
+   * ask. The push never maps a staged entity onto another account's row, so this
+   * pins the owner half of the lookup rather than a path the push takes.
+   */
+  it("leaves off a mapped person whose row is another account's", async () => {
+    const runId = await stageEmailWithParticipants();
+    const { dataSource } = harness;
+    const strangerId = await createSyntheticTestUser(
+      (sql, params) => dataSource.query(sql, params),
+      'PushStageStranger',
+    );
+
+    try {
+      const [theirs] = await dataSource.query<Array<{ entity_id: string }>>(
+        `INSERT INTO ci.entities (entity_type, name, owner_user_id)
+              VALUES ('Person', 'Bob', $1::uuid)
+           RETURNING entity_id`,
+        [strangerId],
+      );
+      const resolved = await resolveAndFailTheMessage(runId);
+
+      await dataSource.query(
+        `UPDATE ci_import.entity_mappings m
+            SET server_entity_id = $2::uuid
+           FROM ci_import.staged_entities s
+          WHERE s.id = m.staged_entity_id AND s.run_id = $1::uuid AND s.identity_key = 'bob@example.com'`,
+        [runId, theirs.entity_id],
+      );
+      await requeueFailedRows(runId);
+
+      const second = makeStage();
+      const outcome = await second.stage.run(contextFor(runId));
+      const communication = second.sent.find((entry) => entry.destination === 'communications');
+
+      expect(outcome.detail).toMatchObject({ failed: 0 });
+      expect(communication?.input.from_entity_id).toBe(resolved.get('alice@example.com'));
+      expect(communication?.input.to_entity_ids).toEqual([resolved.get('carol@example.com')]);
+    } finally {
+      await dataSource.query(`DELETE FROM ci.entities WHERE owner_user_id = $1::uuid`, [strangerId]);
+      await dataSource.query(`DELETE FROM ci.users WHERE id = $1::uuid`, [strangerId]);
+    }
   });
 
   it('resolves a handle-less entity by name, without filing it as a contact', async () => {
