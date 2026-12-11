@@ -23,6 +23,7 @@ import { ChatAbout, ChatAboutSheet } from '@/components/ChatWithAgent';
 import { Map, MapAttribution } from '@/components/Map';
 import {
   FIT_PADDING_PX,
+  MAP_TOP_BAR_ATTRIBUTE,
   centerBesidePanel,
   coveredEdges,
   fitPadding,
@@ -980,8 +981,8 @@ function OwnedAreaLayer({ mode, onModeChange }: { mode: AreaMode; onModeChange: 
 // used to be three separately-positioned absolutes (the toggle pinned just
 // right of the timeline panel, the search pair centred), which read as a gap
 // of no particular size between them. On a phone the row wraps: it stops short
-// of the zoom buttons, and as a sideways-scrolling strip it hid History under
-// them with nothing to say there was more. Framing finds the bar by its
+// of the zoom buttons. As a sideways-scrolling strip it hid History under them
+// with nothing to say there was more. Framing finds the bar by its
 // `data-map-top-bar` (coveredEdges in Map/framing) to keep pins out from under it.
 //
 // The bar itself lets pointer events through, so the map still pans from the
@@ -994,7 +995,7 @@ function MapTopBar({ children, className }: { children: ReactNode; className?: s
   return (
     <div
       ref={isolate}
-      data-map-top-bar=""
+      {...{ [MAP_TOP_BAR_ATTRIBUTE]: '' }}
       className={cn(
         // -m-2 / p-2: the row clips its own overflow, and the buttons' shadows
         // and focus rings would be cut off flush against them otherwise.

@@ -79,6 +79,7 @@ describe('Center visible pins', () => {
     expect(h.map.fitBounds).toHaveBeenCalledWith(expect.any(L.LatLngBounds), {
       paddingTopLeft: [50, 74],
       paddingBottomRight: [50, 50],
+      maxZoom: 17,
     });
   });
 
@@ -88,6 +89,7 @@ describe('Center visible pins', () => {
     expect(h.map.fitBounds).toHaveBeenCalledWith(expect.any(L.LatLngBounds), {
       paddingTopLeft: [350, 74],
       paddingBottomRight: [50, 50],
+      maxZoom: 17,
     });
   });
 
@@ -100,6 +102,7 @@ describe('Center visible pins', () => {
     expect(h.map.fitBounds).toHaveBeenCalledWith(expect.any(L.LatLngBounds), {
       paddingTopLeft: [350, 130],
       paddingBottomRight: [50, 124],
+      maxZoom: 17,
     });
   });
 
@@ -120,6 +123,34 @@ describe('Center visible pins', () => {
 
     expect(bounds.equals(L.latLngBounds(groupPins))).toBe(true);
     expect(h.map.panTo).not.toHaveBeenCalled();
+  });
+
+  // Pins a few metres apart stay one group at any zoom. Fitting them alone took the map to its
+  // last zoom level with the same group still showing.
+  it('stops short of the closest zoom for a group whose pins almost touch', () => {
+    const group = L.marker([37.7749, -122.4194]);
+
+    setGroupedPoints(group, [
+      [37.77489, -122.41941],
+      [37.77491, -122.41939],
+    ]);
+    h.map.eachLayer.mockImplementation((visit: (layer: L.Layer) => void) => visit(group));
+    renderControls();
+
+    expect(h.map.fitBounds).toHaveBeenCalledWith(
+      expect.any(L.LatLngBounds),
+      expect.objectContaining({ maxZoom: 17 }),
+    );
+  });
+
+  it('does not zoom out a map that is already closer than that', () => {
+    h.map.getZoom.mockReturnValue(18);
+    renderControls();
+
+    expect(h.map.fitBounds).toHaveBeenCalledWith(
+      expect.any(L.LatLngBounds),
+      expect.objectContaining({ maxZoom: 18 }),
+    );
   });
 
   it('centres a single visible pin on the map when nothing covers it', () => {

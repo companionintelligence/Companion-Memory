@@ -59,7 +59,7 @@ describe('coveredEdges', () => {
 describe('framing pins on a map shorter than its controls', () => {
   // The desktop events map in a 1366 x 480 window: 221 px tall, its top row ending 54 px down
   // and the playback bar reaching 72.75 px up. Head room, edges and both controls came to 251 px,
-  // more than the map, and Leaflet then flew Center visible pins to zoom 18 with no pin in view.
+  // more than the map. Leaflet then flew Center visible pins to zoom 18 with no pin in view.
   it('keeps the pins in view rather than flying to the closest zoom', () => {
     const container = mapWith({
       topBarBottom: 154,
@@ -73,11 +73,13 @@ describe('framing pins on a map shorter than its controls', () => {
       [37.808, -122.4177],
     ]);
 
-    map.fitBounds(pins, pinFitPadding(300, 50, coveredEdges(map)));
+    try {
+      map.fitBounds(pins, pinFitPadding(300, 50, coveredEdges(map)));
 
-    expect(map.getZoom()).toBeLessThan(18);
-    expect(map.getBounds().contains(pins)).toBe(true);
-
-    map.remove();
+      expect(map.getZoom()).toBeLessThan(18);
+      expect(map.getBounds().contains(pins)).toBe(true);
+    } finally {
+      map.remove();
+    }
   });
 });

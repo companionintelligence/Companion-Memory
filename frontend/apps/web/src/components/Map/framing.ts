@@ -7,7 +7,7 @@ export const FIT_PADDING_PX = 60;
 export const MAP_TOP_BAR_ATTRIBUTE = 'data-map-top-bar';
 
 /** Set on the map container by the playback bar: how far up from the bottom edge it reaches. */
-const PLAYBACK_CLEARANCE_VAR = '--playback-bar-clearance';
+export const PLAYBACK_CLEARANCE_VAR = '--playback-bar-clearance';
 
 /** How far, in px, the map's own controls reach in from its top and bottom edges. */
 export interface CoveredEdges {
@@ -31,9 +31,9 @@ const MIN_FRAME_PX = 64;
 /**
  * How much of the map's top and bottom the controls lying over it cover: the
  * row of buttons along the top and the playback bar along the bottom. Measured
- * when asked, because both change size: the top row wraps on a phone, and the
- * bar grows with an error or a date label that wraps. A map without them
- * covers nothing.
+ * when asked, because both change size. The top row wraps on a phone. The bar
+ * grows with an error or a date label that wraps. A map without them covers
+ * nothing.
  */
 export function coveredEdges(map: Pick<LeafletMap, 'getContainer'>): CoveredEdges {
   const container = map.getContainer();
@@ -96,8 +96,8 @@ export const PIN_POINTER_HEIGHT_PX = 38;
 
 /**
  * How far, in px, a pin's icon rises above the point it marks: `Marker`
- * overlaps the pointer with the lower half of the head, and the pointer's tip
- * is the point.
+ * overlaps the pointer with the lower half of the head. The pointer's tip is
+ * the point.
  */
 export const PIN_RISE_PX = PIN_HEAD_DIAMETER_PX / 2 + PIN_POINTER_HEIGHT_PX;
 
@@ -108,7 +108,7 @@ const PIN_HEADROOM_PX = 12;
  * `fitPadding` for framing pins. Leaflet fits the points the pins stand on,
  * and each pin's head rises {@link PIN_RISE_PX} above its point, so the top
  * needs room for the highest head too. With `edge` alone a pin framed at the
- * top edge had its head cut off, or under the top row of buttons.
+ * top edge had its head cut off or tucked under the top row of buttons.
  */
 export function pinFitPadding(
   panelInset = 0,
@@ -122,14 +122,14 @@ const groupedPoints = new WeakMap<object, LatLngExpression[]>();
 
 /**
  * Records the points of the pins a group marker stands for. The marker sits
- * at their middle, and they spread apart again when a fit zooms in, so
- * framing the visible pins has to frame these points rather than the marker.
+ * at their middle. They spread apart again when a fit zooms in, so framing
+ * the visible pins has to frame these points rather than the marker.
  */
 export function setGroupedPoints(marker: object, points: LatLngExpression[]): void {
   groupedPoints.set(marker, points);
 }
 
-/** The points framing counts for a marker: the pins of a group, or the marker's own point. */
+/** The points framing counts for a marker: the pins of a group or else the marker's own point. */
 export function framedPoints(marker: Pick<LeafletMarker, 'getLatLng'>): LatLngExpression[] {
   return groupedPoints.get(marker) ?? [marker.getLatLng()];
 }

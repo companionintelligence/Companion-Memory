@@ -6,6 +6,14 @@ import { useMap as useLeafletMap } from 'react-leaflet';
 
 import { centerBesidePanel, coveredEdges, framedPoints, pinFitPadding } from './framing';
 
+/**
+ * The closest "Center visible pins" zooms in from a wider view. A group whose
+ * pins lie a few metres apart is still one group at the map's last zoom, so
+ * fitting its pins alone flew there with nothing new to see. Zoom to group
+ * stops at the same level.
+ */
+const CENTER_MAX_ZOOM = 17;
+
 type ReturnType = [
   {
     locations: LatLngExpression[];
@@ -64,7 +72,11 @@ function useMap({ autoCenterMarkers = true }: MapOptions = {}): ReturnType {
         return;
       }
 
-      map.fitBounds(bounds, pinFitPadding(panelInset, 50, coveredEdges(map)));
+      // Never past CENTER_MAX_ZOOM, unless the map is already closer than that.
+      map.fitBounds(bounds, {
+        ...pinFitPadding(panelInset, 50, coveredEdges(map)),
+        maxZoom: Math.max(map.getZoom(), CENTER_MAX_ZOOM),
+      });
     },
     [map, markers],
   );
