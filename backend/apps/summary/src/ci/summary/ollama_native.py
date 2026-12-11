@@ -115,10 +115,14 @@ def _native_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _think(body: dict[str, Any]) -> bool | str | None:
-    """Ollama's `think` for the request: off when the client turned thinking off."""
-    template = (body.get("chat_template_kwargs") or {}).get("enable_thinking")
-    if isinstance(template, bool):
-        return template
+    """
+    Ollama's `think` for the request, read the way its OpenAI-compatible endpoint
+    reads it: from `reasoning_effort` only. That endpoint drops
+    `chat_template_kwargs`, so the agents' `enable_thinking: False` never reached
+    Ollama and a model that thinks by default kept thinking. Leave it so: with
+    `think: false`, nemotron-3-nano on Ollama 0.30.8 ignores the `format` schema
+    and answers in prose, which fails every structured summary.
+    """
     effort = body.get("reasoning_effort")
     if effort == "none":
         return False

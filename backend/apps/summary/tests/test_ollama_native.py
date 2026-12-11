@@ -157,7 +157,9 @@ def test_a_summary_asks_ollama_for_the_chat_window_on_its_native_api(ollama):
     assert path == "/api/chat"
     assert body["model"] == MODEL
     assert body["stream"] is False
-    assert body["think"] is False
+    # As over the OpenAI-compatible API, which drops `chat_template_kwargs`:
+    # nemotron-3-nano ignores `format` with `think: false`.
+    assert "think" not in body
     assert body["options"] == {"num_ctx": 32768, "num_predict": 500, "temperature": 0.3}
     # The structured-output schema rides as Ollama's `format`.
     assert set(body["format"]["properties"]) >= {"summary_text", "key_insights"}
@@ -296,7 +298,7 @@ def test_tool_calls_and_their_results_map_both_ways():
             ],
             "response_format": {"type": "json_object"},
             "stop": "END",
-            "chat_template_kwargs": {"enable_thinking": False},
+            "reasoning_effort": "none",
         },
         8192,
     )
