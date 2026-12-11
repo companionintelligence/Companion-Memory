@@ -1,3 +1,5 @@
+import { withoutToolsLeftOutNote } from './toolsOff';
+
 /**
  * Sidebar labels for chat threads. The model is asked for ~three words; this
  * strips thinking traces, quotes, and extra punctuation so the list stays short.
@@ -37,7 +39,7 @@ function withoutThinking(text: string): string {
  * title. A reply that was only reasoning (a tool-calling step) comes back empty.
  */
 export function titleExcerptFromMessage(content: string): string {
-  return withoutThinking(content).replace(/\s+/g, ' ').trim();
+  return withoutToolsLeftOutNote(withoutThinking(content)).replace(/\s+/g, ' ').trim();
 }
 
 export const THREAD_TITLE_SYSTEM_PROMPT =

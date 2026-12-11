@@ -807,6 +807,22 @@ export const ConfigSchema = z.object({
       // Unreadable or unset simply means the push reports "cannot say" and
       // relies on catching the disk-full error instead of predicting it.
       databaseDataDir: z.string().default(''),
+      // Windows desktop only (docker-compose.desktop-windows.yml sets it).
+      // There uploads and scratch are a Docker volume inside the engine's
+      // virtual disk, and statfs on it reports the virtual disk's free space
+      // (up to 1 TB) whatever the drive holding that disk file has left. This
+      // names a folder on that drive, the import folder's bind mount, and the
+      // importer's free-space checks take the smaller of the two figures.
+      // Empty, the default, leaves each check measuring its own folder.
+      hostDiskDir: z.string().default(''),
+      // Windows desktop only, as above. Where uploads/ and scratch/ were
+      // before they moved onto that volume: <previousWorkDir>/uploads and
+      // <previousWorkDir>/scratch. An upload an earlier version staged there
+      // can still be started, discarded and purged. A run whose folder is
+      // still there, because the move at start had no room for it, is kept
+      // and told apart from one whose files are gone. Nothing new is written
+      // there. Empty, the default, means nothing moved.
+      previousWorkDir: z.string().default(''),
       // How long staging survives its run. Two windows, because two different
       // things are stored here and only one of them is scratch.
       //

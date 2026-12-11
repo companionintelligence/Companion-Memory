@@ -1585,6 +1585,19 @@ export class OllamaService implements OnModuleInit {
   }
 
   /**
+   * The window the chat model is loaded at on Ollama right now. `null` when
+   * it is not loaded, the backend is OpenAI-compatible or there is no planner. See
+   * {@link ResidencyPlannerService.residentContextTokens}. Never throws.
+   */
+  async residentChatContextTokens(model?: string): Promise<number | null> {
+    if (this.llmEndpointService.getOpenAiDriver() || !this.residencyPlanner) {
+      return null;
+    }
+
+    return this.residencyPlanner.residentContextTokens(model);
+  }
+
+  /**
    * The window an OpenAI-compatible backend says it runs `model` with — Lemonade's
    * `context_length`, vLLM's `max_model_len` (see `servedModels.ts`), else a bare llama-server's
    * `/props` `n_ctx`. The residency planner

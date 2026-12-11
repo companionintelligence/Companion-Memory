@@ -10,6 +10,7 @@ import config from '@ci/configuration';
 
 import { extractUploadedArchive, isExtractableArchive } from '../archive/extract';
 import { freeBytesAt, unpackArchives, type RejectedArchive } from '../archive/unpack';
+import { leftBehindRunDir } from '../services/ImportScratchService';
 import { StagedSourceService } from '../services/StagedSourceService';
 import { resolveWithinStaging } from '../sources/importRoots';
 import { acquireLocalUnit, type LeftInSource } from '../sources/localAcquire';
@@ -321,6 +322,10 @@ export class UnpackStage implements ImportStageRunner {
       !(await exists(path.join(context.scratchDir, path.basename(source.sourcePath))))
     ) {
       if (!(await holdsExpandedFiles(context.scratchDir))) {
+        if ((await leftBehindRunDir(context.userId, context.runId, context.scratchDir)) != null) {
+          throw new RunFilesLeftBehindError(filename);
+        }
+
         throw new ExpandedUnitGoneError(filename);
       }
 
@@ -395,6 +400,24 @@ export class ExpandedUnitGoneError extends Error {
         `so this import can't be tried again. Import the export again.`,
     );
     this.name = 'ExpandedUnitGoneError';
+  }
+}
+
+/**
+ * The Windows desktop only: an earlier version unpacked the unit into the
+ * import folder on C:, and the step that moves those folders onto the volume
+ * at start could not take this run's (no room for it, or a copy that failed).
+ * The files are there, so this is not {@link ExpandedUnitGoneError}: making
+ * room and restarting the app lets the move take them, then Try again works.
+ */
+export class RunFilesLeftBehindError extends Error {
+  constructor(name: string) {
+    super(
+      `The files an earlier version unpacked from ${name} are still in the app's import folder on ` +
+        `this computer, and the app could not move them to where imports run now. It tries each time ` +
+        `it starts, once there is room for them. Free up disk space, restart the app and try again.`,
+    );
+    this.name = 'RunFilesLeftBehindError';
   }
 }
 
