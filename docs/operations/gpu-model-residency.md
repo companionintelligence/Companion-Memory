@@ -147,6 +147,27 @@ The only real cost of capping is maximum conversation length. `CI_LLM_NUM_CTX`
 hands it to Memory when the app's manifest maps `num_ctx`, which the Memory manifest does; `OLLAMA_CONTEXT_LENGTH` is
 the host-side equivalent when nothing sets the former.
 
+### Every caller of the chat model asks for the same window (2026-12-11)
+
+Ollama reloads a model to change its window, but only once nothing is running
+on it. Two callers that ask for different windows on the same model keep
+reloading it for each other. Whichever arrives second waits while the other has
+work. On an 8 GB card running `nemotron-3-nano:4b`, background jobs loaded the
+chat model at Ollama's default 4096 while chat asked for 32768 to fit its tool
+definitions (about 9,200 tokens). The summary sidecar's OpenAI-compatible calls
+could not name a window at all. Chat turns stalled until they timed out.
+
+Now the chat model has one window: `CI_LLM_NUM_CTX` when it is set, otherwise
+the window a chat turn with tools plans. `resolveContextBudget` grows a planner
+window that leaves less than 8192 tokens beside the tools to the smallest
+`CHAT_CONTEXT_LADDER` rung that does, which is 32768 with today's tool list.
+`OllamaService.resolveChatContextTokens` hands that window to every API caller
+of the chat model, utility work routed onto it included. The summary sidecar
+sends its Ollama calls to the native `/api/chat` with the same `num_ctx`
+(`CHAT_CONTEXT_TOKENS` in `ci/summary/config.py`, kept equal by
+`chatContextWindowDrift.test.ts`). `OLLAMA_CONTEXT_LENGTH` is not relied on: it
+only reaches an Ollama the desktop app starts itself.
+
 ### Side-finding: a 262144 request is reaching models that cannot honour it
 
 The journal carries 3286 `requested context size too large for model` warnings,

@@ -30,13 +30,13 @@ import {
 } from '@ci/domains/tools';
 
 import { ChatModelPreferenceService } from '../chat-model-preference.module';
-import { NUM_CTX_ENV_VAR, parseNumCtx } from '../contextBudget';
+import { NUM_CTX_ENV_VAR, parseNumCtx, resolveContextBudget } from '../contextBudget';
 import {
   createFirstResponseFetch,
   type FirstResponseFetch,
   isFirstResponseTimeout,
 } from '../firstResponseDeadline';
-import type { UtilityModelChoice } from '../residency/footprint';
+import { sameModel, type UtilityModelChoice } from '../residency/footprint';
 import { boundToolResultForPrompt, toolResultByteBudget } from '../toolResultBudget';
 import type { OllamaModel } from '../types';
 
@@ -1396,12 +1396,13 @@ export class OllamaService implements OnModuleInit {
     const selection: UtilityModelChoice =
       options.tier === 'utility' ? await this.resolveUtilityModel() : { model: options.model };
     const model = selection.model;
-    // A caller's explicit window wins; then the utility plan's; then the chat-context plan
-    // for whatever model this call runs on. Nothing is left to Ollama's own default: that
+    // A caller's explicit window wins; then the utility plan's (unless it lands on the chat
+    // model); then the chat-context plan for whatever model this call runs on, which for the
+    // chat model is the window a chat turn with tools uses. Nothing is left to Ollama's own default: that
     // default was a second planner (32k on a 24 GB card) that disagreed with this one on
     // every cold start, and the two took turns reloading the model — 29 loads in 3.5 min
     // on 2026-09-22. `CI_LLM_NUM_CTX` still outranks the planner, as it does for chat.
-    const numCtx = options.numCtx ?? selection.numCtx ?? (await this.defaultContextTokens(model));
+    const numCtx = options.numCtx ?? (await this.selectionContextTokens(selection));
 
     await this.validateModel(context, model);
 
@@ -1543,9 +1544,7 @@ export class OllamaService implements OnModuleInit {
   }> {
     const selection = await this.resolveUtilityModel();
     const contextTokens =
-      selection.numCtx ??
-      (await this.defaultContextTokens(selection.model)) ??
-      TIER_PROFILES.on_device.maxContextTokens;
+      (await this.selectionContextTokens(selection)) ?? TIER_PROFILES.on_device.maxContextTokens;
     let parameterBillions: number | null = null;
 
     try {
@@ -1563,25 +1562,48 @@ export class OllamaService implements OnModuleInit {
   }
 
   /**
-   * The chat model's context window as the machine can carry it: on Ollama from
-   * {@link ResidencyPlannerService.resolveChatContextTokens}, on an
-   * OpenAI-compatible backend from what its `/v1/models` row reports. The chat
-   * path asks only when `CI_LLM_NUM_CTX` is absent; `null` (no planner, planner
-   * off, a backend that reports no window, or nothing provable) leaves the
-   * static tier-profile fallback in place. Never throws.
+   * The context window to ask for `model` (the chat model when absent). On an
+   * OpenAI-compatible backend, what its `/v1/models` row reports. On Ollama,
+   * {@link ResidencyPlannerService.resolveChatContextTokens}: the loaded window
+   * when the model is resident, else the largest rung that fits the card.
+   *
+   * For the configured chat model, that window grown the way a chat turn grows
+   * it for the tool definitions ({@link resolveContextBudget} with this
+   * appliance's tools). Every caller of the chat model goes through here (chat
+   * turns, background jobs, image descriptions), so they all load it at one
+   * window. Ollama reloads a model to change its window but only once nothing
+   * is running on it. While background jobs kept the model at the window it
+   * happened to be loaded at (4096 on an 8 GB card when the planner could not
+   * size it), a chat turn that needed 32768 for its tools waited out every try.
+   * `CI_LLM_NUM_CTX` still wins, as it does for a chat turn. The summary
+   * service asks for the same window (`CHAT_CONTEXT_TOKENS` in its config.py).
+   *
+   * `null` (no planner, a backend that reports no window or a model other than
+   * the chat model that cannot be sized) leaves the caller's fallback in place.
+   * Never throws.
    */
   async resolveChatContextTokens(model?: string): Promise<number | null> {
+    const target = model ?? config.llm.chatModel;
     const openAiDriver = this.llmEndpointService.getOpenAiDriver();
 
     if (openAiDriver) {
-      return this.servedContextTokens(openAiDriver, model ?? config.llm.chatModel);
+      return this.servedContextTokens(openAiDriver, target);
     }
 
     if (!this.residencyPlanner) {
       return null;
     }
 
-    return this.residencyPlanner.resolveChatContextTokens(model);
+    const planned = await this.residencyPlanner.resolveChatContextTokens(target);
+
+    if (!sameModel(target, config.llm.chatModel)) {
+      return planned;
+    }
+
+    return resolveContextBudget({
+      measuredContextTokens: planned,
+      toolDefinitionBytes: this.toolDefinitionBytes({}),
+    }).maxContextTokens;
   }
 
   /**
@@ -1626,6 +1648,20 @@ export class OllamaService implements OnModuleInit {
     }
 
     return (await this.resolveChatContextTokens(model)) ?? undefined;
+  }
+
+  /**
+   * The window for a call on `selection` that named none. A utility plan's own
+   * window stands, except on the chat model: a call routed there (or a utility
+   * model that is the chat model) asks the chat model's window like every other
+   * caller, not the window the model happens to be loaded at.
+   */
+  private async selectionContextTokens(selection: UtilityModelChoice): Promise<number | undefined> {
+    if (selection.numCtx != null && !sameModel(selection.model, config.llm.chatModel)) {
+      return selection.numCtx;
+    }
+
+    return this.defaultContextTokens(selection.model);
   }
 
   async resolveModel(context: RequestContext, opts?: ValidateModelOptions): Promise<ValidateModelResult> {

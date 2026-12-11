@@ -17,6 +17,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = "/app-data/data/llm-endpoint.json"
 
+# The backend the shared config named, once apply_persisted_llm_endpoint has applied it.
+_applied_backend: str | None = None
+
+
+def persisted_backend() -> str | None:
+    """`ollama` or `openai_compatible` when LLM_API_BASE came from the shared config, else None."""
+    return _applied_backend
+
 
 def _config_path() -> Path:
     return Path(os.getenv("LLM_ENDPOINT_CONFIG_PATH", DEFAULT_CONFIG_PATH))
@@ -74,6 +82,9 @@ def apply_persisted_llm_endpoint() -> None:
 
     if isinstance(api_key, str) and api_key.strip():
         os.environ["LLM_API_KEY"] = api_key.strip()
+
+    global _applied_backend
+    _applied_backend = backend
 
     logger.info(
         "Applied shared LLM endpoint from %s (backend=%s port=%s base=%s)",

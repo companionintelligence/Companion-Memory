@@ -810,7 +810,10 @@ export class ChatTurnService {
     // CI-Hub's exported window is authoritative. Without one, the machine
     // decides: the planner returns the loaded window of a resident chat model
     // or the largest ladder rung that fits the card, and null when nothing can
-    // be proven — which leaves the static tier profile as the last resort. The
+    // be proven — which leaves the static tier profile as the last resort. For
+    // the configured chat model it comes back already grown for the tools. Every
+    // other caller of that model asks for that window too, so a turn with the
+    // wrench off doesn't load it smaller and make the next one reload it. The
     // optional call is for unit tests that build this service on a partial
     // OllamaService; production always has the method.
     const measuredContextTokens =

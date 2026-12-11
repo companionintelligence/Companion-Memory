@@ -8,7 +8,6 @@ The configuration is immutable and can be safely shared across workers.
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-import httpx
 import structlog
 from pydantic_ai import Agent, PromptedOutput
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
@@ -16,6 +15,7 @@ from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from .config import resolve_llm_model, resolve_output_mode, settings
+from .ollama_native import chat_http_client
 from .summarizer import (
     ActionsResponse,
     DailySummaryResponse,
@@ -210,8 +210,9 @@ def create_llm_config() -> LLMConfig:
     # because it raises until there is one and a client built before it would leak.
     model_name = resolve_llm_model()
 
-    # Create HTTP client with long timeout for LLM calls
-    http_client = httpx.AsyncClient(timeout=180.0)
+    # HTTP client with a long timeout for LLM calls. On Ollama it sends them to the
+    # native API with the chat model's shared window (see ollama_native).
+    http_client = chat_http_client(timeout=180.0)
 
     # Create model pointing to self-hosted endpoint.
     # Qwen3.x thinks by default. A dossier/insights call with thinking on
