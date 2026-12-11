@@ -1,11 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import { type ServiceContext, type UserServiceContext, SYSTEM_USER } from '@ci/common/context';
 import { type HourlyActivityOptions, touchedHourlyBucketsSql } from '@ci/common/persistence';
-import { computeChunkSize, keysetSeek } from '@ci/common/persistence';
+import { computeChunkSize, isUuidInput, keysetSeek, quotedId } from '@ci/common/persistence';
 import { EventService } from '@ci/domains/events';
 import { AnswerCreatedEvent, AnswerUpdatedEvent, AnswerRemovedEvent } from '@ci/domains/intelligence/events';
 import type { EntityIdentifier, IndexableEntity } from '@ci/domains/search-next';
@@ -64,6 +64,8 @@ export class AnswerService {
     options: { emitCreated?: boolean } = {},
   ): Promise<Answer> {
     const { emitCreated = true } = options;
+
+    await this.refuseUnseenQuestions(context, [data.question.id]);
 
     // No method named, and no source other than the user's own (the column's
     // default is 'user_input'): this is a typed answer. An explicit method — the
@@ -133,6 +135,11 @@ export class AnswerService {
       return [];
     }
 
+    await this.refuseUnseenQuestions(
+      context,
+      data.map((item) => item.question.id),
+    );
+
     const entities = data.map((item) =>
       this.answerRepository.create({
         id: item.id ?? uuidv7(),
@@ -184,6 +191,27 @@ export class AnswerService {
     const byId = new Map(rows.map((row) => [row.id, row]));
 
     return entities.map((entity) => AnswerEntity.toEgressType(byId.get(entity.id) ?? entity));
+  }
+
+  /**
+   * Refuse answers to a question the caller cannot see: one of their own private questions or the
+   * shared catalogue ({@link QuestionService.findByIds}). An answer is stored against the caller and
+   * counted on the question, so an id the caller cannot read must not take one. A question that does
+   * not exist gets the same refusal, and so does an id that is not a uuid, which the lookup's cast
+   * would otherwise answer with a 500.
+   */
+  private async refuseUnseenQuestions(
+    context: UserServiceContext,
+    questionIds: readonly string[],
+  ): Promise<void> {
+    const named = [...new Set(questionIds)];
+    const malformed = named.find((id) => !isUuidInput(id));
+    const visible = malformed === undefined ? await this.questionService.findByIds(context, named) : [];
+    const unseen = malformed ?? named.find((_id, index) => visible[index] == null);
+
+    if (unseen !== undefined) {
+      throw new NotFoundException(`Question ${quotedId(unseen)} was not found, so the answer was refused.`);
+    }
   }
 
   async findAll(context: UserServiceContext): Promise<Answer[]> {
@@ -370,6 +398,10 @@ export class AnswerService {
     return this.findById(context, id);
   }
 
+  /**
+   * Delete one answer, and take it off its question's `times_answered`, which `create` and
+   * `createMany` added it to.
+   */
   async remove(context: ServiceContext, id: string): Promise<boolean> {
     const answer = await this.answerRepository.findOne({
       where: {
@@ -378,18 +410,25 @@ export class AnswerService {
           user: { id: context.userId },
         }),
       },
+      relations: { question: true },
     });
 
     if (!answer) {
       return false;
     }
 
-    await this.answerRepository.delete({
+    const { affected } = await this.answerRepository.delete({
       id,
       ...(context.userId !== SYSTEM_USER && {
         user: { id: context.userId },
       }),
     });
+
+    // Only the call that deleted the row takes it off the count, so two removes racing for one answer
+    // lower it once.
+    if (affected !== 0 && answer.question?.id) {
+      await this.questionService.recordAnswerRemoved(answer.question.id);
+    }
 
     await this.eventService.send(AnswerRemovedEvent, {
       answerId: id,

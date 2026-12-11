@@ -26,6 +26,13 @@ describe('AnswerGridItem', () => {
     expect(screen.getByText('Because it terminates at the base case.')).toBeInTheDocument();
   });
 
+  it('renders the answer alone when the question came back null', () => {
+    renderWithProviders(<AnswerGridItem answer={makeAnswer({ question: null })} />);
+
+    expect(screen.getByText('Because it terminates at the base case.')).toBeInTheDocument();
+    expect(screen.queryByText('Why does recursion work?')).not.toBeInTheDocument();
+  });
+
   it('marks an inferred answer with the amber dot and its confidence band', () => {
     renderWithProviders(
       <AnswerGridItem
