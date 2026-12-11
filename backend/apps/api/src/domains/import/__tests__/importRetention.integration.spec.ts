@@ -952,7 +952,7 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       expect(await runStatus(runId)).toBe('failed');
     });
 
-    it('takes a cancelled run with nothing else to release, and counts the media it had stored', async () => {
+    it('takes a cancelled run with nothing else to release and counts the media it had stored', async () => {
       // What a cancel during Store files left behind before a cancel stopped
       // the stage: its photos went into the store, its tree was reclaimed and
       // there is nothing to push. Retention would take it only after the window.
@@ -990,6 +990,58 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       await expect(refusal).rejects.toBeInstanceOf(ConflictException);
       await expect(refusal).rejects.toThrow(/was cancelled and its last stage is still stopping/);
       expect(await runStatus(runId)).toBe('cancelled');
+    });
+
+    it('keeps a cancelled run whose push had started, like any run that pushed', async () => {
+      // Cancelled during the push: some of its rows may already be in memory,
+      // so its history stays until retention takes it.
+      const runId = await seedRun({ stages: ['unpack', 'parse', 'push'] });
+
+      await finish(runId, 0, 'cancelled');
+      await dataSource.query(
+        `UPDATE ci_import.import_stages SET status = 'cancelled', started_at = now() - interval '1 minute'
+          WHERE run_id = $1::uuid AND kind = 'push'`,
+        [runId],
+      );
+
+      const refusal = retention.discardRun({ userId }, runId);
+
+      await expect(refusal).rejects.toBeInstanceOf(ConflictException);
+      await expect(refusal).rejects.toThrow(/has no parse waiting to be pushed/);
+      expect(await counts(runId)).toEqual(FULL);
+      expect(await runStatus(runId)).toBe('cancelled');
+    });
+
+    it('keeps the working files of a cancelled upload run whose push had started', async () => {
+      // The same run with files it never stored. A cancelled upload run is
+      // taken with its working folder only while nothing of it was pushed.
+      const runId = await seedRun({ stages: ['unpack', 'parse', 'push'], classification: 'photo' });
+
+      await finish(runId, 0, 'cancelled');
+      await dataSource.query(
+        `UPDATE ci_import.import_stages SET status = 'cancelled', started_at = now() - interval '1 minute'
+          WHERE run_id = $1::uuid AND kind = 'push'`,
+        [runId],
+      );
+      await dataSource.query(
+        `UPDATE ci_import.staged_sources SET status = 'moved' WHERE run_id = $1::uuid AND origin = 'upload'`,
+        [runId],
+      );
+
+      const dir = scratch.dirFor(userId, runId);
+
+      await mkdir(path.join(dir, 'photos'), { recursive: true });
+      await writeFile(path.join(dir, 'photos', 'one.jpg'), 'not stored yet');
+
+      try {
+        expect(await harness.service.hasUnstoredMedia(runId)).toBe(true);
+        await expect(retention.discardRun({ userId }, runId)).rejects.toBeInstanceOf(ConflictException);
+        expect(await counts(runId)).toEqual(FULL);
+        expect(await runStatus(runId)).toBe('cancelled');
+        expect(await readFile(path.join(dir, 'photos', 'one.jpg'), 'utf8')).toBe('not stored yet');
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     });
 
     it('takes a failed upload run together with the scratch tree the failure left behind', async () => {

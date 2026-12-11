@@ -90,6 +90,12 @@ interface DiscardCandidate extends RetentionCandidate {
    * A failed run that has one stores it by retrying that stage.
    */
   readonly noMediaStage: boolean;
+  /**
+   * A worker claimed the run's push stage at some point, so some of its rows
+   * may be in memory. A cancelled run like that keeps its history like any
+   * other pushed run: the discard's cancelled exceptions do not reach it.
+   */
+  readonly pushStarted: boolean;
 }
 
 /** A claimed discard, and whether it takes the run's scratch tree with it. */
@@ -499,7 +505,8 @@ export class ImportRetentionService {
    *    the reason: retention already collects it. That refusal comes after the
    *    byte guards below, because the sweep does NOT collect a run they hold.
    *    A `cancelled` run is the exception, taken even with nothing to release:
-   *    its owner stopped it and should not have to wait out the window.
+   *    its owner stopped it and should not have to wait out the window. Not
+   *    one whose push had started, which keeps its history like any pushed run.
    *  - **Quiet**, by the stage rows rather than the status cache. A run with a
    *    `running` stage is refused and told to cancel first; deleting a run a
    *    worker still holds would leave that worker writing to rows that no
@@ -719,7 +726,10 @@ export class ImportRetentionService {
                   AND NOT EXISTS (SELECT 1 FROM ci_import.staged_sources s
                                    WHERE s.run_id = r.id AND s.origin <> 'upload') AS "uploadsOnly",
                 NOT EXISTS (SELECT 1 FROM ci_import.import_stages ms
-                             WHERE ms.run_id = r.id AND ms.kind = 'media') AS "noMediaStage"
+                             WHERE ms.run_id = r.id AND ms.kind = 'media') AS "noMediaStage",
+                EXISTS (SELECT 1 FROM ci_import.import_stages ps
+                         WHERE ps.run_id = r.id AND ps.kind = 'push'
+                           AND ps.started_at IS NOT NULL) AS "pushStarted"
            FROM ci_import.import_runs r
           WHERE r.id = $1::uuid`,
         [runId, [...LIVE_STAGE_STATUSES], [...FILE_CLASSIFICATIONS]],
@@ -728,7 +738,8 @@ export class ImportRetentionService {
       if (candidate.finishedAt == null || !candidate.quiet) {
         throw new ConflictException(
           candidate.status === 'cancelled'
-            ? `Import run ${runId} was cancelled and its last stage is still stopping. Try the discard again in a moment.`
+            ? `Import run ${runId} was cancelled and its last stage is still stopping. ` +
+                'Try the discard again once that stage shows as cancelled.'
             : `Import run ${runId} is still working. Cancel it first, then discard what it staged.`,
         );
       }
@@ -744,7 +755,8 @@ export class ImportRetentionService {
       // throwing away, so the discard takes the rows and the tree together.
       // Nothing is left naming bytes that are gone, or holding bytes nothing
       // names. Only while the Sync card offers the run, or once it is
-      // cancelled: a run that was pushed keeps its history like any other.
+      // cancelled before any push started: a run that was pushed keeps its
+      // history like any other, cancelled or not.
       // A cancelled run of uploads is taken this way even with a media stage.
       // A cancel stops Store files before its next file, so the rest of the
       // run's files are unstored. Its owner stopped it to be rid of it. A
@@ -757,7 +769,8 @@ export class ImportRetentionService {
         candidate.unstoredMedia &&
         candidate.uploadsOnly &&
         holdsTree &&
-        (candidate.status === 'cancelled' || (candidate.noMediaStage && candidate.pushable));
+        ((candidate.status === 'cancelled' && !candidate.pushStarted) ||
+          (candidate.noMediaStage && candidate.pushable));
 
       // The byte guards come before the "not pushable" answer, because that
       // answer promises the sweep will collect the run, and the sweep refuses
@@ -815,10 +828,16 @@ export class ImportRetentionService {
       }
 
       // A cancelled run is taken even with nothing else to release. Its owner
-      // stopped it and wants it gone, and the sweep only gets to it once the
+      // stopped it and wants it gone. The sweep only gets to it once the
       // history window has passed. What its media stage stored before the
-      // cancel stays, as for any discard, and the reply counts it.
-      if (!candidate.pushable && !reclaimScratch && candidate.status !== 'cancelled') {
+      // cancel stays, as for any discard. The reply counts it. Not once a push
+      // started: that run's rows may be in memory. It keeps its history like
+      // any other pushed run.
+      if (
+        !candidate.pushable &&
+        !reclaimScratch &&
+        (candidate.status !== 'cancelled' || candidate.pushStarted)
+      ) {
         throw new ConflictException(
           `Import run ${runId} has no parse waiting to be pushed, so there is nothing here for a discard ` +
             'to release. Retention collects this run on its own once it is past the history window.',
