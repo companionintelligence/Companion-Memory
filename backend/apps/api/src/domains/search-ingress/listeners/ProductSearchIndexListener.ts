@@ -22,6 +22,7 @@ import {
   productWeightedTexts,
 } from '@ci/domains/search-ingress/searchTexts';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 import { IndexSkipService } from '../services/IndexSkipService';
 import { VectorService } from '../services/VectorService';
@@ -50,7 +51,7 @@ export class ProductSearchIndexListener {
     this.logger.setContext(ProductSearchIndexListener.name);
   }
 
-  @OnEvent(ProductCreatedEvent, { queue: 'search-index' })
+  @OnEvent(ProductCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexProduct(payload: ProductCreatedPayload | ProductUpdatedPayload) {
     this.logger.log('Adding new product model to search index', {
       productId: payload.productId,
@@ -59,7 +60,7 @@ export class ProductSearchIndexListener {
     await this.upsertProduct(payload);
   }
 
-  @OnEvent(ProductUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(ProductUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateProduct(payload: ProductCreatedPayload | ProductUpdatedPayload) {
     this.logger.log('Updating product model in search index', {
       productId: payload.productId,
@@ -68,7 +69,7 @@ export class ProductSearchIndexListener {
     await this.upsertProduct(payload);
   }
 
-  @OnEvent(ProductRemovedEvent, { queue: 'search-index' })
+  @OnEvent(ProductRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexProduct(payload: ProductDeletedPayload) {
     this.logger.log('Removing product model from search index', {
       productId: payload.productId,

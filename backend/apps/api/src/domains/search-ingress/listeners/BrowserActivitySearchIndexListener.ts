@@ -22,6 +22,8 @@ import { IndexSkipService } from '@ci/domains/search-ingress/services/IndexSkipS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 @Injectable()
 export class BrowserActivitySearchIndexListener {
   constructor(
@@ -35,7 +37,10 @@ export class BrowserActivitySearchIndexListener {
     this.logger.setContext(BrowserActivitySearchIndexListener.name);
   }
 
-  @OnEvent(BrowserActivityCreatedEvent, { queue: 'search-index' })
+  @OnEvent(BrowserActivityCreatedEvent, {
+    queue: SEARCH_INDEX_QUEUE,
+    queueOptions: SEARCH_INDEX_QUEUE_OPTIONS,
+  })
   async indexBrowserActivity(payload: BrowserActivityCreatedPayload | BrowserActivityUpdatedPayload) {
     this.logger.log('Adding new browser activity to search index', {
       browserActivityId: payload.browserActivityId,
@@ -44,7 +49,10 @@ export class BrowserActivitySearchIndexListener {
     await this.upsertBrowserActivity(payload);
   }
 
-  @OnEvent(BrowserActivityUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(BrowserActivityUpdatedEvent, {
+    queue: SEARCH_INDEX_QUEUE,
+    queueOptions: SEARCH_INDEX_QUEUE_OPTIONS,
+  })
   async updateBrowserActivity(payload: BrowserActivityCreatedPayload | BrowserActivityUpdatedPayload) {
     this.logger.log('Updating browser activity in search index', {
       browserActivityId: payload.browserActivityId,
@@ -53,7 +61,10 @@ export class BrowserActivitySearchIndexListener {
     await this.upsertBrowserActivity(payload);
   }
 
-  @OnEvent(BrowserActivityRemovedEvent, { queue: 'search-index' })
+  @OnEvent(BrowserActivityRemovedEvent, {
+    queue: SEARCH_INDEX_QUEUE,
+    queueOptions: SEARCH_INDEX_QUEUE_OPTIONS,
+  })
   async unindexBrowserActivity(payload: BrowserActivityDeletedPayload) {
     this.logger.log('Removing browser activity in search index', {
       browserActivityId: payload.browserActivityId,

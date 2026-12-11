@@ -22,6 +22,8 @@ import { EmbeddingService } from '@ci/domains/search-ingress/services/EmbeddingS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 @Injectable()
 export class EventSearchIndexListener {
   constructor(
@@ -34,7 +36,7 @@ export class EventSearchIndexListener {
     this.logger.setContext(EventSearchIndexListener.name);
   }
 
-  @OnEvent(EventCreatedEvent, { queue: 'search-index' })
+  @OnEvent(EventCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexEvent(payload: EventCreatedPayload | EventUpdatedPayload) {
     this.logger.log('Adding new event to search index', {
       eventId: payload.eventId,
@@ -47,7 +49,7 @@ export class EventSearchIndexListener {
     await this.upsertEvent(payload, { keepExistingEmbedding: true });
   }
 
-  @OnEvent(EventUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(EventUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateEvent(payload: EventCreatedPayload | EventUpdatedPayload) {
     this.logger.log('Updating event in search index', {
       eventId: payload.eventId,
@@ -56,7 +58,7 @@ export class EventSearchIndexListener {
     await this.upsertEvent(payload);
   }
 
-  @OnEvent(EventRemovedEvent, { queue: 'search-index' })
+  @OnEvent(EventRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexEvent(payload: EventDeletedPayload) {
     this.logger.log('Removing event in search index', {
       eventId: payload.eventId,
