@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 import httpx
 from pydantic import Field, field_validator
@@ -272,16 +272,32 @@ def resolve_chat_num_ctx() -> int:
     return parse_num_ctx(os.getenv(NUM_CTX_ENV_VAR)) or CHAT_CONTEXT_TOKENS
 
 
+def _url_port(parsed: ParseResult) -> int:
+    """
+    The URL's port, or its scheme's when it names none: 443 for https, else 80.
+    Mirrors `portFromUrl` in the API's LlmEndpointService.ts. Raises ValueError
+    on a malformed port, as `ParseResult.port` does.
+    """
+    if parsed.port:
+        return parsed.port
+    return 443 if parsed.scheme.lower() == "https" else 80
+
+
 def _ollama_port() -> int:
     host = (os.getenv("OLLAMA_HOST") or "").strip()
-    if host:
-        try:
-            port = urlparse(host if "://" in host else f"http://{host}").port
-        except ValueError:
-            port = None
-        if port:
-            return port
-    return DEFAULT_OLLAMA_PORT
+    if not host:
+        return DEFAULT_OLLAMA_PORT
+    has_scheme = "://" in host
+    try:
+        parsed = urlparse(host if has_scheme else f"http://{host}")
+        port = parsed.port
+        # A URL that names its scheme but no port is on the scheme's port, as
+        # the API reads OLLAMA_HOST. A bare host keeps Ollama's own port.
+        if not port and has_scheme:
+            port = _url_port(parsed)
+    except ValueError:
+        port = None
+    return port or DEFAULT_OLLAMA_PORT
 
 
 def ollama_native_base(llm_api_base: str | None = None) -> str | None:
@@ -299,10 +315,10 @@ def ollama_native_base(llm_api_base: str | None = None) -> str | None:
     base = (llm_api_base if llm_api_base is not None else settings.llm_api_base).strip()
     try:
         parsed = urlparse(base)
-        port = parsed.port
+        if not parsed.scheme or not parsed.netloc:
+            return None
+        port = _url_port(parsed)
     except ValueError:
-        return None
-    if not parsed.scheme or not parsed.netloc:
         return None
     saved = persisted_backend()
     is_ollama = saved == "ollama" if saved is not None else port == _ollama_port()

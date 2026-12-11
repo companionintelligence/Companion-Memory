@@ -380,6 +380,14 @@ def test_ollama_is_recognised_by_its_port_as_the_api_does(monkeypatch):
         == "http://ollama.lan:11500"
     )
 
+    # A URL that names no port is on its scheme's, as the API's portFromUrl reads it.
+    monkeypatch.setenv("OLLAMA_HOST", "https://ollama.example")
+    assert (
+        config.ollama_native_base("https://ollama.example/v1")
+        == "https://ollama.example"
+    )
+    assert config.ollama_native_base("http://ollama.example/v1") is None
+
 
 def test_an_endpoint_saved_in_settings_is_what_it_was_saved_as(monkeypatch):
     monkeypatch.delenv("OLLAMA_HOST", raising=False)
