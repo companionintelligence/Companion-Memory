@@ -226,7 +226,7 @@ export class OllamaController {
     // The key or session that asked is revoked: the turn stops the way Stop stops it, which ends this
     // response with the part that streamed. The worker watches the same credential for as long as the
     // turn runs, open response or not (ChatTurnService.execute); this covers a turn still in the queue.
-    this.watchResponse(res, ownerId, credential, () => this.broker.abort(thread.id));
+    this.watchResponse(res, ownerId, credential, () => this.broker.abort(thread.id, 'revoked'));
   }
 
   @UseGuards(JwtOrApiKeyAuthGuard)
@@ -274,7 +274,7 @@ export class OllamaController {
       throw new NotFoundException();
     }
 
-    this.broker.abort(threadId);
+    this.broker.abort(threadId, 'stopped');
 
     if (isActiveGenerationStatus(thread.generationStatus)) {
       await this.chatTurnService.setGenerationStatus(serviceContext, threadId, 'idle');

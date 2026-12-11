@@ -114,6 +114,83 @@ describe('ChatTurnService.summarizeThread', () => {
     );
   });
 
+  /**
+   * A reply that was stopped can end mid-sentence, and a failed one says nothing about the chat. The title must not
+   * wait on it or lean on it: it comes from what the person asked.
+   */
+  it('names a chat whose reply was cut from what the person asked alone', async () => {
+    const threadService = {
+      findById: jest.fn(async () => ({ id: 'thread-1', name: null })),
+      update: jest.fn(async () => undefined),
+    };
+    const messageService = {
+      findByThreadId: jest.fn(async () => [
+        { role: 'user', content: 'Plan dinner for six on Friday' },
+        { role: 'assistant', content: 'Sure. For six people I would start with a' },
+      ]),
+    };
+    const ollamaService = {
+      resolveModel: jest.fn(async () => ({ model: 'm', enableThinking: false, enableTools: false })),
+      chat: jest.fn(async () => ({ message: { content: 'Friday dinner for six' } })),
+    };
+
+    await buildService({ threadService, messageService, ollamaService }).summarizeThread({
+      ownerId: 'user-1',
+      threadId: 'thread-1',
+      replyCut: true,
+    });
+
+    expect(ollamaService.chat).toHaveBeenCalledWith(
+      expect.anything(),
+      [
+        expect.objectContaining({ role: 'system' }),
+        { role: 'user', content: 'Plan dinner for six on Friday' },
+      ],
+      expect.anything(),
+    );
+    expect(threadService.update).toHaveBeenCalledWith(
+      expect.anything(),
+      'thread-1',
+      expect.objectContaining({ name: 'Friday Dinner For Six' }),
+    );
+  });
+
+  it('keeps the finished exchanges before a cut reply', async () => {
+    const threadService = {
+      findById: jest.fn(async () => ({ id: 'thread-1', name: null })),
+      update: jest.fn(async () => undefined),
+    };
+    const messageService = {
+      findByThreadId: jest.fn(async () => [
+        { role: 'user', content: 'Plan dinner' },
+        { role: 'assistant', content: 'For how many?' },
+        { role: 'user', content: 'Six' },
+        { role: 'assistant', content: 'Then I would start with a' },
+      ]),
+    };
+    const ollamaService = {
+      resolveModel: jest.fn(async () => ({ model: 'm', enableThinking: false, enableTools: false })),
+      chat: jest.fn(async () => ({ message: { content: 'Dinner for six' } })),
+    };
+
+    await buildService({ threadService, messageService, ollamaService }).summarizeThread({
+      ownerId: 'user-1',
+      threadId: 'thread-1',
+      replyCut: true,
+    });
+
+    expect(ollamaService.chat).toHaveBeenCalledWith(
+      expect.anything(),
+      [
+        expect.objectContaining({ role: 'system' }),
+        { role: 'user', content: 'Plan dinner' },
+        { role: 'assistant', content: 'For how many?' },
+        { role: 'user', content: 'Six' },
+      ],
+      expect.anything(),
+    );
+  });
+
   it('still names the thread when history has no stored model id', async () => {
     const threadService = {
       findById: jest.fn(async () => ({ id: 'thread-1', name: null })),

@@ -44,6 +44,8 @@ const h = vi.hoisted(() => ({
   submit: vi.fn(async () => true),
   cancel: vi.fn(),
   deleteThread: vi.fn(),
+  /** `useThreadListService().awaitTitle` — keep reading the list until a chat has its title. */
+  awaitTitle: vi.fn(),
   reset: vi.fn(async () => {}),
   selectedModel: 'llama3' as string | null,
   /** What `useModel` reports about tools; the starters list follows it. */
@@ -163,7 +165,7 @@ vi.mock('@/api', async (importOriginal) => {
 vi.mock('./useThreadListService', () => ({
   useThreadListService: () => [
     { threads: h.threads, loading: false, error: null },
-    { refetch: vi.fn(), delete: h.deleteThread, awaitTitle: vi.fn() },
+    { refetch: vi.fn(), delete: h.deleteThread, awaitTitle: h.awaitTitle },
   ],
 }));
 
@@ -240,6 +242,7 @@ describe('ChatPage', () => {
     h.attach.mockClear();
     h.cancel.mockClear();
     h.deleteThread.mockClear();
+    h.awaitTitle.mockClear();
     h.refetchModels.mockClear();
     h.desktopAppClosed = false;
     h.refetchDesktopApp.mockClear();
@@ -322,6 +325,22 @@ describe('ChatPage', () => {
     fireEvent.click(screen.getByText('Stop'));
 
     expect(h.stop).toHaveBeenCalled();
+  });
+
+  /**
+   * The server names a new chat once its stopped first reply ends. A reply stopped before any of its text arrived
+   * never reports a finished response, so the list stopped reading once the chat went idle and kept the "Chat ·
+   * <time>" name until a manual refresh.
+   */
+  it('Stop keeps reading the list until a new chat has its title', () => {
+    renderWithProviders(<ChatPage />, { route: '/memory/chat', path: '/memory/chat/:id?' });
+    // The first reply creates the thread; the page records it without a router navigation.
+    act(() => h.requesterOpts?.onNewThread?.('t-new'));
+
+    fireEvent.click(screen.getByText('Stop'));
+
+    expect(h.stop).toHaveBeenCalled();
+    expect(h.awaitTitle).toHaveBeenCalledWith('t-new');
   });
 
   it('cancels generation when a thread is deleted', () => {
