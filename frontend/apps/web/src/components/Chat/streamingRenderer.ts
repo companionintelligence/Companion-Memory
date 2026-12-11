@@ -75,7 +75,7 @@ function linkTarget(value: string): { href: string; offOrigin: boolean } | null 
  * URL transform applies, and a streamed `javascript:` link stayed clickable
  * until the thread reloaded. On the phone apps, which load the bundle with no
  * CSP, tapping it ran script with the app's plugins in reach. A refused target
- * leaves the anchor without an `href`, so it reads as plain text.
+ * turns the anchor into a plain `<span>` holding its text.
  */
 export function streamingMarkdownRenderer(root: HTMLElement): smd.Default_Renderer {
   const renderer = smd.default_renderer(root);
@@ -87,13 +87,24 @@ export function streamingMarkdownRenderer(root: HTMLElement): smd.Default_Render
         const anchor = data.nodes[data.index];
         const target = linkTarget(value);
 
-        if (target) {
-          anchor.setAttribute('href', target.href);
+        if (!target) {
+          // Plain text, as `Markdown` renders the same reply once it is
+          // stored. An anchor with no `href` goes nowhere, but the chat's
+          // prose styles still underline it as a link.
+          const text = document.createElement('span');
 
-          if (target.offOrigin) {
-            anchor.setAttribute('target', '_blank');
-            anchor.setAttribute('rel', 'noopener noreferrer');
-          }
+          text.append(...anchor.childNodes);
+          anchor.replaceWith(text);
+          data.nodes[data.index] = text;
+
+          return;
+        }
+
+        anchor.setAttribute('href', target.href);
+
+        if (target.offOrigin) {
+          anchor.setAttribute('target', '_blank');
+          anchor.setAttribute('rel', 'noopener noreferrer');
         }
 
         return;
@@ -134,4 +145,138 @@ export function streamingMarkdownRenderer(root: HTMLElement): smd.Default_Render
       data.nodes[data.index] = link;
     },
   };
+}
+
+/** A letter or digit: what CommonMark counts as the inside of a word. */
+const WORD_CHARACTER = /^[\p{L}\p{N}]$/u;
+
+const UNDERSCORE_RUN = /^_+$/;
+
+/** A run of underscores, a `)` or any stretch without either. */
+const WRITE_PIECES = /_+|\)|[^_)]+/g;
+
+/** Where `streaming-markdown` reads a `_` as the start or end of emphasis. */
+const INLINE_TEXT = new Set<number>([
+  smd.Token.Paragraph,
+  smd.Token.Heading_1,
+  smd.Token.Heading_2,
+  smd.Token.Heading_3,
+  smd.Token.Heading_4,
+  smd.Token.Heading_5,
+  smd.Token.Heading_6,
+  smd.Token.Italic_Ast,
+  smd.Token.Italic_Und,
+  smd.Token.Strong_Ast,
+  smd.Token.Strong_Und,
+  smd.Token.Strike,
+  smd.Token.Link,
+  smd.Token.List_Item,
+  smd.Token.Table_Cell,
+]);
+
+const UNDERSCORE_EMPHASIS = new Set<number>([smd.Token.Italic_Und, smd.Token.Strong_Und]);
+
+interface WriteState {
+  /** The last character written. */
+  last: string;
+  /** The character before the run of underscores the parser is holding, if any. */
+  beforeRun: string;
+}
+
+const writeStates = new WeakMap<smd.Parser, WriteState>();
+
+/**
+ * `smd.parser_write`, with two CommonMark rules the parser does not follow, so
+ * a streamed reply reads the way `Markdown` renders it once it is stored.
+ *
+ * A `_` inside a word is a plain character. The parser opens emphasis at any
+ * `_` followed by a non-space, so `[IMG_2018.jpg](/content/…)` came out as
+ * "IMG" and an italic "2018.jpg](/content/…)", with the link markup on screen
+ * and nothing to click. CommonMark lets a run of `_` open emphasis only when a
+ * letter or digit does not come right before it and close emphasis only when
+ * one does not come right after it. The parser holds a run of `_` until the
+ * character after it shows what it starts. So the run is checked there, before
+ * that character goes in. When it can do neither it is written as text.
+ *
+ * A link target may hold balanced parentheses. The parser ends the target at
+ * its first `)`, so `[a](javascript:alert(1))` left a stray ")" after the
+ * link text and `(https://en.wikipedia.org/wiki/Mercury_(planet))` lost the
+ * end of its address. A `)` that closes a `(` inside the target is added to it.
+ *
+ * Both look at the parser's own fields, the ones its type declares: `pending`
+ * holds the characters it has not decided on yet and `token` is the innermost
+ * element it is writing into.
+ */
+export function writeStreamingMarkdown(parser: smd.Parser, chunk: string): void {
+  let state = writeStates.get(parser);
+
+  if (!state) {
+    state = { last: '', beforeRun: '' };
+    writeStates.set(parser, state);
+  }
+
+  for (const [piece] of chunk.matchAll(WRITE_PIECES)) {
+    const first = piece[0];
+
+    if (first === '_') {
+      if (state.last !== '_') {
+        state.beforeRun = state.last;
+      }
+    } else {
+      settleUnderscores(parser, state.beforeRun, first);
+    }
+
+    if (first === ')' && closesParenthesisInTarget(parser)) {
+      parser.pending += ')';
+    } else {
+      smd.parser_write(parser, piece);
+    }
+
+    state.last = Array.from(piece).at(-1) ?? '';
+  }
+}
+
+/**
+ * Write out a held run of `_` as text when it can neither open emphasis (a
+ * letter or digit before it) nor close the `_` emphasis it is in (a letter or
+ * digit after it too).
+ */
+function settleUnderscores(parser: smd.Parser, before: string, next: string): void {
+  if (
+    !UNDERSCORE_RUN.test(parser.pending) ||
+    !INLINE_TEXT.has(parser.token) ||
+    !WORD_CHARACTER.test(before)
+  ) {
+    return;
+  }
+
+  if (UNDERSCORE_EMPHASIS.has(parser.token) && !WORD_CHARACTER.test(next)) {
+    return;
+  }
+
+  parser.text += parser.pending;
+  parser.pending = '';
+}
+
+/** Is the parser inside a link or image target with a `(` still open? */
+function closesParenthesisInTarget(parser: smd.Parser): boolean {
+  if (parser.token !== smd.Token.Link && parser.token !== smd.Token.Image) {
+    return false;
+  }
+
+  if (!parser.pending.startsWith('](')) {
+    return false;
+  }
+
+  let depth = 0;
+
+  for (const char of parser.pending.slice(2)) {
+    if (char === '(') {
+      depth += 1;
+    } else if (char === ')') {
+      depth -= 1;
+    }
+  }
+
+  return depth > 0;
 }

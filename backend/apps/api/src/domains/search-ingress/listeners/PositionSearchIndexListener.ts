@@ -16,6 +16,7 @@ import {
   type PositionUpdatedPayload,
 } from '@ci/domains/position/events';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 import { IndexSkipService } from '../services/IndexSkipService';
 import { VectorService } from '../services/VectorService';
@@ -88,17 +89,17 @@ export class PositionSearchIndexListener {
     this.logger.setContext(PositionSearchIndexListener.name);
   }
 
-  @OnEvent(PositionCreatedEvent, { queue: 'search-index' })
+  @OnEvent(PositionCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexPosition(payload: PositionCreatedPayload | PositionUpdatedPayload) {
     await this.upsertPosition(payload);
   }
 
-  @OnEvent(PositionUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(PositionUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updatePosition(payload: PositionCreatedPayload | PositionUpdatedPayload) {
     await this.upsertPosition(payload);
   }
 
-  @OnEvent(PositionRemovedEvent, { queue: 'search-index' })
+  @OnEvent(PositionRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexPosition(payload: PositionDeletedPayload) {
     const context = { userId: SYSTEM_USER } satisfies ServiceContext;
     await this.embeddingService.remove(context, { entityType: 'position', entityId: payload.positionId });

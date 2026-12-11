@@ -20,6 +20,7 @@ describe('JwtStrategy', () => {
   const USER = { id: 'user-1', name: 'Test User' };
 
   let userService: { findById: jest.Mock };
+  let authService: { isSessionLive: jest.Mock };
   let strategy: JwtStrategy;
   let setSpy: jest.SpyInstance;
 
@@ -29,7 +30,8 @@ describe('JwtStrategy', () => {
     setSpy = jest.spyOn(ContextService, 'set').mockImplementation(() => undefined as never);
     userService = { findById: jest.fn() };
     userService.findById.mockResolvedValue(USER);
-    strategy = new JwtStrategy(userService as never);
+    authService = { isSessionLive: jest.fn().mockResolvedValue(true) };
+    strategy = new JwtStrategy(userService as never, authService as never);
   });
 
   afterEach(() => {
@@ -92,6 +94,28 @@ describe('JwtStrategy', () => {
     expect(await strategy.validate(req, { sub: USER.id, issuedAtMs: 1_001 })).toEqual(resetUser);
     expect(setSpy).toHaveBeenCalledWith({ userId: USER.id });
   });
+
+  it('accepts a token whose session is still signed in', async () => {
+    expect(await strategy.validate(req, { sub: USER.id, sid: 'session-1' })).toEqual(USER);
+    expect(authService.isSessionLive).toHaveBeenCalledWith(USER.id, 'session-1');
+  });
+
+  it('refuses a token whose session was signed out', async () => {
+    authService.isSessionLive.mockResolvedValue(false);
+
+    expect(await strategy.validate(req, { sub: USER.id, sid: 'session-1' })).toBeNull();
+    expect(setSpy).not.toHaveBeenCalled();
+  });
+
+  it('asks about no session for a token minted without one', async () => {
+    expect(await strategy.validate(req, { sub: USER.id })).toEqual(USER);
+    expect(authService.isSessionLive).not.toHaveBeenCalled();
+  });
+
+  it.each([[''], [42]])('refuses a token whose session id is not one (%p)', async (sid) => {
+    expect(await strategy.validate(req, { sub: USER.id, sid } as never)).toBeNull();
+    expect(authService.isSessionLive).not.toHaveBeenCalled();
+  });
 });
 
 /**
@@ -111,7 +135,7 @@ describe('JwtStrategy and tokens minted for a purpose', () => {
   beforeEach(() => {
     jest.spyOn(ContextService, 'set').mockImplementation(() => undefined as never);
     userService = { findById: jest.fn().mockResolvedValue(USER) };
-    strategy = new JwtStrategy(userService as never);
+    strategy = new JwtStrategy(userService as never, { isSessionLive: jest.fn() } as never);
   });
 
   afterEach(() => {

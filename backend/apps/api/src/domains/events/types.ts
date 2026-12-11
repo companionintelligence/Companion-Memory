@@ -100,6 +100,12 @@ export type QueueOptions = {
   retryDelay?: number;
 
   /**
+   * The longest wait between two retries, in seconds. The backoff doubles the
+   * wait each time, so without a cap a long retry limit ends in waits of hours.
+   */
+  retryDelayMax?: number;
+
+  /**
    * In-process worker slots for THIS queue, overriding the global
    * `queues.perQueueConcurrency` downward. For queues whose jobs are heavy
    * in-process work — parsing a 40GB archive shares the event loop and the

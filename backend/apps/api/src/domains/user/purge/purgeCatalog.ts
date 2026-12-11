@@ -90,6 +90,17 @@ const USER_REF_CONVENTION_SQL = `
   ORDER BY 1, 2, 3
 `;
 
+/**
+ * Every foreign key between application tables, multi-column ones included.
+ *
+ * A multi-column key comes back as its first column pair, marked `composite`.
+ * They have to be read: `ci.events`, `ci.content`, `ci.communications` and
+ * `ci.objects` cascade from their `ci.entities` base row on `(id, entity_type)`,
+ * and a plan that could not see those keys deleted the account's entities first.
+ * The cascade into `ci.events` then met `hbpe.l1_event_cluster`, whose rows the
+ * plan had not reached yet, and the purge stopped on
+ * `l1_event_cluster_event_id_fkey`.
+ */
 const FK_EDGE_SQL = `
   SELECT con.conname                AS constraint_name,
          child_ns.nspname           AS child_schema,
@@ -98,7 +109,8 @@ const FK_EDGE_SQL = `
          parent_ns.nspname          AS parent_schema,
          parent.relname             AS parent_table,
          parent_att.attname         AS parent_column,
-         con.confdeltype            AS delete_action
+         con.confdeltype            AS delete_action,
+         cardinality(con.conkey) > 1 AS composite
   FROM pg_constraint con
   JOIN pg_class child           ON child.oid = con.conrelid
   JOIN pg_namespace child_ns    ON child_ns.oid = child.relnamespace
@@ -107,7 +119,6 @@ const FK_EDGE_SQL = `
   JOIN pg_attribute child_att   ON child_att.attrelid = con.conrelid AND child_att.attnum = con.conkey[1]
   JOIN pg_attribute parent_att  ON parent_att.attrelid = con.confrelid AND parent_att.attnum = con.confkey[1]
   WHERE con.contype = 'f'
-    AND cardinality(con.conkey) = 1
     AND child_ns.nspname NOT LIKE ALL ($1::text[])
     AND parent_ns.nspname NOT LIKE ALL ($1::text[])
   ORDER BY con.conname
@@ -215,6 +226,7 @@ async function readCatalogFkEdges(executor: SqlExecutor): Promise<FkEdge[]> {
     parent_table: string;
     parent_column: string;
     delete_action: string;
+    composite: boolean;
   }>;
 
   return rows.map((row) => ({
@@ -226,6 +238,7 @@ async function readCatalogFkEdges(executor: SqlExecutor): Promise<FkEdge[]> {
     parentTable: row.parent_table,
     parentColumn: row.parent_column,
     deleteAction: row.delete_action as FkDeleteAction,
+    ...(row.composite === true ? { composite: true } : {}),
   }));
 }
 

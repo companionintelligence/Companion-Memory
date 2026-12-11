@@ -78,6 +78,14 @@ const PROVENANCE_COLUMN = /^(created|updated|changed|modified|issued)_by(_user_i
  *   remove a row owned by a different account. If a cross-account reference does
  *   block a delete, Postgres raises and the job stops with the constraint name —
  *   deliberately louder than deleting someone else's row.
+ * - The order follows multi-column keys too. `ci.events`, `ci.content`,
+ *   `ci.communications` and `ci.objects` cascade from their `ci.entities` base
+ *   row on `(id, entity_type)`. While the plan could not see those keys it
+ *   deleted the entities first, and the cascade into `ci.events` met
+ *   `hbpe.l1_event_cluster` rows the plan had not reached yet: the purge stopped
+ *   on `l1_event_cluster_event_id_fkey` with part of the account gone. A
+ *   multi-column key never scopes a statement; one that would have to makes the
+ *   plan refuse to run (step 2b).
  */
 export function buildPurgePlan(input: {
   userColumns: UserRefColumn[];
@@ -172,6 +180,9 @@ export function buildPurgePlan(input: {
     const blocking = edges.filter(
       (edge) =>
         (edge.deleteAction === 'a' || edge.deleteAction === 'r') &&
+        // A scope names one column; a multi-column key cannot be followed with
+        // it (step 2b refuses the plan if one would have to be).
+        !edge.composite &&
         edge.parentSchema === current.target.schema &&
         edge.parentTable === current.target.table &&
         // Self-references are flattened by a null step instead (step 3).
@@ -211,6 +222,31 @@ export function buildPurgePlan(input: {
     }
   }
 
+  // ── 2b. Refuse a multi-column blocking key the steps below cannot handle ──
+  //
+  // Ordering handles one between two tables the plan deletes anyway. Any other
+  // (into a purged table from one the plan leaves, from ci.users, or from the
+  // table itself) would need a scoped delete or null step on several columns,
+  // which the plan does not build. None exists today; the four multi-column keys
+  // are the CASCADE ones of the CTI detail tables.
+  const deletedTableKeys = new Set(deleteTargets.map((target) => tableKey(target.target)));
+
+  for (const edge of edges) {
+    const child = tableKey({ schema: edge.childSchema, table: edge.childTable });
+    const parent = tableKey({ schema: edge.parentSchema, table: edge.parentTable });
+
+    if (
+      edge.composite &&
+      (edge.deleteAction === 'a' || edge.deleteAction === 'r') &&
+      deletedTableKeys.has(parent) &&
+      (child === parent || child === usersKey || !deletedTableKeys.has(child))
+    ) {
+      warnings.push(
+        `${child} blocks ${parent} through the multi-column key ${edge.constraintName}, which the purge cannot scope a delete by.`,
+      );
+    }
+  }
+
   // ── 3. Break references we must not follow, before anything is deleted ──
 
   const nullSteps: PurgeStep[] = [];
@@ -225,6 +261,7 @@ export function buildPurgePlan(input: {
     const selfEdges = edges.filter(
       (edge) =>
         (edge.deleteAction === 'a' || edge.deleteAction === 'r') &&
+        !edge.composite &&
         edge.childSchema === target.target.schema &&
         edge.childTable === target.target.table &&
         edge.parentSchema === target.target.schema &&
@@ -257,7 +294,7 @@ export function buildPurgePlan(input: {
   // Nulling it is what `ON DELETE SET NULL` would do; the other account keeps
   // its row and loses only a pointer to data that is no longer there.
   for (const edge of edges) {
-    if (edge.deleteAction !== 'a' && edge.deleteAction !== 'r') {
+    if ((edge.deleteAction !== 'a' && edge.deleteAction !== 'r') || edge.composite) {
       continue;
     }
 

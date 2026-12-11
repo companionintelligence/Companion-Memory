@@ -28,6 +28,8 @@ import { EmbeddingService } from '@ci/domains/search-ingress/services/EmbeddingS
 import { VectorService } from '@ci/domains/search-ingress/services/VectorService';
 import { type WeightedText } from '@ci/domains/search-ingress/types';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
+
 /**
  * The parts of an owned unit's index text that do NOT live on `ci.objects`:
  * the identifiers it claims and the catalog model it is an instance of. The
@@ -67,7 +69,7 @@ export class ItemSearchIndexListener {
     this.logger.setContext(ItemSearchIndexListener.name);
   }
 
-  @OnEvent(ItemCreatedEvent, { queue: 'search-index' })
+  @OnEvent(ItemCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexItem(payload: ItemCreatedPayload | ItemUpdatedPayload) {
     this.logger.log('Adding new item to search index', {
       itemId: payload.itemId,
@@ -76,7 +78,7 @@ export class ItemSearchIndexListener {
     await this.upsertItem(payload);
   }
 
-  @OnEvent(ItemUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(ItemUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateItem(payload: ItemCreatedPayload | ItemUpdatedPayload) {
     this.logger.log('Updating item in search index', {
       itemId: payload.itemId,
@@ -85,7 +87,7 @@ export class ItemSearchIndexListener {
     await this.upsertItem(payload);
   }
 
-  @OnEvent(ItemRemovedEvent, { queue: 'search-index' })
+  @OnEvent(ItemRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexItem(payload: ItemDeletedPayload) {
     this.logger.log('Removing item in search index', {
       itemId: payload.itemId,

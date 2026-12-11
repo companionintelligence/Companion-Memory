@@ -395,7 +395,17 @@ export function AsksPage() {
     // omits somebody is a picker that quietly says "you have no relationship
     // with them", which on this page is a claim, not a loading state.
     if (inbox.error || outbox.error || grants.error) {
-      content = <LoadFailure what="the people you can ask" onRetry={refetchAll} />;
+      // Retries every read this tab is built from. `refetchAll` is the
+      // after-a-decision refresh and never re-reads the outbox, so a failed
+      // outbox read used to keep this card up until the page was reloaded.
+      const retry = () => {
+        void inbox.refetch();
+        void outbox.refetch();
+        void grants.refetch();
+        void peers.refetch();
+      };
+
+      content = <LoadFailure what="the people you can ask" onRetry={retry} />;
     } else if (inbox.loading || outbox.loading || grants.loading || peers.loading) {
       content = <LoadingPage />;
     } else {
@@ -571,7 +581,11 @@ export function AsksPage() {
   } else if (tab === 'peers') {
     if (peers.error) {
       content = <LoadFailure what="the people you are linked to" onRetry={() => void peers.refetch()} />;
-    } else if (peers.loading) {
+    } else if (peers.loading && peers.data === undefined) {
+      // Only the FIRST load swaps the tab for a loading page. A new key and an
+      // accepted invite both re-read the links, and Apollo 4 reports a refetch
+      // as `loading` too: swapping on that unmounted the cards the moment they
+      // had their result, so the safety code and "Told 1 of 2" never showed.
       content = <LoadingPage />;
     } else {
       content = (

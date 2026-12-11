@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enterNativeShell } from '@/test/nativeShell';
 
 import type { Thread } from './types';
-import { useThreadListService } from './useThreadListService';
+import { TITLE_POLL_MS, TITLE_WAIT_MS, useThreadListService } from './useThreadListService';
 
 const h = vi.hoisted(() => ({
   auth: {
@@ -153,5 +153,91 @@ describe('useThreadListService', () => {
     await waitFor(() => expect(result.current[0].threads).toHaveLength(1));
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
     expect((init?.headers as Record<string, string> | undefined)?.Authorization).toBeUndefined();
+  });
+
+  describe('awaitTitle', () => {
+    const named = (name: string | null) =>
+      ({ id: 't1', name, generationStatus: 'idle' }) as unknown as Thread;
+
+    beforeEach(() => {
+      // Intervals and the clock only: the fetch promises still settle on their own.
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Let time pass one poll at a time, with every read landing and rendering before the next. */
+    async function advanceInSteps(ms: number) {
+      for (let passed = 0; passed < ms; passed += TITLE_POLL_MS) {
+        await act(() => vi.advanceTimersByTimeAsync(TITLE_POLL_MS));
+      }
+    }
+
+    /** Render the hook and let its first read of the list land. */
+    async function renderLoaded() {
+      const view = renderHook(() => useThreadListService());
+
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      return view;
+    }
+
+    it('shows a title that is written well after the reply ended', async () => {
+      // Seen live: the reply ended and the title was written 10 seconds later. The page read the list when the
+      // reply ended and once 5 seconds after, so the row kept "Chat · <time>" until a manual refresh.
+      let titleAt = Infinity;
+      setFetch(() => ok([named(Date.now() >= titleAt ? 'Five Words Plus Or Minus A' : null)]));
+      const { result } = await renderLoaded();
+
+      titleAt = Date.now() + 10_000;
+      await act(async () => {
+        result.current[1].awaitTitle('t1');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(result.current[0].threads[0]?.name).toBeNull();
+
+      await advanceInSteps(12_000);
+
+      expect(result.current[0].threads[0]?.name).toBe('Five Words Plus Or Minus A');
+    });
+
+    it('stops reading the list once the chat has its title', async () => {
+      let titled = false;
+      const fetchMock = setFetch(() => ok([named(titled ? 'Hello' : null)]));
+      const { result } = await renderLoaded();
+
+      await act(async () => {
+        result.current[1].awaitTitle('t1');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      titled = true;
+      await act(() => vi.advanceTimersByTimeAsync(TITLE_POLL_MS));
+      expect(result.current[0].threads[0]?.name).toBe('Hello');
+
+      const reads = fetchMock.mock.calls.length;
+      await advanceInSteps(TITLE_POLL_MS * 10);
+
+      expect(fetchMock.mock.calls.length).toBe(reads);
+    });
+
+    it('gives up when no title comes, as for a reply that was stopped', async () => {
+      const fetchMock = setFetch(() => ok([named(null)]));
+      const { result } = await renderLoaded();
+
+      await act(async () => {
+        result.current[1].awaitTitle('t1');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await advanceInSteps(TITLE_WAIT_MS + TITLE_POLL_MS);
+
+      const reads = fetchMock.mock.calls.length;
+      expect(reads).toBeGreaterThan(TITLE_WAIT_MS / TITLE_POLL_MS - 2);
+
+      await advanceInSteps(TITLE_WAIT_MS);
+
+      expect(fetchMock.mock.calls.length).toBe(reads);
+    });
   });
 });
