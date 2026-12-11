@@ -497,6 +497,10 @@ export class ChatTurnService {
     } finally {
       stopWatching();
 
+      // Read once, as the turn ends. A Stop that lands later, while the turn is stored, does not make a reply that
+      // finished streaming count as cut.
+      const abortedAtEnd = signal.aborted;
+
       // The empty-turn guarantee. `latestText` is every TEXT chunk the model
       // streamed; when it is blank and the turn neither failed nor was
       // stopped, whatever happened above produced nothing a person can read.
@@ -553,17 +557,21 @@ export class ChatTurnService {
       // failed (a model that never answered), used to leave the chat on its
       // "Chat · <time>" name for good. Only a turn whose key or session was
       // revoked, or whose chat was deleted, gets nothing more.
-      if (!thread.name?.trim() && titlesAfter(this.broker.stopReason(signal))) {
-        await this.queueTitle(payload, replyCut || signal.aborted || failed);
-      }
+      const titled = !thread.name?.trim() && titlesAfter(this.broker.stopReason(signal));
 
+      // Before the title is queued: the thread may be idle already (Stop sets it), and a turn asked for now must get
+      // a session of its own, not this one, which is done.
       this.broker.complete(payload.threadId);
+
+      if (titled) {
+        await this.queueTitle(payload, replyCut || abortedAtEnd || failed);
+      }
     }
   }
 
   /**
-   * Queue the job that names a new chat. A failure to queue is logged, not thrown: the turn is stored by now, and a
-   * failed turn must rethrow its own error, not this one.
+   * Queue the job that names a new chat. A failure to queue is logged, not thrown: the turn is stored by now. A failed
+   * turn must rethrow its own error, not this one.
    *
    * `replyCut`: the reply was stopped, failed, cut off or replaced by the fallback, so the title is drawn from what
    * the person asked alone (see {@link summarizeThread}).
@@ -614,7 +622,7 @@ export class ChatTurnService {
     }
 
     const messages = await this.messageService.findByThreadId(context, thread.id);
-    // A reply that was stopped or cut off can end mid-sentence, and one that failed says nothing about the chat.
+    // A reply that was stopped or cut off can end mid-sentence. One that failed says nothing about the chat.
     // Its title comes from what the person asked: the messages up to their last one.
     const named = payload.replyCut ? throughLastPrompt(messages) : messages;
     const excerpts: OllamaMessage[] = named

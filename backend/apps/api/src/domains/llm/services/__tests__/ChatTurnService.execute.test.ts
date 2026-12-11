@@ -858,6 +858,41 @@ describe('ChatTurnService.execute names a new chat however its first turn ended'
     expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
   });
 
+  it('names a chat from the whole exchange when Stop lands while the finished reply is stored', async () => {
+    const { service, broker, chatStream, eventService, messageService } = build();
+    chatStream.mockImplementation(async () =>
+      streamFrom([{ message: { content: 'All of it' } }], [{ role: 'assistant', content: 'All of it' }]),
+    );
+    // The write that stores the turn carries `canceled`; the ones made while the reply streams do not.
+    messageService.update.mockImplementation(async (_context: unknown, _id: string, data: object) => {
+      if ('canceled' in data) {
+        broker.abort(payload.threadId, 'stopped');
+      }
+
+      return {};
+    });
+
+    await service.execute(payload);
+
+    expect(eventService.send.mock.calls).toEqual([titleJob()]);
+  });
+
+  it('lets a turn asked for while the title is queued have a session of its own', async () => {
+    const { service, broker, chatStream, eventService } = build();
+    chatStream.mockImplementation(stoppedPartWay(broker, 'stopped'));
+    // Stop set the thread idle, so the person can ask again before this turn is done.
+    let next: AbortSignal | undefined;
+    eventService.send.mockImplementation(async () => {
+      next = broker.signal(payload.threadId);
+
+      return ['title-job'];
+    });
+
+    await service.execute(payload);
+
+    expect(next?.aborted).toBe(false);
+  });
+
   it('names a chat stopped while its turn waited in the queue', async () => {
     const { service, broker, chatStream, eventService } = build();
     broker.ensure(payload.threadId);
