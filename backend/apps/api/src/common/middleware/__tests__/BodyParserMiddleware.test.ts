@@ -20,6 +20,13 @@ const features = {
   isFeatureEnabled: jest.fn(async (name: string) => switches[name] === true),
 } as unknown as FeatureService;
 
+// Every switch starts off, so no test reads one an earlier test turned on.
+afterEach(() => {
+  for (const name of Object.keys(switches)) {
+    switches[name] = false;
+  }
+});
+
 function requestFor(url: string, contentType: string): Request {
   return {
     originalUrl: url,

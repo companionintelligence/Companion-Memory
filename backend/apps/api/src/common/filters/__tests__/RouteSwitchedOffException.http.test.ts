@@ -128,8 +128,16 @@ describe('a route whose feature switch is off', () => {
       })
       .compile();
 
-    // As main.ts: BodyParserMiddleware is the only body parser.
+    // As main.ts: BodyParserMiddleware is the only body parser, and CORS answers every preflight
+    // before Nest routes it.
     app = moduleRef.createNestApplication({ bodyParser: false });
+    app.enableCors({
+      origin: ['http://localhost'],
+      credentials: true,
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key'],
+      exposedHeaders: ['X-Thread-Id'],
+      methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    });
     await app.init();
   });
 
@@ -146,6 +154,11 @@ describe('a route whose feature switch is off', () => {
     const [missing, switchedOff] = logger.warn.mock.calls.map(([error]) => error as Error);
 
     expect(switchedOff.stack).toBe(missing.stack?.replace('/nothing/did', '/didcomm/did'));
+  });
+
+  it('leaves every preflight to CORS, which answers it before a route is chosen', async () => {
+    expect((await ask(app, 'options', `/solid/profile/${USER_ID}`, 'no')).status).toBe(204);
+    expect((await ask(app, 'options', '/nothing/here', 'no')).status).toBe(204);
   });
 
   it('leaves an address with no route to Nest, which answers it in its own words', async () => {
