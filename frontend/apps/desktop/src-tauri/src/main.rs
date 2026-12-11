@@ -416,7 +416,7 @@ fn main() {
         // Without its click handler. That script turned every `target="_blank"` click into a
         // `plugin:opener|open_url` call, which the Memory page is deliberately not granted
         // (capabilities/oidc-remote-deep-link.json), so the click was cancelled and went nowhere.
-        // Those clicks now reach the windows' new-window handler (build_window).
+        // Those clicks now reach the windows' new-window handler (window_builder).
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_deep_link::init())
         // OS keychain for the web app's device key (`secure_set` / `secure_remove`, granted to
@@ -816,7 +816,7 @@ fn launcher_outcome(
 /// leaves it to this), with a handler for links that ask for a new window. Called
 /// first thing in `setup`, which is where Tauri would have made it.
 fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
-    build_window(app, &main_window_config(app))?;
+    window_builder(app, &main_window_config(app))?.build()?;
 
     Ok(())
 }
@@ -831,21 +831,19 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
         .expect("tauri.conf.json describes the main window")
 }
 
-/// Builds a window from `config` with the handler for links that ask for a new
+/// A builder for a window from `config` with the handler for links that ask for a new
 /// window ([`open_new_window`]). Only a builder takes one. The main window and every
 /// Memory window get it, so a link in a Memory window is routed the same way.
-fn build_window(
-    app: &tauri::AppHandle,
+fn window_builder<'a>(
+    app: &'a tauri::AppHandle,
     config: &tauri::utils::config::WindowConfig,
-) -> tauri::Result<tauri::WebviewWindow> {
+) -> tauri::Result<tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>> {
     let handle = app.clone();
 
-    tauri::WebviewWindowBuilder::from_config(app, config)?
-        .on_new_window(move |url, _features| {
-            open_new_window(&handle, &url);
-            tauri::webview::NewWindowResponse::Deny
-        })
-        .build()
+    Ok(tauri::WebviewWindowBuilder::from_config(app, config)?.on_new_window(move |url, _features| {
+        open_new_window(&handle, &url);
+        tauri::webview::NewWindowResponse::Deny
+    }))
 }
 
 /// Where a link that asks for a new window goes.
@@ -938,14 +936,60 @@ fn open_memory_window(app: &tauri::AppHandle, url: &tauri::Url) {
         url.clone(),
     );
     let label = redacted_url_log_label(url.as_str());
+    let handle = app.clone();
+    let built = window_builder(app, &config).and_then(|builder| {
+        builder
+            .on_download(move |webview, event| memory_window_download(&handle, &webview, event))
+            .build()
+    });
 
-    match build_window(app, &config) {
+    match built {
         Ok(_) => stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window in Memory {label}")),
         Err(e) => {
             stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED new window in Memory {label}: {e}"));
             open_new_window_outside(app, url.as_str());
         }
     }
+}
+
+/// A Memory window opened on a file Memory sends as a download (a CSV, say) never shows
+/// a page: WebView2 saves the file and the window stays blank. So a download in a window
+/// that hasn't shown a page is cancelled, its address goes to the browser (where every
+/// file went before Memory windows) and the blank window closes. A download from a page
+/// the window shows goes ahead. With this handler WebView2 shows no download bar, so the
+/// file lands in the Downloads folder without one.
+///
+/// Runs on the main thread inside WebView2's callback, so the window is closed from
+/// another thread, after the callback has returned.
+fn memory_window_download(
+    app: &tauri::AppHandle,
+    webview: &tauri::Webview,
+    event: tauri::webview::DownloadEvent<'_>,
+) -> bool {
+    let tauri::webview::DownloadEvent::Requested { url, .. } = event else {
+        return true;
+    };
+    if showed_a_page(webview.url().ok().as_ref()) {
+        return true;
+    }
+
+    if let Some(paths) = app.try_state::<StackPathsState>().map(|state| state.0.clone()) {
+        let label = redacted_url_log_label(url.as_str());
+        stack_manager::append_desktop_log(&paths, "open-url", &format!("download in a new Memory window, sent to the browser {label}"));
+    }
+    open_new_window_outside(app, url.as_str());
+    let window = webview.window();
+    std::thread::spawn(move || {
+        let _ = window.close();
+    });
+
+    false
+}
+
+/// Whether a window whose address is `shown` has shown a page. A new window starts on
+/// about:blank and stays there when what it was sent to turns out to be a download.
+fn showed_a_page(shown: Option<&tauri::Url>) -> bool {
+    shown.is_some_and(|url| url.scheme() != "about")
 }
 
 /// An address [`open_new_window`] sends to the default browser, the way the sign-in
@@ -1380,6 +1424,19 @@ mod tests {
 
         assert_eq!(new_window_target(&page, &memory), NewWindowTarget::Memory);
         assert_eq!(memory.port(), Some(stack_manager::GATEWAY_PORT));
+    }
+
+    /// A Memory window still on about:blank was sent to a download (a CSV's Open), so
+    /// the download goes to the browser and the window closes. One showing a page keeps
+    /// its downloads.
+    #[test]
+    fn only_a_window_left_blank_hands_its_download_to_the_browser() {
+        assert!(!showed_a_page(Some(&url("about:blank"))));
+        assert!(!showed_a_page(None));
+        assert!(showed_a_page(Some(&url("http://127.0.0.1:8642/memory/places"))));
+        assert!(showed_a_page(Some(&url(
+            "http://127.0.0.1:8642/static/companion/6c3f7378-0000-0000-0000-000000000000?X-Amz-Expires=300"
+        ))));
     }
 
     /// A Memory window is the main window's config under a label of its own: one that
