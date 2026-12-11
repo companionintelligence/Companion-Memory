@@ -96,6 +96,40 @@ describe('PromptsPage — Your answers', () => {
   });
 
   /**
+   * The table's header row is `sticky top-0`, and sticky sticks to the nearest
+   * ancestor that scrolls. The page scroller is `PageContent`; a wrapper with
+   * `overflow-auto` in between becomes that ancestor even though it never
+   * scrolls itself, so the header rode away with the rows. jsdom has no layout,
+   * so the test checks the cause: nothing between the header and the page
+   * scroller may clip or scroll.
+   */
+  it('keeps the table header stuck to the page scroller', async () => {
+    stubApi();
+
+    renderWithProviders(<PromptsPage />);
+    await openAnswersTab();
+
+    await screen.findByText('What foods are you allergic to?');
+    fireEvent.click(screen.getByRole('radio', { name: /table/i }));
+
+    const header = (await screen.findByRole('columnheader', { name: 'Reflection' })).closest('.sticky');
+    expect(header).not.toBeNull();
+
+    const clipping: string[] = [];
+    for (
+      let node = header!.parentElement;
+      node && !node.hasAttribute('data-page-scroll');
+      node = node.parentElement
+    ) {
+      if (/(^|\s)overflow-(auto|scroll|hidden|clip|y-auto|y-scroll|y-hidden)(\s|$)/.test(node.className)) {
+        clipping.push(node.className);
+      }
+    }
+
+    expect(clipping).toEqual([]);
+  });
+
+  /**
    * ═══ "AUTHENTICATION TOKEN NOT FOUND" ON THE PHONE ═══
    *
    * `authToken` is the web JWT, null in the Capacitor app — whose durable credential is a

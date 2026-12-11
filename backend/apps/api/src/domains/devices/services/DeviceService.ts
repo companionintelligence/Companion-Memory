@@ -4,12 +4,22 @@ import { Repository, In } from 'typeorm';
 import { v7 as uuid7 } from 'uuid';
 
 import { SYSTEM_USER, UserServiceContext, type ServiceContext } from '@ci/common/context';
+import { OWNED_TABLES, type OwnedLink, refuseForeignLinks } from '@ci/common/persistence';
 import config from '@ci/configuration';
 import { EventService } from '@ci/domains/events';
 
 import { DeviceEntity } from '../entities/DeviceEntity';
 import { DeviceCreatedEvent, DeviceUpdatedEvent, DeviceRemovedEvent } from '../events';
 import type { CreateDeviceDto, UpdateDeviceDto, Device } from '../types';
+
+/**
+ * What a device links to, for {@link refuseForeignLinks}: the entity that stands for it in the
+ * owner's graph. `device_entity_id` has no key, and the deterministic edges draw an OWNS edge from
+ * the owner's person to it, so it has to be one of the owner's own entities.
+ */
+function deviceLinks(entityIds: ReadonlyArray<string | undefined>): OwnedLink[] {
+  return [{ field: 'device_entity_id', ...OWNED_TABLES.entities, ids: entityIds }];
+}
 
 @Injectable()
 export class DeviceService {
@@ -28,6 +38,13 @@ export class DeviceService {
 
     const isSingle = !Array.isArray(data);
     const dataArray: CreateDeviceDto[] = isSingle ? [data] : data;
+
+    await refuseForeignLinks(
+      this.deviceRepository.manager,
+      userId,
+      deviceLinks(dataArray.map((item) => item.device_entity_id)),
+      'device',
+    );
 
     const returned = await Promise.all(
       dataArray.map(async (item) => {
@@ -207,6 +224,13 @@ export class DeviceService {
     });
 
     if (device) {
+      await refuseForeignLinks(
+        this.deviceRepository.manager,
+        device.user_id,
+        deviceLinks([updateData.device_entity_id]),
+        'device',
+      );
+
       Object.assign(device, updateData);
       await this.deviceRepository.save(device);
       await this.relayPushToken(device);

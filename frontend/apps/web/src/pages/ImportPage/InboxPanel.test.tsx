@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { formatBytes, InboxPanel } from './InboxPanel';
 
@@ -139,6 +139,50 @@ describe('InboxPanel', () => {
     expect(await screen.findByText(/contacts\.vcf is already being imported/)).toBeInTheDocument();
     // Consumed units leave the folder; the list must not go stale.
     await waitFor(() => expect(scanInbox).toHaveBeenCalledTimes(2));
+  });
+
+  it('offers Import again after a rescan once the run it started has ended', async () => {
+    const held = scanned({ units: [{ ...UNITS[0], claimed: true, activeRunId: 'run-1' }] });
+    const free = scanned({ units: [UNITS[0]] });
+
+    // Scans this test did not get to use must not reach the tests after it.
+    onTestFinished(() => {
+      scanInbox.mockReset();
+    });
+    scanInbox
+      .mockResolvedValueOnce(free)
+      // The rescan right after the start, then one the user asks for while the
+      // run still holds the folder.
+      .mockResolvedValueOnce(held)
+      .mockResolvedValueOnce(held)
+      // The run failed before it took the folder: it is back and unclaimed.
+      .mockResolvedValueOnce(free)
+      // Started again, and held by the new run.
+      .mockResolvedValueOnce(held);
+
+    render(<InboxPanel />);
+
+    await screen.findByText('takeout');
+    fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+
+    expect(await screen.findByText('Importing — see History')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan' }));
+    await waitFor(() => expect(scanInbox).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText('Importing — see History')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan' }));
+
+    expect(await screen.findByRole('button', { name: 'Import' })).toBeInTheDocument();
+    expect(screen.queryByText('Importing — see History')).not.toBeInTheDocument();
+    expect(screen.getByText(/last import has ended\. See History/)).toBeInTheDocument();
+
+    // Starting it again replaces the note with the new run.
+    fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+
+    expect(await screen.findByText('Importing — see History')).toBeInTheDocument();
+    expect(screen.queryByText(/last import has ended/)).not.toBeInTheDocument();
   });
 
   it('says it is scanning while the first scan is in flight', async () => {

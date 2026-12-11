@@ -61,11 +61,23 @@ function makeController() {
       return unsubscribeRevocations;
     }),
     isCredentialLive: jest.fn(async () => true),
-    // What the real watchCredential logs a throwing revoke handler with.
-    logger: { warn: jest.fn() },
+    // What the real watchCredential and endStreams log with.
+    logger: { warn: jest.fn(), log: jest.fn() },
     // The real one, on the mocks above.
     watchCredential(...args: Parameters<LiveChangesService['watchCredential']>) {
       return LiveChangesService.prototype.watchCredential.apply(this, args);
+    },
+    // The real stream bookkeeping, on this state.
+    streams: new Set<() => void>(),
+    streamsEnded: false,
+    trackStream(close: () => void) {
+      return LiveChangesService.prototype.trackStream.call(this, close);
+    },
+    endStreams() {
+      LiveChangesService.prototype.endStreams.call(this);
+    },
+    get acceptsStreams() {
+      return !this.streamsEnded;
     },
   };
   const controller = new LiveChangesController(service as unknown as LiveChangesService);
@@ -171,6 +183,50 @@ describe('LiveChangesController', () => {
 
     await expect(controller.changes({} as RequestContext, req, res)).rejects.toThrow();
     expect(service.subscribe).not.toHaveBeenCalled();
+  });
+
+  describe('when the process stops', () => {
+    it('ends every open stream, so the shutdown does not wait on them', () => {
+      const { controller, service, unsubscribe } = makeController();
+      const first = makeRes();
+      const second = makeRes();
+      controller.changes({ userId: 'alice' } as RequestContext, new EventEmitter() as Request, first);
+      controller.changes({ userId: 'bob' } as RequestContext, new EventEmitter() as Request, second);
+
+      service.endStreams();
+      first.written.length = 0;
+      jest.advanceTimersByTime(HEARTBEAT_MS * 2);
+
+      expect(first.end).toHaveBeenCalledTimes(1);
+      expect(second.end).toHaveBeenCalledTimes(1);
+      expect(unsubscribe).toHaveBeenCalledTimes(2);
+      expect(first.written).toEqual([]);
+      expect(service.streams.size).toBe(0);
+    });
+
+    it('refuses a stream asked for after that with 503', () => {
+      const { controller, service } = makeController();
+      service.endStreams();
+      const res = makeRes();
+
+      controller.changes({ userId: 'alice' } as RequestContext, new EventEmitter() as Request, res);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.writeHead).not.toHaveBeenCalled();
+      expect(service.subscribe).not.toHaveBeenCalled();
+      expect(service.streams.size).toBe(0);
+    });
+
+    it('forgets a stream the client already left', () => {
+      const { controller, service } = makeController();
+      const req = new EventEmitter() as EventEmitter & Request;
+      const res = makeRes();
+      controller.changes({ userId: 'alice' } as RequestContext, req, res);
+
+      req.emit('close');
+
+      expect(service.streams.size).toBe(0);
+    });
   });
 
   describe('when what opened it no longer lets it in', () => {

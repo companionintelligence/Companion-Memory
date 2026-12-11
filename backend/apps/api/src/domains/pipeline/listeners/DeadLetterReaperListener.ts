@@ -266,8 +266,13 @@ export class DeadLetterReaperListener {
                 END
               ),
               COALESCE(j.data, '{}'::jsonb),
+              -- pg-boss writes the failures it decides itself (a job past
+              -- its expiry or whose heartbeat stopped) as
+              -- {"value": {"message": ...}}, so that shape is read before
+              -- the raw JSON fallback, which is what the letter showed.
               COALESCE(
                 NULLIF(f.failure->>'message', '') || COALESCE(E'\\n' || (f.failure->>'stack'), ''),
+                NULLIF(f.failure#>>'{value,message}', ''),
                 f.failure::text,
                 'pg-boss job exhausted its retries with no recorded output'
               ),

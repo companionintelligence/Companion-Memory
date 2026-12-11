@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
 import { recognizeCommand } from '../commands/recognize';
 import { CliError } from '../context';
 
@@ -76,25 +80,76 @@ describe('ci recognize', () => {
     expect(seen[0].startsWith('/')).toBe(true);
   });
 
-  it('turns an out-of-roots refusal into the two ways forward', async () => {
-    const ctx = harness({
-      recognize: async () => ({
-        allowed: false,
-        reason: '/etc is outside the configured import roots (/srv/exports).',
-        recognized: [],
-      }),
+  describe('a refusal', () => {
+    let dir: string;
+
+    beforeAll(async () => {
+      dir = await mkdtemp(path.join(os.tmpdir(), 'ci-recognize-'));
+      await writeFile(path.join(dir, 'export.zip'), 'zip');
+      await mkdir(path.join(dir, 'whatsapp'));
     });
 
-    await expect(recognizeCommand(ctx, '/etc')).rejects.toBeInstanceOf(CliError);
+    afterAll(async () => {
+      await rm(dir, { recursive: true, force: true });
+    });
 
-    try {
-      await recognizeCommand(ctx, '/etc');
-    } catch (err) {
-      expect((err as CliError).message).toContain('outside the configured import roots');
-      expect((err as CliError).message).toContain('ci inbox');
+    const refused = (target: string) =>
+      recognizeCommand(
+        harness({
+          recognize: async () => ({
+            allowed: false,
+            reason: `${target} is outside the configured import roots (/srv/exports).`,
+            recognized: [],
+          }),
+        }),
+        target,
+      ).then(
+        () => {
+          throw new Error('expected a refusal');
+        },
+        (err: unknown) => {
+          expect(err).toBeInstanceOf(CliError);
+
+          return (err as CliError).message;
+        },
+      );
+
+    it('offers the two ways forward for a file', async () => {
+      const file = path.join(dir, 'export.zip');
+      const message = await refused(file);
+
+      expect(message).toContain('outside the configured import roots');
+      expect(message).toContain('ci inbox');
       // The upload route needs no root at all, which is the answer most people want.
-      expect((err as CliError).message).toContain('ci import');
-    }
+      expect(message).toContain(`ci import ${file}`);
+    });
+
+    it('points a folder at the inbox only, since ci import refuses folders', async () => {
+      const message = await refused(path.join(dir, 'whatsapp'));
+
+      expect(message).toContain('outside the configured import roots');
+      expect(message).toContain('Move the folder into the import inbox and run `ci inbox --start`');
+      expect(message).not.toContain('ci import');
+    });
+
+    it('points a path this machine does not have at the inbox only', async () => {
+      const message = await refused(path.join(dir, 'not-here'));
+
+      expect(message).toContain('ci inbox --start');
+      expect(message).not.toContain('ci import');
+    });
+
+    it('says a folder no importer recognizes can still go through the inbox', async () => {
+      const folder = path.join(dir, 'whatsapp');
+      const ctx = harness({
+        recognize: async () => ({ allowed: true, path: folder, recognized: [] }),
+      });
+
+      await recognizeCommand(ctx, folder);
+
+      expect(ctx.term.text()).toContain('the inbox (`ci inbox --start`) still stages it');
+      expect(ctx.term.text()).not.toContain('ci import');
+    });
   });
 
   it('says nothing matched without pretending that is fatal', async () => {

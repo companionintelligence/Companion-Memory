@@ -252,6 +252,10 @@ export class HarnessQueue extends EventService {
     return false;
   }
 
+  async liveSingletonKeys(): Promise<Set<string>> {
+    return new Set();
+  }
+
   async touchJob(): Promise<boolean> {
     return false;
   }

@@ -48,3 +48,43 @@ export const INTERACTIVE_JOB_PRIORITY = 10;
  * it, ordinary work sits behind the whole backlog in `created_on` order.
  */
 export const BACKFILL_JOB_PRIORITY = -10;
+
+// ---------------------------------------------------------------------------
+// In-process job liveness.
+// ---------------------------------------------------------------------------
+
+/**
+ * Seconds a job that runs inside this process may go without a heartbeat
+ * before pg-boss fails it, which retries it under the queue's policy.
+ *
+ * Without it a job the api or worker was running when the process died (a
+ * restart, an update, an OOM kill) stayed `active` until its queue's
+ * `expireInSeconds` (twelve hours on most queues) and nothing ran it again
+ * before then. The worker loop now refreshes every job it holds every
+ * {@link IN_PROCESS_JOB_HEARTBEAT_REFRESH_SECONDS}, so only a process that is
+ * gone (or an event loop blocked for this long) lets the beat lapse.
+ *
+ * Five minutes: far past any pause a live process takes between two beats,
+ * and short enough that a job lost in a restart runs again within about six
+ * (this window, plus pg-boss's supervise pass, plus the first retry delay).
+ *
+ * Stamped per job at send time, not on the queue row, for the reason
+ * `EventSendOptions.heartbeatSeconds` gives: pg-boss keeps a queue setting
+ * that a later `updateQueue` leaves out, so a release whose worker loop does
+ * not beat would inherit it for every job.
+ */
+export const IN_PROCESS_JOB_HEARTBEAT_SECONDS = 5 * 60;
+
+/** How often the worker loop refreshes the heartbeat of every job it holds. */
+export const IN_PROCESS_JOB_HEARTBEAT_REFRESH_SECONDS = 60;
+
+/**
+ * The least time a job held in-process has been silent by the time pg-boss
+ * redelivers it after a lost heartbeat. Its last beat came at most one refresh
+ * before anything it did last. pg-boss waits the whole heartbeat window
+ * after that beat, so whatever the lost delivery claimed is at least this old.
+ * A redelivered listener that holds leases of its own (the pipeline ledger's
+ * claim) may treat rows older than this as its own lost delivery's.
+ */
+export const REDELIVERED_JOB_MIN_SILENCE_SECONDS =
+  IN_PROCESS_JOB_HEARTBEAT_SECONDS - IN_PROCESS_JOB_HEARTBEAT_REFRESH_SECONDS;
