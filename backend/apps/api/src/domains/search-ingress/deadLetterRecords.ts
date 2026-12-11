@@ -167,7 +167,16 @@ export const SEARCH_INDEX_JOB_RECORDS: readonly SearchIndexJobRecord[] = [
   {
     events: [MessageCreatedEvent, MessageUpdatedEvent],
     idPath: ['messageId'],
-    source: { schema: 'ci', table: 'messages', idColumn: 'message_id', ownerColumn: 'user_id' },
+    // A deleted message keeps its row (`is_deleted`, `canceled` on the entity),
+    // and `MessageService.findById` filters it out, so its listener would
+    // re-index nothing.
+    source: {
+      schema: 'ci',
+      table: 'messages',
+      idColumn: 'message_id',
+      ownerColumn: 'user_id',
+      live: 's.is_deleted IS NOT TRUE',
+    },
   },
 ];
 
