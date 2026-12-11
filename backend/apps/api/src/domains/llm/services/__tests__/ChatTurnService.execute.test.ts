@@ -714,6 +714,28 @@ describe('ChatTurnService.execute when the key or session that asked for it is r
     });
   });
 
+  // A Stop lets a new chat be named. A revoke that came after it while the turn waited still wins.
+  it('gives no title to a chat stopped and then signed out while its turn waited in the queue', async () => {
+    const { service, broker, chatStream, eventService } = build(() => jest.fn(), []);
+    broker.ensure(payload.threadId);
+    broker.abort(payload.threadId, 'stopped');
+
+    await service.execute(asked);
+
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(eventService.send).not.toHaveBeenCalled();
+  });
+
+  it('gives no title to a chat stopped before an API restart whose session was signed out since', async () => {
+    const { service, chatStream, eventService, threadService } = build(() => jest.fn(), []);
+    threadService.findById.mockResolvedValue({ id: 'thread-1', name: null, generationStatus: 'idle' });
+
+    await service.execute(asked);
+
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(eventService.send).not.toHaveBeenCalled();
+  });
+
   it('runs to the end while the session stays signed in, then stops listening', async () => {
     const { service, messageService, dataSource, liveChanges } = build(finished);
 
