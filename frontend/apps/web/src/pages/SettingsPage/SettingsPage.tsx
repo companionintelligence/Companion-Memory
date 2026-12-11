@@ -20,24 +20,33 @@ const OPEN_LAYER = ['dialog', 'alertdialog', 'menu', 'listbox']
   .map((role) => `[role="${role}"][data-state="open"]`)
   .join(', ');
 
+/** The toaster's list, which sits outside the app layout and keeps its own keyboard access while Settings is open. */
+const TOASTER = '[data-sonner-toaster]';
+
 /** What Tab can land on. Hidden form inputs Radix renders behind its controls carry tabindex -1. */
 const TABBABLE = [
   'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
+  'button',
+  'input:not([type="hidden"])',
+  'select',
+  'textarea',
+  'summary',
+  'iframe',
   '[tabindex]',
-  '[contenteditable="true"]',
+  '[contenteditable]:not([contenteditable="false"])',
 ].join(', ');
 
 function tabbablesIn(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(TABBABLE)).filter(
     (el) =>
       el.tabIndex >= 0 &&
+      // `:disabled` also covers a control inside a disabled fieldset, which the browser skips too.
+      !el.matches(':disabled') &&
       !el.closest('[inert], [hidden]') &&
-      // Not drawn (a collapsed section, `display: none`). Browsers without the check count everything.
-      (typeof el.checkVisibility !== 'function' || el.checkVisibility()),
+      // Not drawn (a collapsed section, `display: none`) or `visibility: hidden`, which Tab skips as well. Browsers
+      // without the check count everything.
+      (typeof el.checkVisibility !== 'function' ||
+        el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })),
   );
 }
 
@@ -116,15 +125,22 @@ export function SettingsPage() {
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      // A menu, list or dialog open inside Settings sits outside this panel and looks after its own focus.
-      if (e.key !== 'Tab' || document.querySelector(OPEN_LAYER)) {
+      if (e.key !== 'Tab') {
+        return;
+      }
+
+      const active = document.activeElement;
+
+      // A menu, list or dialog open inside Settings sits outside this panel and looks after its own focus. So does the
+      // toaster. That holds only while focus is out there: a help popover opened by hovering its (?) leaves focus in
+      // Settings, where Tab still goes round Settings.
+      if (!panel.contains(active) && (document.querySelector(OPEN_LAYER) || active?.closest(TOASTER))) {
         return;
       }
 
       const items = tabbablesIn(panel);
       const first = items[0];
       const last = items[items.length - 1];
-      const active = document.activeElement;
 
       if (!first || !last) {
         e.preventDefault();

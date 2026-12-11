@@ -148,6 +148,36 @@ describe('SettingsPage as a modal window', () => {
     expect(option).toHaveFocus();
   });
 
+  it('keeps Tab going round it while a help popover opened by hovering is showing', () => {
+    renderSettings(
+      <div role="dialog" data-state="open">
+        About autonomy
+      </div>,
+    );
+
+    screen.getByRole('button', { name: 'Save name' }).focus();
+    tab();
+
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close settings' }));
+  });
+
+  it('leaves Tab to the toaster, which stays usable while it is open', () => {
+    renderSettings(
+      <ol data-sonner-toaster tabIndex={-1}>
+        <li>
+          <button type="button">Undo</button>
+        </li>
+      </ol>,
+    );
+    const action = screen.getByRole('button', { name: 'Undo' });
+
+    action.focus();
+    const event = fireEvent.keyDown(action, { key: 'Tab' });
+
+    expect(event).toBe(true);
+    expect(action).toHaveFocus();
+  });
+
   it('gives focus back to what opened it when it closes', () => {
     const opener = openFromPage();
 
