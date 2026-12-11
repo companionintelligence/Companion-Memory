@@ -8,8 +8,8 @@
 # it takes write access away from others on each folder and checks that the
 # change held (backend/apps/api/src/domains/import/sources/sealTree.ts). A
 # folder on C: never keeps it. Docker Engine inside WSL2 sees C: through
-# drvfs, where every folder reads 777 and chmod does nothing, and Docker
-# Desktop shares C: without Unix permissions either. So with the whole
+# drvfs, where every folder reads 777 and chmod does nothing. Docker Desktop
+# shares C: without Unix permissions either. So with the whole
 # import-work folder on C:, every upload and every inbox import failed at
 # Unpack with "does not keep its permissions". A volume is on the engine's own
 # Linux file system, where the modes hold.
@@ -27,7 +27,7 @@
 # folder, because the api and the worker run as the `node` user: the image
 # makes that folder theirs and the entrypoint hands it to them on every start
 # (backend/apps/api/Dockerfile, entrypoint.sh). A volume at a new path would
-# be root's, and no upload could be staged in it. Nothing else writes there:
+# be root's. No upload could be staged in it. Nothing else writes there:
 # it is only where scratch goes when CI_IMPORT_SCRATCH_DIR is unset.
 #
 # The api and the worker both mount it: the worker moves staged uploads into
@@ -40,12 +40,20 @@
 # unpacked tree in scratch/ can be the only copy of that export. The run's
 # folder is <scratch>/<user id>/<run id> on both sides, so once it is on the
 # volume, Try again carries on from the files it holds. Each folder is copied
-# under a temporary name, renamed into place and only then deleted from C:.
+# under a temporary name and renamed into place. Only then is it deleted from
+# C:, after a rename to .moved-<run id> beside it. A delete that stops part way
+# (the stack stopped, a file Windows holds open) leaves that name, which the
+# next start finishes deleting. Under the run's own name, a part-deleted copy
+# would read as a run the volume already holds on every later start and stay.
+# That still happens when the rename itself fails, as it does while Windows
+# holds a file in the folder open. The folder is then deleted in place.
+# Whatever that delete cannot remove stays under the run's own name.
 # A folder that cannot be moved (no room on either disk, a copy that fails, a
 # run folder the volume already holds) stays where it is and the stack starts
 # anyway. Links are never followed: the importer only makes real folders at
-# these two levels, and a link there could point the delete somewhere else. Staged uploads are not moved: the database names each by its path,
-# and they are copies of files people still have.
+# these two levels. A link there could point the delete somewhere else.
+# Staged uploads are not moved: the database names each by its path. They are
+# copies of files people still have.
 services:
   import-work-move:
     image: ghcr.io/companionintelligence/companion/api:${CI_SERVER_IMAGE_TAG}
@@ -57,6 +65,9 @@ services:
         to=/var/tmp/ci-import/scratch
         [ -d "$$from" ] && [ ! -L "$$from" ] || exit 0
         mkdir -p "$$to" && chown node:node "$$to" || exit 0
+        for gone in "$$from"/*/.moved-*; do
+          [ -d "$$gone" ] && [ ! -L "$$gone" ] && [ ! -L "$${gone%/*}" ] && rm -rf "$$gone"
+        done
         for run in "$$from"/*/*; do
           [ -d "$$run" ] && [ ! -L "$$run" ] && [ ! -L "$${run%/*}" ] || continue
           owner=$${run%/*}; owner=$${owner##*/}; id=$${run##*/}
@@ -75,7 +86,9 @@ services:
           fi
           if mkdir -p "$$to/$$owner" && chown node:node "$$to/$$owner" && rm -rf "$$tmp" &&
             cp -a "$$run" "$$tmp" && chown -R node:node "$$tmp" && mv "$$tmp" "$$dest"; then
-            rm -rf "$$run" && echo "moved $$owner/$$id to the volume"
+            gone="$${run%/*}/.moved-$$id"
+            if mv -T "$$run" "$$gone" 2>/dev/null; then rm -rf "$$gone"; else rm -rf "$$run"; fi
+            echo "moved $$owner/$$id to the volume"
           else
             rm -rf "$$tmp"
             echo "$$owner/$$id stays in the data folder: it could not be copied"
