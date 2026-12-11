@@ -14,6 +14,7 @@ import {
   planInlineAttachments,
   resolveContextBudget,
   toolSequenceGroups,
+  toolsFitWindow,
   type AdmissionCandidate,
 } from '../contextBudget';
 
@@ -218,6 +219,28 @@ describe('resolveContextBudget with tool definitions', () => {
     const budget = resolveContextBudget({ env: {}, toolDefinitionBytes: 200_000 });
 
     expect(budget.maxContextTokens).toBe(32_768);
+  });
+});
+
+describe('toolsFitWindow', () => {
+  // About 9,500 tokens of tool definitions, the list a tools turn offered on 2026-12-09.
+  const TOOL_BYTES = 38_036;
+
+  it('says no for a window the tools fill on their own', () => {
+    expect(toolsFitWindow(4096, TOOL_BYTES)).toBe(false);
+    expect(toolsFitWindow(16_384, TOOL_BYTES)).toBe(false);
+  });
+
+  it('says yes for the window a tools turn grows to', () => {
+    const grown = resolveContextBudget({ env: {}, measuredContextTokens: 4096, toolDefinitionBytes: TOOL_BYTES });
+
+    expect(grown.maxContextTokens).toBe(32_768);
+    expect(toolsFitWindow(grown.maxContextTokens, TOOL_BYTES)).toBe(true);
+  });
+
+  it('fits a turn with no tools in any window', () => {
+    expect(toolsFitWindow(TIER_PROFILES.on_device.maxContextTokens, 0)).toBe(true);
+    expect(toolsFitWindow(4096, 0)).toBe(true);
   });
 });
 

@@ -4,6 +4,7 @@ import {
   sidebarTitleFromModel,
   titleExcerptFromMessage,
 } from '../threadTitle';
+import { TOOLS_LEFT_OUT_NOTE } from '../toolsOff';
 
 describe('sidebarTitleFromModel', () => {
   it('keeps about three title-case words', () => {
@@ -90,6 +91,12 @@ describe('titleExcerptFromMessage', () => {
   it('leaves nothing of a step that was only reasoning, closed or not', () => {
     expect(titleExcerptFromMessage('<think>I should search memory for squirrel photos.</think>')).toBe('');
     expect(titleExcerptFromMessage('<think>I should search memory')).toBe('');
+  });
+
+  it('leaves out the note about tools shown above a reply', () => {
+    expect(titleExcerptFromMessage(`<think>Look him up.</think>${TOOLS_LEFT_OUT_NOTE}Jordan Lee is your friend.`)).toBe(
+      'Jordan Lee is your friend.',
+    );
   });
 
   it('passes a message with no reasoning through, whitespace folded', () => {
