@@ -16,6 +16,7 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -217,6 +218,60 @@ def test_an_ollama_error_reaches_the_agent_with_its_status_and_message(ollama):
 
     assert raised.value.status_code == 404
     assert "not found, try pulling it first" in str(raised.value)
+
+
+class _FakeProxy(_FakeOllama):
+    """An HTTP proxy in front of Ollama. It answers as Ollama and records the URL each request named."""
+
+    requests: ClassVar[list[tuple[str, str, dict[str, Any]]]] = []
+    proxied: ClassVar[list[str]] = []
+
+    def do_POST(self) -> None:
+        self.proxied.append(self.path)
+        self.path = urlsplit(self.path).path
+        super().do_POST()
+
+
+@pytest.fixture
+def proxy(ollama, monkeypatch) -> Iterator[type[_FakeProxy]]:
+    """HTTP_PROXY names a proxy, as it does on a deployment that reaches Ollama through one."""
+    _FakeProxy.requests = []
+    _FakeProxy.proxied = []
+    server = HTTPServer(("127.0.0.1", 0), _FakeProxy)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{server.server_port}")
+    try:
+        yield _FakeProxy
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_a_summary_reaches_ollama_through_the_proxy_the_environment_names(
+    ollama, proxy
+):
+    run_agent_sync(llm_config.get_llm_config(), "hourly", "Summarize this hour.", {})
+
+    base = config.settings.llm_api_base.removesuffix("/v1")
+    assert proxy.proxied == [f"{base}/api/chat"]
+    [(_, body)] = _chat_requests(proxy)
+    assert body["options"]["num_ctx"] == 32768
+    assert _chat_requests(ollama) == []
+
+
+def test_no_proxy_keeps_a_summary_on_the_direct_route(ollama, proxy, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+
+    run_agent_sync(llm_config.get_llm_config(), "hourly", "Summarize this hour.", {})
+
+    assert proxy.proxied == []
+    [(path, _)] = _chat_requests(ollama)
+    assert path == "/api/chat"
 
 
 # ── The conversion ─────────────────────────────────────────────────────────

@@ -241,8 +241,26 @@ def _openai_error(response: httpx.Response) -> dict[str, Any]:
     }
 
 
+class _EnvironmentTransport(httpx.AsyncBaseTransport):
+    """
+    The network under the native transport, routed as a plain `httpx.AsyncClient`
+    routes it: through HTTP_PROXY, HTTPS_PROXY or ALL_PROXY unless NO_PROXY names
+    the host. A client handed its own transport reads none of those variables, so
+    an inner client that does picks the route for each request.
+    """
+
+    def __init__(self) -> None:
+        self._client = httpx.AsyncClient()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._client.send(request, stream=True)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+
 def _network_transport() -> httpx.AsyncBaseTransport:
-    return httpx.AsyncHTTPTransport()
+    return _EnvironmentTransport()
 
 
 class OllamaNativeTransport(httpx.AsyncBaseTransport):
