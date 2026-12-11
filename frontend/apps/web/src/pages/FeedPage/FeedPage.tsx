@@ -217,6 +217,11 @@ export function FeedPage({ embedded = false }: FeedPageProps = {}) {
     [visibleActions, actionId],
   );
   const selectedActionCardIndex = selectedActionIndex;
+  // The window follows the address, whichever action it names. The row holds
+  // only the newest five, and the window used to open only for an id among
+  // them: a saved or shared link to an older action opened plain Today with no
+  // word on why. FeedModal loads its action by the id in the address itself.
+  const linkedActionId = actionsEnabled && actionId && !dismissedActionIds.has(actionId) ? actionId : null;
   const actionCards = useMemo(() => {
     const cards = visibleActions.map((action) => ({
       kind: 'action' as const,
@@ -248,16 +253,16 @@ export function FeedPage({ embedded = false }: FeedPageProps = {}) {
   const showMobileEmptyState = isActionsRowEmpty && showInsightsRowEmptyState;
 
   const [{ isOpen: isModalOpen }, { open: openModal, close: closeModal }] = useModalControls({
-    open: selectedActionIndex >= 0,
+    open: linkedActionId !== null,
   });
 
   useEffect(() => {
-    if (selectedActionIndex >= 0) {
+    if (linkedActionId !== null) {
       openModal();
     } else {
       closeModal();
     }
-  }, [closeModal, openModal, selectedActionIndex]);
+  }, [closeModal, openModal, linkedActionId]);
 
   const handleCardClick = useCallback(
     async (id: string) => {

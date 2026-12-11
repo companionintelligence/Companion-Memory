@@ -14,6 +14,7 @@ import {
   type ConceptUpdatedPayload,
 } from '@ci/domains/memory/events';
 
+import { SEARCH_INDEX_QUEUE, SEARCH_INDEX_QUEUE_OPTIONS } from '../constants';
 import { EmbeddingService } from '../services/EmbeddingService';
 import { IndexSkipService } from '../services/IndexSkipService';
 import { VectorService } from '../services/VectorService';
@@ -32,7 +33,7 @@ export class ConceptSearchIndexListener {
     this.logger.setContext(ConceptSearchIndexListener.name);
   }
 
-  @OnEvent(ConceptCreatedEvent, { queue: 'search-index' })
+  @OnEvent(ConceptCreatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async indexConcept(payload: ConceptCreatedPayload | ConceptUpdatedPayload) {
     this.logger.log('Adding new concept to search index', {
       conceptId: payload.conceptId,
@@ -41,7 +42,7 @@ export class ConceptSearchIndexListener {
     await this.upsertConcept(payload);
   }
 
-  @OnEvent(ConceptUpdatedEvent, { queue: 'search-index' })
+  @OnEvent(ConceptUpdatedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async updateConcept(payload: ConceptCreatedPayload | ConceptUpdatedPayload) {
     this.logger.log('Updating concept in search index', {
       conceptId: payload.conceptId,
@@ -50,7 +51,7 @@ export class ConceptSearchIndexListener {
     await this.upsertConcept(payload);
   }
 
-  @OnEvent(ConceptRemovedEvent, { queue: 'search-index' })
+  @OnEvent(ConceptRemovedEvent, { queue: SEARCH_INDEX_QUEUE, queueOptions: SEARCH_INDEX_QUEUE_OPTIONS })
   async unindexConcept(payload: ConceptDeletedPayload) {
     this.logger.log('Removing concept in search index', {
       conceptId: payload.conceptId,

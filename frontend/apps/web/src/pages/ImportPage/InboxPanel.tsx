@@ -24,7 +24,7 @@ import { useImportApi, type InboxScan, type InboxUnitResult } from './useImportA
 export function InboxPanel() {
   const api = useImportApi();
   const [scan, setScan] = useState<InboxScan | null>(null);
-  const [results, setResults] = useState<ReadonlyMap<string, InboxUnitResult>>(new Map());
+  const [results, setResults] = useState<ReadonlyMap<string, RowResult>>(new Map());
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +37,14 @@ export function InboxPanel() {
     setScanning(true);
 
     try {
-      setScan(await api.scanInbox());
+      const next = await api.scanInbox();
+
+      setScan(next);
+
+      if (next != null) {
+        setResults((current) => forgetEndedRuns(current, next));
+      }
+
       setError(null);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -253,6 +260,11 @@ export function InboxPanel() {
                       {result?.error == null ? null : (
                         <p className="text-destructive text-xs">{result.error}</p>
                       )}
+                      {result?.ended === true && !unit.claimed ? (
+                        <p className="text-muted-foreground text-xs">
+                          Its last import has ended. See History for how it went.
+                        </p>
+                      ) : null}
                     </div>
 
                     {/* Titles, not raw importer names — and when recognition saw
@@ -299,6 +311,36 @@ export function InboxPanel() {
       )}
     </div>
   );
+}
+
+/** A unit's start result, or a note that the run it started has ended. */
+type RowResult = InboxUnitResult & { readonly ended?: boolean };
+
+/**
+ * Forget the runs this page started whose units the scan shows back in the
+ * inbox and unclaimed. Such a run is over: it failed or was cancelled before
+ * it took the unit (one that took it would have it consumed or still held).
+ * Left as they were, their rows would say "Importing" with no Import button
+ * until the page was reloaded.
+ */
+function forgetEndedRuns(
+  results: ReadonlyMap<string, RowResult>,
+  scan: InboxScan,
+): ReadonlyMap<string, RowResult> {
+  const free = new Set(scan.units.filter((unit) => !unit.claimed).map((unit) => unit.path));
+  const ended = [...results.values()].filter((result) => result.runId != null && free.has(result.unit));
+
+  if (ended.length === 0) {
+    return results;
+  }
+
+  const next = new Map(results);
+
+  for (const result of ended) {
+    next.set(result.unit, { unit: result.unit, ended: true });
+  }
+
+  return next;
 }
 
 /** Paths in the inbox the server has a problem with, each with why. */

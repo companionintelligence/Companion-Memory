@@ -48,8 +48,33 @@ describe('refuseForeignLinks', () => {
     expect(sql).toContain('FROM ci.entities');
     expect(sql).toContain('FROM ci.content');
     expect(sql).not.toContain('FROM ci.events');
-    expect(sql).toContain('owner_user_id IS DISTINCT FROM $1::uuid');
-    expect(sql).toContain('id = ANY($3::uuid[])');
+    // Each named id has to be one of the owner's rows, so one that names no row is refused as well.
+    expect(sql).toContain('unnest($2::uuid[])');
+    expect(sql).toContain('unnest($3::uuid[])');
+    expect(sql).toContain(
+      'NOT EXISTS (SELECT 1 FROM ci.entities WHERE entity_id = named.id AND owner_user_id = $1::uuid)',
+    );
+    expect(sql).not.toContain('IS DISTINCT FROM');
+  });
+
+  it("asks only after another account's rows for a link whose unknown ids pass", async () => {
+    const { manager, query } = managerReturning([]);
+
+    await refuseForeignLinks(
+      manager,
+      OWNER,
+      [
+        { field: 'place_entity_id', ...OWNED_TABLES.entities, ids: [PLACE] },
+        { field: 'external_id', ...OWNED_TABLES.files, ids: [SCAN], unknownIdsPass: true },
+      ],
+      'content',
+    );
+
+    const [sql] = query.mock.calls[0];
+
+    expect(sql).toContain('unnest($2::uuid[])');
+    expect(sql).toContain('WHERE id = ANY($3::uuid[]) AND user_id IS DISTINCT FROM $1::uuid');
+    expect(sql).not.toContain('unnest($3::uuid[])');
   });
 
   it('names the link whose id is a row of another account', async () => {
@@ -67,7 +92,7 @@ describe('refuseForeignLinks', () => {
 
     await expect(refused).rejects.toBeInstanceOf(BadRequestException);
     await expect(refused).rejects.toThrow(
-      `document_content_id ${SCAN} is a row of ci.content that belongs to another account or to none, so the receipt was refused.`,
+      `document_content_id ${SCAN} is not a row of ci.content in this account, so the receipt was refused.`,
     );
   });
 
