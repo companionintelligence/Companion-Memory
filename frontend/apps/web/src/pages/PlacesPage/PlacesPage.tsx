@@ -1071,7 +1071,12 @@ function RemotePlacesPage() {
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
                   <div className="text-sm font-semibold">All places</div>
                   {places.length === 0 ? (
-                    <EmptyState message="No places found" />
+                    // EmptyState is an overlay centred on its nearest positioned ancestor. Without
+                    // a box of its own here that was the whole page body, and the message landed
+                    // across a Needs review card instead of under All places.
+                    <div className="relative min-h-[12rem]">
+                      <EmptyState message="No places found" />
+                    </div>
                   ) : (
                     <>
                       {places.map((place) => (

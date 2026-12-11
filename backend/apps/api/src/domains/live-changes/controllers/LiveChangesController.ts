@@ -97,6 +97,10 @@ export function streamCredentialOf(req: GuardedRequest): {
  * A stream asked for with a key or a session that is already gone is refused
  * with 401, the answer the client waits on, so a closed stream does not come
  * straight back.
+ *
+ * Every stream also ends when the api process stops
+ * ({@link LiveChangesService.endStreams}), and one asked for after that is
+ * refused with 503, which the client retries with backoff.
  */
 @Controller('live')
 export class LiveChangesController {
@@ -134,6 +138,14 @@ export class LiveChangesController {
     // the keep-alive and its lookups ran on until the token expired, or for
     // good on a key.
     if (req.destroyed || res.destroyed) {
+      return;
+    }
+
+    // The process is stopping and has ended the streams it had. A new one
+    // would hold the stop up the way they did.
+    if (!this.liveChanges.acceptsStreams) {
+      res.status(503).end();
+
       return;
     }
 
@@ -196,11 +208,15 @@ export class LiveChangesController {
       pending.clear();
       unsubscribe();
       watch.stop();
+      untrack();
 
       if (!res.writableEnded) {
         res.end();
       }
     };
+
+    // So the stream ends when the process stops, instead of holding it up.
+    const untrack = this.liveChanges.trackStream(close);
 
     req.on('close', close);
     res.on('close', close);

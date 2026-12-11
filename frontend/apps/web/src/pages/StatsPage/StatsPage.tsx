@@ -125,7 +125,7 @@ function StatsBody({
         <SpendChart rows={stats.spend.rows} />
         <TimeChart time={stats.time} />
         <ConversationChart rows={stats.conversations.rows} />
-        <SocialChart rows={stats.social.rows} granularity={stats.social.granularity} />
+        <SocialChart rows={stats.social.rows} granularity={stats.social.granularity} range={range} />
       </div>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

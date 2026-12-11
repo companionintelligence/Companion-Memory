@@ -66,6 +66,12 @@ describe('formatError', () => {
         exception: new HttpException('Slow down', HttpStatus.TOO_MANY_REQUESTS),
         code: 'TOO_MANY_REQUESTS',
       },
+      // Memory cannot answer right now: not the caller's fault and not a sign-out.
+      {
+        name: '503',
+        exception: new HttpException('Try again shortly', HttpStatus.SERVICE_UNAVAILABLE),
+        code: 'SERVICE_UNAVAILABLE',
+      },
     ])('codes a $name as $code and keeps its message', ({ exception, code }) => {
       const result = formatError(formattedFor(exception), wrapped(exception));
 

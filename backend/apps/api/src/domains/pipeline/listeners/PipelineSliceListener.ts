@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { type UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { OnEvent } from '@ci/domains/events';
+import { currentJobDelivery, OnEvent, REDELIVERED_JOB_MIN_SILENCE_SECONDS } from '@ci/domains/events';
 
 import { PIPELINE_QUEUES } from '../constants';
 import { PipelineSliceEvent } from '../events';
@@ -145,7 +145,26 @@ export class PipelineSliceListener {
         return;
       }
 
-      const claimed = await this.stateService.claim(stage, payload.entityType, payload.ids, payload.userId);
+      // A redelivery takes back rows an earlier delivery of this job left
+      // `running`. A delivery that threw has already failed its rows, which
+      // any claim takes, so the rows still `running` are those of a delivery
+      // whose heartbeat went silent and that pg-boss gave up on: it died with
+      // its process (a restart during an import) at least
+      // REDELIVERED_JOB_MIN_SILENCE_SECONDS ago. Waiting out the full claim
+      // lease instead made the retry claim nothing and left the rows to the
+      // next sweep, which on the `index.*` legs is an hour away. A first
+      // delivery keeps the full lease, so overlapping sweeps still do the
+      // work once.
+      const redelivered = (currentJobDelivery()?.retryCount ?? 0) > 0;
+      const claimed = redelivered
+        ? await this.stateService.claim(
+            stage,
+            payload.entityType,
+            payload.ids,
+            payload.userId,
+            REDELIVERED_JOB_MIN_SILENCE_SECONDS,
+          )
+        : await this.stateService.claim(stage, payload.entityType, payload.ids, payload.userId);
 
       if (claimed.length === 0) {
         // Every id is already being worked by a live claim. Normal under

@@ -180,7 +180,7 @@ type AnswerType implements Node {
   answerSource: String
   answeredAt: DateTime!
   id: ID!
-  question: QuestionType!
+  question: QuestionType
 }
 
 input AskActorInput {

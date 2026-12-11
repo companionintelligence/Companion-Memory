@@ -209,6 +209,11 @@ export class LocalEventService extends EventService implements BeforeApplication
     return false;
   }
 
+  // Every job has run by the time send() returns, so none is left pending.
+  async liveSingletonKeys(): Promise<Set<string>> {
+    return new Set();
+  }
+
   // No job row to keep alive and nothing here fails one for going quiet.
   async touchJob(): Promise<boolean> {
     return false;

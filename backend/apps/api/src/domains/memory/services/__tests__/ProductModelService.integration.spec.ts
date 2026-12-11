@@ -234,7 +234,7 @@ describeWithDb(`ProductModelService — index-decided behaviour, in Postgres (${
 
     try {
       await expect(service.create(owner, { title: 'Kettle', imageContentId: theirPhoto })).rejects.toThrow(
-        `image_content_id ${theirPhoto} is a row of ci.content that belongs to another account or to none, so the product was refused.`,
+        `image_content_id ${theirPhoto} is not a row of ci.content in this account, so the product was refused.`,
       );
     } finally {
       await dataSource.query('DELETE FROM ci.content WHERE id = $1', [theirPhoto]);

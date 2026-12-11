@@ -46,7 +46,14 @@ export function useOnboardingProgress() {
   }, [authToken, authenticated]);
 
   const saveProgress = useCallback(
-    async (stepKey: OnboardingStepKey, draft: Record<string, unknown>) => {
+    async (
+      stepKey: OnboardingStepKey,
+      draft: Record<string, unknown>,
+      // `keepalive` lets a save started as the page goes away (a reload, a
+      // closed tab) outlive the page. The draft is a few hundred bytes, far
+      // under the browser's keepalive budget.
+      options: { keepalive?: boolean } = {},
+    ) => {
       if (!authenticated) {
         return;
       }
@@ -65,6 +72,7 @@ export function useOnboardingProgress() {
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
           },
           body: JSON.stringify({ stepKey, draft }),
+          ...(options.keepalive ? { keepalive: true } : {}),
         });
         setError(null);
       } catch (err: unknown) {

@@ -76,7 +76,9 @@ interface ReceiptLinkFields {
  * that the row exists, and `document_content_id` and `source_file_id` have
  * none, so `/v1/receipts` stored a receipt at another account's place when it
  * was handed that id. These are the receipt links an import of the account's
- * export checks (`UserDataPortabilityService.refuseLinksOutOfAccount`).
+ * export checks (`UserDataPortabilityService.refuseLinksOutOfAccount`). A
+ * file can be purged while the receipt read from it stays, so `source_file_id`
+ * may name no file at all.
  */
 function receiptLinks(rows: readonly ReceiptLinkFields[]): OwnedLink[] {
   return [
@@ -84,7 +86,12 @@ function receiptLinks(rows: readonly ReceiptLinkFields[]): OwnedLink[] {
     { field: 'place_entity_id', ...OWNED_TABLES.entities, ids: rows.map((row) => row.placeEntityId) },
     { field: 'event_id', ...OWNED_TABLES.events, ids: rows.map((row) => row.eventId) },
     { field: 'document_content_id', ...OWNED_TABLES.content, ids: rows.map((row) => row.documentContentId) },
-    { field: 'source_file_id', ...OWNED_TABLES.files, ids: rows.map((row) => row.sourceFileId) },
+    {
+      field: 'source_file_id',
+      ...OWNED_TABLES.files,
+      ids: rows.map((row) => row.sourceFileId),
+      unknownIdsPass: true,
+    },
   ];
 }
 
