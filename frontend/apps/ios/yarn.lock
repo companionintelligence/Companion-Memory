@@ -52,9 +52,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/cli@npm:^9.0.0":
-  version: 9.0.0
-  resolution: "@capacitor/cli@npm:9.0.0"
+"@capacitor/cli@npm:^9.1.1":
+  version: 9.1.1
+  resolution: "@capacitor/cli@npm:9.1.1"
   dependencies:
     "@ionic/cli-framework-output": "npm:^2.2.8"
     "@ionic/utils-subprocess": "npm:^3.0.1"
@@ -78,7 +78,7 @@ __metadata:
   bin:
     cap: bin/capacitor
     capacitor: bin/capacitor
-  checksum: 10c0/3cf1e8b0dc5047ce8ffd3bac13a162381d69bb0f5f491b33a2732b2b779aa6bcea3fda9707995c87e161f86dff0f5af1d84b59cb00af27b61d424924f55ec800
+  checksum: 10c0/2ce54a472b28a5b7d7653994aea31c58b96872e9f16214308a0f0b2cd84bd2f8f241fef7dfbbdea6a21c9683d58a772b9c1096ae898ddc7b551c21256d1eb3e6
   languageName: node
   linkType: hard
 
@@ -91,21 +91,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/core@npm:^9.0.0":
-  version: 9.0.0
-  resolution: "@capacitor/core@npm:9.0.0"
+"@capacitor/core@npm:^9.1.1":
+  version: 9.1.1
+  resolution: "@capacitor/core@npm:9.1.1"
   dependencies:
     tslib: "npm:^2.1.0"
-  checksum: 10c0/d92162e3da79ddfbd9ae525e49b43dbcd982aac4ffb27cc241783b89ed7a90c634139218862eb9c0b4c91678ccb4c25e10731b0fa8f1edcfa1cbf197a910ec07
+  checksum: 10c0/2fed625d1f7e0fe6c045f5e188b6275b453442846aeb0c6c8b1f9f0be3ff516a9ed2d546215f2f15f0b78d2b3b8869af33425f00ebc3973db68887bc930402a1
   languageName: node
   linkType: hard
 
-"@capacitor/ios@npm:^9.0.0":
-  version: 9.0.0
-  resolution: "@capacitor/ios@npm:9.0.0"
+"@capacitor/ios@npm:^9.1.1":
+  version: 9.1.1
+  resolution: "@capacitor/ios@npm:9.1.1"
   peerDependencies:
-    "@capacitor/core": ^9.0.0
-  checksum: 10c0/e54ce9c67dc7ad2e6042cde87af0bb4bea36baefd9b28e2f05acf3d6256470f5e6d522710b1f44e682691e2d59ea178bc3da638dc09083134663d9292216ec18
+    "@capacitor/core": ^9.1.0
+  checksum: 10c0/02f3a9ac47b171bfca26efeaff031013b4cb657b5172d66f1fa34a3f15521c6e7ce9c242720d379b0a4b8fa49efd96e3e26e8f9b0e21159a3935d8cb634d4e71
   languageName: node
   linkType: hard
 
@@ -149,7 +149,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-app-lock@portal:../../packages/capacitor-app-lock::locator=%40ci%2Ffe-ios%40workspace%3A."
   peerDependencies:
-    "@capacitor/core": ^8.6.2
+    "@capacitor/core": ^9.0.0
   languageName: node
   linkType: soft
 
@@ -157,7 +157,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-local-hub@portal:../../packages/capacitor-local-hub::locator=%40ci%2Ffe-ios%40workspace%3A."
   peerDependencies:
-    "@capacitor/core": ^8.6.2
+    "@capacitor/core": ^9.0.0
   languageName: node
   linkType: soft
 
@@ -165,7 +165,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-local-llm@portal:../../packages/capacitor-local-llm::locator=%40ci%2Ffe-ios%40workspace%3A."
   peerDependencies:
-    "@capacitor/core": ^8.6.2
+    "@capacitor/core": ^9.0.0
   languageName: node
   linkType: soft
 
@@ -173,7 +173,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-speech@portal:../../packages/capacitor-speech::locator=%40ci%2Ffe-ios%40workspace%3A."
   peerDependencies:
-    "@capacitor/core": ^8.6.2
+    "@capacitor/core": ^9.0.0
   languageName: node
   linkType: soft
 
@@ -186,9 +186,9 @@ __metadata:
     "@capacitor/app": "npm:^9.0.2"
     "@capacitor/browser": "npm:^9.0.2"
     "@capacitor/camera": "npm:^9.0.0"
-    "@capacitor/cli": "npm:^9.0.0"
-    "@capacitor/core": "npm:^9.0.0"
-    "@capacitor/ios": "npm:^9.0.0"
+    "@capacitor/cli": "npm:^9.1.1"
+    "@capacitor/core": "npm:^9.1.1"
+    "@capacitor/ios": "npm:^9.1.1"
     "@capacitor/local-notifications": "npm:^9.0.0"
     "@capacitor/push-notifications": "npm:^9.0.2"
     "@capacitor/splash-screen": "npm:^9.0.2"
@@ -1174,15 +1174,15 @@ __metadata:
   linkType: hard
 
 "tar@npm:^7.5.3":
-  version: 7.5.22
-  resolution: "tar@npm:7.5.22"
+  version: 7.5.24
+  resolution: "tar@npm:7.5.24"
   dependencies:
     "@isaacs/fs-minipass": "npm:^4.0.0"
     chownr: "npm:^3.0.0"
     minipass: "npm:^7.1.2"
     minizlib: "npm:^3.1.0"
     yallist: "npm:^5.0.0"
-  checksum: 10c0/1311f6be85a8157ac4c9147bae43e13923d2a1aae15e4aa1bd5239e4e03d2cf53cfe103dde7f35832fbb4c938b042856bc8e9a0afd29abd05e2d1608788c4fea
+  checksum: 10c0/6e9b955e6af05fdabf0400cd166f45795c7595657906a9afb1a86fe94a491936e1a7c1d068ec9ab8145db0fea66f0294db0a23f2e0183124d110df450f154275
   languageName: node
   linkType: hard
 
