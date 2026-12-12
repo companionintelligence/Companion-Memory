@@ -5,7 +5,7 @@ import { v7 as uuidv7 } from 'uuid';
 
 import { LoggerService } from '@ci/common/logging';
 
-import { HIGH_RISK_CATALOG_SLUGS } from '../catalog/mcpSuggestedCatalog';
+import { getMcpSuggestedCatalog, HIGH_RISK_CATALOG_SLUGS } from '../catalog/mcpSuggestedCatalog';
 import { McpServerConfigEntity } from '../entities/McpServerConfigEntity';
 import { decryptedDraftFromEntity } from '../mapping';
 import type {
@@ -13,12 +13,14 @@ import type {
   CreateMcpServerConfigDto,
   McpApprovedTool,
   McpProbeResult,
+  McpSecretEntry,
   McpServerConfigEgress,
   McpTransport,
   TestMcpServerConfigDraftDto,
   UpdateMcpServerConfigDto,
 } from '../types';
 
+import { unfilledArgPlaceholderMessage, unfilledArgPlaceholders } from './mcpArgPlaceholders';
 import { McpClientManagerService } from './McpClientManagerService';
 import { McpSecretCodec } from './McpSecretCodec';
 import { computeDescriptionDigest, computeSchemaDigest, grandfatherApprovals } from './mcpToolDigest';
@@ -65,6 +67,8 @@ export class McpServerConfigService {
       );
     }
 
+    this.assertArgPlaceholdersFilled(dto.transport, dto.args ?? [], dto.env ?? [], dto.catalogSlug ?? null);
+
     const slug = await this.resolveUniqueSlug(userId, dto.slug ?? dto.name);
 
     const entity = this.repo.create({
@@ -105,9 +109,14 @@ export class McpServerConfigService {
 
     this.assertTransportFieldsValid(transport, command ?? null, url ?? null);
 
-    const env = dto.env
-      ? this.secretCodec.encryptEntries(this.secretCodec.mergeEntriesForUpdate(existing.env ?? [], dto.env))
-      : existing.env;
+    // A kept secret stays ciphertext here, which counts as filled: it was checked when it was set.
+    const mergedEnv = dto.env
+      ? this.secretCodec.mergeEntriesForUpdate(existing.env ?? [], dto.env)
+      : (existing.env ?? []);
+
+    this.assertArgPlaceholdersFilled(transport, dto.args ?? existing.args ?? [], mergedEnv, existing.catalogSlug);
+
+    const env = dto.env ? this.secretCodec.encryptEntries(mergedEnv) : existing.env;
 
     const auth =
       dto.auth !== undefined
@@ -268,6 +277,40 @@ export class McpServerConfigService {
     if (transport === 'http' && !url) {
       throw new BadRequestException('An http MCP server requires a url');
     }
+  }
+
+  /**
+   * Refuse to save a stdio server whose arguments name a variable that has no value (see
+   * `mcpArgPlaceholders`), so the person fills it in on the form instead of finding a server that
+   * never starts. For a catalog server every `${NAME}` counts; for a hand-added one only names it
+   * has a variable for.
+   */
+  private assertArgPlaceholdersFilled(
+    transport: McpTransport,
+    args: string[],
+    env: McpSecretEntry[],
+    catalogSlug: string | null,
+  ): void {
+    if (transport !== 'stdio') {
+      return;
+    }
+
+    const unfilled = unfilledArgPlaceholders(args, env, { declaredOnly: !catalogSlug });
+
+    if (unfilled.length === 0) {
+      return;
+    }
+
+    // The form sends each catalog variable's label. A row the person removed has none, so take it
+    // from the catalog entry.
+    const { normal, highRisk } = getMcpSuggestedCatalog();
+    const specs = [...normal, ...highRisk].find((entry) => entry.slug === catalogSlug)?.env ?? [];
+
+    throw new BadRequestException(
+      unfilledArgPlaceholderMessage(
+        unfilled.map(({ key, label }) => ({ key, label: label ?? specs.find((spec) => spec.key === key)?.label })),
+      ),
+    );
   }
 
   private async resolveUniqueSlug(userId: string, source: string): Promise<string> {

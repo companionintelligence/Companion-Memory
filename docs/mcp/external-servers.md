@@ -67,7 +67,7 @@ tracks them by hand.
 | `slug` | text | Unique per user; sanitised to `[a-zA-Z0-9_-]`, and one half of every tool's intent id |
 | `transport` | text | `stdio` or `http`, CHECK-constrained |
 | `command` | text | stdio only; required by a CHECK constraint when transport is stdio |
-| `args` | jsonb | Default `[]` |
+| `args` | jsonb | Default `[]`. `${NAME}` in one names a variable in `env`, see [below](#arguments-that-name-a-variable) |
 | `env` | jsonb | `[{key, value, secret, label?}]`; `value` is ciphertext when `secret` |
 | `url` | text | http only; required by the same CHECK constraint |
 | `auth` | jsonb | `{type, fields[]}`, same entry shape as `env`, secrets encrypted |
@@ -401,3 +401,31 @@ the enforcement.
 Note the layering: acknowledging the high-risk warning gates *adding the
 server*. It does not approve a single tool. Installing is not the grant; the
 approval flow above is.
+
+### Arguments that name a variable
+
+`${NAME}` in a stdio server's arguments names one of that server's own `env`
+variables. Where the server starts (`buildTransport` in
+`services/McpClientManagerService.ts`, for a connect and for `test-connection`
+alike), `resolveArgPlaceholders` in `services/mcpArgPlaceholders.ts` puts the
+variable's value in its place. There is no shell between the appliance and the
+server, so nothing else would. Filesystem depends on it. Its folder is the
+argument `${ALLOWED_PATH}` and the form asks for `ALLOWED_PATH`.
+
+- A name the server has no variable for is passed as written, so a hand-added
+  server can still be given `${...}` text of its own.
+- A variable that is there but empty stops the start. `last_error` (or the
+  test-connection result) says which one to fill in.
+- Create and update refuse the same case with a 400. For a row from the
+  catalog (`catalog_slug` set) a missing variable counts as empty too. The
+  catalog declares every variable its arguments use
+  (`mcpArgPlaceholders.test.ts` holds it to that).
+- The stored row keeps `${NAME}`, so changing the variable later changes the
+  argument.
+- The value goes on the server's command line, which anything that can list
+  processes where the api runs can read.
+
+The folder is a path as the api process sees it. Under
+`docker-compose.production.yml`, which Memory Desktop runs, that is inside the
+api container. The one folder of the person's own mounted there is `/repo`,
+their `CI_REPO_DIR` (Downloads unless set), read-only.

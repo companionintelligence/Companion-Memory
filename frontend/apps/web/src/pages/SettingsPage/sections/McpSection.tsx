@@ -202,6 +202,8 @@ interface TestConnectionResult {
 interface EnvRowDraft {
   key: string;
   label?: string;
+  /** The catalog's note on what to put here. Shown under the value; never sent. */
+  hint?: string;
   secret: boolean;
   /** True when the server already stores a value for this key (edit mode only). */
   isSet: boolean;
@@ -335,6 +337,7 @@ function formFromCatalogEntry(entry: CatalogEntry): FormState {
     env: (entry.env ?? []).map((e) => ({
       key: e.key,
       label: e.label,
+      hint: e.hint,
       secret: !!e.secret,
       isSet: false,
       value: '',
@@ -514,10 +517,14 @@ function EnvRowsEditor({ rows, onChange }: EnvRowsEditorProps) {
     <div className="space-y-3">
       {rows.map((row, index) => {
         const showMasked = row.secret && row.isSet && !row.editingSecret;
+        // A catalog variable says what it is for: Filesystem's ALLOWED_PATH reads "Allowed path".
+        const valueId = `mcp-env-value-${index}`;
+        const named = Boolean(row.label && row.label !== row.key);
 
         return (
           <div key={index} className="flex items-start gap-2 rounded-md border p-3">
             <div className="grid flex-1 gap-2">
+              {named ? <Label htmlFor={valueId}>{row.label}</Label> : null}
               <Input
                 placeholder="KEY"
                 value={row.key}
@@ -526,7 +533,7 @@ function EnvRowsEditor({ rows, onChange }: EnvRowsEditorProps) {
               />
               {showMasked ? (
                 <div className="flex items-center gap-2">
-                  <Input disabled value="•••••••• (saved)" className="flex-1" />
+                  <Input id={valueId} disabled value="•••••••• (saved)" className="flex-1" />
                   <Button
                     type="button"
                     variant="outline"
@@ -538,12 +545,14 @@ function EnvRowsEditor({ rows, onChange }: EnvRowsEditorProps) {
                 </div>
               ) : (
                 <Input
+                  id={valueId}
                   type={row.secret ? 'password' : 'text'}
                   placeholder="value"
                   value={row.value}
                   onChange={(e) => updateRow(index, { value: e.target.value })}
                 />
               )}
+              {row.hint ? <p className="text-xs text-muted-foreground">{row.hint}</p> : null}
               <div className="flex items-center gap-2">
                 <Checkbox
                   id={`mcp-env-secret-${index}`}
@@ -1480,6 +1489,11 @@ export function McpSection() {
                     onChange={(e) => editForm({ argsText: e.target.value })}
                     className="font-mono text-base md:text-sm"
                   />
+                  {form.argsText.includes('${') ? (
+                    <p className="text-xs text-muted-foreground">
+                      {'${NAME}'} in an argument is replaced with the value of the environment variable NAME below.
+                    </p>
+                  ) : null}
                 </div>
                 <div className="grid gap-2">
                   <Label>Environment variables</Label>

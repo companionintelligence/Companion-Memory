@@ -20,6 +20,7 @@ import type {
   McpServerConfigDraft,
 } from '../types';
 
+import { resolveArgPlaceholders } from './mcpArgPlaceholders';
 import { McpSecretCodec } from './McpSecretCodec';
 import { grandfatherApprovals, pinApprovedDescriptions } from './mcpToolDigest';
 
@@ -491,7 +492,7 @@ export class McpClientManagerService implements OnModuleDestroy {
 
       return new StdioClientTransport({
         command: draft.command,
-        args: draft.args ?? [],
+        args: resolveArgPlaceholders(draft.args ?? [], draft.env ?? []),
         env: { ...getDefaultEnvironment(), ...toEnvRecord(draft.env ?? []) },
       });
     }

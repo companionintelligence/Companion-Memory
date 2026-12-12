@@ -67,7 +67,10 @@ const NORMAL_CATALOG: McpCatalogEntry[] = [
       {
         key: 'ALLOWED_PATH',
         label: 'Allowed path',
-        hint: 'Absolute path this server may read and write.',
+        // The server runs where Memory's api runs, so the folder is one that process can see.
+        hint:
+          "Absolute path of the folder this server may read and write, as Memory's server sees it. " +
+          'Where Memory runs in Docker, as Memory Desktop does, that is a path inside its container.',
         required: true,
       },
     ],
