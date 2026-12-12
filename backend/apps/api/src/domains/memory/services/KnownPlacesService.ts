@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, type EntityManager } from 'typeorm';
@@ -326,9 +326,9 @@ const OWN_LOCATION_SQL = `
 
 /**
  * A visit with no role of its own (`r`, a VISITED row that reads as "other") to a Location the same
- * self node also LIVES_IN or WORKS_AT. Known places lists that place once, under its role: Places
- * shows one row per known place, and two rows for one place read as two places. The visit row is
- * left active because it is true, and because `position.visited` writes it again for the next GPS
+ * self node also LIVES_IN or WORKS_AT. Known places lists that place once, under its role. Places
+ * shows one row per known place, so two rows for one place read as two places. The visit row is
+ * left active because it is true. `position.visited` would also write it again for the next GPS
  * fixes there, so retiring it would only hide the second row until then. A school or social row is
  * a role the person chose and still shows.
  */
@@ -857,6 +857,20 @@ export class KnownPlacesService {
     }
 
     const relationshipType = relationshipForKind(input.kind);
+
+    // A new plain visit to a place that is Home or Work isn't listed (VISIT_UNDER_ROLE_SQL), so
+    // saving one would look like nothing happened. Say where the place is instead. An edit names
+    // the row it replaces in `knownPlaceId` and retires it below, so the place stays listed under
+    // whatever role is left.
+    if (!input.knownPlaceId && relationshipType === 'VISITED' && input.kind === 'other') {
+      const role = await this.roleAt(context, locationId);
+      if (role) {
+        throw new ConflictException(
+          `This place is already your ${role === 'LIVES_IN' ? 'Home' : 'Work'} in Known places. Change its tags there instead.`,
+        );
+      }
+    }
+
     const strength = clampStrength(input.confidence ?? 0.5);
     const given =
       input.coordinates && Number.isFinite(input.coordinates.lat) && Number.isFinite(input.coordinates.lng)
@@ -955,6 +969,23 @@ export class KnownPlacesService {
     const lng = rows[0].lng == null ? NaN : Number(rows[0].lng);
 
     return { point: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null };
+  }
+
+  /** The role (`LIVES_IN` or `WORKS_AT`) the caller's self node holds at `locationId`, if any. */
+  private async roleAt(context: UserServiceContext, locationId: string): Promise<string | null> {
+    const rows: Array<{ relationship_type: string }> = await this.dataSource.query(
+      `SELECT r.relationship_type
+         FROM ci.relationships r
+         JOIN ci.users u ON u.entity_id = r.from_entity_id AND u.id = $1
+        WHERE r.to_entity_id = $2
+          AND r.relationship_type IN ('LIVES_IN', 'WORKS_AT')
+          AND r.is_active = TRUE
+        ORDER BY r.relationship_type
+        LIMIT 1`,
+      [context.userId, locationId],
+    );
+
+    return rows[0]?.relationship_type ?? null;
   }
 
   /**

@@ -834,7 +834,7 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
       expect(kinds(workshopId)).toEqual(['work']);
     });
 
-    it('still lists a school row next to Home, and a visit to a place with no role', async () => {
+    it('still lists a school row next to Home and a visit to a place with no role', async () => {
       const places = await service.getKnownPlaces(visitor);
       const kinds = (locationId: string) =>
         places
@@ -844,6 +844,27 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
 
       expect(kinds(dormId)).toEqual(['home', 'school']);
       expect(kinds(cafeId)).toEqual(['other']);
+    });
+
+    // Saved, it would be left out of the list above, so the save would look like it did nothing.
+    it('refuses a new plain visit to a place that is Home or Work and writes nothing', async () => {
+      const visits = async () =>
+        (
+          await dataSource.query(
+            `SELECT count(*)::int AS count FROM ci.relationships
+              WHERE owner_user_id = $1 AND relationship_type = 'VISITED' AND is_active`,
+            [visitorId],
+          )
+        )[0].count as number;
+      const before = await visits();
+
+      await expect(
+        service.updateKnownPlace(visitor, { label: 'Cabin', kind: 'other', locationId: cabinId }),
+      ).rejects.toThrow('This place is already your Home in Known places.');
+      await expect(
+        service.updateKnownPlace(visitor, { label: 'Workshop', kind: 'other', locationId: workshopId }),
+      ).rejects.toThrow('This place is already your Work in Known places.');
+      expect(await visits()).toBe(before);
     });
   });
 
