@@ -10,7 +10,13 @@ import { messageIdFromHeaders, normalizeMessageId } from '@ci/domains/memory';
 import { extractAttachmentToFile, attachmentMediaKind } from './attachment_extract';
 import { ADDRESS_HEADERS, decodeAddressList, parseEmailAddress, splitAddressList } from './email_address';
 import { mboxFromLineDate, receivedDate } from './email_date';
-import { emailDirection, emailDirectionBasis, isDraft, keepTrustedGmailLabels } from './email_direction';
+import {
+  emailDirection,
+  emailDirectionBasis,
+  isDraft,
+  keepTrustedGmailLabels,
+  wasRelayed,
+} from './email_direction';
 import { decodeHeaderField, parseMime, readableBody, type ParsedMimeResult } from './email_mime';
 import { emailThreadId } from './email_thread';
 import { isHumanCorrespondence } from './human_correspondence';
@@ -441,6 +447,9 @@ export class GmailFileImporter implements FileImporter {
       Cc: cc,
       Direction: direction,
       DirectionBasis: directionBasis,
+      // It went from one mail system into another (email_direction.ts#wasRelayed).
+      // The push reads it once it knows the sender is not the owner.
+      Relayed: wasRelayed(headersRaw) || undefined,
       // A Sent label a sender could have written was refused: the push never
       // takes this mail's From for one of the owner's addresses (push/self.ts).
       SentLabelRefused: gmailLabels.sentLabelRefused || undefined,

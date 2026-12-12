@@ -10,6 +10,7 @@ import {
   isDraft,
   keepTrustedGmailLabels,
   trustedGmailLabels,
+  wasRelayed,
 } from '../email_direction';
 import { GmailFileImporter } from '../gmail';
 import type { DirEntry } from '../registry';
@@ -49,6 +50,127 @@ describe('email_direction helpers', () => {
     );
     expect(emailDirectionBasis({ 'Return-Path': '<alice@example.com>' })).toBe('delivery_trace');
     expect(emailDirectionBasis({ From: 'Alice <alice@example.com>' })).toBe('no_delivery_trace');
+  });
+
+  describe('wasRelayed', () => {
+    const DATE = 'Mon, 30 Nov 2026 09:00:01 +0000';
+    const block = (...lines: string[]) =>
+      [...lines, 'From: Quinn <quinn@example.org>', 'Subject: x'].join('\n');
+    // The hand-in at the sender's provider: a client logging in.
+    const SUBMISSION = `Received: from [192.168.1.20] (cpe-198-51-100-7.isp.example [198.51.100.7]) by smtp.example.org with ESMTPSA id 77B1; ${DATE}`;
+    const GOOGLE_STAMP = `X-Received: by 2002:a05:6512:1234:b0:52c with SMTP id x12-20020a05; ${DATE}`;
+
+    it('reads a server of one mail system taking the message from another', () => {
+      expect(wasRelayed(block(`Received: from mx.example.org by mail.example.net with SMTP; ${DATE}`))).toBe(
+        true,
+      );
+      // Quinn's provider hands it to Jordan's: the hop above the hand-in counts.
+      expect(
+        wasRelayed(
+          block(
+            `Received: from mail.example.org (mail.example.org [203.0.113.10]) by mx.example.net (Postfix) with ESMTPS id 4F2A1 for <jordan@example.net>; ${DATE}`,
+            SUBMISSION,
+          ),
+        ),
+      ).toBe(true);
+      // Gmail delivering out of Google, under its own stamps.
+      expect(
+        wasRelayed(
+          block(
+            `Received: from mail-sor-f41.google.com (mail-sor-f41.google.com. [209.85.220.41]) by mx.example.net with SMTPS id a1; ${DATE}`,
+            GOOGLE_STAMP,
+          ),
+        ),
+      ).toBe(true);
+      // Exim's lower case, with an envelope-from comment after `by`.
+      expect(
+        wasRelayed(
+          block(
+            `Received: from mail.example.org ([203.0.113.10]) by mx.example.net with esmtps (TLS1.3) tls TLS_AES_256_GCM_SHA384 (Exim 4.97) (envelope-from <quinn@example.org>) id 1sX; ${DATE}`,
+          ),
+        ),
+      ).toBe(true);
+      // qmail, with the name the other side gave in a comment.
+      expect(
+        wasRelayed(
+          block(
+            `RECEIVED: from unknown (HELO mail.example.org) (203.0.113.10) by mx.example.net with SMTP; ${DATE}`,
+          ),
+        ),
+      ).toBe(true);
+    });
+
+    it('does not count a sent copy the sender’s provider filed when it was handed in', () => {
+      // Sent from a mail client through the provider's submission server.
+      expect(wasRelayed(block(SUBMISSION, GOOGLE_STAMP))).toBe(false);
+      // Sent from Gmail on the web.
+      expect(
+        wasRelayed(block(`Received: by 2002:a05:7300:5d0c:b0:1a2 with HTTP; ${DATE}`, GOOGLE_STAMP)),
+      ).toBe(false);
+      // Sent from Yahoo on the web.
+      expect(
+        wasRelayed(block(`Received: from 198.51.100.7 by web123.mail.example.net via HTTP; ${DATE}`)),
+      ).toBe(false);
+      // Exchange, between its own servers and from Outlook.
+      expect(
+        wasRelayed(
+          block(
+            `Received: from DM6PR11MB1234.namprd11.prod.outlook.com (2603:10b6:5:1c0::12) by DM6PR11MB5678.namprd11.prod.outlook.com (2603:10b6:5:1c0::34) with Microsoft SMTP Server (version=TLS1_2, cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384) id 15.20.7000.1; ${DATE}`,
+            `Received: from DM6PR11MB1234.namprd11.prod.outlook.com ([fe80::1]) by DM6PR11MB1234.namprd11.prod.outlook.com ([fe80::1%5]) with mapi id 15.20.7000.1; ${DATE}`,
+          ),
+        ),
+      ).toBe(false);
+      // sendmail says the client logged in, though the kind is plain ESMTP.
+      expect(
+        wasRelayed(
+          block(
+            `Received: from laptop.example.org (cpe-198-51-100-7.isp.example [198.51.100.7]) (authenticated bits=0) by mail.example.org (8.17.1/8.17.1) with ESMTP id 4AB; ${DATE}`,
+          ),
+        ),
+      ).toBe(false);
+    });
+
+    it('does not count a hop inside one network or one mail system', () => {
+      // A content filter on the same server.
+      expect(
+        wasRelayed(
+          block(
+            `Received: from localhost (localhost [127.0.0.1]) by mail.example.org (Postfix) with ESMTP id 1A; ${DATE}`,
+            SUBMISSION,
+          ),
+        ),
+      ).toBe(false);
+      // A provider's internal network.
+      expect(
+        wasRelayed(
+          block(
+            `Received: from compute3.internal (compute3.nyi.internal [10.202.2.43]) by mailout.nyi.internal (Postfix) with ESMTP id 5C; ${DATE}`,
+            SUBMISSION,
+          ),
+        ),
+      ).toBe(false);
+      // A provider passing it between its own public servers.
+      expect(
+        wasRelayed(
+          block(
+            `Received: from smtp-out.example.org (smtp-out.example.org [203.0.113.20]) by relay.example.org with ESMTPS id 9D; ${DATE}`,
+            SUBMISSION,
+          ),
+        ),
+      ).toBe(false);
+      // Postfix picking up mail written on the same machine.
+      expect(
+        wasRelayed(block(`Received: by mail.example.org (Postfix, from userid 1000) id 3F; ${DATE}`)),
+      ).toBe(false);
+      // A taking server named with nothing to compare.
+      expect(wasRelayed(block(`Received: from mail.example.org by mx with SMTP; ${DATE}`))).toBe(false);
+    });
+
+    it('reads nothing a client or a sender writes', () => {
+      // A copy the owner's client filed in Sent: no server ever handled it.
+      expect(wasRelayed('From: Me <me@x.io>\nTo: them@x.io\nX-Mailer: Thunderbird')).toBe(false);
+      expect(wasRelayed('From: me@x.io\nDKIM-Signature: v=1; d=x.io')).toBe(false);
+    });
   });
 
   it('hasSentLabel matches the Sent label among comma-separated labels', () => {
@@ -111,6 +233,47 @@ describe('email datasource surfaces Direction + From/To in metadata', () => {
     expect(item.metadata.DirectionBasis).toBe('no_delivery_trace');
   });
 
+  it('email.ts marks a relayed mail with no delivery stamp and leaves its direction to the push', async () => {
+    // Quinn to Jordan, handed from one mail system to another, with no
+    // Return-Path: the parser does not know the owner, so it stays outbound
+    // here and carries the hand-over as Relayed. The third message is a copy a
+    // provider filed when its client sent it: only the hand-in, not Relayed.
+    const mbox = tmp(
+      'between.mbox',
+      'From quinn@example.org Mon Nov 30 09:00:00 2026\n' +
+        'Received: from mx.example.org by mail.example.net with SMTP; Mon, 30 Nov 2026 09:00:01 +0000\n' +
+        'From: Quinn <quinn@example.org>\nTo: Jordan <jordan@example.org>\nSubject: Garden plans\n' +
+        'Date: Mon, 30 Nov 2026 09:00:00 +0000\nMessage-ID: <between-1@example.org>\n\nbody\n\n' +
+        'From quinn@example.org Mon Nov 30 10:00:00 2026\n' +
+        'From: Quinn <quinn@example.org>\nTo: Jordan <jordan@example.org>\nSubject: Seed order\n' +
+        'Date: Mon, 30 Nov 2026 10:00:00 +0000\nMessage-ID: <between-2@example.org>\n\nbody\n\n' +
+        'From quinn@example.org Mon Nov 30 11:00:00 2026\n' +
+        'Received: from [192.168.1.20] (cpe-198-51-100-7.isp.example [198.51.100.7]) by smtp.example.org with ESMTPSA id 77B1; Mon, 30 Nov 2026 11:00:01 +0000\n' +
+        'X-Received: by 2002:a05:6512:1234:b0:52c with SMTP id x12-20020a05; Mon, 30 Nov 2026 11:00:01 +0000\n' +
+        'From: Quinn <quinn@example.org>\nTo: Jordan <jordan@example.org>\nSubject: Fence paint\n' +
+        'Date: Mon, 30 Nov 2026 11:00:00 +0000\nMessage-ID: <between-3@example.org>\n\nbody\n',
+    );
+    const pipeline: EmittedGraph[] = [];
+    await new EmailFileImporter().fileImport({}, { filename: path.basename(mbox), fullPath: mbox }, {
+      pipeline,
+      timeframe: {},
+      log: () => {},
+    } as unknown as ImportParams);
+    const metas = pipeline.filter((p) => p.item).map((p) => p.item.metadata);
+
+    expect(metas).toHaveLength(3);
+    expect(metas[0]).toMatchObject({
+      Direction: 'outbound',
+      DirectionBasis: 'no_delivery_trace',
+      Relayed: true,
+    });
+    // No Received line, then only the hand-in: neither went between systems.
+    for (const meta of metas.slice(1)) {
+      expect(meta).toMatchObject({ Direction: 'outbound', DirectionBasis: 'no_delivery_trace' });
+      expect(meta.Relayed).toBeUndefined();
+    }
+  });
+
   it('email.ts skips Thunderbird drafts entirely', async () => {
     const eml = tmp(
       'draft.eml',
@@ -166,6 +329,29 @@ describe('email datasource surfaces Direction + From/To in metadata', () => {
     );
     const item = collected.find((c) => c.item)!.item;
     expect(item.metadata.Direction).toBe('inbound');
+  });
+
+  it('gmail.ts marks a relayed mail with no delivery stamp the same way', async () => {
+    const mbox = tmp(
+      'relayed.mbox',
+      'From quinn@example.org Sat Jan 01 00:00:00 2024\nReceived: from mx.example.org by mail.example.net with SMTP; Sat, 01 Jan 2024 00:00:01 +0000\nDate: Sat, 01 Jan 2024 00:00:00 +0000\nFrom: Quinn <quinn@example.org>\nTo: Jordan <jordan@example.org>\nMessage-ID: <rl1@mx.example.com>\nSubject: Relayed\n\nhello\n',
+    );
+    const imp = new GmailFileImporter();
+    const collected: EmittedGraph[] = [];
+    await imp.fileImport(
+      undefined,
+      { fullPath: mbox } as DirEntry,
+      {
+        timeframe: undefined,
+        pipeline: { push: (g: Graph) => collected.push(g as EmittedGraph) },
+      } as unknown as ImportParams,
+    );
+    const item = collected.find((c) => c.item)!.item;
+    expect(item.metadata).toMatchObject({
+      Direction: 'outbound',
+      DirectionBasis: 'no_delivery_trace',
+      Relayed: true,
+    });
   });
 
   it('gmail.ts skips messages labeled Draft', async () => {

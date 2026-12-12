@@ -1268,9 +1268,102 @@ describe('the owner’s self Person', () => {
       ['to', [SELF]],
     ]);
 
-    expect(directionAfterSender('outbound', record, participants, 'stranger-person', selfId)).toBe('inbound');
+    expect(directionAfterSender('outbound', record, participants, 'stranger-person', selfId, true)).toBe(
+      'inbound',
+    );
     // And without it, as before the fix, it stays outbound.
-    expect(directionAfterSender('outbound', record, participants, 'stranger-person', null)).toBe('outbound');
+    expect(directionAfterSender('outbound', record, participants, 'stranger-person', null, true)).toBe(
+      'outbound',
+    );
+  });
+
+  it('turns relayed mail between two other people inbound through run() and leaves a client-filed copy outbound', async () => {
+    const between = (subject: string, relayed: boolean) =>
+      ({
+        ...messageRow(subject),
+        dataSource: 'email',
+        classification: 'email',
+        metadata: {
+          Subject: subject,
+          From: 'Quinn <quinn@example.org>',
+          To: 'Jordan <jordan@example.org>',
+          Direction: 'outbound',
+          DirectionBasis: 'no_delivery_trace',
+          ...(relayed ? { Relayed: true } : {}),
+        },
+      }) as unknown as StagedItem;
+    const { stage, communications } = makeStage(
+      [between('Garden plans', true), between('Seed order', false)],
+      {
+        owner: () => OWNER_ROWS,
+        ensureSelf: async () => ({ id: SELF, type: 'Person' }),
+        // Neither edge is the owner: Quinn wrote it to Jordan.
+        participants: [
+          { relation: 'from', server_entity_id: 'quinn-person' },
+          { relation: 'to', server_entity_id: 'jordan-person' },
+        ],
+      },
+    );
+
+    await stage.run(context);
+
+    const sent = communications.createManyDetailed.mock.calls.flatMap(([, input]) => input);
+    const bySubject = new Map(sent.map((input) => [input.subject, input]));
+
+    expect(sent).toHaveLength(2);
+    expect(bySubject.get('Garden plans')).toMatchObject({
+      direction: 'inbound',
+      from_entity_id: 'quinn-person',
+      to_entity_ids: ['jordan-person'],
+    });
+    // Not relayed: as likely the owner's copy from an address Memory
+    // does not know, so it keeps the parser's reading.
+    expect(bySubject.get('Seed order')).toMatchObject({
+      direction: 'outbound',
+      from_entity_id: 'quinn-person',
+    });
+  });
+
+  it.each([
+    ['the owner has no address on file', () => []],
+    [
+      'the owner lookup fails',
+      () => {
+        throw new Error('column "phones_json" does not exist');
+      },
+    ],
+  ])('leaves relayed mail outbound through run() when %s', async (_case, owner) => {
+    // No sender maps to the owner then: the owner's own mail resolves to a
+    // Person of its own, and turning relayed mail around would file it as
+    // somebody else's.
+    const relayed = {
+      ...messageRow('Garden plans'),
+      dataSource: 'email',
+      classification: 'email',
+      metadata: {
+        Subject: 'Garden plans',
+        From: 'Quinn <quinn@example.org>',
+        To: 'Jordan <jordan@example.org>',
+        Direction: 'outbound',
+        DirectionBasis: 'no_delivery_trace',
+        Relayed: true,
+      },
+    } as unknown as StagedItem;
+    const { stage, communications } = makeStage([relayed], {
+      owner,
+      ensureSelf: async () => ({ id: SELF, type: 'Person' }),
+      participants: [
+        { relation: 'from', server_entity_id: 'quinn-person' },
+        { relation: 'to', server_entity_id: 'jordan-person' },
+      ],
+    });
+
+    await stage.run(context);
+
+    const sent = communications.createManyDetailed.mock.calls.flatMap(([, input]) => input);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ direction: 'outbound', from_entity_id: 'quinn-person' });
   });
 
   it('turns a header-less mail from a stranger to the owner inbound through run(), with no Person before the import', async () => {

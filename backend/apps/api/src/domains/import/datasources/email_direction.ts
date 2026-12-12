@@ -48,13 +48,19 @@ function headerValue(headers: Record<string, string>, name: string): string | un
 }
 
 /**
+ * The trace line every mail server that handles a message prepends, whether it
+ * passes the message on or delivers it (RFC 5321 §4.4). Google writes its own
+ * copy of it as `X-Received`. See {@link wasRelayed}.
+ */
+const RELAY_HEADERS = ['received', 'x-received'];
+
+/**
  * Headers a relaying or receiving MTA prepends on the way to the mailbox. A
  * header written BELOW one of these was already in the message when that hop
  * saw it, so the sender (or an earlier hop) wrote it.
  */
 const TRANSPORT_HEADERS = new Set([
-  'received',
-  'x-received',
+  ...RELAY_HEADERS,
   'arc-seal',
   'arc-message-signature',
   'arc-authentication-results',
@@ -190,7 +196,9 @@ export function isDraft(headers: Record<string, string>): boolean {
  *  - `delivery_trace` — a receiving MTA stamped it: delivered, so inbound;
  *  - `no_delivery_trace` — neither. Read as outbound (a sent copy), but it is
  *    only an absence, and the push may overrule it once it knows the sender
- *    is somebody else writing to the owner (PushStage, `directionAfterSender`).
+ *    is somebody else writing to the owner, or somebody else's mail that came
+ *    in from another mail system ({@link wasRelayed}; PushStage,
+ *    `directionAfterSender`).
  */
 export type EmailDirectionBasis = 'sent_label' | 'delivery_trace' | 'no_delivery_trace';
 
@@ -206,6 +214,148 @@ export function emailDirectionBasis(headers: Record<string, string>): EmailDirec
   }
 
   return 'no_delivery_trace';
+}
+
+/**
+ * The `with` kinds a server writes when it took the message from another server
+ * over SMTP (RFC 5321 §4.4, RFC 3848). Google writes `SMTPS` for the same. Left
+ * out on purpose, so never evidence of a relay:
+ *  - every authenticated kind (`ESMTPA`, `ESMTPSA`, `UTF8SMTPA`, ...): a mail
+ *    client logging in to hand over mail it sends;
+ *  - webmail (`HTTP`, `HTTPS`, and Yahoo's `via HTTP` with no `with` at all);
+ *  - Exchange (`mapi`, `Microsoft SMTP Server`), which writes the same line for
+ *    a client handing a message in as for another server passing it on;
+ *  - `LMTP` and `local`: a server putting a message in its own mailbox store.
+ */
+const SERVER_TO_SERVER_PROTOCOLS = new Set(['smtp', 'smtps', 'esmtp', 'esmtps', 'utf8smtp', 'utf8smtps']);
+
+/** Names that only mean something inside one network (RFC 6761, RFC 6762, RFC 8375). */
+const PRIVATE_HOST = /(^|\.)(localhost|local|localdomain|internal|lan|home\.arpa)$/i;
+
+const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
+const IPV6 = /[[(](?:ipv6:)?([0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})[\])]/gi;
+/** A dotted host name whose last label starts with a letter, so never an IPv4 address. */
+const HOST_NAME = /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*\b/gi;
+
+/** Loopback, RFC 1918, IPv6 loopback, unique-local or link-local. */
+function isPrivateAddress(address: string): boolean {
+  if (address.includes(':')) {
+    const v = address.toLowerCase();
+
+    return v === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(v) || v.startsWith('fe80:');
+  }
+
+  const [a, b] = address.split('.').map(Number);
+
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+/**
+ * The last two labels of a host name, which two hosts of one mail system share.
+ * Two systems under one public suffix (`a.co.uk`, `b.co.uk`) share them too and
+ * read as one, which only keeps a message's outbound reading.
+ */
+function mailSystem(host: string): string | null {
+  const labels = host
+    .toLowerCase()
+    .replace(/[.;,]+$/, '')
+    .split('.');
+
+  return labels.length >= 2 && /[a-z]/.test(labels[labels.length - 1]) ? labels.slice(-2).join('.') : null;
+}
+
+/**
+ * Whether one `Received` (or `X-Received`) value records a server taking the
+ * message from a server of ANOTHER mail system over plain SMTP: the message
+ * travelled between two systems, so it is no copy a sender's own provider filed
+ * when it was handed in. Not when:
+ *  - there is no `from` clause: Google's own `by 2002:... with SMTP id` stamps,
+ *    Postfix's pickup of local mail;
+ *  - the kind is not in {@link SERVER_TO_SERVER_PROTOCOLS}, or the line says a
+ *    client logged in (`(authenticated bits=0)`, `(Authenticated sender: ...)`);
+ *  - the server it came from is on the same network (a loopback or private
+ *    address, or with no address a `localhost` or `.internal` name): a content
+ *    filter or an internal hop;
+ *  - the server it came from is in the same mail system as the one that took
+ *    it, or the taking server's name gives no system to compare (`by mx`).
+ */
+function crossesMailSystems(value: string): boolean {
+  // The date follows the last ';'.
+  const semi = value.lastIndexOf(';');
+  const clauses = (semi === -1 ? value : value.slice(0, semi)).trim();
+
+  if (/\bauthenticated\b/i.test(clauses)) {
+    return false;
+  }
+
+  // Comments blanked out at the same length, so a `with` or `by` inside one is
+  // not read as a clause and positions still line up with `clauses`.
+  let bare = clauses;
+  for (let previous = ''; previous !== bare;) {
+    previous = bare;
+    bare = bare.replace(/\([^()]*\)/g, (comment) => ' '.repeat(comment.length));
+  }
+
+  const by = /\sby\s+(\S+)/i.exec(bare);
+  const protocol = /\swith\s+([a-z0-9]+)/i.exec(bare)?.[1]?.toLowerCase();
+
+  if (!/^from\s/i.test(bare) || !by || !protocol || !SERVER_TO_SERVER_PROTOCOLS.has(protocol)) {
+    return false;
+  }
+
+  // What the taking server wrote about where the message came from: the name
+  // the other side gave, then (in the comment after it) the name and address of
+  // the connection it saw.
+  const fromSide = clauses.slice(0, by.index);
+  const given = /^from\s+\[?(?:ipv6:)?([^\s\]()]+)/i.exec(fromSide)?.[1] ?? '';
+  const addresses = [
+    ...[...fromSide.matchAll(IPV4)].map((m) => m[0]),
+    ...[...fromSide.matchAll(IPV6)].map((m) => m[1]),
+  ];
+  const names = [...fromSide.matchAll(HOST_NAME)].map((m) => m[0]);
+
+  // The connection's address is the server's own reading, so it decides when
+  // there is one. Without one, only a name that cannot be on the Internet does.
+  const sameNetwork = addresses.length > 0 ? addresses.every(isPrivateAddress) : PRIVATE_HOST.test(given);
+  const taker = mailSystem(by[1]);
+
+  if (sameNetwork || taker == null) {
+    return false;
+  }
+
+  return !names.some((name) => mailSystem(name) === taker);
+}
+
+/**
+ * True when the message travelled from one mail system into another on its way
+ * to the mailbox it was exported from: one of its `Received` (or `X-Received`)
+ * lines records a server taking it from a server of another system over plain
+ * SMTP ({@link crossesMailSystems}). Carried to the push as item metadata
+ * `Relayed`.
+ *
+ * A copy the sender's client filed in Sent has no `Received` line. A copy the
+ * sender's provider filed when it was handed in has only the lines of that
+ * hand-in: the client logging in (`ESMTPSA`, webmail over `HTTP`) and the
+ * provider's own stamps. Neither counts, so mail the owner sent from an address
+ * Memory does not know is never `Relayed`, nor is a delegate's copy of mail
+ * sent in somebody else's name.
+ *
+ * Not a direction on its own: the push reads it once it knows the sender is
+ * somebody other than the owner (PushStage, `directionAfterSender`). Takes the
+ * raw header block, unfolded, so every trace line is read.
+ */
+export function wasRelayed(headersRaw: string): boolean {
+  for (const line of headersRaw.split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+
+    if (idx > 0 && RELAY_HEADERS.includes(line.slice(0, idx).trim().toLowerCase())) {
+      if (crossesMailSystems(line.slice(idx + 1))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 /** Derive 'outbound' | 'inbound' from a message's parsed headers. */
