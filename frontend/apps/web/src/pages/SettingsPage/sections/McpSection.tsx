@@ -302,7 +302,8 @@ function emptyForm(): FormState {
   };
 }
 
-function formFromServer(server: McpServerConfig): FormState {
+/** `catalogEntry` is the entry the server was added from, when there is one: its notes come back on edit. */
+function formFromServer(server: McpServerConfig, catalogEntry?: CatalogEntry): FormState {
   return {
     name: server.name,
     transport: server.transport,
@@ -311,6 +312,7 @@ function formFromServer(server: McpServerConfig): FormState {
     env: (server.env ?? []).map((e) => ({
       key: e.key,
       label: e.label,
+      hint: catalogEntry?.env?.find((spec) => spec.key === e.key)?.hint,
       secret: !!e.secret,
       isSet: !!e.isSet,
       // A plain value comes back in the read and is sent back as it stands, so it has to start in the field: an
@@ -903,7 +905,11 @@ export function McpSection() {
   };
 
   const openEdit = (server: McpServerConfig) => {
-    setForm(formFromServer(server));
+    const catalogEntry = server.catalogSlug
+      ? [...catalog.normal, ...catalog.highRisk].find((entry) => entry.slug === server.catalogSlug)
+      : undefined;
+
+    setForm(formFromServer(server, catalogEntry));
     setDialogMode('edit');
     setEditingServerId(server.id);
     setDialogTestResult(null);
@@ -933,7 +939,8 @@ export function McpSection() {
         : await fetchJson<TestConnectionResult>('/api/mcp/test-connection', {
             method: 'POST',
             headers: headers(),
-            body: JSON.stringify(buildServerPayload(form, { includeCatalogSlug: false })),
+            // A catalog draft says which entry, so the API fills its `${NAME}` arguments as it will once saved.
+            body: JSON.stringify(buildServerPayload(form, { includeCatalogSlug: true })),
           });
 
       setDialogTestResult(result ?? { success: false, error: 'No response from server' });
@@ -1489,9 +1496,11 @@ export function McpSection() {
                     onChange={(e) => editForm({ argsText: e.target.value })}
                     className="font-mono text-base md:text-sm"
                   />
-                  {form.argsText.includes('${') ? (
+                  {/* Only a catalog server's arguments are filled in; a hand-added one gets them as typed. */}
+                  {form.catalogSlug && form.argsText.includes('${') ? (
                     <p className="text-xs text-muted-foreground">
-                      {'${NAME}'} in an argument is replaced with the value of the environment variable NAME below.
+                      {'${NAME}'} in an argument is replaced with the value of the environment variable NAME
+                      below.
                     </p>
                   ) : null}
                 </div>

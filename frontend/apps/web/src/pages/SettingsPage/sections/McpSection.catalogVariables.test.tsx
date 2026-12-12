@@ -84,7 +84,9 @@ describe('McpSection: a catalog server that asks for a value', () => {
 
     const folder = within(dialog).getByLabelText('Allowed path');
     expect(within(dialog).getByText(HINT)).toBeInTheDocument();
-    expect(within(dialog).getByText(/in an argument is replaced with the value of the environment variable/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/in an argument is replaced with the value of the environment variable/),
+    ).toBeInTheDocument();
 
     fireEvent.change(folder, { target: { value: '/srv/files' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
@@ -96,6 +98,80 @@ describe('McpSection: a catalog server that asks for a value', () => {
       env: [{ key: 'ALLOWED_PATH', label: 'Allowed path', secret: false, value: '/srv/files' }],
       catalogSlug: 'filesystem-mcp',
     });
+  });
+
+  it('shows the catalog’s note on the folder again when a saved Filesystem server is edited', async () => {
+    const saved = {
+      id: 'cfg-1',
+      name: 'Filesystem',
+      slug: 'filesystem',
+      transport: 'stdio' as const,
+      command: 'npx',
+      args: filesystem.args,
+      env: [{ key: 'ALLOWED_PATH', label: 'Allowed path', secret: false, isSet: true, value: '/srv/wrong' }],
+      enabled: true,
+      source: 'catalog' as const,
+      catalogSlug: 'filesystem-mcp',
+      connectionStatus: 'error' as const,
+      discoveredTools: [],
+      toolApprovals: [],
+    };
+
+    h.fetchJson.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/mcp/servers' && !init?.method) {
+        return Promise.resolve([saved]);
+      }
+
+      if (url === '/api/mcp/catalog') {
+        return Promise.resolve({ normal: [filesystem], highRisk: [] });
+      }
+
+      return Promise.resolve(saved);
+    });
+
+    render(<McpSection />);
+    await vi.waitFor(() => expect(h.fetchJson).toHaveBeenCalledWith('/api/mcp/catalog', expect.anything()));
+    fireEvent.click(await screen.findByRole('button', { name: 'SETTINGS_MCP_EDIT_SERVER' }));
+
+    const dialog = await screen.findByRole('dialog');
+
+    expect(within(dialog).getByLabelText('Allowed path')).toHaveValue('/srv/wrong');
+    expect(within(dialog).getByText(HINT)).toBeInTheDocument();
+  });
+
+  it('tests a catalog draft as the catalog server it will be, so the API fills its folder', async () => {
+    mockApi(() => Promise.resolve(undefined));
+    const dialog = await openFilesystemFromCatalog();
+
+    fireEvent.change(within(dialog).getByLabelText('Allowed path'), { target: { value: '/srv/files' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /test connection/i }));
+
+    await vi.waitFor(() =>
+      expect(h.fetchJson).toHaveBeenCalledWith(
+        '/api/mcp/test-connection',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+
+    const [, init] = h.fetchJson.mock.calls.find(([url]) => url === '/api/mcp/test-connection')!;
+
+    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({
+      args: filesystem.args,
+      catalogSlug: 'filesystem-mcp',
+    });
+  });
+
+  it('says nothing about ${NAME} on a hand-added server, whose arguments go to it as typed', async () => {
+    mockApi(() => Promise.resolve(undefined));
+    render(<McpSection />);
+    fireEvent.click(await screen.findByRole('button', { name: 'SETTINGS_MCP_CREATE' }));
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.change(within(dialog).getByLabelText('Arguments (one per line)'), {
+      target: { value: '${HOME}/notes' },
+    });
+
+    expect(within(dialog).queryByText(/in an argument is replaced/)).not.toBeInTheDocument();
   });
 
   it('keeps the dialog open with the API’s reason when the folder is left empty', async () => {
