@@ -129,6 +129,24 @@ describeWithDb(`Home question "Yes" on a spot another place holds (${availabilit
     );
   }
 
+  /** A relationship from the user's self node to `locationId`, as its writer leaves it. */
+  async function fromSelf(
+    owner: UserServiceContext,
+    locationId: string,
+    type: string,
+    properties: Record<string, unknown>,
+  ): Promise<void> {
+    await dataSource.query(
+      `INSERT INTO ci.relationships
+         (from_entity_id, to_entity_id, relationship_type, strength, properties, owner_user_id,
+          from_entity_type, to_entity_type)
+       SELECT u.entity_id, $2, $3, 0.5, $4::jsonb, u.id, 'User', 'Location'
+         FROM ci.users u
+        WHERE u.id = $1`,
+      [owner.userId, locationId, type, JSON.stringify(properties)],
+    );
+  }
+
   /** The Locations each active LIVES_IN of the user ends at. */
   async function homes(owner: UserServiceContext): Promise<string[]> {
     const rows: Array<{ to_entity_id: string }> = await dataSource.query(
@@ -183,7 +201,10 @@ describeWithDb(`Home question "Yes" on a spot another place holds (${availabilit
       synchronize: false,
     });
     await dataSource.initialize();
-    schemaLock = await acquireSchemaWriteLock(dataSource, 'daily-metrics/HomeConfirmService.heldSpot.integration');
+    schemaLock = await acquireSchemaWriteLock(
+      dataSource,
+      'daily-metrics/HomeConfirmService.heldSpot.integration',
+    );
 
     const log = logger();
     const placeService = new PlaceService(
@@ -226,7 +247,10 @@ describeWithDb(`Home question "Yes" on a spot another place holds (${availabilit
 
     // The question's own candidate: a GPS-only cluster on Summit's cell, tagged Home.
     const { candidates } = await homeConfirm.snapshot(owner);
-    expect(homeConfirm.topHomeCandidate(candidates)).toMatchObject({ locationId: null, label: 'Unknown place' });
+    expect(homeConfirm.topHomeCandidate(candidates)).toMatchObject({
+      locationId: null,
+      label: 'Unknown place',
+    });
 
     await expect(homeConfirm.confirmFromResponse(owner, 'yes')).resolves.toBe(true);
 
@@ -235,6 +259,39 @@ describeWithDb(`Home question "Yes" on a spot another place holds (${availabilit
     expect(await knownPlaces.getKnownPlaces(owner, 'home')).toEqual([
       expect.objectContaining({ kind: 'home', label: 'Summit', locationId: summit }),
     ]);
+  });
+
+  it('lists the place once, as Home, when GPS visits had already made it a known place', async () => {
+    const owner = await newUser();
+    const summit = await place(owner, 'Summit', SUMMIT);
+    // What the position.visited projection writes once fixes snap to Summit.
+    const visit = { derived_from: 'position.location_entity_id', rule: 'position.visited' };
+    await fromSelf(owner, summit, 'VISITED', visit);
+    expect(await knownPlaces.getKnownPlaces(owner)).toEqual([
+      expect.objectContaining({ kind: 'other', label: 'Summit', locationId: summit }),
+    ]);
+
+    await expect(homeConfirm.confirmFromResponse(owner, 'yes', [spotCandidate()])).resolves.toBe(true);
+
+    expect(await homes(owner)).toEqual([summit]);
+    expect(await knownPlaces.getKnownPlaces(owner)).toEqual([
+      expect.objectContaining({ kind: 'home', label: 'Summit', locationId: summit }),
+    ]);
+  });
+
+  it('leaves one Home when two answers land at once', async () => {
+    const owner = await newUser();
+    const summit = await place(owner, 'Summit', SUMMIT);
+
+    await expect(
+      Promise.all([
+        homeConfirm.confirmFromResponse(owner, 'yes', [spotCandidate()]),
+        homeConfirm.confirmFromResponse(owner, 'yes', [spotCandidate()]),
+      ]),
+    ).resolves.toEqual([true, true]);
+
+    expect(await homes(owner)).toEqual([summit]);
+    expect(await locationIds(owner)).toEqual([summit]);
   });
 
   it('makes an archived place on the spot Home and leaves it archived', async () => {

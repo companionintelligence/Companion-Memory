@@ -324,6 +324,25 @@ const OWN_LOCATION_SQL = `
          CASE WHEN e.owner_user_id = u.id THEN ST_Y(e.location_point::geometry) END AS location_lat,
          CASE WHEN e.owner_user_id = u.id THEN ST_X(e.location_point::geometry) END AS location_lng`;
 
+/**
+ * A visit with no role of its own (`r`, a VISITED row that reads as "other") to a Location the same
+ * self node also LIVES_IN or WORKS_AT. Known places lists that place once, under its role: Places
+ * shows one row per known place, and two rows for one place read as two places. The visit row is
+ * left active because it is true, and because `position.visited` writes it again for the next GPS
+ * fixes there, so retiring it would only hide the second row until then. A school or social row is
+ * a role the person chose and still shows.
+ */
+const VISIT_UNDER_ROLE_SQL = `
+         r.relationship_type = 'VISITED'
+         AND COALESCE(r.properties->>'kind', 'other') NOT IN ('school', 'social')
+         AND EXISTS (
+               SELECT 1
+                 FROM ci.relationships role
+                WHERE role.from_entity_id = r.from_entity_id
+                  AND role.to_entity_id = r.to_entity_id
+                  AND role.relationship_type IN ('LIVES_IN', 'WORKS_AT')
+                  AND role.is_active = TRUE)`;
+
 // ── Measured presence (ci.position) ──────────────────────────────────────────
 // The rule is documented where it is applied: the signal and its cost bound on
 // KnownPlacesService.readMeasuredPresence, the Home pick on assignPrimaryKinds.
@@ -737,7 +756,9 @@ export class KnownPlacesService {
   /**
    * The user's confirmed known places: active `LIVES_IN`/`WORKS_AT`/`VISITED`
    * relationships from their self node to Location entities. Optionally filtered
-   * by role. Reads only existing shapes (ci.relationships ⋈ ci.entities).
+   * by role. Reads only existing shapes (ci.relationships ⋈ ci.entities). A
+   * place that is Home or Work is listed under that role only, not also as a
+   * visit (see {@link VISIT_UNDER_ROLE_SQL}).
    */
   async getKnownPlaces(context: UserServiceContext, kind?: KnownPlaceKind): Promise<KnownPlace[]> {
     const rows: KnownPlaceRow[] = await this.dataSource.query(
@@ -755,6 +776,7 @@ export class KnownPlacesService {
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'
        WHERE r.is_active = TRUE
          AND r.relationship_type = ANY($2)
+         AND NOT (${VISIT_UNDER_ROLE_SQL})
        ORDER BY r.strength DESC NULLS LAST, r.start_date DESC NULLS LAST`,
       [context.userId, KNOWN_PLACE_RELATIONSHIP_TYPES as unknown as string[]],
     );

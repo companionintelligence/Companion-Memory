@@ -774,6 +774,79 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
     });
   });
 
+  // GPS fixes that snap to a place give it a VISITED row from the self node (`position.visited`),
+  // and that makes it a known place. A place that is also Home or Work then came back twice.
+  describe('a place that is a role and a visit', () => {
+    const visitorId = uuidv7();
+    const visitor = { userId: visitorId } as UserServiceContext;
+    const [cabinId, workshopId, dormId, cafeId] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
+    const gpsVisit = { derived_from: 'position.location_entity_id', rule: 'position.visited' };
+
+    async function linkFromSelf(locationId: string, type: string, properties: Record<string, unknown>) {
+      await dataSource.query(
+        `INSERT INTO ci.relationships
+           (from_entity_id, to_entity_id, relationship_type, strength, properties, owner_user_id,
+            from_entity_type, to_entity_type)
+         SELECT u.entity_id, $2, $3, 0.5, $4::jsonb, u.id, 'Person', 'Location'
+           FROM ci.users u
+          WHERE u.id = $1`,
+        [visitorId, locationId, type, JSON.stringify(properties)],
+      );
+    }
+
+    beforeAll(async () => {
+      await dataSource.query(`INSERT INTO ci.users (id, name, email, timezone) VALUES ($1, $2, $3, 'UTC')`, [
+        visitorId,
+        'Visits known-places fixture',
+        `visits.${visitorId}@example.invalid`,
+      ]);
+      await provisioner.ensureSelfEntityForOwner(visitor);
+      await dataSource.query(
+        `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id)
+         VALUES ($1, 'Location', 'Cabin', '{}'::jsonb, $5),
+                ($2, 'Location', 'Workshop', '{}'::jsonb, $5),
+                ($3, 'Location', 'Dorm', '{}'::jsonb, $5),
+                ($4, 'Location', 'Cafe', '{}'::jsonb, $5)`,
+        [cabinId, workshopId, dormId, cafeId, visitorId],
+      );
+      await linkFromSelf(cabinId, 'LIVES_IN', { kind: 'home', label: 'Cabin' });
+      await linkFromSelf(cabinId, 'VISITED', gpsVisit);
+      await linkFromSelf(workshopId, 'WORKS_AT', { kind: 'work', label: 'Workshop' });
+      await linkFromSelf(workshopId, 'VISITED', { kind: 'other', label: 'Workshop' });
+      await linkFromSelf(dormId, 'LIVES_IN', { kind: 'home', label: 'Dorm' });
+      await linkFromSelf(dormId, 'VISITED', { kind: 'school', label: 'Dorm' });
+      await linkFromSelf(cafeId, 'VISITED', gpsVisit);
+    });
+
+    afterAll(async () => {
+      await dataSource.query('DELETE FROM ci.relationships WHERE owner_user_id = $1', [visitorId]);
+      await dataSource.query('UPDATE ci.users SET entity_id = NULL WHERE id = $1', [visitorId]);
+      await dataSource.query('DELETE FROM ci.entities WHERE owner_user_id = $1', [visitorId]);
+      await dataSource.query('DELETE FROM ci.users WHERE id = $1', [visitorId]);
+    });
+
+    it('lists a place that is Home or Work once, under that role', async () => {
+      const places = await service.getKnownPlaces(visitor);
+      const kinds = (locationId: string) =>
+        places.filter((place) => place.locationId === locationId).map((place) => place.kind);
+
+      expect(kinds(cabinId)).toEqual(['home']);
+      expect(kinds(workshopId)).toEqual(['work']);
+    });
+
+    it('still lists a school row next to Home, and a visit to a place with no role', async () => {
+      const places = await service.getKnownPlaces(visitor);
+      const kinds = (locationId: string) =>
+        places
+          .filter((place) => place.locationId === locationId)
+          .map((place) => place.kind)
+          .sort();
+
+      expect(kinds(dormId)).toEqual(['home', 'school']);
+      expect(kinds(cafeId)).toEqual(['other']);
+    });
+  });
+
   /**
    * `enrich.estimate_location` copies the nearest GPS fix or located event
    * within 24 h onto an event that has no location. On the reference corpus,
