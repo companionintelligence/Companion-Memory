@@ -300,15 +300,21 @@ const PRODUCT_IDENTIFIER_SOURCE = 'import';
  * The email parsers read a message with no receiving-MTA headers as outbound
  * (`DirectionBasis: 'no_delivery_trace'`, email_direction.ts): on a real export
  * that is the owner's sent copy. It is only an absence, though, and the parser
- * cannot know who the owner is. Here the push does: when the sender resolved to
- * somebody other than the owner, the From carries an address (so it is that
- * person's, not the owner's: an owner address maps to the self Person), and the
- * owner is among the To/Cc, it is mail somebody sent the owner, so inbound.
+ * cannot know who the owner is. Here the push does. When the sender resolved to
+ * somebody other than the owner and the From carries an address (so it is that
+ * person's, not the owner's: an owner address maps to the self Person), the
+ * mail is inbound if either
+ *  - the owner is among the To/Cc: it is mail somebody sent the owner; or
+ *  - a mail server handled it (`Relayed`, a `Received` line,
+ *    email_direction.ts#wasRelayed): it came into this mailbox through the
+ *    mail system, so it is no copy the owner's client filed. Mail between two
+ *    other people that reached the owner on a list, as a Bcc or in a forwarded
+ *    archive lands here.
  *
  * A Gmail Sent label (`sent_label`) and delivery headers (`delivery_trace`) are
- * the parser's own evidence and are never overruled. Mail the owner sent from
- * an address Memory does not know to a third party stays outbound: the owner is
- * not a recipient.
+ * the parser's own evidence and are never overruled. Mail the owner's client
+ * filed from an address Memory does not know to a third party stays outbound:
+ * the owner is not a recipient and no server handled it.
  */
 export function directionAfterSender<D extends string | undefined>(
   direction: D,
@@ -328,8 +334,9 @@ export function directionAfterSender<D extends string | undefined>(
   const ownerIsRecipient = [...(participants.get('to') ?? []), ...(participants.get('cc') ?? [])].includes(
     selfEntityId,
   );
+  const relayed = metadata.Relayed === true;
 
-  return senderIsSomeoneElse && ownerIsRecipient ? 'inbound' : direction;
+  return senderIsSomeoneElse && (ownerIsRecipient || relayed) ? 'inbound' : direction;
 }
 
 /**

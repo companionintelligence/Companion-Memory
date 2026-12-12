@@ -10,6 +10,7 @@ import {
   isDraft,
   keepTrustedGmailLabels,
   trustedGmailLabels,
+  wasRelayed,
 } from '../email_direction';
 import { GmailFileImporter } from '../gmail';
 import type { DirEntry } from '../registry';
@@ -49,6 +50,17 @@ describe('email_direction helpers', () => {
     );
     expect(emailDirectionBasis({ 'Return-Path': '<alice@example.com>' })).toBe('delivery_trace');
     expect(emailDirectionBasis({ From: 'Alice <alice@example.com>' })).toBe('no_delivery_trace');
+  });
+
+  it('wasRelayed reads a Received line, and nothing a client or a sender writes', () => {
+    expect(
+      wasRelayed({ Received: 'from mx.example.org by mail.example.net with SMTP', From: 'q@x.io' }),
+    ).toBe(true);
+    expect(wasRelayed({ 'X-Received': 'by 2002:a05:1234 with SMTP id 1' })).toBe(true);
+    expect(wasRelayed({ RECEIVED: 'from a by b' })).toBe(true);
+    // A copy the owner's client filed in Sent: no server ever handled it.
+    expect(wasRelayed({ From: 'Me <me@x.io>', To: 'them@x.io', 'X-Mailer': 'Thunderbird' })).toBe(false);
+    expect(wasRelayed({ From: 'me@x.io', 'DKIM-Signature': 'v=1; d=x.io' })).toBe(false);
   });
 
   it('hasSentLabel matches the Sent label among comma-separated labels', () => {
@@ -111,6 +123,39 @@ describe('email datasource surfaces Direction + From/To in metadata', () => {
     expect(item.metadata.DirectionBasis).toBe('no_delivery_trace');
   });
 
+  it('email.ts marks a relayed mail with no delivery stamp, and leaves its direction to the push', async () => {
+    // Quinn to Jordan with an ordinary Received line and no Return-Path: the
+    // parser cannot tell it from a copy the owner's provider filed, so it
+    // stays outbound here and carries the Received line as Relayed.
+    const mbox = tmp(
+      'between.mbox',
+      'From quinn@example.org Mon Nov 30 09:00:00 2026\n' +
+        'Received: from mx.example.org by mail.example.net with SMTP; Mon, 30 Nov 2026 09:00:01 +0000\n' +
+        'From: Quinn <quinn@example.org>\nTo: Jordan <jordan@example.org>\nSubject: Garden plans\n' +
+        'Date: Mon, 30 Nov 2026 09:00:00 +0000\nMessage-ID: <between-1@example.org>\n\nbody\n\n' +
+        'From quinn@example.org Mon Nov 30 10:00:00 2026\n' +
+        'From: Quinn <quinn@example.org>\nTo: Jordan <jordan@example.org>\nSubject: Seed order\n' +
+        'Date: Mon, 30 Nov 2026 10:00:00 +0000\nMessage-ID: <between-2@example.org>\n\nbody\n',
+    );
+    const pipeline: EmittedGraph[] = [];
+    await new EmailFileImporter().fileImport({}, { filename: path.basename(mbox), fullPath: mbox }, {
+      pipeline,
+      timeframe: {},
+      log: () => {},
+    } as unknown as ImportParams);
+    const metas = pipeline.filter((p) => p.item).map((p) => p.item.metadata);
+
+    expect(metas).toHaveLength(2);
+    expect(metas[0]).toMatchObject({
+      Direction: 'outbound',
+      DirectionBasis: 'no_delivery_trace',
+      Relayed: true,
+    });
+    // No Received line: nothing says a server handled it.
+    expect(metas[1]).toMatchObject({ Direction: 'outbound', DirectionBasis: 'no_delivery_trace' });
+    expect(metas[1].Relayed).toBeUndefined();
+  });
+
   it('email.ts skips Thunderbird drafts entirely', async () => {
     const eml = tmp(
       'draft.eml',
@@ -166,6 +211,29 @@ describe('email datasource surfaces Direction + From/To in metadata', () => {
     );
     const item = collected.find((c) => c.item)!.item;
     expect(item.metadata.Direction).toBe('inbound');
+  });
+
+  it('gmail.ts marks a relayed mail with no delivery stamp the same way', async () => {
+    const mbox = tmp(
+      'relayed.mbox',
+      'From quinn@example.org Sat Jan 01 00:00:00 2024\nReceived: from mx.example.org by mail.example.net with SMTP; Sat, 01 Jan 2024 00:00:01 +0000\nDate: Sat, 01 Jan 2024 00:00:00 +0000\nFrom: Quinn <quinn@example.org>\nTo: Jordan <jordan@example.org>\nMessage-ID: <rl1@mx.example.com>\nSubject: Relayed\n\nhello\n',
+    );
+    const imp = new GmailFileImporter();
+    const collected: EmittedGraph[] = [];
+    await imp.fileImport(
+      undefined,
+      { fullPath: mbox } as DirEntry,
+      {
+        timeframe: undefined,
+        pipeline: { push: (g: Graph) => collected.push(g as EmittedGraph) },
+      } as unknown as ImportParams,
+    );
+    const item = collected.find((c) => c.item)!.item;
+    expect(item.metadata).toMatchObject({
+      Direction: 'outbound',
+      DirectionBasis: 'no_delivery_trace',
+      Relayed: true,
+    });
   });
 
   it('gmail.ts skips messages labeled Draft', async () => {

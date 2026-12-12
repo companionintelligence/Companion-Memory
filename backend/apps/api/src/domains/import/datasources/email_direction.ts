@@ -48,13 +48,19 @@ function headerValue(headers: Record<string, string>, name: string): string | un
 }
 
 /**
+ * The trace line every mail server that handles a message prepends, whether it
+ * passes the message on or delivers it (RFC 5321 §4.4), and Google's own copy
+ * of it. See {@link wasRelayed}.
+ */
+const RELAY_HEADERS = ['received', 'x-received'];
+
+/**
  * Headers a relaying or receiving MTA prepends on the way to the mailbox. A
  * header written BELOW one of these was already in the message when that hop
  * saw it, so the sender (or an earlier hop) wrote it.
  */
 const TRANSPORT_HEADERS = new Set([
-  'received',
-  'x-received',
+  ...RELAY_HEADERS,
   'arc-seal',
   'arc-message-signature',
   'arc-authentication-results',
@@ -190,7 +196,8 @@ export function isDraft(headers: Record<string, string>): boolean {
  *  - `delivery_trace` — a receiving MTA stamped it: delivered, so inbound;
  *  - `no_delivery_trace` — neither. Read as outbound (a sent copy), but it is
  *    only an absence, and the push may overrule it once it knows the sender
- *    is somebody else writing to the owner (PushStage, `directionAfterSender`).
+ *    is somebody else writing to the owner, or somebody else's mail that a
+ *    server relayed ({@link wasRelayed}; PushStage, `directionAfterSender`).
  */
 export type EmailDirectionBasis = 'sent_label' | 'delivery_trace' | 'no_delivery_trace';
 
@@ -206,6 +213,24 @@ export function emailDirectionBasis(headers: Record<string, string>): EmailDirec
   }
 
   return 'no_delivery_trace';
+}
+
+/**
+ * True when a mail server handled the message on its way into the mailbox it
+ * was exported from: it carries a `Received` (or `X-Received`) line. A copy the
+ * owner's mail client filed in Sent never went through a server, so it has
+ * none. Carried to the push as item metadata `Relayed`.
+ *
+ * Not a direction on its own. A copy the owner's provider filed at submission
+ * can carry its submission server's `Received` line, so a relayed mail with no
+ * delivery stamp is still read as outbound here. The push uses it once it
+ * knows the sender is somebody other than the owner (PushStage,
+ * `directionAfterSender`).
+ */
+export function wasRelayed(headers: Record<string, string>): boolean {
+  const keys = new Set(Object.keys(headers).map((k) => k.toLowerCase()));
+
+  return RELAY_HEADERS.some((h) => keys.has(h));
 }
 
 /** Derive 'outbound' | 'inbound' from a message's parsed headers. */
