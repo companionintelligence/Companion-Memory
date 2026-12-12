@@ -201,8 +201,7 @@ export class PromoteService {
    * a deleted recipient is left out and everyone else on the page stays linked.
    * The messages still name the person by address in `participants_metadata`.
    * Nobody is looked up by address or created again here, so the delete stands
-   * and no other account's row can take the deleted person's place. The import
-   * push does the same for a person deleted after a run resolved them.
+   * and no other account's row can take the deleted person's place.
    *
    * A delete can still land between that question and the write's own check.
    * When the write is refused and somebody on the page has gone since, the page
@@ -253,9 +252,12 @@ export class PromoteService {
     );
 
     if (present.size < linked.length) {
-      this.logger.log('Left out links to people deleted while the sync page was written', {
+      // The ids go in the line: a link to a row the owner never had (not a
+      // delete) is left off the same way, and only the ids tell the two apart.
+      this.logger.log('Left out links to people the owner no longer has', {
         userId: context.userId,
         people: linked.length - present.size,
+        personIds: linked.filter((id) => !present.has(id)),
       });
     }
 
