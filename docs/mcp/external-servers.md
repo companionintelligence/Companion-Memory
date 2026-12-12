@@ -422,6 +422,12 @@ argument `${ALLOWED_PATH}` and the form asks for `ALLOWED_PATH`.
   (`mcpArgPlaceholders.test.ts` holds it to that).
 - The stored row keeps `${NAME}`, so changing the variable later changes the
   argument.
+- The value goes in as written. It isn't quoted and isn't searched for
+  `${...}` again. A shell wrapper (`sh -c "..."`) gets the value inside its
+  script, where quotes or `$` in it change the script. Write `$NAME` without
+  braces there and the shell reads the variable from the environment instead.
+  A name the server has a variable for can't be passed on as a literal
+  `${NAME}`.
 - The value goes on the server's command line, which anything that can list
   processes where the api runs can read.
 
