@@ -7,6 +7,13 @@ import { cn } from '../../lib/utils';
 
 import { Button, buttonVariants } from './button';
 
+// The months a calendar with a year dropdown can reach when the caller sets no bounds.
+// react-day-picker's own default stops at the end of the current year, so next year's
+// dates could not be picked at all. Back to 1900 for old family dates, ten years ahead
+// for plans: the range the Memory explorer's date filter already uses.
+const DROPDOWN_START_MONTH = new Date(1900, 0);
+const DROPDOWN_YEARS_AHEAD = 10;
+
 function Calendar({
   className,
   classNames,
@@ -15,15 +22,21 @@ function Calendar({
   buttonVariant = 'ghost',
   formatters,
   components,
+  startMonth,
+  endMonth,
   ...props
 }: React.ComponentProps<typeof DayPicker> & {
   buttonVariant?: React.ComponentProps<typeof Button>['variant'];
 }) {
   const defaultClassNames = getDefaultClassNames();
+  const hasYearDropdown = captionLayout === 'dropdown' || captionLayout === 'dropdown-years';
+  const thisYear = (props.today ?? new Date()).getFullYear();
 
   return (
     <DayPicker
       showOutsideDays={showOutsideDays}
+      startMonth={startMonth ?? (hasYearDropdown ? DROPDOWN_START_MONTH : undefined)}
+      endMonth={endMonth ?? (hasYearDropdown ? new Date(thisYear + DROPDOWN_YEARS_AHEAD, 11) : undefined)}
       className={cn(
         'bg-background group/calendar p-3 [--cell-size:--spacing(8)] [[data-slot=card-content]_&]:bg-transparent [[data-slot=popover-content]_&]:bg-transparent',
         String.raw`rtl:**:[.rdp-button\_next>svg]:rotate-180`,
