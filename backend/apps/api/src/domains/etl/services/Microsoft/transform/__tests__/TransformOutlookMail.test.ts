@@ -66,6 +66,11 @@ function build(
           ),
         ),
     ),
+    // Every person the double resolves is still there, so the page reaches the write as it is.
+    writeWithPeopleStillThere: jest.fn(
+      async (_ctx: unknown, messages: unknown[], write: (messages: unknown[]) => Promise<unknown>) =>
+        await write(messages),
+    ),
   };
 
   const service = new OutlookMailTransformService(

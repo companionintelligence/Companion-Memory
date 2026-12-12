@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { v7 as uuid7 } from 'uuid';
@@ -8,7 +8,7 @@ import { LoggerService } from '@ci/common/logging';
 import { ConnectionEntity } from '@ci/domains/connections';
 import { EventService } from '@ci/domains/events';
 import { type CreateRelationshipDto, NodeService, RelationshipService } from '@ci/domains/graph';
-import { Person, PersonService } from '@ci/domains/memory';
+import { type CreateCommunicationDto, Person, PersonService } from '@ci/domains/memory';
 import { UserService } from '@ci/domains/user';
 
 export interface ParticipantInfo {
@@ -33,6 +33,43 @@ export interface ParticipantGroup {
   relationshipType: ParticipantRelationship;
   startDate?: Date;
   endDate?: Date;
+}
+
+/** A message's links to people: its sender and its recipients. */
+export type PersonLinks = Pick<CreateCommunicationDto, 'from_entity_id' | 'to_entity_ids'>;
+
+/**
+ * How many times {@link PromoteService.writeWithPeopleStillThere} writes a page
+ * whose people are deleted under it before the write's refusal is let out.
+ */
+const PAGE_WRITE_ATTEMPTS = 3;
+
+/** The people a page of messages links to, each once. */
+function linkedPeople(messages: readonly PersonLinks[]): string[] {
+  const ids = new Set<string>();
+
+  for (const { from_entity_id, to_entity_ids } of messages) {
+    if (from_entity_id) {
+      ids.add(from_entity_id);
+    }
+
+    for (const id of to_entity_ids ?? []) {
+      ids.add(id);
+    }
+  }
+
+  return [...ids];
+}
+
+/** `message` with only the links to people in `present`. A sender or recipient who is not there is left off. */
+function linkedOnlyTo<M extends PersonLinks>(message: M, present: ReadonlySet<string>): M {
+  const { from_entity_id, to_entity_ids } = message;
+
+  return {
+    ...message,
+    from_entity_id: from_entity_id && present.has(from_entity_id) ? from_entity_id : undefined,
+    to_entity_ids: to_entity_ids?.filter((id) => present.has(id)),
+  };
 }
 
 @Injectable()
@@ -131,6 +168,8 @@ export class PromoteService {
     });
 
     try {
+      // An edge to a person deleted since resolvePeople found them is left out
+      // by createMany itself, which takes only the owner's own rows as ends.
       await this.relationshipService.createMany(context, edges);
     } catch (err) {
       // As the per-row path did: the people are resolved and the message will
@@ -143,6 +182,88 @@ export class PromoteService {
     }
 
     return ids;
+  }
+
+  /**
+   * Write a page of messages linked to the people {@link promoteParticipantGroups}
+   * resolved for it, leaving out any of them that has been deleted since.
+   *
+   * The page's people are looked up, the new ones created and the edges written
+   * before the page is. A person deleted in that time (from the People page or
+   * by `memory.forget`) has no row by the time the write checks the messages'
+   * senders and recipients, which it takes only from the owner's own rows
+   * (`refuseForeignLinks`). That one link refused the whole page. The sync job
+   * then records the error as its `transformError` and is not transformed
+   * again. The next sync starts after the page, so every message on it was
+   * lost.
+   *
+   * So the page's people are asked for once more just before the write, scoped
+   * to the owner as the write's own check is. A link to anyone no longer there
+   * is left off: a message whose sender was deleted is written with no sender,
+   * a deleted recipient is left out and everyone else on the page stays linked.
+   * The messages still name the person by address in `participants_metadata`.
+   * Nobody is looked up by address or created again here, so the delete stands
+   * and no other account's row can take the deleted person's place.
+   *
+   * A delete can still land between that question and the write's own check.
+   * When the write is refused and somebody on the page has gone since, the page
+   * is asked for again and written again, {@link PAGE_WRITE_ATTEMPTS} times at
+   * most. Any other refusal is let out as it was, as is every other error.
+   */
+  async writeWithPeopleStillThere<M extends PersonLinks, R>(
+    context: UserServiceContext,
+    messages: M[],
+    write: (messages: M[]) => Promise<R>,
+  ): Promise<R> {
+    let present = await this.peopleStillThere(context, messages);
+
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await write(messages.map((message) => linkedOnlyTo(message, present)));
+      } catch (error) {
+        if (!(error instanceof BadRequestException) || attempt >= PAGE_WRITE_ATTEMPTS) {
+          throw error;
+        }
+
+        const now = await this.peopleStillThere(context, messages);
+
+        if ([...present].every((id) => now.has(id))) {
+          throw error;
+        }
+
+        present = now;
+      }
+    }
+  }
+
+  /** The people `messages` link to that are still the owner's, with a log line for the ones that are not. */
+  private async peopleStillThere(
+    context: UserServiceContext,
+    messages: readonly PersonLinks[],
+  ): Promise<Set<string>> {
+    const linked = linkedPeople(messages);
+
+    if (linked.length === 0) {
+      return new Set();
+    }
+
+    const present = new Set(
+      (await this.personService.findByIds(context, linked))
+        .filter((person): person is Person => person != null && person.userId === context.userId)
+        .map((person) => person.id),
+    );
+
+    if (present.size < linked.length) {
+      // The ids go in the line: a link to a row the owner never had (not a
+      // delete) is left off the same way, and only the ids tell the two apart.
+      this.logger.log('Left out links to people the owner no longer has', {
+        userId: context.userId,
+        people: linked.length - present.size,
+        personIds: linked.filter((id) => !present.has(id)),
+      });
+    }
+
+    return present;
   }
 
   /**
