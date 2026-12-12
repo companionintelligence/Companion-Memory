@@ -5,7 +5,7 @@ import { v7 as uuidv7 } from 'uuid';
 
 import { LoggerService } from '@ci/common/logging';
 
-import { getMcpSuggestedCatalog, HIGH_RISK_CATALOG_SLUGS } from '../catalog/mcpSuggestedCatalog';
+import { HIGH_RISK_CATALOG_SLUGS } from '../catalog/mcpSuggestedCatalog';
 import { McpServerConfigEntity } from '../entities/McpServerConfigEntity';
 import { decryptedDraftFromEntity } from '../mapping';
 import type {
@@ -20,7 +20,7 @@ import type {
   UpdateMcpServerConfigDto,
 } from '../types';
 
-import { unfilledArgPlaceholderMessage, unfilledArgPlaceholders } from './mcpArgPlaceholders';
+import { catalogArgumentsProblem } from './mcpArgPlaceholders';
 import { McpClientManagerService } from './McpClientManagerService';
 import { McpSecretCodec } from './McpSecretCodec';
 import { computeDescriptionDigest, computeSchemaDigest, grandfatherApprovals } from './mcpToolDigest';
@@ -67,7 +67,7 @@ export class McpServerConfigService {
       );
     }
 
-    this.assertArgPlaceholdersFilled(dto.transport, dto.args ?? [], dto.env ?? [], dto.catalogSlug ?? null);
+    this.assertCatalogArgumentsStart(dto.transport, dto.args ?? [], dto.env ?? [], dto.catalogSlug ?? null);
 
     const slug = await this.resolveUniqueSlug(userId, dto.slug ?? dto.name);
 
@@ -109,12 +109,19 @@ export class McpServerConfigService {
 
     this.assertTransportFieldsValid(transport, command ?? null, url ?? null);
 
-    // A kept secret stays ciphertext here, which counts as filled: it was checked when it was set.
     const mergedEnv = dto.env
       ? this.secretCodec.mergeEntriesForUpdate(existing.env ?? [], dto.env)
       : (existing.env ?? []);
 
-    this.assertArgPlaceholdersFilled(transport, dto.args ?? existing.args ?? [], mergedEnv, existing.catalogSlug);
+    if (existing.catalogSlug) {
+      // A kept secret is still ciphertext here. The check reads what the server would start with.
+      this.assertCatalogArgumentsStart(
+        transport,
+        dto.args ?? existing.args ?? [],
+        this.secretCodec.decryptEntries(mergedEnv),
+        existing.catalogSlug,
+      );
+    }
 
     const env = dto.env ? this.secretCodec.encryptEntries(mergedEnv) : existing.env;
 
@@ -280,37 +287,26 @@ export class McpServerConfigService {
   }
 
   /**
-   * Refuse to save a stdio server whose arguments name a variable that has no value (see
-   * `mcpArgPlaceholders`), so the person fills it in on the form instead of finding a server that
-   * never starts. For a catalog server every `${NAME}` counts; for a hand-added one only names it
-   * has a variable for.
+   * Refuse to save a stdio server from the catalog whose arguments couldn't start it: a variable
+   * they use has no value, or Filesystem would get a folder it may not have (see
+   * `mcpArgPlaceholders`). The person fixes it on the form instead of finding a server that never
+   * starts. A hand-added server's arguments are its own and aren't looked at.
    */
-  private assertArgPlaceholdersFilled(
+  private assertCatalogArgumentsStart(
     transport: McpTransport,
     args: string[],
     env: McpSecretEntry[],
     catalogSlug: string | null,
   ): void {
-    if (transport !== 'stdio') {
+    if (transport !== 'stdio' || !catalogSlug) {
       return;
     }
 
-    const unfilled = unfilledArgPlaceholders(args, env, { declaredOnly: !catalogSlug });
+    const problem = catalogArgumentsProblem(catalogSlug, args, env);
 
-    if (unfilled.length === 0) {
-      return;
+    if (problem) {
+      throw new BadRequestException(problem);
     }
-
-    // The form sends each catalog variable's label. A row the person removed has none, so take it
-    // from the catalog entry.
-    const { normal, highRisk } = getMcpSuggestedCatalog();
-    const specs = [...normal, ...highRisk].find((entry) => entry.slug === catalogSlug)?.env ?? [];
-
-    throw new BadRequestException(
-      unfilledArgPlaceholderMessage(
-        unfilled.map(({ key, label }) => ({ key, label: label ?? specs.find((spec) => spec.key === key)?.label })),
-      ),
-    );
   }
 
   private async resolveUniqueSlug(userId: string, source: string): Promise<string> {

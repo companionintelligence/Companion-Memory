@@ -149,6 +149,12 @@ export interface McpServerConfigDraft {
   env?: McpSecretEntry[];
   url?: string | null;
   auth?: McpAuthConfig | null;
+  /**
+   * The catalog entry the server was added from. Only such a server has its `${NAME}` arguments
+   * filled from its variables (see `services/mcpArgPlaceholders.ts`); a hand-added one gets its
+   * arguments as typed.
+   */
+  catalogSlug?: string | null;
 }
 
 export interface CreateMcpServerConfigDto extends McpServerConfigDraft {
@@ -165,7 +171,8 @@ export interface CreateMcpServerConfigDto extends McpServerConfigDraft {
   acknowledgedHighRisk?: boolean;
 }
 
-export type UpdateMcpServerConfigDto = Partial<McpServerConfigDraft> & {
+/** Where a server came from is set when it is added, so an update can't name a catalog entry. */
+export type UpdateMcpServerConfigDto = Partial<Omit<McpServerConfigDraft, 'catalogSlug'>> & {
   enabled?: boolean;
 };
 

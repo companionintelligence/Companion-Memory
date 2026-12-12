@@ -55,6 +55,11 @@ const createMcpServerConfigSchema = mcpDraftSchema.extend({
   acknowledgedHighRisk: z.boolean().optional(),
 });
 
+/** A draft from the catalog says which entry, so its `${NAME}` arguments are filled as they will be once saved. */
+const testMcpServerConfigDraftSchema = mcpDraftSchema.extend({
+  catalogSlug: z.string().optional(),
+});
+
 const updateMcpServerConfigSchema = mcpDraftSchema.partial().extend({
   enabled: z.boolean().optional(),
 });
@@ -183,7 +188,9 @@ export class McpServerConfigController {
 
   @UseGuards(JwtOrPortalAuthGuard, AdminOnlyGuard)
   @Post('test-connection')
-  async testDraftConnection(@Body(new ValidationPipe(mcpDraftSchema)) input: TestMcpServerConfigDraftDto) {
+  async testDraftConnection(
+    @Body(new ValidationPipe(testMcpServerConfigDraftSchema)) input: TestMcpServerConfigDraftDto,
+  ) {
     return this.configService.testDraftConnection(input);
   }
 

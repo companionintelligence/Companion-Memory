@@ -404,34 +404,47 @@ approval flow above is.
 
 ### Arguments that name a variable
 
-`${NAME}` in a stdio server's arguments names one of that server's own `env`
-variables. Where the server starts (`buildTransport` in
-`services/McpClientManagerService.ts`, for a connect and for `test-connection`
-alike), `resolveArgPlaceholders` in `services/mcpArgPlaceholders.ts` puts the
-variable's value in its place. There is no shell between the appliance and the
-server, so nothing else would. Filesystem depends on it. Its folder is the
-argument `${ALLOWED_PATH}` and the form asks for `ALLOWED_PATH`.
+`${NAME}` in the arguments of a stdio server added from the catalog
+(`catalog_slug` set) names one of that server's own `env` variables. Where the
+server starts (`buildTransport` in `services/McpClientManagerService.ts`, for a
+connect and for `test-connection` alike), `resolveCatalogArgs` in
+`services/mcpArgPlaceholders.ts` puts the variable's value in its place. There
+is no shell between the appliance and the server, so nothing else would.
+Filesystem's folder is the argument `${ALLOWED_PATH}` and Postgres's connection
+string is `${DATABASE_URL}`. The form asks for both as variables.
 
-- A name the server has no variable for is passed as written, so a hand-added
-  server can still be given `${...}` text of its own.
-- A variable that is there but empty stops the start. `last_error` (or the
-  test-connection result) says which one to fill in.
-- Create and update refuse the same case with a 400. For a row from the
-  catalog (`catalog_slug` set) a missing variable counts as empty too. The
-  catalog declares every variable its arguments use
-  (`mcpArgPlaceholders.test.ts` holds it to that).
+- A hand-added server's arguments go to it as typed, `${...}` included, as they
+  always have. One that runs a shell can leave `${NAME}` for the shell to read
+  from its environment (`McpClientManagerService.argPlaceholders.test.ts`).
+- A catalog server whose arguments use a variable with no value (or whose row
+  for it was removed) doesn't start. `last_error` (or the test-connection
+  result) says which one to fill in. The connect isn't retried. Only an edit
+  can fill the variable and that edit reconnects
+  (`McpClientManagerService.argPlaceholders.test.ts`). `POST
+  mcp/test-connection` takes a draft's `catalogSlug`, so a draft from the
+  catalog is filled the same way.
+- Create and update refuse the same case with a 400
+  (`McpServerConfigService.argPlaceholders.test.ts`). The catalog declares
+  every variable its arguments use (`mcpArgPlaceholders.test.ts` holds it to
+  that).
 - The stored row keeps `${NAME}`, so changing the variable later changes the
-  argument.
+  argument (`McpServerConfigService.argPlaceholders.test.ts`).
 - The value goes in as written. It isn't quoted and isn't searched for
-  `${...}` again. A shell wrapper (`sh -c "..."`) gets the value inside its
-  script, where quotes or `$` in it change the script. Write `$NAME` without
-  braces there and the shell reads the variable from the environment instead.
-  A name the server has a variable for can't be passed on as a literal
-  `${NAME}`.
+  `${...}` again (`mcpArgPlaceholders.test.ts`).
 - The value goes on the server's command line, which anything that can list
-  processes where the api runs can read.
+  processes where the api runs can read. Postgres's connection string,
+  password included, is one such value.
+- Filesystem from the catalog can't be given `/`. Nor can it have a folder
+  that is one of `/proc`, `/sys` and `/run/secrets`, lies inside one or holds
+  one. Save refuses it with a 400 and a start stops on it. The folder is read
+  after `~`, `..`, doubled or trailing slashes and symlinks are resolved the
+  way `server-filesystem` resolves them
+  (`services/mcpFilesystemFolder.ts`, `mcpFilesystemFolder.test.ts`). The api's
+  environment, keys included, shows under `/proc` and its secrets file is in
+  `/run/secrets`. A hand-added server can still be given any folder.
 
 The folder is a path as the api process sees it. Under
 `docker-compose.production.yml`, which Memory Desktop runs, that is inside the
 api container. The one folder of the person's own mounted there is `/repo`,
-their `CI_REPO_DIR` (Downloads unless set), read-only.
+their `CI_REPO_DIR` (Downloads unless set), read-only (the `api` service's
+`volumes` in that file).

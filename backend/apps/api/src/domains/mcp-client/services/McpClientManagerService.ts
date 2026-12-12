@@ -20,7 +20,7 @@ import type {
   McpServerConfigDraft,
 } from '../types';
 
-import { resolveArgPlaceholders } from './mcpArgPlaceholders';
+import { CatalogArgumentsError, resolveCatalogArgs } from './mcpArgPlaceholders';
 import { McpSecretCodec } from './McpSecretCodec';
 import { grandfatherApprovals, pinApprovedDescriptions } from './mcpToolDigest';
 
@@ -413,7 +413,13 @@ export class McpClientManagerService implements OnModuleDestroy {
 
     this.connections.delete(configId);
     await this.persist(configId, { connectionStatus: 'error', lastError: message });
-    this.scheduleReconnect(configId);
+
+    // A catalog server's arguments name a variable left empty or a folder it may not have: no retry
+    // can start it, and the edit that fixes it reconnects through onConfigChanged.
+    if (!(error instanceof CatalogArgumentsError)) {
+      this.scheduleReconnect(configId);
+    }
+
     await this.safeRefreshProvider();
   }
 
@@ -492,7 +498,9 @@ export class McpClientManagerService implements OnModuleDestroy {
 
       return new StdioClientTransport({
         command: draft.command,
-        args: resolveArgPlaceholders(draft.args ?? [], draft.env ?? []),
+        args: draft.catalogSlug
+          ? resolveCatalogArgs(draft.catalogSlug, draft.args ?? [], draft.env ?? [])
+          : (draft.args ?? []),
         env: { ...getDefaultEnvironment(), ...toEnvRecord(draft.env ?? []) },
       });
     }

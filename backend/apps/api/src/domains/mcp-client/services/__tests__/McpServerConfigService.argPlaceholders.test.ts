@@ -24,7 +24,12 @@ function buildService(stored?: Partial<McpServerConfigEntity>) {
     exists: async () => false,
     create: (fields: Partial<McpServerConfigEntity>) => Object.assign(new McpServerConfigEntity(), fields),
     save: async (entity: McpServerConfigEntity) =>
-      Object.assign(entity, { createdAt: new Date(0), updatedAt: new Date(0), lastConnectedAt: null, lastError: null }),
+      Object.assign(entity, {
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+        lastConnectedAt: null,
+        lastError: null,
+      }),
     findOne: async () => row,
     update,
   } as unknown as Repository<McpServerConfigEntity>;
@@ -33,6 +38,7 @@ function buildService(stored?: Partial<McpServerConfigEntity>) {
     encryptEntries: (entries: unknown[]) => entries,
     encryptAuth: (auth: unknown) => auth,
     mergeEntriesForUpdate: (_stored: unknown[], submitted: unknown[]) => submitted,
+    decryptEntries: (entries: unknown[]) => entries,
   } as unknown as McpSecretCodec;
 
   const manager = { onConfigChanged } as unknown as McpClientManagerService;
@@ -93,7 +99,9 @@ describe('McpServerConfigService: arguments that name a variable', () => {
     const created = await service.create('user-1', fromCatalog('/srv/files'));
 
     expect(created.args).toEqual(filesystem.args);
-    expect(created.env).toEqual([{ key: 'ALLOWED_PATH', label: 'Allowed path', secret: false, value: '/srv/files' }]);
+    expect(created.env).toEqual([
+      { key: 'ALLOWED_PATH', label: 'Allowed path', secret: false, value: '/srv/files' },
+    ]);
     expect(onConfigChanged).toHaveBeenCalledWith(created.id, 'created');
   });
 
@@ -110,18 +118,81 @@ describe('McpServerConfigService: arguments that name a variable', () => {
     expect(created.args).toEqual(['--template', '${user}']);
   });
 
-  it('refuses a hand-added server whose argument names its own variable left empty', async () => {
-    const { service } = buildService();
+  it('saves a hand-added server as before, its own variable left empty and any folder', async () => {
+    const { service, onConfigChanged } = buildService();
+
+    const created = await service.create('user-1', {
+      name: 'Mine',
+      transport: 'stdio',
+      command: 'sh',
+      args: ['-c', 'exec my-mcp --root "${ROOT}" /'],
+      env: [{ key: 'ROOT', secret: false, value: '' }],
+    });
+
+    expect(created.args).toEqual(['-c', 'exec my-mcp --root "${ROOT}" /']);
+    expect(onConfigChanged).toHaveBeenCalledWith(created.id, 'created');
+  });
+
+  it.each([
+    ['/', "that's the whole of Memory's container"],
+    ['/proc/1/', 'it is inside /proc'],
+    ['//run/secrets', 'it is /run/secrets'],
+    ['/tmp/../sys', 'it is /sys'],
+    ['/run', 'it holds /run/secrets'],
+  ])('refuses to add Filesystem on %s and starts nothing', async (folder, reason) => {
+    const { service, onConfigChanged } = buildService();
+
+    const attempt = service.create('user-1', fromCatalog(folder));
+
+    await expect(attempt).rejects.toBeInstanceOf(BadRequestException);
+    await expect(attempt).rejects.toThrow(reason);
+    expect(onConfigChanged).not.toHaveBeenCalled();
+  });
+
+  it('refuses an edit that points Filesystem from the catalog at / and writes nothing', async () => {
+    const { service, onConfigChanged, update } = buildService({
+      id: 'cfg-1',
+      userId: 'user-1',
+      name: 'Filesystem',
+      slug: 'filesystem',
+      transport: 'stdio',
+      command: 'npx',
+      args: filesystem.args,
+      env: [{ key: 'ALLOWED_PATH', label: 'Allowed path', secret: false, value: '/srv/files' }],
+      source: 'catalog',
+      catalogSlug: 'filesystem-mcp',
+    });
 
     await expect(
-      service.create('user-1', {
-        name: 'Mine',
-        transport: 'stdio',
-        command: 'my-mcp',
-        args: ['--root', '${ROOT}'],
-        env: [{ key: 'ROOT', secret: false, value: '' }],
+      service.update('user-1', 'cfg-1', {
+        env: [{ key: 'ALLOWED_PATH', label: 'Allowed path', secret: false, value: '/' }],
       }),
-    ).rejects.toThrow('Fill in ROOT under Environment variables.');
+    ).rejects.toThrow("that's the whole of Memory's container");
+    await expect(
+      service.update('user-1', 'cfg-1', { args: [...(filesystem.args ?? []), '/proc'] }),
+    ).rejects.toThrow('it is /proc');
+    expect(update).not.toHaveBeenCalled();
+    expect(onConfigChanged).not.toHaveBeenCalled();
+  });
+
+  it('gives Postgres from the catalog its connection string as an argument and refuses it empty', async () => {
+    const postgres = getMcpSuggestedCatalog().normal.find((entry) => entry.slug === 'postgres-mcp')!;
+    const { service } = buildService();
+    const dto = (value: string): CreateMcpServerConfigDto => ({
+      name: 'Postgres',
+      transport: 'stdio',
+      command: postgres.command,
+      args: postgres.args,
+      env: [{ key: 'DATABASE_URL', label: 'Postgres connection string', secret: true, value }],
+      catalogSlug: 'postgres-mcp',
+    });
+
+    await expect(service.create('user-1', dto(''))).rejects.toThrow(
+      'Fill in Postgres connection string (DATABASE_URL) under Environment variables.',
+    );
+    await expect(service.create('user-1', dto('postgresql://reader:pw@db/app'))).resolves.toMatchObject({
+      args: ['-y', '@modelcontextprotocol/server-postgres@0.6.2', '${DATABASE_URL}'],
+    });
   });
 
   it('refuses an edit that empties the folder of a Filesystem server from the catalog', async () => {
