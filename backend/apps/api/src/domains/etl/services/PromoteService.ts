@@ -168,6 +168,8 @@ export class PromoteService {
     });
 
     try {
+      // An edge to a person deleted since resolvePeople found them is left out
+      // by createMany itself, which takes only the owner's own rows as ends.
       await this.relationshipService.createMany(context, edges);
     } catch (err) {
       // As the per-row path did: the people are resolved and the message will

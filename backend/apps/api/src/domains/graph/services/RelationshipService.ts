@@ -268,7 +268,14 @@ export class RelationshipService {
    * No per-row node lookups: create() SELECTs both endpoints before every
    * insert, and the one caller of this (PromoteService) has just fetched or
    * created every Person it links, so that is a round trip per edge for nothing.
-   * The caller vouches that every endpoint id exists.
+   *
+   * The statement itself still asks that both ends of an edge are rows of the
+   * owner, and leaves out an edge that fails that. `ci.relationships` has no key
+   * to `ci.entities`, so without it a person deleted after the caller resolved
+   * them (from the People page or by `memory.forget`, while a sync page was
+   * being written) got an edge that names nothing. Such an edge is left out like
+   * a duplicate is, and is not among the rows returned. A delete that commits
+   * while the statement runs can still get past it.
    */
   async createMany(context: UserServiceContext, data: CreateRelationshipDto[]): Promise<Relationship[]> {
     if (data.length === 0) {
@@ -308,6 +315,10 @@ export class RelationshipService {
                 to_entity_type text, relationship_type text, strength double precision,
                 is_bidirectional boolean, start_date date, end_date date, owner_user_id uuid,
                 properties jsonb, ord int)
+        WHERE EXISTS (SELECT 1 FROM ci.entities e
+                       WHERE e.entity_id = t.from_entity_id AND e.owner_user_id = t.owner_user_id)
+          AND EXISTS (SELECT 1 FROM ci.entities e
+                       WHERE e.entity_id = t.to_entity_id AND e.owner_user_id = t.owner_user_id)
         ORDER BY t.ord
        ON CONFLICT (from_entity_id, to_entity_id, relationship_type) WHERE is_active = TRUE DO NOTHING
        RETURNING relationship_id`,

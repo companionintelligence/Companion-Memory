@@ -5,7 +5,8 @@ import type { UserServiceContext } from '@ci/common/context';
 import type { HbpeNotifyService } from '@ci/common/hbpe';
 import type { LoggerService } from '@ci/common/logging';
 import type { EventService } from '@ci/domains/events';
-import type { NodeService, RelationshipService } from '@ci/domains/graph';
+import type { NodeService } from '@ci/domains/graph';
+import { RelationshipEntity, RelationshipService } from '@ci/domains/graph';
 import {
   BaseEntity,
   CommunicationBaseEntity,
@@ -38,9 +39,10 @@ import { PromoteService } from '../PromoteService';
  * the page, so every message on it was lost.
  *
  * Everything on the write path is real here: the transforms, PromoteService,
- * PersonService's lookups and delete and CommunicationService with its link
- * check. The owner's user and graph node lookups, the edges, tags and
- * attachments are doubles: none of them decides whether the page is written.
+ * PersonService's lookups and delete, CommunicationService with its link check
+ * and RelationshipService's edge write. The owner's user and graph node
+ * lookups, tags and attachments are doubles: none of them decides whether the
+ * page is written.
  *
  * Opt-in like its neighbours: set MEMORY_TEST_DATABASE_URL to a migrated
  * database of your own or run it under `make test-db`.
@@ -122,6 +124,18 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
     return rows.map((row) => row.entity_id);
   }
 
+  /** The owner's edges, as `from > to TYPE`, sorted. */
+  async function edges(): Promise<string[]> {
+    const rows: Array<{ from_id: string; to_id: string; type: string }> = await dataSource.query(
+      `SELECT from_entity_id::text AS from_id, to_entity_id::text AS to_id, relationship_type AS type
+         FROM ci.relationships
+        WHERE owner_user_id = $1`,
+      [ownerId],
+    );
+
+    return rows.map(({ from_id, to_id, type }) => `${from_id} > ${to_id} ${type}`).sort();
+  }
+
   /** Deletes `id` from the People page as soon as the page's participants have been looked up. */
   function deleteAfterLookup(id: string): jest.SpyInstance {
     const findByEmails = people.findByEmails.bind(people);
@@ -198,7 +212,14 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
     dataSource = new DataSource({
       type: 'postgres',
       ...dataSourceConnection(DATABASE_ENV),
-      entities: [BaseEntity, UserEntity, PersonEntity, CommunicationBaseEntity, CommunicationEntity],
+      entities: [
+        BaseEntity,
+        UserEntity,
+        PersonEntity,
+        CommunicationBaseEntity,
+        CommunicationEntity,
+        RelationshipEntity,
+      ],
       synchronize: false,
       extra: { options: '-c search_path=ci,public' },
     });
@@ -211,6 +232,7 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
     [{ email: ownerEmail }] = await dataSource.query('SELECT email FROM ci.users WHERE id = $1', [ownerId]);
 
     const events = { send: jest.fn(async () => []) } as unknown as EventService;
+    const stub = {} as never;
 
     people = new PersonService(dataSource.getRepository(PersonEntity), logger(), events);
     communications = new CommunicationService(
@@ -227,7 +249,20 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
       people,
       { findById: async () => ({ id: ownerId, email: ownerEmail }) } as unknown as UserService,
       { findNodeByUserId: async () => ({ entityId: selfId }) } as unknown as NodeService,
-      { createMany: jest.fn(async () => []) } as unknown as RelationshipService,
+      // The edge write never looks an endpoint up, so every finder can be a stub.
+      new RelationshipService(
+        dataSource.getRepository(RelationshipEntity),
+        stub,
+        stub,
+        stub,
+        stub,
+        stub,
+        stub,
+        stub,
+        stub,
+        stub,
+        logger(),
+      ),
       logger(),
     );
 
@@ -263,6 +298,7 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
 
     for (const sql of [
       'DELETE FROM ci.graph_deltas WHERE owner_user_id = ANY($1::uuid[])',
+      'DELETE FROM ci.relationships WHERE owner_user_id = ANY($1::uuid[])',
       'DELETE FROM ci.record_sources WHERE user_id = ANY($1::uuid[])',
       'DELETE FROM ci.communications WHERE user_id = ANY($1::uuid[])',
       'DELETE FROM ci.entities WHERE owner_user_id = ANY($1::uuid[])',
@@ -325,6 +361,12 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
       expect([message.from_entity_id, ...message.to_entity_ids]).not.toContain(otherBobId);
       expect([message.from_entity_id, ...message.to_entity_ids]).not.toContain(bobId);
     }
+
+    // Bob gets no edge from the page either, as sender or as cc. Carol's mail to
+    // the owner and the owner's mail to her are both there.
+    expect(await edges()).toEqual(
+      [`${carolId} > ${selfId} EMAILED`, `${selfId} > ${carolId} EMAILED`].sort(),
+    );
   });
 
   it('writes the whole Outlook page and leaves the deleted person off the messages that named them', async () => {
@@ -351,6 +393,8 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
     for (const message of messages.values()) {
       expect([message.from_entity_id, ...message.to_entity_ids]).not.toContain(otherBobId);
     }
+
+    expect(await edges()).toEqual([`${carolId} > ${selfId} EMAILED`]);
   });
 
   it('writes the page again when the person is deleted just as the write starts', async () => {
