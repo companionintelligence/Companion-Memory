@@ -1,11 +1,18 @@
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import * as React from 'react';
 import type { DayButton } from 'react-day-picker';
-import { DayPicker, getDefaultClassNames } from 'react-day-picker';
+import { DayPicker, getDefaultClassNames, TZDate } from 'react-day-picker';
 
 import { cn } from '../../lib/utils';
 
 import { Button, buttonVariants } from './button';
+
+// The months a calendar with a year dropdown can reach when the caller sets no bounds.
+// react-day-picker's own default stops at the end of the current year, so next year's
+// dates could not be picked at all. Back to 1900 for old family dates, ten years ahead
+// for plans.
+const DROPDOWN_START_YEAR = 1900;
+const DROPDOWN_YEARS_AHEAD = 10;
 
 function Calendar({
   className,
@@ -15,15 +22,28 @@ function Calendar({
   buttonVariant = 'ghost',
   formatters,
   components,
+  startMonth,
+  endMonth,
   ...props
 }: React.ComponentProps<typeof DayPicker> & {
   buttonVariant?: React.ComponentProps<typeof Button>['variant'];
 }) {
   const defaultClassNames = getDefaultClassNames();
+  const hasYearDropdown = captionLayout === 'dropdown' || captionLayout === 'dropdown-years';
+  // With a timeZone, DayPicker reads a plain Date as an instant in that zone. Local
+  // midnight on the 1st would then fall in the month before anywhere west of the
+  // browser, so the defaults are built in the calendar's zone instead.
+  const { timeZone } = props;
+  const monthStart = (year: number, month: number) =>
+    timeZone ? new TZDate(year, month, 1, timeZone) : new Date(year, month);
+  const today = props.today ?? new Date();
+  const thisYear = (timeZone ? new TZDate(today, timeZone) : today).getFullYear();
 
   return (
     <DayPicker
       showOutsideDays={showOutsideDays}
+      startMonth={startMonth ?? (hasYearDropdown ? monthStart(DROPDOWN_START_YEAR, 0) : undefined)}
+      endMonth={endMonth ?? (hasYearDropdown ? monthStart(thisYear + DROPDOWN_YEARS_AHEAD, 11) : undefined)}
       className={cn(
         'bg-background group/calendar p-3 [--cell-size:--spacing(8)] [[data-slot=card-content]_&]:bg-transparent [[data-slot=popover-content]_&]:bg-transparent',
         String.raw`rtl:**:[.rdp-button\_next>svg]:rotate-180`,
