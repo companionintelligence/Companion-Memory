@@ -53,6 +53,23 @@ describe('Calendar (shadcn primitive): reachable months', () => {
     expect([years[0], years.at(-1)]).toEqual(['2020', '2028']);
   });
 
+  it("builds the default bounds in the calendar's own time zone", () => {
+    // Pago Pago is UTC-11, west of any zone this suite runs in. A bound made at
+    // local midnight on the 1st lands on the last day of the month before there.
+    render(
+      <Calendar
+        mode="single"
+        captionLayout="dropdown"
+        timeZone="Pacific/Pago_Pago"
+        defaultMonth={new Date(2036, 11, 15, 12)}
+      />,
+    );
+
+    const years = yearsOffered();
+    expect([years[0], years.at(-1)]).toEqual(['1900', '2036']);
+    expect(screen.getByRole('combobox', { name: 'Choose the Month' })).toHaveValue('11');
+  });
+
   it('leaves the plain caption without bounds', () => {
     render(<Calendar mode="single" defaultMonth={new Date(2050, 11)} />);
 
