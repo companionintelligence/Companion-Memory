@@ -136,6 +136,10 @@ export class HomeConfirmService {
       return false;
     }
 
+    // A candidate that is no place yet gets a Location at its centre. When another of the
+    // person's places already holds that spot, it is the place they just called home: the
+    // question has no name box, so the Places advice to save under that place's name is no
+    // answer here.
     await this.knownPlaces.updateKnownPlace(context, {
       label: picked.label,
       kind: 'home',
@@ -143,6 +147,7 @@ export class HomeConfirmService {
       coordinates: { lat: picked.lat, lng: picked.lng },
       confidence: Math.max(picked.confidence, 0.8),
       source: 'manual',
+      useSpotHolder: true,
     });
 
     return true;

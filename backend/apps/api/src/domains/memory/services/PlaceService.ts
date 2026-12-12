@@ -469,10 +469,17 @@ export class PlaceService {
    * geocoded nor stable under relabelling. Stamping it `known_place` keeps it
    * out of that dedupe namespace so a re-labelled confirm can't silently
    * collide with — or fork from — a geocoded place.
+   *
+   * `useSpotHolder` is for a caller that names no place of its own, such as
+   * the home question's "Yes". When another of the account's places holds the
+   * spot's cell, that place is the answer (see {@link spotHolder}) instead of
+   * the conflict, whose advice to save under the holder's name such a caller
+   * cannot follow.
    */
   async createKnownPlaceLocation(
     context: UserServiceContext,
     input: { name: string; lat: number; lng: number },
+    { useSpotHolder = false }: { useSpotHolder?: boolean } = {},
   ): Promise<{ id: string }> {
     const name = normalizePlaceName(input.name);
     const id = uuidv7();
@@ -547,6 +554,11 @@ export class PlaceService {
       // gets past entities_location_snap_dedup_uniq, so blaming the name sent
       // people round trying names that could never save. Name the place there.
       if (isSnapCellViolation(err)) {
+        const holder = useSpotHolder ? await this.spotHolder(context.userId, input.lng, input.lat) : null;
+        if (holder) {
+          return { id: holder };
+        }
+
         throw await this.nearbyPlaceConflict(context.userId, [input.lng, input.lat], { movable: false });
       }
 
@@ -1387,6 +1399,40 @@ export class PlaceService {
     const name = rows[0]?.name?.trim();
 
     return name ? { name, merged: rows[0].merged === true } : null;
+  }
+
+  /**
+   * The id of the place that answers for the account's Location in this
+   * point's 0.001-degree cell, or null when the cell is free. A place merged
+   * into another answers with the place it was merged into, as
+   * findOrCreateForGeocode resolves it, so long as that one is the account's
+   * own and not itself merged. Otherwise it answers for itself. An archived
+   * place answers as it is and stays archived, the way a known place on an
+   * archived Location already does.
+   *
+   * Only the account's own rows are read: the snap-cell index is per owner,
+   * so another account's place in the same cell never blocks the spot and is
+   * never returned.
+   */
+  private async spotHolder(ownerUserId: string, lng: number, lat: number): Promise<string | null> {
+    const rows: Array<{ entity_id: string }> = await this.placeRepository.manager.query(
+      `SELECT COALESCE(kept.entity_id, held.entity_id) AS entity_id
+         FROM ci.entities held
+         LEFT JOIN ci.entities kept
+           ON kept.entity_id = held.merged_into_entity_id
+          AND kept.entity_type = 'Location'
+          AND kept.owner_user_id = held.owner_user_id
+          AND kept.merged_into_entity_id IS NULL
+        WHERE held.entity_type = 'Location'
+          AND held.owner_user_id = $1
+          AND held.location_point IS NOT NULL
+          AND ST_SnapToGrid(held.location_point::geometry, 0.001) =
+              ST_SnapToGrid(ST_SetSRID(ST_MakePoint($2, $3), 4326), 0.001)
+        LIMIT 1`,
+      [ownerUserId, lng, lat],
+    );
+
+    return rows[0]?.entity_id ?? null;
   }
 
   /**

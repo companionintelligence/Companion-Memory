@@ -784,6 +784,12 @@ export class KnownPlacesService {
       activeTo?: string | null;
       aliases?: string[];
       source?: KnownPlaceSource;
+      /**
+       * With no `locationId`, a spot another of the account's places already holds is that
+       * place, not a refusal. For a caller that names no place, such as the home question
+       * (see PlaceService.createKnownPlaceLocation).
+       */
+      useSpotHolder?: boolean;
     },
   ): Promise<KnownPlace> {
     // A known place is a Location entity. Grid-cluster candidates from
@@ -819,11 +825,11 @@ export class KnownPlacesService {
       locationId = await this.findExistingKnownPlaceLocation(context, input.kind);
 
       if (!locationId) {
-        const created = await this.placeService.createKnownPlaceLocation(context, {
-          name: input.label.trim(),
-          lat: centroid.lat,
-          lng: centroid.lng,
-        });
+        const created = await this.placeService.createKnownPlaceLocation(
+          context,
+          { name: input.label.trim(), lat: centroid.lat, lng: centroid.lng },
+          { useSpotHolder: input.useSpotHolder === true },
+        );
         locationId = created.id;
       }
     }

@@ -765,11 +765,11 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
         coordinates: HOME,
       });
 
-      expect(createKnownPlaceLocation).toHaveBeenCalledWith(keeper, {
-        name: 'New flat',
-        lat: HOME.lat,
-        lng: HOME.lng,
-      });
+      expect(createKnownPlaceLocation).toHaveBeenCalledWith(
+        keeper,
+        { name: 'New flat', lat: HOME.lat, lng: HOME.lng },
+        { useSpotHolder: false },
+      );
       expect(home).toMatchObject({ locationId: ownHomeId, label: 'New flat', coordinates: HOME });
     });
   });
