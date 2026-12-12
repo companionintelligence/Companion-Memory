@@ -338,7 +338,11 @@ export class OutlookMailTransformService {
         );
       }),
     );
-    const results = await this.communicationService.createManyDetailed(context, dtos, { emitCreated: true });
+    // A person deleted since the lookup above is left off the messages that
+    // named them rather than costing the page (see writeWithPeopleStillThere).
+    const results = await this.promoteService.writeWithPeopleStillThere(context, dtos, (page) =>
+      this.communicationService.createManyDetailed(context, page, { emitCreated: true }),
+    );
 
     // A message the page found already imported comes back as it was stored:
     // `attachments` is not among the columns a re-sync refreshes. So a message

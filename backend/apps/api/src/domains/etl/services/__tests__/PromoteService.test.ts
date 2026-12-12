@@ -1,3 +1,5 @@
+import { BadRequestException } from '@nestjs/common';
+
 import type { UserServiceContext } from '@ci/common/context';
 import type { LoggerService } from '@ci/common/logging';
 import type { NodeService, RelationshipService } from '@ci/domains/graph';
@@ -347,5 +349,139 @@ describe('PromoteService.processParticipants', () => {
       expect.objectContaining({ userId: 'user-1' }),
       expect.objectContaining({ properties: expect.objectContaining({ contact_type: 'calendar' }) }),
     );
+  });
+});
+
+describe('PromoteService.writeWithPeopleStillThere', () => {
+  /** A double for `findByIds` that answers with the owner's people in `present` and null for the rest. */
+  const findByIds = (...answers: Array<ReadonlySet<string>>) => {
+    const ask = jest.fn();
+
+    for (const present of answers) {
+      ask.mockImplementationOnce(async (_ctx: unknown, ids: string[]) =>
+        ids.map((id) => (present.has(id) ? makePerson({ id, userId: CONTEXT.userId }) : null)),
+      );
+    }
+
+    return ask;
+  };
+
+  /** The write's answer for a link to a row that is gone. */
+  const refused = () =>
+    new BadRequestException(
+      'from_entity_id x is not a row of ci.entities in this account, so the message was refused.',
+    );
+
+  const page = [
+    { subject: 'From Bob', from_entity_id: 'bob', to_entity_ids: [USER_NODE.entityId, 'carol'] },
+    { subject: 'From Carol', from_entity_id: 'carol', to_entity_ids: ['bob', USER_NODE.entityId] },
+  ];
+  const everyone = new Set(['bob', 'carol', USER_NODE.entityId]);
+
+  it('asks once for the people the page links to and writes it as it is when they are all there', async () => {
+    const ask = findByIds(everyone);
+    const { service } = buildService({ personService: { findByIds: ask } });
+    const write = jest.fn(async (messages: typeof page) => messages.length);
+
+    await expect(service.writeWithPeopleStillThere(CONTEXT, page, write)).resolves.toBe(2);
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledWith(CONTEXT, ['bob', USER_NODE.entityId, 'carol']);
+    expect(write).toHaveBeenCalledWith(page);
+  });
+
+  it('leaves a deleted person off as sender and as recipient and keeps everyone else', async () => {
+    const { service } = buildService({
+      personService: { findByIds: findByIds(new Set(['carol', USER_NODE.entityId])) },
+    });
+    const write = jest.fn(async (messages: typeof page) => messages);
+
+    await service.writeWithPeopleStillThere(CONTEXT, page, write);
+
+    expect(write.mock.calls[0][0]).toEqual([
+      { subject: 'From Bob', from_entity_id: undefined, to_entity_ids: [USER_NODE.entityId, 'carol'] },
+      { subject: 'From Carol', from_entity_id: 'carol', to_entity_ids: [USER_NODE.entityId] },
+    ]);
+  });
+
+  it("does not take another account's row for one of the owner's people", async () => {
+    const ask = jest.fn(async (_ctx: unknown, ids: string[]) =>
+      ids.map((id) => makePerson({ id, userId: id === 'bob' ? 'user-2' : CONTEXT.userId })),
+    );
+    const { service } = buildService({ personService: { findByIds: ask } });
+    const write = jest.fn(async (messages: typeof page) => messages);
+
+    await service.writeWithPeopleStillThere(CONTEXT, page, write);
+
+    expect(
+      write.mock.calls[0][0].flatMap((message) => [message.from_entity_id, ...message.to_entity_ids]),
+    ).not.toContain('bob');
+  });
+
+  it('writes the page again when somebody on it is deleted between the check and the write', async () => {
+    const ask = findByIds(everyone, new Set(['bob', USER_NODE.entityId]));
+    const { service } = buildService({ personService: { findByIds: ask } });
+    const write = jest.fn(async (messages: typeof page) => messages).mockRejectedValueOnce(refused());
+
+    await service.writeWithPeopleStillThere(CONTEXT, page, write);
+
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write.mock.calls[1][0]).toEqual([
+      { subject: 'From Bob', from_entity_id: 'bob', to_entity_ids: [USER_NODE.entityId] },
+      { subject: 'From Carol', from_entity_id: undefined, to_entity_ids: ['bob', USER_NODE.entityId] },
+    ]);
+  });
+
+  it('lets a refusal out when nobody on the page has gone since', async () => {
+    const ask = findByIds(everyone, everyone);
+    const { service } = buildService({ personService: { findByIds: ask } });
+    const error = refused();
+    const write = jest.fn(async () => {
+      throw error;
+    });
+
+    await expect(service.writeWithPeopleStillThere(CONTEXT, page, write)).rejects.toBe(error);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets any other error out without asking again', async () => {
+    const ask = findByIds(everyone);
+    const { service } = buildService({ personService: { findByIds: ask } });
+    const error = new Error('Connection terminated unexpectedly');
+
+    await expect(
+      service.writeWithPeopleStillThere(CONTEXT, page, async () => {
+        throw error;
+      }),
+    ).rejects.toBe(error);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after three writes when people keep being deleted under the page', async () => {
+    const ask = findByIds(everyone, new Set(['bob', 'carol']), new Set(['bob']));
+    const { service } = buildService({ personService: { findByIds: ask } });
+    const write = jest.fn(async () => {
+      throw refused();
+    });
+
+    await expect(service.writeWithPeopleStillThere(CONTEXT, page, write)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(write).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not ask about a page that links to nobody', async () => {
+    const ask = jest.fn();
+    const { service } = buildService({ personService: { findByIds: ask } });
+    const unlinked = [{ subject: 'No one resolved', to_entity_ids: [] }];
+    const write = jest.fn(async (messages: typeof unlinked) => messages);
+
+    await service.writeWithPeopleStillThere(CONTEXT, unlinked, write);
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledWith([
+      { subject: 'No one resolved', from_entity_id: undefined, to_entity_ids: [] },
+    ]);
   });
 });
