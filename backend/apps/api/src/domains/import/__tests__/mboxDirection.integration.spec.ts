@@ -46,6 +46,12 @@ jest.setTimeout(60_000);
 
 const RECEIVED =
   'Received: from mx.example.org by mail.example.net with SMTP; Mon, 30 Nov 2026 09:00:01 +0000';
+/** A sender's provider taking the message from a mail client that logged in. */
+const HANDED_IN =
+  'Received: from [192.168.1.20] (cpe-198-51-100-7.isp.example [198.51.100.7]) by smtp.example.org with ESMTPSA id 77B1; Mon, 30 Nov 2026 09:00:01 +0000';
+/** Google's own stamp, on mail it sends and mail it receives alike. */
+const GOOGLE_STAMP =
+  'X-Received: by 2002:a05:6512:1234:b0:52c with SMTP id x12-20020a05; Mon, 30 Nov 2026 09:00:01 +0000';
 const OWNER_ADDRESS = 'owner@example.org';
 const SECOND_ADDRESS = 'owner.second@example.org';
 
@@ -118,6 +124,13 @@ describeWithDatabase(`the direction of mbox mail (${importDatabase.target})`, ()
         'To: Jordan <jordan@example.org>',
         'Cc: Morgan <morgan@example.org>',
       ]),
+      // The same, as it arrives: Quinn's provider hands it to Jordan's.
+      message('between, the whole path', [
+        'Received: from mail.example.org (mail.example.org [203.0.113.10]) by mx.example.net (Postfix) with ESMTPS id 4F2A1; Mon, 30 Nov 2026 09:00:02 +0000',
+        HANDED_IN,
+        'From: Quinn <quinn@example.org>',
+        'To: Jordan <jordan@example.net>',
+      ]),
       message('between, filed by a client', [
         'From: Quinn <quinn@example.org>',
         'To: Jordan <jordan@example.org>',
@@ -132,6 +145,21 @@ describeWithDatabase(`the direction of mbox mail (${importDatabase.target})`, ()
       message('from the second address', [
         RECEIVED,
         `From: Owner <${SECOND_ADDRESS}>`,
+        'To: Jordan <jordan@example.org>',
+      ]),
+      // The owner's own Sent copy, filed by their provider when their client
+      // handed it in, from an address that is not on their Person.
+      message('sent copy from an address Memory does not know', [
+        HANDED_IN,
+        GOOGLE_STAMP,
+        'From: Owner <owner.elsewhere@example.org>',
+        'To: Jordan <jordan@example.org>',
+      ]),
+      // The owner sending in somebody else's name: their own Sent copy again.
+      message('sent for somebody else', [
+        HANDED_IN,
+        'From: Boss <boss@example.org>',
+        `Sender: ${owner}`,
         'To: Jordan <jordan@example.org>',
       ]),
       message('no From', [RECEIVED, 'To: Jordan <jordan@example.org>']),
@@ -213,20 +241,33 @@ describeWithDatabase(`the direction of mbox mail (${importDatabase.target})`, ()
   }
 
   it('pushes every message once', () => {
-    expect(sent).toHaveLength(9);
+    expect(sent).toHaveLength(12);
   });
 
-  it('stores mail a server relayed between two other people as received', () => {
+  it('stores mail between two other people that came from another mail system as received', () => {
     const input = pushed('between, relayed');
 
     expect(input.direction).toBe('inbound');
     expect(input.from_entity_id).toBeDefined();
     expect(input.from_entity_id).not.toBe(selfId);
     expect(input.to_entity_ids).toHaveLength(2);
+    expect(pushed('between, the whole path').direction).toBe('inbound');
   });
 
   it('keeps a copy no server handled, from an address Memory does not know, as sent', () => {
     expect(pushed('between, filed by a client').direction).toBe('outbound');
+  });
+
+  it('keeps a copy the owner’s provider filed, from an address Memory does not know, as sent', () => {
+    const input = pushed('sent copy from an address Memory does not know');
+
+    expect(input.direction).toBe('outbound');
+    // Not the owner: nothing ties the address to them.
+    expect(input.from_entity_id).not.toBe(selfId);
+  });
+
+  it('keeps a copy of mail the owner sent in somebody else’s name as sent', () => {
+    expect(pushed('sent for somebody else').direction).toBe('outbound');
   });
 
   it('stores mail to the owner as received, on To or on Cc', () => {

@@ -81,6 +81,7 @@ import {
 } from '../push/inputs';
 import { claimedCoordinates, legacyKeyClaims, planLegacyKeyMoves } from '../push/legacyKeys';
 import {
+  hasOwnerAddress,
   type IsSelf,
   isOwnerContact,
   makeIsSelf,
@@ -305,16 +306,22 @@ const PRODUCT_IDENTIFIER_SOURCE = 'import';
  * person's, not the owner's: an owner address maps to the self Person), the
  * mail is inbound if either
  *  - the owner is among the To/Cc: it is mail somebody sent the owner; or
- *  - a mail server handled it (`Relayed`, a `Received` line,
- *    email_direction.ts#wasRelayed): it came into this mailbox through the
- *    mail system, so it is no copy the owner's client filed. Mail between two
- *    other people that reached the owner on a list, as a Bcc or in a forwarded
- *    archive lands here.
+ *  - it went from one mail system into another (`Relayed`,
+ *    email_direction.ts#wasRelayed): a `Received` line records a server taking
+ *    it from a server of another system, so it is no copy the sender's client
+ *    or provider filed when it was sent. Mail between two other people that
+ *    reached the owner on a list, as a Bcc or in a forwarded archive lands
+ *    here. Only while the owner has an address Memory knows
+ *    (`ownerAddressKnown`): with none, no sender maps to the owner, and the
+ *    owner's own mail would read as somebody else's.
  *
  * A Gmail Sent label (`sent_label`) and delivery headers (`delivery_trace`) are
- * the parser's own evidence and are never overruled. Mail the owner's client
- * filed from an address Memory does not know to a third party stays outbound:
- * the owner is not a recipient and no server handled it.
+ * the parser's own evidence and are never overruled. Mail the owner sent from
+ * an address Memory does not know to a third party stays outbound, whether
+ * their client filed the copy (no `Received` line) or their provider did (only
+ * the lines of handing it in): the owner is not a recipient and it never went
+ * from one mail system into another. So does a delegate's copy of mail sent in
+ * somebody else's name.
  */
 export function directionAfterSender<D extends string | undefined>(
   direction: D,
@@ -322,6 +329,7 @@ export function directionAfterSender<D extends string | undefined>(
   participants: Map<string, string[]>,
   from: string | undefined,
   selfEntityId: string | null,
+  ownerAddressKnown: boolean,
 ): D | 'inbound' {
   const metadata = (record.metadata ?? {}) as Record<string, unknown>;
 
@@ -334,7 +342,9 @@ export function directionAfterSender<D extends string | undefined>(
   const ownerIsRecipient = [...(participants.get('to') ?? []), ...(participants.get('cc') ?? [])].includes(
     selfEntityId,
   );
-  const relayed = metadata.Relayed === true;
+  // With no owner address known, no sender maps to the owner, and the owner's
+  // own mail would read as somebody else's.
+  const relayed = ownerAddressKnown && metadata.Relayed === true;
 
   return senderIsSomeoneElse && (ownerIsRecipient || relayed) ? 'inbound' : direction;
 }
@@ -670,6 +680,7 @@ export class PushStage implements ImportStageRunner {
       this.resolveSelfEntityId(context),
     );
     const isSelf = await this.resolveIsSelf(context);
+    const ownerAddressKnown = await this.resolveOwnerAddressKnown(context);
     const trustMode = await this.retrying(context, 'reading the owner’s trust mode', () =>
       this.resolveTrustMode(context.userId),
     );
@@ -753,7 +764,7 @@ export class PushStage implements ImportStageRunner {
         break;
       }
 
-      const outcome = await this.pushBatch(context, batch, counts, isSelf, selfEntityId);
+      const outcome = await this.pushBatch(context, batch, counts, isSelf, selfEntityId, ownerAddressKnown);
 
       pushed += outcome.pushed;
       failed += outcome.failed;
@@ -2199,6 +2210,25 @@ export class PushStage implements ImportStageRunner {
   }
 
   /**
+   * Whether the owner has an address Memory knows, the account's or one on their
+   * own Person: the only way a mail's sender maps to the owner. Without one,
+   * {@link directionAfterSender} must not read a relayed mail as somebody
+   * else's, since the owner's own would read so too. Fail-safe to `false`, as
+   * the owner reads in `pushEntities` are, except while the database is away.
+   */
+  private async resolveOwnerAddressKnown(context: StageRunContext): Promise<boolean> {
+    return this.retrying(context, 'reading the owner’s addresses', () =>
+      readSelfIdentity(this.dataSource, context.userId).then(hasOwnerAddress, (err: unknown) => {
+        if (isTransientDatabaseError(err)) {
+          throw err;
+        }
+
+        return false;
+      }),
+    );
+  }
+
+  /**
    * The owner's own display names, as a predicate — one query for the run.
    *
    * FAIL SAFE, deliberately: a lookup that finds nothing, or one that throws
@@ -2355,6 +2385,7 @@ export class PushStage implements ImportStageRunner {
     counts: DestinationCounts,
     isSelf: IsSelf,
     selfEntityId: string | null,
+    ownerAddressKnown: boolean,
   ): Promise<{ pushed: number; failed: number; deduped: number; unrouted: number; contentHandled: number }> {
     // importRunId rides the context so every ledger row this push writes is
     // attributed to this run (ci.record_sources.import_run_id).
@@ -2391,7 +2422,7 @@ export class PushStage implements ImportStageRunner {
         continue;
       }
 
-      await this.sendGroup(ctx, destination, group, counts, isSelf, selfEntityId, context);
+      await this.sendGroup(ctx, destination, group, counts, isSelf, selfEntityId, ownerAddressKnown, context);
     }
 
     await this.linkSharedContent(ctx, plans, context);
@@ -2693,6 +2724,7 @@ export class PushStage implements ImportStageRunner {
     counts: DestinationCounts,
     isSelf: IsSelf,
     selfEntityId: string | null,
+    ownerAddressKnown: boolean,
     context: StageRunContext,
   ): Promise<void> {
     try {
@@ -2701,7 +2733,7 @@ export class PushStage implements ImportStageRunner {
       // per-row would only multiply the statements aimed at a server that is
       // still recovering.
       const wrote = await this.retrying(context, `writing ${group.length} ${destination} record(s)`, () =>
-        this.sendMany(ctx, destination, group, counts, isSelf, selfEntityId),
+        this.sendMany(ctx, destination, group, counts, isSelf, selfEntityId, ownerAddressKnown),
       );
 
       for (const [index, plan] of group.entries()) {
@@ -2743,7 +2775,17 @@ export class PushStage implements ImportStageRunner {
         const wrote = await this.retrying(
           context,
           `writing ${plan.record.sourceSystem} record ${plan.row.id} to ${destination}`,
-          () => this.send(ctx, destination, plan.record, plan.participants, counts, isSelf, selfEntityId),
+          () =>
+            this.send(
+              ctx,
+              destination,
+              plan.record,
+              plan.participants,
+              counts,
+              isSelf,
+              selfEntityId,
+              ownerAddressKnown,
+            ),
         );
 
         if (wrote) {
@@ -2998,10 +3040,18 @@ export class PushStage implements ImportStageRunner {
     record: CanonicalRecord,
     participants: Map<string, string[]>,
     selfEntityId: string | null,
+    ownerAddressKnown: boolean,
   ): void {
     const { from, to } = this.resolveCorrespondents(participants, input.direction, selfEntityId);
 
-    input.direction = directionAfterSender(input.direction, record, participants, from, selfEntityId);
+    input.direction = directionAfterSender(
+      input.direction,
+      record,
+      participants,
+      from,
+      selfEntityId,
+      ownerAddressKnown,
+    );
 
     if (from) {
       input.from_entity_id = from;
@@ -3142,6 +3192,7 @@ export class PushStage implements ImportStageRunner {
     counts: DestinationCounts,
     isSelf: IsSelf,
     selfEntityId: string | null,
+    ownerAddressKnown: boolean,
   ): Promise<boolean[]> {
     switch (destination) {
       case 'communications': {
@@ -3162,7 +3213,7 @@ export class PushStage implements ImportStageRunner {
               ? toFacebookMessengerCommunicationInput(plan.record, isSelf)
               : toCommunicationInput(plan.record);
 
-          this.applyCorrespondents(input, plan.record, plan.participants, selfEntityId);
+          this.applyCorrespondents(input, plan.record, plan.participants, selfEntityId, ownerAddressKnown);
 
           return input;
         });
@@ -3369,6 +3420,7 @@ export class PushStage implements ImportStageRunner {
     counts: DestinationCounts,
     isSelf: IsSelf,
     selfEntityId: string | null,
+    ownerAddressKnown: boolean,
   ): Promise<boolean> {
     switch (destination) {
       case 'communications': {
@@ -3404,7 +3456,7 @@ export class PushStage implements ImportStageRunner {
         // group chat kept the owner's own entity in `to_entity_ids` because
         // `stripSelf` had nothing to strip. A retried batch produced quietly
         // different rows from a batch that happened to succeed.
-        this.applyCorrespondents(input, record, participants, selfEntityId);
+        this.applyCorrespondents(input, record, participants, selfEntityId, ownerAddressKnown);
 
         return wroteAnything(await this.communications.createManyDetailed(ctx, [input]));
       }

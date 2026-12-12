@@ -393,9 +393,9 @@ export class EmailFileImporter implements FileImporter {
         Cc: headers.Cc,
         Direction: direction,
         DirectionBasis: directionBasis,
-        // A mail server handled it (a Received line). The push reads it once it
-        // knows the sender is not the owner (PushStage, directionAfterSender).
-        Relayed: wasRelayed(headers) || undefined,
+        // It went from one mail system into another (email_direction.ts#wasRelayed).
+        // The push reads it once it knows the sender is not the owner.
+        Relayed: wasRelayed(headersRaw) || undefined,
         // A Sent label a sender could have written was refused: the push never
         // takes this mail's From for one of the owner's addresses (push/self.ts).
         SentLabelRefused: gmailLabels.sentLabelRefused || undefined,
