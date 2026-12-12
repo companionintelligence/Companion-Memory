@@ -84,7 +84,15 @@ const NORMAL_CATALOG: McpCatalogEntry[] = [
     transport: 'stdio',
     command: 'npx',
     args: ['-y', '@modelcontextprotocol/server-github@2025.4.8'],
-    env: [{ key: 'GITHUB_TOKEN', label: 'GitHub personal access token', required: true, secret: true }],
+    // The name server-github reads. It ignores GITHUB_TOKEN.
+    env: [
+      {
+        key: 'GITHUB_PERSONAL_ACCESS_TOKEN',
+        label: 'GitHub personal access token',
+        required: true,
+        secret: true,
+      },
+    ],
     riskTier: 'normal',
   },
   {
@@ -136,7 +144,8 @@ const NORMAL_CATALOG: McpCatalogEntry[] = [
     tags: ['database', 'postgres'],
     transport: 'stdio',
     command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-postgres@0.6.2'],
+    // server-postgres reads its connection string from its first argument, not from the environment.
+    args: ['-y', '@modelcontextprotocol/server-postgres@0.6.2', '${DATABASE_URL}'],
     env: [{ key: 'DATABASE_URL', label: 'Postgres connection string', required: true, secret: true }],
     riskTier: 'normal',
   },
