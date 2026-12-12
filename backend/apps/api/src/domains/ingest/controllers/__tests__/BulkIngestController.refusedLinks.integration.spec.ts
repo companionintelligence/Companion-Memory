@@ -31,8 +31,8 @@ import { BulkIngestController } from '../BulkIngestController';
 /**
  * A `/v1` record that links to anything but the caller's own rows is refused on its own, in Postgres.
  *
- * The services refuse a batch whose links name another account's row or no row at all, and they
- * write none of it. The bulk routes write for many records at once, so they set the refused records
+ * The services refuse a batch whose links name another account's row or no row at all. They write
+ * none of it. The bulk routes write for many records at once, so they set the refused records
  * aside with the service's reason and write the rest: one sender that was deleted must not cost the
  * other 999 lines of an NDJSON batch. The refused records leave nothing behind, not even their
  * capture log row, so a corrected re-send is written instead of counted as a duplicate.
@@ -354,7 +354,7 @@ describeWithDb(
         ).toEqual([0]);
       });
 
-      it('answers a batch whose every record is refused with each one in rejected, and writes nothing', async () => {
+      it('answers a batch whose every record is refused with each one in rejected and writes nothing', async () => {
         const res = await controller.ingestCommunications(context, json, {
           records: [
             message(1, { from_entity_id: deletedPerson }),

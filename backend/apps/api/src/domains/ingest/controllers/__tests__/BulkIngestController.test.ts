@@ -814,6 +814,43 @@ describe('BulkIngestController', () => {
       expect(receiptService.createMany).toHaveBeenCalledTimes(1);
       expect((receiptService.createMany as jest.Mock).mock.calls[0][1]).toHaveLength(1);
     });
+
+    it('keeps the reason of a refused line when the link step then fails', async () => {
+      const { controller, receiptService, dataSource } = makeController();
+      const product = '0193f0aa-0000-7000-8000-000000000003';
+      const lines = `line_items.product_id ${product} is not a row of ci.product_models in this account, so the receipt was refused.`;
+      (receiptService.refuseForeignLineLinks as jest.Mock).mockImplementationOnce(async () => {
+        throw new RefusedLinksException(lines, new Map([[0, lines]]));
+      });
+      const query = dataSource.query as jest.Mock;
+      const fallback = query.getMockImplementation()!;
+      query.mockImplementation(async (sql: string, params?: unknown[]) => {
+        if (/^\s*UPDATE ci\.capture_events/.test(sql)) {
+          throw new Error('link failed');
+        }
+
+        return fallback(sql, params);
+      });
+      const receipt = (id: string, productId?: string) => ({
+        merchant_name: 'Shop',
+        source_type: 'receipt',
+        source_system: 'shop',
+        source_id: id,
+        line_items: [{ line_number: 1, description: 'Kettle', product_id: productId }],
+      });
+      const body = [receipt('r1', product), receipt('r2')].map((record) => JSON.stringify(record)).join('\n');
+
+      const res = await controller.ingestReceipts(ctx, ndjsonReq(body));
+
+      expect(res).toEqual({
+        ingested: 0,
+        duplicate: 0,
+        rejected: [
+          { line: 1, reason: lines },
+          { line: 2, reason: 'batch failed: link failed' },
+        ],
+      });
+    });
   });
 
   describe('POST /v1/notes (durable capture outbox replay)', () => {

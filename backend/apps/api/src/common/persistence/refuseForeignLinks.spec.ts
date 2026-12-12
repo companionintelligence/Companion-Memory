@@ -241,7 +241,7 @@ describe('refuseForeignLinksByRow', () => {
     );
   });
 
-  it('refuses a row whose id is not a uuid in the words refuseForeignLinks uses, and asks nothing for it', async () => {
+  it('refuses a row whose id is not a uuid in the words refuseForeignLinks uses and asks nothing for it', async () => {
     const { manager: m, query } = manager([], []);
 
     const refused = refuseForeignLinksByRow(
@@ -275,5 +275,43 @@ describe('refuseForeignLinksByRow', () => {
       refuseForeignLinksByRow({ query } as never, OWNER, [{ from: ME }], linksOf, 'message'),
     ).rejects.toBe(down);
     expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('names a batch of one by the reason it was refused for, with no second statement', async () => {
+    const { manager: m, query } = manager([{ link: 0, id: GONE }]);
+
+    const refused = refuseForeignLinksByRow(m, OWNER, [{ from: GONE }], linksOf, 'message');
+    const reason = `from_entity_id ${GONE} is not a row of ci.entities in this account, so the message was refused.`;
+
+    await expect(refused).rejects.toThrow(reason);
+
+    const { refusedRows } = (await refused.catch((err: unknown) => err)) as RefusedLinksException;
+
+    expect([...refusedRows]).toEqual([[0, reason]]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the refusal when the statement that names the rows fails', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('AS sent')) {
+        throw new Error('canceling statement due to statement timeout');
+      }
+
+      return [{ link: 0, id: GONE }];
+    });
+
+    const refused = refuseForeignLinksByRow(
+      { query } as never,
+      OWNER,
+      [{ from: ME }, { from: GONE }],
+      linksOf,
+      'message',
+    );
+
+    await expect(refused).rejects.toBeInstanceOf(BadRequestException);
+    await expect(refused).rejects.not.toBeInstanceOf(RefusedLinksException);
+    await expect(refused).rejects.toThrow(
+      `from_entity_id ${GONE} is not a row of ci.entities in this account, so the message was refused.`,
+    );
   });
 });

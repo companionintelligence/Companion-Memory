@@ -147,8 +147,8 @@ export async function refuseForeignLinks(
  * {@link refuseForeignLinks} for a batch, naming every row it refuses.
  *
  * The batch is checked by {@link refuseForeignLinks} itself, so what it takes and what it refuses
- * are unchanged. A batch it takes costs nothing more. When it refuses, one more statement finds each
- * row that links to anything but the caller's own rows. The refusal is then a
+ * are unchanged. A batch it takes costs nothing more. When it refuses more than one row, one more
+ * statement finds each row that links to anything but the caller's own rows. The refusal is then a
  * {@link RefusedLinksException} that names them. Nothing of the batch is written either way.
  *
  * `linksOf` is the writer's own list of links. It is called with the whole batch and with each row
@@ -168,12 +168,25 @@ export async function refuseForeignLinksByRow<Row>(
       throw err;
     }
 
-    const refusedRows = await refusedRowReasons(
-      manager,
-      ownerId,
-      rows.map((row) => linksOf([row])),
-      what,
-    );
+    // A batch of one is refused for the reason that row gets on its own, so it needs no lookup.
+    if (rows.length === 1) {
+      throw new RefusedLinksException(err.message, new Map([[0, err.message]]));
+    }
+
+    let refusedRows: Map<number, string>;
+
+    try {
+      refusedRows = await refusedRowReasons(
+        manager,
+        ownerId,
+        rows.map((row) => linksOf([row])),
+        what,
+      );
+    } catch {
+      // The batch is still refused. A failed lookup must not turn that 400 into a database error,
+      // so the refusal stands as refuseForeignLinks gave it, naming no row.
+      throw err;
+    }
 
     throw new RefusedLinksException(err.message, refusedRows);
   }

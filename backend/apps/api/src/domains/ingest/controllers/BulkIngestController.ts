@@ -594,8 +594,8 @@ export class BulkIngestController {
         // Still a failure of the request (the envelope path answers 500), but
         // the NDJSON path reports a failed batch's message to the client, so
         // the driver's text is swapped for the same reason the other two
-        // layers give.
-        throw new Error(rejectionReason(err), { cause: err });
+        // layers give. The records refused earlier keep their own reason.
+        throw Object.assign(new Error(rejectionReason(err), { cause: err }), { refused });
       }
     }
 
