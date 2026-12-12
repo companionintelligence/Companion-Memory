@@ -96,7 +96,7 @@ describe('directionAfterSender', () => {
 
   it('turns relayed mail between two other people inbound', () => {
     // Quinn to Jordan, on a list or as a Bcc: a server handled it, so it is no
-    // copy the owner's client filed, and the owner did not write it.
+    // copy the owner's client filed. The owner did not write it either.
     const between = new Map([
       ['from', [STRANGER]],
       ['to', [FRIEND]],
@@ -117,10 +117,11 @@ describe('directionAfterSender', () => {
     ).toBe('inbound');
   });
 
-  it('keeps relayed mail from any of the owner’s addresses outbound', () => {
+  it('keeps relayed mail whose sender resolved to the owner outbound', () => {
     // A copy the owner's provider filed with its submission server's Received
-    // line. The second address is one the owner's Person holds, so it maps to
-    // the self Person like the account address does.
+    // line. The rule only sees the resolved sender, not the address: that the
+    // owner's second address maps to the self Person like the account address
+    // does is pinned end to end in mboxDirection.integration.spec.ts.
     const own = new Map([
       ['from', [SELF]],
       ['to', [FRIEND]],
@@ -135,18 +136,9 @@ describe('directionAfterSender', () => {
         SELF,
       ),
     ).toBe('outbound');
-    expect(
-      directionAfterSender(
-        'outbound',
-        relayedMail('no_delivery_trace', 'Me <me.other@example.org>'),
-        own,
-        SELF,
-        SELF,
-      ),
-    ).toBe('outbound');
   });
 
-  it('still needs a sender with an address, and a known owner, for relayed mail', () => {
+  it('still needs a sender with an address and a known owner for relayed mail', () => {
     const between = new Map([
       ['from', [STRANGER]],
       ['to', [FRIEND]],

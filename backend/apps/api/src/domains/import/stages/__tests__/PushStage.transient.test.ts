@@ -1273,7 +1273,7 @@ describe('the owner’s self Person', () => {
     expect(directionAfterSender('outbound', record, participants, 'stranger-person', null)).toBe('outbound');
   });
 
-  it('turns relayed mail between two other people inbound through run(), and leaves a client-filed copy outbound', async () => {
+  it('turns relayed mail between two other people inbound through run() and leaves a client-filed copy outbound', async () => {
     const between = (subject: string, relayed: boolean) =>
       ({
         ...messageRow(subject),

@@ -26,13 +26,14 @@ import { createStagingHarness, importDatabase, type StagingHarness } from './sup
  * A message between two other people (Quinn to Jordan, with an ordinary
  * `Received` line and no delivery stamp) was stored as `outbound`, as if the
  * owner had written it. The parser reads any mail with no delivery stamp as a
- * sent copy, and the push only took that back when the owner was on To or Cc.
+ * sent copy. The push only took that back when the owner was on To or Cc.
  *
- * This runs one mbox through the real parser, the real StagedWriter and the
- * real push against Postgres, so the sender of each message resolves through
- * the owner's account address and the second address on their own Person the
- * way an import reads them. Only the communications service is a double: what
- * it is handed is what Memory stores.
+ * This runs one mbox through the real parser, the real StagedWriter, the real
+ * graph ingest and the real push against Postgres, so the sender of each
+ * message resolves through the owner's account address and the second address
+ * on their own Person the way an import reads them. The destination services
+ * the push writes to are doubles. What the communications double is handed is
+ * what Memory stores.
  */
 
 const describeWithDatabase = importDatabase.available ? describe : describe.skip;
@@ -75,6 +76,9 @@ describeWithDatabase(`the direction of mbox mail (${importDatabase.target})`, ()
 
   beforeAll(async () => {
     ({ harness, teardown } = await createStagingHarness());
+    // Right after the harness, so a failure in the setup below still leaves
+    // afterAll a folder to remove and lets it reach teardown().
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbox-direction-'));
 
     const logger = {
       setContext: jest.fn(),
@@ -147,7 +151,6 @@ describeWithDatabase(`the direction of mbox mail (${importDatabase.target})`, ()
       ]),
     ].join('');
 
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbox-direction-'));
     const file = path.join(dir, 'mail.mbox');
     fs.writeFileSync(file, mbox, 'utf8');
 

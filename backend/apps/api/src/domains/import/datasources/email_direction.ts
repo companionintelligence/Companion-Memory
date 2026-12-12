@@ -49,8 +49,8 @@ function headerValue(headers: Record<string, string>, name: string): string | un
 
 /**
  * The trace line every mail server that handles a message prepends, whether it
- * passes the message on or delivers it (RFC 5321 §4.4), and Google's own copy
- * of it. See {@link wasRelayed}.
+ * passes the message on or delivers it (RFC 5321 §4.4). Google writes its own
+ * copy of it as `X-Received`. See {@link wasRelayed}.
  */
 const RELAY_HEADERS = ['received', 'x-received'];
 

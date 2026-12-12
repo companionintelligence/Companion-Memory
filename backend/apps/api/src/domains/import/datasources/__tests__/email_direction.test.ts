@@ -52,7 +52,7 @@ describe('email_direction helpers', () => {
     expect(emailDirectionBasis({ From: 'Alice <alice@example.com>' })).toBe('no_delivery_trace');
   });
 
-  it('wasRelayed reads a Received line, and nothing a client or a sender writes', () => {
+  it('wasRelayed reads a Received line and no other header', () => {
     expect(
       wasRelayed({ Received: 'from mx.example.org by mail.example.net with SMTP', From: 'q@x.io' }),
     ).toBe(true);
@@ -123,7 +123,7 @@ describe('email datasource surfaces Direction + From/To in metadata', () => {
     expect(item.metadata.DirectionBasis).toBe('no_delivery_trace');
   });
 
-  it('email.ts marks a relayed mail with no delivery stamp, and leaves its direction to the push', async () => {
+  it('email.ts marks a relayed mail with no delivery stamp and leaves its direction to the push', async () => {
     // Quinn to Jordan with an ordinary Received line and no Return-Path: the
     // parser cannot tell it from a copy the owner's provider filed, so it
     // stays outbound here and carries the Received line as Relayed.
