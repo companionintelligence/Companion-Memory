@@ -792,8 +792,10 @@ is set rather than falling back to the broad list. A signed `did:keri:D<x>` or
 `peers.memoryEndpoint` set (503 until it is) and a link the owner made for exactly
 that keyid, and the signed `@target-uri`, rebuilt from `peers.memoryEndpoint`,
 and a single-use nonce bind it to this box. With the `ask` flag off,
-`POST /agent/v1/ask` returns 503, indistinguishable from a box with no peer
-surface at all.
+`POST /agent/v1/ask` returns `503 Peer asks are not enabled`, the same answer
+as a missing `peers.audience` (Portal-token ask) or `peers.memoryEndpoint`
+(signed ask). An address with no route answers `404`, so a caller can tell a
+switched-off peer surface from a box that has none.
 
 **`peers.requireHttpSignature`** has no environment variable: set it in a config file or
 `NODE_CONFIG`. From v2026.11.26 it ships `true`, so after upgrading from an older release

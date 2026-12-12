@@ -209,8 +209,10 @@ The route deliberately does **not** use `JwtOrApiKeyAuthGuard`: its portal path 
 Env: `CI_PEER_DIRECTORY_URL`, `CI_PEER_MEMORY_ENDPOINT`, `CI_PEER_HANDLE`, `CI_PEER_AUDIENCE`, `CI_PEER_TIMEOUT_MS`.
 `peers.requireHttpSignature` has no environment variable; set it in a config file such as `config/local.json`.
 The inbound surface is additionally gated by the **`ask`** feature flag (`ENABLE_ASK`), which
-now ships **`true`**. Turning it off makes `POST /agent/v1/ask` return 503 — indistinguishable
-from a box with no peer surface at all.
+now ships **`true`**. Turning it off makes `POST /agent/v1/ask` return `503 Peer asks are not enabled`,
+the answer an unset `peers.audience` or `peers.memoryEndpoint` also gives (see
+[Where peers can reach this box](#where-peers-can-reach-this-box)). An address with no route
+answers `404`, so a caller can tell a switched-off peer surface from a box that has none.
 
 > **`peers.audience` is not optional for Portal-token asks.** Without it, a token issued for *any* first-party client would verify here — including one minted for a different Companion. The peer route refuses every Portal-token request until it is set, rather than falling back to the broad list. A signed `did:key` / `did:keri:D<x>` ask carries no token and does not consult it: it needs `ask` on, `peers.memoryEndpoint` set and a link the owner made (see [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx)).
 
@@ -316,7 +318,7 @@ On the **receiver**:
 
 | | |
 |---|---|
-| `CI_PEER_AUDIENCE` | REQUIRED for Portal-token asks — without it every Portal-token ask is `503`, indistinguishable from no peer surface. A signed `did:key` / `did:keri:D<x>` ask does not consult it |
+| `CI_PEER_AUDIENCE` | REQUIRED for Portal-token asks. Without it every Portal-token ask is `503 Peer asks are not enabled`, the answer the `ask` flag gives when it is off (an address with no route answers `404`). A signed `did:key` / `did:keri:D<x>` ask does not consult it |
 | `peers.requireHttpSignature` (config file, no env var) | ships `true` from v2026.11.26, which refuses any ask without a valid signature; turned off, it still refuses an unsigned ask from a peer whose link records a key. The runs below had it `false` |
 | `CI_PEER_MEMORY_ENDPOINT` | the `/agent/v1` base peers store on their link to this box: `https://<host>/api/agent/v1` behind the packaged gateway (as in `docker-compose.production.yml`), which strips `/api`; a bare `https://<host>/agent/v1` there is served by the web app, which answers a POST with `405` (see [Where peers can reach this box](#where-peers-can-reach-this-box)). Signed requests are checked against `<this value>/ask`, so peers must link exactly this address. REQUIRED for a signed `did:key` / `did:keri:D<x>` ask: without it every signed ask is `503` |
 | `PORTAL_OIDC_ENABLED` / `PORTAL_OIDC_ISSUER` / `PORTAL_OIDC_JWKS_URI` | the trust anchor the peer's token is verified against |
