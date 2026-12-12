@@ -742,6 +742,25 @@ describe('BulkIngestController', () => {
       });
     });
 
+    it('keeps the reason of a refused line when the rest of its NDJSON batch then fails', async () => {
+      const { controller, communicationService } = refusingCommunications(new Map([[0, theirs]]));
+      (communicationService.createMany as jest.Mock).mockImplementation(async () => {
+        throw new Error('boom');
+      });
+      const body = ['a', 'b'].map((id) => JSON.stringify(communicationRecord(id))).join('\n');
+
+      const res = await controller.ingestCommunications(ctx, ndjsonReq(body));
+
+      expect(res).toEqual({
+        ingested: 0,
+        duplicate: 0,
+        rejected: [
+          { line: 1, reason: theirs },
+          { line: 2, reason: 'batch failed: boom' },
+        ],
+      });
+    });
+
     it('fails the whole batch, as before, for a plain refusal that names no row', async () => {
       const { controller, communicationService } = makeController();
       (communicationService.createMany as jest.Mock).mockImplementation(async () => {

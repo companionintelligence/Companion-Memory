@@ -279,6 +279,81 @@ describeWithDb(
         expect(await capturedIds()).toEqual(['message-2', 'message-4']);
       });
 
+      it('names each refused record by its place in the request when duplicates and records with no triple go first', async () => {
+        await controller.ingestCommunications(context, json, { records: [message(2)] });
+
+        const { source_type: _type, source_system: _system, source_id: _id, ...untracked } = message(5);
+        const res = await controller.ingestCommunications(context, json, {
+          records: [
+            message(2),
+            { ...untracked, from_entity_id: theirPerson },
+            message(1, { from_entity_id: deletedPerson }),
+            message(4),
+            {
+              ...message(6),
+              subject: 'no triple, own sender',
+              source_id: undefined,
+              from_entity_id: myPerson,
+            },
+          ],
+        });
+
+        expect(res).toEqual({
+          ingested: 2,
+          duplicate: 1,
+          rejected: [
+            { index: 1, reason: refused('from_entity_id', theirPerson, 'ci.entities', 'message') },
+            { index: 2, reason: refused('from_entity_id', deletedPerson, 'ci.entities', 'message') },
+          ],
+        });
+        expect(await storedSubjects()).toEqual(['message 2', 'message 4', 'no triple, own sender']);
+        expect(await capturedIds()).toEqual(['message-2', 'message-4']);
+      });
+
+      it('names refused lines across the 1,000-line batch boundary, next to a line that fails validation', async () => {
+        const lines: unknown[] = [];
+        for (let n = 1; n <= 1003; n++) {
+          const record = {
+            ...message(0),
+            subject: `line ${n}`,
+            source_id: `line-${n}`,
+          };
+          lines.push(
+            n === 3
+              ? { ...record, communication_type: 'carrier pigeon' }
+              : n === 1 || n === 1001
+                ? { ...record, from_entity_id: deletedPerson }
+                : n === 1002
+                  ? { ...record, to_entity_ids: [theirPerson] }
+                  : record,
+          );
+        }
+
+        const res = (await controller.ingestCommunications(context, ndjsonRequest(lines))) as {
+          ingested: number;
+          rejected: Array<{ line: number; reason: string }>;
+        };
+
+        expect(res.ingested).toBe(999);
+        expect(res.rejected.map(({ line }) => line)).toEqual([3, 1, 1001, 1002]);
+        expect(res.rejected[0].reason).toMatch(/^validation failed: communication_type/);
+        expect(res.rejected.slice(1).map(({ reason }) => reason)).toEqual([
+          refused('from_entity_id', deletedPerson, 'ci.entities', 'message'),
+          refused('from_entity_id', deletedPerson, 'ci.entities', 'message'),
+          refused('to_entity_ids', theirPerson, 'ci.entities', 'message'),
+        ]);
+
+        const stored = await column(
+          `SELECT count(*)::int AS v FROM ci.communications WHERE user_id = $1 AND subject IN ('line 1000', 'line 1003')`,
+        );
+        expect(stored).toEqual([2]);
+        expect(
+          await column(
+            `SELECT count(*)::int AS v FROM ci.communications WHERE user_id = $1 AND subject IN ('line 1', 'line 3', 'line 1001', 'line 1002')`,
+          ),
+        ).toEqual([0]);
+      });
+
       it('answers a batch whose every record is refused with each one in rejected, and writes nothing', async () => {
         const res = await controller.ingestCommunications(context, json, {
           records: [
