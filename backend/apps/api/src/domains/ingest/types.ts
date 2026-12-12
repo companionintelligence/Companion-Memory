@@ -616,9 +616,11 @@ export type IngestObservationsRequest = z.infer<typeof ingestObservationsSchema>
  *     already existed in the raw log — an idempotent re-send lands HERE — plus
  *     within-request repeats of a key;
  *   - `rejected` is per-record failures. Validation rejects individually
- *     (NDJSON lines / envelope 400s); materialization is all-or-nothing per
- *     batch, so a service failure rejects the batch's records together after
- *     compensating their raw-log rows (they are safely re-sendable).
+ *     (NDJSON lines / envelope 400s). A record whose link is not one of the
+ *     caller's rows is refused on its own with its reason and is not counted
+ *     in `ingested`. The rest of its batch is written. Any other service
+ *     failure rejects the batch's records together after compensating their
+ *     raw-log rows (they are safely re-sendable).
  */
 export interface BulkIngestResponse {
   ingested: number;

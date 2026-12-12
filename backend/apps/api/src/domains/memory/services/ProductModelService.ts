@@ -13,6 +13,7 @@ import {
   OWNED_TABLES,
   type OwnedLink,
   refuseForeignLinks,
+  refuseForeignLinksByRow,
 } from '@ci/common/persistence';
 import { EventService } from '@ci/domains/events';
 import { ObjectIdentifierService } from '@ci/domains/graph/services/ObjectIdentifierService';
@@ -244,7 +245,7 @@ export class ProductModelService {
       return [];
     }
 
-    await refuseForeignLinks(this.repository.manager, context.userId, productLinks(dtos), 'product');
+    await refuseForeignLinksByRow(this.repository.manager, context.userId, dtos, productLinks, 'product');
 
     return bulkInsertIdempotent({
       repository: this.repository,

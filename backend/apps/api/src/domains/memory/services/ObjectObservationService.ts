@@ -22,6 +22,7 @@ import {
   OWNED_TABLES,
   type OwnedLink,
   refuseForeignLinks,
+  refuseForeignLinksByRow,
 } from '@ci/common/persistence';
 
 import {
@@ -406,7 +407,7 @@ export class ObjectObservationService {
       return empty;
     }
 
-    await refuseForeignLinks(this.dataSource, context.userId, observationLinks(dtos), 'sighting');
+    await refuseForeignLinksByRow(this.dataSource, context.userId, dtos, observationLinks, 'sighting');
 
     // Partition by arbiter, folding within-batch repeats as we go. Two maps
     // rather than one because the arbiters live in different index spaces: a
