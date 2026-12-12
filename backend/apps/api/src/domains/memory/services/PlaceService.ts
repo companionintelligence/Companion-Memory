@@ -474,7 +474,9 @@ export class PlaceService {
    * the home question's "Yes". When another of the account's places holds the
    * spot's cell, that place is the answer (see {@link spotHolder}) instead of
    * the conflict, whose advice to save under the holder's name such a caller
-   * cannot follow.
+   * cannot follow. A merged-away place that holds the cell for a place far
+   * from it is no answer. It lets go of its pin instead (see
+   * {@link releaseStalePin}) and the Location is made at the spot.
    */
   async createKnownPlaceLocation(
     context: UserServiceContext,
@@ -484,87 +486,98 @@ export class PlaceService {
     const name = normalizePlaceName(input.name);
     const id = uuidv7();
 
-    try {
-      await this.placeRepository.manager.query(
-        `INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name, properties, location_point, place_kind)
-         VALUES ($1, 'Location', $2, $3, $4::jsonb,
-                 ST_SetSRID(ST_MakePoint($5, $6), 4326)::geography, 'venue')`,
-        [
-          id,
-          context.userId,
-          name,
-          JSON.stringify({ source: 'known_place', lat: input.lat, lng: input.lng }),
-          input.lng,
-          input.lat,
-        ],
-      );
-    } catch (err) {
-      if (!isUniqueViolation(err)) {
-        throw err;
-      }
-
-      // A geocoded place already owns this name in the same cell. Naming the
-      // cluster should land on that row, the same way findOrCreateForGeocode
-      // converges a rename, instead of surfacing the unique-index failure as
-      // an internal server error.
-      //
-      // The place holding the cell counts whatever the distance. Below about
-      // 25 degrees of latitude two corners of one cell are more than
-      // SAME_NAME_MERGE_METRES apart, yet the conflict below tells people to
-      // use its name. So does the place a merged-away holder was merged into,
-      // which the conflict names for that cell. A live place wins over an
-      // archived one of the same name, then the nearest.
-      const existing: Array<{ entity_id: string }> = await this.placeRepository.manager.query(
-        `SELECT place.entity_id
-           FROM ci.entities place
-          WHERE place.entity_type = 'Location'
-            AND place.owner_user_id = $1
-            AND place.merged_into_entity_id IS NULL
-            AND lower(btrim(place.name)) = lower(btrim($2))
-            AND (
-                  (place.location_point IS NOT NULL
-                   AND (ST_DWithin(
-                          place.location_point,
-                          ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography,
-                          $5)
-                        OR ST_SnapToGrid(place.location_point::geometry, 0.001) =
-                           ST_SnapToGrid(ST_SetSRID(ST_MakePoint($3, $4), 4326), 0.001)))
-                  OR EXISTS (
-                       SELECT 1
-                         FROM ci.entities held
-                        WHERE held.entity_type = 'Location'
-                          AND held.owner_user_id = $1
-                          AND held.merged_into_entity_id = place.entity_id
-                          AND held.location_point IS NOT NULL
-                          AND ST_SnapToGrid(held.location_point::geometry, 0.001) =
-                              ST_SnapToGrid(ST_SetSRID(ST_MakePoint($3, $4), 4326), 0.001))
-                )
-          ORDER BY (place.is_active IS DISTINCT FROM FALSE) DESC,
-                   ST_Distance(place.location_point, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)
-                     ASC NULLS LAST
-          LIMIT 1`,
-        [context.userId, name, input.lng, input.lat, SAME_NAME_MERGE_METRES],
-      );
-
-      if (existing.length > 0) {
-        return { id: existing[0].entity_id };
-      }
-
-      // A place of another name already holds this 0.001-degree cell. No name
-      // gets past entities_location_snap_dedup_uniq, so blaming the name sent
-      // people round trying names that could never save. Name the place there.
-      if (isSnapCellViolation(err)) {
-        const holder = useSpotHolder ? await this.spotHolder(context.userId, input.lng, input.lat) : null;
-        if (holder) {
-          return { id: holder };
+    // At most two tries: the second only after a stale merged-away pin let go of the cell.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await this.placeRepository.manager.query(
+          `INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name, properties, location_point, place_kind)
+           VALUES ($1, 'Location', $2, $3, $4::jsonb,
+                   ST_SetSRID(ST_MakePoint($5, $6), 4326)::geography, 'venue')`,
+          [
+            id,
+            context.userId,
+            name,
+            JSON.stringify({ source: 'known_place', lat: input.lat, lng: input.lng }),
+            input.lng,
+            input.lat,
+          ],
+        );
+        break;
+      } catch (err) {
+        if (!isUniqueViolation(err)) {
+          throw err;
         }
 
-        throw await this.nearbyPlaceConflict(context.userId, [input.lng, input.lat], { movable: false });
-      }
+        // A geocoded place already owns this name in the same cell. Naming the
+        // cluster should land on that row, the same way findOrCreateForGeocode
+        // converges a rename, instead of surfacing the unique-index failure as
+        // an internal server error.
+        //
+        // The place holding the cell counts whatever the distance. Below about
+        // 25 degrees of latitude two corners of one cell are more than
+        // SAME_NAME_MERGE_METRES apart, yet the conflict below tells people to
+        // use its name. So does the place a merged-away holder was merged into,
+        // which the conflict names for that cell. A caller that names no place
+        // gets that one only through spotHolder, which also asks how far away it
+        // is. A live place wins over an archived one of the same name, then the
+        // nearest.
+        const existing: Array<{ entity_id: string }> = await this.placeRepository.manager.query(
+          `SELECT place.entity_id
+             FROM ci.entities place
+            WHERE place.entity_type = 'Location'
+              AND place.owner_user_id = $1
+              AND place.merged_into_entity_id IS NULL
+              AND lower(btrim(place.name)) = lower(btrim($2))
+              AND (
+                    (place.location_point IS NOT NULL
+                     AND (ST_DWithin(
+                            place.location_point,
+                            ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography,
+                            $5)
+                          OR ST_SnapToGrid(place.location_point::geometry, 0.001) =
+                             ST_SnapToGrid(ST_SetSRID(ST_MakePoint($3, $4), 4326), 0.001)))
+                    OR (NOT $6::boolean AND EXISTS (
+                         SELECT 1
+                           FROM ci.entities held
+                          WHERE held.entity_type = 'Location'
+                            AND held.owner_user_id = $1
+                            AND held.merged_into_entity_id = place.entity_id
+                            AND held.location_point IS NOT NULL
+                            AND ST_SnapToGrid(held.location_point::geometry, 0.001) =
+                                ST_SnapToGrid(ST_SetSRID(ST_MakePoint($3, $4), 4326), 0.001)))
+                  )
+            ORDER BY (place.is_active IS DISTINCT FROM FALSE) DESC,
+                     ST_Distance(place.location_point, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)
+                       ASC NULLS LAST
+            LIMIT 1`,
+          [context.userId, name, input.lng, input.lat, SAME_NAME_MERGE_METRES, useSpotHolder],
+        );
 
-      throw new ConflictException(
-        'A place with that name already exists nearby. Choose a different name, or edit the existing place.',
-      );
+        if (existing.length > 0) {
+          return { id: existing[0].entity_id };
+        }
+
+        // A place of another name already holds this 0.001-degree cell. No name
+        // gets past entities_location_snap_dedup_uniq, so blaming the name sent
+        // people round trying names that could never save. Name the place there.
+        if (isSnapCellViolation(err)) {
+          const holder = useSpotHolder ? await this.spotHolder(context.userId, input.lng, input.lat) : null;
+          if (holder?.placeId) {
+            return { id: holder.placeId };
+          }
+
+          if (holder?.stalePin && attempt === 1) {
+            await this.releaseStalePin(context.userId, holder.stalePin);
+            continue;
+          }
+
+          throw await this.nearbyPlaceConflict(context.userId, [input.lng, input.lat], { movable: false });
+        }
+
+        throw new ConflictException(
+          'A place with that name already exists nearby. Choose a different name, or edit the existing place.',
+        );
+      }
     }
 
     await this.eventService.send(PlaceCreatedEvent, { placeId: id });
@@ -1402,37 +1415,90 @@ export class PlaceService {
   }
 
   /**
-   * The id of the place that answers for the account's Location in this
-   * point's 0.001-degree cell, or null when the cell is free. A place merged
-   * into another answers with the place it was merged into, as
-   * findOrCreateForGeocode resolves it, so long as that one is the account's
-   * own and not itself merged. Otherwise it answers for itself. An archived
-   * place answers as it is and stays archived, the way a known place on an
-   * archived Location already does.
+   * The place that answers for the account's Location in this point's
+   * 0.001-degree cell. Null when the cell is free. Null as well when the lookup
+   * fails: the conflict still goes out then, as {@link cellHolder} lets it,
+   * instead of the lookup's own error.
+   *
+   * `placeId` is that place. A place in the cell answers for itself. An
+   * archived one answers as it is and stays archived, the way a known place on
+   * an archived Location already does. A place merged into another answers
+   * with the place it was merged into, as findOrCreateForGeocode resolves it,
+   * when that one is the account's own, not itself merged and within
+   * SAME_NAME_MERGE_METRES of the point. It can't be in the cell itself, which
+   * the merged-away place holds. A merge can join places far apart. A place far
+   * from the spot is no answer to "is this spot home?", since time at home is
+   * counted around the Home Location's own point.
+   *
+   * `stalePin` is the merged-away place otherwise. It holds the cell only
+   * because it kept its pin after the merge. Places doesn't list it.
    *
    * Only the account's own rows are read: the snap-cell index is per owner,
    * so another account's place in the same cell never blocks the spot and is
    * never returned.
    */
-  private async spotHolder(ownerUserId: string, lng: number, lat: number): Promise<string | null> {
-    const rows: Array<{ entity_id: string }> = await this.placeRepository.manager.query(
-      `SELECT COALESCE(kept.entity_id, held.entity_id) AS entity_id
-         FROM ci.entities held
-         LEFT JOIN ci.entities kept
-           ON kept.entity_id = held.merged_into_entity_id
-          AND kept.entity_type = 'Location'
-          AND kept.owner_user_id = held.owner_user_id
-          AND kept.merged_into_entity_id IS NULL
-        WHERE held.entity_type = 'Location'
-          AND held.owner_user_id = $1
-          AND held.location_point IS NOT NULL
-          AND ST_SnapToGrid(held.location_point::geometry, 0.001) =
-              ST_SnapToGrid(ST_SetSRID(ST_MakePoint($2, $3), 4326), 0.001)
-        LIMIT 1`,
-      [ownerUserId, lng, lat],
-    );
+  private async spotHolder(
+    ownerUserId: string,
+    lng: number,
+    lat: number,
+  ): Promise<{ placeId: string; stalePin?: undefined } | { placeId?: undefined; stalePin: string } | null> {
+    let rows: Array<{ held_id: string; merged: boolean; kept_id: string | null }>;
 
-    return rows[0]?.entity_id ?? null;
+    try {
+      rows = await this.placeRepository.manager.query(
+        `SELECT held.entity_id AS held_id,
+                held.merged_into_entity_id IS NOT NULL AS merged,
+                kept.entity_id AS kept_id
+           FROM ci.entities held
+           LEFT JOIN ci.entities kept
+             ON kept.entity_id = held.merged_into_entity_id
+            AND kept.entity_type = 'Location'
+            AND kept.owner_user_id = held.owner_user_id
+            AND kept.merged_into_entity_id IS NULL
+            AND kept.location_point IS NOT NULL
+            AND ST_DWithin(kept.location_point, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, $4)
+          WHERE held.entity_type = 'Location'
+            AND held.owner_user_id = $1
+            AND held.location_point IS NOT NULL
+            AND ST_SnapToGrid(held.location_point::geometry, 0.001) =
+                ST_SnapToGrid(ST_SetSRID(ST_MakePoint($2, $3), 4326), 0.001)
+          LIMIT 1`,
+        [ownerUserId, lng, lat, SAME_NAME_MERGE_METRES],
+      );
+    } catch {
+      return null;
+    }
+
+    const row = rows[0];
+    if (!row) {
+      return null;
+    }
+
+    if (!row.merged) {
+      return { placeId: row.held_id };
+    }
+
+    return row.kept_id ? { placeId: row.kept_id } : { stalePin: row.held_id };
+  }
+
+  /**
+   * Take the pin off a merged-away place, so its cell is free for a new one.
+   * A merge already does this for the source the kept place takes its pin
+   * from. The pin stays in that merge's `ci.entity_merges` row
+   * (`sourceCoordinates`). Only the account's own merged-away row is touched.
+   * Losing a race to another caller that let go of it first is fine: the next
+   * try sees whatever holds the cell now.
+   */
+  private async releaseStalePin(ownerUserId: string, entityId: string): Promise<void> {
+    await this.placeRepository.manager.query(
+      `UPDATE ci.entities
+          SET location_point = NULL, updated_at = now()
+        WHERE entity_id = $1
+          AND owner_user_id = $2
+          AND entity_type = 'Location'
+          AND merged_into_entity_id IS NOT NULL`,
+      [entityId, ownerUserId],
+    );
   }
 
   /**

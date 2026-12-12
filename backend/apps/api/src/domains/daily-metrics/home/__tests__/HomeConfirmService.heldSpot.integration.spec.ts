@@ -18,7 +18,7 @@ import { HomeConfirmService } from '../HomeConfirmService';
  * "Yes" to the home question on a frequent place whose spot another of the person's places
  * already holds, against the real `entities_location_snap_dedup_uniq` index (one Location per
  * account per 0.001-degree cell). The candidate is no place yet, so the answer makes a Location
- * at its centre, and that INSERT cannot get past the place already in the cell. The answer used
+ * at its centre. That INSERT cannot get past the place already in the cell. The answer used
  * to fail there with advice to save the frequent place under that place's name, which the
  * question, having no name box, cannot follow.
  *
@@ -39,6 +39,8 @@ jest.setTimeout(60_000);
 /** Both in the 0.001-degree cell around (35.010, -116.010), about 28 m apart. */
 const SUMMIT = { lat: 35.0104, lng: -116.0104 };
 const SPOT = { lat: 35.0102, lng: -116.0102 };
+/** The next cell north, about 110 m from the spot: close enough to be the same place after a merge. */
+const NEXT_DOOR = { lat: 35.0112, lng: -116.0102 };
 /** Another cell, well away from the spot. */
 const FLAT = { lat: 34.0522, lng: -118.2437 };
 
@@ -305,14 +307,36 @@ describeWithDb(`Home question "Yes" on a spot another place holds (${availabilit
     expect(await snapshot(gone)).toMatchObject({ is_active: false });
   });
 
-  it('makes the place a merged-away place on the spot was merged into Home', async () => {
+  it('makes the place a merged-away place on the spot was merged into Home when it is close by', async () => {
     const owner = await newUser();
-    const cafe = await place(owner, 'Cafe', FLAT);
-    const old = await place(owner, 'Cafe (old)', SUMMIT, { isActive: false, mergedInto: cafe });
+    const cabin = await place(owner, 'Cabin', NEXT_DOOR);
+    const old = await place(owner, 'Cabin (old)', SUMMIT, { isActive: false, mergedInto: cabin });
 
     await expect(homeConfirm.confirmFromResponse(owner, 'yes', [spotCandidate()])).resolves.toBe(true);
 
-    expect(await homes(owner)).toEqual([cafe]);
+    expect(await homes(owner)).toEqual([cabin]);
+    expect(await linksTo(old)).toBe(0);
+  });
+
+  it('makes Home at the spot when a merged-away place there was merged into a place far away', async () => {
+    const owner = await newUser();
+    const cafe = await place(owner, 'Cafe', FLAT);
+    const old = await place(owner, 'Cafe (old)', SUMMIT, { isActive: false, mergedInto: cafe });
+    const cafeBefore = await snapshot(cafe);
+
+    await expect(homeConfirm.confirmFromResponse(owner, 'yes', [spotCandidate()])).resolves.toBe(true);
+
+    // Time at home is counted around Home's own point, so Home is the spot, not the cafe in another city.
+    // The merged-away place lets go of its pin, as a merge does for the place that takes it.
+    const [home] = await homes(owner);
+    expect([cafe, old]).not.toContain(home);
+    expect(await snapshot(home)).toMatchObject({
+      name: 'Unknown place',
+      point: `POINT(${SPOT.lng} ${SPOT.lat})`,
+    });
+    expect(await snapshot(old)).toMatchObject({ merged_into_entity_id: cafe, is_active: false, point: null });
+    expect(await snapshot(cafe)).toEqual(cafeBefore);
+    expect(await linksTo(cafe)).toBe(0);
     expect(await linksTo(old)).toBe(0);
   });
 
@@ -345,12 +369,16 @@ describeWithDb(`Home question "Yes" on a spot another place holds (${availabilit
 
     await expect(homeConfirm.confirmFromResponse(owner, 'yes', [spotCandidate()])).resolves.toBe(true);
 
-    expect(await homes(owner)).toEqual([mine]);
+    // The row is merged away and Places doesn't list it, so it is no Home either. It frees the spot.
+    const [home] = await homes(owner);
+    expect([mine, theirs]).not.toContain(home);
     const known = await knownPlaces.getKnownPlaces(owner, 'home');
-    expect(known).toEqual([expect.objectContaining({ label: 'My cafe', locationId: mine })]);
+    expect(known).toEqual([expect.objectContaining({ label: 'Unknown place', locationId: home })]);
     expect(JSON.stringify(known)).not.toContain('Their cafe');
+    expect(await snapshot(mine)).toMatchObject({ merged_into_entity_id: theirs, point: null });
     expect(await snapshot(theirs)).toEqual(before);
     expect(await linksTo(theirs)).toBe(0);
+    expect(await linksTo(mine)).toBe(0);
   });
 
   it('keeps one Home when the place on the spot is Home already', async () => {
