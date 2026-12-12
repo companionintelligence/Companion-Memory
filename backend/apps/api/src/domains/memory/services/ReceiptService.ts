@@ -14,6 +14,7 @@ import {
   OWNED_TABLES,
   type OwnedLink,
   refuseForeignLinks,
+  refuseForeignLinksByRow,
 } from '@ci/common/persistence';
 import { EventService } from '@ci/domains/events';
 import { ObjectIdentifierService } from '@ci/domains/graph/services/ObjectIdentifierService';
@@ -91,6 +92,20 @@ function receiptLinks(rows: readonly ReceiptLinkFields[]): OwnedLink[] {
       ...OWNED_TABLES.files,
       ids: rows.map((row) => row.sourceFileId),
       unknownIdsPass: true,
+    },
+  ];
+}
+
+/**
+ * What a receipt's lines link to, for {@link refuseForeignLinks}: the catalog product each one names.
+ * A line's key into `ci.product_models` only asks that the product exists.
+ */
+function lineLinks(lines: ReadonlyArray<Pick<ReceiptLineItemInput, 'productId'>>): OwnedLink[] {
+  return [
+    {
+      field: 'line_items.product_id',
+      ...OWNED_TABLES.productModels,
+      ids: lines.map((line) => line.productId),
     },
   ];
 }
@@ -289,6 +304,26 @@ export class ReceiptService {
     return (await this.createManyDetailed(context, dtos)).map(({ entity }) => entity);
   }
 
+  /**
+   * Refuse a batch of receipts whose lines name a product that is not the caller's, before any of it
+   * is written, as a `RefusedLinksException` that names the refused receipts by their index.
+   *
+   * {@link replaceLineItems} refuses the same lines, but only once the receipt's header is written, so
+   * a writer of many receipts that wants to set the refused ones aside asks here first.
+   */
+  async refuseForeignLineLinks(
+    context: UserServiceContext,
+    linesByReceipt: ReadonlyArray<ReadonlyArray<Pick<ReceiptLineItemInput, 'productId'>>>,
+  ): Promise<void> {
+    await refuseForeignLinksByRow(
+      this.lineRepository.manager,
+      context.userId,
+      linesByReceipt,
+      (receipts) => lineLinks(receipts.flat()),
+      'receipt',
+    );
+  }
+
   /** Same as {@link createMany}, reporting which rows this call actually INSERTED. */
   async createManyDetailed(
     context: UserServiceContext,
@@ -298,7 +333,13 @@ export class ReceiptService {
       return [];
     }
 
-    await refuseForeignLinks(this.receiptRepository.manager, context.userId, receiptLinks(dtos), 'receipt');
+    await refuseForeignLinksByRow(
+      this.receiptRepository.manager,
+      context.userId,
+      dtos,
+      receiptLinks,
+      'receipt',
+    );
 
     return bulkInsertIdempotent({
       repository: this.receiptRepository,
@@ -695,19 +736,7 @@ export class ReceiptService {
   ): Promise<ReceiptLineItem[]> {
     const em = manager ?? this.lineRepository.manager;
 
-    // A line's key into ci.product_models only asks that the product exists.
-    await refuseForeignLinks(
-      em,
-      context.userId,
-      [
-        {
-          field: 'line_items.product_id',
-          ...OWNED_TABLES.productModels,
-          ids: lines.map((line) => line.productId),
-        },
-      ],
-      'receipt',
-    );
+    await refuseForeignLinks(em, context.userId, lineLinks(lines), 'receipt');
 
     // Collapse within-batch repeats before the statement runs: two rows sharing
     // a conflict target make Postgres abort the WHOLE chunk with "ON CONFLICT

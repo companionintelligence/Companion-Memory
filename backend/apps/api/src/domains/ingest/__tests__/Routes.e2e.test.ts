@@ -84,6 +84,7 @@ describe('Bulk ingest routes (/v1/*)', () => {
       }));
 
   const receiptService = {
+    refuseForeignLineLinks: jest.fn(async () => undefined),
     createMany: jest.fn(tripleEcho('receipt')),
     replaceLineItems: jest.fn(async () => []),
   };

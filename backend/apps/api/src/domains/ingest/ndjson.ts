@@ -80,6 +80,9 @@ export function isNdjsonRequest(req: Pick<Request, 'headers'>): boolean {
  * provenance triple (client retries are safe):
  *   - a malformed / schema-invalid / oversized line is rejected (with its
  *     1-based line number) and the stream CONTINUES;
+ *   - a record flushBatch reports in `rejected` (by its index in the batch it
+ *     was handed) is rejected by its line with that reason. The rest of the
+ *     batch stands;
  *   - a flushBatch error rejects the lines of that batch and the stream
  *     CONTINUES;
  *   - a client abort or stream error unwinds the handler with a
@@ -94,7 +97,11 @@ export function isNdjsonRequest(req: Pick<Request, 'headers'>): boolean {
 export async function ingestNdjsonStream<S extends z.ZodTypeAny>(
   req: Request,
   recordSchema: S,
-  flushBatch: (records: z.infer<S>[]) => Promise<{ ingested: number; duplicate: number }>,
+  flushBatch: (records: z.infer<S>[]) => Promise<{
+    ingested: number;
+    duplicate: number;
+    rejected?: ReadonlyArray<{ index: number; reason: string }>;
+  }>,
   options: { batchSize?: number; maxLineLength?: number } = {},
 ): Promise<NdjsonIngestResponse> {
   const batchSize = options.batchSize ?? NDJSON_BATCH_SIZE;
@@ -133,9 +140,14 @@ export async function ingestNdjsonStream<S extends z.ZodTypeAny>(
       const res = await flushBatch(records);
       ingested += res.ingested;
       duplicate += res.duplicate;
+
+      for (const { index, reason } of res.rejected ?? []) {
+        reject(lines[index], reason);
+      }
     } catch (err) {
-      // The services are all-or-nothing per batch, so the whole batch's lines
-      // are rejected together; the stream continues with the next batch.
+      // Anything but a record's own refusal fails the whole batch, so the
+      // batch's lines are rejected together; the stream continues with the
+      // next batch.
       const reason = `batch failed: ${err instanceof Error ? err.message : String(err)}`;
 
       for (const line of lines) {

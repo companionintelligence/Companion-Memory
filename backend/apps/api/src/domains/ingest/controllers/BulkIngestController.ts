@@ -5,7 +5,7 @@ import { DataSource } from 'typeorm';
 import { Context, type RequestContext, toServiceContext, type UserServiceContext } from '@ci/common/context';
 import { CAPTURE_SCOPE, RequireCapability, RequireScopes, WRITE_CAPABILITY } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
-import { boundSourceId, summarizeDatabaseError } from '@ci/common/persistence';
+import { boundSourceId, RefusedLinksException, summarizeDatabaseError } from '@ci/common/persistence';
 import { ValidationPipe } from '@ci/common/pipes';
 import { BrowserActivityService } from '@ci/domains/browser-activity';
 import {
@@ -128,15 +128,21 @@ function egressTriple(row: unknown): CaptureTriple {
   };
 }
 
+/** One record a flush did not write and why, by its place in the batch it was handed. */
+type BulkRejection = BulkIngestResponse['rejected'][number];
+
 /**
  * Thrown when a pipeline layer fails AFTER the raw log was compensated:
  * carries the accounting the envelope/NDJSON boundary reports per record.
+ * `refused` are the records set aside earlier with a reason of their own (a
+ * link that is not the caller's row); `rejectedIndexes` failed with the batch.
  */
 class BulkMaterializeError extends Error {
   constructor(
     message: string,
     readonly duplicate: number,
     readonly rejectedIndexes: number[],
+    readonly refused: readonly BulkRejection[] = [],
   ) {
     super(message);
     this.name = 'BulkMaterializeError';
@@ -196,24 +202,24 @@ function rejectionReason(err: unknown): string {
 }
 
 /**
- * JSON-envelope boundary: a clean flush maps to `{ ingested, duplicate }`; a
- * BulkMaterializeError becomes the per-record `rejected` list (HTTP 200 — the
- * records are safely re-sendable, matching the events contract), and anything
- * else stays an HTTP error.
+ * JSON-envelope boundary: a flush answers `{ ingested, duplicate, rejected }`,
+ * where `rejected` lists the records it refused one by one. A
+ * BulkMaterializeError becomes the per-record `rejected` list too, with the
+ * HTTP 201 every POST here answers: the records are safely re-sendable,
+ * matching the events contract. Anything else stays an HTTP error.
  */
-async function envelopeResponse(
-  flush: () => Promise<{ ingested: number; duplicate: number }>,
-): Promise<BulkIngestResponse> {
+async function envelopeResponse(flush: () => Promise<BulkIngestResponse>): Promise<BulkIngestResponse> {
   try {
-    const { ingested, duplicate } = await flush();
-
-    return { ingested, duplicate, rejected: [] };
+    return await flush();
   } catch (err) {
     if (err instanceof BulkMaterializeError) {
       return {
         ingested: 0,
         duplicate: err.duplicate,
-        rejected: err.rejectedIndexes.map((index) => ({ index, reason: err.message })),
+        rejected: [
+          ...err.refused,
+          ...err.rejectedIndexes.map((index) => ({ index, reason: err.message })),
+        ].sort((a, b) => a.index - b.index),
       };
     }
 
@@ -260,10 +266,13 @@ async function envelopeResponse(
  *     cap — memory is bounded by the batch, a 1 MB per-line ceiling, and a
  *     capped rejection list. Responds `{ ingested, duplicate, rejected:
  *     [{line, reason}] }` (1-based lines); malformed lines and failed batches
- *     are rejected without aborting the stream. See `../ndjson.ts`.
+ *     are rejected without aborting the stream. So is a record whose links
+ *     name anything but the caller's own rows. See `../ndjson.ts`.
  *   - `application/json`: the `{ records: [...] }` envelope, validated as one
  *     document (max 10,000 records; 10mb `/v1/*` body limit in
- *     BodyParserMiddleware) — unchanged from the original contract.
+ *     BodyParserMiddleware) — unchanged from the original contract. A record
+ *     whose links name anything but the caller's own rows is rejected by its
+ *     index and the rest are written.
  *
  * Every route — events and the five bulk kinds alike — runs the same
  * three-layer capture→materialize→link pipeline ({@link captureAndMaterialize}),
@@ -389,6 +398,10 @@ export class BulkIngestController {
    *      compensated away so a re-send materializes them instead of misreading
    *      its own stranded captures as duplicates; a BulkMaterializeError then
    *      carries the per-record accounting up to the envelope/NDJSON boundary.
+   *      A record whose link names anything but the caller's own rows is the
+   *      exception: the service's guard refuses the call and names the
+   *      records it refused (RefusedLinksException). Those are set aside with
+   *      that reason and their captures compensated. The rest are written.
    *   3. LINK — one set-based UPDATE stamps `materialized_id` onto the log
    *      rows, matched by TRIPLE (the services may collapse or reorder, so
    *      index-zipping is unsafe; every egress type except positions echoes
@@ -406,7 +419,7 @@ export class BulkIngestController {
     payloadOf: (r: R) => unknown;
     /** Batched service call; returns the materialized egress rows. */
     materialize: (records: R[]) => Promise<unknown[]>;
-  }): Promise<{ ingested: number; duplicate: number }> {
+  }): Promise<BulkIngestResponse> {
     const { serviceContext, records, destination } = opts;
     const userId = serviceContext.userId;
 
@@ -494,20 +507,61 @@ export class BulkIngestController {
 
     const toMaterialize: { r: R; index: number }[] = [...fresh, ...direct];
     if (toMaterialize.length === 0) {
-      return { ingested: 0, duplicate };
+      return { ingested: 0, duplicate, rejected: [] };
     }
 
-    let rows: unknown[];
-    try {
-      rows = await opts.materialize(toMaterialize.map(({ r }) => r));
-    } catch (err) {
-      await this.compensateCaptures(captureIdByKey);
-      throw new BulkMaterializeError(
-        rejectionReason(err),
-        duplicate,
-        toMaterialize.map(({ index }) => index).sort((a, b) => a - b),
-      );
+    // The services refuse a call whose links name anything but the caller's
+    // own rows and write none of it. That is one record's mistake, so the
+    // records it names are set aside and the rest go again. Each pass sets at
+    // least one aside, so the loop ends; anything else fails the batch.
+    const refused: BulkRejection[] = [];
+    let pending = toMaterialize;
+    let rows: unknown[] = [];
+    while (pending.length > 0) {
+      try {
+        rows = await opts.materialize(pending.map(({ r }) => r));
+        break;
+      } catch (err) {
+        const refusedRows =
+          err instanceof RefusedLinksException ? err.refusedRows : new Map<number, string>();
+        const kept = pending.filter((_, at) => !refusedRows.has(at));
+
+        if (kept.length === pending.length) {
+          await this.compensateCaptures(captureIdByKey);
+          throw new BulkMaterializeError(
+            rejectionReason(err),
+            duplicate,
+            pending.map(({ index }) => index).sort((a, b) => a - b),
+            refused,
+          );
+        }
+
+        pending.forEach(({ index }, at) => {
+          const reason = refusedRows.get(at);
+          if (reason !== undefined) {
+            refused.push({ index, reason });
+          }
+        });
+        pending = kept;
+      }
     }
+
+    // A refused record leaves no capture behind, so a corrected re-send is
+    // written rather than counted as a duplicate.
+    const freshByIndex = new Map(fresh.map((candidate) => [candidate.index, candidate]));
+    const refusedCaptures = new Map<string, string>();
+    for (const { index } of refused) {
+      const capture = freshByIndex.get(index);
+      const key = capture && tripleKey(capture.triple);
+      const captureId = key && captureIdByKey.get(key);
+      if (key && captureId) {
+        refusedCaptures.set(key, captureId);
+        captureIdByKey.delete(key);
+      }
+    }
+
+    await this.compensateCaptures(refusedCaptures);
+    refused.sort((a, b) => a.index - b.index);
 
     const linkParams: unknown[] = [];
     const linkValues: string[] = [];
@@ -545,11 +599,11 @@ export class BulkIngestController {
       }
     }
 
-    if (toMaterialize.length > 0) {
+    if (pending.length > 0) {
       void this.ingestCoalesceService.schedule(userId).catch(() => undefined);
     }
 
-    return { ingested: toMaterialize.length, duplicate };
+    return { ingested: pending.length, duplicate, rejected: refused };
   }
 
   /** Best-effort undo of this request's raw-log inserts (see layer 2 failure). */
@@ -829,7 +883,7 @@ export class BulkIngestController {
   private flushCommunications(
     serviceContext: UserServiceContext,
     records: BulkCommunicationRecord[],
-  ): Promise<{ ingested: number; duplicate: number }> {
+  ): Promise<BulkIngestResponse> {
     return this.captureAndMaterialize({
       serviceContext,
       records,
@@ -861,7 +915,7 @@ export class BulkIngestController {
   private flushContents(
     serviceContext: UserServiceContext,
     records: BulkContentRecord[],
-  ): Promise<{ ingested: number; duplicate: number }> {
+  ): Promise<BulkIngestResponse> {
     return this.captureAndMaterialize({
       serviceContext,
       records,
@@ -894,7 +948,7 @@ export class BulkIngestController {
   private flushThings(
     serviceContext: UserServiceContext,
     records: BulkThingRecord[],
-  ): Promise<{ ingested: number; duplicate: number }> {
+  ): Promise<BulkIngestResponse> {
     return this.captureAndMaterialize({
       serviceContext,
       records,
@@ -1095,7 +1149,7 @@ export class BulkIngestController {
   private flushReceipts(
     serviceContext: UserServiceContext,
     records: BulkReceiptRecord[],
-  ): Promise<{ ingested: number; duplicate: number }> {
+  ): Promise<BulkIngestResponse> {
     return this.captureAndMaterialize({
       serviceContext,
       records,
@@ -1105,6 +1159,14 @@ export class BulkIngestController {
       occurredAtOf: (r) => r.purchased_at ?? null,
       payloadOf: (r) => r,
       materialize: async (recs) => {
+        // The lines' product links are checked before any header is written:
+        // replaceLineItems below refuses them too, but only after the batch's
+        // headers have landed, which is too late to set one receipt aside.
+        await this.receiptService.refuseForeignLineLinks(
+          serviceContext,
+          recs.map((record) => (record.line_items ?? []).map((line) => ({ productId: line.product_id }))),
+        );
+
         const receipts = await this.receiptService.createMany(
           serviceContext,
           recs.map((record): CreateReceiptDto => ({
@@ -1195,7 +1257,7 @@ export class BulkIngestController {
   private flushProductModels(
     serviceContext: UserServiceContext,
     records: BulkProductModelRecord[],
-  ): Promise<{ ingested: number; duplicate: number }> {
+  ): Promise<BulkIngestResponse> {
     return this.captureAndMaterialize({
       serviceContext,
       records,
@@ -1240,7 +1302,7 @@ export class BulkIngestController {
   private flushObservations(
     serviceContext: UserServiceContext,
     records: BulkObservationRecord[],
-  ): Promise<{ ingested: number; duplicate: number }> {
+  ): Promise<BulkIngestResponse> {
     return this.captureAndMaterialize({
       serviceContext,
       records,
@@ -1289,7 +1351,7 @@ export class BulkIngestController {
   private flushBrowserActivity(
     serviceContext: UserServiceContext,
     records: BulkBrowserActivityRecord[],
-  ): Promise<{ ingested: number; duplicate: number }> {
+  ): Promise<BulkIngestResponse> {
     // ci.browser_activity is the only destination. The Wave D fold into
     // ci.events + ci.content was reverted (20260812144811).
     return this.captureAndMaterialize({
@@ -1309,7 +1371,7 @@ export class BulkIngestController {
   private flushPositions(
     serviceContext: UserServiceContext,
     records: BulkPositionRecord[],
-  ): Promise<{ ingested: number; duplicate: number }> {
+  ): Promise<BulkIngestResponse> {
     return this.captureAndMaterialize({
       serviceContext,
       records,
