@@ -274,6 +274,7 @@ interface Harness {
   createMany: jest.Mock;
   placesNear: jest.Mock;
   query: jest.Mock;
+  retireMeshSightings: jest.Mock;
 }
 
 function makeStage(rows: ScanRow[] = [scanRow()], fixtures: RevisionFixtures = {}): Harness {
@@ -300,19 +301,21 @@ function makeStage(rows: ScanRow[] = [scanRow()], fixtures: RevisionFixtures = {
 
   const placesNear = jest.fn(async () => []);
 
+  const retireMeshSightings = jest.fn(async () => 0);
+
   const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
   const stage = new ObservationPromoteStage(
     { query } as unknown as DataSource,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    { createMany } as any,
+    { createMany, retireMeshSightings } as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     { placesNear } as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     logger as any,
   );
 
-  return { stage, createMany, placesNear, query };
+  return { stage, createMany, placesNear, query, retireMeshSightings };
 }
 
 function ctx() {
@@ -1142,6 +1145,66 @@ describe('extractMeshObjects — the Tags, as Companion Scan records them', () =
 
     expect(a.fingerprint).toBe(b.fingerprint);
     expect(a.fingerprint).not.toBe(c.fingerprint);
+  });
+});
+
+describe('ObservationPromoteStage.run — removed Tags', () => {
+  it("retires the scan's Tag sightings when its latest revision carries an empty mesh_objects", async () => {
+    const { stage, createMany, retireMeshSightings } = makeStage([tagRow([])]);
+    retireMeshSightings.mockResolvedValueOnce(2);
+
+    const results = await stage.run(ctx(), [EVENT]);
+
+    expect(results.get(EVENT)).toEqual(
+      expect.objectContaining({
+        outcome: 'done',
+        detail: expect.objectContaining({ retired: 2, recorded: 0 }),
+      }),
+    );
+    expect(retireMeshSightings).toHaveBeenCalledWith(ctx(), {
+      sourceSystem: 'companion-scan',
+      sourceType: 'promote.observation',
+      keyPrefix: 'mesh:scan-7:',
+      keep: [],
+    });
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Tags the latest revision still has, and retires the rest', async () => {
+    const { stage, createMany, retireMeshSightings } = makeStage([tagRow([tag()])]);
+
+    await stage.run(ctx(), [EVENT]);
+
+    expect(retireMeshSightings).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ keep: ['mesh:scan-7:chair_001'] }),
+    );
+    expect(createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('retires nothing when a newer revision of the scan owns the Tags', async () => {
+    const { stage, retireMeshSightings } = makeStage([tagRow([])], {
+      siblings: [
+        { id: EVENT, has_objects: false, has_mesh: true },
+        { id: EVENT_NEWER, has_objects: false, has_mesh: true },
+      ],
+    });
+
+    const results = await stage.run(ctx(), [EVENT]);
+
+    expect(retireMeshSightings).not.toHaveBeenCalled();
+    expect(results.get(EVENT)).toEqual(expect.objectContaining({ outcome: 'skipped' }));
+  });
+
+  it('reads no ownership and retires nothing from a revision with no mesh_objects array', async () => {
+    const { stage, query, retireMeshSightings } = makeStage([
+      scanRow({ metadata: { kind: 'capture.scan', scan_id: 'scan-7' } }),
+    ]);
+
+    await stage.run(ctx(), [EVENT]);
+
+    expect(retireMeshSightings).not.toHaveBeenCalled();
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('-- revision siblings'))).toBe(false);
   });
 });
 

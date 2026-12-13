@@ -16,6 +16,7 @@ import {
   ObjectObservationService,
   PlaceService,
   type CreateObjectObservationDto,
+  canonicalSystem,
   platformIdentity,
 } from '@ci/domains/memory';
 
@@ -652,8 +653,9 @@ export function canonicalJson(value: unknown): string {
  *    the EARLIEST event that carries any writes it. Later revisions writing it
  *    again would double every object under their own event id.
  *  - `mesh_objects` are the Tags, which change, so the LATEST event that carries
- *    any writes them. An older revision re-promoted after a newer one must not
- *    put its Tags back.
+ *    the array writes them, and retires the Tags it leaves out. An empty array
+ *    counts: it is a revision in which every Tag was removed. An older revision
+ *    re-promoted after a newer one must not put its Tags back.
  *
  * `siblings` are the scan's `capture.scan` events in ingest order, the caller's
  * own included. Returns which of the two this event owns.
@@ -688,6 +690,14 @@ function hasNonEmptyArray(row: ScanRow, key: 'objects' | 'mesh_objects'): boolea
   const value = isRecord(row.metadata) ? row.metadata[key] : null;
 
   return Array.isArray(value) && value.length > 0;
+}
+
+/**
+ * Whether the revision carries a `mesh_objects` array at all. An empty one counts: it is how a
+ * revision says every Tag was removed, and {@link ObservationPromoteStage} retires what it no longer has.
+ */
+function hasTagsArray(row: ScanRow): boolean {
+  return isRecord(row.metadata) && Array.isArray(row.metadata.mesh_objects);
 }
 
 /**
@@ -880,8 +890,25 @@ export class ObservationPromoteStage implements Stage {
   private async promoteScan(ctx: UserServiceContext, row: ScanRow): Promise<StageResult> {
     const objects = extractScanObjects(row);
     const meshObjects = extractMeshObjects(row);
+    const sourceSystem = row.source_system?.trim() || UNKNOWN_SOURCE_SYSTEM;
+
+    // A revision that carries `mesh_objects`, even an empty array, is the scan's
+    // account of its Tags. An empty one writes nothing, but it may still have
+    // Tags to retire, so ownership is read before the early returns below.
+    const owned =
+      objects.length > 0 || meshObjects.length > 0 || hasTagsArray(row)
+        ? await this.ownedKinds(ctx, row)
+        : { objects: false, mesh: false };
+
+    // Whatever Tags this revision leaves out were removed. Retired first, so a
+    // revision that removes every Tag, and so writes nothing, still gets here.
+    const retired = owned.mesh ? await this.retireRemovedTags(ctx, row, sourceSystem, meshObjects) : 0;
 
     if (objects.length === 0 && meshObjects.length === 0) {
+      if (retired > 0) {
+        return { outcome: 'done', detail: { detected: 0, meshObjects: 0, meshWritten: 0, recorded: 0, retired } };
+      }
+
       // A scan with no detections is a real and common thing — the sidecar is
       // optional and `memory_push` sends the event without it. Recorded with a
       // reason so the backlog is a number in `GET /api/pipeline/state` rather
@@ -895,8 +922,6 @@ export class ObservationPromoteStage implements Stage {
       return { outcome: 'skipped', reason: 'no_start_time' };
     }
 
-    const sourceSystem = row.source_system?.trim() || UNKNOWN_SOURCE_SYSTEM;
-    const owned = await this.ownedKinds(ctx, row);
     const objectsToWrite = owned.objects ? objects : [];
 
     // Each Tag's identity, and which of them have changed since they were last
@@ -914,6 +939,19 @@ export class ObservationPromoteStage implements Stage {
       // Nothing this revision writes is new. Either every Tag it owns is unchanged
       // since its last promotion, or the revision that owns this scan's sightings
       // is a different event.
+      if (retired > 0) {
+        return {
+          outcome: 'done',
+          detail: {
+            detected: objects.length + meshObjects.length,
+            meshObjects: meshObjects.length,
+            meshWritten: 0,
+            recorded: 0,
+            retired,
+          },
+        };
+      }
+
       return {
         outcome: 'skipped',
         reason: owned.objects || owned.mesh ? 'no_changed_objects' : 'superseded_by_revision',
@@ -1022,6 +1060,7 @@ export class ObservationPromoteStage implements Stage {
         detected: objects.length + meshObjects.length,
         meshObjects: meshObjects.length,
         meshWritten: meshToWrite.length,
+        retired,
         unchanged: meshCandidates.length - meshToWrite.length,
         recorded: result.written.length,
         // Not noise: a scan whose sightings a user has confirmed is one this
@@ -1058,21 +1097,20 @@ export class ObservationPromoteStage implements Stage {
    * owns everything it carries.
    */
   private async ownedKinds(ctx: UserServiceContext, row: ScanRow): Promise<{ objects: boolean; mesh: boolean }> {
-    const self = { hasObjects: hasNonEmptyArray(row, 'objects'), hasMesh: hasNonEmptyArray(row, 'mesh_objects') };
+    const self = { hasObjects: hasNonEmptyArray(row, 'objects'), hasMesh: hasTagsArray(row) };
 
     if (scanIdOf(row) == null) {
       return { objects: self.hasObjects, mesh: self.hasMesh };
     }
 
     // The scan's `capture.scan` events in ingest order. The same tests
-    // `hasNonEmptyArray` makes, written in SQL.
+    // `hasNonEmptyArray` and `hasTagsArray` make, written in SQL.
     const siblings = await this.dataSource.query<Array<{ id: string; has_objects: boolean; has_mesh: boolean }>>(
       `-- revision siblings
        SELECT e.event_id AS id,
               (jsonb_typeof(e.metadata -> 'objects') = 'array'
                  AND jsonb_array_length(e.metadata -> 'objects') > 0) AS has_objects,
-              (jsonb_typeof(e.metadata -> 'mesh_objects') = 'array'
-                 AND jsonb_array_length(e.metadata -> 'mesh_objects') > 0) AS has_mesh
+              (jsonb_typeof(e.metadata -> 'mesh_objects') = 'array') AS has_mesh
          FROM ci.events e
         WHERE e.user_id = $1::uuid
           AND e.event_type = $2
@@ -1088,6 +1126,28 @@ export class ObservationPromoteStage implements Stage {
       siblings.map((sibling) => ({ id: sibling.id, hasObjects: sibling.has_objects, hasMesh: sibling.has_mesh })),
       self,
     );
+  }
+
+  /**
+   * Hard-deletes this scan's Tag sightings that the revision owning `mesh_objects`
+   * no longer carries. The scope is the one the keys were built with (see
+   * {@link extractMeshObjects}), so another scan's Tags are never touched. A
+   * confirmed sighting goes too: see `retireMeshSightings`.
+   */
+  private async retireRemovedTags(
+    ctx: UserServiceContext,
+    row: ScanRow,
+    sourceSystem: string,
+    meshObjects: ReadonlyArray<{ objectKey: string }>,
+  ): Promise<number> {
+    const scope = scanIdOf(row) ?? row.id;
+
+    return this.observationService.retireMeshSightings(ctx, {
+      sourceSystem: canonicalSystem(sourceSystem),
+      sourceType: PROMOTED_SOURCE_TYPE,
+      keyPrefix: `mesh:${scope}:`,
+      keep: meshObjects.map((object) => platformIdentity(sourceSystem, object.objectKey).id),
+    });
   }
 
   /**
