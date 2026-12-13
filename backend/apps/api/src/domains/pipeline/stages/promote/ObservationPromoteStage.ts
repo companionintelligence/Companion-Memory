@@ -36,6 +36,16 @@ export const PROMOTE_OBSERVATION_STAGE_ID = 'promote.observation';
 const ENTITY_TYPE = 'event';
 
 /**
+ * v3 — `metadata.mesh_objects` become sightings too.
+ *
+ * Companion Scan sends two populations of objects on one event: `objects`, the
+ * splat detector's boxes, and `mesh_objects`, the detections the user's capture
+ * session placed in world space (the Tags). v1 and v2 read only `objects`, so a
+ * scan with Tags and no splat detections was skipped as `no_detected_objects`.
+ * v3 reads both (see {@link extractMeshObjects}). Every scan promoted at v2 is
+ * promoted once more; a mesh object's identity is scoped to its scan, so a scan
+ * whose objects were already written is updated in place rather than doubled.
+ *
  * v2 — each sighting keeps its object's oriented box.
  *
  * v1 read `{label, position}`, which was the whole wire when it shipped. The
@@ -52,7 +62,7 @@ const ENTITY_TYPE = 'event';
  *
  * Bump when {@link extractScanObjects} changes what it extracts.
  */
-export const PROMOTE_OBSERVATION_VERSION = 2;
+export const PROMOTE_OBSERVATION_VERSION = 3;
 
 /**
  * `ci.events.event_type` for a Companion Scan room capture.
@@ -392,6 +402,295 @@ export function extractScanObjects(row: ScanRow): ScanObject[] {
 }
 
 /**
+ * One capture-time detection from `metadata.mesh_objects`: a Tag the user's
+ * capture session placed, resolved into the scan's world frame.
+ */
+export interface MeshScanObject {
+  label: string;
+  /**
+   * `mesh:<scan_id>:<object_id>`, the identity this sighting is keyed on. The
+   * `object_id` is `<label>_<NNN>` and counts from 1 within a scan, so it is
+   * scoped by `scan_id`: another scan's `chair_001` is a different object.
+   */
+  objectKey: string;
+  /** The object's `object_id` as sent, or null when the push sent none. */
+  objectId: string | null;
+  /** Scan-WORLD coordinates in {@link frame}. Never scan-local. */
+  position: ScanVec3 | null;
+  /** `mesh_object_frame.frame`, the frame `position` is in. Null when the push named none. */
+  frame: string | null;
+  /** `mesh_object_frame.units`: `m`, or `arbitrary` for a scan in the AR runtime's own unit. */
+  units: string | null;
+  /** The detector's score, as sent. */
+  confidence: number | null;
+  /** `label_source` as Memory's column admits it: `user`, or null (see {@link meshLabelSource}). */
+  labelSource: 'user' | null;
+  /** The wire's `label_source`, verbatim (`vision`, `user` or `scene`). */
+  labelSourceWire: string | null;
+  origin: string | null;
+  description: string | null;
+  /** The object's facts under Memory's column names, only those the push sent. */
+  facts: Record<string, unknown> | null;
+  /** Which source each fact came from (`vision`, `measured` or `user`), under the same names. */
+  factsSource: Record<string, unknown> | null;
+  /** The measured box, when the AR runtime sent one (`extent_m` and/or `rotation`). */
+  box: ScanBox | null;
+  /**
+   * A hash of the object exactly as the push sent it. A promotion skips an
+   * object whose stored print already matches, so a re-push writes only what
+   * changed.
+   */
+  fingerprint: string;
+}
+
+/** Message keys a mesh object carries as Memory fact columns (`factsToMemoryProperties`). */
+const MESH_FACT_KEYS = [
+  'name',
+  'category',
+  'subcategory',
+  'brand',
+  'model',
+  'condition',
+  'colors',
+  'color_hex',
+  'materials',
+  'composition',
+  'length_mm',
+  'width_mm',
+  'height_mm',
+  'mass_g',
+  'volume_ml',
+  'current_value',
+  'currency',
+] as const;
+
+/** An `object_id` the push sends: the same pattern Companion Scan's reader accepts. */
+const OBJECT_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/**
+ * Pull the capture-time detections out of a scan's `mesh_objects`.
+ *
+ * ── What is mapped, and where it lands ─────────────────────────────────────
+ *
+ * Each entry becomes the same kind of sighting an `objects[]` entry does (see
+ * {@link PROMOTE_OBSERVATION_VERSION}): a label, the scan's place and
+ * coordinates, and in `attributes` the scan-world position, tagged with the
+ * frame that `mesh_object_frame` names, plus the measured box when there is one.
+ * The rest goes to `metadata`: the detector's score is `detectionConfidence`;
+ * the description, origin, facts and fact sources are kept as sent.
+ *
+ * `label_source` is mapped as {@link meshLabelSource} explains. The wire's value
+ * stays in `metadata.label_source_wire` either way.
+ *
+ * ── The identity ───────────────────────────────────────────────────────────
+ *
+ * `mesh:<scan_id>:<object_id>`. An entry with no usable `object_id` is keyed by
+ * a hash of its label and position instead, which is still scan-scoped and
+ * stable for an unchanged object. A scan with no `scan_id` (which the push always
+ * sends) falls back to the event id for its scope.
+ *
+ * Entries with no label, and entries whose label is only spaces, are dropped.
+ */
+export function extractMeshObjects(row: ScanRow): MeshScanObject[] {
+  const raw = isRecord(row.metadata) ? row.metadata.mesh_objects : null;
+
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  const frame = meshObjectFrame(row.metadata);
+  const scope = scanIdOf(row) ?? row.id;
+  const objects: MeshScanObject[] = [];
+
+  for (const entry of raw) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+
+    const label = typeof entry.label === 'string' ? entry.label.trim() : '';
+
+    if (label === '') {
+      continue;
+    }
+
+    const position = vec3(entry.world_pos);
+    const objectId =
+      typeof entry.object_id === 'string' && OBJECT_ID_PATTERN.test(entry.object_id) ? entry.object_id : null;
+    const objectKey = `mesh:${scope}:${objectId ?? contentKey(label, position)}`;
+    const rotation = quaternion(entry.rotation);
+    const extentM = size3(entry.extent_m);
+    const box: ScanBox | null =
+      position != null && (rotation != null || extentM != null)
+        ? {
+          frame: frame.frame,
+          calibrated: null,
+          world_frame_aligned: null,
+          position,
+          ...(rotation != null && { rotation }),
+          ...(extentM != null && { extent_m: extentM }),
+        }
+        : null;
+
+    objects.push({
+      label,
+      objectKey,
+      objectId,
+      position,
+      frame: frame.frame,
+      units: frame.units,
+      confidence: finiteNumber(entry.confidence),
+      labelSource: meshLabelSource(entry.label_source),
+      labelSourceWire: typeof entry.label_source === 'string' ? entry.label_source : null,
+      origin: nonEmptyString(entry.origin),
+      description: nonEmptyString(entry.description),
+      facts: pickKeys(entry, MESH_FACT_KEYS),
+      factsSource: isRecord(entry.facts_source) ? { ...entry.facts_source } : null,
+      box,
+      fingerprint: sha256Hex(canonicalJson(entry)),
+    });
+  }
+
+  return objects;
+}
+
+/**
+ * `label_source` for a mesh object, as Memory's column admits it.
+ *
+ * The CHECK on `object_observations.label_source` admits `yolo`,
+ * `ollama_vision`, `clip`, `user` and `import`. The wire sends `vision`, `user`
+ * or `scene`:
+ *
+ *  - `user` is a person's label, which is what the column means by `user`.
+ *  - `vision` is a model's guess, but not one of the admitted models: naming
+ *    one would be a fact the push never stated, so the column stays NULL.
+ *  - `scene` is a label read off a measured scene volume, not a model at all.
+ *    No admitted value names it, so the column stays NULL.
+ *
+ * The verbatim wire value is kept in `metadata.label_source_wire`, so `vision`
+ * and `scene` stay distinguishable without a schema change.
+ */
+export function meshLabelSource(value: unknown): 'user' | null {
+  return value === 'user' ? 'user' : null;
+}
+
+/** The frame and units the push names for `mesh_objects` (`mesh_object_frame`). */
+function meshObjectFrame(metadata: Record<string, unknown> | null): { frame: string | null; units: string | null } {
+  const block = isRecord(metadata) && isRecord(metadata.mesh_object_frame) ? metadata.mesh_object_frame : null;
+
+  return {
+    frame: nonEmptyString(block?.frame) ?? null,
+    units: nonEmptyString(block?.units) ?? null,
+  };
+}
+
+/** A scan's `scan_id`, or null when the event carries none. */
+function scanIdOf(row: ScanRow): string | null {
+  const value = isRecord(row.metadata) ? row.metadata.scan_id : null;
+
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/** The listed keys of a record that are present, copied verbatim, or null when none is. */
+function pickKeys(record: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> | null {
+  const out: Record<string, unknown> = {};
+
+  for (const key of keys) {
+    if (record[key] !== undefined) {
+      out[key] = record[key];
+    }
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * A stable key for an object that has no `object_id`: its label and its position
+ * at the same centimetre rounding `objects[]` uses.
+ */
+function contentKey(label: string, position: ScanVec3 | null): string {
+  const parts = position != null
+    ? [label.toLowerCase(), position.x.toFixed(SCAN_POSITION_PRECISION), position.y.toFixed(SCAN_POSITION_PRECISION), position.z.toFixed(SCAN_POSITION_PRECISION)]
+    : [label.toLowerCase()];
+
+  return sha256Hex(parts.join('\0')).slice(0, 16);
+}
+
+/**
+ * JSON with its object keys in sorted order at every depth, so the same object
+ * always hashes to the same print whatever order the push listed its keys in.
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(',')}]`;
+  }
+
+  if (isRecord(value)) {
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort();
+
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * Which revision of a scan writes which kind of sighting.
+ *
+ * A scan that is edited after its first push is re-pushed as a new event (its
+ * `source_id` carries a revision; see Companion Scan's `memory_push.ts`). Every
+ * revision of one scan therefore arrives as its own `capture.scan` row, and the
+ * rows overlap: each carries the same splat detections, and each carries the
+ * Tags as they stood when it was pushed.
+ *
+ *  - `objects[]` is the splat detector's output, the same in every revision, so
+ *    the EARLIEST event that carries any writes it. Later revisions writing it
+ *    again would double every object under their own event id.
+ *  - `mesh_objects` are the Tags, which change, so the LATEST event that carries
+ *    any writes them. An older revision re-promoted after a newer one must not
+ *    put its Tags back.
+ *
+ * `siblings` are the scan's `capture.scan` events in ingest order, the caller's
+ * own included. Returns which of the two this event owns.
+ */
+export function revisionOwnership(
+  selfId: string,
+  siblings: readonly RevisionSibling[],
+  self: { hasObjects: boolean; hasMesh: boolean },
+): { objects: boolean; mesh: boolean } {
+  const ordered = siblings.some((sibling) => sibling.id === selfId)
+    ? siblings
+    : [...siblings, { id: selfId, hasObjects: self.hasObjects, hasMesh: self.hasMesh }];
+
+  const objectsOwner = ordered.find((sibling) => sibling.hasObjects)?.id;
+  const meshOwner = [...ordered].reverse().find((sibling) => sibling.hasMesh)?.id;
+
+  return {
+    objects: self.hasObjects && objectsOwner === selfId,
+    mesh: self.hasMesh && meshOwner === selfId,
+  };
+}
+
+/** One `capture.scan` event of the same scan, as {@link revisionOwnership} reads it. */
+export interface RevisionSibling {
+  id: string;
+  hasObjects: boolean;
+  hasMesh: boolean;
+}
+
+/** Whether a metadata key holds a non-empty array. The SQL check in {@link ObservationPromoteStage} is the same test. */
+function hasNonEmptyArray(row: ScanRow, key: 'objects' | 'mesh_objects'): boolean {
+  const value = isRecord(row.metadata) ? row.metadata[key] : null;
+
+  return Array.isArray(value) && value.length > 0;
+}
+
+/**
  * What the scan's `object_extents` block says about every box in it, read once
  * per scan. The push sends that block whenever an object carries an extent.
  */
@@ -580,8 +879,9 @@ export class ObservationPromoteStage implements Stage {
   /** One scan → its sightings. */
   private async promoteScan(ctx: UserServiceContext, row: ScanRow): Promise<StageResult> {
     const objects = extractScanObjects(row);
+    const meshObjects = extractMeshObjects(row);
 
-    if (objects.length === 0) {
+    if (objects.length === 0 && meshObjects.length === 0) {
       // A scan with no detections is a real and common thing — the sidecar is
       // optional and `memory_push` sends the event without it. Recorded with a
       // reason so the backlog is a number in `GET /api/pipeline/state` rather
@@ -595,13 +895,37 @@ export class ObservationPromoteStage implements Stage {
       return { outcome: 'skipped', reason: 'no_start_time' };
     }
 
+    const sourceSystem = row.source_system?.trim() || UNKNOWN_SOURCE_SYSTEM;
+    const owned = await this.ownedKinds(ctx, row);
+    const objectsToWrite = owned.objects ? objects : [];
+
+    // Each Tag's identity, and which of them have changed since they were last
+    // promoted. An unchanged Tag already has its sighting; writing it again would
+    // only rewrite the same values.
+    const meshCandidates = owned.mesh
+      ? meshObjects.map((object) => ({ object, identity: platformIdentity(sourceSystem, object.objectKey) }))
+      : [];
+    const printed = await this.promotedMeshPrints(ctx, meshCandidates.map((candidate) => candidate.identity));
+    const meshToWrite = meshCandidates.filter(
+      ({ object, identity }) => printed.get(identity.id) !== object.fingerprint,
+    );
+
+    if (objectsToWrite.length === 0 && meshToWrite.length === 0) {
+      // Nothing this revision writes is new. Either every Tag it owns is unchanged
+      // since its last promotion, or the revision that owns this scan's sightings
+      // is a different event.
+      return {
+        outcome: 'skipped',
+        reason: owned.objects || owned.mesh ? 'no_changed_objects' : 'superseded_by_revision',
+      };
+    }
+
     const location = extractScanLocation(row);
     const placeEntityId = await this.resolvePlace(ctx, row, location);
     const observedAt = row.start_time;
-    const sourceSystem = row.source_system?.trim() || UNKNOWN_SOURCE_SYSTEM;
     const glbFileId = this.scanFileId(row);
 
-    const dtos: CreateObjectObservationDto[] = objects.map((object) => ({
+    const dtos: CreateObjectObservationDto[] = objectsToWrite.map((object): CreateObjectObservationDto => ({
       observedAt,
       sourceKind: SCAN_SOURCE_KIND,
       label: object.label,
@@ -636,11 +960,7 @@ export class ObservationPromoteStage implements Stage {
         ...(object.box != null && { scan_box: object.box }),
       },
       metadata: {
-        ...(isRecord(row.metadata) && {
-          ...(row.metadata.scan_id != null && { scan_id: row.metadata.scan_id }),
-          ...(row.metadata.session_id != null && { session_id: row.metadata.session_id }),
-          ...(row.metadata.point_count != null && { point_count: row.metadata.point_count }),
-        }),
+        ...this.scanMetadata(row),
         promoted_by: PROMOTE_OBSERVATION_STAGE_ID,
       },
       sourceType: PROMOTED_SOURCE_TYPE,
@@ -649,14 +969,60 @@ export class ObservationPromoteStage implements Stage {
 
         return { sourceSystem: identity.system, sourceId: identity.id };
       })(),
-    }));
+    })).concat(
+      // The Tags. Same scan, same place, same file; a different identity, and a
+      // different label source and metadata. See {@link extractMeshObjects}.
+      meshToWrite.map(({ object, identity }): CreateObjectObservationDto => ({
+        observedAt,
+        sourceKind: SCAN_SOURCE_KIND,
+        label: object.label,
+        labelSource: object.labelSource,
+        detector: sourceSystem,
+        ...(object.confidence != null && { detectionConfidence: object.confidence }),
+        eventId: row.id,
+        fileId: glbFileId,
+        placeEntityId,
+        coordinates: location != null ? { lat: location.lat, lon: location.lng } : null,
+        attributes: {
+          // The Tag's position, in the frame the push names for it. A position with
+          // no frame named is not written: an unlabelled point is what this stage
+          // refuses to make. It is tagged with that frame, never `scan_local`.
+          ...(object.position != null &&
+            object.frame != null && {
+              scan_position: object.position,
+              scan_frame: object.frame,
+              ...(object.units != null && { scan_units: object.units }),
+            }),
+          ...(object.box != null && { scan_box: object.box }),
+        },
+        metadata: {
+          ...this.scanMetadata(row),
+          source: 'mesh_objects',
+          mesh_object_key: object.objectKey,
+          mesh_fingerprint: object.fingerprint,
+          ...(object.objectId != null && { object_id: object.objectId }),
+          ...(object.labelSourceWire != null && { label_source_wire: object.labelSourceWire }),
+          ...(object.origin != null && { origin: object.origin }),
+          ...(object.description != null && { description: object.description }),
+          ...(object.facts != null && { facts: object.facts }),
+          ...(object.factsSource != null && { facts_source: object.factsSource }),
+          promoted_by: PROMOTE_OBSERVATION_STAGE_ID,
+        },
+        sourceType: PROMOTED_SOURCE_TYPE,
+        sourceSystem: identity.system,
+        sourceId: identity.id,
+      })),
+    );
 
     const result = await this.observationService.createMany(ctx, dtos);
 
     return {
       outcome: 'done',
       detail: {
-        detected: objects.length,
+        detected: objects.length + meshObjects.length,
+        meshObjects: meshObjects.length,
+        meshWritten: meshToWrite.length,
+        unchanged: meshCandidates.length - meshToWrite.length,
         recorded: result.written.length,
         // Not noise: a scan whose sightings a user has confirmed is one this
         // stage must leave alone, and seeing that number climb after a version
@@ -669,6 +1035,91 @@ export class ObservationPromoteStage implements Stage {
         located: location != null,
       },
     };
+  }
+
+  /** The scan's own identifiers, copied onto every sighting it produces. */
+  private scanMetadata(row: ScanRow): Record<string, unknown> {
+    if (!isRecord(row.metadata)) {
+      return {};
+    }
+
+    return {
+      ...(row.metadata.scan_id != null && { scan_id: row.metadata.scan_id }),
+      ...(row.metadata.session_id != null && { session_id: row.metadata.session_id }),
+      ...(row.metadata.point_count != null && { point_count: row.metadata.point_count }),
+    };
+  }
+
+  /**
+   * Which of this event's detections this revision of the scan writes: its
+   * `objects[]`, its `mesh_objects`, or neither. See {@link revisionOwnership}.
+   *
+   * A scan with no `scan_id` has no siblings to compare with, so its one event
+   * owns everything it carries.
+   */
+  private async ownedKinds(ctx: UserServiceContext, row: ScanRow): Promise<{ objects: boolean; mesh: boolean }> {
+    const self = { hasObjects: hasNonEmptyArray(row, 'objects'), hasMesh: hasNonEmptyArray(row, 'mesh_objects') };
+
+    if (scanIdOf(row) == null) {
+      return { objects: self.hasObjects, mesh: self.hasMesh };
+    }
+
+    // The scan's `capture.scan` events in ingest order. The same tests
+    // `hasNonEmptyArray` makes, written in SQL.
+    const siblings = await this.dataSource.query<Array<{ id: string; has_objects: boolean; has_mesh: boolean }>>(
+      `-- revision siblings
+       SELECT e.event_id AS id,
+              (jsonb_typeof(e.metadata -> 'objects') = 'array'
+                 AND jsonb_array_length(e.metadata -> 'objects') > 0) AS has_objects,
+              (jsonb_typeof(e.metadata -> 'mesh_objects') = 'array'
+                 AND jsonb_array_length(e.metadata -> 'mesh_objects') > 0) AS has_mesh
+         FROM ci.events e
+        WHERE e.user_id = $1::uuid
+          AND e.event_type = $2
+          AND COALESCE(e.is_deleted, false) = false
+          AND e.metadata ->> 'scan_id' = $3
+          AND e.source_system IS NOT DISTINCT FROM $4
+        ORDER BY e.created_at, e.event_id`,
+      [ctx.userId, SCAN_EVENT_TYPE, scanIdOf(row), row.source_system],
+    );
+
+    return revisionOwnership(
+      row.id,
+      siblings.map((sibling) => ({ id: sibling.id, hasObjects: sibling.has_objects, hasMesh: sibling.has_mesh })),
+      self,
+    );
+  }
+
+  /**
+   * The fingerprint each Tag's sighting was last promoted with, by identity.
+   * A Tag whose stored print matches its current one is unchanged.
+   */
+  private async promotedMeshPrints(
+    ctx: UserServiceContext,
+    identities: ReadonlyArray<{ system: string; id: string }>,
+  ): Promise<Map<string, string | null>> {
+    const prints = new Map<string, string | null>();
+
+    if (identities.length === 0) {
+      return prints;
+    }
+
+    const stored = await this.dataSource.query<Array<{ source_id: string; fingerprint: string | null }>>(
+      `-- promoted mesh prints
+       SELECT o.source_id, o.metadata ->> 'mesh_fingerprint' AS fingerprint
+         FROM ci.object_observations o
+        WHERE o.owner_user_id = $1::uuid
+          AND o.source_type = $2
+          AND o.source_system = $3
+          AND o.source_id = ANY($4::text[])`,
+      [ctx.userId, PROMOTED_SOURCE_TYPE, identities[0].system, identities.map((identity) => identity.id)],
+    );
+
+    for (const row of stored) {
+      prints.set(row.source_id, row.fingerprint);
+    }
+
+    return prints;
   }
 
   /**

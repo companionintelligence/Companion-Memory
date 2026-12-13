@@ -468,14 +468,15 @@ export const STAGE_VERSIONS: Record<StageId, StageVersion> = {
   [STAGE_IDS.PROMOTE_OBJECT]: 1,
 
   /**
-   * v2 — scan-sighting promotion. A literal: this stage reads `capture.scan`
+   * v3 — scan-sighting promotion. A literal: this stage reads `capture.scan`
    * metadata, which arrives whole from `/v1/events` and is rewritten by
-   * nothing. Bump when `extractScanObjects` changes what it pulls out of a
-   * scan. v1 read `{label, position}`; v2 also keeps the oriented box Companion
-   * Scan now sends for each object (`attributes.scan_box`), and its one
-   * re-promotion updates v1's sightings in place.
+   * nothing. Bump when `extractScanObjects` or `extractMeshObjects` changes
+   * what it pulls out of a scan. v1 read `{label, position}`; v2 also keeps the
+   * oriented box Companion Scan now sends for each object
+   * (`attributes.scan_box`), and its one re-promotion updates v1's sightings in
+   * place. v3 reads `metadata.mesh_objects` (the Tags) as well as `objects`.
    */
-  [STAGE_IDS.PROMOTE_OBSERVATION]: 2,
+  [STAGE_IDS.PROMOTE_OBSERVATION]: 3,
 
   /**
    * v3 — deterministic edge projection, all legs. Literals mirroring
