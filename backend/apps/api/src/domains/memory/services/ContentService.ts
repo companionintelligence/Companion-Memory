@@ -28,6 +28,7 @@ import {
   type OwnedLink,
   OWNED_TABLES,
   refuseForeignLinks,
+  refuseForeignLinksByRow,
 } from '@ci/common/persistence';
 import { EventService } from '@ci/domains/events';
 import { FileRemovedEvent } from '@ci/domains/files/events';
@@ -488,7 +489,13 @@ export class ContentService {
 
     const emitCreated = options?.emitCreated ?? false;
 
-    await refuseForeignLinks(this.contentRepository.manager, context.userId, contentLinks(data), 'content');
+    await refuseForeignLinksByRow(
+      this.contentRepository.manager,
+      context.userId,
+      data,
+      contentLinks,
+      'content',
+    );
 
     // Set-based event auto-link: resolve every triple-carrying row's event in ONE
     // query up front, so the per-entity `event` relation can be stamped before the
