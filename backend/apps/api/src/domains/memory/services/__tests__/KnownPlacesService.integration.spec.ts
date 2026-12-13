@@ -60,6 +60,9 @@ function weeksLater(iso: string, weeks: number): string {
 const HOME = { lat: 34.0522, lng: -118.2437 };
 const OFFICE = { lat: 34.0195, lng: -118.4912 };
 const ELSEWHERE = { lat: 40.7128, lng: -74.006 };
+const SUMMIT = { lat: 35.01, lng: -116.01 };
+const MEADOW = { lat: 36.02, lng: -117.02 };
+const MEADOW_MOVED = { lat: 36.03, lng: -117.03 };
 
 // The traveller's week. Friday night ends in a red-eye into LAX, the kind of
 // night the estimator fills from a handful of airport GPS fixes.
@@ -618,6 +621,251 @@ describeWithDb(`KnownPlacesService against Postgres (${availability.target})`, (
 
   it("does not show the owner's known places to anyone else", async () => {
     expect(await service.getKnownPlaces(stranger)).toEqual([]);
+  });
+
+  // Only a place confirmed from a candidate stores its spot on the relationship. One added any
+  // other way had `coordinates: null`, so Places kept offering a frequent place on the same spot.
+  // Naming that candidate could never save.
+  it("gives a known place added without coordinates its Location's point", async () => {
+    const summitId = uuidv7();
+    await dataSource.query(
+      `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+       VALUES ($1, 'Location', 'Summit', '{}'::jsonb, $2,
+               ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)`,
+      [summitId, ownerId, SUMMIT.lng, SUMMIT.lat],
+    );
+
+    const place = await service.updateKnownPlace(owner, {
+      label: 'Summit',
+      kind: 'other',
+      locationId: summitId,
+    });
+
+    expect(place.coordinates).toEqual(SUMMIT);
+    expect(
+      (await service.getKnownPlaces(owner)).find((known) => known.locationId === summitId),
+    ).toMatchObject({
+      label: 'Summit',
+      coordinates: SUMMIT,
+    });
+  });
+
+  // The Places edit sends back the coordinates it read. For a place with no spot of its own those
+  // are its Location's point. Stored, that copy kept the known place where the place used to be.
+  it("keeps following its Location's point after an edit sends that point back", async () => {
+    const meadowId = uuidv7();
+    await dataSource.query(
+      `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+       VALUES ($1, 'Location', 'Meadow', '{}'::jsonb, $2,
+               ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)`,
+      [meadowId, ownerId, MEADOW.lng, MEADOW.lat],
+    );
+    const added = await service.updateKnownPlace(owner, {
+      label: 'Meadow',
+      kind: 'other',
+      locationId: meadowId,
+    });
+
+    await service.updateKnownPlace(owner, {
+      knownPlaceId: added.id,
+      label: 'Meadow',
+      kind: 'other',
+      locationId: meadowId,
+      coordinates: added.coordinates,
+    });
+    await dataSource.query(
+      `UPDATE ci.entities SET location_point = ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography
+        WHERE entity_id = $1`,
+      [meadowId, MEADOW_MOVED.lng, MEADOW_MOVED.lat],
+    );
+
+    const moved = (await service.getKnownPlaces(owner)).find((known) => known.locationId === meadowId);
+
+    expect(moved?.coordinates).toEqual(MEADOW_MOVED);
+  });
+
+  // updateKnownPlace takes only the account's own Locations now. A relationship written before it
+  // checked can end at one that is not, and then only what the relationship itself holds is read.
+  describe("a known place whose Location is not the account's", () => {
+    const keeperId = uuidv7();
+    const keeper = { userId: keeperId } as UserServiceContext;
+    const theirsId = uuidv7();
+    const orphanId = uuidv7();
+    const ownHomeId = uuidv7();
+
+    async function linkFromSelf(locationId: string, type: string, properties: Record<string, unknown>) {
+      await dataSource.query(
+        `INSERT INTO ci.relationships
+           (from_entity_id, to_entity_id, relationship_type, strength, properties, owner_user_id,
+            from_entity_type, to_entity_type)
+         SELECT u.entity_id, $2, $3, 0.5, $4::jsonb, u.id, 'Person', 'Location'
+           FROM ci.users u
+          WHERE u.id = $1`,
+        [keeperId, locationId, type, JSON.stringify(properties)],
+      );
+    }
+
+    beforeAll(async () => {
+      await dataSource.query(`INSERT INTO ci.users (id, name, email, timezone) VALUES ($1, $2, $3, 'UTC')`, [
+        keeperId,
+        'Legacy known-places fixture',
+        `legacy.${keeperId}@example.invalid`,
+      ]);
+      await provisioner.ensureSelfEntityForOwner(keeper);
+
+      // The stranger's place, and one a deleted account left behind (ON DELETE SET NULL).
+      await dataSource.query(
+        `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+         VALUES ($1, 'Location', 'Their flat', '{}'::jsonb, $2,
+                 ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography),
+                ($5, 'Location', 'Old address', '{}'::jsonb, NULL,
+                 ST_SetSRID(ST_MakePoint($6, $7), 4326)::geography)`,
+        [theirsId, strangerId, ELSEWHERE.lng, ELSEWHERE.lat, orphanId, OFFICE.lng, OFFICE.lat],
+      );
+      await linkFromSelf(theirsId, 'LIVES_IN', { kind: 'home', label: 'My flat' });
+      await linkFromSelf(orphanId, 'VISITED', { kind: 'other' });
+    });
+
+    afterAll(async () => {
+      await dataSource.query('DELETE FROM ci.relationships WHERE owner_user_id = $1', [keeperId]);
+      await dataSource.query('UPDATE ci.users SET entity_id = NULL WHERE id = $1', [keeperId]);
+      await dataSource.query('DELETE FROM ci.entities WHERE owner_user_id = $1 OR entity_id = $2', [
+        keeperId,
+        orphanId,
+      ]);
+      await dataSource.query('DELETE FROM ci.users WHERE id = $1', [keeperId]);
+    });
+
+    it('reads its label from the relationship and gives it no point', async () => {
+      const places = await service.getKnownPlaces(keeper);
+
+      expect(places.find((place) => place.locationId === theirsId)).toMatchObject({
+        kind: 'home',
+        label: 'My flat',
+        coordinates: null,
+      });
+      expect(places.find((place) => place.locationId === orphanId)).toMatchObject({
+        label: 'Unknown place',
+        coordinates: null,
+      });
+    });
+
+    it('does not reuse that Location for a new Home', async () => {
+      await dataSource.query(
+        `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, location_point)
+         VALUES ($1, 'Location', 'New flat', '{}'::jsonb, $2,
+                 ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography)`,
+        [ownHomeId, keeperId, HOME.lng, HOME.lat],
+      );
+      createKnownPlaceLocation.mockResolvedValueOnce({ id: ownHomeId });
+
+      const home = await service.updateKnownPlace(keeper, {
+        label: 'New flat',
+        kind: 'home',
+        coordinates: HOME,
+      });
+
+      expect(createKnownPlaceLocation).toHaveBeenCalledWith(
+        keeper,
+        { name: 'New flat', lat: HOME.lat, lng: HOME.lng },
+        { useSpotHolder: false },
+      );
+      expect(home).toMatchObject({ locationId: ownHomeId, label: 'New flat', coordinates: HOME });
+    });
+  });
+
+  // GPS fixes that snap to a place give it a VISITED row from the self node (`position.visited`),
+  // and that makes it a known place. A place that is also Home or Work then came back twice.
+  describe('a place that is a role and a visit', () => {
+    const visitorId = uuidv7();
+    const visitor = { userId: visitorId } as UserServiceContext;
+    const [cabinId, workshopId, dormId, cafeId] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
+    const gpsVisit = { derived_from: 'position.location_entity_id', rule: 'position.visited' };
+
+    async function linkFromSelf(locationId: string, type: string, properties: Record<string, unknown>) {
+      await dataSource.query(
+        `INSERT INTO ci.relationships
+           (from_entity_id, to_entity_id, relationship_type, strength, properties, owner_user_id,
+            from_entity_type, to_entity_type)
+         SELECT u.entity_id, $2, $3, 0.5, $4::jsonb, u.id, 'Person', 'Location'
+           FROM ci.users u
+          WHERE u.id = $1`,
+        [visitorId, locationId, type, JSON.stringify(properties)],
+      );
+    }
+
+    beforeAll(async () => {
+      await dataSource.query(`INSERT INTO ci.users (id, name, email, timezone) VALUES ($1, $2, $3, 'UTC')`, [
+        visitorId,
+        'Visits known-places fixture',
+        `visits.${visitorId}@example.invalid`,
+      ]);
+      await provisioner.ensureSelfEntityForOwner(visitor);
+      await dataSource.query(
+        `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id)
+         VALUES ($1, 'Location', 'Cabin', '{}'::jsonb, $5),
+                ($2, 'Location', 'Workshop', '{}'::jsonb, $5),
+                ($3, 'Location', 'Dorm', '{}'::jsonb, $5),
+                ($4, 'Location', 'Cafe', '{}'::jsonb, $5)`,
+        [cabinId, workshopId, dormId, cafeId, visitorId],
+      );
+      await linkFromSelf(cabinId, 'LIVES_IN', { kind: 'home', label: 'Cabin' });
+      await linkFromSelf(cabinId, 'VISITED', gpsVisit);
+      await linkFromSelf(workshopId, 'WORKS_AT', { kind: 'work', label: 'Workshop' });
+      await linkFromSelf(workshopId, 'VISITED', { kind: 'other', label: 'Workshop' });
+      await linkFromSelf(dormId, 'LIVES_IN', { kind: 'home', label: 'Dorm' });
+      await linkFromSelf(dormId, 'VISITED', { kind: 'school', label: 'Dorm' });
+      await linkFromSelf(cafeId, 'VISITED', gpsVisit);
+    });
+
+    afterAll(async () => {
+      await dataSource.query('DELETE FROM ci.relationships WHERE owner_user_id = $1', [visitorId]);
+      await dataSource.query('UPDATE ci.users SET entity_id = NULL WHERE id = $1', [visitorId]);
+      await dataSource.query('DELETE FROM ci.entities WHERE owner_user_id = $1', [visitorId]);
+      await dataSource.query('DELETE FROM ci.users WHERE id = $1', [visitorId]);
+    });
+
+    it('lists a place that is Home or Work once, under that role', async () => {
+      const places = await service.getKnownPlaces(visitor);
+      const kinds = (locationId: string) =>
+        places.filter((place) => place.locationId === locationId).map((place) => place.kind);
+
+      expect(kinds(cabinId)).toEqual(['home']);
+      expect(kinds(workshopId)).toEqual(['work']);
+    });
+
+    it('still lists a school row next to Home and a visit to a place with no role', async () => {
+      const places = await service.getKnownPlaces(visitor);
+      const kinds = (locationId: string) =>
+        places
+          .filter((place) => place.locationId === locationId)
+          .map((place) => place.kind)
+          .sort();
+
+      expect(kinds(dormId)).toEqual(['home', 'school']);
+      expect(kinds(cafeId)).toEqual(['other']);
+    });
+
+    // Saved, it would be left out of the list above, so the save would look like it did nothing.
+    it('refuses a new plain visit to a place that is Home or Work and writes nothing', async () => {
+      const visits = async () =>
+        (
+          await dataSource.query(
+            `SELECT count(*)::int AS count FROM ci.relationships
+              WHERE owner_user_id = $1 AND relationship_type = 'VISITED' AND is_active`,
+            [visitorId],
+          )
+        )[0].count as number;
+      const before = await visits();
+
+      await expect(
+        service.updateKnownPlace(visitor, { label: 'Cabin', kind: 'other', locationId: cabinId }),
+      ).rejects.toThrow('This place is already your Home in Known places.');
+      await expect(
+        service.updateKnownPlace(visitor, { label: 'Workshop', kind: 'other', locationId: workshopId }),
+      ).rejects.toThrow('This place is already your Work in Known places.');
+      expect(await visits()).toBe(before);
+    });
   });
 
   /**

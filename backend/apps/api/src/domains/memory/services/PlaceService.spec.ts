@@ -220,6 +220,115 @@ describe('PlaceService.create next to another place', () => {
   });
 });
 
+describe('PlaceService.createKnownPlaceLocation on a held spot', () => {
+  const HOLDER = '01930000-0000-7000-8000-000000000001';
+  const spot = { name: 'Unknown place', lat: 35.0102, lng: -116.0102 };
+
+  /**
+   * `manager.query` in call order: the INSERT the snap-cell index refuses, the same-name lookup
+   * (nothing), then whatever lookup the path makes next.
+   */
+  function makeHeldSpotService() {
+    const query = jest.fn();
+    query.mockRejectedValueOnce(
+      Object.assign(new Error('duplicate key value violates unique constraint'), {
+        code: '23505',
+        driverError: { code: '23505', constraint: 'entities_location_snap_dedup_uniq' },
+      }),
+    );
+    query.mockResolvedValueOnce([]);
+    const send = jest.fn(async () => []);
+    const service = new PlaceService({ manager: { query } } as never, { send } as never, {} as never);
+
+    return { service, query, send };
+  }
+
+  it('answers with the place holding the spot when the caller names no place', async () => {
+    const { service, query, send } = makeHeldSpotService();
+    query.mockResolvedValueOnce([{ held_id: HOLDER, merged: false, kept_id: null }]);
+
+    await expect(service.createKnownPlaceLocation(CONTEXT, spot, { useSpotHolder: true })).resolves.toEqual({
+      id: HOLDER,
+    });
+    expect(query).toHaveBeenLastCalledWith(expect.stringContaining('merged_into_entity_id'), [
+      USER,
+      spot.lng,
+      spot.lat,
+      150,
+    ]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('answers with the place a merged-away holder was merged into when that one is close by', async () => {
+    const { service, query } = makeHeldSpotService();
+    const KEPT = '01930000-0000-7000-8000-000000000002';
+    query.mockResolvedValueOnce([{ held_id: HOLDER, merged: true, kept_id: KEPT }]);
+
+    await expect(service.createKnownPlaceLocation(CONTEXT, spot, { useSpotHolder: true })).resolves.toEqual({
+      id: KEPT,
+    });
+  });
+
+  it('frees the spot from a merged-away place whose kept place is elsewhere and makes the place there', async () => {
+    const { service, query, send } = makeHeldSpotService();
+    query.mockResolvedValueOnce([{ held_id: HOLDER, merged: true, kept_id: null }]);
+    query.mockResolvedValueOnce([]);
+    query.mockResolvedValueOnce([]);
+
+    const created = await service.createKnownPlaceLocation(CONTEXT, spot, { useSpotHolder: true });
+
+    expect(created.id).not.toBe(HOLDER);
+    const release = query.mock.calls[3] as [string, unknown[]];
+    expect(release[0]).toContain('SET location_point = NULL');
+    expect(release[0]).toContain('merged_into_entity_id IS NOT NULL');
+    expect(release[1]).toEqual([HOLDER, USER]);
+    const retry = query.mock.calls[4] as [string, unknown[]];
+    expect(retry[0]).toContain('INSERT INTO ci.entities');
+    expect(retry[1][0]).toBe(created.id);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the conflict when the spot is still held after letting go of a merged-away pin', async () => {
+    const { service, query } = makeHeldSpotService();
+    const snapCell = Object.assign(new Error('duplicate key value violates unique constraint'), {
+      code: '23505',
+      driverError: { code: '23505', constraint: 'entities_location_snap_dedup_uniq' },
+    });
+    query.mockResolvedValueOnce([{ held_id: HOLDER, merged: true, kept_id: null }]);
+    query.mockResolvedValueOnce([]);
+    query.mockRejectedValueOnce(snapCell);
+    query.mockResolvedValueOnce([]);
+    query.mockResolvedValueOnce([{ held_id: HOLDER, merged: true, kept_id: null }]);
+    query.mockResolvedValueOnce([{ name: 'Summit', merged: true }]);
+
+    await expect(service.createKnownPlaceLocation(CONTEXT, spot, { useSpotHolder: true })).rejects.toThrow(
+      'This spot is held by a place you merged into "Summit".',
+    );
+    expect(query).toHaveBeenCalledTimes(8);
+  });
+
+  it('keeps the conflict for a caller that can rename the place', async () => {
+    const { service, query } = makeHeldSpotService();
+    query.mockResolvedValueOnce([{ name: 'Summit', merged: false }]);
+
+    await expect(service.createKnownPlaceLocation(CONTEXT, spot)).rejects.toThrow(
+      '"Summit" is already saved at this spot.',
+    );
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+
+  it('still answers with the conflict when looking up the place holding the spot fails', async () => {
+    const { service, query } = makeHeldSpotService();
+    query.mockRejectedValueOnce(new Error('connection terminated'));
+    query.mockResolvedValueOnce([{ name: 'Summit', merged: false }]);
+
+    const attempt = service.createKnownPlaceLocation(CONTEXT, spot, { useSpotHolder: true });
+
+    await expect(attempt).rejects.toBeInstanceOf(ConflictException);
+    await expect(attempt).rejects.toThrow('"Summit" is already saved at this spot.');
+  });
+});
+
 describe('PlaceService.findAll', () => {
   it('leaves out places that were merged into another', async () => {
     const wheres: string[] = [];
