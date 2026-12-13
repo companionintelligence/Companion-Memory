@@ -202,6 +202,8 @@ interface TestConnectionResult {
 interface EnvRowDraft {
   key: string;
   label?: string;
+  /** The catalog's note on what to put here. Shown under the value; never sent. */
+  hint?: string;
   secret: boolean;
   /** True when the server already stores a value for this key (edit mode only). */
   isSet: boolean;
@@ -300,7 +302,8 @@ function emptyForm(): FormState {
   };
 }
 
-function formFromServer(server: McpServerConfig): FormState {
+/** `catalogEntry` is the entry the server was added from, when there is one: its notes come back on edit. */
+function formFromServer(server: McpServerConfig, catalogEntry?: CatalogEntry): FormState {
   return {
     name: server.name,
     transport: server.transport,
@@ -309,6 +312,7 @@ function formFromServer(server: McpServerConfig): FormState {
     env: (server.env ?? []).map((e) => ({
       key: e.key,
       label: e.label,
+      hint: catalogEntry?.env?.find((spec) => spec.key === e.key)?.hint,
       secret: !!e.secret,
       isSet: !!e.isSet,
       // A plain value comes back in the read and is sent back as it stands, so it has to start in the field: an
@@ -335,6 +339,7 @@ function formFromCatalogEntry(entry: CatalogEntry): FormState {
     env: (entry.env ?? []).map((e) => ({
       key: e.key,
       label: e.label,
+      hint: e.hint,
       secret: !!e.secret,
       isSet: false,
       value: '',
@@ -514,10 +519,14 @@ function EnvRowsEditor({ rows, onChange }: EnvRowsEditorProps) {
     <div className="space-y-3">
       {rows.map((row, index) => {
         const showMasked = row.secret && row.isSet && !row.editingSecret;
+        // A catalog variable says what it is for: Filesystem's ALLOWED_PATH reads "Allowed path".
+        const valueId = `mcp-env-value-${index}`;
+        const named = Boolean(row.label && row.label !== row.key);
 
         return (
           <div key={index} className="flex items-start gap-2 rounded-md border p-3">
             <div className="grid flex-1 gap-2">
+              {named ? <Label htmlFor={valueId}>{row.label}</Label> : null}
               <Input
                 placeholder="KEY"
                 value={row.key}
@@ -526,7 +535,7 @@ function EnvRowsEditor({ rows, onChange }: EnvRowsEditorProps) {
               />
               {showMasked ? (
                 <div className="flex items-center gap-2">
-                  <Input disabled value="•••••••• (saved)" className="flex-1" />
+                  <Input id={valueId} disabled value="•••••••• (saved)" className="flex-1" />
                   <Button
                     type="button"
                     variant="outline"
@@ -538,12 +547,14 @@ function EnvRowsEditor({ rows, onChange }: EnvRowsEditorProps) {
                 </div>
               ) : (
                 <Input
+                  id={valueId}
                   type={row.secret ? 'password' : 'text'}
                   placeholder="value"
                   value={row.value}
                   onChange={(e) => updateRow(index, { value: e.target.value })}
                 />
               )}
+              {row.hint ? <p className="text-xs text-muted-foreground">{row.hint}</p> : null}
               <div className="flex items-center gap-2">
                 <Checkbox
                   id={`mcp-env-secret-${index}`}
@@ -894,7 +905,11 @@ export function McpSection() {
   };
 
   const openEdit = (server: McpServerConfig) => {
-    setForm(formFromServer(server));
+    const catalogEntry = server.catalogSlug
+      ? [...catalog.normal, ...catalog.highRisk].find((entry) => entry.slug === server.catalogSlug)
+      : undefined;
+
+    setForm(formFromServer(server, catalogEntry));
     setDialogMode('edit');
     setEditingServerId(server.id);
     setDialogTestResult(null);
@@ -924,7 +939,8 @@ export function McpSection() {
         : await fetchJson<TestConnectionResult>('/api/mcp/test-connection', {
             method: 'POST',
             headers: headers(),
-            body: JSON.stringify(buildServerPayload(form, { includeCatalogSlug: false })),
+            // A catalog draft says which entry, so the API fills its `${NAME}` arguments as it will once saved.
+            body: JSON.stringify(buildServerPayload(form, { includeCatalogSlug: true })),
           });
 
       setDialogTestResult(result ?? { success: false, error: 'No response from server' });
@@ -1480,6 +1496,13 @@ export function McpSection() {
                     onChange={(e) => editForm({ argsText: e.target.value })}
                     className="font-mono text-base md:text-sm"
                   />
+                  {/* Only a catalog server's arguments are filled in; a hand-added one gets them as typed. */}
+                  {form.catalogSlug && form.argsText.includes('${') ? (
+                    <p className="text-xs text-muted-foreground">
+                      {'${NAME}'} in an argument is replaced with the value of the environment variable NAME
+                      below.
+                    </p>
+                  ) : null}
                 </div>
                 <div className="grid gap-2">
                   <Label>Environment variables</Label>
