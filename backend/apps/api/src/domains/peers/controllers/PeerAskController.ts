@@ -164,7 +164,9 @@ export class PeerAskController {
     request?: RawBodyRequest,
   ): Promise<{ issuer: string; subject: string }> {
     if (!(await this.featureService.isFeatureEnabled('ask'))) {
-      // Dark by default: indistinguishable from a box that has no peer surface.
+      // The same 503 a box gives while `peers.audience` or `peers.memoryEndpoint` is unset, which
+      // operators read as "check the flag and both settings" (docs/peer-federation.md). It is not the
+      // 404 of an address with no route: this surface is on by default and every box advertises it.
       throw new ServiceUnavailableException('Peer asks are not enabled');
     }
 

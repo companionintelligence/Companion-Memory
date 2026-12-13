@@ -77,7 +77,7 @@ import { ScheduleModule } from '@ci/domains/schedule';
 import { SearchIngressModule } from '@ci/domains/search-ingress';
 import { SearchNextModule } from '@ci/domains/search-next';
 import { SmartRotationModule } from '@ci/domains/smart-rotation';
-import { SolidModule } from '@ci/domains/solid';
+import { SOLID_ROUTES, SolidModule, SolidProtocolMiddleware } from '@ci/domains/solid';
 import { SummariesModule } from '@ci/domains/summaries';
 import { ToolsModule } from '@ci/domains/tools';
 import { TrustTasksModule } from '@ci/domains/trust-tasks';
@@ -200,6 +200,10 @@ export class App implements NestModule, OnApplicationBootstrap, OnModuleDestroy,
     // After the body parser, which is what puts a POST's document on req.body,
     // and after the request logger, so a refused document is still logged.
     consumer.apply(GraphqlRequestLimitsMiddleware).forRoutes('*');
+    // Before every guard, so a switched-off Solid address is answered like one with no route even
+    // where IdFormatGuard would refuse its id. After the body parser, so a bad body gets the parser's
+    // answer there as it does at an address with no route.
+    consumer.apply(SolidProtocolMiddleware).forRoutes(SOLID_ROUTES);
   }
 
   onApplicationBootstrap() {

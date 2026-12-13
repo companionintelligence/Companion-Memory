@@ -29,6 +29,7 @@ import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 
+import { FeatureService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { BodyParserMiddleware } from '@ci/common/middleware';
 import config from '@ci/configuration';
@@ -106,6 +107,8 @@ const mockLogger = {
     { provide: CsrfService, useValue: mockCsrfService },
     { provide: LoggerService, useValue: mockLogger },
     LoginThrottleService,
+    // BodyParserMiddleware reads the protocol switches for /pws and /didcomm.
+    FeatureService,
     {
       provide: HubForwardAuthBridgeService,
       useValue: {
