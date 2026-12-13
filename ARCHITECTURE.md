@@ -513,7 +513,7 @@ Until 2026-09-17, four of them had automatic triggers instead:
   same story as above.
 
 `codeql.yml` is gated for a different, older reason: the scan completes and the
-SARIF upload is then rejected because this private repository has no GitHub
+SARIF upload is then rejected because the repository was private and had no GitHub
 Code Security. Restore its push/PR triggers only after that is enabled.
 
 Full table and per-workflow commands: [`docs/CI.md`](docs/CI.md). The release

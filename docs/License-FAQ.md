@@ -4,7 +4,7 @@
 
 The license grants free rights to use, modify, and redistribute Companion Memory source code for personal or nonprofit purposes. The intent is to stay permissive for those uses while limiting commercial abuse of Companion Intelligence products.
 
-Companion Memory uses the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). The full text is in [`LICENSE.md`](../LICENSE.md).
+Companion Memory uses the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0) (SPDX identifier `PolyForm-Noncommercial-1.0.0`). The full text is in [`LICENSE.md`](../LICENSE.md).
 
 ### What freedoms do you have as a Companion Memory user?
 
