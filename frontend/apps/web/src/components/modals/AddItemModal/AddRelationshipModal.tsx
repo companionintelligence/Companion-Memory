@@ -1,4 +1,4 @@
-import { useCallback, useState, useMemo } from 'react';
+import { useCallback, useState, useMemo, useRef } from 'react';
 
 import { useMutation } from '@apollo/client/react';
 import { GlobalUID } from '@ci/common';
@@ -40,6 +40,25 @@ const CREATE_RELATIONSHIP = gql(`
   }
 `);
 
+/**
+ * A picked day as `YYYY-MM-DD`, read on the local calendar. The picker hands back the start of the
+ * local day. `toISOString()` turned that into the day before for anyone east of UTC. The relationship
+ * stores a date, so it gets the day that was picked.
+ */
+function calendarDay(date: Date | undefined): string | undefined {
+  if (!date) {
+    return undefined;
+  }
+
+  const year = String(date.getFullYear()).padStart(4, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+
+  return `${year}-${month}-${day}`;
+}
+
+const CREATE_FAILED = 'Could not add the relationship. Try again.';
+
 interface Props {
   entityId: string;
   entityType: string;
@@ -71,6 +90,10 @@ export function AddRelationshipModal({
   const [selectedRelationshipType, setSelectedRelationshipType] = useState<string | undefined>(undefined);
   const [startDate, setStartDate] = useState<Date | undefined>(undefined);
   const [endDate, setEndDate] = useState<Date | undefined>(undefined);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  // Counts closes. A create that settles after the dialog was closed must not reset or close it
+  // again, since by then it may have been reopened with new picks.
+  const closeCount = useRef(0);
 
   const { data, loading, error } = useSearchService({
     searchQuery: query ?? '',
@@ -144,20 +167,30 @@ export function AddRelationshipModal({
     [data],
   );
 
-  const [createRelationship] = useMutation(CREATE_RELATIONSHIP);
+  const [createRelationship, { loading: creating }] = useMutation(CREATE_RELATIONSHIP);
 
-  const handleCancel = () => {
+  const handleClose = () => {
+    closeCount.current += 1;
+    setSelectedEntity(null);
+    setSelectedRelationshipType(undefined);
+    setStartDate(undefined);
+    setEndDate(undefined);
+    setQuery(null);
+    setSubmitError(null);
     onClose?.(false);
   };
 
   const handleCreate = async () => {
-    if (!selectedEntity || !selectedRelationshipType) {
+    if (!selectedEntity || !selectedRelationshipType || creating) {
       return;
     }
 
+    const opened = closeCount.current;
+    setSubmitError(null);
+
     try {
       const { type, id } = GlobalUID.decode(selectedEntity.id);
-      await createRelationship({
+      const { data } = await createRelationship({
         variables: {
           input: {
             fromNodeId: entityId,
@@ -165,31 +198,33 @@ export function AddRelationshipModal({
             toNodeId: id,
             toNodeType: type,
             type: selectedRelationshipType,
-            startDate: startDate?.toISOString(),
-            endDate: endDate?.toISOString(),
+            startDate: calendarDay(startDate),
+            endDate: calendarDay(endDate),
           },
         },
       });
 
+      if (closeCount.current !== opened) {
+        return;
+      }
+
+      // `success: false` means the server saved nothing. Keep the picks, as a failed request does.
+      if (!data?.createRelationship.success) {
+        console.error('Failed to create relationship: the server saved nothing');
+        setSubmitError(CREATE_FAILED);
+
+        return;
+      }
+
       // Reset form and close modal on success
-      setSelectedEntity(null);
-      setSelectedRelationshipType(undefined);
-      setStartDate(undefined);
-      setEndDate(undefined);
-      setQuery(null);
-      onClose?.(false);
+      handleClose();
     } catch (error) {
       console.error('Failed to create relationship:', error);
-    }
-  };
 
-  const handleClose = () => {
-    setSelectedEntity(null);
-    setSelectedRelationshipType(undefined);
-    setStartDate(undefined);
-    setEndDate(undefined);
-    setQuery(null);
-    onClose?.(false);
+      if (closeCount.current === opened) {
+        setSubmitError(CREATE_FAILED);
+      }
+    }
   };
 
   const handleSearch = useCallback(({ query: searchQuery }: { query: string }) => {
@@ -243,11 +278,12 @@ export function AddRelationshipModal({
                 <Select.Value placeholder="Select relationship type" />
               </Select.Trigger>
               <Select.Content>
-                {(
-                  allowedRelationshipTypes[
+                {/* A copy: sort() in place would reorder the caller's array during render. */}
+                {[
+                  ...(allowedRelationshipTypes[
                     GlobalUID.decode(selectedEntity.id).type as keyof typeof allowedRelationshipTypes
-                  ] || []
-                )
+                  ] || []),
+                ]
                   .sort((a, b) => a.localeCompare(b))
                   .map((type) => {
                     const formattedType = type
@@ -288,6 +324,8 @@ export function AddRelationshipModal({
                 mode="single"
                 selected={startDate}
                 defaultMonth={startDate}
+                // The server refuses an end before the start (`valid_date_range`), so neither can be picked.
+                disabled={endDate ? { after: endDate } : undefined}
                 captionLayout="dropdown"
                 onSelect={(date) => {
                   setStartDate(date);
@@ -314,6 +352,7 @@ export function AddRelationshipModal({
                 mode="single"
                 selected={endDate}
                 defaultMonth={endDate}
+                disabled={startDate ? { before: startDate } : undefined}
                 captionLayout="dropdown"
                 onSelect={(date) => {
                   setEndDate(date);
@@ -323,12 +362,18 @@ export function AddRelationshipModal({
           </div>
         )}
 
+        {submitError && (
+          <p role="alert" className="mt-4 text-sm text-destructive">
+            {submitError}
+          </p>
+        )}
+
         <ResponsiveDialog.Footer className="flex gap-2 justify-end">
-          <Button type="button" variant="destructive" onClick={handleCancel} disabled={loading}>
+          <Button type="button" variant="destructive" onClick={handleClose}>
             Cancel
           </Button>
           <Button
-            disabled={!selectedEntity || !selectedRelationshipType}
+            disabled={!selectedEntity || !selectedRelationshipType || creating}
             onClick={handleCreate}
             className="bg-green-600 hover:bg-green-700"
           >
