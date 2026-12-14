@@ -37,7 +37,7 @@ const UploadModal = lazy(() =>
 /**
  * Same treatment, for a bigger reason: AddPlaceModal renders PlaceForm, whose
  * CurrentLocationField mounts the Leaflet map. A static import here put
- * leaflet + react-leaflet + their CSS into the entry chunk for every
+ * leaflet, its map bindings and their CSS into the entry chunk for every
  * authenticated page load, to serve a dialog that opens from one menu item.
  */
 const AddPlaceModal = lazy(() =>

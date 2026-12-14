@@ -13,7 +13,6 @@ import { Button, cn } from '@ci/shadcn';
 import { Calendar, Clock, Loader2, MapPin, Pencil, Search as SearchIcon, Square, X } from '@ci/shadcn/icons';
 import L, { type LatLngExpression } from 'leaflet';
 import { useTranslation } from 'react-i18next';
-import { Marker as LeafletMarker, Popup, useMap as useLeafletMap, useMapEvents } from 'react-leaflet';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useAnswersFromDevice } from '@/api/powersync/deviceFallback';
@@ -35,6 +34,12 @@ import {
 import { MAP_CARD_CLASS } from '@/components/Map/mapCard';
 import { useMapIsolation } from '@/components/Map/mapIsolation';
 import { type MarkerVariant } from '@/components/Map/Marker';
+import {
+  Marker as LeafletMarker,
+  Popup,
+  useMap as useLeafletMap,
+  useMapEvents,
+} from '@/components/Map/reactLeaflet';
 import { savedRecordRoute } from '@/components/SearchBox/entityRoute';
 import { gql, useFragment } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';

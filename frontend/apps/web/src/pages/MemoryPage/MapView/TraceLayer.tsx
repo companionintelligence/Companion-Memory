@@ -4,9 +4,15 @@ import { useQuery } from '@apollo/client/react';
 import { Button, cn } from '@ci/shadcn';
 import { Route } from '@ci/shadcn/icons';
 import L from 'leaflet';
-import { CircleMarker, Polyline, Tooltip, useMap as useLeafletMap, useMapEvents } from 'react-leaflet';
 
 import { FIT_PADDING_PX, coveredEdges, fitPadding } from '@/components/Map/framing';
+import {
+  CircleMarker,
+  Polyline,
+  Tooltip,
+  useMap as useLeafletMap,
+  useMapEvents,
+} from '@/components/Map/reactLeaflet';
 import { gql } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 

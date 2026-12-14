@@ -17,11 +17,12 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import L from 'leaflet';
-import { Marker, Rectangle, useMap as useLeafletMap } from 'react-leaflet';
 import { useSearchParams } from 'react-router-dom';
 
 import '@geoman-io/leaflet-geoman-free';
 import '@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css';
+
+import { Marker, Rectangle, useMap as useLeafletMap } from '@/components/Map/reactLeaflet';
 
 import {
   AREAS_PARAM,
@@ -241,7 +242,7 @@ function AreaRectangle({
   }, [editable]);
 
   const [, , maxLon, maxLat] = area;
-  // Stable per area: react-leaflet re-applies `bounds` whenever the prop's
+  // Stable per area: Rectangle re-applies `bounds` whenever the prop's
   // identity changes, and a fresh array every render would reset the layer
   // under geoman's handles on every parent re-render.
   const bounds = useMemo(() => toBounds(area), [area]);

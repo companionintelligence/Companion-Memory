@@ -52,14 +52,6 @@ redistributing this repository or shipping a binary built from it.
 2. [`dompurify`](https://github.com/cure53/DOMPurify) — **(MPL-2.0 OR Apache-2.0)** — runtime
 3. [`web-push`](https://github.com/web-push-libs/web-push#readme) — **MPL-2.0** — runtime
 
-## Use-restricted dependencies
-
-These are **not** OSI-approved open-source licences — they limit who may use
-the software or for what purpose (non-commercial, non-compete, field-of-use).
-Each needs a product decision, not just a notice.
-
-1. [`react-leaflet`](https://react-leaflet.js.org) — **Hippocratic-2.1** — runtime
-
 ## First-party code
 
 Except as noted above, the contents of this repository are

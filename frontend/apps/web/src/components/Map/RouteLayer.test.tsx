@@ -14,9 +14,9 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => [h.auth, {}] }));
 
-// No <MapContainer> ancestor exists here, so the one thing the layer reads from react-leaflet is
+// No <MapContainer> ancestor exists here, so the one thing the layer reads from the map bindings is
 // replaced with a map that records which layers it was given.
-vi.mock('react-leaflet', () => ({ useMap: () => h.map }));
+vi.mock('./reactLeaflet', () => ({ useMap: () => h.map }));
 
 vi.mock('./useMap', () => ({ useMap: () => [{ displayRoutes: true }] }));
 

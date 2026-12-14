@@ -4,11 +4,11 @@ import { cn } from '@ci/shadcn';
 import { Squircle } from '@ci/shadcn/icons';
 import L, { type LeafletMouseEvent } from 'leaflet';
 import { renderToString } from 'react-dom/server';
-import { Marker as LeafletMarker, type MarkerProps } from 'react-leaflet';
 
 import { ENTITY_VISUALS, type EntityKind } from '@/components/entities/entityVisuals';
 
 import { PIN_HEAD_DIAMETER_PX, PIN_POINTER_HEIGHT_PX } from './framing';
+import { Marker as LeafletMarker, type MarkerProps } from './reactLeaflet';
 
 const MARKER_DIAMETER = PIN_HEAD_DIAMETER_PX; // Corresponds to h-12, w-12
 const POINTER_HEIGHT = PIN_POINTER_HEIGHT_PX; // The height of the CSS triangle
