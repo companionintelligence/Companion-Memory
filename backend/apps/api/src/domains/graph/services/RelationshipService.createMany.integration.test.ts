@@ -21,7 +21,8 @@ import { RelationshipService } from './RelationshipService';
  * edge silently, that a duplicate within one batch is collapsed before the
  * statement so the arbiter row is never touched twice, and that the
  * `RECEIVED_EMAIL_FROM` write-time alias lands as the swapped `EMAILED` edge
- * the single-row create() would have written.
+ * the single-row create() would have written. And that an edge whose other end
+ * is no longer a row of the owner, or never was, is left out by the statement.
  *
  * Opt-in like its neighbours: `make test-db` provides the database.
  */
@@ -49,9 +50,11 @@ describeWithDb(`RelationshipService.createMany against Postgres (${availability.
   let schemaLock: SchemaLock | null = null;
   let service: RelationshipService;
   let owner: string;
+  let otherOwner: string;
   let selfId: string;
   let aliceId: string;
   let bobId: string;
+  let person: (name: string, userId?: string) => Promise<string>;
 
   const context = () => ({ userId: owner }) as UserServiceContext;
   const edge = (toNodeId: string, type: 'EMAILED' | 'RECEIVED_EMAIL_FROM') => ({
@@ -75,10 +78,14 @@ describeWithDb(`RelationshipService.createMany against Postgres (${availability.
     schemaLock = await acquireSchemaWriteLock(dataSource, 'graph/RelationshipService.createMany');
 
     owner = await createSyntheticTestUser((sql, params) => dataSource.query(sql, params), 'RelCreateMany');
+    otherOwner = await createSyntheticTestUser(
+      (sql, params) => dataSource.query(sql, params),
+      'RelCreateMany-B',
+    );
 
     const repo = dataSource.getRepository(PersonEntity);
-    const person = async (name: string) =>
-      (await repo.save(repo.create({ id: uuidv7(), name, userId: owner, properties: {} }))).id;
+    person = async (name: string, userId = owner) =>
+      (await repo.save(repo.create({ id: uuidv7(), name, userId, properties: {} }))).id;
 
     selfId = await person('Owner');
     aliceId = await person('Alice');
@@ -107,8 +114,10 @@ describeWithDb(`RelationshipService.createMany against Postgres (${availability.
 
   afterAll(async () => {
     if (dataSource?.isInitialized) {
-      await dataSource.query('DELETE FROM ci.entities WHERE owner_user_id = $1', [owner]);
-      await dataSource.query('DELETE FROM ci.users WHERE id = $1', [owner]);
+      await dataSource.query('DELETE FROM ci.entities WHERE owner_user_id = ANY($1::uuid[])', [
+        [owner, otherOwner],
+      ]);
+      await dataSource.query('DELETE FROM ci.users WHERE id = ANY($1::uuid[])', [[owner, otherOwner]]);
       await schemaLock?.release();
       await dataSource.destroy();
     }
@@ -147,6 +156,27 @@ describeWithDb(`RelationshipService.createMany against Postgres (${availability.
 
     expect(inserted.map((relationship) => relationship.toNodeId)).toEqual([bobId]);
     expect(await stored()).toHaveLength(2);
+  });
+
+  it("leaves out an edge whose other end is gone or not the owner's, on either side", async () => {
+    // Resolved by the caller, then deleted from the People page before the edges were written.
+    const goneId = await person('Gone');
+    await dataSource.query('DELETE FROM ci.entities WHERE entity_id = $1', [goneId]);
+    // Another account's person, which no edge of this owner may name.
+    const strangerId = await person('Stranger', otherOwner);
+
+    const inserted = await service.createMany(context(), [
+      edge(goneId, 'EMAILED'),
+      // The alias puts the gone person on the from side.
+      edge(goneId, 'RECEIVED_EMAIL_FROM'),
+      edge(strangerId, 'EMAILED'),
+      edge(aliceId, 'EMAILED'),
+    ]);
+
+    expect(inserted.map((relationship) => relationship.toNodeId)).toEqual([aliceId]);
+    expect(await stored()).toEqual([
+      { from_entity_id: selfId, to_entity_id: aliceId, relationship_type: 'EMAILED' },
+    ]);
   });
 
   it('does nothing for an empty page', async () => {
