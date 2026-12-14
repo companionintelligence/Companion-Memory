@@ -4,7 +4,6 @@ import { useMutation, useQuery } from '@apollo/client/react';
 import { EmptyState, GlobalUID, useDeviceLayout, usePageTitle } from '@ci/common';
 import { Badge, Button, Card, Input } from '@ci/shadcn';
 import { ChevronDown, LocateFixed, MapPin, Plus } from '@ci/shadcn/icons';
-import { Tooltip, useMap as useLeafletMap } from 'react-leaflet';
 import { Navigate, useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 
 import { useAnswersFromDevice } from '@/api/powersync/deviceFallback';
@@ -13,6 +12,7 @@ import { ErrorState } from '@/components/ErrorState';
 import { InfiniteListFooter } from '@/components/InfiniteList';
 import { PageContent } from '@/components/layout';
 import { MAP_IMAGERY_ATTRIBUTION, Map } from '@/components/Map';
+import { Tooltip, useMap as useLeafletMap } from '@/components/Map/reactLeaflet';
 import { MemoryHubShell } from '@/components/MemoryHub';
 import { MemoryHubPageSkeleton, RowsSkeleton } from '@/components/MemoryHub/MemoryHubSkeletons';
 import { AddPlaceModal } from '@/components/modals/AddItemModal/AddPlaceModal';

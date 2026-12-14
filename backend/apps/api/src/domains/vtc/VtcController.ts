@@ -1,6 +1,7 @@
-import { Body, Controller, NotFoundException, Post } from '@nestjs/common';
+import { Body, Controller, Post } from '@nestjs/common';
 
 import { FeatureService } from '@ci/common/feature';
+import { RouteSwitchedOffException } from '@ci/common/filters';
 
 import { verifyProof } from './dataIntegrity';
 import { DtgParseError, parseDtgCredential, type DtgCredential } from './dtgCredential';
@@ -59,7 +60,7 @@ export class VtcController {
   @Post('verify')
   async verifyCredential(@Body() body: VerifyCredentialBody): Promise<VerifyCredentialResult> {
     if (!(await this.features.isFeatureEnabled('vtc.credentials'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     if (!body?.credential || typeof body.credential !== 'object' || Array.isArray(body.credential)) {
@@ -136,7 +137,7 @@ export class VtcController {
     reason?: string;
   }> {
     if (!(await this.features.isFeatureEnabled('vtc.credentials'))) {
-      throw new NotFoundException();
+      throw new RouteSwitchedOffException();
     }
 
     let entry: BitstringStatusListEntry;

@@ -10,6 +10,14 @@ export type ChatGenerationChunk = {
   text: string;
 };
 
+/**
+ * Why a turn was cut short, which decides what still happens once it stops (see `ChatTurnService.execute`):
+ * - `stopped`: the person pressed Stop. A new chat still gets its title, from what they asked.
+ * - `revoked`: the key or session that asked for the turn stopped letting its owner in. Nothing more runs for it.
+ * - `removed`: the chat was deleted.
+ */
+export type ChatTurnStopReason = 'stopped' | 'revoked' | 'removed';
+
 type Listener = (event: { type: 'chunk'; chunk: ChatGenerationChunk } | { type: 'done' }) => void;
 
 /** How often a viewer gets a keep-alive frame while the turn runs; see {@link ChatGenerationBroker.pipeToResponse}. */
@@ -38,6 +46,9 @@ export class ChatGenerationBroker {
   private readonly encoder = new FrameEncoder();
 
   private readonly sessions = new Map<string, Session>();
+
+  /** Keyed by the turn's signal, so a turn reads its own reason even once a later turn has the thread's session. */
+  private readonly stopReasons = new WeakMap<AbortSignal, ChatTurnStopReason>();
 
   private getOrCreate(threadId: string): Session {
     const existing = this.sessions.get(threadId);
@@ -119,14 +130,24 @@ export class ChatGenerationBroker {
     this.sessions.delete(threadId);
   }
 
-  abort(threadId: string): boolean {
+  /**
+   * Stop the turn on `threadId` for `reason`. A revoke or a delete that lands after a Stop takes its place: either
+   * one means nothing more runs for the turn.
+   */
+  abort(threadId: string, reason: ChatTurnStopReason): boolean {
     const session = this.sessions.get(threadId);
 
     if (session == null) {
       return false;
     }
 
-    if (!session.abort.signal.aborted) {
+    const { signal } = session.abort;
+
+    if (!signal.aborted || reason !== 'stopped') {
+      this.stopReasons.set(signal, reason);
+    }
+
+    if (!signal.aborted) {
       session.abort.abort();
     }
 
@@ -141,9 +162,14 @@ export class ChatGenerationBroker {
     return true;
   }
 
+  /** Why the turn behind `signal` was aborted (see {@link abort}), or undefined when nothing aborted it. */
+  stopReason(signal: AbortSignal): ChatTurnStopReason | undefined {
+    return this.stopReasons.get(signal);
+  }
+
   @NestOnEvent(ThreadRemovedEvent)
   onThreadRemoved(payload: ThreadRemovedPayload): void {
-    this.abort(payload.threadId);
+    this.abort(payload.threadId, 'removed');
   }
 
   pipeToResponse(res: Response, threadId: string): void {

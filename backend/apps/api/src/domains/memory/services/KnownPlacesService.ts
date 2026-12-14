@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, type EntityManager } from 'typeorm';
@@ -287,6 +287,15 @@ function clampStrength(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+/**
+ * Whether `a` is the point `b`, to well under a millimetre. A point read from
+ * PostGIS and sent back through GraphQL comes back as the same double; the
+ * tolerance only absorbs a client that rounds in its last digit.
+ */
+function samePoint(a: { lat: number; lng: number }, b: { lat: number; lng: number } | null): boolean {
+  return b != null && Math.abs(a.lat - b.lat) < 1e-9 && Math.abs(a.lng - b.lng) < 1e-9;
+}
+
 /** Row shape returned by the known-place relationship⋈entity queries. */
 interface KnownPlaceRow {
   id: string;
@@ -296,8 +305,43 @@ interface KnownPlaceRow {
   end_date: string | null;
   properties: Record<string, unknown> | null;
   location_id: string;
+  /** The Location's name; null when the Location is not the caller's (see {@link OWN_LOCATION_SQL}). */
   name: string | null;
+  /** The Location's own point, for a relationship that carries no coordinates of its own. */
+  location_lat: number | string | null;
+  location_lng: number | string | null;
 }
+
+/**
+ * The known place's Location name and point, for the queries that read {@link KnownPlaceRow} (`e`
+ * is the Location, `u` the caller). They are read from the caller's own Locations only. A
+ * relationship written before `updateKnownPlace` checked the Location can end at one that is not,
+ * and then the known place keeps the label stored with it and has no point. Every Location has an
+ * owner: a NULL one is left behind by a deleted account (`ON DELETE SET NULL`), not a shared place.
+ */
+const OWN_LOCATION_SQL = `
+         CASE WHEN e.owner_user_id = u.id THEN e.name END AS name,
+         CASE WHEN e.owner_user_id = u.id THEN ST_Y(e.location_point::geometry) END AS location_lat,
+         CASE WHEN e.owner_user_id = u.id THEN ST_X(e.location_point::geometry) END AS location_lng`;
+
+/**
+ * A visit with no role of its own (`r`, a VISITED row that reads as "other") to a Location the same
+ * self node also LIVES_IN or WORKS_AT. Known places lists that place once, under its role. Places
+ * shows one row per known place, so two rows for one place read as two places. The visit row is
+ * left active because it is true. `position.visited` would also write it again for the next GPS
+ * fixes there, so retiring it would only hide the second row until then. A school or social row is
+ * a role the person chose and still shows.
+ */
+const VISIT_UNDER_ROLE_SQL = `
+         r.relationship_type = 'VISITED'
+         AND COALESCE(r.properties->>'kind', 'other') NOT IN ('school', 'social')
+         AND EXISTS (
+               SELECT 1
+                 FROM ci.relationships role
+                WHERE role.from_entity_id = r.from_entity_id
+                  AND role.to_entity_id = r.to_entity_id
+                  AND role.relationship_type IN ('LIVES_IN', 'WORKS_AT')
+                  AND role.is_active = TRUE)`;
 
 // ── Measured presence (ci.position) ──────────────────────────────────────────
 // The rule is documented where it is applied: the signal and its cost bound on
@@ -712,7 +756,9 @@ export class KnownPlacesService {
   /**
    * The user's confirmed known places: active `LIVES_IN`/`WORKS_AT`/`VISITED`
    * relationships from their self node to Location entities. Optionally filtered
-   * by role. Reads only existing shapes (ci.relationships ⋈ ci.entities).
+   * by role. Reads only existing shapes (ci.relationships ⋈ ci.entities). A
+   * place that is Home or Work is listed under that role only, not also as a
+   * visit (see {@link VISIT_UNDER_ROLE_SQL}).
    */
   async getKnownPlaces(context: UserServiceContext, kind?: KnownPlaceKind): Promise<KnownPlace[]> {
     const rows: KnownPlaceRow[] = await this.dataSource.query(
@@ -724,12 +770,13 @@ export class KnownPlacesService {
          r.end_date          AS end_date,
          r.properties        AS properties,
          e.entity_id         AS location_id,
-         e.name              AS name
+         ${OWN_LOCATION_SQL}
        FROM ci.relationships r
        JOIN ci.users u    ON u.entity_id = r.from_entity_id AND u.id = $1
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'
        WHERE r.is_active = TRUE
          AND r.relationship_type = ANY($2)
+         AND NOT (${VISIT_UNDER_ROLE_SQL})
        ORDER BY r.strength DESC NULLS LAST, r.start_date DESC NULLS LAST`,
       [context.userId, KNOWN_PLACE_RELATIONSHIP_TYPES as unknown as string[]],
     );
@@ -759,6 +806,12 @@ export class KnownPlacesService {
       activeTo?: string | null;
       aliases?: string[];
       source?: KnownPlaceSource;
+      /**
+       * With no `locationId`, a spot another of the account's places already holds is that
+       * place, not a refusal. For a caller that names no place, such as the home question
+       * (see PlaceService.createKnownPlaceLocation).
+       */
+      useSpotHolder?: boolean;
     },
   ): Promise<KnownPlace> {
     // A known place is a Location entity. Grid-cluster candidates from
@@ -771,7 +824,8 @@ export class KnownPlacesService {
     // checks its end: a client naming another account's Location got that place's name and
     // coordinates back as its own known place. Not found either way, so the answer does not say
     // whether the id exists.
-    if (locationId && !(await this.ownsLocation(context, locationId))) {
+    const ownLocation = locationId ? await this.ownLocation(context, locationId) : null;
+    if (locationId && !ownLocation) {
       throw new NotFoundException(`Location ${locationId} was not found`);
     }
 
@@ -793,21 +847,39 @@ export class KnownPlacesService {
       locationId = await this.findExistingKnownPlaceLocation(context, input.kind);
 
       if (!locationId) {
-        const created = await this.placeService.createKnownPlaceLocation(context, {
-          name: input.label.trim(),
-          lat: centroid.lat,
-          lng: centroid.lng,
-        });
+        const created = await this.placeService.createKnownPlaceLocation(
+          context,
+          { name: input.label.trim(), lat: centroid.lat, lng: centroid.lng },
+          { useSpotHolder: input.useSpotHolder === true },
+        );
         locationId = created.id;
       }
     }
 
     const relationshipType = relationshipForKind(input.kind);
+
+    // A new plain visit to a place that is Home or Work isn't listed (VISIT_UNDER_ROLE_SQL), so
+    // saving one would look like nothing happened. Say where the place is instead. An edit names
+    // the row it replaces in `knownPlaceId` and retires it below, so the place stays listed under
+    // whatever role is left.
+    if (!input.knownPlaceId && relationshipType === 'VISITED' && input.kind === 'other') {
+      const role = await this.roleAt(context, locationId);
+      if (role) {
+        throw new ConflictException(
+          `This place is already your ${role === 'LIVES_IN' ? 'Home' : 'Work'} in Known places. Change its tags there instead.`,
+        );
+      }
+    }
+
     const strength = clampStrength(input.confidence ?? 0.5);
-    const coordinates =
+    const given =
       input.coordinates && Number.isFinite(input.coordinates.lat) && Number.isFinite(input.coordinates.lng)
         ? input.coordinates
         : null;
+    // A place with no spot of its own reads its Location's point (rowToKnownPlace),
+    // and the Places edit sends back what it read. Storing that copy would pin
+    // the known place there, so moving the place later would leave it behind.
+    const coordinates = given && !samePoint(given, ownLocation?.point ?? null) ? given : null;
 
     // Everything the old table carried that isn't a first-class relationship
     // column rides in properties: the user's label, the role nuance (for
@@ -869,21 +941,51 @@ export class KnownPlacesService {
     });
   }
 
-  /** Whether `locationId` is a Location entity this account owns. */
-  private async ownsLocation(context: UserServiceContext, locationId: string): Promise<boolean> {
+  /**
+   * `locationId` when it is a Location entity this account owns, with its point
+   * when it has one. Null when it is not one of this account's Locations.
+   */
+  private async ownLocation(
+    context: UserServiceContext,
+    locationId: string,
+  ): Promise<{ point: { lat: number; lng: number } | null } | null> {
     if (!isUuid(locationId)) {
-      return false;
+      return null;
     }
 
-    const rows: Array<{ owned: boolean }> = await this.dataSource.query(
-      `SELECT EXISTS (
-         SELECT 1 FROM ci.entities
-          WHERE entity_id = $1::uuid AND owner_user_id = $2 AND entity_type = 'Location'
-       ) AS owned`,
-      [locationId, context.userId],
+    const rows: Array<{ lat: number | string | null; lng: number | string | null }> =
+      await this.dataSource.query(
+        `SELECT ST_Y(location_point::geometry) AS lat, ST_X(location_point::geometry) AS lng
+         FROM ci.entities
+        WHERE entity_id = $1::uuid AND owner_user_id = $2 AND entity_type = 'Location'`,
+        [locationId, context.userId],
+      );
+
+    if (rows.length === 0) {
+      return null;
+    }
+
+    const lat = rows[0].lat == null ? NaN : Number(rows[0].lat);
+    const lng = rows[0].lng == null ? NaN : Number(rows[0].lng);
+
+    return { point: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null };
+  }
+
+  /** The role (`LIVES_IN` or `WORKS_AT`) the caller's self node holds at `locationId`, if any. */
+  private async roleAt(context: UserServiceContext, locationId: string): Promise<string | null> {
+    const rows: Array<{ relationship_type: string }> = await this.dataSource.query(
+      `SELECT r.relationship_type
+         FROM ci.relationships r
+         JOIN ci.users u ON u.entity_id = r.from_entity_id AND u.id = $1
+        WHERE r.to_entity_id = $2
+          AND r.relationship_type IN ('LIVES_IN', 'WORKS_AT')
+          AND r.is_active = TRUE
+        ORDER BY r.relationship_type
+        LIMIT 1`,
+      [context.userId, locationId],
     );
 
-    return rows[0]?.owned === true;
+    return rows[0]?.relationship_type ?? null;
   }
 
   /**
@@ -903,10 +1005,16 @@ export class KnownPlacesService {
 
     const relationshipType = relationshipForKind(kind);
 
+    // Only one of this account's own Locations is reused, the same rule updateKnownPlace applies
+    // to a locationId it is given (see OWN_LOCATION_SQL for the relationships that end elsewhere).
     const rows: Array<{ to_entity_id: string }> = await this.dataSource.query(
       `SELECT r.to_entity_id
          FROM ci.relationships r
          JOIN ci.users u ON u.entity_id = r.from_entity_id
+         JOIN ci.entities e
+           ON e.entity_id = r.to_entity_id
+          AND e.entity_type = 'Location'
+          AND e.owner_user_id = $1
         WHERE u.id = $1
           AND r.owner_user_id = $1
           AND r.relationship_type = $2
@@ -1030,10 +1138,24 @@ export class KnownPlacesService {
   private rowToKnownPlace(row: KnownPlaceRow): KnownPlace {
     const props = row.properties ?? {};
     const coordsRaw = props.coordinates;
+    // Only a place confirmed from a frequent-place candidate stores the spot on
+    // the relationship. One added any other way (Add relationship, a chat
+    // memory, the home question) has only its Location's point. Without it
+    // Places could not tell that a candidate on the same spot is this place.
+    // A stored pair that is not two numbers is no spot. Number(null) is 0, a
+    // real place. NaN fails the whole GraphQL list.
+    const toNumber = (value: unknown): number =>
+      value === null || value === undefined || value === '' ? NaN : Number(value);
+    const storedLng = Array.isArray(coordsRaw) && coordsRaw.length === 2 ? toNumber(coordsRaw[0]) : NaN;
+    const storedLat = Array.isArray(coordsRaw) && coordsRaw.length === 2 ? toNumber(coordsRaw[1]) : NaN;
+    const locationLat = toNumber(row.location_lat);
+    const locationLng = toNumber(row.location_lng);
     const coordinates =
-      Array.isArray(coordsRaw) && coordsRaw.length === 2
-        ? { lng: Number(coordsRaw[0]), lat: Number(coordsRaw[1]) }
-        : null;
+      Number.isFinite(storedLat) && Number.isFinite(storedLng)
+        ? { lng: storedLng, lat: storedLat }
+        : Number.isFinite(locationLat) && Number.isFinite(locationLng)
+          ? { lng: locationLng, lat: locationLat }
+          : null;
     const source =
       props.source === 'inferred' || props.source === 'geocoded'
         ? (props.source as KnownPlaceSource)
@@ -1062,7 +1184,8 @@ export class KnownPlacesService {
       `SELECT
          r.relationship_id AS id, r.relationship_type AS relationship_type, r.strength AS strength,
          r.start_date AS start_date, r.end_date AS end_date, r.properties AS properties,
-         e.entity_id AS location_id, e.name AS name
+         e.entity_id AS location_id,
+         ${OWN_LOCATION_SQL}
        FROM ci.relationships r
        JOIN ci.users u    ON u.entity_id = r.from_entity_id AND u.id = $1
        JOIN ci.entities e ON e.entity_id = r.to_entity_id AND e.entity_type = 'Location'

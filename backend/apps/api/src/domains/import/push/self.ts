@@ -105,6 +105,11 @@ function ownerEmails(identity: SelfIdentity): Set<string> {
   return out;
 }
 
+/** Whether the owner has at least one address Memory knows: the account's or one on their Person. */
+export function hasOwnerAddress(identity: SelfIdentity): boolean {
+  return ownerEmails(identity).size > 0;
+}
+
 /**
  * The slice of TypeORM's `DataSource` this needs.
  *

@@ -23,20 +23,34 @@ import type { AskQuery, AnswerForm, DisclosedAnswer, DisclosedItem } from './typ
  * of defect the closed vocabulary exists to prevent — so the archetype is
  * consulted FIRST and wins.
  *
- * The legacy branches below are kept, not replaced. Asks created before the
- * vocabulary closed are still stored with words like `photos`, `where` and
- * `existence`, and they are still answerable; re-inferring them as `retrieval`
- * would widen exactly the rows this change is meant to narrow.
+ * The legacy branches ({@link inferLegacyAnswerForm}) are kept, not replaced.
+ * Asks created before the vocabulary closed are still stored with words like
+ * `photos`, `where` and `existence`, and they are still answerable; re-inferring
+ * them as `retrieval` would widen exactly the rows this change is meant to
+ * narrow.
  */
 export function inferAnswerForm(query: AskQuery): AnswerForm {
   const queryType = query.queryType.toLowerCase();
-  const prompt = query.prompt.toLowerCase();
 
   // The closed vocabulary first — every ask created through `parseAskQueryType`
   // lands here, and the archetype's declared form is its ceiling.
   if ((ASK_ARCHETYPES as readonly string[]).includes(queryType)) {
     return formForArchetype(queryType as AskArchetype);
   }
+
+  return inferLegacyAnswerForm(query);
+}
+
+/**
+ * The form an ask got before the vocabulary closed: string matches over an open
+ * `queryType` with a `retrieval` fallback, `content` and `availability`
+ * included. {@link inferAnswerForm} still ends here for an ask stored with an
+ * old word. An audit row written by a build without archetypes was answered by
+ * exactly this, which is how `itemsSent` tells what such a row sent.
+ */
+export function inferLegacyAnswerForm(query: AskQuery): AnswerForm {
+  const queryType = query.queryType.toLowerCase();
+  const prompt = query.prompt.toLowerCase();
 
   if (['identity', 'identity-claim', 'confirm', 'are-you'].includes(queryType)) {
     return 'identity';

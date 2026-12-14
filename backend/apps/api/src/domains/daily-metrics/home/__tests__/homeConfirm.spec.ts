@@ -155,6 +155,7 @@ describe('HomeConfirmService.confirmFromResponse', () => {
       coordinates: { lat: 1, lng: 2 },
       confidence: 0.8,
       source: 'manual',
+      useSpotHolder: true,
     });
   });
 
@@ -185,6 +186,7 @@ describe('HomeConfirmService.confirmFromResponse', () => {
       coordinates: { lat: NaN, lng: NaN },
       confidence: 0.8,
       source: 'manual',
+      useSpotHolder: true,
     });
   });
 

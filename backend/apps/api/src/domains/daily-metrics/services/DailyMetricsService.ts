@@ -379,11 +379,14 @@ export class DailyMetricsService {
     date: string,
     timezone: string,
   ): Promise<{ minutes: number | null; coverage: number }> {
+    // The point of the account's own home Location, else the spot stored with the relationship.
+    // A relationship from before KnownPlacesService checked the Location can end at one that is
+    // not the account's; only the stored spot counts then.
     const homeRows = (await this.repository.query(
       `
       SELECT
         COALESCE(
-          ST_Y(e.location_point::geometry),
+          CASE WHEN e.owner_user_id = u.id THEN ST_Y(e.location_point::geometry) END,
           CASE
             WHEN jsonb_typeof(r.properties->'coordinates') = 'array'
               THEN (r.properties->'coordinates'->>1)::double precision
@@ -391,7 +394,7 @@ export class DailyMetricsService {
           END
         ) AS lat,
         COALESCE(
-          ST_X(e.location_point::geometry),
+          CASE WHEN e.owner_user_id = u.id THEN ST_X(e.location_point::geometry) END,
           CASE
             WHEN jsonb_typeof(r.properties->'coordinates') = 'array'
               THEN (r.properties->'coordinates'->>0)::double precision
@@ -409,8 +412,10 @@ export class DailyMetricsService {
       [userId],
     )) as Array<{ lat: string | number | null; lng: string | number | null }>;
 
-    const lat = Number(homeRows[0]?.lat);
-    const lng = Number(homeRows[0]?.lng);
+    // Number(null) is 0: a home with no spot would be read as one at 0, 0 and count no minutes
+    // instead of none.
+    const lat = homeRows[0]?.lat == null ? NaN : Number(homeRows[0].lat);
+    const lng = homeRows[0]?.lng == null ? NaN : Number(homeRows[0].lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       return { minutes: null, coverage: 0 };
     }

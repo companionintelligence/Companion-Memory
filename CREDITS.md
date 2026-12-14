@@ -171,7 +171,6 @@ The frameworks and libraries that define how this repository is built.
 | <img src="https://github.com/vasturiano.png?size=40" width="20" height="20" alt=""> | [`react-force-graph-3d`](https://github.com/vasturiano/react-force-graph) | MIT | React component for 3D force directed graphs |
 | <img src="https://github.com/react-hook-form.png?size=40" width="20" height="20" alt=""> | [`react-hook-form`](https://react-hook-form.com) | MIT | Performant, flexible and extensible forms library for React Hooks |
 | <img src="https://github.com/i18next.png?size=40" width="20" height="20" alt=""> | [`react-i18next`](https://github.com/i18next/react-i18next) | MIT | Internationalization for react done right. Using the i18next i18n ecosystem. |
-| <img src="https://github.com/PaulLeCam.png?size=40" width="20" height="20" alt=""> | [`react-leaflet`](https://react-leaflet.js.org) | Hippocratic-2.1 | React components for Leaflet maps |
 | <img src="https://github.com/remarkjs.png?size=40" width="20" height="20" alt=""> | [`react-markdown`](https://github.com/remarkjs/react-markdown#readme) | MIT | React component to render markdown |
 | <img src="https://github.com/bvaughn.png?size=40" width="20" height="20" alt=""> | [`react-resizable-panels`](https://react-resizable-panels.vercel.app/) | MIT |  |
 | <img src="https://github.com/remix-run.png?size=40" width="20" height="20" alt=""> | [`react-router-dom`](https://github.com/remix-run/react-router#readme) | MIT | Declarative routing for React web applications |

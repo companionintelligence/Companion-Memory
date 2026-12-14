@@ -9,6 +9,7 @@ import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 
+import { FeatureService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { BodyParserMiddleware } from '@ci/common/middleware';
 import config from '@ci/configuration';
@@ -71,6 +72,8 @@ const mockLogger = {
     { provide: CsrfService, useValue: mockCsrfService },
     { provide: AuthService, useValue: mockAuthService },
     { provide: LoggerService, useValue: mockLogger },
+    // BodyParserMiddleware reads the protocol switches for /pws and /didcomm.
+    FeatureService,
   ],
 })
 class TestModule implements NestModule {

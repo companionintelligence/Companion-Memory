@@ -54,3 +54,4 @@ export { WebIdService } from './services/WebIdService';
 export { ProfileDocumentService } from './services/ProfileDocumentService';
 export { EntityProjectionService } from './services/EntityProjectionService';
 export { ContainerService } from './services/ContainerService';
+export { SOLID_ROUTES, SolidProtocolMiddleware } from './middleware/SolidProtocolMiddleware';

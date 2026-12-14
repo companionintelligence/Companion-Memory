@@ -23,7 +23,7 @@ places; the figures here are the recount.
 | Listener bindings | **122** `@OnEvent` methods across 62 files |
 | Distinct event names consumed | **101** |
 | pg-boss queues created at boot | **45** (44 from listeners, `default` among them, + `dead-letter`) |
-| Scheduled methods | **63** `@Cron` methods across 37 files — all via the `@ci/common/schedule` wrapper |
+| Scheduled methods | **64** `@Cron` methods across 38 files — all via the `@ci/common/schedule` wrapper |
 | Crons pinned to the worker role | **17** |
 | Queues pinned to the worker role | **7** (5 import + `derivation-run` + `video-playback`) |
 | Pipeline stages behind one `pipeline.slice` event | **44** |
@@ -348,6 +348,28 @@ rides another. A letter whose queue no longer listens for its event (a release
 moved the listener) goes to every queue that does, since the old queue's worker
 would complete it without running anything. See "pg-boss drops the originating
 queue" under Counting traps for the letters that still fan out.
+
+Search-index letters also go back on their own. Every 5 minutes
+(`'12 */5 * * * *'`) `SearchIndexDeadLetterRerunCron` looks for up to 100
+unreplayed letters from the search-index queue, oldest first, whose record and
+its owner still exist (`searchIndexRecordIsLive` in
+`search-ingress/deadLetterRecords.ts`; a removal event is never picked). When
+there are some it embeds one short text
+(`EmbeddingGenerationService.checkEmbedder`, under indexing's own 270 s
+deadline) and replays them through the same claim and send as the Jobs page
+only if that answers. The first letter it cannot send (the queue set to Off on
+the Jobs page, for example) ends the pass and the rest of the batch is released
+unsent for the next one. A paused queue still takes the jobs. Letters from
+every other queue wait for a person. A replay, manual or automatic, sends its
+job with the singleton key `dead-letter-replay:<letter id>`. pg-boss keeps
+that key on the dead-letter copy when the replay fails too. The reaper reads it
+and files the new letter with a `replay_count` one higher than the letter it
+came from. A letter at 3 (`SEARCH_INDEX_RERUN_LIMIT`) is not rerun again and
+stays on the Jobs page until someone replays it by hand. Tested against
+Postgres in `pipeline/__tests__/searchIndexDeadLetterRerun.integration.spec.ts`
+(the pick, the model gate, the stop at a failed send and the replay chain up to
+the limit). `search-ingress/__tests__/deadLetterRecords.test.ts` checks which
+events name a record.
 
 ### 1.7 Retention — what actually happens to a finished job
 
@@ -788,7 +810,7 @@ reaper ending the delivery with `defer`.
 | Event | Queue | What it does | Triggered by |
 |---|---|---|---|
 | `chat.generate` | `llm` | One chat turn. Flips `generation_status` to running, builds the turn, streams from Ollama, persists. **Survives leaving the page; Stop cancels it.** `INTERACTIVE_JOB_PRIORITY`, `singletonKey chat-generate:<threadId>` | `POST /llm/generate` |
-| `chat.summarization` | `llm-background` | Sidebar title for an unnamed thread. `INTERACTIVE_JOB_PRIORITY`, so it is not served behind the answer-inference backlog on this queue; `singletonKey chat-summarize:<threadId>`. A failure — including a model reply with nothing usable in it (empty, punctuation only, a bare thinking trace) — fails the job: retried 3× with backoff (~10–20 s, 20–40 s, 40–80 s). On the last attempt the listener does not dead-letter: it names the thread from the person's first message (cut at a word boundary, ≤60 characters) with one conditional `UPDATE` that only matches while the title is still empty, so a real title is never overwritten | Chained from a successful `chat.generate`, only when the thread has no name |
+| `chat.summarization` | `llm-background` | Sidebar title for an unnamed thread. `INTERACTIVE_JOB_PRIORITY`, so it is not served behind the answer-inference backlog on this queue; `singletonKey chat-summarize:<threadId>`. A failure (including a model reply with nothing usable in it: empty, punctuation only, a bare thinking trace) fails the job: retried 3× with backoff (~10–20 s, 20–40 s, 40–80 s). On the last attempt the listener does not dead-letter: it names the thread from the person's first message (cut at a word boundary, ≤60 characters) with one conditional `UPDATE` that only matches while the title is still empty, so a real title is never overwritten. With `replyCut` (the reply was stopped, failed, cut off or replaced by the fallback) the model sees the messages up to the person's last one and not the reply. Messages that end on the person's own are sent as one quoted transcript with the request after it, so a small model labels them instead of answering them (`ChatTurnService.summarize.test.ts`) | Chained from `chat.generate` when the thread has no name, however the turn ended: finished, stopped (Stop, before or during the reply) or failed on the attempt pg-boss does not retry. A failed attempt with retries left leaves it to the next run. A turn the backend never started answering queues no job: the thread is named from the person's first message right away, since a title call would wait on the same backend. Not after a turn whose key or session was revoked or whose thread was deleted (`ChatTurnService.execute.test.ts`, "names a new chat however its first turn ended") |
 | `infer.question.answer` | `llm-background` | Infer a first-person answer to an unanswered profile question from what the appliance knows, rather than asking. Embedding call + `ci_search` query + generation, bounded by `llm.answerInferenceTimeoutMs` (270 s). **At most one outstanding per owner, and at most one per `llm.answerInferenceIntervalMinutes` (20) per owner** — both selectors apply `inferenceDispatchOpenSql` (`domains/intelligence/inferenceDispatchGate.ts`). Sent with `retentionMinutes: 60`, so a job that waits unstarted for an hour is dropped by pg-boss rather than replayed | `AnswerInferenceCron` (flag off) or `SmartRotationListener` (flag on) |
 | `python.function.run` | `py-fn-summary` | POST to the Summary sidecar (`/functions/run`, 30 s *accept* timeout only), then `ack.defer()`. Completed by the callback webhook | The `PythonFunctionCrons` fan-outs, `SmartRotationListener` |
 | `python.function.run` | `py-fn-hbpe` | Same, aimed at HBPE. 8 h expiry (a 4 h labeling budget plus a 4 h tail for training, export and scoring) and a 5-minute heartbeat window | `hbpeNightly`, `hbpeBootstrapSweep`, `ForecastResolver.triggerHbpe` |
@@ -823,7 +845,7 @@ reaper ending the delivery with `defer`.
 
 ## 4. Schedules
 
-63 `@Cron` methods. All use the wrapper. Expressions are 6-field (second-first)
+64 `@Cron` methods. All use the wrapper. Expressions are 6-field (second-first)
 unless marked **5f**, in which case they fire on second 0 — the crowded second
 the 6-field schedules were deliberately staggered off.
 
@@ -833,6 +855,7 @@ the 6-field schedules were deliberately staggered off.
 |---|---|---|---|
 | `20 */5 * * * *` | `PipelineTickCron.runOnSchedule` | web | The pipeline tick. Advisory lock `(0x6369, 1)`, one `BackpressureService.snapshot()`, then dispatches sweeps. Caps: 25 users, 4 sweeps and a bounded slice budget per tick |
 | `40 */2 * * * *` | `DeadLetterReaperListener.reapOnSchedule` | web | Harvest ≤500 dead letters, then purge ≤500 replayed rows >30 d. Two separate `try` blocks so a harvest failure cannot silently skip reclamation forever |
+| `12 */5 * * * *` | `SearchIndexDeadLetterRerunCron.rerunOnSchedule` | web | Replay ≤100 search-index dead letters, oldest first, once the embedder answers one short text. Skips a letter whose record or account is gone and one whose work was already replayed 3 times (`replay_count`). Asks the model only when a letter is due. `exclusive` |
 | `18 */5 * * * *` | `JobMetricsCollector.sampleOnSchedule` | web | Sample per-queue gauges + throughput into `ci.job_metrics` |
 | `48 25 4 * * *` | `JobMetricsCollector.purgeOnSchedule` | web | `DELETE FROM ci.job_metrics` older than 30 days |
 

@@ -13,12 +13,14 @@ import type {
   CreateMcpServerConfigDto,
   McpApprovedTool,
   McpProbeResult,
+  McpSecretEntry,
   McpServerConfigEgress,
   McpTransport,
   TestMcpServerConfigDraftDto,
   UpdateMcpServerConfigDto,
 } from '../types';
 
+import { catalogArgumentsProblem } from './mcpArgPlaceholders';
 import { McpClientManagerService } from './McpClientManagerService';
 import { McpSecretCodec } from './McpSecretCodec';
 import { computeDescriptionDigest, computeSchemaDigest, grandfatherApprovals } from './mcpToolDigest';
@@ -65,6 +67,8 @@ export class McpServerConfigService {
       );
     }
 
+    this.assertCatalogArgumentsStart(dto.transport, dto.args ?? [], dto.env ?? [], dto.catalogSlug ?? null);
+
     const slug = await this.resolveUniqueSlug(userId, dto.slug ?? dto.name);
 
     const entity = this.repo.create({
@@ -105,9 +109,21 @@ export class McpServerConfigService {
 
     this.assertTransportFieldsValid(transport, command ?? null, url ?? null);
 
-    const env = dto.env
-      ? this.secretCodec.encryptEntries(this.secretCodec.mergeEntriesForUpdate(existing.env ?? [], dto.env))
-      : existing.env;
+    const mergedEnv = dto.env
+      ? this.secretCodec.mergeEntriesForUpdate(existing.env ?? [], dto.env)
+      : (existing.env ?? []);
+
+    if (existing.catalogSlug) {
+      // A kept secret is still ciphertext here. The check reads what the server would start with.
+      this.assertCatalogArgumentsStart(
+        transport,
+        dto.args ?? existing.args ?? [],
+        this.secretCodec.decryptEntries(mergedEnv),
+        existing.catalogSlug,
+      );
+    }
+
+    const env = dto.env ? this.secretCodec.encryptEntries(mergedEnv) : existing.env;
 
     const auth =
       dto.auth !== undefined
@@ -267,6 +283,29 @@ export class McpServerConfigService {
 
     if (transport === 'http' && !url) {
       throw new BadRequestException('An http MCP server requires a url');
+    }
+  }
+
+  /**
+   * Refuse to save a stdio server from the catalog whose arguments couldn't start it: a variable
+   * they use has no value, or Filesystem would get a folder it may not have (see
+   * `mcpArgPlaceholders`). The person fixes it on the form instead of finding a server that never
+   * starts. A hand-added server's arguments are its own and aren't looked at.
+   */
+  private assertCatalogArgumentsStart(
+    transport: McpTransport,
+    args: string[],
+    env: McpSecretEntry[],
+    catalogSlug: string | null,
+  ): void {
+    if (transport !== 'stdio' || !catalogSlug) {
+      return;
+    }
+
+    const problem = catalogArgumentsProblem(catalogSlug, args, env);
+
+    if (problem) {
+      throw new BadRequestException(problem);
     }
   }
 

@@ -19,7 +19,7 @@ import { PositionTraceLayer, TraceToggleControl } from './TraceLayer';
  * bbox the component derives are computed the SAME way rather than two
  * independently-hand-written formulas that could agree by coincidence.
  *
- * `vi.hoisted` because `vi.mock('react-leaflet', ...)` below is hoisted above
+ * `vi.hoisted` because `vi.mock('@/components/Map/reactLeaflet', ...)` below is hoisted above
  * this module's imports, and needs `leafletState` to already exist when it
  * runs.
  */
@@ -59,12 +59,12 @@ const leafletState = vi.hoisted(() => {
   };
 });
 
-// No real <MapContainer> ancestor exists in this test, so react-leaflet's own
+// No real <MapContainer> ancestor exists in this test, so the map bindings
 // useMap/useMapEvents/CircleMarker/Polyline/Tooltip (which all read a Leaflet
 // context that only a <MapContainer> provides) are replaced outright rather
 // than partially — pulling in the real ones would throw on the missing
 // context for pieces this test doesn't care about (the drawn markers/line).
-vi.mock('react-leaflet', () => ({
+vi.mock('@/components/Map/reactLeaflet', () => ({
   useMap: () => leafletState.map,
   useMapEvents: (handlers: Record<string, () => void>) => {
     leafletState.registerHandlers(handlers);

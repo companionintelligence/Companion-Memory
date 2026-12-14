@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import L, { type LatLngExpression } from 'leaflet';
-import { useMap as useLeafletMap } from 'react-leaflet';
 
 import { useSessionAuth } from '@/hooks/useSessionAuth';
 
@@ -11,6 +10,7 @@ import {
   resolveGoogleMapsApiKey,
   type MapsSession,
 } from './googleMaps';
+import { useMap as useLeafletMap } from './reactLeaflet';
 import { useMap } from './useMap';
 
 class RouteEngine extends L.LayerGroup {

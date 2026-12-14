@@ -6,6 +6,7 @@ import { AskAnswerService } from './AskAnswerService';
 
 function makeService(existing: Record<string, unknown> | null = null) {
   const repo = {
+    find: jest.fn(),
     findOne: jest.fn().mockResolvedValue(existing),
     create: jest.fn().mockImplementation((data: Record<string, unknown>) => data),
     save: jest
@@ -31,6 +32,33 @@ const DTO: CreateAskAnswerDto = {
     consentBasis: 'grant-1',
   },
 };
+
+describe('AskAnswerService.formsByAskIds', () => {
+  it('maps each answered ask to its form in one read', async () => {
+    const { service, repo } = makeService();
+    repo.find.mockResolvedValue([
+      { askId: 'ask-1', form: 'existence' },
+      { askId: 'ask-2', form: 'retrieval' },
+    ]);
+
+    const forms = await service.formsByAskIds(['ask-1', 'ask-2', 'ask-1', 'ask-3']);
+
+    expect(forms).toEqual(
+      new Map([
+        ['ask-1', 'existence'],
+        ['ask-2', 'retrieval'],
+      ]),
+    );
+    expect(repo.find).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads nothing for no ids', async () => {
+    const { service, repo } = makeService();
+
+    expect(await service.formsByAskIds([])).toEqual(new Map());
+    expect(repo.find).not.toHaveBeenCalled();
+  });
+});
 
 describe('AskAnswerService.create — the terminal-disclosure idempotency guard', () => {
   it('persists the first answer for an ask', async () => {

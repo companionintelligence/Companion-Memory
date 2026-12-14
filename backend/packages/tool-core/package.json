@@ -17,19 +17,19 @@
     "dist/"
   ],
   "devDependencies": {
-    "@swc/core": "^1.16.22",
+    "@swc/core": "^1.16.30",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
-    "eslint-config-prettier": "^10.1.9",
-    "eslint-import-resolver-typescript": "^4.4.4",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-import-resolver-typescript": "^4.4.6",
     "eslint-plugin-import": "patch:eslint-plugin-import@npm%3A2.32.0#~/.yarn/patches/eslint-plugin-import-npm-2.32.0-a1643bce9b.patch",
     "globals": "^17.15.0",
     "jest": "^30.0.4",
-    "oxlint": "^1.96.0",
+    "oxlint": "^1.97.0",
     "rimraf": "^6.1.4",
     "typescript": "^5.8.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.75.0"
   }
 }

@@ -323,6 +323,27 @@ export const ASK_DISCLOSURE_HISTORY = gql(`
   }
 `);
 
+/**
+ * What each of {@link ASK_DISCLOSURE_HISTORY}'s answers sent: how many item
+ * references crossed and the form the answer took. `disclosedCount` alone is how
+ * much matched, which overstated a yes over 9 matches as "9 items shared".
+ *
+ * Its own document for the reason {@link ASK_INBOX_HIDDEN_CHARACTERS} is one: a
+ * Memory older than these fields fails only this read. The history still loads,
+ * with the result line of each answer held back rather than read off the count.
+ */
+export const ASK_DISCLOSURE_HISTORY_ANSWER_FORMS = gql(`
+  query AskDisclosureHistoryAnswerForms($input: AskDisclosureHistoryInput) {
+    askDisclosureHistory(input: $input) {
+      rows {
+        id
+        itemsShared
+        answerForm
+      }
+    }
+  }
+`);
+
 /** {@link ASK_INBOX_HIDDEN_CHARACTERS} for {@link ASK_DISCLOSURE_HISTORY}'s rows, same variables. */
 export const ASK_DISCLOSURE_HISTORY_HIDDEN_CHARACTERS = gql(`
   query AskDisclosureHistoryHiddenCharacters($input: AskDisclosureHistoryInput) {

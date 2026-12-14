@@ -2,7 +2,8 @@ import { useEffect, useMemo } from 'react';
 
 import { useReducedMotion } from '@ci/common';
 import L from 'leaflet';
-import { useMap as useLeafletMap } from 'react-leaflet';
+
+import { useMap as useLeafletMap } from '@/components/Map/reactLeaflet';
 
 import { FLY_DURATION_S, easeToward, needsRecentre, shouldFly } from './camera';
 import { stopsRevealed, type PlaybackState } from './playbackMachine';

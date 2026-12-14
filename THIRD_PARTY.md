@@ -312,10 +312,6 @@ package manager's own `licenses` command.
 
 1. [`dompurify`](https://github.com/cure53/DOMPurify) `3.4.15` — runtime
 
-## Hippocratic-2.1
-
-1. [`react-leaflet`](https://react-leaflet.js.org) `5.0.0` — runtime
-
 ## not declared in package metadata
 
 1. [`@journeyapps/wa-sqlite`](https://github.com/powersync-ja/wa-sqlite) `1.7.2` — runtime

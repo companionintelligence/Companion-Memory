@@ -47,6 +47,21 @@ function dateOnly(value: Date | string | null | undefined): string | null {
   return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
 }
 
+/**
+ * `data` with `startDate` and `endDate` as the UTC days the `date` columns get. Handed a Date,
+ * TypeORM writes the API process's local day, so the UTC midnight the GraphQL scalar makes of
+ * `2026-12-10` was saved as December 9 by an API running west of UTC. A `YYYY-MM-DD` string goes
+ * in as it is, which is also what TypeORM reads back, so the entity's `Date` type is loose here as
+ * it is on every read. Absent keys stay absent and `null` still clears.
+ */
+function withUtcDays<T extends { startDate?: Date | null; endDate?: Date | null }>(data: T): T {
+  return {
+    ...data,
+    ...(data.startDate !== undefined && { startDate: dateOnly(data.startDate) as unknown as Date | null }),
+    ...(data.endDate !== undefined && { endDate: dateOnly(data.endDate) as unknown as Date | null }),
+  };
+}
+
 @Injectable()
 export class RelationshipService {
   constructor(
@@ -132,7 +147,8 @@ export class RelationshipService {
 
   /**
    * Canonicalise + allowlist a create/upsert DTO. Swaps endpoints for inverse
-   * aliases, stamps symmetric `isBidirectional`, merges alias properties.
+   * aliases, stamps symmetric `isBidirectional`, merges alias properties and
+   * turns the dates into the UTC days the `date` columns get ({@link withUtcDays}).
    */
   private prepareWrite(data: CreateRelationshipDto): CreateRelationshipDto {
     const normalized = normalizeRelationship(data.type);
@@ -185,7 +201,7 @@ export class RelationshipService {
     }
 
     return {
-      ...data,
+      ...withUtcDays(data),
       fromNodeId,
       fromNodeType,
       toNodeId,
@@ -268,7 +284,14 @@ export class RelationshipService {
    * No per-row node lookups: create() SELECTs both endpoints before every
    * insert, and the one caller of this (PromoteService) has just fetched or
    * created every Person it links, so that is a round trip per edge for nothing.
-   * The caller vouches that every endpoint id exists.
+   *
+   * The statement itself still asks that both ends of an edge are rows of the
+   * owner, and leaves out an edge that fails that. `ci.relationships` has no key
+   * to `ci.entities`, so without it a person deleted after the caller resolved
+   * them (from the People page or by `memory.forget`, while a sync page was
+   * being written) got an edge that names nothing. Such an edge is left out like
+   * a duplicate is, and is not among the rows returned. A delete that commits
+   * while the statement runs can still get past it.
    */
   async createMany(context: UserServiceContext, data: CreateRelationshipDto[]): Promise<Relationship[]> {
     if (data.length === 0) {
@@ -308,6 +331,10 @@ export class RelationshipService {
                 to_entity_type text, relationship_type text, strength double precision,
                 is_bidirectional boolean, start_date date, end_date date, owner_user_id uuid,
                 properties jsonb, ord int)
+        WHERE EXISTS (SELECT 1 FROM ci.entities e
+                       WHERE e.entity_id = t.from_entity_id AND e.owner_user_id = t.owner_user_id)
+          AND EXISTS (SELECT 1 FROM ci.entities e
+                       WHERE e.entity_id = t.to_entity_id AND e.owner_user_id = t.owner_user_id)
         ORDER BY t.ord
        ON CONFLICT (from_entity_id, to_entity_id, relationship_type) WHERE is_active = TRUE DO NOTHING
        RETURNING relationship_id`,
@@ -472,7 +499,7 @@ export class RelationshipService {
     // As it was, for Change History: `record` is mutated in place below.
     const before = { ...record };
 
-    Object.assign(record, withoutUndefined(data));
+    Object.assign(record, withoutUndefined(withUtcDays(data)));
 
     const updatedEntity = await this.relationshipRepository.save(record);
 
@@ -490,8 +517,8 @@ export class RelationshipService {
     // #2703, where the same class of bug shipped without this safety net).
     const entity = await this.findById(context, updatedEntity.id);
 
-    // Against the re-read row, not `updatedEntity`: that still holds the DTO's
-    // values (a `Date` for a date column), the re-read holds what was stored.
+    // Against the re-read row, not `updatedEntity`: that still holds the values
+    // as sent, the re-read holds what was stored.
     if (entity) {
       await this.recordUpdate(before, entity);
     }

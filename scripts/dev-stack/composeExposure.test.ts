@@ -237,6 +237,50 @@ test('rendered as the desktop app runs it, the api reads the app’s presence fi
   assert.ok(config.services.api.volumes?.some((volume) => volume.target === '/var/lib/ci-import'));
 });
 
+test('rendered as the desktop app runs it on Docker inside WSL2, every folder it mounts is the one the app wrote', (t) => {
+  if (!composeAvailable) {
+    t.skip('docker compose is not installed');
+
+    return;
+  }
+
+  // What stack_manager.rs's host_folder_env writes into `.env` on Windows when Docker Engine runs
+  // inside WSL2. That engine refuses a `C:\…` source. Compose turns `~/Downloads` and
+  // `./desktop-app` into one, so each folder the stack mounts must come from these values.
+  const folders = {
+    CI_IMPORT_WORK_DIR: '/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server/import-work',
+    CI_REPO_DIR: '/mnt/c/Users/me/Downloads',
+    CI_DESKTOP_APP_DIR: '/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server/compose/desktop-app',
+  };
+  const config = render(t, WINDOWS_DESKTOP_STACK, ['production'], {
+    CI_SERVER_IMAGE_TAG: '2026.10.2',
+    ...folders,
+  });
+
+  for (const service of ['api', 'worker']) {
+    assert.ok(
+      config.services[service].volumes?.some((volume) => volume.type === 'bind'),
+      `${service} mounts a folder`,
+    );
+  }
+
+  // Every service, so a folder a later change mounts into another one fails here too. Not
+  // powersync: its `./infrastructure/powersync` never reaches the engine, because the app scales it
+  // to 0 (UP_ARGS in stack_manager.rs).
+  for (const [service, { volumes }] of Object.entries(config.services)) {
+    if (service === 'powersync') {
+      continue;
+    }
+
+    for (const { source, target } of (volumes ?? []).filter((volume) => volume.type === 'bind')) {
+      assert.ok(
+        Object.values(folders).includes(source ?? ''),
+        `${service} mounts ${source} at ${target}, which the app did not write`,
+      );
+    }
+  }
+});
+
 test('rendered as the desktop app runs it on Windows, import unpacks on a Docker volume and the inbox stays a folder', (t) => {
   if (!composeAvailable) {
     t.skip('docker compose is not installed');

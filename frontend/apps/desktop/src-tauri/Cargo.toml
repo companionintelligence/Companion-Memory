@@ -45,6 +45,12 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # protocol.
 tiny_http = "0.12"
 
+# WebView2's own DownloadStarting event for Memory windows (main.rs,
+# catch_blank_window_downloads). The versions the Tauri runtime is built on.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
 # The window's content box (main.rs, hold_minimum_content_size). The same gtk the
 # Tauri runtime is built on.
 #

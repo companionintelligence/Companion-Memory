@@ -1,6 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 
-import { OWNED_TABLES, refuseForeignLinks } from './refuseForeignLinks';
+import {
+  type OwnedLink,
+  OWNED_TABLES,
+  RefusedLinksException,
+  refuseForeignLinks,
+  refuseForeignLinksByRow,
+} from './refuseForeignLinks';
 
 const OWNER = '00000000-0000-0000-0000-0000000000aa';
 const PLACE = '00000000-0000-0000-0000-0000000000b1';
@@ -152,5 +158,160 @@ describe('refuseForeignLinks', () => {
 
     expect(query).toHaveBeenCalledTimes(1);
     expect(query.mock.calls[0][1]).toEqual([OWNER, spellings]);
+  });
+});
+
+describe('refuseForeignLinksByRow', () => {
+  const ME = '00000000-0000-0000-0000-0000000000d1';
+  const GONE = '00000000-0000-0000-0000-0000000000d2';
+  const THEIRS = '00000000-0000-0000-0000-0000000000d3';
+
+  interface Row {
+    from?: string;
+    to?: string[];
+    file?: string;
+  }
+
+  const linksOf = (rows: readonly Row[]): OwnedLink[] => [
+    { field: 'from_entity_id', ...OWNED_TABLES.entities, ids: rows.map((row) => row.from) },
+    { field: 'to_entity_ids', ...OWNED_TABLES.entities, ids: rows.flatMap((row) => row.to ?? []) },
+    { field: 'external_id', ...OWNED_TABLES.files, ids: rows.map((row) => row.file), unknownIdsPass: true },
+  ];
+
+  /** The batch statement answers `batch`; the per-row statement, when asked, answers `byRow`. */
+  function manager(batch: unknown[], byRow: unknown[] = []) {
+    const query = jest.fn(async (sql: string, _params: unknown[]) =>
+      sql.includes('AS sent') ? byRow : batch,
+    );
+
+    return { manager: { query } as never, query };
+  }
+
+  it('takes a batch refuseForeignLinks takes, in the one statement it asks', async () => {
+    const { manager: m, query } = manager([]);
+
+    await refuseForeignLinksByRow(m, OWNER, [{ from: ME }, { to: [ME] }], linksOf, 'message');
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][1]).toEqual([OWNER, [ME], [ME]]);
+  });
+
+  it("names every refused row with the reason it would get alone, under the batch's own message", async () => {
+    const { manager: m, query } = manager(
+      [{ link: 0, id: GONE }],
+      [
+        { target: 0, sent: GONE, id: GONE },
+        { target: 0, sent: THEIRS.toUpperCase(), id: THEIRS },
+        { target: 1, sent: SCAN, id: SCAN },
+      ],
+    );
+
+    const refused = refuseForeignLinksByRow(
+      m,
+      OWNER,
+      [{ from: ME }, { from: GONE }, { to: [ME, THEIRS.toUpperCase()] }, { file: SCAN }, { file: PLACE }],
+      linksOf,
+      'message',
+    );
+
+    await expect(refused).rejects.toBeInstanceOf(RefusedLinksException);
+    await expect(refused).rejects.toBeInstanceOf(BadRequestException);
+    await expect(refused).rejects.toThrow(
+      `from_entity_id ${GONE} is not a row of ci.entities in this account, so the message was refused.`,
+    );
+
+    const { refusedRows } = (await refused.catch((err: unknown) => err)) as RefusedLinksException;
+
+    expect([...refusedRows]).toEqual([
+      [1, `from_entity_id ${GONE} is not a row of ci.entities in this account, so the message was refused.`],
+      [2, `to_entity_ids ${THEIRS} is not a row of ci.entities in this account, so the message was refused.`],
+      [3, `external_id ${SCAN} is not a row of ci.files in this account, so the message was refused.`],
+    ]);
+
+    // One lookup per table a link has to find its rows in: the sender and the recipients share one.
+    const [sql, params] = query.mock.calls[1];
+
+    expect(params).toEqual([OWNER, [ME, GONE, THEIRS.toUpperCase()], [SCAN, PLACE]]);
+    expect(sql).toContain('unnest($2::text[])');
+    expect(sql).toContain(
+      'NOT EXISTS (SELECT 1 FROM ci.entities WHERE entity_id = named.id::uuid AND owner_user_id = $1::uuid)',
+    );
+    expect(sql).toContain(
+      'EXISTS (SELECT 1 FROM ci.files WHERE id = named.id::uuid AND user_id IS DISTINCT FROM $1::uuid)',
+    );
+  });
+
+  it('refuses a row whose id is not a uuid in the words refuseForeignLinks uses and asks nothing for it', async () => {
+    const { manager: m, query } = manager([], []);
+
+    const refused = refuseForeignLinksByRow(
+      m,
+      OWNER,
+      [{ from: ME }, { to: ['not-an-id'] }],
+      linksOf,
+      'message',
+    );
+
+    await expect(refused).rejects.toThrow(
+      'to_entity_ids "not-an-id" is not a uuid, so the message was refused.',
+    );
+
+    const { refusedRows } = (await refused.catch((err: unknown) => err)) as RefusedLinksException;
+
+    expect([...refusedRows]).toEqual([
+      [1, 'to_entity_ids "not-an-id" is not a uuid, so the message was refused.'],
+    ]);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][1]).toEqual([OWNER, [ME]]);
+  });
+
+  it('passes a database error through as it came', async () => {
+    const down = new Error('connection terminated');
+    const query = jest.fn(async () => {
+      throw down;
+    });
+
+    await expect(
+      refuseForeignLinksByRow({ query } as never, OWNER, [{ from: ME }], linksOf, 'message'),
+    ).rejects.toBe(down);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('names a batch of one by the reason it was refused for, with no second statement', async () => {
+    const { manager: m, query } = manager([{ link: 0, id: GONE }]);
+
+    const refused = refuseForeignLinksByRow(m, OWNER, [{ from: GONE }], linksOf, 'message');
+    const reason = `from_entity_id ${GONE} is not a row of ci.entities in this account, so the message was refused.`;
+
+    await expect(refused).rejects.toThrow(reason);
+
+    const { refusedRows } = (await refused.catch((err: unknown) => err)) as RefusedLinksException;
+
+    expect([...refusedRows]).toEqual([[0, reason]]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the refusal when the statement that names the rows fails', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('AS sent')) {
+        throw new Error('canceling statement due to statement timeout');
+      }
+
+      return [{ link: 0, id: GONE }];
+    });
+
+    const refused = refuseForeignLinksByRow(
+      { query } as never,
+      OWNER,
+      [{ from: ME }, { from: GONE }],
+      linksOf,
+      'message',
+    );
+
+    await expect(refused).rejects.toBeInstanceOf(BadRequestException);
+    await expect(refused).rejects.not.toBeInstanceOf(RefusedLinksException);
+    await expect(refused).rejects.toThrow(
+      `from_entity_id ${GONE} is not a row of ci.entities in this account, so the message was refused.`,
+    );
   });
 });

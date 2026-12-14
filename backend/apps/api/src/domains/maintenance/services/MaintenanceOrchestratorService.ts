@@ -73,6 +73,7 @@ export const ORCHESTRATE_STAGES = [
   'reverse_object',
   'estimate_locations',
   'media_dimensions',
+  'promote_observation',
   'search_index',
   'backfill_summaries',
 ] as const;
@@ -409,6 +410,9 @@ export class MaintenanceOrchestratorService {
       case 'media_dimensions':
         return this.runMediaDimensionsLeg(userId, options.mediaDimensions ?? {});
 
+      case 'promote_observation':
+        return this.runPromoteObservationLeg(userId);
+
       case 'search_index':
         return this.runSearchIndexLeg(userId, body, progress);
 
@@ -511,6 +515,37 @@ export class MaintenanceOrchestratorService {
     return {
       jobId: jobIds[0] ?? null,
       estimatedEventCount: maxIds,
+      status: jobIds.length > 0 ? 'enqueued' : 'noop',
+    };
+  }
+
+  /**
+   * Enqueue a pipeline sweep of `promote.observation` for this user, so Companion
+   * Scan's captures (their objects and Tags) become sightings now, not at the
+   * nightly run. The sweep reads the stage's ledger, so only scans that are due
+   * are touched, the same as the nightly sweep. Returns when the job is queued.
+   */
+  private async runPromoteObservationLeg(
+    userId: string,
+  ): Promise<{ jobId: string | null; status: 'enqueued' | 'noop' }> {
+    const jobIds = await this.signallingEventService.send(
+      PipelineSweepEvent,
+      {
+        stage: 'promote.observation',
+        userId,
+        entityType: 'event',
+        cursor: null,
+        sliceSize: 200,
+        hop: 0,
+        dispatched: 0,
+        maxIds: null,
+      },
+      // The queue promote.observation runs on (PIPELINE_QUEUES.INDEX).
+      { queue: 'pipeline-index', priority: BACKFILL_JOB_PRIORITY },
+    );
+
+    return {
+      jobId: jobIds[0] ?? null,
       status: jobIds.length > 0 ? 'enqueued' : 'noop',
     };
   }

@@ -2,6 +2,7 @@ import { ConflictException } from '@nestjs/common';
 
 import { EventEntity } from '@ci/domains/memory';
 import { GeocodeBatchRequestEvent } from '@ci/domains/memory/events';
+import { PipelineSweepEvent } from '@ci/domains/pipeline/events';
 import { IndexSkipEntity } from '@ci/domains/search-ingress';
 
 jest.mock('./HealSelfCollationService', () => ({
@@ -494,6 +495,35 @@ describe('MaintenanceOrchestratorService', () => {
         result: { jobId: 'job-1', estimatedEventCount: 40, status: 'enqueued' },
       },
     ]);
+  });
+
+  it('promote_observation enqueues one promote.observation sweep for the caller, on the index queue', async () => {
+    const { service, send } = makeService();
+
+    const summary = await service.orchestrate(USER_ID, { stages: ['promote_observation'] });
+
+    expect(send).toHaveBeenCalledWith(
+      PipelineSweepEvent,
+      expect.objectContaining({ stage: 'promote.observation', userId: USER_ID, entityType: 'event', hop: 0 }),
+      { queue: 'pipeline-index', priority: expect.anything() },
+    );
+    expect(summary.legs).toMatchObject([
+      { leg: 'promote_observation', ok: true, result: { jobId: 'job-1', status: 'enqueued' } },
+    ]);
+  });
+
+  it('promote_observation reports a noop when no job was queued, and runs after media_dimensions and before search_index', async () => {
+    const { service, send } = makeService();
+    send.mockResolvedValueOnce([]);
+
+    const summary = await service.orchestrate(USER_ID, { stages: ['search_index', 'promote_observation'] });
+
+    expect(summary.legs).toMatchObject([
+      { leg: 'promote_observation', ok: true, result: { jobId: null, status: 'noop' } },
+      { leg: 'search_index' },
+    ]);
+    expect(ORCHESTRATE_STAGES.indexOf('promote_observation')).toBeGreaterThan(ORCHESTRATE_STAGES.indexOf('media_dimensions'));
+    expect(ORCHESTRATE_STAGES.indexOf('promote_observation')).toBeLessThan(ORCHESTRATE_STAGES.indexOf('search_index'));
   });
 
   it('reverse_geocode does not count estimated coordinates, which the listener refuses to name', async () => {

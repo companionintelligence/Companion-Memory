@@ -22,7 +22,7 @@
 ### [INSTALL FROM STORE](https://hub.ci.computer/store?category=companion-intelligence)
 
 
-Companion Memory uses the [PolyForm Noncommercial License 1.0.0](LICENSE.md). For common questions, see the [License FAQ](docs/License-FAQ.md).
+This repository is public. Companion Memory uses the [PolyForm Noncommercial License 1.0.0](LICENSE.md) (SPDX identifier `PolyForm-Noncommercial-1.0.0`). For common questions, see the [License FAQ](docs/License-FAQ.md).
 
 Required Notice: Copyright LifeScope INC, DBA Companion Intelligence (https://ci.computer)
 

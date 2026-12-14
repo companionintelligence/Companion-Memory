@@ -333,6 +333,19 @@ function ChatPageContent() {
     [awaitTitle, refetchThreads],
   );
 
+  // A new chat whose first reply is stopped is still named, by the same background job, once the stopped turn ends.
+  // A reply stopped before any of its text arrived never reaches `handleResponseFinished`, so Stop waits for the
+  // title itself.
+  const handleStop = useCallback(() => {
+    const threadId = resolvedThreadId.current;
+
+    stopChatRequest();
+
+    if (threadId) {
+      awaitTitle(threadId);
+    }
+  }, [awaitTitle, stopChatRequest]);
+
   /**
    * Tapping a starter ask has to *send* it, not just prefill the composer. The
    * composer's own submit path lives inside `Chat` and is not reachable from
@@ -526,7 +539,7 @@ function ChatPageContent() {
             emptyState={emptyState}
             readable={isDispatch ? undefined : (stream ?? undefined)}
             onSubmit={handleSubmit}
-            onStop={stopChatRequest}
+            onStop={handleStop}
             autoFocus={true}
             onResponseFinished={handleResponseFinished}
             onStreamError={detachChatStream}

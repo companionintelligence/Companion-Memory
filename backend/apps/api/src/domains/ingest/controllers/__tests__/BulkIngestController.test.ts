@@ -5,6 +5,7 @@ import type { Request } from 'express';
 import type { DataSource } from 'typeorm';
 
 import type { RequestContext } from '@ci/common/context';
+import { RefusedLinksException } from '@ci/common/persistence';
 import { ValidationPipe } from '@ci/common/pipes';
 import type { BrowserActivityService } from '@ci/domains/browser-activity';
 import type {
@@ -121,6 +122,7 @@ function makeController(opts: { captureInserted?: boolean[]; noteConflicts?: str
   // has something to stamp; observations report a write RESULT rather than an
   // array, which is the one shape difference among the bulk services.
   const receiptService = {
+    refuseForeignLineLinks: jest.fn(async () => undefined),
     createMany: jest.fn(async (_context: unknown, data: Array<Record<string, unknown>>) =>
       data.map((dto, i) => ({
         id: `receipt-${i}`,
@@ -657,6 +659,197 @@ describe('BulkIngestController', () => {
       await expect(controller.ingest(ctx, { events: [ev('a')] })).rejects.toThrow(
         'The database refused this batch (SQLSTATE 40P01).',
       );
+    });
+  });
+
+  describe("a record whose link is not one of the caller's rows", () => {
+    const theirs =
+      'from_entity_id 0193f0aa-0000-7000-8000-000000000001 is not a row of ci.entities in this account, so the message was refused.';
+
+    /** The service refuses the call that carries a refused record and writes the rest when asked again. */
+    function refusingCommunications(refusedRows: Map<number, string>) {
+      const made = makeController({ captureInserted: [true, true, true] });
+      const createMany = made.communicationService.createMany as jest.Mock;
+      const echo = createMany.getMockImplementation();
+      createMany.mockImplementationOnce(async () => {
+        throw new RefusedLinksException(theirs, refusedRows);
+      });
+      createMany.mockImplementation(echo);
+
+      return made;
+    }
+
+    const deletes = (dataSource: DataSource) =>
+      (dataSource.query as jest.Mock).mock.calls
+        .filter(([sql]) => /DELETE FROM ci\.capture_events/.test(sql))
+        .map(([, params]) => params[0]);
+
+    it('sets the refused record aside, writes the rest and drops only its capture', async () => {
+      const { controller, communicationService, dataSource } = refusingCommunications(new Map([[1, theirs]]));
+
+      const res = await controller.ingestCommunications(ctx, jsonReq(), {
+        records: [communicationRecord('a'), communicationRecord('b'), communicationRecord('c')],
+      });
+
+      expect(res).toEqual({ ingested: 2, duplicate: 0, rejected: [{ index: 1, reason: theirs }] });
+      const calls = (communicationService.createMany as jest.Mock).mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[1][1].map((dto: { source_id: string }) => dto.source_id)).toEqual(['a', 'c']);
+      expect(deletes(dataSource)).toEqual([['cap-1']]);
+    });
+
+    it('rejects every record of a batch it refuses whole, with no second call', async () => {
+      const { controller, communicationService, dataSource } = refusingCommunications(
+        new Map([
+          [0, theirs],
+          [
+            1,
+            'to_entity_ids 0193f0aa-0000-7000-8000-000000000002 is not a row of ci.entities in this account, so the message was refused.',
+          ],
+        ]),
+      );
+
+      const res = await controller.ingestCommunications(ctx, jsonReq(), {
+        records: [communicationRecord('a'), communicationRecord('b')],
+      });
+
+      expect(res.ingested).toBe(0);
+      expect(res.rejected).toEqual([
+        expect.objectContaining({ index: 0 }),
+        expect.objectContaining({ index: 1 }),
+      ]);
+      expect(communicationService.createMany).toHaveBeenCalledTimes(1);
+      expect(deletes(dataSource)).toEqual([['cap-0', 'cap-1']]);
+    });
+
+    it('keeps the reason of a refused record when the rest of the batch then fails', async () => {
+      const { controller, communicationService } = refusingCommunications(new Map([[0, theirs]]));
+      (communicationService.createMany as jest.Mock).mockImplementation(async () => {
+        throw new Error('boom');
+      });
+
+      const res = await controller.ingestCommunications(ctx, jsonReq(), {
+        records: [communicationRecord('a'), communicationRecord('b')],
+      });
+
+      expect(res).toEqual({
+        ingested: 0,
+        duplicate: 0,
+        rejected: [
+          { index: 0, reason: theirs },
+          { index: 1, reason: 'boom' },
+        ],
+      });
+    });
+
+    it('keeps the reason of a refused line when the rest of its NDJSON batch then fails', async () => {
+      const { controller, communicationService } = refusingCommunications(new Map([[0, theirs]]));
+      (communicationService.createMany as jest.Mock).mockImplementation(async () => {
+        throw new Error('boom');
+      });
+      const body = ['a', 'b'].map((id) => JSON.stringify(communicationRecord(id))).join('\n');
+
+      const res = await controller.ingestCommunications(ctx, ndjsonReq(body));
+
+      expect(res).toEqual({
+        ingested: 0,
+        duplicate: 0,
+        rejected: [
+          { line: 1, reason: theirs },
+          { line: 2, reason: 'batch failed: boom' },
+        ],
+      });
+    });
+
+    it('fails the whole batch, as before, for a plain refusal that names no row', async () => {
+      const { controller, communicationService } = makeController();
+      (communicationService.createMany as jest.Mock).mockImplementation(async () => {
+        throw new BadRequestException(theirs);
+      });
+
+      const res = await controller.ingestCommunications(ctx, jsonReq(), {
+        records: [communicationRecord('a'), communicationRecord('b')],
+      });
+
+      expect(res.rejected).toEqual([
+        { index: 0, reason: theirs },
+        { index: 1, reason: theirs },
+      ]);
+      expect(communicationService.createMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects the refused record by its line on the NDJSON path', async () => {
+      const { controller } = refusingCommunications(new Map([[1, theirs]]));
+      const body = ['a', 'b', 'c'].map((id) => JSON.stringify(communicationRecord(id))).join('\n');
+
+      const res = await controller.ingestCommunications(ctx, ndjsonReq(body));
+
+      expect(res).toEqual({ ingested: 2, duplicate: 0, rejected: [{ line: 2, reason: theirs }] });
+    });
+
+    it('sets a receipt aside for its lines before any header is written', async () => {
+      const { controller, receiptService } = makeController();
+      const lines =
+        'line_items.product_id 0193f0aa-0000-7000-8000-000000000003 is not a row of ci.product_models in this account, so the receipt was refused.';
+      (receiptService.refuseForeignLineLinks as jest.Mock).mockImplementationOnce(async () => {
+        throw new RefusedLinksException(lines, new Map([[0, lines]]));
+      });
+      const receipt = (id: string, productId?: string) => ({
+        merchant_name: 'Shop',
+        source_type: 'receipt',
+        source_system: 'shop',
+        source_id: id,
+        line_items: [{ line_number: 1, description: 'Kettle', product_id: productId }],
+      });
+
+      const res = await controller.ingestReceipts(ctx, jsonReq(), {
+        records: [receipt('r1', '0193f0aa-0000-7000-8000-000000000003'), receipt('r2')],
+      });
+
+      expect(res).toEqual({ ingested: 1, duplicate: 0, rejected: [{ index: 0, reason: lines }] });
+      expect((receiptService.refuseForeignLineLinks as jest.Mock).mock.calls[0][1]).toEqual([
+        [{ productId: '0193f0aa-0000-7000-8000-000000000003' }],
+        [{ productId: undefined }],
+      ]);
+      expect(receiptService.createMany).toHaveBeenCalledTimes(1);
+      expect((receiptService.createMany as jest.Mock).mock.calls[0][1]).toHaveLength(1);
+    });
+
+    it('keeps the reason of a refused line when the link step then fails', async () => {
+      const { controller, receiptService, dataSource } = makeController();
+      const product = '0193f0aa-0000-7000-8000-000000000003';
+      const lines = `line_items.product_id ${product} is not a row of ci.product_models in this account, so the receipt was refused.`;
+      (receiptService.refuseForeignLineLinks as jest.Mock).mockImplementationOnce(async () => {
+        throw new RefusedLinksException(lines, new Map([[0, lines]]));
+      });
+      const query = dataSource.query as jest.Mock;
+      const fallback = query.getMockImplementation()!;
+      query.mockImplementation(async (sql: string, params?: unknown[]) => {
+        if (/^\s*UPDATE ci\.capture_events/.test(sql)) {
+          throw new Error('link failed');
+        }
+
+        return fallback(sql, params);
+      });
+      const receipt = (id: string, productId?: string) => ({
+        merchant_name: 'Shop',
+        source_type: 'receipt',
+        source_system: 'shop',
+        source_id: id,
+        line_items: [{ line_number: 1, description: 'Kettle', product_id: productId }],
+      });
+      const body = [receipt('r1', product), receipt('r2')].map((record) => JSON.stringify(record)).join('\n');
+
+      const res = await controller.ingestReceipts(ctx, ndjsonReq(body));
+
+      expect(res).toEqual({
+        ingested: 0,
+        duplicate: 0,
+        rejected: [
+          { line: 1, reason: lines },
+          { line: 2, reason: 'batch failed: link failed' },
+        ],
+      });
     });
   });
 

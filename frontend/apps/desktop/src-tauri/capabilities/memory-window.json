@@ -1,0 +1,21 @@
+{
+  "identifier": "memory-window",
+  "description": "Grants a Memory window (memory-1, memory-2 and on, built by open_memory_window in src/main.rs for one of Memory's own pages that asked for a new window) part of what the main window's page gets, for the same origins. It gets the device key commands of remote-device-key.json: a Companion account sign-in lives in the keychain rather than a cookie, so without them the window would show the sign-in page. It gets open_external_url_command from oidc-remote-deep-link.json so an outside link the page opens through it still reaches the browser. It is deliberately NOT granted take_pending_deep_link_command. Deep links are dispatched to the main window only. The pending slot keeps a link after it was dispatched, so a Memory window would take a link the main window already handled (a companion://widget/ link would move the new window off the page it was opened for). Settings > App updates and Settings > Model (remote-desktop-update.json, remote-recommended-model.json) stay with the main window; in a Memory window those reads are refused and App updates says updates aren't available there. No other capability names these windows, so neither the bootstrap page's commands (default.json) nor the opener plugin reach them. src/main.rs's a_memory_window_reaches_no_more_than_the_main_windows_page test holds all of this to the other capability files.",
+  "windows": [
+    "memory-*"
+  ],
+  "local": false,
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:8642",
+      "http://localhost:8642"
+    ]
+  },
+  "permissions": [
+    "allow-open-external-url-command",
+    "ci-auth:allow-secure-set",
+    "ci-auth:allow-secure-remove",
+    "allow-device-secure-get-command",
+    "allow-device-access-token-command"
+  ]
+}

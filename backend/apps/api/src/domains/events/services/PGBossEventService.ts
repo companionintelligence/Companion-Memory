@@ -1945,11 +1945,18 @@ export class PGBossEventService
 
   /**
    * Run one job's listener inside its `JobDelivery`, so a listener that
-   * holds leases of its own can tell a redelivery from a first run.
+   * holds leases of its own can tell a redelivery from a first run, and one
+   * that is about to fail can tell whether the queue will run it again.
    */
   private executeJob(queue: string, job: JobWithMetadata<EventData>): Promise<'completed' | 'deferred'> {
-    return runInJobDelivery({ jobId: job.id, queue, retryCount: job.retryCount ?? 0 }, () =>
-      this.emitToListener(queue, job),
+    return runInJobDelivery(
+      {
+        jobId: job.id,
+        queue,
+        retryCount: job.retryCount ?? 0,
+        ...(job.retryLimit != null && { retryLimit: job.retryLimit }),
+      },
+      () => this.emitToListener(queue, job),
     );
   }
 

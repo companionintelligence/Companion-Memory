@@ -10,9 +10,13 @@ import {
   PROMOTE_OBSERVATION_SOURCE,
   PROMOTE_OBSERVATION_STAGE_ID,
   PROMOTE_OBSERVATION_VERSION,
+  canonicalJson,
+  extractMeshObjects,
   extractScanLocation,
   extractScanObjects,
+  meshLabelSource,
   promoteObservationStageVersion,
+  revisionOwnership,
   type ScanRow,
 } from '../promote/ObservationPromoteStage';
 
@@ -129,15 +133,164 @@ function recordedObjects(name: CompanionScanCaptureName): Array<Record<string, u
   return companionScanCaptureEvent(name).payload.objects as Array<Record<string, unknown>>;
 }
 
+/** The Tags (`mesh_objects`) exactly as a recorded push sent them. */
+function recordedMeshObjects(name: CompanionScanCaptureName): Array<Record<string, unknown>> {
+  return (companionScanCaptureEvent(name).payload.mesh_objects ?? []) as Array<Record<string, unknown>>;
+}
+
+/* ===================================================================== *
+ * Tags: `mesh_objects`, as Companion Scan's `meshObjectWire` writes them
+ * ===================================================================== */
+
+/** The keys a fact carries in a Tag, in Memory's names (`factsToMemoryProperties`). */
+const MESH_FACT_WIRE_KEYS = [
+  'name',
+  'category',
+  'subcategory',
+  'brand',
+  'model',
+  'condition',
+  'colors',
+  'color_hex',
+  'materials',
+  'composition',
+  'length_mm',
+  'width_mm',
+  'height_mm',
+  'mass_g',
+  'volume_ml',
+  'current_value',
+  'currency',
+];
+
+/** The `mesh_object_frame` block `memory_push.ts` writes beside the Tags. */
+const MESH_FRAME = {
+  source: 'capture sidecar <base>.json (detections resolved to world space during the walkthrough)',
+  frame: 'scan_world',
+  units: 'm',
+  has_extents: false,
+  calibration_method: null,
+  calibration_status: null,
+};
+
+/**
+ * Every entry shape `meshObjectWire` can write: a Tag with its facts, their
+ * sources, its label source and origin, and one with a measured box. Hand-written
+ * from that function. The recorded fixtures predate `mesh_objects`, so none of
+ * them carries one.
+ */
+const MESH_PUSH_ENTRIES: Array<Record<string, unknown>> = [
+  {
+    label: 'sofa',
+    world_pos: { x: 2.0, y: 0.4, z: -1.5 },
+    confidence: 0.91,
+    object_id: 'sofa_001',
+    description: 'grey three-seater',
+    name: 'three-seater sofa',
+    category: 'furniture',
+    subcategory: 'sofa',
+    brand: 'Example',
+    model: 'Nordic 3',
+    condition: 'good',
+    colors: ['grey'],
+    color_hex: '#808080',
+    materials: ['fabric'],
+    composition: { fabric: 100 },
+    length_mm: 2100,
+    width_mm: 900,
+    height_mm: 800,
+    mass_g: 40000,
+    volume_ml: 1000000,
+    current_value: 500,
+    currency: 'GBP',
+    facts_source: { name: 'user', length_mm: 'measured', category: 'vision' },
+    label_source: 'user',
+    origin: 'capture',
+    extent_m: { x: 2.1, y: 0.8, z: 0.9 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+  },
+  {
+    label: 'lamp',
+    world_pos: { x: 0.5, y: 1.1, z: -1.75 },
+    confidence: 0.6,
+    object_id: 'lamp_001',
+    label_source: 'scene',
+    origin: 'capture',
+  },
+];
+
+/** A Tag as `memory_push.ts` writes a plain one: a label, a world position, a score and an object_id. */
+function tag(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    label: 'chair',
+    world_pos: { x: 1.25, y: 0.45, z: -2.5 },
+    confidence: 0.82,
+    object_id: 'chair_001',
+    label_source: 'vision',
+    origin: 'capture',
+    ...overrides,
+  };
+}
+
+/**
+ * A capture.scan row with Tags and no splat detections: the shape that was skipped
+ * as `no_detected_objects` before v3.
+ */
+function tagRow(
+  tags: Array<Record<string, unknown>>,
+  overrides: Partial<ScanRow> = {},
+  metadata: Record<string, unknown> = {},
+): ScanRow {
+  return {
+    id: EVENT,
+    start_time: new Date('2026-12-10T09:00:00.000Z'),
+    source_system: 'companion-scan',
+    location_entity_id: null,
+    lat: null,
+    lng: null,
+    metadata: {
+      kind: 'capture.scan',
+      scan_id: 'scan-7',
+      session_id: 'session-2',
+      mesh_objects: tags,
+      mesh_object_frame: MESH_FRAME,
+      ...metadata,
+    },
+    ...overrides,
+  };
+}
+
+/** A `capture.scan` event of the same scan that is an edited re-push. */
+const EVENT_NEWER = '00000000-0000-4000-8000-0000000000e2';
+
+/** What the two revision-aware reads answer. Empty unless a test says the scan has revisions. */
+interface RevisionFixtures {
+  siblings?: Array<{ id: string; has_objects: boolean; has_mesh: boolean }>;
+  printed?: Array<{ source_id: string; fingerprint: string | null }>;
+}
+
 interface Harness {
   stage: ObservationPromoteStage;
   createMany: jest.Mock;
   placesNear: jest.Mock;
   query: jest.Mock;
+  retireMeshSightings: jest.Mock;
 }
 
-function makeStage(rows: ScanRow[] = [scanRow()]): Harness {
-  const query = jest.fn(async () => rows);
+function makeStage(rows: ScanRow[] = [scanRow()], fixtures: RevisionFixtures = {}): Harness {
+  // The two reads the stage makes besides the row load are answered by their
+  // comment markers. The row load answers everything else.
+  const query = jest.fn(async (sql: string) => {
+    if (sql.includes('-- revision siblings')) {
+      return fixtures.siblings ?? [];
+    }
+
+    if (sql.includes('-- promoted mesh prints')) {
+      return fixtures.printed ?? [];
+    }
+
+    return rows;
+  });
 
   const createMany = jest.fn(async (_ctx: unknown, dtos: unknown[]) => ({
     written: dtos.map((_dto, index) => ({ id: `obs-${index}` })),
@@ -148,19 +301,21 @@ function makeStage(rows: ScanRow[] = [scanRow()]): Harness {
 
   const placesNear = jest.fn(async () => []);
 
+  const retireMeshSightings = jest.fn(async () => 0);
+
   const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
   const stage = new ObservationPromoteStage(
     { query } as unknown as DataSource,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    { createMany } as any,
+    { createMany, retireMeshSightings } as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     { placesNear } as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     logger as any,
   );
 
-  return { stage, createMany, placesNear, query };
+  return { stage, createMany, placesNear, query, retireMeshSightings };
 }
 
 function ctx() {
@@ -192,8 +347,8 @@ describe('promote.observation — declaration', () => {
 
   it('agrees with the central version declaration', () => {
     expect(promoteObservationStageVersion()).toBe(PROMOTE_OBSERVATION_VERSION);
-    // 2 = each sighting keeps its object's oriented box.
-    expect(PROMOTE_OBSERVATION_VERSION).toBe(2);
+    // 3 = the Tags (`mesh_objects`) are promoted too.
+    expect(PROMOTE_OBSERVATION_VERSION).toBe(3);
   });
 
   it('reports its id, version and queue', () => {
@@ -392,6 +547,30 @@ describe('extractScanObjects — the oriented box in the recorded push', () => {
         expect(['label', ...BOX_KEYS, ...notReadYet]).toContain(key);
       }
     }
+
+    // The same, for the `mesh_objects` entries v3 reads. Each key is read into
+    // the sighting, or it is a fact Memory names and the sighting carries under
+    // `metadata.facts`. `world_pos` is the position; `extent_m` and `rotation`
+    // are the measured box. Nothing else is in the entry.
+    const meshRead = [
+      'label',
+      'world_pos',
+      'confidence',
+      'object_id',
+      'description',
+      'facts_source',
+      'label_source',
+      'origin',
+      'extent_m',
+      'rotation',
+      ...MESH_FACT_WIRE_KEYS,
+    ];
+
+    for (const sent of [...MESH_PUSH_ENTRIES, ...recordedMeshObjects('oriented-boxes')]) {
+      for (const key of Object.keys(sent)) {
+        expect(meshRead).toContain(key);
+      }
+    }
   });
 
   it('keys every object exactly as it was keyed before the box arrived', () => {
@@ -579,14 +758,17 @@ describe('ObservationPromoteStage.run — one sighting per detected object', () 
 
     const results = await stage.run(ctx(), [EVENT]);
 
+    // Two objects, and the two Tags the same push carries.
     expect(results.get(EVENT)).toEqual(
       expect.objectContaining({
         outcome: 'done',
-        detail: expect.objectContaining({ detected: 2, recorded: 2 }),
+        detail: expect.objectContaining({ detected: 4, recorded: 4, meshObjects: 2 }),
       }),
     );
 
-    const dtos = createMany.mock.calls[0][1] as Array<Record<string, unknown>>;
+    // The object sightings only: the Tags carry their own attributes, asserted below.
+    const all = createMany.mock.calls[0][1] as Array<Record<string, unknown>>;
+    const dtos = all.filter((dto) => (dto.metadata as Record<string, unknown>).source !== 'mesh_objects');
     const objects = extractScanObjects(recordedScanRow('oriented-boxes'));
 
     expect(dtos.map((dto) => dto.attributes)).toEqual(
@@ -848,5 +1030,425 @@ describe('ObservationPromoteStage.run — verdicts', () => {
 
     expect(query.mock.calls[0][0]).toContain('AND e.user_id = $2::uuid');
     expect(query.mock.calls[0][1]).toEqual([[EVENT], USER]);
+  });
+});
+
+/* ===================================================================== *
+ * v3 — `metadata.mesh_objects`, the Tags
+ * ===================================================================== */
+
+describe('promote.observation v3 — the version', () => {
+  it('is version 3, the version that reads mesh_objects', () => {
+    expect(PROMOTE_OBSERVATION_VERSION).toBe(3);
+  });
+});
+
+describe('extractMeshObjects — the Tags, as Companion Scan records them', () => {
+  it('maps a Tag to its label, its scan-world position in the frame the push names, and its score', () => {
+    const [object] = extractMeshObjects(tagRow([tag()]));
+
+    expect(object).toEqual(
+      expect.objectContaining({
+        label: 'chair',
+        position: { x: 1.25, y: 0.45, z: -2.5 },
+        frame: 'scan_world',
+        units: 'm',
+        confidence: 0.82,
+        objectId: 'chair_001',
+        origin: 'capture',
+      }),
+    );
+  });
+
+  it('never calls a scan-world position scan-local, and takes its frame from mesh_object_frame', () => {
+    const [object] = extractMeshObjects(tagRow([tag()]));
+
+    expect(object.frame).toBe('scan_world');
+    expect(object.frame).not.toBe('scan_local');
+  });
+
+  it("keys a Tag on its scan and its object_id, so another scan's chair_001 is another object", () => {
+    const [here] = extractMeshObjects(tagRow([tag()]));
+    const [there] = extractMeshObjects(tagRow([tag()], {}, { scan_id: 'scan-8' }));
+
+    expect(here.objectKey).toBe('mesh:scan-7:chair_001');
+    expect(there.objectKey).toBe('mesh:scan-8:chair_001');
+  });
+
+  it('falls back to a content key when the push sends no object_id, and that key is stable', () => {
+    const [object] = extractMeshObjects(tagRow([tag({ object_id: undefined })]));
+    const [again] = extractMeshObjects(tagRow([tag({ object_id: undefined })]));
+
+    expect(object.objectKey).toMatch(/^mesh:scan-7:[0-9a-f]{16}$/);
+    expect(again.objectKey).toBe(object.objectKey);
+  });
+
+  it('maps label_source: user stays user, and vision and scene name no admitted labeller, so NULL', () => {
+    expect(meshLabelSource('user')).toBe('user');
+    expect(meshLabelSource('vision')).toBeNull();
+    expect(meshLabelSource('scene')).toBeNull();
+    expect(meshLabelSource(undefined)).toBeNull();
+  });
+
+  it('keeps the wire label_source verbatim, so vision and scene stay distinguishable', () => {
+    const [scene] = extractMeshObjects(tagRow([tag({ label_source: 'scene' })]));
+
+    expect(scene.labelSource).toBeNull();
+    expect(scene.labelSourceWire).toBe('scene');
+  });
+
+  it("reads the facts under Memory's names, and keeps only the ones the push sent", () => {
+    const [object] = extractMeshObjects(
+      tagRow([
+        tag({ name: 'desk chair', color_hex: '#333333', length_mm: 600, facts_source: { name: 'user', length_mm: 'measured' } }),
+      ]),
+    );
+
+    expect(object.facts).toEqual({ name: 'desk chair', color_hex: '#333333', length_mm: 600 });
+    expect(object.factsSource).toEqual({ name: 'user', length_mm: 'measured' });
+  });
+
+  it('reads every fact key a full Tag carries, and every key the push can send on one', () => {
+    const [sofa] = extractMeshObjects(tagRow([MESH_PUSH_ENTRIES[0]]));
+
+    expect(Object.keys(sofa.facts ?? {}).sort()).toEqual([...MESH_FACT_WIRE_KEYS].sort());
+    expect(sofa.description).toBe('grey three-seater');
+    expect(sofa.labelSource).toBe('user');
+    expect(sofa.confidence).toBe(0.91);
+  });
+
+  it('keeps a box only when the AR runtime measured one, and frames it as the push did', () => {
+    expect(extractMeshObjects(tagRow([tag()]))[0].box).toBeNull();
+
+    const [measured] = extractMeshObjects(
+      tagRow([tag({ extent_m: { x: 0.6, y: 0.9, z: 0.6 }, rotation: { x: 0, y: 0, z: 0, w: 1 } })]),
+    );
+
+    expect(measured.box).toEqual({
+      frame: 'scan_world',
+      calibrated: null,
+      world_frame_aligned: null,
+      position: { x: 1.25, y: 0.45, z: -2.5 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      extent_m: { x: 0.6, y: 0.9, z: 0.6 },
+    });
+  });
+
+  it('drops a Tag with no label, and a label that is only spaces', () => {
+    expect(extractMeshObjects(tagRow([tag({ label: '' }), tag({ label: '   ' }), tag()]))).toHaveLength(1);
+  });
+
+  it('fingerprints a Tag by everything it carries, in whatever order its keys arrived', () => {
+    const [a] = extractMeshObjects(tagRow([{ label: 'chair', world_pos: { x: 1, y: 0, z: 0 }, origin: 'capture' }]));
+    const [b] = extractMeshObjects(tagRow([{ origin: 'capture', world_pos: { z: 0, y: 0, x: 1 }, label: 'chair' }]));
+    const [c] = extractMeshObjects(tagRow([{ label: 'chair', world_pos: { x: 1, y: 0, z: 0 }, origin: 'user' }]));
+
+    expect(a.fingerprint).toBe(b.fingerprint);
+    expect(a.fingerprint).not.toBe(c.fingerprint);
+  });
+});
+
+describe('ObservationPromoteStage.run — removed Tags', () => {
+  it("retires the scan's Tag sightings when its latest revision carries an empty mesh_objects", async () => {
+    const { stage, createMany, retireMeshSightings } = makeStage([tagRow([])]);
+    retireMeshSightings.mockResolvedValueOnce(2);
+
+    const results = await stage.run(ctx(), [EVENT]);
+
+    expect(results.get(EVENT)).toEqual(
+      expect.objectContaining({
+        outcome: 'done',
+        detail: expect.objectContaining({ retired: 2, recorded: 0 }),
+      }),
+    );
+    expect(retireMeshSightings).toHaveBeenCalledWith(ctx(), {
+      sourceSystem: 'companion-scan',
+      sourceType: 'promote.observation',
+      keyPrefix: 'mesh:scan-7:',
+      keep: [],
+    });
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Tags the latest revision still has, and retires the rest', async () => {
+    const { stage, createMany, retireMeshSightings } = makeStage([tagRow([tag()])]);
+
+    await stage.run(ctx(), [EVENT]);
+
+    expect(retireMeshSightings).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ keep: ['mesh:scan-7:chair_001'] }),
+    );
+    expect(createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('retires nothing when a newer revision of the scan owns the Tags', async () => {
+    const { stage, retireMeshSightings } = makeStage([tagRow([])], {
+      siblings: [
+        { id: EVENT, has_objects: false, has_mesh: true },
+        { id: EVENT_NEWER, has_objects: false, has_mesh: true },
+      ],
+    });
+
+    const results = await stage.run(ctx(), [EVENT]);
+
+    expect(retireMeshSightings).not.toHaveBeenCalled();
+    expect(results.get(EVENT)).toEqual(expect.objectContaining({ outcome: 'skipped' }));
+  });
+
+  it('reads no ownership and retires nothing from a revision with no mesh_objects array', async () => {
+    const { stage, query, retireMeshSightings } = makeStage([
+      scanRow({ metadata: { kind: 'capture.scan', scan_id: 'scan-7' } }),
+    ]);
+
+    await stage.run(ctx(), [EVENT]);
+
+    expect(retireMeshSightings).not.toHaveBeenCalled();
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('-- revision siblings'))).toBe(false);
+  });
+});
+
+describe('canonicalJson', () => {
+  it('prints the same object the same way whatever order its keys were listed in', () => {
+    expect(canonicalJson({ b: 1, a: { d: [2, { y: 1, x: 2 }], c: null } })).toBe(
+      canonicalJson({ a: { c: null, d: [2, { x: 2, y: 1 }] }, b: 1 }),
+    );
+  });
+
+  it('leaves out undefined keys, as JSON does', () => {
+    expect(canonicalJson({ a: 1, b: undefined })).toBe(canonicalJson({ a: 1 }));
+  });
+});
+
+describe('revisionOwnership — which revision of a scan writes what', () => {
+  it('a scan with one event owns everything it carries', () => {
+    expect(revisionOwnership(EVENT, [], { hasObjects: true, hasMesh: true })).toEqual({ objects: true, mesh: true });
+  });
+
+  it('the objects belong to the earliest event that carries them, and the Tags to the latest', () => {
+    const siblings = [
+      { id: EVENT, hasObjects: true, hasMesh: true },
+      { id: EVENT_NEWER, hasObjects: true, hasMesh: true },
+    ];
+    const self = { hasObjects: true, hasMesh: true };
+
+    expect(revisionOwnership(EVENT, siblings, self)).toEqual({ objects: true, mesh: false });
+    expect(revisionOwnership(EVENT_NEWER, siblings, self)).toEqual({ objects: false, mesh: true });
+  });
+
+  it('a revision with no objects does not take them from the earliest that has some', () => {
+    const siblings = [
+      { id: EVENT, hasObjects: true, hasMesh: false },
+      { id: EVENT_NEWER, hasObjects: false, hasMesh: true },
+    ];
+
+    expect(revisionOwnership(EVENT_NEWER, siblings, { hasObjects: false, hasMesh: true })).toEqual({
+      objects: false,
+      mesh: true,
+    });
+  });
+});
+
+describe('ObservationPromoteStage.run — Tags', () => {
+  it('writes sightings for a scan whose only detections are Tags, instead of skipping it', async () => {
+    const { stage, createMany } = makeStage([
+      tagRow([tag(), tag({ label: 'lamp', object_id: 'lamp_001', world_pos: { x: 0.5, y: 1.1, z: -1.75 } })]),
+    ]);
+
+    const results = await stage.run(ctx(), [EVENT]);
+
+    expect(results.get(EVENT)).toEqual(
+      expect.objectContaining({
+        outcome: 'done',
+        detail: expect.objectContaining({ detected: 2, recorded: 2, meshObjects: 2, meshWritten: 2 }),
+      }),
+    );
+
+    const [, dtos] = createMany.mock.calls[0];
+
+    expect(dtos).toHaveLength(2);
+    expect(dtos[0]).toEqual(
+      expect.objectContaining({
+        label: 'chair',
+        sourceKind: 'live_camera',
+        sourceType: 'promote.observation',
+        sourceSystem: 'companion-scan',
+        sourceId: 'mesh:scan-7:chair_001',
+        eventId: EVENT,
+      }),
+    );
+  });
+
+  it("puts the Tag's position in attributes under its own frame, and its score on the sighting", async () => {
+    const { stage, createMany } = makeStage([tagRow([tag()])]);
+
+    await stage.run(ctx(), [EVENT]);
+
+    const [, [dto]] = createMany.mock.calls[0];
+
+    expect(dto.attributes).toEqual({
+      scan_position: { x: 1.25, y: 0.45, z: -2.5 },
+      scan_frame: 'scan_world',
+      scan_units: 'm',
+    });
+    expect(dto.detectionConfidence).toBe(0.82);
+    expect(dto.labelSource).toBeNull();
+    expect(dto.metadata).toEqual(
+      expect.objectContaining({
+        source: 'mesh_objects',
+        object_id: 'chair_001',
+        label_source_wire: 'vision',
+        origin: 'capture',
+        promoted_by: 'promote.observation',
+      }),
+    );
+  });
+
+  it('writes no position for a Tag whose push named no frame', async () => {
+    const { stage, createMany } = makeStage([tagRow([tag()], {}, { mesh_object_frame: undefined })]);
+
+    await stage.run(ctx(), [EVENT]);
+
+    const [, [dto]] = createMany.mock.calls[0];
+
+    expect(dto.attributes).not.toHaveProperty('scan_position');
+  });
+
+  it('writes both kinds from one revision that owns both, under different identities', async () => {
+    const row = scanRow({
+      metadata: {
+        ...scanRow().metadata,
+        mesh_objects: [tag()],
+        mesh_object_frame: MESH_FRAME,
+      },
+    });
+    const { stage, createMany } = makeStage([row]);
+
+    await stage.run(ctx(), [EVENT]);
+
+    const [, dtos] = createMany.mock.calls[0];
+    const sourceIds = dtos.map((dto: { sourceId: string }) => dto.sourceId);
+
+    expect(sourceIds).toHaveLength(3);
+    expect(new Set(sourceIds).size).toBe(3);
+    expect(sourceIds).toContain('mesh:scan-7:chair_001');
+  });
+
+  it('a scan with no scan_id has nothing to compare with, so its one event writes its Tags', async () => {
+    const { stage, createMany } = makeStage([tagRow([tag()], {}, { scan_id: undefined })]);
+
+    await stage.run(ctx(), [EVENT]);
+
+    const [, [dto]] = createMany.mock.calls[0];
+
+    expect(dto.sourceId).toBe(`mesh:${EVENT}:chair_001`);
+  });
+
+  it('a re-push with a changed revision promotes only the Tags that changed', async () => {
+    const before = [tag(), tag({ label: 'lamp', object_id: 'lamp_001', world_pos: { x: 0.5, y: 1.1, z: -1.75 } })];
+    // The lamp is edited: its origin and label source change. The chair is unchanged.
+    const after = [
+      tag(),
+      tag({
+        label: 'lamp',
+        object_id: 'lamp_001',
+        world_pos: { x: 0.5, y: 1.1, z: -1.75 },
+        origin: 'user',
+        label_source: 'user',
+      }),
+    ];
+    const newer = tagRow(after, { id: EVENT_NEWER });
+    const current = extractMeshObjects(newer);
+    const previous = extractMeshObjects(tagRow(before));
+
+    const { stage, createMany } = makeStage([newer], {
+      siblings: [
+        { id: EVENT, has_objects: false, has_mesh: true },
+        { id: EVENT_NEWER, has_objects: false, has_mesh: true },
+      ],
+      printed: [
+        { source_id: 'mesh:scan-7:chair_001', fingerprint: current[0].fingerprint },
+        { source_id: 'mesh:scan-7:lamp_001', fingerprint: previous[1].fingerprint },
+      ],
+    });
+
+    const results = await stage.run(ctx(), [EVENT_NEWER]);
+
+    expect(results.get(EVENT_NEWER)).toEqual(
+      expect.objectContaining({
+        outcome: 'done',
+        detail: expect.objectContaining({ meshObjects: 2, meshWritten: 1, unchanged: 1 }),
+      }),
+    );
+
+    const [, dtos] = createMany.mock.calls[0];
+
+    expect(dtos.map((dto: { sourceId: string }) => dto.sourceId)).toEqual(['mesh:scan-7:lamp_001']);
+    expect(dtos[0].metadata.origin).toBe('user');
+    expect(dtos[0].labelSource).toBe('user');
+  });
+
+  it('nothing changed since the last promotion is a skip with its own reason, and writes nothing', async () => {
+    const tags = [tag()];
+    const newer = tagRow(tags, { id: EVENT_NEWER });
+    const { stage, createMany } = makeStage([newer], {
+      siblings: [
+        { id: EVENT, has_objects: false, has_mesh: true },
+        { id: EVENT_NEWER, has_objects: false, has_mesh: true },
+      ],
+      printed: [{ source_id: 'mesh:scan-7:chair_001', fingerprint: extractMeshObjects(newer)[0].fingerprint }],
+    });
+
+    const results = await stage.run(ctx(), [EVENT_NEWER]);
+
+    expect(results.get(EVENT_NEWER)).toEqual({ outcome: 'skipped', reason: 'no_changed_objects' });
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('a revision that is no longer the latest does not write its Tags back over the newer ones', async () => {
+    const older = tagRow([tag()], { id: EVENT });
+    const { stage, createMany } = makeStage([older], {
+      siblings: [
+        { id: EVENT, has_objects: false, has_mesh: true },
+        { id: EVENT_NEWER, has_objects: false, has_mesh: true },
+      ],
+    });
+
+    const results = await stage.run(ctx(), [EVENT]);
+
+    expect(results.get(EVENT)).toEqual({ outcome: 'skipped', reason: 'superseded_by_revision' });
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('writes the splat detections once, from the earliest revision that carries them', async () => {
+    const newer = scanRow({
+      id: EVENT_NEWER,
+      metadata: { ...scanRow().metadata, mesh_objects: [tag()], mesh_object_frame: MESH_FRAME },
+    });
+    const { stage, createMany } = makeStage([newer], {
+      siblings: [
+        { id: EVENT, has_objects: true, has_mesh: false },
+        { id: EVENT_NEWER, has_objects: true, has_mesh: true },
+      ],
+    });
+
+    await stage.run(ctx(), [EVENT_NEWER]);
+
+    const [, dtos] = createMany.mock.calls[0];
+
+    expect(dtos.map((dto: { sourceId: string }) => dto.sourceId)).toEqual(['mesh:scan-7:chair_001']);
+  });
+});
+
+describe('extractMeshObjects — the Tags a recorded push sent', () => {
+  it('reads the recorded push\'s Tags in its own frame, keyed by content since that push sent no object_id', () => {
+    const tags = extractMeshObjects(recordedScanRow('oriented-boxes'));
+
+    expect(tags.map((tag) => tag.label)).toEqual(recordedMeshObjects('oriented-boxes').map((sent) => sent.label));
+    expect(tags.every((tag) => tag.frame === 'scan_world' && tag.units === 'm')).toBe(true);
+    expect(tags.every((tag) => tag.objectId === null)).toBe(true);
+    expect(tags.every((tag) => /^mesh:[^:]+:[0-9a-f]{16}$/.test(tag.objectKey))).toBe(true);
+    expect(tags[0].confidence).toBe(0.71);
+    expect(tags[0].box).toBeNull();
   });
 });

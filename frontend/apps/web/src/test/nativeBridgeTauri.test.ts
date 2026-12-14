@@ -15,7 +15,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // isTauriPlatform's doc comment for why this isn't folded into isNativePlatform().
 declare global {
   interface Window {
-    __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+    __TAURI_INTERNALS__?: {
+      invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+      metadata?: { currentWindow: { label: string }; currentWebview: { label: string } };
+    };
   }
 }
 
@@ -170,6 +173,48 @@ describe('addAppUrlOpenListener — Tauri branch', () => {
     unsubscribeFirst();
     unsubscribeSecond();
     consoleError.mockRestore();
+  });
+
+  it('leaves the link that started the app to the main window when the page is in a Memory window', async () => {
+    // Memory Desktop opens Memory's own pages in "memory-1" and on. Those windows may not take
+    // the pending link, so asking would only fail and log on every navigation.
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const invoke = vi.fn().mockRejectedValue(new Error('take_pending_deep_link_command not allowed on window "memory-1"'));
+    window.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: { currentWindow: { label: 'memory-1' }, currentWebview: { label: 'memory-1' } },
+    };
+
+    const handler = vi.fn();
+    const unsubscribe = await addAppUrlOpenListener(handler);
+    const unsubscribeAgain = await addAppUrlOpenListener(vi.fn());
+
+    expect(invoke).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+
+    // The listener is still wired up for a live link.
+    window.dispatchEvent(new CustomEvent('companion-deep-link', { detail: 'companion://widget/plan' }));
+    expect(handler).toHaveBeenCalledWith('companion://widget/plan');
+
+    unsubscribe();
+    unsubscribeAgain();
+    consoleError.mockRestore();
+  });
+
+  it('takes the link that started the app in the main window', async () => {
+    const invoke = vi.fn().mockResolvedValue('companion://oidc/callback?code=main-window');
+    window.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+    };
+
+    const handler = vi.fn();
+    const unsubscribe = await addAppUrlOpenListener(handler);
+
+    expect(invoke).toHaveBeenCalledWith('take_pending_deep_link_command', undefined);
+    expect(handler).toHaveBeenCalledWith('companion://oidc/callback?code=main-window');
+
+    unsubscribe();
   });
 
   it("delivers a live companion-deep-link DOM event dispatched after mount (main.rs's window.eval path)", async () => {

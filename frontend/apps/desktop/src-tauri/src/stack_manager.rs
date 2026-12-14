@@ -12,9 +12,9 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -195,6 +195,7 @@ pub enum StackStatus {
     DockerNotInstalled,
     DockerNotRunning,
     Stopped,
+    Stopping,
     Starting,
     Running,
 }
@@ -332,8 +333,10 @@ fn write_env_file(env_path: &Path, image_tag: &str, import_work_dir: &Path) -> R
     // actual data and generated secrets, so changing it would orphan them.
     // CI_IMPORT_WORK_DIR is written as an absolute path — a packaged binary
     // has no stable CWD for the compose files' own relative defaults to
-    // resolve against. CI_LOCAL_ONLY=true is a privacy default appropriate
-    // for a single-user local desktop app.
+    // resolve against. It is written as this computer spells it; on Windows
+    // each start rewrites it in the form the Docker engine reads (see
+    // point_env_at_engine_folders). CI_LOCAL_ONLY=true is a privacy default
+    // appropriate for a single-user local desktop app.
     //
     // OIDC_ISSUER_URL/APP_BASE_URL make "Sign in with CI-Portal" work at all
     // here — see docker-compose.desktop.yml's own comment on the `api`
@@ -421,6 +424,9 @@ pub fn apply_llm_env_override(paths: &StackPaths, llm_env: &crate::local_model::
     env_line_value("LLM_API_KEY", api_key)?;
     let addition = format!("LLM_API_BASE={api_base}\nLLM_API_KEY={api_key}\n");
     use std::io::Write;
+    // A rewrite that read `.env` before this append would rename its copy over
+    // the file and drop these two lines.
+    let _rewrite = ENV_REWRITE.lock().unwrap_or_else(|p| p.into_inner());
     fs::OpenOptions::new()
         .append(true)
         .open(&env_path)
@@ -443,12 +449,243 @@ pub fn set_env_chat_model(paths: &StackPaths, model: &str) -> Result<(), String>
     if !is_env_safe_model_name(model) {
         return Err(format!("{model:?} is not a model name this app writes to .env"));
     }
+    set_env_lines(paths, &[CHAT_MODEL_KEY], &[(CHAT_MODEL_KEY, model.to_string())]).map(|_| ())
+}
+
+/// One rewrite of `.env` at a time. The chat model and the folder paths are
+/// rewritten from different threads. Each reads the file before it writes it
+/// back. apply_llm_env_override's append must not land in between either.
+static ENV_REWRITE: Mutex<()> = Mutex::new(());
+
+/// Rewrites `.env` so that the keys in `remove` have the lines in `add` and no
+/// others (see with_env_lines; every key in `add` must be in `remove`). Staged
+/// beside it and renamed over it, see set_env_chat_model for why. Leaves the
+/// file alone when that changes nothing. Returns whether it wrote.
+fn set_env_lines(paths: &StackPaths, remove: &[&str], add: &[(&str, String)]) -> Result<bool, String> {
+    for (name, value) in add {
+        env_line_value(name, value)?;
+    }
+    let _rewrite = ENV_REWRITE.lock().unwrap_or_else(|p| p.into_inner());
     let env_path = paths.compose_dir.join(".env");
     let staged = paths.compose_dir.join(".env.next");
     let current = fs::read_to_string(&env_path).map_err(|e| format!("Failed to read {}: {e}", env_path.display()))?;
-    fs::write(&staged, with_chat_model(&current, model))
+    let next = with_env_lines(&current, remove, add);
+    if next == current {
+        return Ok(false);
+    }
+    fs::write(&staged, next)
         .and_then(|()| fs::rename(&staged, &env_path))
-        .map_err(|e| format!("Failed to write {}: {e}", env_path.display()))
+        .map_err(|e| format!("Failed to write {}: {e}", env_path.display()))?;
+
+    Ok(true)
+}
+
+/// `.env` contents without the lines for the keys in `remove` but with one
+/// line for each key in `add`. A key `add` names keeps the place of its first
+/// line, so writing the same values again gives the same file. New keys go
+/// at the end.
+fn with_env_lines(env_contents: &str, remove: &[&str], add: &[(&str, String)]) -> String {
+    let mut placed: Vec<&str> = Vec::new();
+    let mut contents = String::new();
+    for line in env_contents.lines() {
+        let Some((name, _)) = line.split_once('=').filter(|(name, _)| remove.contains(name)) else {
+            contents.push_str(&format!("{line}\n"));
+            continue;
+        };
+        if placed.contains(&name) {
+            continue;
+        }
+        if let Some((name, value)) = add.iter().find(|(key, _)| *key == name) {
+            contents.push_str(&format!("{name}={value}\n"));
+            placed.push(name);
+        }
+    }
+    for (name, value) in add.iter().filter(|(name, _)| !placed.contains(name)) {
+        contents.push_str(&format!("{name}={value}\n"));
+    }
+    contents
+}
+
+/// The Docker engine this app talks to, as far as where it reads folders from.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DockerEngine {
+    /// Docker Desktop. On Windows it shares the drives into its VM and reads a
+    /// Windows path (`C:\Users\…`) as it is.
+    DockerDesktop,
+    /// Docker Engine installed in a WSL2 distro, which Companion Hub sets up on
+    /// a PC without Docker Desktop. It is a Linux daemon: it sees the Windows
+    /// drives only under `/mnt/<drive>` and refuses a Windows path ("invalid
+    /// volume specification").
+    Wsl,
+    /// Anything else: an engine on this computer's own OS or one elsewhere.
+    Other,
+}
+
+/// Which [`DockerEngine`] `docker info` describes. Docker Desktop's own WSL2
+/// backend runs a WSL kernel too, so its name is checked first.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn docker_engine_from_info(operating_system: &str, kernel_version: &str) -> DockerEngine {
+    if operating_system.contains("Docker Desktop") {
+        return DockerEngine::DockerDesktop;
+    }
+    let kernel = kernel_version.to_ascii_lowercase();
+    if kernel.contains("microsoft") || kernel.contains("wsl") {
+        DockerEngine::Wsl
+    } else {
+        DockerEngine::Other
+    }
+}
+
+/// Asks the engine what it is. None when it does not answer.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn docker_engine() -> Option<DockerEngine> {
+    let output = docker_command()
+        .args(["info", "--format", "{{.OperatingSystem}}\t{{.KernelVersion}}"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let said = String::from_utf8_lossy(&output.stdout);
+    // Only the line break is trimmed. A blank first field would take the tab
+    // with it under trim().
+    let (operating_system, kernel_version) = said.trim_end_matches(['\r', '\n']).split_once('\t')?;
+
+    Some(docker_engine_from_info(operating_system, kernel_version))
+}
+
+/// `C:\Users\me\x` as a Linux system in WSL2 reaches it: `/mnt/c/Users/me/x`.
+/// None for a path without a drive letter (a network share), which WSL mounts
+/// nowhere fixed.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn wsl_mount_path(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let mut chars = text.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?.to_ascii_lowercase();
+    if chars.next() != Some(':') {
+        return None;
+    }
+    let rest = chars.as_str().replace('\\', "/");
+    let rest = rest.trim_matches('/');
+
+    Some(if rest.is_empty() { format!("/mnt/{drive}") } else { format!("/mnt/{drive}/{rest}") })
+}
+
+/// The `.env` keys that hand compose a folder on this computer, plus the one
+/// that shows the inbox's folder on the Import page.
+///
+/// CI_IMPORT_WORK_DIR is the api's and worker's import folder. CI_REPO_DIR is
+/// the api's read-only view of Downloads (docker-compose.production.yml
+/// defaults it to `~/Downloads`). CI_DESKTOP_APP_DIR is the presence folder
+/// (docker-compose.desktop.yml defaults it to `./desktop-app`). Compose turns
+/// both defaults into Windows paths on Windows. CI_IMPORT_INBOX_HOST_DIR is
+/// display only and defaults to CI_IMPORT_WORK_DIR's value plus `/inbox`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const HOST_FOLDER_KEYS: [&str; 4] = [
+    "CI_IMPORT_WORK_DIR",
+    "CI_REPO_DIR",
+    "CI_DESKTOP_APP_DIR",
+    "CI_IMPORT_INBOX_HOST_DIR",
+];
+
+/// Where `path` lives on disk: Windows resolves a mapped network drive to its
+/// share (`\\?\UNC\server\share\…`), a `subst` drive and any junction to the
+/// folder behind them. WSL mounts only the local drives, so a folder is handed
+/// over by where it lives, not by the letter it is reached through. A folder
+/// that cannot be resolved (one not made yet) is taken as it is spelled.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn on_disk(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// A path as Explorer shows it, without the `\\?\` (or `\\?\UNC\`) prefix
+/// [`on_disk`] gives it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn as_explorer_shows(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    }
+}
+
+/// The [`HOST_FOLDER_KEYS`] lines for `engine`. A key left out keeps its
+/// compose default. `home` is the user's home folder, where compose finds `~`.
+/// `on_disk` says where a folder lives (the function of that name, or a stand-in
+/// in tests).
+///
+/// Only an engine inside WSL2 needs any of them changed. For every other
+/// engine this is the one line write_env_file writes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn host_folder_env(
+    paths: &StackPaths,
+    engine: DockerEngine,
+    home: Option<&Path>,
+    on_disk: &dyn Fn(&Path) -> PathBuf,
+) -> Result<Vec<(&'static str, String)>, String> {
+    if engine != DockerEngine::Wsl {
+        return Ok(vec![("CI_IMPORT_WORK_DIR", paths.import_work_dir.display().to_string())]);
+    }
+
+    // A folder WSL cannot reach stops the start here. Handed over anyway, the
+    // engine would make an empty folder of that name inside WSL and the stack
+    // would start on it, with imports and the presence file nowhere the person
+    // or this app can see.
+    let in_wsl = |path: &Path| {
+        let lives_at = on_disk(path);
+        wsl_mount_path(&lives_at).ok_or_else(|| {
+            let shown = as_explorer_shows(&lives_at);
+            let place = if shown == path.display().to_string() { String::new() } else { format!(" (it is {shown})") };
+            format!(
+                "Docker runs inside WSL2 here, which cannot reach {}{place}. Companion Memory needs that folder on a local drive.",
+                path.display()
+            )
+        })
+    };
+    let mut lines = vec![
+        ("CI_IMPORT_WORK_DIR", in_wsl(&paths.import_work_dir)?),
+        ("CI_DESKTOP_APP_DIR", in_wsl(&crate::presence::dir(&paths.compose_dir))?),
+        // The folder people drop exports into, as they find it in Explorer.
+        ("CI_IMPORT_INBOX_HOST_DIR", paths.import_work_dir.join("inbox").display().to_string()),
+    ];
+    if let Some(home) = home {
+        lines.push(("CI_REPO_DIR", in_wsl(&home.join("Downloads"))?));
+    }
+
+    Ok(lines)
+}
+
+/// Windows: writes the folders `.env` hands compose in the form the running
+/// engine reads them, before the `up` that mounts them.
+///
+/// Asked on every start rather than once at launch. The engine may not be up
+/// when the app starts (WSL starts it on demand). The person may also switch
+/// between Docker Desktop and an engine inside WSL2. Rewrites only what
+/// changed, so an unchanged engine leaves `.env` and the containers alone.
+#[cfg(target_os = "windows")]
+fn point_env_at_engine_folders(paths: &StackPaths) -> Result<(), String> {
+    // An engine that stopped answering since the availability check: leave
+    // `.env` alone and let compose say what is wrong. On the first start after
+    // launch that is write_env_file's Windows spelling, not the last start's.
+    let Some(engine) = docker_engine() else {
+        return Ok(());
+    };
+    // Where compose looks for `~` on Windows.
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let lines = host_folder_env(paths, engine, home.as_deref(), &on_disk)?;
+
+    if set_env_lines(paths, &HOST_FOLDER_KEYS, &lines)? {
+        let written: Vec<String> = lines.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        append_desktop_log(
+            paths,
+            "start",
+            &format!("Docker engine: {engine:?}. Folders for compose: {}", written.join(", ")),
+        );
+    }
+
+    Ok(())
 }
 
 /// Whether `model` can be written as one `.env` value: a model name as Ollama and the
@@ -486,17 +723,6 @@ fn chat_model_in(env_contents: &str) -> Option<String> {
         .find_map(|line| line.split_once('=').filter(|(name, _)| *name == CHAT_MODEL_KEY))
         .map(|(_, value)| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-/// `.env` contents with LLM_DEFAULT_CHAT_MODEL naming `model`, exactly once.
-fn with_chat_model(env_contents: &str, model: &str) -> String {
-    let mut contents: String = env_contents
-        .lines()
-        .filter(|line| !line.split_once('=').is_some_and(|(name, _)| name == CHAT_MODEL_KEY))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    contents.push_str(&format!("{CHAT_MODEL_KEY}={model}\n"));
-    contents
 }
 
 /// Extra host-tool search dirs Docker Desktop/Docker Engine installers don't
@@ -764,12 +990,14 @@ pub fn start_stack(paths: &StackPaths) -> Result<(), String> {
 /// down, because that start may have read `.env` before the change.
 ///
 /// A stack the person stopped from the tray stays stopped (its next start reads
-/// the new `.env`), as does one the app is quitting on. Returns whether it ran
-/// the `up`.
+/// the new `.env`), as do one whose Stop is still running and one the app is
+/// quitting on. The marker is only written once `compose stop` returns. An `up`
+/// before then would bring back what the stop takes down. Returns whether it
+/// ran the `up`.
 pub fn apply_env_change(paths: &StackPaths) -> Result<bool, String> {
     let _in_flight = START_IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner());
 
-    if is_user_stopped(paths) || NO_NEW_STARTS.load(Ordering::SeqCst) {
+    if is_user_stopped(paths) || is_stopping() || NO_NEW_STARTS.load(Ordering::SeqCst) {
         log::info!("apply_env_change: the stack is stopped or the app is quitting; its next start reads the new .env");
         return Ok(false);
     }
@@ -780,6 +1008,7 @@ pub fn apply_env_change(paths: &StackPaths) -> Result<bool, String> {
 }
 
 fn start_stack_inner(paths: &StackPaths, progress: Option<&ProgressHandle>) -> Result<(), String> {
+    let _starting = StartUnderWay::begin();
     if NO_NEW_STARTS.load(Ordering::SeqCst) {
         log::info!("start_stack: the app is quitting; not starting the stack");
         return Ok(());
@@ -813,6 +1042,8 @@ fn start_stack_inner(paths: &StackPaths, progress: Option<&ProgressHandle>) -> R
     if let Some(version_error) = compose_version_error() {
         return Err(version_error);
     }
+    #[cfg(target_os = "windows")]
+    point_env_at_engine_folders(paths)?;
 
     if let Some(progress) = progress {
         return start_stack_streaming(paths, progress);
@@ -1156,7 +1387,74 @@ fn compose_version_error_in(raw: &str) -> Option<String> {
 /// network that is gone, and in that second case the subnet is new anyway.
 const STOP_ARGS: [&str; 1] = ["stop"];
 
+/// The stops under way and when the latest one began. A stop takes a while,
+/// because Docker waits for each container to exit. All that time the health
+/// check may still answer and the user-stopped marker is not written yet (it
+/// is written once compose returns), so without this the stop read as Running
+/// and then as Starting.
+static STOPS_IN_FLIGHT: Mutex<Stops> = Mutex::new(Stops { count: 0, latest: None });
+
+struct Stops {
+    count: usize,
+    latest: Option<Instant>,
+}
+
+fn stops() -> std::sync::MutexGuard<'static, Stops> {
+    STOPS_IN_FLIGHT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// How long `probe_status` says Stopping without asking Docker. `compose stop`
+/// gives each container 10 seconds to exit before it kills it, one dependency
+/// level after another. The stack has five levels (gateway, api, the services
+/// and the database below them), so a stop where every level waits out its
+/// 10 seconds takes about 50. One took 10 here. A stop still running after
+/// this is stuck: an engine that stopped answering holds it open for good. The
+/// tray then goes back to what Docker and the health check say, so the menu is
+/// no longer greyed out until Quit.
+const STOPPING_TRUSTED_FOR: Duration = Duration::from_secs(90);
+
+/// A stop under way, from `begin` until it is dropped. `probe_status` reports
+/// Stopping while one is held. The tray takes one when Stop Stack is clicked, so
+/// the menu says Stopping before compose has even started.
+pub struct StopInFlight(());
+
+impl StopInFlight {
+    pub fn begin() -> Self {
+        let mut stops = stops();
+        stops.count += 1;
+        stops.latest = Some(Instant::now());
+        StopInFlight(())
+    }
+}
+
+impl Drop for StopInFlight {
+    fn drop(&mut self) {
+        let mut stops = stops();
+        stops.count -= 1;
+        if stops.count == 0 {
+            stops.latest = None;
+        }
+    }
+}
+
+fn is_stopping() -> bool {
+    stops().count > 0
+}
+
+/// How long ago the latest stop under way began, if one is.
+fn stopping_for() -> Option<Duration> {
+    stops().latest.map(|began| began.elapsed())
+}
+
+/// Whether a stop that began this long ago still reads as Stopping. Counted
+/// from the latest Stop, so a second click on a stop that hangs reads as
+/// Stopping again for as long.
+fn trust_stopping(stopping_for: Option<Duration>) -> bool {
+    stopping_for.is_some_and(|elapsed| elapsed < STOPPING_TRUSTED_FOR)
+}
+
 pub fn stop_stack(paths: &StackPaths) -> Result<(), String> {
+    let _stopping = StopInFlight::begin();
     let output = compose_command(paths)
         .args(STOP_ARGS)
         .output()
@@ -1174,24 +1472,122 @@ pub fn stop_stack(paths: &StackPaths) -> Result<(), String> {
     Ok(())
 }
 
+/// How many starts are under way: every `up` (launch, splash, tray, an `.env`
+/// change) and the tray's Start from its click on. START_IN_FLIGHT lets only
+/// one `up` run; this counts them for `probe_status`. The user-stopped marker
+/// is cleared only once `up` returns. On this stack `up` waits for the
+/// database and its migrations, so without this a Start after a Stop read as
+/// Stopped (Start offered, Stop greyed) until then.
+static STARTS_UNDER_WAY: AtomicUsize = AtomicUsize::new(0);
+
+/// A start under way, from `begin` until it is dropped. `probe_status` reports
+/// Starting while one is held and Memory does not answer yet.
+pub struct StartUnderWay(());
+
+impl StartUnderWay {
+    pub fn begin() -> Self {
+        STARTS_UNDER_WAY.fetch_add(1, Ordering::SeqCst);
+        StartUnderWay(())
+    }
+}
+
+impl Drop for StartUnderWay {
+    fn drop(&mut self) {
+        STARTS_UNDER_WAY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn is_starting() -> bool {
+    STARTS_UNDER_WAY.load(Ordering::SeqCst) > 0
+}
+
 /// Coarse, tray-facing status. `Starting` vs `Stopped` is disambiguated by
 /// the user-stopped marker file rather than container inspection, since a
 /// container that's still pulling its image looks identical to a stopped one
 /// from the health endpoint's perspective — both simply don't answer yet.
+/// A stop under way is `Stopping` whatever the health check says, for up to
+/// STOPPING_TRUSTED_FOR.
+///
+/// Asking Docker takes seconds: `docker --version` and `docker info` took 6 to
+/// 10 together on a Windows engine inside WSL2. So a stop under way answers
+/// without asking, as does a start under way on a stack that was stopped: that
+/// reads as Starting until `up` returns and clears the marker (Running if
+/// Memory answers before then). A Stop or Start clicked while a probe waits on Docker
+/// is read again once it is done, not one probe later. Docker is asked off the
+/// async runtime, so those seconds do not hold one of its threads. An engine
+/// that does not answer within DOCKER_PROBE_LIMIT reads as not running.
 pub async fn probe_status(paths: &StackPaths) -> StackStatus {
-    if !is_docker_installed() {
-        return StackStatus::DockerNotInstalled;
+    if trust_stopping(stopping_for()) {
+        return StackStatus::Stopping;
     }
-    if !is_docker_available() {
-        return StackStatus::DockerNotRunning;
+    if is_starting() && is_user_stopped(paths) {
+        return status_from(false, is_healthy().await, true, true);
     }
-    if is_healthy().await {
-        return StackStatus::Running;
+    let docker = tokio::task::spawn_blocking(|| {
+        if !is_docker_installed() {
+            Some(StackStatus::DockerNotInstalled)
+        } else if !docker_answers_within(DOCKER_PROBE_LIMIT) {
+            Some(StackStatus::DockerNotRunning)
+        } else {
+            None
+        }
+    })
+    .await
+    .unwrap_or(Some(StackStatus::DockerNotRunning));
+    if let Some(docker) = docker {
+        return docker;
     }
-    if is_user_stopped(paths) {
-        StackStatus::Stopped
-    } else {
+    let healthy = is_healthy().await;
+    status_from(trust_stopping(stopping_for()), healthy, is_starting(), is_user_stopped(paths))
+}
+
+/// How long the tray's probe waits for `docker info`. It answers in a few
+/// seconds here. An engine that takes the connection and never replies holds
+/// it open with no end: the tray's status then stayed on its last read.
+const DOCKER_PROBE_LIMIT: Duration = Duration::from_secs(20);
+
+/// `docker info` for the tray, given up on (and killed) after `limit`.
+fn docker_answers_within(limit: Duration) -> bool {
+    let mut info = docker_command();
+    info.arg("info");
+    succeeds_within(info, limit)
+}
+
+/// Runs `command` without its output. True if it exits successfully within
+/// `limit`. One still running then is killed, so a probe every few seconds
+/// against an engine that hangs does not pile up processes.
+fn succeeds_within(mut command: Command, limit: Duration) -> bool {
+    let spawned = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = spawned else {
+        return false;
+    };
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// `probe_status` once Docker answers, from what it found. A stop under way
+/// wins over a health check that still answers. A Memory that answers is
+/// Running, also while an `.env` change runs `up` again. A start under way is
+/// Starting although the user-stopped marker is still there.
+fn status_from(stopping: bool, healthy: bool, starting: bool, user_stopped: bool) -> StackStatus {
+    if stopping {
+        StackStatus::Stopping
+    } else if healthy {
+        StackStatus::Running
+    } else if starting || !user_stopped {
         StackStatus::Starting
+    } else {
+        StackStatus::Stopped
     }
 }
 
@@ -1629,6 +2025,30 @@ mod tests {
 
         assert_eq!(apply_env_change(&paths), Ok(false));
         assert!(is_user_stopped(&paths));
+    }
+
+    /// The same while the Stop still runs. `compose stop` writes the marker
+    /// only once it returns. An `up` before that would bring back the
+    /// containers it stops.
+    #[test]
+    fn an_env_change_leaves_a_stack_that_is_stopping_alone() {
+        let _counters = hold_counters_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = scratch_paths(&dir);
+        let stopping = StopInFlight::begin();
+
+        assert_eq!(apply_env_change(&paths), Ok(false));
+        assert!(!is_user_stopped(&paths), "the stop writes the marker, not this");
+
+        drop(stopping);
+    }
+
+    /// STOPS_IN_FLIGHT and STARTS_UNDER_WAY are process-wide and cargo runs the
+    /// tests of this binary on parallel threads, so a test that reads either
+    /// as zero must not overlap one that holds it.
+    fn hold_counters_for_test() -> std::sync::MutexGuard<'static, ()> {
+        static COUNTERS: Mutex<()> = Mutex::new(());
+        COUNTERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Every key write_env_file generates, in one list.
@@ -2467,6 +2887,127 @@ mod tests {
         assert!(!is_user_stopped(&paths));
     }
 
+    /// The tray's click and stop_stack itself each hold a stop. They end at
+    /// different moments. Stopping lasts until the last one is dropped.
+    #[test]
+    fn a_stop_reads_as_stopping_until_every_holder_lets_go() {
+        let _counters = hold_counters_for_test();
+        assert!(!is_stopping());
+        let clicked = StopInFlight::begin();
+        assert!(is_stopping());
+        let running = StopInFlight::begin();
+        drop(clicked);
+        assert!(is_stopping());
+        drop(running);
+        assert!(!is_stopping());
+    }
+
+    /// A stop that is stuck must not grey out the menu until Quit. Stopping is
+    /// read without asking Docker only for STOPPING_TRUSTED_FOR, which is past
+    /// the longest `compose stop` that still ends on its own.
+    #[test]
+    fn a_stop_reads_as_stopping_without_asking_docker_only_for_a_while() {
+        let ms = Duration::from_millis;
+        assert!(!trust_stopping(None), "no stop under way");
+        assert!(trust_stopping(Some(Duration::ZERO)));
+        assert!(trust_stopping(Some(ms(10_000))), "a stop that took 10 seconds here");
+        assert!(trust_stopping(Some(ms(55_000))), "all five levels of the stack waiting out their 10 seconds");
+        assert!(trust_stopping(Some(STOPPING_TRUSTED_FOR - ms(1))));
+        assert!(!trust_stopping(Some(STOPPING_TRUSTED_FOR)));
+        assert!(!trust_stopping(Some(STOPPING_TRUSTED_FOR * 10)), "a stop on an engine that stopped answering");
+    }
+
+    /// The time counts from the latest Stop. A second click on a stop that
+    /// hangs reads as Stopping again. The time ends with the last holder.
+    #[test]
+    fn a_stop_counts_its_time_from_the_latest_click() {
+        let _counters = hold_counters_for_test();
+        assert_eq!(stopping_for(), None);
+
+        let first = StopInFlight::begin();
+        std::thread::sleep(Duration::from_millis(50));
+        let since_first = stopping_for().expect("a stop is under way");
+        assert!(since_first >= Duration::from_millis(50));
+
+        let second = StopInFlight::begin();
+        assert!(stopping_for().expect("two stops are under way") < since_first);
+
+        drop(second);
+        assert!(stopping_for().is_some(), "the first stop still runs");
+        drop(first);
+        assert_eq!(stopping_for(), None);
+    }
+
+    /// The tray's Docker probe gives up on a command that does not finish and
+    /// kills it, so probes against an engine that hangs do not pile up.
+    #[test]
+    fn a_probe_command_that_hangs_is_given_up_on_in_time() {
+        #[cfg(windows)]
+        let (finishes, hangs) = {
+            let mut finishes = Command::new("cmd");
+            finishes.args(["/C", "exit 0"]);
+            let mut hangs = Command::new("ping");
+            hangs.args(["-n", "30", "127.0.0.1"]);
+            (finishes, hangs)
+        };
+        #[cfg(not(windows))]
+        let (finishes, hangs) = {
+            let finishes = Command::new("true");
+            let mut hangs = Command::new("sleep");
+            hangs.arg("30");
+            (finishes, hangs)
+        };
+
+        assert!(succeeds_within(finishes, Duration::from_secs(10)));
+
+        let started = Instant::now();
+        assert!(!succeeds_within(hangs, Duration::from_millis(500)));
+        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+    }
+
+    /// The tray's click and the `up` itself each hold a start, as with a stop.
+    #[test]
+    fn a_start_reads_as_starting_until_every_holder_lets_go() {
+        let _counters = hold_counters_for_test();
+        assert!(!is_starting());
+        let clicked = StartUnderWay::begin();
+        assert!(is_starting());
+        let running = StartUnderWay::begin();
+        drop(clicked);
+        assert!(is_starting());
+        drop(running);
+        assert!(!is_starting());
+    }
+
+    /// What the tray reads while a stop or a start runs. The marker says
+    /// Stopped from the end of a Stop to the end of the next `up`, so a start
+    /// under way has to win over it. A stop under way wins over a health check
+    /// that still answers.
+    #[test]
+    fn a_stop_or_start_under_way_outranks_the_health_check_and_the_marker() {
+        use StackStatus::*;
+        let status = |stopping, healthy, starting, user_stopped| {
+            format!("{:?}", status_from(stopping, healthy, starting, user_stopped))
+        };
+
+        // Stop clicked while Memory still answers or once it no longer does.
+        assert_eq!(status(true, true, false, false), format!("{Stopping:?}"));
+        assert_eq!(status(true, false, false, false), format!("{Stopping:?}"));
+        // Stop clicked during a start.
+        assert_eq!(status(true, false, true, false), format!("{Stopping:?}"));
+        // The stop is over.
+        assert_eq!(status(false, false, false, true), format!("{Stopped:?}"));
+        // Start clicked after a Stop: the marker is still there until `up` returns.
+        assert_eq!(status(false, false, true, true), format!("{Starting:?}"));
+        // `up` returned and Memory does not answer yet. Also a first start.
+        assert_eq!(status(false, false, false, false), format!("{Starting:?}"));
+        // A Start after a Stop that `up` is still finishing, once Memory answers.
+        assert_eq!(status(false, true, true, true), format!("{Running:?}"));
+        // An `.env` change runs `up` on a Memory that answers.
+        assert_eq!(status(false, true, true, false), format!("{Running:?}"));
+        assert_eq!(status(false, true, false, false), format!("{Running:?}"));
+    }
+
     /// Giving up at once means one try. A Memory that does not answer is not
     /// asked again, and one running on this machine answers that first try.
     #[test]
@@ -2516,5 +3057,221 @@ mod tests {
         };
         assert!(apply_llm_env_override(&paths, &injected).is_err());
         assert_eq!(fs::read_to_string(&env_path).unwrap(), before);
+    }
+
+    /// What `docker info` says on the three kinds of engine a Windows PC has.
+    /// Docker Desktop's WSL2 backend reports a WSL kernel as well, so only its
+    /// name tells it apart from Docker Engine installed in a WSL2 distro.
+    #[test]
+    fn docker_info_tells_docker_desktop_from_an_engine_inside_wsl2() {
+        assert_eq!(
+            docker_engine_from_info("Docker Desktop", "6.6.87.2-microsoft-standard-WSL2"),
+            DockerEngine::DockerDesktop
+        );
+        assert_eq!(
+            docker_engine_from_info("Ubuntu 22.04.1 LTS", "6.6.87.2-microsoft-standard-WSL2"),
+            DockerEngine::Wsl
+        );
+        assert_eq!(docker_engine_from_info("Ubuntu 24.04.3 LTS", "6.8.0-88-generic"), DockerEngine::Other);
+    }
+
+    #[test]
+    fn windows_folders_are_given_to_an_engine_inside_wsl2_under_mnt() {
+        let wsl = |path: &str| wsl_mount_path(Path::new(path));
+
+        assert_eq!(
+            wsl(r"C:\Users\me\AppData\Roaming\computer.ci.app.server\import-work").as_deref(),
+            Some("/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server/import-work")
+        );
+        assert_eq!(wsl(r"D:\").as_deref(), Some("/mnt/d"));
+        assert_eq!(wsl(r"E:\Exports\").as_deref(), Some("/mnt/e/Exports"));
+        assert_eq!(wsl(r"\\?\C:\Users\me").as_deref(), Some("/mnt/c/Users/me"));
+        assert_eq!(wsl("C:/Users/me/Downloads").as_deref(), Some("/mnt/c/Users/me/Downloads"));
+        // A network share has no fixed place in WSL.
+        assert_eq!(wsl(r"\\server\share\me"), None);
+        assert_eq!(wsl(r"\\?\UNC\server\share\me"), None);
+        assert_eq!(wsl("/home/me"), None);
+    }
+
+    fn windows_paths() -> StackPaths {
+        windows_paths_in(r"C:\Users\me\AppData\Roaming\computer.ci.app.server")
+    }
+
+    fn windows_paths_in(data_dir: &str) -> StackPaths {
+        let data_dir = PathBuf::from(data_dir);
+        StackPaths {
+            compose_dir: data_dir.join("compose"),
+            logs_dir: data_dir.join("logs"),
+            import_work_dir: data_dir.join("import-work"),
+            data_dir,
+        }
+    }
+
+    /// Stands in for on_disk where the folders are made up: each lives where
+    /// it is spelled.
+    fn as_spelled(path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
+
+    /// Docker Engine inside WSL2 refused the `C:\…` import folder ("invalid
+    /// volume specification"). Compose turns `~/Downloads` and
+    /// `./desktop-app` into `C:\…` paths too. Every folder the stack mounts is
+    /// now handed over as `/mnt/c/…`. The Import page still shows the inbox
+    /// as Explorer has it.
+    #[test]
+    fn an_engine_inside_wsl2_gets_every_mounted_folder_under_mnt() {
+        let paths = windows_paths();
+        let home = PathBuf::from(r"C:\Users\me");
+
+        let lines = host_folder_env(&paths, DockerEngine::Wsl, Some(&home), &as_spelled).unwrap();
+        let mut lines: Vec<(&str, &str)> = lines.iter().map(|(name, value)| (*name, value.as_str())).collect();
+        lines.sort_unstable();
+
+        let data = "/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server";
+        let inbox = r"C:\Users\me\AppData\Roaming\computer.ci.app.server\import-work".to_string()
+            + std::path::MAIN_SEPARATOR_STR
+            + "inbox";
+        assert_eq!(
+            lines,
+            [
+                ("CI_DESKTOP_APP_DIR", format!("{data}/compose/desktop-app").as_str()),
+                ("CI_IMPORT_INBOX_HOST_DIR", inbox.as_str()),
+                ("CI_IMPORT_WORK_DIR", format!("{data}/import-work").as_str()),
+                ("CI_REPO_DIR", "/mnt/c/Users/me/Downloads"),
+            ]
+        );
+        assert!(lines.iter().all(|(name, _)| HOST_FOLDER_KEYS.contains(name)));
+    }
+
+    /// Docker Desktop reads Windows paths itself, so for it nothing changes:
+    /// the one line write_env_file wrote plus the compose defaults for the rest.
+    #[test]
+    fn docker_desktop_keeps_the_folders_as_windows_has_them() {
+        let paths = windows_paths();
+        let home = PathBuf::from(r"C:\Users\me");
+
+        for engine in [DockerEngine::DockerDesktop, DockerEngine::Other] {
+            assert_eq!(
+                host_folder_env(&paths, engine, Some(&home), &as_spelled).unwrap(),
+                [("CI_IMPORT_WORK_DIR", paths.import_work_dir.display().to_string())]
+            );
+        }
+    }
+
+    /// A data folder on a network share cannot be reached from WSL. The start
+    /// says so instead of handing compose a path it will refuse.
+    #[test]
+    fn a_data_folder_wsl_cannot_reach_stops_the_start_with_a_reason() {
+        let data_dir = PathBuf::from(r"\\server\profiles\me\computer.ci.app.server");
+        let paths = StackPaths {
+            compose_dir: data_dir.join("compose"),
+            logs_dir: data_dir.join("logs"),
+            import_work_dir: data_dir.join("import-work"),
+            data_dir,
+        };
+
+        let refused = host_folder_env(&paths, DockerEngine::Wsl, None, &as_spelled).unwrap_err();
+        assert!(refused.contains("WSL2"), "{refused}");
+    }
+
+    /// A mapped network drive has a letter, but WSL does not mount it: the
+    /// engine would have made an empty `/mnt/h/…` inside WSL and started on
+    /// it. The folder is checked where it lives, so the start stops with the
+    /// share named. A `subst` drive is handed over as the folder behind it.
+    #[test]
+    fn a_folder_is_handed_to_wsl_by_where_it_lives_not_by_its_drive_letter() {
+        let lives_at = |path: &Path| {
+            let text = path.to_string_lossy();
+            PathBuf::from(text.replacen(r"H:\", r"\\?\UNC\server\home\me\", 1).replacen(r"S:\", r"\\?\D:\data\", 1))
+        };
+
+        let mapped = windows_paths_in(r"H:\AppData\Roaming\computer.ci.app.server");
+        let refused = host_folder_env(&mapped, DockerEngine::Wsl, None, &lives_at).unwrap_err();
+        assert!(refused.contains(r"H:\AppData\Roaming"), "{refused}");
+        assert!(refused.contains(r"(it is \\server\home\me\AppData\Roaming"), "{refused}");
+        assert!(!refused.contains(r"\\?\"), "{refused}");
+
+        let substituted = windows_paths_in(r"S:\AppData\Roaming\computer.ci.app.server");
+        let lines = host_folder_env(&substituted, DockerEngine::Wsl, None, &lives_at).unwrap();
+        let value = |key: &str| lines.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone());
+        assert_eq!(
+            value("CI_IMPORT_WORK_DIR").as_deref(),
+            Some("/mnt/d/data/AppData/Roaming/computer.ci.app.server/import-work")
+        );
+        // The Import page keeps the inbox as the person reaches it.
+        let inbox = value("CI_IMPORT_INBOX_HOST_DIR").unwrap_or_default();
+        assert!(inbox.starts_with(r"S:\AppData"), "{inbox}");
+    }
+
+    /// A folder that is not there yet (Downloads, on some accounts) is handed
+    /// over as it is spelled rather than stopping the start.
+    #[test]
+    fn a_folder_not_made_yet_lives_where_it_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not-made-yet");
+
+        assert_eq!(on_disk(&missing), missing);
+    }
+
+    /// What Windows gives for a real folder (`\\?\C:\…`, long names) still
+    /// reaches WSL under `/mnt/<drive>`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_real_folder_reaches_wsl_under_mnt() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_wsl = wsl_mount_path(&on_disk(dir.path())).unwrap();
+        let name = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+
+        assert!(in_wsl.starts_with("/mnt/"), "{in_wsl}");
+        assert!(in_wsl.ends_with(&format!("/{name}")), "{in_wsl}");
+    }
+
+    /// The start rewrites `.env` for the engine it finds. Switching to an
+    /// engine inside WSL2 and back leaves the file as write_env_file wrote it.
+    /// A second identical rewrite changes nothing (so the containers are not
+    /// recreated). No other line moves.
+    #[test]
+    fn the_folder_lines_follow_the_engine_and_leave_the_rest_of_env_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = scratch_paths(&dir);
+        fs::create_dir_all(&paths.compose_dir).unwrap();
+        let env_path = paths.compose_dir.join(".env");
+        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir).unwrap();
+        set_env_chat_model(&paths, "qwen3.5:122b").unwrap();
+        let as_written = fs::read_to_string(&env_path).unwrap();
+
+        let in_wsl = [
+            ("CI_IMPORT_WORK_DIR", "/mnt/c/data/import-work".to_string()),
+            ("CI_DESKTOP_APP_DIR", "/mnt/c/data/compose/desktop-app".to_string()),
+            ("CI_REPO_DIR", "/mnt/c/Users/me/Downloads".to_string()),
+        ];
+        assert!(set_env_lines(&paths, &HOST_FOLDER_KEYS, &in_wsl).unwrap());
+        assert!(!set_env_lines(&paths, &HOST_FOLDER_KEYS, &in_wsl).unwrap(), "nothing changed");
+        let for_wsl = fs::read_to_string(&env_path).unwrap();
+        let value = |key: &str| {
+            for_wsl
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .filter(|(name, _)| *name == key)
+                .map(|(_, value)| value.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(value("CI_IMPORT_WORK_DIR"), ["/mnt/c/data/import-work"]);
+        assert_eq!(value("CI_REPO_DIR"), ["/mnt/c/Users/me/Downloads"]);
+        assert_eq!(env_chat_model(&paths).as_deref(), Some("qwen3.5:122b"));
+
+        let as_is = [("CI_IMPORT_WORK_DIR", paths.import_work_dir.display().to_string())];
+        assert!(set_env_lines(&paths, &HOST_FOLDER_KEYS, &as_is).unwrap());
+        assert_eq!(fs::read_to_string(&env_path).unwrap(), as_written);
+        assert!(!set_env_lines(&paths, &HOST_FOLDER_KEYS, &as_is).unwrap());
+    }
+
+    /// The overlay mounts the presence folder from CI_DESKTOP_APP_DIR when the
+    /// app sets it. Everywhere else it mounts `./desktop-app`.
+    #[test]
+    fn the_overlay_takes_the_presence_folder_from_env() {
+        let overlay = include_str!("../resources/docker-compose.desktop.yml");
+
+        assert!(overlay.contains("- ${CI_DESKTOP_APP_DIR:-./desktop-app}:/run/ci-desktop-app:ro"));
     }
 }

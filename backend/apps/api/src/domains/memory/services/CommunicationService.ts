@@ -30,6 +30,7 @@ import {
   type KeysetPage,
   type OwnedLink,
   refuseForeignLinks,
+  refuseForeignLinksByRow,
 } from '@ci/common/persistence';
 import { EventService } from '@ci/domains/events';
 import { FileRemovedEvent } from '@ci/domains/files/events';
@@ -433,7 +434,7 @@ export class CommunicationService {
 
     const emitCreated = options.emitCreated ?? false;
 
-    await refuseForeignLinks(this.dataSource, context.userId, communicationLinks(data), 'message');
+    await refuseForeignLinksByRow(this.dataSource, context.userId, data, communicationLinks, 'message');
 
     const entities = data.map((item) =>
       this.communicationRepository.create({

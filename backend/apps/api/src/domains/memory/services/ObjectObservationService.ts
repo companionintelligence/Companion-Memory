@@ -22,6 +22,7 @@ import {
   OWNED_TABLES,
   type OwnedLink,
   refuseForeignLinks,
+  refuseForeignLinksByRow,
 } from '@ci/common/persistence';
 
 import {
@@ -406,7 +407,7 @@ export class ObjectObservationService {
       return empty;
     }
 
-    await refuseForeignLinks(this.dataSource, context.userId, observationLinks(dtos), 'sighting');
+    await refuseForeignLinksByRow(this.dataSource, context.userId, dtos, observationLinks, 'sighting');
 
     // Partition by arbiter, folding within-batch repeats as we go. Two maps
     // rather than one because the arbiters live in different index spaces: a
@@ -718,6 +719,38 @@ export class ObjectObservationService {
       existing.resolvedObjectId != null ? { resolvedObjectId: null } : { resolvedProductId: null },
       { sendBackToReview: true, ...(fromObjectId !== undefined && { whileLinkedTo: fromObjectId }) },
     );
+  }
+
+  /**
+   * Hard-deletes the sightings a scan's Tags left behind once the revision that
+   * owns them stopped carrying them. `keyPrefix` is the scope the Tags were keyed
+   * with (`mesh:<scope>:`) and `keep` holds the identities the latest revision still
+   * has. Every other row under that prefix goes, confirmed or not: a Tag removed in
+   * Companion Scan was wrong or unwanted, so its sighting should not stay as a fact.
+   * The removal itself remains in the scan's push history.
+   *
+   * Returns the number of rows deleted.
+   */
+  async retireMeshSightings(
+    context: UserServiceContext,
+    args: { sourceSystem: string; sourceType: string; keyPrefix: string; keep: readonly string[] },
+  ): Promise<number> {
+    const [result] = await this.dataSource.query<Array<{ deleted: number }>>(
+      `WITH deleted AS (
+         DELETE FROM ci.object_observations o
+          WHERE o.owner_user_id = $1::uuid
+            AND o.source_type = $2
+            AND o.source_system = $3
+            AND o.metadata ->> 'source' = 'mesh_objects'
+            AND starts_with(o.source_id, $4)
+            AND NOT (o.source_id = ANY($5::text[]))
+         RETURNING o.id
+       )
+       SELECT count(*)::int AS deleted FROM deleted`,
+      [context.userId, args.sourceType, args.sourceSystem, args.keyPrefix, [...args.keep]],
+    );
+
+    return result?.deleted ?? 0;
   }
 
   async findById(context: ServiceContext, id: string): Promise<ObjectObservation | null> {

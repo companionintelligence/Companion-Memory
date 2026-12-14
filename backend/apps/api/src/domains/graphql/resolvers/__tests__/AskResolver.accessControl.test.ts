@@ -3,6 +3,7 @@ import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { type RequestContext } from '@ci/common/context';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import {
+  AskAuditService,
   ISO_27560_DPV_SCHEMA_VERSION,
   type Iso27560ConsentReceipt,
   verifyIso27560ConsentReceipt,
@@ -158,6 +159,157 @@ describe('askDisclosureHistory is scoped to the caller', () => {
       await resolver.askDisclosureHistory({ userId: 'responder-1' } as unknown as RequestContext),
     ).toEqual({ rows: [], truncated: false });
     expect(auditService.listForResponder).not.toHaveBeenCalled();
+  });
+
+  it('gives each row the form its answer took, so a yes is not read as items sent', async () => {
+    const audit = (id: string, askId: string | null, overrides: Record<string, unknown> = {}) => ({
+      id,
+      askId,
+      askerUserId: '018f0000-0000-7000-8000-000000000003',
+      peerLinkId: null,
+      peerHandle: null,
+      responderUserId: 'responder-1',
+      query: { queryType: 'content', prompt: 'Do you have any photos from the lake?' },
+      consentBasis: null,
+      outcome: 'answered',
+      disclosedEntities: [],
+      disclosedCount: 9,
+      backingEntities: [],
+      createdAt: new Date('2026-12-09T10:00:00Z'),
+      ...overrides,
+    });
+    const auditService = {
+      listForResponder: jest.fn().mockResolvedValue({
+        rows: [
+          audit('018f0000-0000-7000-8000-0000000000a1', 'ask-yes'),
+          audit('018f0000-0000-7000-8000-0000000000a2', 'ask-declined', {
+            outcome: 'declined',
+            disclosedCount: 0,
+          }),
+          audit('018f0000-0000-7000-8000-0000000000a3', null),
+        ],
+        truncated: false,
+      }),
+    };
+    const answerService = { formsByAskIds: jest.fn().mockResolvedValue(new Map([['ask-yes', 'existence']])) };
+    const resolver = new AskResolver(
+      {} as never,
+      {} as never,
+      auditService as never,
+      {} as never,
+      {} as never,
+      answerService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { isFeatureEnabled: jest.fn().mockResolvedValue(true) } as never,
+    );
+
+    const { rows } = await resolver.askDisclosureHistory({
+      userId: 'responder-1',
+    } as unknown as RequestContext);
+
+    expect(answerService.formsByAskIds).toHaveBeenCalledWith(['ask-yes', 'ask-declined']);
+    expect(rows.map((row) => [row.answerForm, row.itemsShared, row.disclosedCount])).toEqual([
+      ['existence', 0, 9],
+      [null, 0, 0],
+      [null, 0, 9],
+    ]);
+  });
+});
+
+/**
+ * The relationship card prints "2 answers · 0 items shared" from this payload:
+ * answers are `autoAnswered + reviewed`, items are `itemsDisclosed`. Run through
+ * the real audit service and fold, over a fake repository, so the numbers are
+ * the ones the page gets for rows like the ones the database holds.
+ */
+describe('askDisclosureSummary counts answers apart from the items they sent', () => {
+  const ASKER = '018f0000-0000-7000-8000-000000000003';
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+  const audit = (id: string, overrides: Record<string, unknown> = {}) => ({
+    id,
+    askId: `ask-${id}`,
+    askerUserId: ASKER,
+    peerLinkId: null,
+    peerHandle: null,
+    responderUserId: 'responder-1',
+    query: { queryType: 'content', prompt: 'Do you have any photos from the lake?' },
+    consentBasis: null,
+    outcome: 'answered',
+    disclosedEntities: [],
+    disclosedCount: 0,
+    backingEntities: [],
+    createdAt: minutesAgo(10),
+    ...overrides,
+  });
+
+  async function summaryOver(rows: unknown[]) {
+    const repository = { find: jest.fn().mockResolvedValue(rows) };
+    const auditService = new AskAuditService(repository as never, { setContext: jest.fn() } as never);
+    const resolver = new AskResolver(
+      {} as never,
+      {} as never,
+      auditService,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { isFeatureEnabled: jest.fn().mockResolvedValue(true) } as never,
+    );
+
+    const payload = await resolver.askDisclosureSummary({
+      userId: 'responder-1',
+    } as unknown as RequestContext);
+
+    // Read through the caller's own rows, as the flat history is.
+    expect(repository.find.mock.calls[0][0].where).toEqual({ responderUserId: 'responder-1' });
+
+    return payload.summaries;
+  }
+
+  it('counts two yeses that sent no items as two answers and no items', async () => {
+    // "Do you have any…?" approved twice: 4 matches, then 1. The asker learned
+    // "at least one" both times and got no item.
+    const summaries = await summaryOver([
+      audit('a1', { disclosedCount: 4, createdAt: minutesAgo(5) }),
+      audit('a2', { disclosedCount: 1, createdAt: minutesAgo(20) }),
+    ]);
+
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toMatchObject({
+      total: 2,
+      autoAnswered: 0,
+      reviewed: 2,
+      itemsDisclosed: 0,
+      asksInWindow: 2,
+      itemsInWindow: 0,
+    });
+  });
+
+  it('counts each answer once and each item it sent but leaves a decline out of both', async () => {
+    const summaries = await summaryOver([
+      audit('a1', {
+        outcome: 'auto_answered',
+        disclosedEntities: ['entity-1', 'entity-2', 'entity-3'],
+        disclosedCount: 3,
+      }),
+      audit('a2', { disclosedCount: 7 }),
+      audit('a3', { outcome: 'declined', createdAt: minutesAgo(30) }),
+    ]);
+
+    expect(summaries[0]).toMatchObject({
+      total: 3,
+      autoAnswered: 1,
+      reviewed: 1,
+      declined: 1,
+      itemsDisclosed: 3,
+      itemsInWindow: 3,
+    });
   });
 });
 

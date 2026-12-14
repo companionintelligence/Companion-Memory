@@ -1356,7 +1356,10 @@ export class SearchService {
     const limit = Math.max(1, Math.trunc(maxResults));
     const startedAt = Date.now();
 
-    const anchor = await this.findAnchorLexeme(context, question, maxAnchorMatches);
+    // Built once and used by both statements: the word to anchor on is chosen
+    // from the same rows the match then reads. Both put the types at $4.
+    const typeFilter = this.buildTypeFilter(options, 4, 'v');
+    const anchor = await this.findAnchorLexeme(context, question, maxAnchorMatches, typeFilter);
 
     if (!anchor) {
       // "No term in the question is selective enough to anchor on" is the
@@ -1379,7 +1382,6 @@ export class SearchService {
     }
 
     const vector = await this.embeddingGenerationService.generateEmbeddingString(question);
-    const typeFilter = this.buildTypeFilter(options, 4, 'v');
 
     // `plainto_tsquery('simple', $2)` — 'simple', not 'english', because $2 is
     // already a lexeme that Postgres's english stemmer produced ('cuisin', not
@@ -1445,13 +1447,33 @@ export class SearchService {
    * costs O(maxMatches) index probes per term regardless of how many rows
    * actually carry the word. A true `count(*)` for 'live' would walk 8,302 rows
    * to learn something the first 1,001 already settled.
+   *
+   * Only the rows the anchored match will read are counted (`typeFilter`, the
+   * caller's include or exclude list). A word found only in left-out rows is
+   * a dead end, the same as a word found nowhere. Chat answers leave chats
+   * out. A chat's row holds every message in it, so the question being asked
+   * is already indexed. Counted with the rest, its rarest word (a name the
+   * records never mention) won the anchor and the match then read nothing,
+   * when the next word would have found the person's own records.
+   *
+   * That filter costs some of the bound above. A left-out row is read and
+   * then skipped without counting toward the LIMIT, so a word carried mostly
+   * by left-out rows (every chat, every agent turn) reads all of those rows
+   * before it reaches `maxMatches` kept ones or runs out. The ceiling's
+   * calibration figures (ANCHOR_MAX_MATCHES) were measured over every row.
    */
   private async findAnchorLexeme(
     context: UserServiceContext,
     question: string,
     maxMatches: number,
+    typeFilter: { clause: string; param: string[] | null },
   ): Promise<string | null> {
     const cap = Math.max(1, Math.trunc(maxMatches)) + 1;
+    const params: (string | number | string[])[] = [context.userId, question, cap];
+
+    if (typeFilter.param) {
+      params.push(typeFilter.param);
+    }
 
     const rows: { lexeme: string; df: string }[] = await this.dataSource.query(
       `
@@ -1467,12 +1489,13 @@ export class SearchService {
               FROM ci_search.vectors v
               WHERE v.user_id = $1
                 AND v.vector @@ plainto_tsquery('simple', lx.lexeme)
+                ${typeFilter.clause}
               LIMIT $3
             ) capped
           ) AS df
         FROM lexemes lx
       `,
-      [context.userId, question, cap],
+      params,
     );
 
     const eligible = rows

@@ -543,7 +543,7 @@ describe('RelationshipService Change History', () => {
       userId: 'owner-1',
       properties: {},
     };
-    // A server west of UTC writes the UTC-midnight Date as the day before.
+    // Whatever the database kept wins, even where it differs from what was sent.
     repo.findOne.mockResolvedValueOnce(stored).mockResolvedValueOnce({ ...stored, startDate: '2019-05-31' });
 
     await service.update(ownerCtx, 'r1', { startDate: new Date('2019-06-01T00:00:00Z') });
@@ -573,5 +573,80 @@ describe('RelationshipService Change History', () => {
     await service.update(ownerCtx, 'r1', { strength: 1, startDate: new Date('2019-06-01T00:00:00Z') });
 
     expect(record).not.toHaveBeenCalled();
+  });
+});
+
+// The GraphQL scalar hands in UTC midnight of the picked day. Given a Date, TypeORM writes a `date`
+// column with the API process's local getters, so on an API west of UTC that midnight was saved as
+// the day before. The service hands TypeORM the UTC day as `YYYY-MM-DD`, which it writes as it is.
+describe('RelationshipService dates', () => {
+  const picked = { startDate: new Date('2026-12-10T00:00:00Z'), endDate: new Date('2026-12-20T00:00:00Z') };
+  const edge = {
+    fromNodeId: 'p1',
+    fromNodeType: 'person',
+    toNodeId: 'p2',
+    toNodeType: 'person',
+    type: 'FRIENDS_WITH' as const,
+  };
+
+  it('saves the days picked when a link is made', async () => {
+    const { service, repo } = makeService(makeRepo());
+
+    const result = await service.create(ownerCtx, { ...edge, ...picked });
+
+    const savedRow = repo.save.mock.calls[0][0] as Record<string, unknown>;
+    expect([savedRow.startDate, savedRow.endDate]).toEqual(['2026-12-10', '2026-12-20']);
+    expect(result?.startDate).toBe('2026-12-10');
+  });
+
+  it('sends no dates when a link is made without them', async () => {
+    const { service, repo } = makeService(makeRepo());
+
+    await service.create(ownerCtx, edge);
+
+    const savedRow = repo.save.mock.calls[0][0] as Record<string, unknown>;
+    expect(savedRow).not.toHaveProperty('startDate');
+    expect(savedRow).not.toHaveProperty('endDate');
+  });
+
+  it('saves the day picked on an edit, clears on null and leaves an untouched date alone', async () => {
+    const repo = makeRepo();
+    repo.findOne.mockResolvedValue({
+      ...edge,
+      id: 'rel-1',
+      userId: 'owner-1',
+      strength: 1,
+      isBidirectional: true,
+      startDate: '2026-01-01',
+      endDate: '2026-02-01',
+      properties: {},
+    });
+    const { service } = makeService(repo);
+
+    await service.update(ownerCtx, 'rel-1', { startDate: picked.startDate, endDate: undefined });
+
+    const savedRow = repo.save.mock.calls[0][0] as Record<string, unknown>;
+    expect([savedRow.startDate, savedRow.endDate]).toEqual(['2026-12-10', '2026-02-01']);
+
+    await service.update(ownerCtx, 'rel-1', { endDate: null });
+
+    expect((repo.save.mock.calls[1][0] as Record<string, unknown>).endDate).toBeNull();
+  });
+
+  it('saves the days picked when an existing link is upserted', async () => {
+    const repo = makeRepo();
+    repo.findOne.mockResolvedValue({
+      ...edge,
+      id: 'rel-1',
+      userId: 'owner-1',
+      startDate: null,
+      endDate: null,
+    });
+    const { service } = makeService(repo);
+
+    await service.upsert(ownerCtx, { ...edge, ...picked });
+
+    const savedRow = repo.save.mock.calls[0][0] as Record<string, unknown>;
+    expect([savedRow.startDate, savedRow.endDate]).toEqual(['2026-12-10', '2026-12-20']);
   });
 });

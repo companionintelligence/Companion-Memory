@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { Portal, buildApiUrl, useDeviceLayout, usePageTitle } from '@ci/common';
 import { IconButton, ScrollArea } from '@ci/shadcn';
@@ -12,10 +12,43 @@ import { appHomePath } from '@/lib/appHome';
 import { settingsPathToProfile, visibleSettingsSections } from './settingsNav';
 import { SettingsSectionBody } from './SettingsSections';
 
+/** The app layout's slot for full-window overlays, which Settings renders into. */
+const OVERLAY_SLOT = 'overlay-modal';
+
 /** An open Radix popover, dialog, alert dialog, menu or select list. */
 const OPEN_LAYER = ['dialog', 'alertdialog', 'menu', 'listbox']
   .map((role) => `[role="${role}"][data-state="open"]`)
   .join(', ');
+
+/** The toaster's list, which sits outside the app layout and keeps its own keyboard access while Settings is open. */
+const TOASTER = '[data-sonner-toaster]';
+
+/** What Tab can land on. Hidden form inputs Radix renders behind its controls carry tabindex -1. */
+const TABBABLE = [
+  'a[href]',
+  'button',
+  'input:not([type="hidden"])',
+  'select',
+  'textarea',
+  'summary',
+  'iframe',
+  '[tabindex]',
+  '[contenteditable]:not([contenteditable="false"])',
+].join(', ');
+
+function tabbablesIn(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(TABBABLE)).filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      // `:disabled` also covers a control inside a disabled fieldset, which the browser skips too.
+      !el.matches(':disabled') &&
+      !el.closest('[inert], [hidden]') &&
+      // Not drawn (a collapsed section, `display: none`) or `visibility: hidden`, which Tab skips as well. Browsers
+      // without the check count everything.
+      (typeof el.checkVisibility !== 'function' ||
+        el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })),
+  );
+}
 
 const navLinkClass = ({ isActive }: { isActive: boolean }) =>
   [
@@ -37,9 +70,120 @@ export function SettingsPage() {
     location.state as { backgroundLocation?: { pathname: string; search: string; hash: string } } | null
   )?.backgroundLocation;
 
+  // Set when Settings is closed back to the page behind it, the only time focus goes back to what opened it. A link
+  // inside Settings to another page (View jobs, Manage sources) leaves focus to that page.
+  const returningRef = useRef(false);
+  const backgroundRef = useRef(backgroundLocation);
+
+  backgroundRef.current = backgroundLocation;
+
   const handleClose = useCallback(() => {
+    returningRef.current = true;
     navigate(backgroundLocation ?? appHomePath());
   }, [backgroundLocation, navigate]);
+
+  // Settings is a modal window over a dimmed page, so it is announced as one and keeps the keyboard. Focus moves into
+  // it when it opens. Tab and Shift+Tab go round its own controls instead of on to the search box and the rail behind
+  // it. Focus goes back to what opened it when it closes.
+  //
+  // The panel is kept in state rather than a plain ref because it can reach the page a commit after this component
+  // mounts: Portal.Slot renders nothing until the overlay slot it fills is in the page, so when the app layout mounts
+  // in the same commit the panel comes one commit later. The effects run again when it arrives.
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+  const titleId = useId();
+  // Kept across a panel that is replaced while Settings stays open, when focus has already moved into the old one.
+  const openerRef = useRef<Element | null>(null);
+
+  // A layout effect so that inert comes off in the same commit that closes Settings, before the page shown next
+  // focuses anything of its own (`autoFocus` runs before passive effects and cannot focus inside an inert page).
+  useLayoutEffect(() => {
+    if (!panel) {
+      return;
+    }
+
+    openerRef.current ??= document.activeElement;
+
+    // The page behind is inert while Settings is open, as it is behind the phone's nav drawer: `aria-modal` alone
+    // leaves it in the accessibility tree in Chrome on Windows, so a screen reader could still read and reach it. That
+    // page is everything beside the overlay slot in the app layout: the rail, the header and the page itself. The
+    // toaster and the skip link sit outside that layout and are not made inert. The toaster is there on purpose and
+    // stays usable.
+    const slot = panel.closest(`#${OVERLAY_SLOT}`);
+    const inerted: Element[] = [];
+
+    for (const el of Array.from(slot?.parentElement?.children ?? [])) {
+      if (el !== slot && !el.hasAttribute('inert')) {
+        el.setAttribute('inert', '');
+        inerted.push(el);
+      }
+    }
+
+    panel.focus({ preventScroll: true });
+
+    return () => {
+      // First, since an inert element cannot take focus.
+      for (const el of inerted) {
+        el.removeAttribute('inert');
+      }
+
+      // Closed, or the browser went back to the page Settings was opened over.
+      const backTo = backgroundRef.current;
+      const returning =
+        returningRef.current || (backTo != null && window.location.pathname === backTo.pathname);
+      const opener = openerRef.current;
+
+      if (returning && opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [panel]);
+
+  useEffect(() => {
+    if (!panel) {
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') {
+        return;
+      }
+
+      const active = document.activeElement;
+
+      // A menu, list or dialog open inside Settings sits outside this panel and looks after its own focus. So does the
+      // toaster. That holds only while focus is out there: a help popover opened by hovering its (?) leaves focus in
+      // Settings, where Tab still goes round Settings.
+      if (!panel.contains(active) && (document.querySelector(OPEN_LAYER) || active?.closest(TOASTER))) {
+        return;
+      }
+
+      const items = tabbablesIn(panel);
+      const first = items[0];
+      const last = items[items.length - 1];
+
+      if (!first || !last) {
+        e.preventDefault();
+        panel.focus();
+
+        return;
+      }
+
+      if (!panel.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && (active === first || active === panel)) {
+        e.preventDefault();
+        last.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [panel]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -68,13 +212,18 @@ export function SettingsPage() {
   }
 
   return (
-    <Portal.Slot id="overlay-modal">
+    <Portal.Slot id={OVERLAY_SLOT}>
       <div
         className="pointer-events-auto flex h-full bg-black/70 backdrop-blur-[2px] items-center justify-center"
         onClick={handleClose}
       >
         <div
-          className="flex w-full max-w-6xl mx-8 h-[calc(100%-4rem)] rounded-xl overflow-hidden shadow-2xl border border-border bg-background relative"
+          ref={setPanel}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          tabIndex={-1}
+          className="flex w-full max-w-6xl mx-8 h-[calc(100%-4rem)] rounded-xl overflow-hidden shadow-2xl border border-border bg-background relative outline-none"
           onClick={(e) => e.stopPropagation()}
         >
           <IconButton
@@ -89,7 +238,9 @@ export function SettingsPage() {
 
           <ScrollArea className="w-60 flex-shrink-0 border-r border-border">
             <aside className="flex flex-col gap-1 p-4">
-              <p className="mb-2 px-3 text-xs font-semibold text-muted-foreground">Settings</p>
+              <p id={titleId} className="mb-2 px-3 text-xs font-semibold text-muted-foreground">
+                Settings
+              </p>
 
               {visibleSettingsSections().map((section) => {
                 const Icon = section.icon;

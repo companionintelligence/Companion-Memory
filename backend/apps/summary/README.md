@@ -592,7 +592,7 @@ The web Jobs page (`/jobs`) shows the same queue with its dead letters.
 
 ## License
 
-Part of the CompInt project - internal use only
+Part of the CompInt project. Licensed under the [PolyForm Noncommercial License 1.0.0](../../../LICENSE.md) (SPDX identifier `PolyForm-Noncommercial-1.0.0`).
 
 ## Contributing
 

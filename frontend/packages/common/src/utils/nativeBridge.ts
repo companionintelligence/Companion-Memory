@@ -1207,8 +1207,27 @@ export async function addAppStateListener(handler: (isActive: boolean) => void):
  */
 const pendingDeepLinkDeliveries = new WeakMap<object, Promise<void>>();
 
+/**
+ * Whether this page is in a Memory Desktop window other than the main one. The shell opens
+ * Memory's own pages from a new-window link in windows labelled "memory-1" and on. It hands
+ * deep links to the main window only and doesn't let those windows take one, so asking there
+ * only fails and logs. Tauri puts the window's label on the bridge before the page runs, so
+ * this asks the shell nothing. A bridge without a label (an older shell, a test) counts as the
+ * main window.
+ */
+function isOtherDesktopWindow(bridge: object): boolean {
+  const label = (bridge as { metadata?: { currentWindow?: { label?: unknown } } }).metadata?.currentWindow?.label;
+
+  return typeof label === 'string' && label !== 'main';
+}
+
 function deliverPendingDeepLinkOnce(): Promise<void> {
   const bridge = (window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__;
+
+  if (isOtherDesktopWindow(bridge)) {
+    return Promise.resolve();
+  }
+
   let delivery = pendingDeepLinkDeliveries.get(bridge);
 
   if (!delivery) {

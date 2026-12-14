@@ -20,5 +20,6 @@ export function decryptedDraftFromEntity(
     env: codec.decryptEntries(entity.env ?? []),
     url: entity.url,
     auth: codec.decryptAuth(entity.auth),
+    catalogSlug: entity.catalogSlug,
   };
 }

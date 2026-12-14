@@ -1,6 +1,8 @@
 import { Channel } from '@ci/common/rpc';
+import { Events, INTERACTIVE_JOB_PRIORITY, runInJobDelivery } from '@ci/domains/events';
 import { LiveChangesService } from '@ci/domains/live-changes';
 
+import { LLM_BACKGROUND_QUEUE, LLM_QUEUE } from '../../constants';
 import { NUM_CTX_ENV_VAR } from '../../contextBudget';
 import { LlmFirstResponseTimeoutError } from '../../firstResponseDeadline';
 import { TOOLS_LEFT_OUT_NOTE, TOOLS_LEFT_OUT_REFUSAL } from '../../toolsOff';
@@ -55,8 +57,13 @@ function buildService(
 ) {
   const broker = new ChatGenerationBroker();
   const threadService = {
-    findById: jest.fn(async () => ({ id: 'thread-1', name: null, generationStatus: 'queued' })),
+    findById: jest.fn(async (): Promise<{ id: string; name: string | null; generationStatus: string }> => ({
+      id: 'thread-1',
+      name: null,
+      generationStatus: 'queued',
+    })),
     update: jest.fn(async () => undefined),
+    nameIfUnnamed: jest.fn(async () => true),
   };
   messageService.findByThreadId.mockResolvedValue([
     { id: 'user-msg', role: 'user', content: 'hi', files: [] },
@@ -547,7 +554,7 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
     const { service, broker, messageService, published } = buildToolsService(chatStream, () => 4096);
 
     stop = () => {
-      broker.abort(toolsPayload.threadId);
+      broker.abort(toolsPayload.threadId, 'stopped');
     };
 
     await service.execute(toolsPayload);
@@ -626,7 +633,7 @@ describe('ChatTurnService.execute with a reply stopped part way', () => {
         yield chunk;
       }
 
-      broker.abort(payload.threadId);
+      broker.abort(payload.threadId, 'stopped');
     })();
 
     Object.defineProperty(generator, 'messages', { get: () => accumulated });
@@ -1006,7 +1013,7 @@ describe('ChatTurnService.execute when the key or session that asked for it is r
     expect(threadService.update).toHaveBeenLastCalledWith(expect.anything(), 'thread-1', {
       generationStatus: 'idle',
     });
-    // No title for a first turn cut off part way, as for one the person stopped.
+    // No title for a new chat cut off this way, unlike one the person stopped.
     expect(eventService.send).not.toHaveBeenCalled();
   });
 
@@ -1039,17 +1046,40 @@ describe('ChatTurnService.execute when the key or session that asked for it is r
   });
 
   it('does not run a turn whose key was deleted while it waited in the queue', async () => {
-    const { service, chatStream, messageService, threadService } = build(() => jest.fn(), []);
+    const { service, chatStream, messageService, threadService, eventService } = build(() => jest.fn(), []);
 
     await service.execute({ ...payload, credential: { kind: 'apiKey', keyId: 'key-1' } });
 
     expect(chatStream).not.toHaveBeenCalled();
+    expect(eventService.send).not.toHaveBeenCalled();
     expect(messageService.update).toHaveBeenCalledWith(expect.anything(), 'assistant-msg', {
       canceled: true,
     });
     expect(threadService.update).toHaveBeenLastCalledWith(expect.anything(), 'thread-1', {
       generationStatus: 'idle',
     });
+  });
+
+  // A Stop lets a new chat be named. A revoke that came after it while the turn waited still wins.
+  it('gives no title to a chat stopped and then signed out while its turn waited in the queue', async () => {
+    const { service, broker, chatStream, eventService } = build(() => jest.fn(), []);
+    broker.ensure(payload.threadId);
+    broker.abort(payload.threadId, 'stopped');
+
+    await service.execute(asked);
+
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(eventService.send).not.toHaveBeenCalled();
+  });
+
+  it('gives no title to a chat stopped before an API restart whose session was signed out since', async () => {
+    const { service, chatStream, eventService, threadService } = build(() => jest.fn(), []);
+    threadService.findById.mockResolvedValue({ id: 'thread-1', name: null, generationStatus: 'idle' });
+
+    await service.execute(asked);
+
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(eventService.send).not.toHaveBeenCalled();
   });
 
   it('runs to the end while the session stays signed in, then stops listening', async () => {
@@ -1091,5 +1121,272 @@ describe('ChatTurnService.execute when the key or session that asked for it is r
 
     expect(chatStream).toHaveBeenCalled();
     expect(dataSource.query).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A new chat is named by a background job once its first turn ends. A turn that was stopped never queued it, so a
+ * chat whose first reply the person stopped kept its "Chat · <time>" name for good, as did one whose turn failed.
+ * The title comes from what the person asked, so only a revoked key or session, or a deleted chat, goes without.
+ */
+describe('ChatTurnService.execute names a new chat however its first turn ended', () => {
+  /** A stream that yields `first`, then has the turn stopped for `reason`, then yields `rest` unless that ended it. */
+  function stoppedPartWay(broker: ChatGenerationBroker, reason: 'stopped' | 'removed') {
+    return jest.fn(async (_context: unknown, _messages: unknown, { signal }: { signal: AbortSignal }) => {
+      const generator = (async function* () {
+        yield { message: { content: 'The first half' } };
+
+        if (reason === 'removed') {
+          broker.onThreadRemoved({ threadId: payload.threadId });
+        } else {
+          broker.abort(payload.threadId, reason);
+        }
+
+        if (!signal.aborted) {
+          yield { message: { content: ' and the rest' } };
+        }
+      })();
+
+      Object.defineProperty(generator, 'messages', { get: () => [] });
+      Object.defineProperty(generator, 'error', { get: () => undefined });
+
+      return generator;
+    });
+  }
+
+  function build(
+    thread: { name: string | null; generationStatus: string } = { name: null, generationStatus: 'queued' },
+  ) {
+    const messageService = {
+      findByThreadId: jest.fn(),
+      findById: jest.fn(async () => ({ id: 'assistant-msg', role: 'assistant', content: '' })),
+      update: jest.fn(),
+      create: jest.fn(async () => ({})),
+    };
+    const chatStream = jest.fn();
+    const built = buildService(chatStream, messageService);
+
+    built.threadService.findById.mockResolvedValue({ id: 'thread-1', ...thread });
+
+    return { ...built, chatStream };
+  }
+
+  const titleJob = (replyCut?: true) => [
+    Events.CHAT_SUMMARIZATION,
+    { ownerId: payload.ownerId, threadId: payload.threadId, ...(replyCut && { replyCut }) },
+    {
+      queue: LLM_BACKGROUND_QUEUE,
+      singletonKey: `chat-summarize:${payload.threadId}`,
+      priority: INTERACTIVE_JOB_PRIORITY,
+    },
+  ];
+
+  it('names a chat whose reply finished, from the whole exchange', async () => {
+    const { service, chatStream, eventService } = build();
+    chatStream.mockImplementation(async () =>
+      streamFrom([{ message: { content: 'All of it' } }], [{ role: 'assistant', content: 'All of it' }]),
+    );
+
+    await service.execute(payload);
+
+    expect(eventService.send.mock.calls).toEqual([titleJob()]);
+  });
+
+  it('names a chat whose reply the person stopped part way, from what they asked', async () => {
+    const { service, broker, chatStream, eventService, threadService } = build();
+    chatStream.mockImplementation(stoppedPartWay(broker, 'stopped'));
+
+    await service.execute(payload);
+
+    expect(threadService.update).toHaveBeenLastCalledWith(expect.anything(), 'thread-1', {
+      generationStatus: 'idle',
+    });
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  it('names a chat from the whole exchange when Stop lands while the finished reply is stored', async () => {
+    const { service, broker, chatStream, eventService, messageService } = build();
+    chatStream.mockImplementation(async () =>
+      streamFrom([{ message: { content: 'All of it' } }], [{ role: 'assistant', content: 'All of it' }]),
+    );
+    // The write that stores the turn carries `canceled`; the ones made while the reply streams do not.
+    messageService.update.mockImplementation(async (_context: unknown, _id: string, data: object) => {
+      if ('canceled' in data) {
+        broker.abort(payload.threadId, 'stopped');
+      }
+
+      return {};
+    });
+
+    await service.execute(payload);
+
+    expect(eventService.send.mock.calls).toEqual([titleJob()]);
+  });
+
+  it('lets a turn asked for while the title is queued have a session of its own', async () => {
+    const { service, broker, chatStream, eventService } = build();
+    chatStream.mockImplementation(stoppedPartWay(broker, 'stopped'));
+    // Stop set the thread idle, so the person can ask again before this turn is done.
+    let next: AbortSignal | undefined;
+    eventService.send.mockImplementation(async () => {
+      next = broker.signal(payload.threadId);
+
+      return ['title-job'];
+    });
+
+    await service.execute(payload);
+
+    expect(next?.aborted).toBe(false);
+  });
+
+  it('names a chat stopped while its turn waited in the queue', async () => {
+    const { service, broker, chatStream, eventService } = build();
+    broker.ensure(payload.threadId);
+    broker.abort(payload.threadId, 'stopped');
+
+    await service.execute(payload);
+
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  it('names a chat stopped before an API restart picked its turn up again', async () => {
+    // Stop set the thread idle. The process that heard it is gone, so there is no signal to read.
+    const { service, chatStream, eventService } = build({ name: null, generationStatus: 'idle' });
+
+    await service.execute(payload);
+
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  // The turn ends with the no-response text as its reply. A title call would wait on the same backend, so the
+  // person's own first words name the chat, with no model call.
+  it('names a chat the model never answered from its first words, with no title job', async () => {
+    const { service, chatStream, eventService, messageService, threadService } = build();
+    chatStream.mockImplementation(async () =>
+      streamFrom([], [], new LlmFirstResponseTimeoutError('gemma4:e4b', 90_000)),
+    );
+    messageService.findByThreadId.mockResolvedValue([
+      { id: 'user-msg', role: 'user', content: 'Plan dinner for six on Friday', files: [] },
+      { id: 'assistant-msg', role: 'assistant', content: '', files: [] },
+    ]);
+
+    await service.execute(payload);
+
+    expect(chatStream).toHaveBeenCalledTimes(MAX_FIRST_RESPONSE_ATTEMPTS);
+    expect(eventService.send).not.toHaveBeenCalled();
+    expect(threadService.nameIfUnnamed).toHaveBeenCalledWith(
+      expect.anything(),
+      'thread-1',
+      'Plan dinner for six on Friday',
+    );
+  });
+
+  it('names a chat whose turn failed, from what was asked', async () => {
+    const down = new Error('connect ECONNREFUSED 127.0.0.1:11434');
+    const { service, chatStream, eventService } = build();
+    chatStream.mockRejectedValue(down);
+
+    await expect(service.execute(payload)).rejects.toBe(down);
+
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  // The queue runs a failed turn again (`LLM_QUEUE_OPTIONS.retryLimit`). A title queued on each failed attempt took
+  // the one model slot during the retry's backoff, ahead of the retry itself.
+  it('leaves the title of a failed turn the queue runs again to that run', async () => {
+    const down = new Error('connect ECONNREFUSED 127.0.0.1:11434');
+    const { service, chatStream, eventService } = build();
+    chatStream.mockRejectedValue(down);
+
+    await expect(
+      runInJobDelivery({ jobId: 'job-1', queue: LLM_QUEUE, retryCount: 2, retryLimit: 3 }, () =>
+        service.execute(payload),
+      ),
+    ).rejects.toBe(down);
+
+    expect(eventService.send).not.toHaveBeenCalled();
+  });
+
+  it('names a failed chat on the attempt the queue does not run again', async () => {
+    const down = new Error('connect ECONNREFUSED 127.0.0.1:11434');
+    const { service, chatStream, eventService } = build();
+    chatStream.mockRejectedValue(down);
+
+    await expect(
+      runInJobDelivery({ jobId: 'job-1', queue: LLM_QUEUE, retryCount: 3, retryLimit: 3 }, () =>
+        service.execute(payload),
+      ),
+    ).rejects.toBe(down);
+
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  it('names a stopped chat on an attempt the queue would have run again', async () => {
+    const { service, broker, chatStream, eventService } = build();
+    chatStream.mockImplementation(stoppedPartWay(broker, 'stopped'));
+
+    await runInJobDelivery({ jobId: 'job-1', queue: LLM_QUEUE, retryCount: 0, retryLimit: 3 }, () =>
+      service.execute(payload),
+    );
+
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  it('still fails the turn with its own error when the title cannot be queued', async () => {
+    const down = new Error('connect ECONNREFUSED 127.0.0.1:11434');
+    const { service, chatStream, eventService } = build();
+    chatStream.mockRejectedValue(down);
+    eventService.send.mockRejectedValue(new Error('queue down'));
+
+    await expect(service.execute(payload)).rejects.toBe(down);
+  });
+
+  it('names a chat from what was asked when the fallback stood in for the reply', async () => {
+    const { service, chatStream, eventService } = build();
+    chatStream.mockImplementation(async () =>
+      streamFrom(
+        [{ message: { thinking: 'searching' } }],
+        [{ role: 'assistant', content: '<think>searching</think>' }],
+      ),
+    );
+
+    await service.execute(payload);
+
+    expect(eventService.send.mock.calls).toEqual([titleJob(true)]);
+  });
+
+  it('gives no title to a chat deleted while its reply streamed', async () => {
+    const { service, broker, chatStream, eventService } = build();
+    chatStream.mockImplementation(stoppedPartWay(broker, 'removed'));
+
+    await service.execute(payload);
+
+    expect(eventService.send).not.toHaveBeenCalled();
+  });
+
+  it('gives no title to a turn whose session was signed out while it waited in the queue', async () => {
+    // The response that asked for it heard the revoke (OllamaController.watchResponse).
+    const { service, broker, chatStream, eventService } = build();
+    broker.ensure(payload.threadId);
+    broker.abort(payload.threadId, 'revoked');
+
+    await service.execute(payload);
+
+    expect(chatStream).not.toHaveBeenCalled();
+    expect(eventService.send).not.toHaveBeenCalled();
+  });
+
+  it('leaves a chat that already has a name alone when its reply is stopped', async () => {
+    const { service, broker, chatStream, eventService } = build({
+      name: 'Dinner plans',
+      generationStatus: 'queued',
+    });
+    chatStream.mockImplementation(stoppedPartWay(broker, 'stopped'));
+
+    await service.execute(payload);
+
+    expect(eventService.send).not.toHaveBeenCalled();
   });
 });
