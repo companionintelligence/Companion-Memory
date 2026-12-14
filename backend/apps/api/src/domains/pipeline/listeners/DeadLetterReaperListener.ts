@@ -15,6 +15,7 @@ import {
   PIPELINE_CONTROL_QUEUE,
 } from '../constants';
 import { PipelineDeadLetterReapEvent } from '../events';
+import { DEAD_LETTER_REPLAY_KEY_PREFIX } from '../services/PipelineRunService';
 import { pipelineDeadLetterReapPayloadSchema } from '../types';
 
 /**
@@ -166,13 +167,25 @@ export class DeadLetterReaperListener {
     // Guarding only the source was the bug: the check passed, the INSERT raised
     // `relation "ci.pipeline_dead_letters" does not exist`, and on a two-minute
     // cron that is a crash loop rather than a single logged failure.
+    //
+    // The INSERT also writes `replay_count`, which came in a later migration
+    // (20261211100418), so the check asks for that column rather than for the
+    // table alone. On a node that started before that migration ran, the
+    // letters wait in pgboss.job for the next tick, as they do when the table
+    // is missing.
     const [{ exists }] = await this.dataSource.query<Array<{ exists: boolean }>>(
       `SELECT to_regclass('pgboss.job') IS NOT NULL
-          AND to_regclass('ci.pipeline_dead_letters') IS NOT NULL AS exists`,
+          AND EXISTS (SELECT 1
+                        FROM pg_attribute
+                       WHERE attrelid = to_regclass('ci.pipeline_dead_letters')
+                         AND attname = 'replay_count'
+                         AND NOT attisdropped) AS exists`,
     );
 
     if (!exists) {
-      this.logger.debug('pgboss.job or ci.pipeline_dead_letters does not exist; skipping dead-letter reap');
+      this.logger.debug(
+        'pgboss.job or ci.pipeline_dead_letters.replay_count does not exist; skipping dead-letter reap',
+      );
 
       return 0;
     }
@@ -221,9 +234,20 @@ export class DeadLetterReaperListener {
     //  - `error` prefers the structured message written by
     //    `PGBossEventService.work`'s `boss.fail(...)` and appends its stack,
     //    falling back to the raw output.
+    //  - `replay_count` follows a replay chain. A replay sends the payload under
+    //    the singleton key `dead-letter-replay:<letter id>`
+    //    (DEAD_LETTER_REPLAY_KEY_PREFIX). pg-boss copies the key onto the
+    //    dead-letter copy when that job fails for good. Such a copy is filed
+    //    with the replayed letter's count plus one; every other job starts at
+    //    0. The replayed letter is still in the table (the purge keeps a
+    //    replayed letter for weeks and the replay dies within the queue's
+    //    retry window), but a missing one counts as 0 so the chain still grows.
+    //    The automatic search-index rerun stops at a fixed count, so this is
+    //    what keeps a model that keeps failing from rerunning work forever.
     const rows = await this.dataSource.query<Array<{ id: string }>>(
       `INSERT INTO ci.pipeline_dead_letters
-              (id, queue, event_name, stage, entity_type, entity_id, user_id, payload, error, failed_at)
+              (id, queue, event_name, stage, entity_type, entity_id, user_id, payload, error, failed_at,
+               replay_count)
        SELECT j.id,
               CASE
                 WHEN jsonb_typeof(f.failure->'queue') = 'string'
@@ -276,16 +300,26 @@ export class DeadLetterReaperListener {
                 f.failure::text,
                 'pg-boss job exhausted its retries with no recorded output'
               ),
-              j.created_on
+              j.created_on,
+              CASE WHEN r.replay_of IS NULL THEN 0 ELSE COALESCE(parent.replay_count, 0) + 1 END
          FROM pgboss.job j
         CROSS JOIN LATERAL (SELECT COALESCE(j.source_output, j.output) AS failure) f
+        CROSS JOIN LATERAL (
+               SELECT CASE
+                        WHEN starts_with(j.singleton_key, $3::text)
+                         AND substr(j.singleton_key, length($3::text) + 1)
+                             ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        THEN substr(j.singleton_key, length($3::text) + 1)::uuid
+                      END AS replay_of
+             ) r
+         LEFT JOIN ci.pipeline_dead_letters parent ON parent.id = r.replay_of
         WHERE j.name = $1
           AND NOT EXISTS (SELECT 1 FROM ci.pipeline_dead_letters d WHERE d.id = j.id)
         ORDER BY j.created_on
         LIMIT $2
        ON CONFLICT (id) DO NOTHING
        RETURNING id`,
-      [DEAD_LETTER_QUEUE, limit],
+      [DEAD_LETTER_QUEUE, limit, DEAD_LETTER_REPLAY_KEY_PREFIX],
     );
 
     if (rows.length > 0) {
