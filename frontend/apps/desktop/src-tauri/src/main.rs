@@ -12,6 +12,7 @@ mod update_signature;
 mod updater;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -136,12 +137,17 @@ fn configured_minimum(config: &tauri::Config, label: &str) -> (Option<f64>, Opti
 /// without the shadow, so the content keeps the minimum the config names, as it does on macOS
 /// and Windows.
 ///
-/// GTK objects belong to the main thread, which is where `setup` runs.
+/// `configured` names the window in tauri.conf.json whose minimum applies: the window's
+/// own label for the main window, "main" for a Memory window, which takes the main
+/// window's config under a label of its own.
+///
+/// GTK objects belong to the main thread, which is where `setup` and the new-window
+/// handler run.
 #[cfg(target_os = "linux")]
-fn hold_minimum_content_size(window: &tauri::WebviewWindow, config: &tauri::Config) {
+fn hold_minimum_content_size(window: &tauri::WebviewWindow, config: &tauri::Config, configured: &str) {
     use gtk::prelude::WidgetExt;
 
-    let (width, height) = configured_minimum(config, window.label());
+    let (width, height) = configured_minimum(config, configured);
     if width.is_none() && height.is_none() {
         return;
     }
@@ -188,13 +194,14 @@ fn deliver_cold_start_deep_link(app: &tauri::AppHandle) {
 /// the UI invites the user to open and paste into a bug report — so everything
 /// from the first `?` on is dropped. What survives is enough to confirm which
 /// URL was involved (`companion://auth/callback`, `.../api/authenticate/oidc`),
-/// which is the whole reason the line exists.
+/// which is the whole reason the line exists. A fragment goes too, from the
+/// first `#`: CI Portal's sign-in hands its tokens over in one.
 ///
 /// Split out of its callers so the redaction is pinned by a test: it is one
 /// `.split()` away from logging a live credential, and nothing else in this
 /// file would notice if it went missing.
 fn redacted_url_log_label(url: &str) -> &str {
-    url.split('?').next().unwrap_or(url)
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 /// Where the `log::` bridge and the panic hook append, once the data dir is known.
@@ -415,7 +422,7 @@ fn main() {
         // Without its click handler. That script turned every `target="_blank"` click into a
         // `plugin:opener|open_url` call, which the Memory page is deliberately not granted
         // (capabilities/oidc-remote-deep-link.json), so the click was cancelled and went nowhere.
-        // Those clicks now reach build_main_window's new-window handler.
+        // Those clicks now reach the windows' new-window handler (window_builder).
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_deep_link::init())
         // OS keychain for the web app's device key (`secure_set` / `secure_remove`, granted to
@@ -513,7 +520,7 @@ fn main() {
             let paths_for_events = paths_for_log.clone();
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "linux")]
-                hold_minimum_content_size(&window, app.config());
+                hold_minimum_content_size(&window, app.config(), "main");
 
                 let hide_target = window.clone();
                 let event_paths = paths_for_events.clone();
@@ -600,6 +607,13 @@ fn ensure_local_model_then_start_stack(
 
 #[tauri::command]
 fn get_gateway_url_command() -> String {
+    gateway_url()
+}
+
+/// The local Memory every page of this app comes from. bootstrap.js sends the main window
+/// here once the stack is up (get_gateway_url_command). A link to it that asks for a new
+/// window opens in a Memory window rather than the browser ([`new_window_target`]).
+fn gateway_url() -> String {
     format!("http://127.0.0.1:{}", stack_manager::GATEWAY_PORT)
 }
 
@@ -805,38 +819,366 @@ fn launcher_outcome(
 }
 
 /// Builds the window tauri.conf.json describes (`create: false` there, so Tauri
-/// leaves it to this), with a handler for links that ask for a new window. Only
-/// a builder takes one. Called first thing in `setup`, which is where Tauri
-/// would have made it.
+/// leaves it to this), with a handler for links that ask for a new window. Called
+/// first thing in `setup`, which is where Tauri would have made it.
 fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let config = app
-        .config()
+    window_builder(app, &main_window_config(app))?.build()?;
+
+    Ok(())
+}
+
+fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowConfig {
+    app.config()
         .app
         .windows
         .iter()
         .find(|window| window.label == "main")
         .cloned()
-        .expect("tauri.conf.json describes the main window");
+        .expect("tauri.conf.json describes the main window")
+}
+
+/// A builder for a window from `config` with the handler for links that ask for a new
+/// window ([`open_new_window`]). Only a builder takes one. The main window and every
+/// Memory window get it, so a link in a Memory window is routed the same way.
+fn window_builder<'a>(
+    app: &'a tauri::AppHandle,
+    config: &tauri::utils::config::WindowConfig,
+) -> tauri::Result<tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>> {
     let handle = app.clone();
 
-    tauri::WebviewWindowBuilder::from_config(app, &config)?
-        .on_new_window(move |url, _features| {
-            open_new_window_outside(&handle, url.as_str());
-            tauri::webview::NewWindowResponse::Deny
-        })
-        .build()?;
+    Ok(tauri::WebviewWindowBuilder::from_config(app, config)?.on_new_window(move |url, _features| {
+        open_new_window(&handle, &url);
+        tauri::webview::NewWindowResponse::Deny
+    }))
+}
 
-    Ok(())
+/// Where a link that asks for a new window goes.
+#[derive(Debug, PartialEq, Eq)]
+enum NewWindowTarget {
+    /// One of Memory's own pages: a Memory window ([`open_memory_window`]).
+    Memory,
+    /// Any other http(s) address: the default browser ([`open_new_window_outside`]). A
+    /// file Memory signs as a download goes there too.
+    Browser,
+    /// Anything else (`mailto:`, `tel:`, `about:blank`): nowhere.
+    Refused,
+}
+
+/// Memory's own pages are the ones on `memory`'s origin: the same scheme, host and port,
+/// compared on the parsed address. So `http://localhost:8642`, another port, https,
+/// `127.0.0.1.example.com` and `127.0.0.1:8642@example.com` (whose host is example.com)
+/// are all somewhere else. An address carrying a user name or password is too: Memory
+/// never links to one. A file Memory signs as a download ([`is_signed_download`]) shows
+/// no page, so it goes to the browser as it did before Memory windows.
+fn new_window_target(url: &tauri::Url, memory: &tauri::Url) -> NewWindowTarget {
+    if !is_openable_external_url(url.as_str()) {
+        return NewWindowTarget::Refused;
+    }
+
+    if url.origin() == memory.origin()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !is_signed_download(url)
+    {
+        NewWindowTarget::Memory
+    } else {
+        NewWindowTarget::Browser
+    }
+}
+
+/// A signed `/static/` file that Memory serves as a download. The API signs every file a
+/// browser shouldn't show inline with an `attachment` disposition
+/// (domains/files/services/downloadResponse.ts), which the link carries in its query. In
+/// a Memory window such a file would leave the window blank. On Linux it stays blank for
+/// good while WebKitGTK saves the file with nothing on screen. Elsewhere it stays blank
+/// until the download catchers ([`hand_download_to_the_browser`]) close it again.
+fn is_signed_download(url: &tauri::Url) -> bool {
+    url.path().starts_with("/static/")
+        && url.query_pairs().any(|(name, value)| {
+            name.eq_ignore_ascii_case("response-content-disposition")
+                && value
+                    .trim_start()
+                    .get(.."attachment".len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case("attachment"))
+        })
 }
 
 /// A link that asks for a new window: `target="_blank"`, a Ctrl or Shift click or
 /// `window.open`. In a browser that is a new tab. Help > Support and Docs, a file's
-/// Open, the import guides and links in chat replies are built that way. This window
-/// has no tabs and WebView2 drops the request unless a handler takes it, so http(s)
-/// ones go to the default browser the way the sign-in button's address does
-/// ([`open_external_url_command`]). Anything else is refused. The app never opens a
-/// second window of its own. Clicks only get here because the opener plugin's click
-/// script is off (see its registration in `main`).
+/// Open, the import guides and links in chat replies are built that way. These windows
+/// have no tabs and WebView2 drops the request unless a handler takes it. Memory's own
+/// pages open in a Memory window, which leaves this one where it was and is signed in
+/// as it is. Other http(s) addresses go to the default browser. Anything else is
+/// refused. Clicks only get here because the opener plugin's click script is off (see
+/// its registration in `main`).
+///
+/// Runs on the main thread, so a window can be built here. On Windows that is after
+/// WebView2's own callback has returned (wry posts it). On macOS and Linux it runs inside
+/// the webview's callback, which builds a window there as Tauri's own example does.
+fn open_new_window(app: &tauri::AppHandle, url: &tauri::Url) {
+    let memory = tauri::Url::parse(&gateway_url()).expect("the gateway address parses");
+
+    match new_window_target(url, &memory) {
+        NewWindowTarget::Memory => open_memory_window(app, url),
+        NewWindowTarget::Browser | NewWindowTarget::Refused => open_new_window_outside(app, url.as_str()),
+    }
+}
+
+/// Labels of the windows that show Memory's own pages beside the main one: `memory-1`,
+/// `memory-2` and on. capabilities/memory-window.json grants them by this prefix and no
+/// other capability names them.
+const MEMORY_WINDOW_LABEL_PREFIX: &str = "memory-";
+
+/// How many Memory windows this run has opened. A closed window's label is never reused.
+static MEMORY_WINDOWS_OPENED: AtomicU32 = AtomicU32::new(0);
+
+/// A Memory window: the main window's size and title under its own label, showing `url`.
+/// Not centred, so it doesn't land exactly on top of the main window. It opens at
+/// `position` when one is given ([`beside_the_main_window`]). It uses the same WebView2
+/// profile as every window of this app, so the page has the main window's cookies and
+/// storage. A Companion account sign-in lives in the keychain instead, which
+/// capabilities/memory-window.json lets the page reach as the main window's page does.
+fn memory_window_config(
+    main: &tauri::utils::config::WindowConfig,
+    label: String,
+    url: tauri::Url,
+    position: Option<(f64, f64)>,
+) -> tauri::utils::config::WindowConfig {
+    tauri::utils::config::WindowConfig {
+        label,
+        create: true,
+        url: tauri::WebviewUrl::External(url),
+        center: false,
+        x: position.map(|(x, _)| x),
+        y: position.map(|(_, y)| y),
+        ..main.clone()
+    }
+}
+
+/// Where a Memory window opens on macOS: a little below and right of the main window.
+/// tao centres a window that names no position there, so a Memory window, the main
+/// window's size, would cover it exactly. Windows cascades a new window by itself and
+/// Linux leaves it to the window manager, so neither asks for this.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn beside_the_main_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
+    const OFFSET: f64 = 32.0;
+
+    let main = app.get_webview_window("main")?;
+    let scale = main.scale_factor().ok()?;
+    let position = main.outer_position().ok()?.to_logical::<f64>(scale);
+
+    Some((position.x + OFFSET, position.y + OFFSET))
+}
+
+/// Opens one of Memory's own pages in a new Memory window. In the main window a file's
+/// Open would replace the page the person was on with the bare file. The browser is
+/// usually not signed in to Memory. If the window can't be built the address goes to
+/// the browser like any other link.
+fn open_memory_window(app: &tauri::AppHandle, url: &tauri::Url) {
+    let Some(paths) = app.try_state::<StackPathsState>().map(|state| state.0.clone()) else {
+        return;
+    };
+    let number = MEMORY_WINDOWS_OPENED.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(target_os = "macos")]
+    let position = beside_the_main_window(app);
+    #[cfg(not(target_os = "macos"))]
+    let position = None;
+    let config = memory_window_config(
+        &main_window_config(app),
+        format!("{MEMORY_WINDOW_LABEL_PREFIX}{number}"),
+        url.clone(),
+        position,
+    );
+    let label = redacted_url_log_label(url.as_str());
+    let shown = Arc::new(ShowedAPage::default());
+    let built = window_builder(app, &config).and_then(|builder| {
+        let page_loads = shown.clone();
+        let builder = builder.on_page_load(move |_window, payload| page_loads.page_load(payload.event()));
+
+        #[cfg(target_os = "macos")]
+        let builder = {
+            let handle = app.clone();
+            let shown = shown.clone();
+            builder.on_download(move |webview, event| memory_window_download(&handle, webview.window(), &shown, event))
+        };
+
+        builder.build()
+    });
+
+    match built {
+        Ok(window) => {
+            // The main window's minimum: GNOME would otherwise let this one shrink below it.
+            #[cfg(target_os = "linux")]
+            hold_minimum_content_size(&window, app.config(), "main");
+            #[cfg(windows)]
+            catch_blank_window_downloads(app, &window, shown, paths.clone());
+            #[cfg(not(windows))]
+            let _ = window;
+
+            stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window in Memory {label}"));
+        }
+        Err(e) => {
+            stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED new window in Memory {label}: {e}"));
+            open_new_window_outside(app, url.as_str());
+        }
+    }
+}
+
+/// Whether a Memory window has shown a page yet. A Memory window opened on a file Memory
+/// sends as a download (a CSV, say) never does: the webview saves the file and the window
+/// stays blank.
+///
+/// Set when a page load starts, which every platform reports only once a navigation has
+/// committed (WebView2's ContentLoading, WKWebView's didCommitNavigation, WebKitGTK's
+/// Committed). A navigation that turned into a download never commits. WebView2 still
+/// reports it as finished, so a finished load alone doesn't count. This is read instead
+/// of the webview's address, which wry's macOS `url()` unwraps and would panic on for a
+/// window that never had one.
+#[derive(Default)]
+struct ShowedAPage(AtomicBool);
+
+impl ShowedAPage {
+    fn page_load(&self, event: tauri::webview::PageLoadEvent) {
+        if event == tauri::webview::PageLoadEvent::Started {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// A download that starts in a Memory window that hasn't shown a page: the address the
+/// window was opened on is a download. It is cancelled by the caller, its address goes to
+/// the browser (where every file went before Memory windows) and the blank window closes.
+/// A download from a page the window shows is left to the webview, as in the main window.
+///
+/// Where that download is caught differs by platform:
+/// - Windows: WebView2's own DownloadStarting event ([`catch_blank_window_downloads`]).
+///   Tauri's download handler would hide WebView2's download bar for every download in
+///   the window, so a file saved from a page there would reach Downloads with nothing on
+///   screen.
+/// - macOS: Tauri's download handler ([`memory_window_download`]). WKWebView has no
+///   download bar. A window without a handler doesn't download at all.
+/// - Linux: nowhere. WebKitGTK takes download handlers on the context every window
+///   shares. Tauri's then cancels every download in the app once the window that set it
+///   has closed. A file Memory signs as a download never opens a window
+///   ([`is_signed_download`]). Any other address that turns out to be one (a type
+///   WebKitGTK can't show) leaves a blank window. WebKitGTK saves the file to Downloads
+///   as it does from the main window.
+///
+/// Runs on the main thread inside the webview's callback, so the window is closed from
+/// another thread, after the callback has returned.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn hand_download_to_the_browser(app: &tauri::AppHandle, window: tauri::Window, url: &str) {
+    if let Some(paths) = app.try_state::<StackPathsState>().map(|state| state.0.clone()) {
+        let label = redacted_url_log_label(url);
+        stack_manager::append_desktop_log(&paths, "open-url", &format!("download in a new Memory window, sent to the browser {label}"));
+    }
+    open_new_window_outside(app, url);
+    std::thread::spawn(move || {
+        let _ = window.close();
+    });
+}
+
+/// Tauri's download handler for a Memory window on macOS ([`hand_download_to_the_browser`]).
+/// Returns whether the download goes ahead.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn memory_window_download(
+    app: &tauri::AppHandle,
+    window: tauri::Window,
+    shown: &ShowedAPage,
+    event: tauri::webview::DownloadEvent<'_>,
+) -> bool {
+    match event {
+        tauri::webview::DownloadEvent::Requested { url, .. } if !shown.get() => {
+            hand_download_to_the_browser(app, window, url.as_str());
+            false
+        }
+        _ => true,
+    }
+}
+
+/// WebView2's DownloadStarting event for a Memory window on Windows
+/// ([`hand_download_to_the_browser`]). A download the handler leaves alone keeps WebView2's
+/// own download bar, which Tauri's handler would take away.
+///
+/// Called on the main thread right after the window is built (open_memory_window runs in
+/// the new-window handler), where `with_webview` runs at once. So the handler is in place
+/// before WebView2 can report the response to the window's first navigation.
+#[cfg(windows)]
+fn catch_blank_window_downloads(
+    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
+    shown: Arc<ShowedAPage>,
+    paths: stack_manager::StackPaths,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
+    use webview2_com::{take_pwstr, DownloadStartingEventHandler};
+    use windows_core::{Interface, PWSTR};
+
+    let handle = app.clone();
+    let target = window.as_ref().window();
+    let log_paths = paths.clone();
+    let download_log_paths = paths.clone();
+    let reached = window.with_webview(move |platform| {
+        let handler = DownloadStartingEventHandler::create(Box::new(move |_webview, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            if shown.get() {
+                return Ok(());
+            }
+
+            // A failure here leaves the download to WebView2 and the window blank, so it
+            // is logged: WebView2 drops what the handler returns.
+            let cancelled = || -> windows_core::Result<String> {
+                let mut uri = PWSTR::null();
+                // SAFETY: WebView2 COM calls on the main thread, inside WebView2's own
+                // callback, on the args it handed over. take_pwstr frees the string Uri
+                // allocated.
+                unsafe {
+                    args.DownloadOperation()?.Uri(&mut uri)?;
+                    let url = take_pwstr(uri);
+                    args.SetCancel(true)?;
+                    Ok(url)
+                }
+            };
+            match cancelled() {
+                Ok(url) => hand_download_to_the_browser(&handle, target.clone(), &url),
+                Err(e) => stack_manager::append_desktop_log(
+                    &download_log_paths,
+                    "open-url",
+                    &format!("FAILED to hand a Memory window's download to the browser: {e}"),
+                ),
+            }
+
+            Ok(())
+        }));
+
+        let mut token = 0i64;
+        // SAFETY: WebView2 COM calls on the main thread, where with_webview runs this.
+        let added = unsafe {
+            platform
+                .controller()
+                .CoreWebView2()
+                .and_then(|webview| webview.cast::<ICoreWebView2_4>())
+                .and_then(|webview| webview.add_DownloadStarting(&handler, &mut token))
+        };
+        if let Err(e) = added {
+            stack_manager::append_desktop_log(&log_paths, "open-url", &format!("FAILED to watch a Memory window's downloads: {e}"));
+        }
+    });
+
+    if let Err(e) = reached {
+        stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED to watch a Memory window's downloads: {e}"));
+    }
+}
+
+/// An address [`open_new_window`] sends to the default browser, the way the sign-in
+/// button's address goes there ([`open_external_url_command`]). Only http(s) ones.
 ///
 /// Runs on the main thread, so the browser is started on another one.
 fn open_new_window_outside(app: &tauri::AppHandle, url: &str) {
@@ -1071,6 +1413,12 @@ mod tests {
         // A bare `?` still redacts to the path — the split always yields a
         // first element, so this can never fall through to logging the rest.
         assert_eq!(redacted_url_log_label("companion://x?"), "companion://x");
+        // Tokens in a fragment, with or without a query before it.
+        assert_eq!(
+            redacted_url_log_label("http://127.0.0.1:8642/oauth/callback#access_token=abc"),
+            "http://127.0.0.1:8642/oauth/callback"
+        );
+        assert_eq!(redacted_url_log_label("http://127.0.0.1:8642/x?a=1#t=2"), "http://127.0.0.1:8642/x");
     }
 
     /// The webview is the untrusted side of this boundary: a compromised page
@@ -1212,6 +1560,230 @@ mod tests {
         let main = config.app.windows.iter().find(|window| window.label == "main").expect("a main window");
         assert!(!main.create, "Tauri would make a second main window, without the handler");
         assert_eq!(config.app.windows.len(), 1);
+    }
+
+    fn url(address: &str) -> tauri::Url {
+        tauri::Url::parse(address).expect("a valid address")
+    }
+
+    /// Memory's own pages open in a Memory window, where the person is signed in. The check
+    /// is the whole origin: a look-alike host, another port or https is somewhere else and
+    /// goes to the browser like any outside link.
+    #[test]
+    fn only_memorys_own_origin_opens_in_a_memory_window() {
+        let memory = url("http://127.0.0.1:8642");
+        let target = |address: &str| new_window_target(&url(address), &memory);
+
+        // A file's Open (a signed /static/ link), a page and an agent chat's connect page.
+        assert_eq!(
+            target("http://127.0.0.1:8642/static/files/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c?X-Amz-Signature=abc"),
+            NewWindowTarget::Memory
+        );
+        assert_eq!(target("http://127.0.0.1:8642/memory/places"), NewWindowTarget::Memory);
+        assert_eq!(target("http://127.0.0.1:8642/connect/openclaw?token=x"), NewWindowTarget::Memory);
+        assert_eq!(target("http://127.0.0.1:8642"), NewWindowTarget::Memory);
+
+        // A file Memory signs as a download shows no page, so it goes to the browser as every
+        // file did before Memory windows. One shown inline (a PDF, an image) stays in Memory.
+        assert_eq!(
+            target(
+                "http://127.0.0.1:8642/static/files/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c\
+                 ?response-content-disposition=attachment%3B%20filename%3D%22notes.csv%22&X-Amz-Signature=abc"
+            ),
+            NewWindowTarget::Browser
+        );
+        assert_eq!(
+            target(
+                "http://127.0.0.1:8642/static/files/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c\
+                 ?response-content-disposition=ATTACHMENT&X-Amz-Signature=abc"
+            ),
+            NewWindowTarget::Browser
+        );
+        assert_eq!(
+            target(
+                "http://127.0.0.1:8642/static/files/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c\
+                 ?response-content-type=application%2Fpdf&X-Amz-Signature=abc"
+            ),
+            NewWindowTarget::Memory
+        );
+        // Only a signed file is read that way: a page whose query says the same is a page.
+        assert_eq!(
+            target("http://127.0.0.1:8642/memory/places?response-content-disposition=attachment"),
+            NewWindowTarget::Memory
+        );
+
+        // Another scheme, host or port.
+        assert_eq!(target("https://127.0.0.1:8642/memory/places"), NewWindowTarget::Browser);
+        assert_eq!(target("http://localhost:8642/memory/places"), NewWindowTarget::Browser);
+        assert_eq!(target("http://[::1]:8642/memory/places"), NewWindowTarget::Browser);
+        assert_eq!(target("http://127.0.0.1:8643/memory/places"), NewWindowTarget::Browser);
+        assert_eq!(target("http://127.0.0.1/memory/places"), NewWindowTarget::Browser);
+
+        // Look-alikes: the host is what counts, not how the address starts or what it carries.
+        assert_eq!(target("http://127.0.0.1.example.com:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://127.0.0.1:8642@example.com/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://example.com/?next=http://127.0.0.1:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://user@127.0.0.1:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://user:secret@127.0.0.1:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://example.com\\@127.0.0.1:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://localhost.:8642/"), NewWindowTarget::Browser);
+        assert_eq!(target("http://[::ffff:127.0.0.1]:8642/"), NewWindowTarget::Browser);
+
+        // Other spellings of 127.0.0.1:8642 are Memory. The window is sent to the parsed
+        // address, so it loads the host and port that were checked.
+        for spelling in [
+            "HTTP://127.0.0.1:8642/memory/places",
+            "http://127.0.0.1.:8642/memory/places",
+            "http://2130706433:8642/memory/places",
+            "http://0x7f.0.0.1:8642/memory/places",
+            "http://127.0.0.1:08642/memory/places",
+        ] {
+            assert_eq!(target(spelling), NewWindowTarget::Memory, "{spelling}");
+            assert_eq!(url(spelling).as_str(), "http://127.0.0.1:8642/memory/places");
+        }
+        // A backslash ends the host as a slash does, in the parser and in WebView2 alike.
+        assert_eq!(target("http://127.0.0.1:8642\\@example.com/"), NewWindowTarget::Memory);
+        assert_eq!(url("http://127.0.0.1:8642\\@example.com/").host_str(), Some("127.0.0.1"));
+
+        // Outside links still go to the browser. Other schemes go nowhere.
+        assert_eq!(target("https://ci.computer/support"), NewWindowTarget::Browser);
+        assert_eq!(target("mailto:someone@example.com"), NewWindowTarget::Refused);
+        assert_eq!(target("tel:+15551234567"), NewWindowTarget::Refused);
+        assert_eq!(target("about:blank"), NewWindowTarget::Refused);
+        assert_eq!(target("javascript:alert(1)"), NewWindowTarget::Refused);
+        assert_eq!(target("file:///C:/Windows/win.ini"), NewWindowTarget::Refused);
+        assert_eq!(target("data:text/html,<script>alert(1)</script>"), NewWindowTarget::Refused);
+        assert_eq!(target("ws://127.0.0.1:8642/"), NewWindowTarget::Refused);
+        assert_eq!(target("view-source:http://127.0.0.1:8642/"), NewWindowTarget::Refused);
+        // A blob: address has the origin of the page that made it, Memory's here. The scheme
+        // check comes first, so it is refused like every other non-http(s) address.
+        let blob = "blob:http://127.0.0.1:8642/0b7e5c1a-2f4d-4a8e-9c3b-5d6e7f8a9b0c";
+        assert_eq!(url(blob).origin(), memory.origin());
+        assert_eq!(target(blob), NewWindowTarget::Refused);
+    }
+
+    /// The origin the routing compares with is the one bootstrap.js sends the main window
+    /// to, so the two can't drift apart.
+    #[test]
+    fn the_address_the_main_window_is_sent_to_is_memorys_own() {
+        let memory = url(&gateway_url());
+        let page = url(&format!("{}/memory/places", get_gateway_url_command()));
+
+        assert_eq!(new_window_target(&page, &memory), NewWindowTarget::Memory);
+        assert_eq!(memory.port(), Some(stack_manager::GATEWAY_PORT));
+    }
+
+    /// A Memory window that hasn't shown a page was sent to a download (a CSV's Open), so
+    /// the download goes to the browser and the window closes. One that has shown a page
+    /// keeps its downloads. A navigation that turned into a download is reported as
+    /// finished by WebView2 but never as started, so only a start counts.
+    #[test]
+    fn only_a_window_left_blank_hands_its_download_to_the_browser() {
+        use tauri::webview::PageLoadEvent;
+
+        let shown = ShowedAPage::default();
+        assert!(!shown.get());
+
+        shown.page_load(PageLoadEvent::Finished);
+        assert!(!shown.get());
+
+        shown.page_load(PageLoadEvent::Started);
+        assert!(shown.get());
+
+        shown.page_load(PageLoadEvent::Finished);
+        assert!(shown.get());
+    }
+
+    /// A Memory window is the main window's config under a label of its own: one that
+    /// capabilities/memory-window.json names and the main window's capabilities don't.
+    #[test]
+    fn a_memory_window_is_the_main_window_under_its_own_label() {
+        let config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json parses");
+        let main = config.app.windows.iter().find(|window| window.label == "main").expect("a main window");
+        let page = url("http://127.0.0.1:8642/memory/places");
+
+        let window = memory_window_config(main, format!("{MEMORY_WINDOW_LABEL_PREFIX}1"), page.clone(), None);
+
+        assert_eq!(window.label, "memory-1");
+        assert_eq!(window.url, tauri::WebviewUrl::External(page.clone()));
+        assert!(!window.center);
+        assert_eq!((window.x, window.y), (None, None));
+        assert_eq!((window.width, window.height), (main.width, main.height));
+        assert_eq!((window.min_width, window.min_height), (main.min_width, main.min_height));
+        assert_eq!(window.title, main.title);
+        // The main window's own config is untouched: Tauri must still leave it to the app.
+        assert!(!main.create);
+
+        // On macOS it opens beside the main window rather than on top of it.
+        let beside = memory_window_config(main, format!("{MEMORY_WINDOW_LABEL_PREFIX}2"), page, Some((132.0, 64.0)));
+        assert_eq!((beside.x, beside.y), (Some(132.0), Some(64.0)));
+        assert!(!beside.center);
+    }
+
+    /// A Memory window gets no more than the main window's Memory page: only
+    /// memory-window.json names it, for the same origins, with a subset of the
+    /// permissions the main window's remote capabilities grant and without the deep-link
+    /// take. Every other capability names the main window alone, so none of them (the
+    /// bootstrap page's included) reaches a Memory window.
+    #[test]
+    fn a_memory_window_reaches_no_more_than_the_main_windows_page() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut memory_window = None;
+        let mut main_remote_urls = Vec::new();
+        let mut main_remote_permissions = std::collections::BTreeSet::new();
+
+        for entry in std::fs::read_dir(&dir).expect("capabilities/ is readable") {
+            let path = entry.expect("a directory entry").path();
+            // Tauri reads json, json5 and toml capabilities, in folders below this one too,
+            // and skips any other file (a .DS_Store, an editor's swap file). This reads JSON
+            // here only, so a capability anywhere else fails the test rather than going unchecked.
+            assert!(!path.is_dir(), "{} holds capabilities this test doesn't read", path.display());
+            match path.extension().and_then(|extension| extension.to_str()) {
+                Some("json") => {}
+                Some("json5" | "toml") => panic!("{} is a capability this test doesn't read", path.display()),
+                _ => continue,
+            }
+            let capability: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("readable")).expect("valid JSON");
+
+            if capability["identifier"] == "memory-window" {
+                memory_window = Some(capability);
+                continue;
+            }
+
+            assert_eq!(capability["windows"], serde_json::json!(["main"]), "{} names other windows", path.display());
+
+            if capability["local"] == false {
+                main_remote_urls.push(capability["remote"]["urls"].clone());
+                for permission in capability["permissions"].as_array().expect("a permission list") {
+                    main_remote_permissions.insert(permission.as_str().expect("a permission name").to_string());
+                }
+            }
+        }
+
+        let memory_window = memory_window.expect("capabilities/memory-window.json");
+        assert_eq!(memory_window["windows"], serde_json::json!([format!("{MEMORY_WINDOW_LABEL_PREFIX}*")]));
+        assert_eq!(memory_window["local"], false);
+        assert!(!main_remote_urls.is_empty());
+        for urls in &main_remote_urls {
+            assert_eq!(&memory_window["remote"]["urls"], urls, "a Memory window would be granted another origin");
+        }
+
+        let permissions: Vec<&str> = memory_window["permissions"]
+            .as_array()
+            .expect("a permission list")
+            .iter()
+            .map(|permission| permission.as_str().expect("a permission name"))
+            .collect();
+        for permission in &permissions {
+            assert!(
+                main_remote_permissions.contains(*permission),
+                "{permission} is more than the main window's page has"
+            );
+        }
+        assert!(!permissions.contains(&"allow-take-pending-deep-link-command"));
+        assert!(permissions.contains(&"allow-device-access-token-command"), "a keychain sign-in would be signed out there");
     }
 
     /// The Linux size request is built from these numbers, so a config that stopped naming a
