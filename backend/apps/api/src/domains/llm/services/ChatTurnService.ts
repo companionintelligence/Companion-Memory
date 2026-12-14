@@ -26,7 +26,7 @@ import {
   type Thread,
 } from '@ci/domains/conversations';
 import { DescriptiveQuestionService } from '@ci/domains/daily-metrics';
-import { Events, EventService, INTERACTIVE_JOB_PRIORITY } from '@ci/domains/events';
+import { currentJobDelivery, Events, EventService, INTERACTIVE_JOB_PRIORITY } from '@ci/domains/events';
 import { FileService } from '@ci/domains/files';
 import { ActionService } from '@ci/domains/intelligence';
 import { CREDENTIAL_RECHECK_MS, LiveChangesService } from '@ci/domains/live-changes';
@@ -74,6 +74,7 @@ import { ChatGenerateEvent, type ChatGeneratePayload } from '../events';
 import { isFirstResponseTimeout } from '../firstResponseDeadline';
 import { foldHistory } from '../foldHistory';
 import {
+  quotedTitleRequest,
   THREAD_TITLE_SYSTEM_PROMPT,
   titleExcerptFromMessage,
   provisionalTitleFromMessage,
@@ -91,7 +92,7 @@ import {
   withoutToolsLeftOutNote,
 } from '../toolsOff';
 
-import { ChatGenerationBroker } from './ChatGenerationBroker';
+import { ChatGenerationBroker, type ChatTurnStopReason } from './ChatGenerationBroker';
 import { OllamaService, type ChatRequestContext } from './OllamaService';
 
 /** A file attached to a chat message that has bytes behind it. */
@@ -197,6 +198,39 @@ function isBlankAssistantContent(content: string | null | undefined): boolean {
 }
 
 /**
+ * Whether a new chat still gets its title once its turn ends this way. A turn nothing stopped (it finished or
+ * failed) and one the person stopped do: the title comes from what they asked. One whose key or session was revoked,
+ * or whose chat was deleted, does not.
+ */
+function titlesAfter(reason: ChatTurnStopReason | undefined): boolean {
+  return reason === undefined || reason === 'stopped';
+}
+
+/**
+ * Whether the queue runs the job this code is in again once it fails: pg-boss retries a job while its `retry_count`
+ * is below its `retry_limit`. False outside a queued job, or when the delivery does not say.
+ */
+function failureRetried(): boolean {
+  const delivery = currentJobDelivery();
+
+  return delivery?.retryLimit != null && delivery.retryCount < delivery.retryLimit;
+}
+
+/**
+ * The messages up to and including the person's last one, which leaves out a reply to it that was stopped, failed
+ * or cut off. All of them when there is no message from the person.
+ */
+function throughLastPrompt<T extends { role: string }>(messages: T[]): T[] {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') {
+      return messages.slice(0, index + 1);
+    }
+  }
+
+  return messages;
+}
+
+/**
  * How many times one turn asks the backend before giving up on it, when the
  * backend sends NO response at all (`LlmFirstResponseTimeoutError`). A fresh
  * request re-enters the backend's queue at the back with nothing lost
@@ -299,11 +333,22 @@ export class ChatTurnService {
       return;
     }
 
+    // A key or session revoked while the job waited closes the turn and nothing more runs for it.
+    if (await this.askerRevoked(payload)) {
+      await this.finishCanceled(serviceContext, payload);
+
+      return;
+    }
+
     // Stop / delete set status to idle (and abort the broker) before this
     // worker may run — after an API restart there is no in-process signal.
-    // A key or session revoked while the job waited is closed the same way.
-    if (signal.aborted || thread.generationStatus === 'idle' || (await this.askerRevoked(payload))) {
+    // A new chat stopped this early still gets its title, from what was asked.
+    if (signal.aborted || thread.generationStatus === 'idle') {
       await this.finishCanceled(serviceContext, payload);
+
+      if (!thread.name?.trim() && titlesAfter(this.broker.stopReason(signal))) {
+        await this.queueTitle(payload, true);
+      }
 
       return;
     }
@@ -323,6 +368,8 @@ export class ChatTurnService {
     let model = payload.model;
     let shrinkLevel = 0;
     let firstResponseAttempts = 0;
+    // The reply ended early or holds no answer: a backend failure cut its stream, or the fallback stands in for it.
+    let replyCut = false;
     // Set once an ask got no response: the rest of the turn is planned inside
     // the window the model is loaded at, so it never waits on a reload again.
     let withinLoadedWindow = false;
@@ -522,6 +569,7 @@ export class ChatTurnService {
           break;
         }
 
+        replyCut = streamError != null;
         // What is stored is what was shown: the same echoed fence markers come
         // out of the accumulated rows the live stream already had them removed from.
         generated = stream.messages.map((message) =>
@@ -544,6 +592,10 @@ export class ChatTurnService {
     } finally {
       stopWatching();
 
+      // Read once, as the turn ends. A Stop that lands later, while the turn is stored, does not make a reply that
+      // finished streaming count as cut.
+      const abortedAtEnd = signal.aborted;
+
       // The empty-turn guarantee. `latestText` is every TEXT chunk the model
       // streamed; when it is blank and the turn neither failed nor was
       // stopped, whatever happened above produced nothing a person can read.
@@ -557,6 +609,7 @@ export class ChatTurnService {
           generatedMessages: generated.length,
         });
         this.broker.publish(payload.threadId, { channel: Channel.TEXT, text: EMPTY_TURN_FALLBACK_TEXT });
+        replyCut = true;
 
         if (generated.length === 0) {
           latestText = EMPTY_TURN_FALLBACK_TEXT;
@@ -609,42 +662,86 @@ export class ChatTurnService {
 
       if (!failed && !noResponse) {
         await this.setGenerationStatus(serviceContext, payload.threadId, 'idle');
-
-        if (!signal.aborted && !thread.name?.trim()) {
-          await this.eventService.send(
-            Events.CHAT_SUMMARIZATION,
-            {
-              ownerId: payload.ownerId,
-              threadId: thread.id,
-            },
-            // LLM_BACKGROUND_QUEUE_OPTIONS is `policy: 'short'`, which is
-            // queue-wide — a keyless send here would collapse with every other
-            // thread's summarization under COALESCE(singleton_key,'').
-            //
-            // The interactive tier, because pg-boss serves equal priorities in
-            // arrival order and this queue also carries the answer-inference
-            // cron's jobs — one per unanswered question, hundreds at a time, at
-            // the default tier. A title is one short call and the only job here
-            // a person is looking at (the thread list reads "Chat · <time>"
-            // until it lands); without this it waited behind every one of them.
-            // Priority only reorders THIS queue: the lane it shares with
-            // image-description and the other background queues is still
-            // first come, first served, so a title can still wait out the one
-            // job already running there.
-            {
-              queue: LLM_BACKGROUND_QUEUE,
-              singletonKey: `chat-summarize:${thread.id}`,
-              priority: INTERACTIVE_JOB_PRIORITY,
-            },
-          );
-        }
       }
 
+      // A new chat is named once its first turn ends, however it ended: the
+      // title comes from what the person asked. A stopped turn, or one that
+      // failed (a model that never answered), used to leave the chat on its
+      // "Chat · <time>" name for good. Only a turn whose key or session was
+      // revoked, or whose chat was deleted, gets nothing more.
+      //
+      // A failed attempt that the queue runs again leaves the title to that
+      // run. Queued now, the title call took the one model slot during the
+      // retry's backoff (the thread reads `failed`, which background model
+      // work does not wait for) and ate into the retry's first-response
+      // deadline. The last attempt names the chat whether it fails or not.
+      const titled =
+        !thread.name?.trim() && titlesAfter(this.broker.stopReason(signal)) && !(failed && failureRetried());
+
+      // Before the title is queued: the thread may be idle already (Stop sets it), and a turn asked for now must get
+      // a session of its own, not this one, which is done.
       this.broker.complete(payload.threadId);
+
+      if (titled && noResponse) {
+        // The backend never answered, so a title call would wait on it too. The person's own first words stand in,
+        // as they do when the title job's last attempt gets nothing from the model.
+        await this.nameThreadFromFirstMessage(payload).catch((error: unknown) => {
+          this.logger.warn('Could not name the chat from its first message', {
+            threadId: payload.threadId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      } else if (titled) {
+        await this.queueTitle(payload, replyCut || abortedAtEnd || failed);
+      }
     }
   }
 
-  async summarizeThread(payload: { ownerId: string; threadId: string }): Promise<void> {
+  /**
+   * Queue the job that names a new chat. A failure to queue is logged, not thrown: the turn is stored by now. A failed
+   * turn must rethrow its own error, not this one.
+   *
+   * `replyCut`: the reply was stopped, failed, cut off or replaced by the fallback, so the title is drawn from what
+   * the person asked alone (see {@link summarizeThread}).
+   */
+  private async queueTitle(payload: ChatGeneratePayload, replyCut: boolean): Promise<void> {
+    try {
+      await this.eventService.send(
+        Events.CHAT_SUMMARIZATION,
+        {
+          ownerId: payload.ownerId,
+          threadId: payload.threadId,
+          ...(replyCut && { replyCut: true }),
+        },
+        // LLM_BACKGROUND_QUEUE_OPTIONS is `policy: 'short'`, which is
+        // queue-wide — a keyless send here would collapse with every other
+        // thread's summarization under COALESCE(singleton_key,'').
+        //
+        // The interactive tier, because pg-boss serves equal priorities in
+        // arrival order and this queue also carries the answer-inference
+        // cron's jobs — one per unanswered question, hundreds at a time, at
+        // the default tier. A title is one short call and the only job here
+        // a person is looking at (the thread list reads "Chat · <time>"
+        // until it lands); without this it waited behind every one of them.
+        // Priority only reorders THIS queue: the lane it shares with
+        // image-description and the other background queues is still
+        // first come, first served, so a title can still wait out the one
+        // job already running there.
+        {
+          queue: LLM_BACKGROUND_QUEUE,
+          singletonKey: `chat-summarize:${payload.threadId}`,
+          priority: INTERACTIVE_JOB_PRIORITY,
+        },
+      );
+    } catch (error) {
+      this.logger.warn('Could not queue the chat title', {
+        threadId: payload.threadId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async summarizeThread(payload: { ownerId: string; threadId: string; replyCut?: boolean }): Promise<void> {
     const context = toServiceContext({ userId: payload.ownerId });
     const thread = await this.threadService.findById(context, payload.threadId);
 
@@ -653,7 +750,10 @@ export class ChatTurnService {
     }
 
     const messages = await this.messageService.findByThreadId(context, thread.id);
-    const excerpts: OllamaMessage[] = messages
+    // A reply that was stopped or cut off can end mid-sentence. One that failed says nothing about the chat.
+    // Its title comes from what the person asked: the messages up to their last one.
+    const named = payload.replyCut ? throughLastPrompt(messages) : messages;
+    const excerpts: OllamaMessage[] = named
       .filter((message) => message.role !== 'tool')
       .map((message) => ({
         role: message.role as OllamaMessage['role'],
@@ -675,7 +775,13 @@ export class ChatTurnService {
 
     const result = await this.ollamaService.chat(
       context,
-      [{ role: 'system', content: THREAD_TITLE_SYSTEM_PROMPT }, ...excerpts],
+      [
+        { role: 'system', content: THREAD_TITLE_SYSTEM_PROMPT },
+        // Ending on the person's message (a cut reply, or one with no text), the turns read as a request to answer.
+        ...(excerpts[excerpts.length - 1].role === 'user'
+          ? [{ role: 'user' as const, content: quotedTitleRequest(excerpts) }]
+          : excerpts),
+      ],
       {
         model,
         enableThinking: false,
@@ -751,7 +857,8 @@ export class ChatTurnService {
    * aborted and what streamed is kept (see {@link persistTurn}). Looked up on every revoke notice for
    * the owner and every {@link CREDENTIAL_RECHECK_MS}, whether or not anyone is watching the reply.
    * Looked up once at the start as well: a revoke written after {@link askerRevoked} read sent its
-   * notice before anything here listened. A token with no session has nothing to look up.
+   * notice before anything here listened. A token with no session has nothing to look up. Unlike
+   * after a Stop, a new chat cut off this way gets no title.
    * Returns the stop.
    */
   private watchAsker(payload: ChatGeneratePayload): () => void {
@@ -767,7 +874,7 @@ export class ChatTurnService {
           threadId: payload.threadId,
           credential: payload.credential?.kind,
         });
-        this.broker.abort(payload.threadId);
+        this.broker.abort(payload.threadId, 'revoked');
       },
       CREDENTIAL_RECHECK_MS,
     );

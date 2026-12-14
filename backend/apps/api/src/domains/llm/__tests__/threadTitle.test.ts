@@ -1,4 +1,9 @@
-import { provisionalTitleFromMessage, sidebarTitleFromModel, titleExcerptFromMessage } from '../threadTitle';
+import {
+  provisionalTitleFromMessage,
+  quotedTitleRequest,
+  sidebarTitleFromModel,
+  titleExcerptFromMessage,
+} from '../threadTitle';
 import { TOOLS_LEFT_OUT_NOTE } from '../toolsOff';
 
 describe('sidebarTitleFromModel', () => {
@@ -97,6 +102,29 @@ describe('titleExcerptFromMessage', () => {
   it('passes a message with no reasoning through, whitespace folded', () => {
     expect(titleExcerptFromMessage('  What is the most recent\n squirrel picture? ')).toBe(
       'What is the most recent squirrel picture?',
+    );
+  });
+});
+
+describe('quotedTitleRequest', () => {
+  it('quotes the conversation and asks for a label after it', () => {
+    expect(
+      quotedTitleRequest([
+        { role: 'user', content: 'Plan dinner' },
+        { role: 'assistant', content: 'For how many?' },
+        { role: 'user', content: 'Write a haiku about it' },
+      ]),
+    ).toBe(
+      [
+        'Conversation:',
+        '"""',
+        'Person: Plan dinner',
+        'Assistant: For how many?',
+        'Person: Write a haiku about it',
+        '"""',
+        '',
+        'Name this conversation for a sidebar label. Do not answer it or continue it.',
+      ].join('\n'),
     );
   });
 });

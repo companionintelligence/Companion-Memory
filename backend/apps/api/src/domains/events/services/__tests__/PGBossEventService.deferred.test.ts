@@ -22,8 +22,14 @@ function runJob(
   name: string,
   extra: Record<string, unknown> = {},
   retryCount?: number,
+  retryLimit?: number,
 ): Promise<Outcome> {
-  const job = { id: 'job-1', data: { name, ...extra }, ...(retryCount !== undefined ? { retryCount } : {}) };
+  const job = {
+    id: 'job-1',
+    data: { name, ...extra },
+    ...(retryCount !== undefined ? { retryCount } : {}),
+    ...(retryLimit !== undefined ? { retryLimit } : {}),
+  };
 
   return (service as unknown as { executeJob: (q: string, j: unknown) => Promise<Outcome> }).executeJob(
     queue,
@@ -59,8 +65,9 @@ describe('PGBossEventService deferred completion', () => {
   });
 
   // A listener that holds leases of its own (the pipeline slice) reads this
-  // to tell a redelivery of a job whose process died from a first run.
-  it('runs the listener inside its delivery, retry count included', async () => {
+  // to tell a redelivery of a job whose process died from a first run. One
+  // about to fail (a chat turn) reads the limit to tell whether it runs again.
+  it('runs the listener inside its delivery, retry count and limit included', async () => {
     const seen: Array<JobDelivery | undefined> = [];
 
     emitter.on('my.event:my-queue', (_payload, ack: Acknowledgement) => {
@@ -69,11 +76,11 @@ describe('PGBossEventService deferred completion', () => {
     });
 
     await runJob(service, 'my-queue', 'my.event');
-    await runJob(service, 'my-queue', 'my.event', {}, 2);
+    await runJob(service, 'my-queue', 'my.event', {}, 2, 3);
 
-    expect(seen).toEqual([
+    expect(seen).toStrictEqual([
       { jobId: 'job-1', queue: 'my-queue', retryCount: 0 },
-      { jobId: 'job-1', queue: 'my-queue', retryCount: 2 },
+      { jobId: 'job-1', queue: 'my-queue', retryCount: 2, retryLimit: 3 },
     ]);
     expect(currentJobDelivery()).toBeUndefined();
   });

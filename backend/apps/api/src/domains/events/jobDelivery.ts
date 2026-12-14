@@ -17,6 +17,11 @@ export interface JobDelivery {
    * this same job that died with its process.
    */
   readonly retryCount: number;
+  /**
+   * How many retries pg-boss allows this job (its `retry_limit`). A delivery that fails while `retryCount` is below
+   * it runs again. Absent when the fetched job did not say.
+   */
+  readonly retryLimit?: number;
 }
 
 const storage = new AsyncLocalStorage<JobDelivery>();
