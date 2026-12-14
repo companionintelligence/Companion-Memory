@@ -33,6 +33,7 @@ import {
   APPROVE_ASK,
   ASK_AUDIT_RECEIPT,
   ASK_DISCLOSURE_HISTORY,
+  ASK_DISCLOSURE_HISTORY_ANSWER_FORMS,
   ASK_DISCLOSURE_HISTORY_HIDDEN_CHARACTERS,
   ASK_DISCLOSURE_SUMMARY,
   ASK_INBOX,
@@ -170,6 +171,26 @@ export function AsksPage() {
     variables: { input: { counterpartyKey: openRelationship?.key } },
     skip: openRelationship == null,
   });
+  // What each answer in the drill-in sent. Read apart from the history so an
+  // older Memory without the fields still shows it: see
+  // ASK_DISCLOSURE_HISTORY_ANSWER_FORMS. Until a row's answer is read (loading,
+  // failed, or a row newer than the last read) its result line waits.
+  //
+  // `no-cache` for the reason useHiddenCharacterFlags gives: this answer is a
+  // partial `askDisclosureHistory` payload under the history's own cache key.
+  // Written back, it replaces the history's payload, drops `truncated` and
+  // sends the history query back to the network.
+  const historyAnswers = useQuery(ASK_DISCLOSURE_HISTORY_ANSWER_FORMS, {
+    variables: { input: { counterpartyKey: openRelationship?.key } },
+    skip: openRelationship == null,
+    fetchPolicy: 'no-cache',
+  });
+  const answerOf = new Map(
+    (historyAnswers.data?.askDisclosureHistory?.rows ?? []).map((row) => [
+      row.id,
+      { itemsShared: row.itemsShared, form: row.answerForm ?? null },
+    ]),
+  );
   // Read apart from the inbox and the history, so an older Memory without the
   // field still shows both: see ASK_INBOX_HIDDEN_CHARACTERS.
   const inboxHiddenCharacters = useHiddenCharacterFlags(ASK_INBOX_HIDDEN_CHARACTERS, {
@@ -188,6 +209,13 @@ export function AsksPage() {
     // The owner's receipt of what left the box. Re-read after every decision,
     // because the whole point of the history is that it is not stale.
     void history.refetch();
+    // The relationship cards count the same decisions ("2 answers · 0 items
+    // shared"), so they go stale with the history if only it is re-read.
+    disclosureSummary.refetch().catch(() => undefined);
+    // An older Memory refuses this read on every refetch. The failure shows up
+    // as `historyAnswers.error`, which already holds each row's result line, so
+    // the rejected promise has nothing left to report.
+    historyAnswers.refetch().catch(() => undefined);
   };
 
   const householdTiers = useQuery(MY_HOUSEHOLD_TIERS);
@@ -606,7 +634,11 @@ export function AsksPage() {
   } else if (tab === 'history' && openRelationship != null) {
     // ── Drill-in: one relationship's individual disclosures ──────────────
     if (history.error) {
-      content = <LoadFailure what="what you have shared" onRetry={() => void history.refetch()} />;
+      const retry = () => {
+        void history.refetch();
+        historyAnswers.refetch().catch(() => undefined);
+      };
+      content = <LoadFailure what="what you have shared" onRetry={retry} />;
     } else if (history.loading) {
       content = <LoadingPage />;
     } else {
@@ -622,6 +654,11 @@ export function AsksPage() {
             onLoadReceipt={loadAuditReceipt}
             rows={rows.map((row) => {
               const asker = partyAvatar(row.peerHandle, row.askerId, peerLinks);
+              const answerSent = answerOf.get(row.id);
+              // A peer asked when no local account did. The handle alone misses
+              // a federated row written without one: an approval from before
+              // the review path carried it, or a link deleted before the run.
+              const toPeer = row.peerHandle != null || row.askerId == null;
 
               return {
                 id: row.id,
@@ -629,6 +666,9 @@ export function AsksPage() {
                 askerAvatarUrl: asker.avatarUrl,
                 outcome: row.outcome as AskAuditOutcome,
                 disclosedCount: row.disclosedCount,
+                answer: answerSent ? { ...answerSent, toPeer } : undefined,
+                // A decline or an expiry sent nothing whatever the answer says.
+                answerPending: answerSent == null && row.outcome !== 'declined' && row.outcome !== 'expired',
                 consentBasis: row.consentBasis,
                 createdAt: row.createdAt as string,
                 query: {

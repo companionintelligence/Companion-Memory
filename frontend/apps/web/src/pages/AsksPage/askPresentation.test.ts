@@ -188,6 +188,62 @@ describe('disclosure-history presentation', () => {
     expect(disclosureMagnitudeNote('answered', 1)).toBe('1 item shared');
     expect(disclosureMagnitudeNote('auto_answered', 4)).toBe('4 items shared');
   });
+
+  // "Do you have any…?" over 9 matches: the asker read "They have at least one
+  // matching item." and got no item. Calling that "9 items shared" overstated
+  // what left the box on the one page meant to be exact about it.
+  it('says a yes over matches sent no items, rather than counting the matches as items', () => {
+    const yes = { itemsShared: 0, form: 'existence' as const, toPeer: false };
+
+    expect(disclosureMagnitudeNote('answered', 9, yes)).toBe('answered yes, no items sent');
+    expect(disclosureMagnitudeNote('auto_answered', 1, { ...yes, form: 'boolean' })).toBe(
+      'answered yes, no items sent',
+    );
+  });
+
+  it('says when the count itself was sent', () => {
+    // A peer's Companion is sent the number for a "Do you have any…?" answer.
+    expect(disclosureMagnitudeNote('answered', 9, { itemsShared: 0, form: 'existence', toPeer: true })).toBe(
+      'told them 9 matched, no items sent',
+    );
+  });
+
+  it('says the count was sent when a ceiling held back the items an answer would have listed', () => {
+    // A `retrieval` answer capped at `count` reads "6 matching items." to the
+    // asker and sends no reference.
+    expect(disclosureMagnitudeNote('answered', 6, { itemsShared: 0, form: 'retrieval', toPeer: false })).toBe(
+      'told them 6 matched, no items sent',
+    );
+  });
+
+  it('does not put a number on a yes that a boolean ceiling left at 1', () => {
+    // A `retrieval` answer capped at `boolean` stores a count of 1 whatever
+    // matched. The asker reads "Yes.".
+    expect(disclosureMagnitudeNote('answered', 1, { itemsShared: 0, form: 'retrieval', toPeer: false })).toBe(
+      'told them there was a match, no items sent',
+    );
+    expect(disclosureMagnitudeNote('answered', 1, { itemsShared: 0, form: 'existence', toPeer: true })).toBe(
+      'told them there was a match, no items sent',
+    );
+  });
+
+  it('names a detail answer as a detail', () => {
+    expect(disclosureMagnitudeNote('answered', 3, { itemsShared: 0, form: 'attribute', toPeer: false })).toBe(
+      'shared the detail they asked for, no items sent',
+    );
+  });
+
+  it('counts only the items an itemizing answer sent', () => {
+    expect(disclosureMagnitudeNote('answered', 6, { itemsShared: 4, form: 'retrieval', toPeer: false })).toBe(
+      '4 items shared',
+    );
+  });
+
+  it('claims neither a yes nor a count when the form is no longer known', () => {
+    expect(disclosureMagnitudeNote('answered', 9, { itemsShared: 0, form: null, toPeer: false })).toBe(
+      'answered without sending any items',
+    );
+  });
 });
 
 describe('peer trust ladder', () => {
