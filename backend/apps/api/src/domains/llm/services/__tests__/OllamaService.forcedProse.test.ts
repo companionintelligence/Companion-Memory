@@ -161,6 +161,18 @@ async function setupWith<T>(driver: T) {
 
 const context: ChatRequestContext = { userId: 'user-1' };
 
+/**
+ * A round's system prompt, which is where a closing instruction goes. Checks on the way that no
+ * system message follows it: one sent after the tool results was read as the user's turn.
+ */
+function systemPromptOf(round: { messages: Array<{ role: string; content: string }> }): string {
+  const [first, ...rest] = round.messages;
+
+  expect(rest.some((message) => message.role === 'system')).toBe(false);
+
+  return first?.role === 'system' ? first.content : '';
+}
+
 async function drain(stream: AsyncGenerator<any> & { messages: any[] }) {
   let iteration = await stream.next();
 
@@ -200,10 +212,8 @@ describe('OllamaService.chatStream forced prose round', () => {
     // model emits anyway, so the viewer never sees a raw <tool_call> block.
     expect(forced.discardToolMarkup).toBe(true);
 
-    const forcedLast = forced.messages[forced.messages.length - 1];
-
-    expect(forcedLast.role).toBe('system');
-    expect(forcedLast.content).toContain('do not call any more tools');
+    expect(systemPromptOf(forced)).toContain('do not call any more tools');
+    expect(forced.messages[forced.messages.length - 1].role).toBe('tool');
 
     // The nudge is request-only: it must never enter the accumulated messages
     // that persistTurn writes as thread rows.
@@ -323,18 +333,26 @@ describe('OllamaService.chatStream forced prose round', () => {
 
     expect(driver.chatStream).toHaveBeenCalledTimes(4);
     expect(tool.execute).toHaveBeenCalledTimes(2);
-    expect(driver.calls[3].messages[driver.calls[3].messages.length - 1].content).toContain(
-      'do not call any more tools',
-    );
+    expect(systemPromptOf(driver.calls[3])).toContain('do not call any more tools');
+    // The round asked again ends on the tool results, not on the preamble row. It keeps thinking
+    // on: with it off, nemotron-3-nano wrote its reasoning as the reply.
+    expect(driver.calls[3].messages[driver.calls[3].messages.length - 1].role).toBe('tool');
+    expect(driver.calls[3].enableThinking).toBe(true);
+    // Its answer takes the preamble's place, with the preamble's thinking.
+    expect(
+      stream.messages.some(
+        (m: any) => m.role === 'assistant' && m.content.includes('Let me check one more place.'),
+      ),
+    ).toBe(false);
     // The call it was not offered never reaches the viewer as a tool block.
     expect(
       streamed.some((chunk) =>
         chunk.message?.tool_calls?.some((c: any) => c.function.arguments.query === 'third'),
       ),
     ).toBe(false);
-    expect(stream.messages[stream.messages.length - 1]).toMatchObject({
+    expect(stream.messages[stream.messages.length - 1]).toEqual({
       role: 'assistant',
-      content: 'Nothing else matches.',
+      content: '<think>I should search once more</think>Nothing else matches.',
     });
   });
 
@@ -358,7 +376,7 @@ describe('OllamaService.chatStream forced prose round', () => {
 
     expect(forced.tools).toBeUndefined();
     expect(forced.salvageTools).toBe(false);
-    expect(forced.messages[forced.messages.length - 1].content).toContain('do not call any more tools');
+    expect(systemPromptOf(forced)).toContain('do not call any more tools');
 
     const assistants = messages.filter((message: { role: string }) => message.role === 'assistant');
 
@@ -469,11 +487,15 @@ describe('OllamaService.chatStream forced prose round', () => {
     expect(driver.chatStream).toHaveBeenCalledTimes(2);
     expect(tool.execute).not.toHaveBeenCalled();
 
-    const nudge = driver.calls[1].messages[driver.calls[1].messages.length - 1];
+    const nudge = systemPromptOf(driver.calls[1]);
 
-    expect(nudge.role).toBe('system');
-    expect(nudge.content).toContain('Answer the user now in plain prose');
-    expect(nudge.content).not.toContain('tool results');
+    expect(nudge).toContain("Answer the user's last message now in plain prose");
+    expect(nudge).not.toContain('tool results');
+    // Asked again, the round ends on the question rather than on its own preamble.
+    expect(driver.calls[1].messages[driver.calls[1].messages.length - 1]).toEqual({
+      role: 'user',
+      content: 'find it',
+    });
   });
 
   it('tells the model tool use is over in the round after the tool budget is spent', async () => {
@@ -500,11 +522,9 @@ describe('OllamaService.chatStream forced prose round', () => {
     await drain(stream);
 
     const closing = driver.calls[2];
-    const nudge = closing.messages[closing.messages.length - 1];
 
     expect(closing.tools).toBeUndefined();
-    expect(nudge).toMatchObject({ role: 'system' });
-    expect(nudge.content).toContain('Tool use for this turn is over');
+    expect(systemPromptOf(closing)).toContain('Tool use for this turn is over');
 
     // The rounds that offered tools carry no such instruction.
     for (const round of driver.calls.slice(0, 2)) {
@@ -514,6 +534,238 @@ describe('OllamaService.chatStream forced prose round', () => {
         ),
       ).toBe(false);
     }
+  });
+
+  it('puts the closing instruction in the system prompt, so the tool results stay the last message', async () => {
+    // "What do you know about Jordan Lee?": two searches, then the instruction as its own system
+    // message after the results. The model took it for what the user said ("the user just says:
+    // Tool use for this turn is over") and answered about the Statue of Liberty.
+    const { service, driver } = await setup([
+      [toolCallChunk()],
+      [toolCallChunk()],
+      [proseChunk('Nothing found.')],
+    ]);
+    const input = [
+      { role: 'system', content: 'You are Companion.' },
+      { role: 'user', content: 'What do you know about Jordan Lee?' },
+    ];
+
+    const stream = await service.chatStream(context, input, { model: MODEL, enableTools: true });
+    const messages = await drain(stream);
+
+    const closing = driver.calls[2];
+    const systemPrompt = systemPromptOf(closing);
+
+    expect(closing.tools).toBeUndefined();
+    expect(systemPrompt.startsWith('You are Companion.\n\n')).toBe(true);
+    expect(systemPrompt).toContain('Tool use for this turn is over');
+    expect(closing.messages.filter((m: any) => m.role === 'system')).toHaveLength(1);
+    expect(closing.messages[closing.messages.length - 1].role).toBe('tool');
+    expect(closing.messages[1]).toEqual(input[1]);
+
+    // The rounds that offered tools sent the system prompt as it came: it is the cached prefix of
+    // every request, so only a closing round may change it.
+    for (const round of driver.calls.slice(0, 2)) {
+      expect(round.messages[0]).toEqual(input[0]);
+    }
+
+    // Request-only: the caller's system prompt and the stored turn are left as they were.
+    expect(input[0].content).toBe('You are Companion.');
+    expect(messages.some((m: any) => m.role === 'system')).toBe(false);
+    expect(messages[messages.length - 1]).toMatchObject({ role: 'assistant', content: 'Nothing found.' });
+  });
+
+  it('asks once more in prose when the closing round only thinks', async () => {
+    // "What do you know about Jordan Lee?": two searches, then a closing round that thought it
+    // through and wrote nothing, with no call parsed out of it. Kept as the answer, the turn read
+    // "I wasn't able to put together an answer this turn".
+    const searchFor = (query: string) => ({
+      model: MODEL,
+      message: {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ function: { name: 'knowledge_search', arguments: { query } } }],
+      },
+    });
+    const { service, tool, driver } = await setup([
+      [searchFor('Jordan Lee')],
+      [searchFor('Jordan Lee count')],
+      [{ model: MODEL, message: { role: 'assistant', content: '', thinking: 'Three entries match.' } }],
+      [proseChunk('Three entries mention Jordan Lee, with no details.')],
+    ]);
+    const input = [
+      { role: 'system', content: 'You are Companion.' },
+      { role: 'user', content: 'What do you know about Jordan Lee?' },
+    ];
+
+    const stream = await service.chatStream(context, input, { model: MODEL, enableTools: true });
+    const messages = await drain(stream);
+
+    expect(driver.chatStream).toHaveBeenCalledTimes(4);
+    expect(tool.execute).toHaveBeenCalledTimes(2);
+
+    const forced = driver.calls[3];
+
+    expect(forced.tools).toBeUndefined();
+    expect(systemPromptOf(forced)).toContain('Tool use for this turn is over');
+    // Asked again from the tool results, not from the row of thinking. The answer is stored with the
+    // thinking that came before it.
+    expect(forced.messages[forced.messages.length - 1].role).toBe('tool');
+    expect(forced.enableThinking).toBe(true);
+    expect(messages.filter((m: any) => m.role === 'assistant' && !m.tool_calls?.length)).toEqual([
+      {
+        role: 'assistant',
+        content: '<think>Three entries match.</think>Three entries mention Jordan Lee, with no details.',
+      },
+    ]);
+  });
+
+  it('does not ask again when the round after tools answered in prose and thought first', async () => {
+    const { service, driver } = await setup([
+      [toolCallChunk()],
+      [
+        {
+          model: MODEL,
+          message: { role: 'assistant', content: 'Nothing matches.', thinking: 'The search is empty.' },
+        },
+      ],
+    ]);
+
+    const stream = await service.chatStream(context, [{ role: 'user', content: 'find it' }], {
+      model: MODEL,
+      enableTools: true,
+    });
+    await drain(stream);
+
+    expect(driver.chatStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('stores the answer once when the round asked again writes it again', async () => {
+    // The round after the lookups answered, then wrote a call it was not offered, which is dropped.
+    // Asked again from the tool results, it wrote the same answer, and both rows were stored: the
+    // chat showed the answer twice.
+    const searchFor = (query: string) => ({
+      model: MODEL,
+      message: {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ function: { name: 'knowledge_search', arguments: { query } } }],
+      },
+    });
+    const answer = 'Your dentist appointment is Tuesday at 3pm.';
+    const { service, driver } = await setup([
+      [searchFor('dentist')],
+      [searchFor('dentist appointment')],
+      [proseChunk(answer), searchFor('dentist calendar')],
+      [proseChunk(answer)],
+    ]);
+
+    const stream = await service.chatStream(context, [{ role: 'user', content: 'When is my dentist?' }], {
+      model: MODEL,
+      enableTools: true,
+    });
+    const messages = await drain(stream);
+
+    expect(driver.chatStream).toHaveBeenCalledTimes(4);
+    expect(messages.filter((m: any) => m.role === 'assistant' && m.content.includes(answer))).toHaveLength(1);
+    expect(messages[messages.length - 1]).toEqual({ role: 'assistant', content: answer });
+  });
+
+  it('asks a round that ran out of room again only when thinking can be turned off', async () => {
+    const searchFor = (query: string) => ({
+      model: MODEL,
+      message: {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ function: { name: 'knowledge_search', arguments: { query } } }],
+      },
+    });
+    const outOfRoom = [
+      proseChunk('Let me pull the newest one'),
+      { ...searchFor('newest'), done: true, done_reason: 'length' },
+    ];
+    const run = async (enableThinking: boolean) => {
+      const { service, driver } = await setup([
+        [searchFor('squirrel')],
+        [searchFor('squirrel photo')],
+        outOfRoom,
+        [proseChunk('The newest one is from January.')],
+      ]);
+      const input = [{ role: 'user', content: 'latest squirrel photo?' }];
+      const stream = await service.chatStream(context, input, {
+        model: MODEL,
+        enableTools: true,
+        enableThinking,
+      });
+
+      return { messages: await drain(stream), driver };
+    };
+
+    // Thinking on: asked again with it off. With it on, the same request would run out the same way.
+    const thinking = await run(true);
+
+    expect(thinking.driver.chatStream).toHaveBeenCalledTimes(4);
+    expect(thinking.driver.calls[3].enableThinking).toBe(false);
+    expect(thinking.messages[thinking.messages.length - 1]).toEqual({
+      role: 'assistant',
+      content: 'The newest one is from January.',
+    });
+
+    // Thinking already off: the same request would stop the same way, so the round stands.
+    const plain = await run(false);
+
+    expect(plain.driver.chatStream).toHaveBeenCalledTimes(3);
+    expect(plain.messages[plain.messages.length - 1]).toEqual({
+      role: 'assistant',
+      content: 'Let me pull the newest one',
+    });
+  });
+
+  it('keeps the row it was asked again after when the round asked again fails partway', async () => {
+    const searchFor = (query: string) => ({
+      model: MODEL,
+      message: {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ function: { name: 'knowledge_search', arguments: { query } } }],
+      },
+    });
+    const rounds = [
+      [searchFor('first')],
+      [searchFor('second')],
+      [proseChunk('Three entries mention Jordan Lee.'), searchFor('third')],
+    ];
+    const calls: any[] = [];
+    const driver = {
+      calls,
+      listModels: jest.fn(async () => [MODEL]),
+      chatStream: jest.fn((request: any) => {
+        calls.push(request);
+        const chunks = rounds[calls.length - 1];
+
+        return (async function* () {
+          if (!chunks) {
+            yield proseChunk('Three entries');
+            throw new Error('connection reset');
+          }
+
+          yield* chunks;
+        })();
+      }),
+    };
+    const { service } = await setupWith(driver);
+
+    const stream = await service.chatStream(context, [{ role: 'user', content: 'Who is Jordan Lee?' }], {
+      model: MODEL,
+      enableTools: true,
+    });
+    const messages = await drain(stream);
+
+    expect(driver.chatStream).toHaveBeenCalledTimes(4);
+    expect(stream.error?.message).toBe('connection reset');
+    expect(
+      messages.filter((m: any) => m.role === 'assistant' && !m.tool_calls?.length).map((m: any) => m.content),
+    ).toEqual(['Three entries mention Jordan Lee.', 'Three entries']);
   });
 
   it('keeps the preamble and stores no blank row when the forced round still says nothing', async () => {

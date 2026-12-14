@@ -509,6 +509,61 @@ describe('utility tier resolution', () => {
 
     expect(chatMock.mock.calls[0]![0]).toMatchObject({ think: true });
   });
+
+  it('asks a round again with thinking off only when it ran out of room thinking', async () => {
+    const streamOf = (message: Record<string, unknown>, doneReason = 'stop') =>
+      Object.assign(
+        (async function* () {
+          yield {
+            model: MODEL,
+            message: { role: 'assistant', ...message },
+            done: true,
+            done_reason: doneReason,
+          };
+        })(),
+        { abort: jest.fn() },
+      );
+    // No tool is registered, so the call Ollama parses out of the first round is dropped and the
+    // round is asked again in prose.
+    const run = async (doneReason: string) => {
+      chatMock.mockReset();
+      chatMock
+        .mockResolvedValueOnce(
+          streamOf(
+            {
+              content: '',
+              thinking: 'I should search.',
+              tool_calls: [{ function: { name: 'knowledge_search', arguments: {} } }],
+            },
+            doneReason,
+          ),
+        )
+        .mockResolvedValueOnce(streamOf({ content: 'Here is what I know.' }));
+
+      const stream = await makeService().chatStream(context, messages, {
+        model: MODEL,
+        enableThinking: true,
+      });
+
+      for await (const chunk of stream) {
+        expect(chunk.message.tool_calls).toBeUndefined();
+      }
+
+      expect(chatMock).toHaveBeenCalledTimes(2);
+      expect(chatMock.mock.calls[0]![0]).toMatchObject({ think: true });
+      // The answer takes the place of the row it was asked again after, with that row's thinking.
+      expect(stream.messages).toEqual([
+        { role: 'assistant', content: '<think>I should search.</think>Here is what I know.' },
+      ]);
+
+      return chatMock.mock.calls[1]![0];
+    };
+
+    // Out of room, the same request would run out the same way.
+    expect(await run('length')).toMatchObject({ think: false });
+    // Otherwise thinking stays on: with it off, nemotron-3-nano wrote its reasoning as the reply.
+    expect(await run('stop')).toMatchObject({ think: true });
+  });
 });
 
 /**
