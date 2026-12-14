@@ -52,13 +52,15 @@ It depends on the web app only as a build artifact (`webDir`), never as an npm i
   `capacitor://localhost`, `http(s)://localhost`, plus the `X-API-Key` header);
   operators can extend it with `CORS_ALLOWED_ORIGINS`.
 
-## Supported devices — Universal (iPhone + iPad)
+## Supported devices — iPhone only
 
-`TARGETED_DEVICE_FAMILY = "1,2"` in **both** the Debug and Release configs of the App
-and SafariWebExtension targets, paired with `UISupportedInterfaceOrientations~ipad` in
-`Info.plist` (all four orientations) and the 3-tier `compact`/`medium`/`expanded`
-adaptive layout classification in `@ci/common` (`useDeviceLayout`) and `@ci/fe-web`
-(`useDeviceBreakpoint`).
+`TARGETED_DEVICE_FAMILY = 1` in every configuration of `App.xcodeproj` (the App,
+SafariWebExtension and CompanionWidgets targets, Debug and Release), and no `~ipad` keys
+in `Info.plist`. On iPad the app runs in Apple's iPhone-compatibility mode, so no iPad
+screenshots are needed. The 3-tier `compact`/`medium`/`expanded` layout classification in
+`@ci/common` (`useDeviceLayout`) and `@ci/fe-web` (`useDeviceBreakpoint`) stays in the code.
+Going universal again means restoring `"1,2"` and the `~ipad` orientations, adding a tablet
+layout tier, and shipping iPad screenshots; see `DELIVERY.md` §1a.
 
 ## First-time setup
 
