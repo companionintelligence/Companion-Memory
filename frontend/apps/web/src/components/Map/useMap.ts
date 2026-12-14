@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { createHookContext } from '@ci/common';
 import L, { type LatLngExpression } from 'leaflet';
-import { useMap as useLeafletMap } from 'react-leaflet';
 
 import { centerBesidePanel, coveredEdges, framedPoints, pinFitPadding } from './framing';
+import { useMap as useLeafletMap } from './reactLeaflet';
 
 /**
  * The closest "Center visible pins" zooms in from a wider view. A group whose

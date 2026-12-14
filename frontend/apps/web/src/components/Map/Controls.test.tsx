@@ -25,7 +25,7 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('react-leaflet', () => ({ useMap: () => h.map }));
+vi.mock('./reactLeaflet', () => ({ useMap: () => h.map }));
 
 const markers = [L.marker([37.77, -122.42]), L.marker([40.71, -74.0])];
 const ZOOM = 6;

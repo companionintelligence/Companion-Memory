@@ -1,7 +1,6 @@
 import { useEffect, type ReactNode } from 'react';
 
 import L, { type LatLngExpression } from 'leaflet';
-import { MapContainer, TileLayer, useMap as useLeafletMap } from 'react-leaflet';
 
 import 'leaflet/dist/leaflet.css';
 
@@ -9,6 +8,7 @@ import { Controls } from './Controls';
 import { registerMap } from './mapIsolation';
 import { Marker } from './Marker';
 import { Panel } from './Panel';
+import { MapContainer, TileLayer, useMap as useLeafletMap } from './reactLeaflet';
 import { RouteLayer } from './RouteLayer';
 import { MapProvider } from './useMap';
 import { worldFillMinZoom } from './worldFill';
