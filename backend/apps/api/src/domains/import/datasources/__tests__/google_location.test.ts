@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'path';
 
+import { dropReasonFor } from '../../telemetry/dropReasons';
 import { GoogleLocationFileImporter } from '../google_location';
 import type { ImportParams } from '../timeline';
 
@@ -103,5 +104,78 @@ describe('Google Location History (Legacy) MVP', () => {
     // Re-importing the same export yields identical ids (idempotent).
     const again = await importRecords([dup, dup]);
     expect(again.map((p) => p.item.id!)).toEqual(ids);
+  });
+});
+
+describe('Google Location History: older file name and unreadable files', () => {
+  function dirWith(fileName: string, text: string, dirName = 'Location History'): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-gloc-'));
+    const dir = path.join(root, dirName);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, fileName), text);
+
+    return dir;
+  }
+
+  function ledgerParams() {
+    const ledger = { produced: 0, consumed: 0, drops: {} as Record<string, number> };
+    const pipeline = {
+      push: (g: EmittedGraph) => {
+        if (g.item) {
+          ledger.produced += 1;
+        }
+      },
+      drop: (reason: string) => {
+        ledger.drops[reason] = (ledger.drops[reason] ?? 0) + 1;
+      },
+      consumed: (n: number) => {
+        ledger.consumed += n;
+      },
+    };
+
+    return { ledger, params: { pipeline, timeframe: {}, log: () => {} } as unknown as ImportParams };
+  }
+
+  const fix = (n: number) => ({
+    latitudeE7: 374221234 + n,
+    longitudeE7: -1220839876,
+    timestampMs: String(1730500000000 + n),
+  });
+
+  it('recognizes and imports the 2018-2019 name, Location History.json', async () => {
+    const dir = dirWith('Location History.json', JSON.stringify({ locations: [fix(1), fix(2)] }));
+    const fi = new GoogleLocationFileImporter();
+    expect(
+      (await fi.recognize({}, { filename: path.basename(dir), fullPath: dir })).confidence,
+    ).toBeGreaterThan(0.9);
+    const { ledger, params } = ledgerParams();
+    await fi.fileImport({}, { filename: path.basename(dir), fullPath: dir }, params);
+    expect(ledger).toEqual({ produced: 2, consumed: 2, drops: {} });
+  });
+
+  it('counts every location it read, and what it drops, against the same total', async () => {
+    const dir = dirWith('Records.json', JSON.stringify({ locations: [fix(1), { latitudeE7: 5 }, fix(3)] }));
+    const { ledger, params } = ledgerParams();
+    await new GoogleLocationFileImporter().fileImport({}, { filename: 'x', fullPath: dir }, params);
+    expect(ledger).toEqual({ produced: 2, consumed: 3, drops: { position_without_fix: 1 } });
+  });
+
+  it('keeps what it read from a truncated file and reports the file as unreadable', async () => {
+    const whole = JSON.stringify({ locations: [fix(1), fix(2), fix(3)] });
+    const dir = dirWith('Records.json', whole.slice(0, whole.length - 40));
+    const { ledger, params } = ledgerParams();
+    await new GoogleLocationFileImporter().fileImport({}, { filename: 'x', fullPath: dir }, params);
+    expect(ledger.produced).toBe(2);
+    expect(ledger.consumed).toBe(2);
+    expect(ledger.drops).toEqual({ unreadable_file: 1 });
+    expect(dropReasonFor('unreadable_file')).toBe('unreadable_source');
+  });
+
+  it('reports a file that is not JSON at all instead of looking like an empty one', async () => {
+    const dir = dirWith('Records.json', '{"locations": [ not json');
+    const { ledger, params } = ledgerParams();
+    await new GoogleLocationFileImporter().fileImport({}, { filename: 'x', fullPath: dir }, params);
+    expect(ledger.produced).toBe(0);
+    expect(ledger.drops.unreadable_file).toBe(1);
   });
 });

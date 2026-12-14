@@ -174,6 +174,42 @@ it('stores a call with a fractional ZDURATION in whole seconds', async () => {
   });
 });
 
+it('names the counterpart of a call, so an incoming call has a sender and every call has a thread', async () => {
+  await manifest([{ name: 'calls', status: 'ok' }]);
+  database(
+    'calls',
+    `CREATE TABLE ZCALLRECORD (Z_PK INTEGER, ZDATE REAL, ZDURATION REAL,
+    ZORIGINATED INTEGER, ZANSWERED INTEGER, ZADDRESS TEXT);
+    INSERT INTO ZCALLRECORD VALUES (5, ${START}, 30, 0, 1, '+15550100001');
+    INSERT INTO ZCALLRECORD VALUES (6, ${START}, 40, 1, 1, '+15550100001');
+    INSERT INTO ZCALLRECORD VALUES (7, ${START}, 50, 0, 0, 'someone@example.com');
+    INSERT INTO ZCALLRECORD VALUES (8, ${START}, 10, 0, 0, NULL);`,
+  );
+  const { items, params } = capture();
+  await importer.fileImport(null, { filename: root }, params);
+  const [incoming, outgoing, facetime, nameless] = items.map((item) => toCommunicationInput(canonical(item)));
+
+  expect(incoming).toMatchObject({
+    direction: 'inbound',
+    thread_id: 'macos-call:+15550100001',
+    participants_metadata: { from: '+15550100001' },
+  });
+  expect(outgoing).toMatchObject({
+    direction: 'outbound',
+    thread_id: 'macos-call:+15550100001',
+    participants_metadata: { to: ['+15550100001'] },
+  });
+  // The same person is one conversation whichever way the call went.
+  expect(incoming.thread_id).toBe(outgoing.thread_id);
+  expect(facetime).toMatchObject({
+    thread_id: 'macos-call:someone@example.com',
+    participants_metadata: { from: 'someone@example.com' },
+  });
+  // A call with no address names nobody; it must not invent a thread or a participant.
+  expect(nameless.thread_id).toBeUndefined();
+  expect(nameless.participants_metadata?.from).toBeUndefined();
+});
+
 it('reports invalid dates, unknown streams, and timeframe exclusions without inventing events', async () => {
   await manifest();
   knowledge();

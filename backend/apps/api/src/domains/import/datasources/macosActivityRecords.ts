@@ -170,6 +170,20 @@ export function macosItem(row: Row, source: MacosSource, deviceId: string): Maco
     metadata.Title = `${row.outgoing ? 'Outgoing' : 'Incoming'} call${text(row.address) ? ` with ${text(row.address)}` : ''}`;
     metadata.Description = `${metadata.Title}; ${row.duration} seconds${row.answered === 0 ? '; unanswered' : ''}`;
     metadata.ServiceProvider = text(row.provider);
+    // The counterpart is the only person a call row names, and it has to ride in the keys push/inputs.ts
+    // toCommunicationInput reads: the sender (Sender), the recipients (To) and the conversation (ThreadId). Left
+    // out, every incoming call landed with no participant and every call with no thread, which hides it from the
+    // people views. An outgoing call already got the owner as its sender, so only the recipient was missing there.
+    const address = text(row.address);
+    if (address) {
+      if (row.outgoing) {
+        metadata.To = address;
+      } else {
+        metadata.Sender = address;
+      }
+
+      metadata.ThreadId = `macos-call:${address}`;
+    }
   }
 
   // Include original occurrence time so reused SQLite row ids cannot collide.
