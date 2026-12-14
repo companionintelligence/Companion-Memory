@@ -103,6 +103,13 @@ function makeStage(rows: StagedItem[], options: Options = {}) {
         return options.participants ?? [];
       }
 
+      // Every mapped entity is still a row of its owner.
+      if (sql.includes('AS t(entity_id, owner_id)')) {
+        const [ids, owners] = params as [string[], string[]];
+
+        return ids.map((entityId, index) => ({ entity_id: entityId, owner_id: owners[index] }));
+      }
+
       if (sql.includes('JOIN ci.content c')) {
         contentLookups.push(params);
         const stagedIds = params[1] as string[];

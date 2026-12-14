@@ -1,3 +1,4 @@
+import { OWNED_TABLES, refuseForeignLinks } from '@ci/common/persistence';
 import {
   EntityIdentifierEntity,
   EntityIdentifierService,
@@ -15,6 +16,7 @@ import {
 } from '@ci/domains/maintenance/events';
 import { GraphDeltaWriter } from '@ci/domains/memory';
 
+import { createSyntheticTestUser } from '../../__tests__/support/applianceUser';
 import { buildContact, parseContentLine, unfoldContentLines, type ContentLine } from '../datasources/vcard';
 import { PushStage } from '../stages/PushStage';
 import { CONTACT_IDENTIFIER_KEYS, CONTACT_NAMES_KEY, markSharedContactHandles } from '../staging/identity';
@@ -217,24 +219,30 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
     };
   }
 
-  /** Stage one email with a sender and two recipients, the shape gmail emits. */
-  async function stageEmailWithParticipants(): Promise<string> {
+  /**
+   * Stage one email with a sender and two recipients, the shape gmail emits, or with
+   * the edges and headers a case asks for.
+   */
+  async function stageEmailWithParticipants(
+    participants: ReadonlyArray<readonly [handle: string, relation: string]> = [
+      ['alice@example.com', 'from'],
+      ['bob@example.com', 'to'],
+      ['carol@example.com', 'cc'],
+    ],
+    metadata: Record<string, unknown> = { Subject: 'Hello' },
+  ): Promise<string> {
     const runId = await harness.startRun();
     const { dataSource, userId } = harness;
 
     const [item] = await dataSource.query<Array<{ id: string }>>(
       `INSERT INTO ci_import.staged_items
          (run_id, user_id, data_source, classification, content_hash, occurred_at, metadata)
-       VALUES ($1::uuid, $2::uuid, 'gmail', 'email', 'msg-1', now(), '{"Subject":"Hello"}'::jsonb)
+       VALUES ($1::uuid, $2::uuid, 'gmail', 'email', 'msg-1', now(), $3::jsonb)
        RETURNING id`,
-      [runId, userId],
+      [runId, userId, JSON.stringify(metadata)],
     );
 
-    for (const [handle, relation] of [
-      ['alice@example.com', 'from'],
-      ['bob@example.com', 'to'],
-      ['carol@example.com', 'cc'],
-    ]) {
+    for (const [handle, relation] of participants) {
       const [entity] = await dataSource.query<Array<{ id: string }>>(
         `INSERT INTO ci_import.staged_entities
            (run_id, user_id, type, name, metadata, identity_key, data_source)
@@ -608,6 +616,178 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
       resolved.get('bob@example.com'),
       resolved.get('carol@example.com'),
     ]);
+  });
+
+  /**
+   * Run the push once with a messages service that cannot write. That first attempt
+   * resolves the people and leaves the message failed. Returns what each staged
+   * handle resolved to.
+   */
+  async function resolveAndFailTheMessage(runId: string): Promise<Map<string, string>> {
+    const first = makeStage({
+      communicationCreate: jest.fn(async () => {
+        throw new Error('communications rejected this record');
+      }),
+    });
+
+    await first.stage.run(contextFor(runId));
+
+    return new Map(
+      (
+        await harness.dataSource.query<Array<{ identity_key: string; server_entity_id: string }>>(
+          `SELECT s.identity_key, m.server_entity_id
+             FROM ci_import.entity_mappings m
+             JOIN ci_import.staged_entities s ON s.id = m.staged_entity_id
+            WHERE s.run_id = $1::uuid`,
+          [runId],
+        )
+      ).map((row) => [row.identity_key, row.server_entity_id]),
+    );
+  }
+
+  /** What Retry does to the run's failed rows (`ImportRunService.resetFailedRows`). */
+  async function requeueFailedRows(runId: string): Promise<void> {
+    await harness.dataSource.query(
+      `UPDATE ci_import.staged_items
+          SET push_status = 'pending', push_error = NULL, pushed_at = NULL
+        WHERE run_id = $1::uuid AND push_status = 'failed'`,
+      [runId],
+    );
+  }
+
+  /**
+   * A run's entities are resolved once and the mapping outlives the row it names. A
+   * person deleted while the push runs on or before Retry re-sends the rows an earlier
+   * attempt could not write is still in `entity_mappings`. Retry only re-resolves the
+   * entities that FAILED. The messages service takes only the owner's own rows as a
+   * sender or recipient (`refuseForeignLinks`), so a message that still named the
+   * deleted person was refused. It was refused again on every retry.
+   */
+  it('leaves off a sender whose person was deleted after the entities were resolved', async () => {
+    const runId = await stageEmailWithParticipants();
+    const { dataSource, userId } = harness;
+    const resolved = await resolveAndFailTheMessage(runId);
+
+    // The owner deletes the sender before retrying, as deleting a person does.
+    await dataSource.query(
+      `DELETE FROM ci.entities WHERE entity_id = $1::uuid AND owner_user_id = $2::uuid`,
+      [resolved.get('alice@example.com'), userId],
+    );
+    await requeueFailedRows(runId);
+
+    const second = makeStage();
+    const outcome = await second.stage.run(contextFor(runId));
+    const communication = second.sent.find((entry) => entry.destination === 'communications');
+    const from = communication?.input.from_entity_id as string | undefined;
+    const to = communication?.input.to_entity_ids as string[] | undefined;
+
+    expect(outcome.detail).toMatchObject({ failed: 0 });
+    expect(from).toBeUndefined();
+    expect(to).toEqual([resolved.get('bob@example.com'), resolved.get('carol@example.com')]);
+    // The check the messages service runs before it writes.
+    await expect(
+      refuseForeignLinks(
+        dataSource,
+        userId,
+        [
+          { field: 'from_entity_id', ...OWNED_TABLES.entities, ids: [from] },
+          { field: 'to_entity_ids', ...OWNED_TABLES.entities, ids: to ?? [] },
+        ],
+        'message',
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  /**
+   * A row that exists is not enough: it has to be the run owner's, as the services
+   * ask. The push never maps a staged entity onto another account's row, so this
+   * pins the owner half of the lookup rather than a path the push takes.
+   */
+  it("leaves off a mapped person whose row is another account's", async () => {
+    const runId = await stageEmailWithParticipants();
+    const { dataSource } = harness;
+    const strangerId = await createSyntheticTestUser(
+      (sql, params) => dataSource.query(sql, params),
+      'PushStageStranger',
+    );
+
+    try {
+      const [theirs] = await dataSource.query<Array<{ entity_id: string }>>(
+        `INSERT INTO ci.entities (entity_type, name, owner_user_id)
+              VALUES ('Person', 'Bob', $1::uuid)
+           RETURNING entity_id`,
+        [strangerId],
+      );
+      const resolved = await resolveAndFailTheMessage(runId);
+
+      await dataSource.query(
+        `UPDATE ci_import.entity_mappings m
+            SET server_entity_id = $2::uuid
+           FROM ci_import.staged_entities s
+          WHERE s.id = m.staged_entity_id AND s.run_id = $1::uuid AND s.identity_key = 'bob@example.com'`,
+        [runId, theirs.entity_id],
+      );
+      await requeueFailedRows(runId);
+
+      const second = makeStage();
+      const outcome = await second.stage.run(contextFor(runId));
+      const communication = second.sent.find((entry) => entry.destination === 'communications');
+
+      expect(outcome.detail).toMatchObject({ failed: 0 });
+      expect(communication?.input.from_entity_id).toBe(resolved.get('alice@example.com'));
+      expect(communication?.input.to_entity_ids).toEqual([resolved.get('carol@example.com')]);
+    } finally {
+      await dataSource.query(`DELETE FROM ci.entities WHERE owner_user_id = $1::uuid`, [strangerId]);
+      await dataSource.query(`DELETE FROM ci.users WHERE id = $1::uuid`, [strangerId]);
+    }
+  });
+
+  /**
+   * Mail with no delivery headers reads as the owner's sent copy until the push knows
+   * the sender is somebody else (`directionAfterSender`). A sender deleted before
+   * Retry still says so. The mail stays inbound and nobody is made its sender.
+   */
+  it('keeps a header-less mail to the owner inbound when its sender was deleted before Retry', async () => {
+    const { dataSource, userId } = harness;
+    const [{ email }] = await dataSource.query<Array<{ email: string }>>(
+      `SELECT email FROM ci.users WHERE id = $1::uuid`,
+      [userId],
+    );
+    const runId = await stageEmailWithParticipants(
+      [
+        ['alice@example.com', 'from'],
+        [email, 'to'],
+      ],
+      {
+        Subject: 'Lunch',
+        From: 'Alice <alice@example.com>',
+        To: email,
+        Direction: 'outbound',
+        DirectionBasis: 'no_delivery_trace',
+      },
+    );
+    const resolved = await resolveAndFailTheMessage(runId);
+    const [{ entity_id: selfId }] = await dataSource.query<Array<{ entity_id: string }>>(
+      `SELECT entity_id FROM ci.users WHERE id = $1::uuid`,
+      [userId],
+    );
+
+    // The owner's own address went to their self Person, as it does for real mail.
+    expect(resolved.get(email)).toBe(selfId);
+
+    await dataSource.query(
+      `DELETE FROM ci.entities WHERE entity_id = $1::uuid AND owner_user_id = $2::uuid`,
+      [resolved.get('alice@example.com'), userId],
+    );
+    await requeueFailedRows(runId);
+
+    const second = makeStage();
+    const outcome = await second.stage.run(contextFor(runId));
+    const communication = second.sent.find((entry) => entry.destination === 'communications');
+
+    expect(outcome.detail).toMatchObject({ failed: 0 });
+    expect(communication?.input.direction).toBe('inbound');
+    expect(communication?.input.from_entity_id).toBeUndefined();
   });
 
   it('resolves a handle-less entity by name, without filing it as a contact', async () => {
