@@ -170,6 +170,10 @@ services:
       # Unset by default: the summary service uses the Hub-injected model, or
       # discovers a served model from LLM_API_BASE/models at startup.
       LLM_DEFAULT_CHAT_MODEL: ${LLM_DEFAULT_CHAT_MODEL:-}
+      # The chat model's window, so its summaries load the model at the one the
+      # api's chat uses (config.py `resolve_chat_num_ctx`). The api reads it
+      # from .env through env_file above.
+      CI_LLM_NUM_CTX: ${CI_LLM_NUM_CTX:-}
       SUMMARY_OUTPUT_MODE: ${SUMMARY_OUTPUT_MODE:-native}
       SUMMARY_OUTPUT_RETRIES: ${SUMMARY_OUTPUT_RETRIES:-3}
 

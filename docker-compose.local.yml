@@ -56,6 +56,10 @@ services:
       # Unset by default: the summary service uses the Hub-injected model, or
       # discovers a served model from LLM_API_BASE/models at startup.
       LLM_DEFAULT_CHAT_MODEL: ${LLM_DEFAULT_CHAT_MODEL:-}
+      # The chat model's window, so its summaries load the model at the one the
+      # host api's chat uses (config.py `resolve_chat_num_ctx`). The api reads
+      # it from the same .env.
+      CI_LLM_NUM_CTX: ${CI_LLM_NUM_CTX:-}
       # Structured-output strategy: native (Ollama json_schema) | prompted | tool.
       # Flip without a rebuild if a model behaves better in a different mode.
       SUMMARY_OUTPUT_MODE: ${SUMMARY_OUTPUT_MODE:-native}

@@ -287,6 +287,9 @@ services:
       LLM_API_BASE: ${LLM_API_BASE:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_DEFAULT_CHAT_MODEL: ${LLM_DEFAULT_CHAT_MODEL:-}
+      # The chat model's window, so its summaries load the model at the one the
+      # api's chat uses (config.py `resolve_chat_num_ctx`).
+      CI_LLM_NUM_CTX: ${CI_LLM_NUM_CTX:-}
       LLM_EMBEDDING_API_BASE: ${LLM_EMBEDDING_API_BASE:-}
       OLLAMA_EMBED_HOST: ${OLLAMA_EMBED_HOST:-}
       LLM_DEFAULT_EMBEDDING_MODEL: ${LLM_DEFAULT_EMBEDDING_MODEL:-}
