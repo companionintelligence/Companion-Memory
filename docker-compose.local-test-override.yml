@@ -1,0 +1,4 @@
+services:
+  gateway:
+    ports: !override
+      - 18642:8642

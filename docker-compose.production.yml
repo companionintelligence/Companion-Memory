@@ -108,6 +108,12 @@ services:
   database:
     volumes:
       - secrets:/run/secrets:ro
+    # Loopback-only port publish so host-side admin scripts (make testuser/seed/
+    # userpw) can reach it — Docker Desktop's VM backend doesn't route container
+    # IPs to the host at all, only published ports. Temporary/local; not meant
+    # to be committed.
+    ports:
+      - "127.0.0.1:5432:5432"
     depends_on:
       generate-secrets:
         condition: service_completed_successfully
@@ -132,11 +138,13 @@ services:
     depends_on:
       generate-secrets:
         condition: service_completed_successfully
-    devices:
-      - /dev/kfd
-      - /dev/dri
-    group_add:
-      - video
+    # devices/group_add removed: this host's Docker Desktop VM backend has no
+    # AMD ROCm passthrough at all (confirmed via `docker run --device /dev/kfd`
+    # failing with "no such file or directory" even though the nodes exist on
+    # the outer host) — with the devices present the container never starts.
+    # hbpe-service falls back to CPU (see docker-compose.yml's comment on this
+    # same trade for the dev-mode rocm.yml overlay). Temporary/local; not meant
+    # to be committed.
 
   object-store:
     volumes:
