@@ -58,7 +58,7 @@ import { CreateEventDto, UpdateEventDto, SearchEventDto, type SourceAssertedFiel
 
 import { CtiAggregate, detailChanged } from './CtiAggregate';
 import { resolveEventLocationReopener } from './eventLocationReopener';
-import { type PurgedEventAggregates, purgeEventAggregates } from './eventPurge';
+import { type EventPurgeGuard, type PurgedEventAggregates, purgeEventAggregates } from './eventPurge';
 import { resolveEventStatusReopener } from './eventStatusReopener';
 import { resolveEventTimeReopener } from './eventTimeReopener';
 import { STORED_OBJECTS, StoredObjectsDeletedError, type StoredObjects } from './filePurge';
@@ -354,7 +354,7 @@ function isSourceOwned(sourceId: string | null | undefined, sourceType: string |
  */
 const INGEST_TIME_SOURCE = 'ingest';
 
-const recurrenceLogger = new Logger('CalendarEventService');
+const logger = new Logger('CalendarEventService');
 
 /**
  * `item` without a recurrence rule this appliance refuses to expand.
@@ -375,7 +375,7 @@ function withoutRefusedRecurrence(item: CreateEventDto): CreateEventDto {
     return item;
   }
 
-  recurrenceLogger.warn(
+  logger.warn(
     `Stored an event from ${item.source_system ?? 'an unnamed source'} without its recurrence rule ` +
       `(${ruleReason ?? patternReason}); it will show once instead of repeating`,
   );
@@ -2932,7 +2932,13 @@ export class CalendarEventService {
    *
    * Everything is one transaction. Search is told afterwards, HBPE is told to
    * re-serialise the days the events were on, and the ids that were not the
-   * caller's, or no longer exist, are simply left out of the result.
+   * caller's, or no longer exist, are simply left out of the result. Each of
+   * those announcements is made on its own after the commit: one that fails is
+   * logged and does not stop the others or fail the purge.
+   *
+   * `options.onlyIf` narrows the purge to the events that may still go, decided
+   * inside the transaction once they are locked ({@link EventPurgeGuard}). The
+   * ones it leaves out stay as they were and are left out of the result too.
    *
    * @throws {StoredObjectsDeletedError} if the stored files were deleted and the rows
    *   then could not be. The events named in it are still there, and purging them
@@ -2943,6 +2949,7 @@ export class CalendarEventService {
   async purge(
     context: UserServiceContext,
     ids: string[],
+    options: { onlyIf?: EventPurgeGuard } = {},
   ): Promise<{ eventIds: string[]; contentIds: string[]; files: WrappedFilesPurged }> {
     const requested = Array.from(new Set(ids));
 
@@ -2957,12 +2964,18 @@ export class CalendarEventService {
 
     try {
       purged = await this.eventRepository.manager.transaction((manager) =>
-        purgeEventAggregates(manager, context.userId, requested, {
-          objects: this.storedObjects,
-          onObjectsDeleted: (named) => {
-            objectsGoneFor = named;
+        purgeEventAggregates(
+          manager,
+          context.userId,
+          requested,
+          {
+            objects: this.storedObjects,
+            onObjectsDeleted: (named) => {
+              objectsGoneFor = named;
+            },
           },
-        }),
+          options.onlyIf,
+        ),
       );
     } catch (error) {
       throw objectsGoneFor.length > 0 ? new StoredObjectsDeletedError(objectsGoneFor, error) : error;
@@ -2970,24 +2983,35 @@ export class CalendarEventService {
 
     // The index rows were deleted in the transaction. These tell anything else
     // that listens, and are what announces a removal everywhere else in the app.
+    // Each on its own (announceAfterPurge): one that fails does not stop the rest.
     for (const event of purged.events) {
-      await this.signallingEventService.send(EventRemovedEvent, { eventId: event.id });
+      await this.announceAfterPurge(`${EventRemovedEvent} ${event.id}`, () =>
+        this.signallingEventService.send(EventRemovedEvent, { eventId: event.id }),
+      );
     }
 
     for (const contentId of purged.contentIds) {
-      await this.signallingEventService.send(ContentRemovedEvent, { contentId });
+      await this.announceAfterPurge(`${ContentRemovedEvent} ${contentId}`, () =>
+        this.signallingEventService.send(ContentRemovedEvent, { contentId }),
+      );
     }
 
     for (const fileId of purged.files.fileIds) {
-      await this.signallingEventService.send(FileRemovedEvent, { fileId });
+      await this.announceAfterPurge(`${FileRemovedEvent} ${fileId}`, () =>
+        this.signallingEventService.send(FileRemovedEvent, { fileId }),
+      );
     }
 
     if (purged.events.length > 0) {
-      await this.hbpeNotify?.notifyEvents(
-        context.userId,
-        purged.events.map((event) => event.startTime),
+      await this.announceAfterPurge('the HBPE re-serialise', async () =>
+        this.hbpeNotify?.notifyEvents(
+          context.userId,
+          purged.events.map((event) => event.startTime),
+        ),
       );
-      await this.liveChanges?.publish(context.userId, 'calendar');
+      await this.announceAfterPurge('the calendar refresh', async () =>
+        this.liveChanges?.publish(context.userId, 'calendar'),
+      );
     }
 
     return {
@@ -2995,6 +3019,21 @@ export class CalendarEventService {
       contentIds: purged.contentIds,
       files: purged.files,
     };
+  }
+
+  /**
+   * One announcement of a purge that has already committed. A failure is logged, not thrown: the rows are
+   * gone whatever happens here, so a caller told the purge failed would retry something that is done, and
+   * the announcements after it still go.
+   */
+  private async announceAfterPurge(what: string, announce: () => Promise<unknown>): Promise<void> {
+    try {
+      await announce();
+    } catch (error) {
+      logger.error(
+        `Could not announce ${what} for a purge that has already committed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   async search(context: ServiceContext, query: SearchEventDto): Promise<Event[]> {
