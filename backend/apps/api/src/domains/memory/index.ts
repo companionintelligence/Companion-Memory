@@ -35,6 +35,7 @@ import { ObjectIdentifierService } from '@ci/domains/graph/services/ObjectIdenti
 import { SearchNextModule } from '@ci/domains/search-next';
 import { UserModule, UserEntity } from '@ci/domains/user';
 
+import { SpaceController } from './spaces/SpaceController';
 import { GraphController } from './controllers/GraphController';
 import { DeterministicPersonMergeCron } from './cron/DeterministicPersonMergeCron';
 import { StoredObjectDeletionSweepCron } from './cron/StoredObjectDeletionSweepCron';
@@ -202,7 +203,7 @@ import { UserContextService } from './services/UserContextService';
     ObjectMergeService,
     ObjectDuplicateService,
   ],
-  controllers: [GraphController],
+  controllers: [GraphController, SpaceController],
   exports: [
     CommunicationService,
     ContentService,

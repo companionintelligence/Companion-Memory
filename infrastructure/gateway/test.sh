@@ -86,6 +86,9 @@ for path in /api/import/uploads /api/files/upload /api/account/import/stream \
 done
 set +f
 
+printf '%s\n' "$blocks" | grep -F 'location ~ ^/api/spaces/publish/?$ {' | grep -q 'client_max_body_size 4m;' \
+  || fail "Scanned Place publication lost its 4m limit"
+
 # GraphQL and the rest of /v1 keep the API's own 10mb.
 printf '%s\n' "$blocks" | grep -F 'location ~ ^/api/graphql/?$ {' | grep -q 'client_max_body_size 10m;' \
   || fail "GraphQL lost its 10m limit"

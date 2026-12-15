@@ -540,6 +540,10 @@ jobs:
             exit 1
           fi
 
+      - name: Check Scanned Places access, migration and MCP
+        timeout-minutes: 3
+        run: bash scripts/scanned-places/check.sh
+
   typecheck:
     name: Type check ${{ matrix.name }}
     needs: install

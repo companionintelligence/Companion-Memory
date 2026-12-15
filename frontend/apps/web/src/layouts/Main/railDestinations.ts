@@ -11,6 +11,7 @@ import {
   LifeBuoy,
   ListTodo,
   Lock,
+  MapPin,
   MessageCircleQuestion,
   ShieldCheck,
   Workflow,
@@ -71,6 +72,7 @@ export const RAIL_DESTINATIONS: readonly RailDestination[] = [
   // own history the same way Events/People/Places are, not a peer place. See
   // MEMORY_HUB_SECTIONS.
   { id: 'memory', to: '/memory', label: 'Memory', icon: Brain, match: isMemoryHubPath },
+  { id: 'spaces', to: '/spaces', label: 'Scanned Places', icon: MapPin },
   // Asks rides beside Saved Searches, not Chat: both are a bounded search run
   // as you — Share is a link *I* mint, Ask is a request *they* mint. Two rows
   // for one primitive read as two unrelated places.
