@@ -26,8 +26,11 @@ export function mockChartLayout(width: number, height: number): () => void {
   return () => {
     names.forEach((name, index) => {
       const original = originals[index];
-      if (original) Object.defineProperty(prototype, name, original);
-      else Reflect.deleteProperty(prototype, name);
+      if (original) {
+        Object.defineProperty(prototype, name, original);
+      } else {
+        Reflect.deleteProperty(prototype, name);
+      }
     });
   };
 }
