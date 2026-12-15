@@ -1291,9 +1291,13 @@ export class ChatTurnService {
     const stubs = [attachmentStub(omitted), attachmentNoRoomStub(noRoom)].filter(Boolean);
     // A note shown above an earlier reply is not the model's to read back.
     const words =
-      message.role === 'assistant' && message.content ? withoutToolsLeftOutNote(message.content) : message.content;
+      message.role === 'assistant' && message.content
+        ? withoutToolsLeftOutNote(message.content)
+        : message.content;
     const content =
-      attachmentBlock || stubs.length > 0 ? [attachmentBlock, words, ...stubs].filter(Boolean).join('\n\n') : words;
+      attachmentBlock || stubs.length > 0
+        ? [attachmentBlock, words, ...stubs].filter(Boolean).join('\n\n')
+        : words;
 
     return {
       role: message.role,

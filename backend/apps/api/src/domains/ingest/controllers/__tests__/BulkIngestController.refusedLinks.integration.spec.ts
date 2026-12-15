@@ -8,24 +8,26 @@ import type { RequestContext } from '@ci/common/context';
 import type { HbpeNotifyService } from '@ci/common/hbpe';
 import type { LoggerService } from '@ci/common/logging';
 import type { EventService } from '@ci/domains/events';
+import {
+  BaseEntity,
+  CommunicationBaseEntity,
+  CommunicationEntity,
+  CommunicationService,
+  ContentBaseEntity,
+  ContentEntity,
+  ContentService,
+  EventBaseEntity,
+  EventEntity,
+  GraphDeltaWriter,
+  ReceiptEntity,
+  ReceiptLineItemEntity,
+  ReceiptService,
+} from '@ci/domains/memory';
 import { UserEntity } from '@ci/domains/user';
 
 import { createSyntheticTestUser } from '../../../__tests__/support/applianceUser';
 import { databaseAvailability, dataSourceConnection } from '../../../__tests__/support/databaseConnection';
 import { acquireSchemaWriteLock, type SchemaLock } from '../../../__tests__/support/schemaLock';
-import { BaseEntity } from '../../../memory/entities/BaseEntity';
-import { CommunicationBaseEntity } from '../../../memory/entities/CommunicationBaseEntity';
-import { CommunicationEntity } from '../../../memory/entities/CommunicationEntity';
-import { ContentBaseEntity } from '../../../memory/entities/ContentBaseEntity';
-import { ContentEntity } from '../../../memory/entities/ContentEntity';
-import { EventBaseEntity } from '../../../memory/entities/EventBaseEntity';
-import { EventEntity } from '../../../memory/entities/EventEntity';
-import { ReceiptEntity } from '../../../memory/entities/ReceiptEntity';
-import { ReceiptLineItemEntity } from '../../../memory/entities/ReceiptLineItemEntity';
-import { CommunicationService } from '../../../memory/services/CommunicationService';
-import { ContentService } from '../../../memory/services/ContentService';
-import { GraphDeltaWriter } from '../../../memory/services/GraphDeltaWriter';
-import { ReceiptService } from '../../../memory/services/ReceiptService';
 import { BulkIngestController } from '../BulkIngestController';
 
 /**

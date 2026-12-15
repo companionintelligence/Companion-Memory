@@ -94,9 +94,9 @@ describe('titleExcerptFromMessage', () => {
   });
 
   it('leaves out the note about tools shown above a reply', () => {
-    expect(titleExcerptFromMessage(`<think>Look him up.</think>${TOOLS_LEFT_OUT_NOTE}Jordan Lee is your friend.`)).toBe(
-      'Jordan Lee is your friend.',
-    );
+    expect(
+      titleExcerptFromMessage(`<think>Look him up.</think>${TOOLS_LEFT_OUT_NOTE}Jordan Lee is your friend.`),
+    ).toBe('Jordan Lee is your friend.');
   });
 
   it('passes a message with no reasoning through, whitespace folded', () => {

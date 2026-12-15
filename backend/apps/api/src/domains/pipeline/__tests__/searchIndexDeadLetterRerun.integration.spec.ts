@@ -5,7 +5,7 @@ import { DataSource, type QueryRunner } from 'typeorm';
 import type { EmbeddingGenerationService, EmbedderCheck } from '@ci/common/embeddings';
 import type { LoggerService } from '@ci/common/logging';
 import type { EventService } from '@ci/domains/events';
-import { SEARCH_INDEX_QUEUE } from '@ci/domains/search-ingress/constants';
+import { SEARCH_INDEX_QUEUE } from '@ci/domains/search-ingress/events';
 
 import { DEAD_LETTER_QUEUE, SEARCH_INDEX_RERUN_LIMIT } from '../constants';
 import { DeadLetterReaperListener } from '../listeners/DeadLetterReaperListener';

@@ -5,9 +5,8 @@ import { DataSource } from 'typeorm';
 import { EmbeddingGenerationService } from '@ci/common/embeddings';
 import { LoggerService } from '@ci/common/logging';
 import { Cron } from '@ci/common/schedule';
-// The leaves, not the search-ingress barrel, which loads every listener.
-import { SEARCH_INDEX_QUEUE } from '@ci/domains/search-ingress/constants';
-import { searchIndexRecordIsLive } from '@ci/domains/search-ingress/deadLetterRecords';
+// The lightweight public surface, not the barrel that loads every listener.
+import { SEARCH_INDEX_QUEUE, searchIndexRecordIsLive } from '@ci/domains/search-ingress/events';
 
 import { SEARCH_INDEX_RERUN_BATCH, SEARCH_INDEX_RERUN_CRON, SEARCH_INDEX_RERUN_LIMIT } from '../constants';
 import { PipelineRunService } from '../services/PipelineRunService';

@@ -1216,7 +1216,8 @@ const pendingDeepLinkDeliveries = new WeakMap<object, Promise<void>>();
  * main window.
  */
 function isOtherDesktopWindow(bridge: object): boolean {
-  const label = (bridge as { metadata?: { currentWindow?: { label?: unknown } } }).metadata?.currentWindow?.label;
+  const label = (bridge as { metadata?: { currentWindow?: { label?: unknown } } }).metadata?.currentWindow
+    ?.label;
 
   return typeof label === 'string' && label !== 'main';
 }

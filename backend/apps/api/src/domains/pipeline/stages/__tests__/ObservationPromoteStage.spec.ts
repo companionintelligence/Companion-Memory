@@ -1100,7 +1100,12 @@ describe('extractMeshObjects — the Tags, as Companion Scan records them', () =
   it("reads the facts under Memory's names, and keeps only the ones the push sent", () => {
     const [object] = extractMeshObjects(
       tagRow([
-        tag({ name: 'desk chair', color_hex: '#333333', length_mm: 600, facts_source: { name: 'user', length_mm: 'measured' } }),
+        tag({
+          name: 'desk chair',
+          color_hex: '#333333',
+          length_mm: 600,
+          facts_source: { name: 'user', length_mm: 'measured' },
+        }),
       ]),
     );
 
@@ -1139,9 +1144,15 @@ describe('extractMeshObjects — the Tags, as Companion Scan records them', () =
   });
 
   it('fingerprints a Tag by everything it carries, in whatever order its keys arrived', () => {
-    const [a] = extractMeshObjects(tagRow([{ label: 'chair', world_pos: { x: 1, y: 0, z: 0 }, origin: 'capture' }]));
-    const [b] = extractMeshObjects(tagRow([{ origin: 'capture', world_pos: { z: 0, y: 0, x: 1 }, label: 'chair' }]));
-    const [c] = extractMeshObjects(tagRow([{ label: 'chair', world_pos: { x: 1, y: 0, z: 0 }, origin: 'user' }]));
+    const [a] = extractMeshObjects(
+      tagRow([{ label: 'chair', world_pos: { x: 1, y: 0, z: 0 }, origin: 'capture' }]),
+    );
+    const [b] = extractMeshObjects(
+      tagRow([{ origin: 'capture', world_pos: { z: 0, y: 0, x: 1 }, label: 'chair' }]),
+    );
+    const [c] = extractMeshObjects(
+      tagRow([{ label: 'chair', world_pos: { x: 1, y: 0, z: 0 }, origin: 'user' }]),
+    );
 
     expect(a.fingerprint).toBe(b.fingerprint);
     expect(a.fingerprint).not.toBe(c.fingerprint);
@@ -1222,7 +1233,10 @@ describe('canonicalJson', () => {
 
 describe('revisionOwnership — which revision of a scan writes what', () => {
   it('a scan with one event owns everything it carries', () => {
-    expect(revisionOwnership(EVENT, [], { hasObjects: true, hasMesh: true })).toEqual({ objects: true, mesh: true });
+    expect(revisionOwnership(EVENT, [], { hasObjects: true, hasMesh: true })).toEqual({
+      objects: true,
+      mesh: true,
+    });
   });
 
   it('the objects belong to the earliest event that carries them, and the Tags to the latest', () => {
@@ -1345,7 +1359,10 @@ describe('ObservationPromoteStage.run — Tags', () => {
   });
 
   it('a re-push with a changed revision promotes only the Tags that changed', async () => {
-    const before = [tag(), tag({ label: 'lamp', object_id: 'lamp_001', world_pos: { x: 0.5, y: 1.1, z: -1.75 } })];
+    const before = [
+      tag(),
+      tag({ label: 'lamp', object_id: 'lamp_001', world_pos: { x: 0.5, y: 1.1, z: -1.75 } }),
+    ];
     // The lamp is edited: its origin and label source change. The chair is unchanged.
     const after = [
       tag(),
@@ -1396,7 +1413,9 @@ describe('ObservationPromoteStage.run — Tags', () => {
         { id: EVENT, has_objects: false, has_mesh: true },
         { id: EVENT_NEWER, has_objects: false, has_mesh: true },
       ],
-      printed: [{ source_id: 'mesh:scan-7:chair_001', fingerprint: extractMeshObjects(newer)[0].fingerprint }],
+      printed: [
+        { source_id: 'mesh:scan-7:chair_001', fingerprint: extractMeshObjects(newer)[0].fingerprint },
+      ],
     });
 
     const results = await stage.run(ctx(), [EVENT_NEWER]);
@@ -1441,10 +1460,12 @@ describe('ObservationPromoteStage.run — Tags', () => {
 });
 
 describe('extractMeshObjects — the Tags a recorded push sent', () => {
-  it('reads the recorded push\'s Tags in its own frame, keyed by content since that push sent no object_id', () => {
+  it("reads the recorded push's Tags in its own frame, keyed by content since that push sent no object_id", () => {
     const tags = extractMeshObjects(recordedScanRow('oriented-boxes'));
 
-    expect(tags.map((tag) => tag.label)).toEqual(recordedMeshObjects('oriented-boxes').map((sent) => sent.label));
+    expect(tags.map((tag) => tag.label)).toEqual(
+      recordedMeshObjects('oriented-boxes').map((sent) => sent.label),
+    );
     expect(tags.every((tag) => tag.frame === 'scan_world' && tag.units === 'm')).toBe(true);
     expect(tags.every((tag) => tag.objectId === null)).toBe(true);
     expect(tags.every((tag) => /^mesh:[^:]+:[0-9a-f]{16}$/.test(tag.objectKey))).toBe(true);

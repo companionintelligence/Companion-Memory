@@ -179,7 +179,9 @@ describe('addAppUrlOpenListener — Tauri branch', () => {
     // Memory Desktop opens Memory's own pages in "memory-1" and on. Those windows may not take
     // the pending link, so asking would only fail and log on every navigation.
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const invoke = vi.fn().mockRejectedValue(new Error('take_pending_deep_link_command not allowed on window "memory-1"'));
+    const invoke = vi
+      .fn()
+      .mockRejectedValue(new Error('take_pending_deep_link_command not allowed on window "memory-1"'));
     window.__TAURI_INTERNALS__ = {
       invoke,
       metadata: { currentWindow: { label: 'memory-1' }, currentWebview: { label: 'memory-1' } },
