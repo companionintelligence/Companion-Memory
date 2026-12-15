@@ -2,102 +2,171 @@ import { createServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { serveSpaceMcp } from './SpaceMcp.ts';
-import { PGlite } from '@electric-sql/pglite';
+import { scratch, restoreCheck } from './scratch.mjs';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 const M = process.env.MEMORY_CHECKOUT;
 const { answer, SpaceStore } = await import('./SpaceStore.ts');
-const db = new PGlite();
-const migration = (
-  await readFile(M + '/backend/apps/api/db/postgres/migrations/20261215061000_scan_spaces.sql', 'utf8')
-).split('-- migrate:down');
-const [owner, user, stranger] = [randomUUID(), randomUUID(), randomUUID()];
-await db.exec('CREATE SCHEMA ci;CREATE TABLE ci.users(id uuid PRIMARY KEY);' + migration[0]);
-await db.query('INSERT INTO ci.users VALUES ($1),($2),($3)', [owner, user, stranger]);
-const adapt = (d) => ({ query: async (sql, params) => (await d.query(sql, params)).rows });
-const store = new SpaceStore({
-  ...adapt(db),
-  transaction: (work) => db.transaction((tx) => work(adapt(tx))),
-});
-const input = {
-  source: randomUUID(),
-  expected: 0,
-  snapshot: {
-    name: 'Garden',
-    version: 'v1',
-    simulated: true,
-    frame: 'a',
-    objects: [
-      {
-        id: 'a',
-        label: 'flower bed',
-        position: [1, 2, 3],
-        geo: { lon: 25, lat: 36, height: null, accuracyM: 2, approximate: true },
-        observations: [{ scanId: 's', objectId: 'a', capturedAt: null, confidence: 0.8, source: 'manual' }],
-      },
-    ],
-    sightings: [{ label: 'chair', scanId: 's', frame: 0, detection: 0, confidence: 0.88, capturedAt: null }],
-  },
-};
-const receipt = await store.publish(owner, input);
-assert.deepEqual(await store.publish(owner, input), receipt);
-const space = receipt.id;
-const ask = async (userId, q) => answer(await store.read({ userId, space }), q);
-const no = (fn) => assert.rejects(fn, (e) => e.status === 404);
-await no(() => ask(user, { mode: 'list' }));
-assert.equal((await store.list(user)).spaces.length, 0);
-const base = { label: 'Visitor', days: 3, scope: 'facts', purpose: 'person', recipientId: user };
-await no(() => store.share(stranger, space, base));
-const grant = await store.share(owner, space, base);
-assert.equal((await store.list(user)).spaces[0].owner, false);
-assert.equal((await ask(user, { mode: 'count', label: 'bed' })).reviewedObjects, 0);
-const counted = await ask(user, { mode: 'count' });
-assert.equal(counted.reviewedObjects, 1);
-assert.equal(counted.unlinkedSightings, 1);
-assert.equal(counted.rows[0].id, 'a');
-assert.equal(counted.rows[0].observations[0].scanId, 's');
-assert.equal(counted.rows[0].geo, undefined);
-assert.equal((await ask(user, { mode: 'find', label: 'flower bed' })).rows[0].geo, undefined);
-assert.equal((await ask(user, { mode: 'sightings' })).uniqueObjects, null);
-await no(() => ask(stranger, { mode: 'count' }));
-await no(() => store.revoke(user, space, grant.id));
-const agent = await store.share(owner, space, { label: 'Hermes', days: 1, scope: 'facts', purpose: 'agent' });
-const compass = await store.share(owner, space, {
-  label: 'Compass',
-  days: 1,
-  scope: 'spatial',
-  purpose: 'compass',
-});
-assert.equal((await store.compass(compass.token)).features[0].id, 'a');
-await no(() => store.compass(agent.token));
-await no(() => store.read({ token: compass.token, purpose: 'agent' }));
-assert.equal((await store.read({ token: agent.token, purpose: 'agent' })).scope, 'facts');
-assert.ok(!JSON.stringify(await store.grants(owner, space)).includes(agent.token));
-assert.ok(!JSON.stringify((await db.query('select * from ci.scan_space_grants')).rows).includes(agent.token));
-input.snapshot.objects[0].label = 'garden border';
-await assert.rejects(store.publish(owner, input), (e) => e.status === 409);
-input.expected = 1;
-assert.equal((await store.publish(owner, input)).revision, 2);
-assert.equal((await ask(owner, { mode: 'changes' })).rows[0].change, 'renamed');
-assert.equal((await ask(user, { mode: 'changes' })).baseline, false);
-assert.equal((await store.compass(compass.token)).features[0].properties.name, 'garden border');
-await store.revoke(owner, space, grant.id);
-assert.ok((await store.grants(owner, space)).some((g) => g.id === grant.id && g.revokedAt && !g.active));
-await no(() => ask(user, { mode: 'list' }));
-await db.query("UPDATE ci.scan_space_grants SET expires_at=now()-interval '1 day' WHERE id=$1", [agent.id]);
-await no(() => store.read({ token: agent.token, purpose: 'agent' }));
-await no(() => store.remove(user, space, 2));
-await no(() => store.remove(owner, space, 1));
-await store.remove(owner, space, 2);
-await no(() => store.compass(compass.token));
-assert.equal((await db.query('SELECT * FROM ci.scan_space_grants')).rows.length, 0);
-assert.equal((await db.query('SELECT * FROM ci.scan_space_versions')).rows.length, 0);
-const mcpGrant = await store.publish(owner, { ...input, expected: 0 });
-await exerciseMcp(mcpGrant.id, store, owner);
-if (process.env.SCAN_SOURCE || process.env.SCAN_FIXTURES) await exerciseScan(store, owner, user);
-await db.exec(migration[1]);
-await db.close();
+const db = await scratch();
+try {
+  await run();
+} finally {
+  await db.close();
+}
+
+async function run() {
+  const migration = (
+    await readFile(M + '/backend/apps/api/db/postgres/migrations/20261215061000_scan_spaces.sql', 'utf8')
+  ).split('-- migrate:down');
+  const [owner, user, stranger] = [randomUUID(), randomUUID(), randomUUID()];
+  await db.exec(
+    `CREATE SCHEMA ci;CREATE TABLE ci.users(id uuid PRIMARY KEY);
+CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.users(id),peer_issuer text,
+ peer_subject text,status text,revoked_at timestamptz);` + migration[0],
+  );
+  await db.query('INSERT INTO ci.users VALUES ($1),($2),($3)', [owner, user, stranger]);
+  const adapt = (d) => ({ query: async (sql, params) => (await d.query(sql, params)).rows });
+  const store = new SpaceStore({
+    ...adapt(db),
+    transaction: (work) => db.transaction((tx) => work(adapt(tx))),
+  });
+  const input = {
+    source: randomUUID(),
+    expected: 0,
+    snapshot: {
+      name: 'Garden',
+      version: 'v1',
+      simulated: true,
+      frame: 'a',
+      objects: [
+        {
+          id: 'a',
+          label: 'flower bed',
+          position: [1, 2, 3],
+          geo: { lon: 25, lat: 36, height: null, accuracyM: 2, approximate: true },
+          observations: [{ scanId: 's', objectId: 'a', capturedAt: null, confidence: 0.8, source: 'manual' }],
+        },
+      ],
+      sightings: [
+        { label: 'chair', scanId: 's', frame: 0, detection: 0, confidence: 0.88, capturedAt: null },
+      ],
+    },
+  };
+  const receipt = await store.publish(owner, input);
+  assert.deepEqual(await store.publish(owner, input), receipt);
+  const space = receipt.id;
+  const ask = async (userId, q) => answer(await store.read({ userId, space }), q);
+  const no = (fn) => assert.rejects(fn, (e) => e.status === 404);
+  await no(() => ask(user, { mode: 'list' }));
+  assert.equal((await store.list(user)).spaces.length, 0);
+  const base = { label: 'Visitor', days: 3, scope: 'facts', purpose: 'person', recipientId: user };
+  await no(() => store.share(stranger, space, base));
+  const peerId = randomUUID();
+  const subject = 'did:key:z6Mk' + randomUUID();
+  await db.query("INSERT INTO ci.peer_links VALUES ($1,$2,'did:key',$3,'active',null)", [
+    peerId,
+    owner,
+    subject,
+  ]);
+  const remote = { action: 'ask', id: space, question: { mode: 'list' } };
+  const peerAccess = { purpose: 'peer', scope: 'facts', label: 'Other Memory', days: 1, peerId };
+  await no(() => store.peerQuery(subject, remote));
+  await no(() => store.share(stranger, space, peerAccess));
+  const peerGrant = await store.share(owner, space, peerAccess);
+  assert.equal(peerGrant.token, null);
+  assert.equal((await store.peerQuery(subject, { action: 'list' })).spaces.length, 1);
+  assert.equal((await store.peerQuery(subject, remote)).rows[0].geo, undefined);
+  await no(() => store.peerQuery(subject, { ...remote, question: { mode: 'changes' } }));
+  await no(() => store.peerQuery(subject + 'b', remote));
+  await db.query('UPDATE ci.peer_links SET peer_subject=$2 WHERE id=$1', [peerId, subject + 'b']);
+  await no(() => store.peerQuery(subject + 'b', remote));
+  await no(() => store.peerQuery(subject, remote));
+  await db.query('UPDATE ci.peer_links SET peer_subject=$2,revoked_at=now() WHERE id=$1', [peerId, subject]);
+  await no(() => store.peerQuery(subject, remote));
+  await store.revoke(owner, space, peerGrant.id);
+  await db.query('UPDATE ci.peer_links SET revoked_at=null WHERE id=$1', [peerId]);
+  await no(() => store.peerQuery(subject, remote));
+  const grant = await store.share(owner, space, base);
+  assert.equal((await store.list(user)).spaces[0].owner, false);
+  assert.equal((await ask(user, { mode: 'count', label: 'bed' })).reviewedObjects, 0);
+  const counted = await ask(user, { mode: 'count' });
+  assert.equal(counted.reviewedObjects, 1);
+  assert.equal(counted.unlinkedSightings, 1);
+  assert.equal(counted.rows[0].id, 'a');
+  assert.equal(counted.rows[0].observations[0].scanId, 's');
+  assert.equal(counted.rows[0].geo, undefined);
+  assert.equal((await ask(user, { mode: 'find', label: 'flower bed' })).rows[0].geo, undefined);
+  assert.equal((await ask(user, { mode: 'sightings' })).uniqueObjects, null);
+  await no(() => ask(stranger, { mode: 'count' }));
+  await no(() => store.revoke(user, space, grant.id));
+  const agent = await store.share(owner, space, {
+    label: 'Hermes',
+    days: 1,
+    scope: 'facts',
+    purpose: 'agent',
+  });
+  const compass = await store.share(owner, space, {
+    label: 'Compass',
+    days: 1,
+    scope: 'spatial',
+    purpose: 'compass',
+  });
+  assert.equal((await store.compass(compass.token)).features[0].id, 'a');
+  await no(() => store.compass(agent.token));
+  await no(() => store.read({ token: compass.token, purpose: 'agent' }));
+  assert.equal((await store.read({ token: agent.token, purpose: 'agent' })).scope, 'facts');
+  assert.ok(!JSON.stringify(await store.grants(owner, space)).includes(agent.token));
+  assert.ok(
+    !JSON.stringify((await db.query('select * from ci.scan_space_grants')).rows).includes(agent.token),
+  );
+  const oldFocus = (await ask(owner, { mode: 'list' })).rows[0].focusRef;
+  assert.match(oldFocus, /^[a-f0-9]{64}$/);
+  assert.equal((await ask(user, { mode: 'list' })).rows[0].focusRef, undefined);
+  input.snapshot.objects[0].label = 'garden border';
+  await assert.rejects(store.publish(owner, input), (e) => e.status === 409);
+  input.expected = 1;
+  assert.equal((await store.publish(owner, input)).revision, 2);
+  assert.equal((await ask(owner, { mode: 'changes' })).rows[0].change, 'renamed');
+  assert.equal((await ask(user, { mode: 'changes' })).baseline, false);
+  assert.equal((await store.compass(compass.token)).features[0].properties.name, 'garden border');
+  assert.notEqual((await store.compass(compass.token)).features[0].properties.focusRef, oldFocus);
+  await store.revoke(owner, space, grant.id);
+  assert.ok((await store.grants(owner, space)).some((g) => g.id === grant.id && g.revokedAt && !g.active));
+  await no(() => ask(user, { mode: 'list' }));
+  await db.query("UPDATE ci.scan_space_grants SET expires_at=now()-interval '1 day' WHERE id=$1", [agent.id]);
+  await no(() => store.read({ token: agent.token, purpose: 'agent' }));
+  await no(() => store.remove(user, space, 2));
+  await no(() => store.remove(owner, space, 1));
+  const oldObjects = input.snapshot.objects;
+  input.snapshot.objects = [];
+  input.expected = 2;
+  assert.equal((await store.publish(owner, input)).revision, 3);
+  const compare = { since: 1, revision: 3, mode: 'changes' };
+  const changes = await store.compare(owner, space, compare);
+  assert.equal(changes.rows[0].change, 'no longer in reviewed set');
+  assert.equal(changes.rows[0].label, 'flower bed');
+  assert.equal(changes.currentCount, 0);
+  assert.equal(changes.priorCount, 1);
+  await no(() => store.compare(stranger, space, compare));
+  await store.share(owner, space, { ...base, scope: 'spatial' });
+  await no(() => store.compare(user, space, compare));
+  await assert.rejects(store.compare(owner, space, { ...compare, revision: 2 }), (e) => e.status === 409);
+  await store.remove(owner, space, 3);
+  input.snapshot.objects = oldObjects;
+  await no(() => store.compass(compass.token));
+  assert.equal((await db.query('SELECT * FROM ci.scan_space_grants')).rows.length, 0);
+  assert.equal((await db.query('SELECT * FROM ci.scan_space_versions')).rows.length, 0);
+  const mcpGrant = await store.publish(owner, { ...input, expected: 0 });
+  await exerciseMcp(mcpGrant.id, store, owner);
+  if (process.env.SCAN_SOURCE || process.env.SCAN_FIXTURES) await exerciseScan(store, owner, user);
+  await store.share(owner, mcpGrant.id, base);
+  const before = await store.list(user);
+  await restoreCheck(db, migration);
+  assert.deepEqual(await store.list(user), before);
+  assert.equal((await store.list(stranger)).spaces.length, 0);
+  await db.exec(migration[1]);
+}
 console.log(
   'PASS • PostgreSQL migration up/down, 3 identities, grants, access boundaries, revision conflicts, rename, scope, expiry, revocation and cascades',
 );
@@ -206,7 +275,14 @@ async function exerciseScan(store, owner, user) {
     const view = await store.read({ userId: user, space: id });
     const list = answer(view, { mode: 'list', limit: 50 });
     const points = await store.compass(link.token);
-    assert.deepEqual(points.features, actual.features);
+    const ownerAnswer = answer(await store.read({ userId: owner, space: id }), { mode: 'list', limit: 50 });
+    const exported = points.features.map((feature) => {
+      const { focusRef, ...properties } = feature.properties;
+      assert.match(focusRef, /^[a-f0-9]{64}$/);
+      assert.equal(ownerAnswer.rows.find((row) => row.id === feature.id).focusRef, focusRef);
+      return { ...feature, properties };
+    });
+    assert.deepEqual(exported, actual.features);
     assert.deepEqual(
       list.rows.map((x) => x.id),
       actual.features.map((x) => x.id),

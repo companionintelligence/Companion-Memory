@@ -35,6 +35,7 @@ type Evidence = {
 };
 type Row = {
   id?: string;
+  focusRef?: string;
   label: string;
   observations?: Evidence[];
   positionM?: number[] | null;
@@ -55,6 +56,10 @@ type Result = {
   reviewedObjects?: number;
   unlinkedSightings?: number;
   baseline?: boolean;
+  since?: number;
+  comparedAt?: string;
+  priorCount?: number;
+  currentCount?: number;
 };
 type Api = <T>(path: string, method?: string, data?: unknown) => Promise<T>;
 const date = (v?: string | null) => (v ? new Date(v).toLocaleString() : 'Unknown time');
@@ -130,6 +135,130 @@ function ClientSetup({ origin }: { origin: string }) {
   );
 }
 
+type Peer = { id: string; name: string; handle: string };
+
+function PeerSelect({ api, changed }: { api: Api; changed?: (id: string) => void }) {
+  const [peers, set] = useState<Peer[]>();
+  const [failed, fail] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void api<Peer[]>('/peers')
+      .then((rows) => {
+        if (active) {
+          set(rows);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          fail(true);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [api]);
+  if (failed) {
+    return <p role="alert">Linked Memories unavailable. Check your account and Ask settings.</p>;
+  }
+
+  return (
+    <label>
+      Linked account
+      <select name="peerId" required defaultValue="" onChange={(e) => changed?.(e.target.value)}>
+        <option value="">
+          {!peers
+            ? 'Looking up links…'
+            : peers.length
+              ? 'Choose an account'
+              : 'No signed links. Link a Memory by invite first.'}
+        </option>
+        {peers?.map((p) => (
+          <option value={p.id} key={p.id}>
+            {p.name} · {p.handle}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function LinkedMemories({ api }: { api: Api }) {
+  const [peer, choose] = useState('');
+  const [places, set] = useState<Space[]>();
+  const [current, pick] = useState('');
+  const [message, report] = useState('');
+  const request = useRef(0);
+  const selected = places?.find((s) => s.id === current);
+  const ask: Api = useCallback(
+    <T,>(_path: string, _method?: string, data?: unknown) =>
+      api<T>('/peers/query', 'POST', {
+        peerId: peer,
+        request: { action: 'ask', id: current, question: data },
+      }),
+    [api, peer, current],
+  );
+
+  return (
+    <section aria-label="Linked Memories">
+      <h2>Linked Memories</h2>
+      <p>Choose a linked account. Only that Memory receives your signed request.</p>
+      <PeerSelect
+        api={api}
+        changed={(id) => {
+          request.current++;
+          choose(id);
+          set(undefined);
+          pick('');
+          report('');
+        }}
+      />
+      <button
+        disabled={!peer}
+        onClick={async () => {
+          const ticket = ++request.current;
+          set(undefined);
+          pick('');
+          report('Checking shared Places…');
+          try {
+            const { spaces } = await api<{ spaces: Space[] }>('/peers/query', 'POST', {
+              peerId: peer,
+              request: { action: 'list' },
+            });
+            if (request.current !== ticket) {
+              return;
+            }
+
+            set(spaces);
+            pick(spaces[0]?.id ?? '');
+            report(spaces.length ? '' : 'No Places shared with you.');
+          } catch {
+            if (request.current === ticket) {
+              report('Could not reach the linked Memory or access was withdrawn.');
+            }
+          }
+        }}
+      >
+        Check shared Places
+      </button>
+      <p role="status">{message}</p>
+      {places?.length ? (
+        <label>
+          Shared Place
+          <select value={current} onChange={(e) => pick(e.target.value)}>
+            {places.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {selected && <Questions key={peer + selected.id} space={{ ...selected, owner: false }} api={ask} />}
+    </section>
+  );
+}
+
 function Access({ space, api }: { space: Space; api: Api }) {
   const [purpose, kind] = useState('person');
   const [grants, set] = useState<Grant[]>([]);
@@ -177,8 +306,8 @@ function Access({ space, api }: { space: Space; api: Api }) {
     <section aria-label="Sharing">
       <h2>Share this Place</h2>
       <p>
-        Read access includes future publications. People need an account on this Memory server. Each app gets
-        its own key.
+        Access includes future publications. Share with this server’s accounts or people linked by a Memory
+        invite. Each app gets its own key.
       </p>
       <form
         onSubmit={(e) => {
@@ -191,6 +320,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
               days: Number(values.get('days')),
               scope: purpose === 'compass' ? 'spatial' : values.get('scope'),
               ...(purpose === 'person' ? { recipientId: String(values.get('recipientId')).trim() } : {}),
+              ...(purpose === 'peer' ? { peerId: values.get('peerId') } : {}),
             });
             show(token ?? '');
             report(
@@ -213,10 +343,12 @@ function Access({ space, api }: { space: Space; api: Api }) {
             }}
           >
             <option value="person">Another person</option>
+            <option value="peer">Linked Memory</option>
             <option value="agent">MCP client</option>
             <option value="compass">Compass</option>
           </select>
         </label>
+        {purpose === 'peer' && <PeerSelect api={api} />}
         {purpose === 'person' && (
           <label>
             Recipient’s Memory account ID
@@ -231,7 +363,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
             required
             maxLength={100}
             placeholder={
-              purpose === 'person'
+              purpose === 'person' || purpose === 'peer'
                 ? 'Alex'
                 : purpose === 'agent'
                   ? 'Hermes, OpenClaw, Claude or OpenCode'
@@ -262,7 +394,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
           </select>
         </label>
         <button className="primary" disabled={busy}>
-          {purpose === 'person' ? 'Share Place' : 'Create key'}
+          {purpose === 'person' || purpose === 'peer' ? 'Share Place' : 'Create key'}
         </button>
       </form>
       {purpose === 'agent' && <ClientSetup origin={origin} />}
@@ -370,6 +502,8 @@ function Access({ space, api }: { space: Space; api: Api }) {
 
 function Questions({ space, api }: { space: Space; api: Api }) {
   const [mode, select] = useState('list');
+  const [since, compare] = useState(String(Math.max(1, space.revision - 1)));
+  const comparing = space.owner && mode === 'changes' && space.revision > 1;
   const [label, filter] = useState('');
   const [result, display] = useState<Result>();
   const [error, fail] = useState('');
@@ -385,8 +519,9 @@ function Questions({ space, api }: { space: Space; api: Api }) {
     fail('');
     display(undefined);
     try {
-      const data = await api<Result>('/' + space.id + '/ask', 'POST', {
+      const data = await api<Result>('/' + space.id + (comparing ? '/compare' : '/ask'), 'POST', {
         mode,
+        ...(comparing ? { since: Number(since) } : {}),
         ...(label.trim() ? { label: label.trim() } : {}),
         offset,
         revision: space.revision,
@@ -438,9 +573,27 @@ function Questions({ space, api }: { space: Space; api: Api }) {
             <option value="list">Which objects were confirmed?</option>
             <option value="count">How many were confirmed?</option>
             <option value="sightings">What appeared in camera frames?</option>
-            {space.owner && <option value="changes">What changed since the last revision?</option>}
+            {space.owner && <option value="changes">What changed between revisions?</option>}
           </select>
         </label>
+        {comparing && (
+          <label>
+            Compare revision {space.revision} with
+            <input
+              required
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={space.revision - 1}
+              step={1}
+              value={since}
+              onChange={(e) => {
+                clear();
+                compare(e.target.value);
+              }}
+            />
+          </label>
+        )}
         <label>
           Exact label, optional
           <input
@@ -458,6 +611,13 @@ function Questions({ space, api }: { space: Space; api: Api }) {
       <p role="alert">{error}</p>
       {result && (
         <div aria-live="polite">
+          {result.since && (
+            <p>
+              Revision {result.since} · {date(result.comparedAt)} · {result.priorCount} reviewed
+              {' → '}Revision {space.revision} · {result.currentCount} reviewed. A missing review does not
+              prove an object moved.
+            </p>
+          )}
           <h3>
             {result.baseline === false
               ? 'No earlier revision'
@@ -489,6 +649,14 @@ function Questions({ space, api }: { space: Space; api: Api }) {
                 <p>
                   {r.geo.approximate ? 'Approximate location' : 'Map location'} · {r.geo.lat.toFixed(6)},{' '}
                   {r.geo.lon.toFixed(6)} {r.geo.accuracyM !== null && '± ' + r.geo.accuracyM + ' m'}
+                </p>
+              )}
+              {space.owner && r.geo && r.focusRef && /^[a-f0-9]{64}$/.test(r.focusRef) && (
+                <p>
+                  <a target="_blank" rel="noreferrer" href={'https://xr.ci.computer/#focus=' + r.focusRef}>
+                    Show in Compass
+                  </a>
+                  {' · '}Connect this Place with your Compass key in the Categories menu.
                 </p>
               )}
               {r.observations?.map((o, j) => (
@@ -547,6 +715,7 @@ export default function SpacesPage() {
     },
     [authToken],
   );
+  const [linked, showLinked] = useState(false);
   const [serial, reload] = useState(0);
   useEffect(() => {
     let active = true;
@@ -585,6 +754,10 @@ export default function SpacesPage() {
               <p>Share this ID with someone on the same Memory server to receive a Place.</p>
               <code>{library.recipientId}</code>
             </details>
+            <button aria-expanded={linked} onClick={() => showLinked(!linked)}>
+              {linked ? 'Close linked Memories' : 'View linked Memories'}
+            </button>
+            {linked && <LinkedMemories api={api} />}
             {!library.spaces.length ? (
               <p>Publish a Place from Scan’s spatial authoring panel or ask its owner for access.</p>
             ) : (

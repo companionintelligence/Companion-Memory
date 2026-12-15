@@ -19,7 +19,9 @@ CREATE TABLE ci.scan_space_grants (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   space_id uuid NOT NULL REFERENCES ci.scan_spaces(id) ON DELETE CASCADE,
   recipient_id uuid REFERENCES ci.users(id) ON DELETE CASCADE,
-  purpose text NOT NULL CHECK (purpose IN ('person','agent','compass')),
+  peer_id uuid REFERENCES ci.peer_links(id) ON DELETE CASCADE,
+  peer_subject text,
+  purpose text NOT NULL CHECK (purpose IN ('person','agent','compass','peer')),
   scope text NOT NULL CHECK (scope IN ('facts','spatial')),
   label text NOT NULL,
   secret_hash text UNIQUE,
@@ -27,11 +29,14 @@ CREATE TABLE ci.scan_space_grants (
   expires_at timestamptz NOT NULL,
   revoked_at timestamptz,
   last_read_at timestamptz,
-  CHECK ((purpose = 'person' AND recipient_id IS NOT NULL AND secret_hash IS NULL)
-      OR (purpose <> 'person' AND recipient_id IS NULL AND secret_hash IS NOT NULL)),
+  CHECK ((purpose = 'person') = (recipient_id IS NOT NULL)),
+  CHECK ((purpose = 'peer') = (peer_id IS NOT NULL)),
+  CHECK ((purpose = 'peer') = (peer_subject IS NOT NULL)),
+  CHECK ((purpose IN ('compass','agent')) = (secret_hash IS NOT NULL)),
   CHECK (purpose <> 'compass' OR scope = 'spatial')
 );
 CREATE INDEX scan_space_grants_owner ON ci.scan_space_grants(space_id,created_at DESC);
+CREATE INDEX scan_space_grants_peer ON ci.scan_space_grants(peer_id,space_id) WHERE revoked_at IS NULL;
 CREATE INDEX scan_space_grants_person ON ci.scan_space_grants(recipient_id,space_id) WHERE revoked_at IS NULL;
 
 -- migrate:down

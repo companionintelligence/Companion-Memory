@@ -17,8 +17,12 @@ import {
 } from '../httpSignature';
 import { selfCertifyingIssuerOf, selfCertifyingPublicJwk } from '../selfCertifyingKeyId';
 import { PeerSignatureService } from '../services/PeerSignatureService';
+import { peerEgressFetch } from '../urlPolicy';
 
 import { PeerAskController } from './PeerAskController';
+import { PeerSpacesController } from './PeerSpacesController';
+
+jest.mock('../urlPolicy', () => ({ peerEgressFetch: jest.fn() }));
 
 const peersConfig: Record<string, unknown> = {};
 
@@ -492,6 +496,120 @@ describe('PeerAskController — signatures required', () => {
     function sovereignLink(aid: string, peerKeyJwk: Record<string, unknown> | null) {
       return { peerHandle: 'sovereign-peer', peerIssuer: 'did:keri', peerSubject: aid, peerKeyJwk };
     }
+
+    it('limits scanned Places to requests signed for this endpoint and exact body', async () => {
+      const raw = JSON.stringify({ action: 'list' });
+      const path = '/agent/v1/scanned-places';
+      const peer = selfCertifyingPeer(asDidKey);
+      const { controller } = makeController([
+        { peerHandle: 'friend', peerIssuer: 'did:key', peerSubject: peer.keyid, peerKeyJwk: peer.publicJwk },
+      ]);
+      const query = jest.fn().mockResolvedValue([]);
+      Object.assign(controller, { spaceDatabase: { query } });
+      const headers = peer.sign(raw, 'POST', ENDPOINT + '/scanned-places');
+      await expect(controller.scannedPlaces(undefined, request({}, raw, path))).rejects.toThrow(
+        UnauthorizedException,
+      );
+      await expect(controller.scannedPlaces(undefined, request(peer.sign(raw), raw, path))).rejects.toThrow(
+        UnauthorizedException,
+      );
+      await expect(
+        controller.scannedPlaces(
+          undefined,
+          request(peer.sign(raw, 'POST', ENDPOINT + '/scanned-places'), raw + ' ', path),
+        ),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(query).not.toHaveBeenCalled();
+      await expect(controller.scannedPlaces(undefined, request(headers, raw, path))).resolves.toEqual({
+        spaces: [],
+      });
+      expect(query).toHaveBeenCalledWith(expect.any(String), [peer.keyid]);
+      await expect(controller.scannedPlaces(undefined, request(headers, raw, path))).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(query).toHaveBeenCalledTimes(1);
+    });
+
+    it('signs as the requesting account and asks a linked Memory without relaying owner fields', async () => {
+      const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+      const jwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
+      const keyid = asDidKey(jwk);
+      const signer = { key: privateKey, keyid };
+      const { controller, featureService } = makeController([
+        { peerHandle: 'friend', peerIssuer: 'did:key', peerSubject: keyid, peerKeyJwk: jwk },
+      ]);
+      const peerId = '71c3cbb6-88d2-4845-a1a5-194ddfbf5be1';
+      const id = 'fb996f55-dbd0-447b-b39e-bc875c63422e';
+      const place = {
+        id,
+        revision: 3,
+        owner: false,
+        simulated: true,
+        name: 'Flat',
+        publishedAt: new Date().toISOString(),
+      };
+      const read = jest
+        .fn()
+        .mockResolvedValueOnce([{ ...place, secret_hash: 'omit' }])
+        .mockResolvedValueOnce([
+          {
+            id,
+            revision: 3,
+            published_at: new Date(),
+            scope: 'facts',
+            snapshot: {
+              ...place,
+              version: 'v1',
+              objects: [{ id: 'desk-1', label: 'Desk', observations: [], position: [1, 2, 3] }],
+              sightings: [],
+            },
+          },
+        ]);
+      Object.assign(controller, { spaceDatabase: { query: read } });
+      const directory = jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([{ memory_endpoint: ENDPOINT }]);
+      const identityFor = jest.fn().mockResolvedValue({ signer });
+      const local = new PeerSpacesController(
+        { query: directory } as never,
+        { identityFor } as never,
+        new PeerSignatureService(new InMemoryConsumptionStore(), logger() as never),
+        featureService as never,
+      );
+      const send = jest.mocked(peerEgressFetch);
+      send.mockImplementation(async (url, init) => {
+        const headers = init.headers as Record<string, string>;
+        const result = await controller.scannedPlaces(
+          headers.authorization,
+          request(headers, init.body as string, new URL(url).pathname),
+        );
+
+        return new Response(JSON.stringify(result)) as never;
+      });
+      const list = { peerId, request: { action: 'list' } };
+      await expect(local.query({ userId: 'other' } as never, list)).rejects.toThrow(UnauthorizedException);
+      expect(directory).toHaveBeenCalledWith(expect.any(String), ['other', peerId]);
+      expect(send).not.toHaveBeenCalled();
+      const ctx = { userId: 'visitor' } as never;
+      await expect(local.query(ctx, list)).resolves.toEqual({ spaces: [place] });
+      expect(identityFor).toHaveBeenCalledWith('visitor');
+      const result = await local.query(ctx, {
+        peerId,
+        request: { action: 'ask', id, question: { mode: 'list', revision: 3 } },
+      });
+      expect(result).toMatchObject({ space: id, rows: [{ id: 'desk-1', label: 'Desk' }] });
+      expect(JSON.stringify(result)).not.toContain('positionM');
+      expect(read).toHaveBeenLastCalledWith(expect.any(String), [keyid, id]);
+      send.mockResolvedValueOnce(new Response('{}', { headers: { 'content-length': '5000000' } }) as never);
+      await expect(local.query(ctx, list)).rejects.toThrow('Place unavailable');
+      await expect(
+        local.query(ctx, {
+          peerId,
+          request: { action: 'ask', id, question: { mode: 'changes', revision: 3 } },
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
 
     it('is authenticated by its signature, against the key its link records', async () => {
       const raw = JSON.stringify(BODY);

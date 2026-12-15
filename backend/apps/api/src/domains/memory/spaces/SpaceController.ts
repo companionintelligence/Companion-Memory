@@ -89,6 +89,13 @@ export class SpaceController {
     return handle(async () => answer(await this.store.read({ space, userId: identity(ctx) }), input));
   }
 
+  @Post(':id/compare')
+  @UseGuards(JwtOrPortalAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  compare(@Context() ctx: RequestContext, @Param('id') space: string, @Body() input: unknown) {
+    return handle(() => this.store.compare(identity(ctx), space, input));
+  }
+
   @Post(':id/share')
   @UseGuards(JwtOrPortalAuthGuard)
   @Header('Cache-Control', 'private, no-store')
