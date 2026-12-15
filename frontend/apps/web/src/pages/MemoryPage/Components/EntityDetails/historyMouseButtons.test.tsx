@@ -1,5 +1,5 @@
 import { Sheet } from '@ci/shadcn';
-import { act, fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ignoreHistoryMouseButtons } from './historyMouseButtons';
@@ -45,7 +45,7 @@ describe('ignoreHistoryMouseButtons', () => {
 
     pointerDownOutside(0);
 
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 
   it.each([

@@ -523,13 +523,13 @@ export function extractMeshObjects(row: ScanRow): MeshScanObject[] {
     const box: ScanBox | null =
       position != null && (rotation != null || extentM != null)
         ? {
-          frame: frame.frame,
-          calibrated: null,
-          world_frame_aligned: null,
-          position,
-          ...(rotation != null && { rotation }),
-          ...(extentM != null && { extent_m: extentM }),
-        }
+            frame: frame.frame,
+            calibrated: null,
+            world_frame_aligned: null,
+            position,
+            ...(rotation != null && { rotation }),
+            ...(extentM != null && { extent_m: extentM }),
+          }
         : null;
 
     objects.push({
@@ -575,8 +575,12 @@ export function meshLabelSource(value: unknown): 'user' | null {
 }
 
 /** The frame and units the push names for `mesh_objects` (`mesh_object_frame`). */
-function meshObjectFrame(metadata: Record<string, unknown> | null): { frame: string | null; units: string | null } {
-  const block = isRecord(metadata) && isRecord(metadata.mesh_object_frame) ? metadata.mesh_object_frame : null;
+function meshObjectFrame(metadata: Record<string, unknown> | null): {
+  frame: string | null;
+  units: string | null;
+} {
+  const block =
+    isRecord(metadata) && isRecord(metadata.mesh_object_frame) ? metadata.mesh_object_frame : null;
 
   return {
     frame: nonEmptyString(block?.frame) ?? null,
@@ -613,9 +617,15 @@ function pickKeys(record: Record<string, unknown>, keys: readonly string[]): Rec
  * at the same centimetre rounding `objects[]` uses.
  */
 function contentKey(label: string, position: ScanVec3 | null): string {
-  const parts = position != null
-    ? [label.toLowerCase(), position.x.toFixed(SCAN_POSITION_PRECISION), position.y.toFixed(SCAN_POSITION_PRECISION), position.z.toFixed(SCAN_POSITION_PRECISION)]
-    : [label.toLowerCase()];
+  const parts =
+    position != null
+      ? [
+          label.toLowerCase(),
+          position.x.toFixed(SCAN_POSITION_PRECISION),
+          position.y.toFixed(SCAN_POSITION_PRECISION),
+          position.z.toFixed(SCAN_POSITION_PRECISION),
+        ]
+      : [label.toLowerCase()];
 
   return sha256Hex(parts.join('\0')).slice(0, 16);
 }
@@ -906,7 +916,10 @@ export class ObservationPromoteStage implements Stage {
 
     if (objects.length === 0 && meshObjects.length === 0) {
       if (retired > 0) {
-        return { outcome: 'done', detail: { detected: 0, meshObjects: 0, meshWritten: 0, recorded: 0, retired } };
+        return {
+          outcome: 'done',
+          detail: { detected: 0, meshObjects: 0, meshWritten: 0, recorded: 0, retired },
+        };
       }
 
       // A scan with no detections is a real and common thing — the sidecar is
@@ -930,7 +943,10 @@ export class ObservationPromoteStage implements Stage {
     const meshCandidates = owned.mesh
       ? meshObjects.map((object) => ({ object, identity: platformIdentity(sourceSystem, object.objectKey) }))
       : [];
-    const printed = await this.promotedMeshPrints(ctx, meshCandidates.map((candidate) => candidate.identity));
+    const printed = await this.promotedMeshPrints(
+      ctx,
+      meshCandidates.map((candidate) => candidate.identity),
+    );
     const meshToWrite = meshCandidates.filter(
       ({ object, identity }) => printed.get(identity.id) !== object.fingerprint,
     );
@@ -963,94 +979,96 @@ export class ObservationPromoteStage implements Stage {
     const observedAt = row.start_time;
     const glbFileId = this.scanFileId(row);
 
-    const dtos: CreateObjectObservationDto[] = objectsToWrite.map((object): CreateObjectObservationDto => ({
-      observedAt,
-      sourceKind: SCAN_SOURCE_KIND,
-      label: object.label,
-      // The CHECK on `label_source` admits yolo | ollama_vision | clip | user |
-      // import, and the scan sidecar's labeller is none of them. The truthful
-      // record of who spoke is `detector`; putting a nearest-looking enum value
-      // in a constrained column would be a wrong fact chosen to avoid a NULL in
-      // a nullable one.
-      labelSource: null,
-      detector: sourceSystem,
-      eventId: row.id,
-      // The GLB the sighting lives inside. `file_id` has no FK by design —
-      // files are purgeable — so a stale id here degrades to a dead pointer,
-      // never to a blocked purge.
-      fileId: glbFileId,
-      placeEntityId,
-      coordinates: location != null ? { lat: location.lat, lon: location.lng } : null,
-      attributes: {
-        ...(object.position != null && {
-          // NAMED, not `position`, and tagged with its frame. This is a point in
-          // the capture's own coordinate system (the splat's frame and units) —
-          // it is not geographic, it is not comparable across two scans of the
-          // same room, and the one bug worth designing against here is someone
-          // downstream reading it as lat/lon.
-          scan_position: object.position,
-          scan_frame: 'scan_local',
-        }),
-        // The oriented box, beside the position its centre repeats (see
-        // `ScanBox`). Not in `bbox`, which is a 2-D rectangle in 0..1 of an
-        // image, and not a column of its own: `attributes` is the sighting's
-        // observed state, and a size and pose are exactly that.
-        ...(object.box != null && { scan_box: object.box }),
-      },
-      metadata: {
-        ...this.scanMetadata(row),
-        promoted_by: PROMOTE_OBSERVATION_STAGE_ID,
-      },
-      sourceType: PROMOTED_SOURCE_TYPE,
-      ...(() => {
-        const identity = platformIdentity(sourceSystem, row.id, object.objectKey);
-
-        return { sourceSystem: identity.system, sourceId: identity.id };
-      })(),
-    })).concat(
-      // The Tags. Same scan, same place, same file; a different identity, and a
-      // different label source and metadata. See {@link extractMeshObjects}.
-      meshToWrite.map(({ object, identity }): CreateObjectObservationDto => ({
+    const dtos: CreateObjectObservationDto[] = objectsToWrite
+      .map((object): CreateObjectObservationDto => ({
         observedAt,
         sourceKind: SCAN_SOURCE_KIND,
         label: object.label,
-        labelSource: object.labelSource,
+        // The CHECK on `label_source` admits yolo | ollama_vision | clip | user |
+        // import, and the scan sidecar's labeller is none of them. The truthful
+        // record of who spoke is `detector`; putting a nearest-looking enum value
+        // in a constrained column would be a wrong fact chosen to avoid a NULL in
+        // a nullable one.
+        labelSource: null,
         detector: sourceSystem,
-        ...(object.confidence != null && { detectionConfidence: object.confidence }),
         eventId: row.id,
+        // The GLB the sighting lives inside. `file_id` has no FK by design —
+        // files are purgeable — so a stale id here degrades to a dead pointer,
+        // never to a blocked purge.
         fileId: glbFileId,
         placeEntityId,
         coordinates: location != null ? { lat: location.lat, lon: location.lng } : null,
         attributes: {
-          // The Tag's position, in the frame the push names for it. A position with
-          // no frame named is not written: an unlabelled point is what this stage
-          // refuses to make. It is tagged with that frame, never `scan_local`.
-          ...(object.position != null &&
-            object.frame != null && {
-              scan_position: object.position,
-              scan_frame: object.frame,
-              ...(object.units != null && { scan_units: object.units }),
-            }),
+          ...(object.position != null && {
+            // NAMED, not `position`, and tagged with its frame. This is a point in
+            // the capture's own coordinate system (the splat's frame and units) —
+            // it is not geographic, it is not comparable across two scans of the
+            // same room, and the one bug worth designing against here is someone
+            // downstream reading it as lat/lon.
+            scan_position: object.position,
+            scan_frame: 'scan_local',
+          }),
+          // The oriented box, beside the position its centre repeats (see
+          // `ScanBox`). Not in `bbox`, which is a 2-D rectangle in 0..1 of an
+          // image, and not a column of its own: `attributes` is the sighting's
+          // observed state, and a size and pose are exactly that.
           ...(object.box != null && { scan_box: object.box }),
         },
         metadata: {
           ...this.scanMetadata(row),
-          source: 'mesh_objects',
-          mesh_object_key: object.objectKey,
-          mesh_fingerprint: object.fingerprint,
-          ...(object.objectId != null && { object_id: object.objectId }),
-          ...(object.labelSourceWire != null && { label_source_wire: object.labelSourceWire }),
-          ...(object.origin != null && { origin: object.origin }),
-          ...(object.description != null && { description: object.description }),
-          ...(object.facts != null && { facts: object.facts }),
-          ...(object.factsSource != null && { facts_source: object.factsSource }),
           promoted_by: PROMOTE_OBSERVATION_STAGE_ID,
         },
         sourceType: PROMOTED_SOURCE_TYPE,
-        sourceSystem: identity.system,
-        sourceId: identity.id,
-      })),
-    );
+        ...(() => {
+          const identity = platformIdentity(sourceSystem, row.id, object.objectKey);
+
+          return { sourceSystem: identity.system, sourceId: identity.id };
+        })(),
+      }))
+      .concat(
+        // The Tags. Same scan, same place, same file; a different identity, and a
+        // different label source and metadata. See {@link extractMeshObjects}.
+        meshToWrite.map(({ object, identity }): CreateObjectObservationDto => ({
+          observedAt,
+          sourceKind: SCAN_SOURCE_KIND,
+          label: object.label,
+          labelSource: object.labelSource,
+          detector: sourceSystem,
+          ...(object.confidence != null && { detectionConfidence: object.confidence }),
+          eventId: row.id,
+          fileId: glbFileId,
+          placeEntityId,
+          coordinates: location != null ? { lat: location.lat, lon: location.lng } : null,
+          attributes: {
+            // The Tag's position, in the frame the push names for it. A position with
+            // no frame named is not written: an unlabelled point is what this stage
+            // refuses to make. It is tagged with that frame, never `scan_local`.
+            ...(object.position != null &&
+              object.frame != null && {
+                scan_position: object.position,
+                scan_frame: object.frame,
+                ...(object.units != null && { scan_units: object.units }),
+              }),
+            ...(object.box != null && { scan_box: object.box }),
+          },
+          metadata: {
+            ...this.scanMetadata(row),
+            source: 'mesh_objects',
+            mesh_object_key: object.objectKey,
+            mesh_fingerprint: object.fingerprint,
+            ...(object.objectId != null && { object_id: object.objectId }),
+            ...(object.labelSourceWire != null && { label_source_wire: object.labelSourceWire }),
+            ...(object.origin != null && { origin: object.origin }),
+            ...(object.description != null && { description: object.description }),
+            ...(object.facts != null && { facts: object.facts }),
+            ...(object.factsSource != null && { facts_source: object.factsSource }),
+            promoted_by: PROMOTE_OBSERVATION_STAGE_ID,
+          },
+          sourceType: PROMOTED_SOURCE_TYPE,
+          sourceSystem: identity.system,
+          sourceId: identity.id,
+        })),
+      );
 
     const result = await this.observationService.createMany(ctx, dtos);
 
@@ -1096,7 +1114,10 @@ export class ObservationPromoteStage implements Stage {
    * A scan with no `scan_id` has no siblings to compare with, so its one event
    * owns everything it carries.
    */
-  private async ownedKinds(ctx: UserServiceContext, row: ScanRow): Promise<{ objects: boolean; mesh: boolean }> {
+  private async ownedKinds(
+    ctx: UserServiceContext,
+    row: ScanRow,
+  ): Promise<{ objects: boolean; mesh: boolean }> {
     const self = { hasObjects: hasNonEmptyArray(row, 'objects'), hasMesh: hasTagsArray(row) };
 
     if (scanIdOf(row) == null) {
@@ -1105,7 +1126,9 @@ export class ObservationPromoteStage implements Stage {
 
     // The scan's `capture.scan` events in ingest order. The same tests
     // `hasNonEmptyArray` and `hasTagsArray` make, written in SQL.
-    const siblings = await this.dataSource.query<Array<{ id: string; has_objects: boolean; has_mesh: boolean }>>(
+    const siblings = await this.dataSource.query<
+      Array<{ id: string; has_objects: boolean; has_mesh: boolean }>
+    >(
       `-- revision siblings
        SELECT e.event_id AS id,
               (jsonb_typeof(e.metadata -> 'objects') = 'array'
@@ -1123,7 +1146,11 @@ export class ObservationPromoteStage implements Stage {
 
     return revisionOwnership(
       row.id,
-      siblings.map((sibling) => ({ id: sibling.id, hasObjects: sibling.has_objects, hasMesh: sibling.has_mesh })),
+      siblings.map((sibling) => ({
+        id: sibling.id,
+        hasObjects: sibling.has_objects,
+        hasMesh: sibling.has_mesh,
+      })),
       self,
     );
   }

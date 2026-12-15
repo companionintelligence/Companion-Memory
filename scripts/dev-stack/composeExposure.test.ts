@@ -320,6 +320,7 @@ test('rendered as the desktop app runs it on Windows, import unpacks on a Docker
       `${name} starts only once the run folders an older install left on C: are on the volume`,
     );
   }
+
   assert.equal(config.services.api.environment?.CI_IMPORT_INBOX_HOST_DIR, `${workDir}/inbox`);
   assert.equal(config.volumes?.['import-work']?.name, 'compose-exposure-test_import-work');
 

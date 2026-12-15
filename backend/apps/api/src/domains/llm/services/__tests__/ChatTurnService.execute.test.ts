@@ -368,8 +368,12 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
     await service.execute(toolsPayload);
 
     expect(chatStream).toHaveBeenCalledTimes(2);
-    expect(chatStream.mock.calls[0][2]).toEqual(expect.objectContaining({ numCtx: 32_768, enableTools: true }));
-    expect(chatStream.mock.calls[1][2]).toEqual(expect.objectContaining({ numCtx: 4096, enableTools: false }));
+    expect(chatStream.mock.calls[0][2]).toEqual(
+      expect.objectContaining({ numCtx: 32_768, enableTools: true }),
+    );
+    expect(chatStream.mock.calls[1][2]).toEqual(
+      expect.objectContaining({ numCtx: 4096, enableTools: false }),
+    );
     expect(published.filter((chunk) => chunk.channel === Channel.TEXT).map((chunk) => chunk.text)).toEqual([
       TOOLS_LEFT_OUT_NOTE,
       'Jordan Lee is your friend.',
@@ -411,8 +415,12 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
     await service.execute(toolsPayload);
 
     expect(chatStream).toHaveBeenCalledTimes(2);
-    expect(chatStream.mock.calls[0][2]).toEqual(expect.objectContaining({ numCtx: 32_768, enableTools: true }));
-    expect(chatStream.mock.calls[1][2]).toEqual(expect.objectContaining({ numCtx: 4096, enableTools: false }));
+    expect(chatStream.mock.calls[0][2]).toEqual(
+      expect.objectContaining({ numCtx: 32_768, enableTools: true }),
+    );
+    expect(chatStream.mock.calls[1][2]).toEqual(
+      expect.objectContaining({ numCtx: 4096, enableTools: false }),
+    );
     expect(published).toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
   });
 
@@ -428,7 +436,9 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
 
     await service.execute(toolsPayload);
 
-    expect(chatStream.mock.calls[1][2]).toEqual(expect.objectContaining({ numCtx: 32_768, enableTools: true }));
+    expect(chatStream.mock.calls[1][2]).toEqual(
+      expect.objectContaining({ numCtx: 32_768, enableTools: true }),
+    );
     expect(published).not.toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
   });
 
@@ -498,11 +508,18 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
       .mockImplementationOnce(async () =>
         streamFrom([{ message: { content: 'Hello.' } }], [{ role: 'assistant', content: 'Hello.' }]),
       );
-    const { service, published } = buildToolsService(chatStream, () => 4096, undefined, () => true);
+    const { service, published } = buildToolsService(
+      chatStream,
+      () => 4096,
+      undefined,
+      () => true,
+    );
 
     await service.execute(toolsPayload);
 
-    expect(chatStream.mock.calls[1][2]).toEqual(expect.objectContaining({ numCtx: 4096, enableTools: false }));
+    expect(chatStream.mock.calls[1][2]).toEqual(
+      expect.objectContaining({ numCtx: 4096, enableTools: false }),
+    );
     expect(published).toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
   });
 
@@ -513,11 +530,18 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
       .mockImplementationOnce(async () =>
         streamFrom([{ message: { content: 'Hello.' } }], [{ role: 'assistant', content: 'Hello.' }]),
       );
-    const { service, published } = buildToolsService(chatStream, () => 4096, undefined, () => false);
+    const { service, published } = buildToolsService(
+      chatStream,
+      () => 4096,
+      undefined,
+      () => false,
+    );
 
     await service.execute(toolsPayload);
 
-    expect(chatStream.mock.calls[1][2]).toEqual(expect.objectContaining({ numCtx: 4096, enableTools: false }));
+    expect(chatStream.mock.calls[1][2]).toEqual(
+      expect.objectContaining({ numCtx: 4096, enableTools: false }),
+    );
     expect(published).not.toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_NOTE });
     expect(published).not.toContainEqual({ channel: Channel.TEXT, text: TOOLS_LEFT_OUT_REFUSAL });
     expect(published).toContainEqual({ channel: Channel.TEXT, text: 'Hello.' });
@@ -570,13 +594,21 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
 
   it('does not replay the note above an earlier reply to the model', async () => {
     const chatStream = jest.fn(async () =>
-      streamFrom([{ message: { content: 'Still your friend.' } }], [{ role: 'assistant', content: 'Still your friend.' }]),
+      streamFrom(
+        [{ message: { content: 'Still your friend.' } }],
+        [{ role: 'assistant', content: 'Still your friend.' }],
+      ),
     );
     const { service, messageService } = buildToolsService(chatStream, () => 32_768);
 
     messageService.findByThreadId.mockResolvedValue([
       { id: 'user-0', role: 'user', content: 'Who is Jordan Lee?', files: [] },
-      { id: 'assistant-0', role: 'assistant', content: `${TOOLS_LEFT_OUT_NOTE}Jordan Lee is your friend.`, files: [] },
+      {
+        id: 'assistant-0',
+        role: 'assistant',
+        content: `${TOOLS_LEFT_OUT_NOTE}Jordan Lee is your friend.`,
+        files: [],
+      },
       { id: 'user-msg', role: 'user', content: 'Are they still?', files: [] },
       { id: 'assistant-msg', role: 'assistant', content: '', files: [] },
     ]);
@@ -585,7 +617,9 @@ describe('ChatTurnService.execute when the model is loaded at a smaller window t
 
     const sent = (chatStream.mock.calls[0] as unknown[])[1] as Array<{ role: string; content: string }>;
 
-    expect(sent).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'Jordan Lee is your friend.' }));
+    expect(sent).toContainEqual(
+      expect.objectContaining({ role: 'assistant', content: 'Jordan Lee is your friend.' }),
+    );
     expect(JSON.stringify(sent)).not.toContain('Tools were left out');
   });
 

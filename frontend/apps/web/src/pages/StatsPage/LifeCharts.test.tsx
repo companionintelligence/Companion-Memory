@@ -1,5 +1,7 @@
-import { render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { mockChartLayout } from '@/test/mockChartLayout';
 
 import { SpendChart } from './LifeCharts';
 import type { SpendRow } from './useStatsService';
@@ -15,23 +17,13 @@ function spendRow(overrides: Partial<SpendRow> & { merchant: string }): SpendRow
   };
 }
 
+let restoreLayout = () => {};
+
 beforeEach(() => {
-  // jsdom reports every element as 0x0, which makes recharts' ResponsiveContainer
-  // skip rendering its children entirely — there would be nothing to assert on.
-  // A plain reassignment (not `vi.spyOn`) survives the config's `restoreMocks: true`.
-  HTMLElement.prototype.getBoundingClientRect = () =>
-    ({
-      width: 500,
-      height: 280,
-      top: 0,
-      left: 0,
-      bottom: 280,
-      right: 500,
-      x: 0,
-      y: 0,
-      toJSON() {},
-    }) as DOMRect;
+  restoreLayout = mockChartLayout(500, 280);
 });
+
+afterEach(() => restoreLayout());
 
 describe('SpendChart', () => {
   it('says so when there is nothing to show, rather than an empty chart', () => {
@@ -55,7 +47,7 @@ describe('SpendChart', () => {
     expect(container.querySelector('.recharts-scatter')).not.toBeInTheDocument();
   });
 
-  it('switches to a scatter plot at 3 rows, plotting one point per merchant', () => {
+  it('switches to a scatter plot at 3 rows, plotting one point per merchant', async () => {
     const rows = [
       spendRow({ merchant: 'Cafe Nero', count: 4, totalMinor: 2800, avgMinor: 700 }),
       spendRow({ merchant: 'Corner Store', count: 2, totalMinor: 1200, avgMinor: 600 }),
@@ -67,6 +59,7 @@ describe('SpendChart', () => {
     // Neither merchant-bars row label nor its container renders in this branch.
     expect(screen.queryByText('Cafe Nero')).not.toBeInTheDocument();
 
+    await waitFor(() => expect(container.querySelectorAll('.recharts-scatter-symbol')).toHaveLength(3));
     const points = container.querySelectorAll('.recharts-scatter-symbol');
     expect(points).toHaveLength(3);
 
@@ -76,7 +69,7 @@ describe('SpendChart', () => {
     expect(screen.getByText('Amount')).toBeInTheDocument();
   });
 
-  it('converts minor units (cents) to major units for the Y axis, not raw cents', () => {
+  it('converts minor units (cents) to major units for the Y axis, not raw cents', async () => {
     // A single very round total makes the resulting tick value predictable:
     // totalMinor 10000 -> $100.00, so at least one Y-axis tick should land on
     // (or straddle) a dollar amount, never a four-digit cent reading like "10000".
@@ -91,6 +84,9 @@ describe('SpendChart', () => {
     // The Y axis is tick-formatted through `formatMinorUnits(Math.round(value * 100))` —
     // every rendered tick is therefore a currency string, and none is a bare
     // multi-digit number (which is what an un-converted cents value would look like).
+    await waitFor(() =>
+      expect(document.querySelectorAll('.recharts-yAxis-tick-labels text').length).toBeGreaterThan(0),
+    );
     const tickTexts = Array.from(document.querySelectorAll('.recharts-yAxis-tick-labels text'))
       .map((el) => el.textContent ?? '')
       .filter(Boolean);
