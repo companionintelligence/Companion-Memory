@@ -801,6 +801,27 @@ describe('PortalTokenService', () => {
         expect(await service.verifyAndProvision(TOKEN)).toBeNull();
       });
     });
+
+    it('gives the separately approved Atlas history client only addressed history read', async () => {
+      portalConfig.audience = 'ci-server,companion-atlas,companion-atlas-history';
+      portalConfig.captureClients = 'companion-atlas';
+      portalConfig.deviceReadClients = 'companion-atlas-history';
+      signedInAs({
+        aud: ['companion-atlas-history', 'urn:ci:device:this-box'],
+        azp: 'companion-atlas-history',
+        ci_appliance_binding: 2,
+      });
+
+      expect(await service.verifyAndProvision(TOKEN)).toEqual({
+        user: OWNER,
+        limits: { scopes: ['history'], capability: 'read' },
+        credentialRoutes: false,
+        admin: false,
+      });
+
+      signedInAs({ aud: 'companion-atlas-history', ci_appliance_binding: 2 });
+      expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+    });
   });
 
   describe('verifyClaims', () => {
@@ -860,7 +881,7 @@ describe('PortalTokenService', () => {
 // there that writes to a Memory must be accepted here or it can authenticate
 // but not write. The exception is ci-hub, whose tokens no Memory accepts.
 describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
-  it('ships the four device apps as device read clients, and none of them as a capture client', () => {
+  it('ships the device apps and Atlas history reader as read clients, separate from capture', () => {
     const raw = readFileSync(resolvePath(__dirname, '../../../../config/default.json'), 'utf8');
     const { portal } = (
       JSON.parse(raw) as { auth: { portal: { captureClients: string; deviceReadClients: string } } }
@@ -873,6 +894,7 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
         'companion-unity-compass',
         'companion-unity-scan',
         'companion-ios-compass',
+        'companion-atlas-history',
       ].sort(),
     );
     expect(portal.captureClients.split(',').filter((client) => deviceRead.includes(client))).toEqual([]);
@@ -898,6 +920,8 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
     expect(audiences).toContain('ci-applet');
     // Companion Atlas, the globe viewer. A capture client, so its tokens are capture-only here.
     expect(audiences).toContain('companion-atlas');
+    // A separate, person-approved device grant can read located history from one named Memory.
+    expect(audiences).toContain('companion-atlas-history');
     // Companion Scan Quest, the Quest 3 room scanner. A capture client, so its tokens are capture-only here.
     expect(audiences).toContain('ci-meta');
     // Companion's apps for headsets and phones, signed in with the Portal's device grant: the
