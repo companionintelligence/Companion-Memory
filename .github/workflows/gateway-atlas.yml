@@ -1,0 +1,114 @@
+name: Atlas photo gateway
+
+# A single-service overlay for the released 2026.12.15 Marketplace pin. The
+# release's web app, dependencies, and all other services stay byte-identical.
+# Normal releases continue through publish.yml and use gateway/Dockerfile.
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full reviewed main SHA containing the photo gateway change
+        type: string
+        required: true
+
+concurrency: gateway-atlas
+permissions:
+  contents: read
+env:
+  IMAGE: ghcr.io/companionintelligence/companion/gateway
+  BASE: sha256:1dec44bb60c03c1304be1e4160862c8e1b20a68ecd0862a4cd886701fc15bd8e
+  BASE_SOURCE: 6f52e18bb5018487bc98082bb42a05ab5f47e849
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify the exact source and the published base's release checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && "$REVISION" == "$GITHUB_SHA" ]]
+          for workflow in ci migration-integrity-check product-safety publish; do
+            [[ -n $(gh run list --commit "$BASE_SOURCE" --workflow "$workflow.yml" \
+              --status success --json databaseId --jq '.[0].databaseId // empty') ]]
+            echo "Verified $workflow for released application $BASE_SOURCE"
+          done
+
+  test:
+    needs: verify
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: infrastructure/gateway
+      - name: Build only the gateway configuration and run native smoke tests
+        working-directory: infrastructure/gateway
+        run: |
+          bash test.sh
+          docker build --provenance=false --build-arg "BASE=$IMAGE@$BASE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.base.digest=$BASE" \
+            --tag "gateway-test:$ARCH" -f - . <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          COPY nginx.conf /etc/nginx/nginx.conf
+          COPY --chmod=755 entrypoint.sh /usr/local/bin/gateway-entrypoint.sh
+          RUN : > /etc/nginx/atlas-photo.map
+          DOCKERFILE
+          bash smoke-atlas.sh "gateway-test:$ARCH"
+          docker save "gateway-test:$ARCH" | zstd -q -o "$RUNNER_TEMP/$ARCH.tar.zst"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gateway-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar.zst
+          retention-days: 1
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gateway-*
+          merge-multiple: true
+      - name: Publish both tested images under one distinct tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag="$IMAGE:2026.12.15-atlas-${GITHUB_SHA:0:12}"
+          refs=()
+          for arch in amd64 arm64; do
+            zstd -dc "$arch.tar.zst" | docker load
+            [[ $(docker image inspect "gateway-test:$arch" --format '{{.Architecture}}') == "$arch" ]]
+            ref="$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$arch"
+            docker tag "gateway-test:$arch" "$ref"
+            docker push "$ref"
+            digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+            [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+            refs+=("$IMAGE@$digest")
+          done
+          docker buildx imagetools create --tag "$tag" "${refs[@]}"
+          docker buildx imagetools inspect "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools inspect "$tag" --raw | jq -e \
+            '[.manifests[].platform.architecture] | sort == ["amd64","arm64"]'
