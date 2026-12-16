@@ -24,11 +24,16 @@ import torch
 import torch.nn.functional as F
 
 from ci.hbpe.model.checkpoints import HMT_CALIBRATED, HMT_CKPT, user_ckpt_dir
-from ci.hbpe.model.dataset import TokenStreamDataset, checkpoint_splits
+from ci.hbpe.model.dataset import (
+    InsufficientTrainingData,
+    TokenStreamDataset,
+    checkpoint_splits,
+)
 from ci.hbpe.model.train_io import atomic_torch_save
 from ci.hbpe.model.transformer import HMTModel
 from ci.hbpe.model.vocab import (
     EOD_IDX,
+    MASK_IDX,
     PAD_IDX,
     SOD_IDX,
     Vocab,
@@ -44,7 +49,7 @@ T_SEARCH_MIN = 0.1
 T_SEARCH_MAX = 5.0
 T_SEARCH_STEPS = 100
 
-_SPECIAL_IDX = {PAD_IDX, SOD_IDX, EOD_IDX}
+_SPECIAL_IDX = {PAD_IDX, MASK_IDX, SOD_IDX, EOD_IDX}
 
 
 def calibrate(
@@ -156,6 +161,8 @@ def _find_temperature(
             best_nll = nll
             best_T = T
 
+    if not math.isfinite(best_nll):
+        raise FloatingPointError("No finite calibration loss")
     return best_T, best_nll
 
 
@@ -210,7 +217,9 @@ def _compute_nll(
                     total_nll += nll1.item()
                     n_tokens += valid1.sum().item()
 
-    return total_nll / max(n_tokens, 1)
+    if not n_tokens:
+        raise InsufficientTrainingData("No calibration targets")
+    return total_nll / n_tokens
 
 
 def _measure_ece(
@@ -284,7 +293,7 @@ def _accumulate_ece_bins(logits, targets, level_ids, level, bins, temperature, d
 def _ece_from_bins(bins: list[dict]) -> float:
     total_n = sum(b["n"] for b in bins)
     if total_n == 0:
-        return 0.0
+        raise InsufficientTrainingData("No calibration observations for this level")
     ece = sum(
         (b["n"] / total_n) * abs(b["conf"] / b["n"] - b["acc"] / b["n"])
         for b in bins

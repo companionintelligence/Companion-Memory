@@ -20,13 +20,20 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ci.hbpe.config import settings
 from ci.hbpe.model.train_io import atomic_write_text
 
 ARCH_STAMP = "architecture.json"
 ONNX_EXPORT_REPORT = "onnx_export_report.json"
+_candidate: ContextVar[tuple[Path, Path] | None] = ContextVar(
+    "hbpe_candidate", default=None
+)
 
 
 def user_ckpt_dir(user_id: str, *, create: bool = False) -> Path:
@@ -38,6 +45,11 @@ def user_ckpt_dir(user_id: str, *, create: bool = False) -> Path:
     # user_id names a directory: it must be a UUID, so no caller-supplied value
     # can carry a path separator into models_dir.
     d = Path(settings.models_dir) / "hmt" / "users" / str(uuid.UUID(str(user_id)))
+    candidate = _candidate.get()
+    if candidate is not None and d == candidate[0]:
+        # Only this rebuild's worker sees the candidate. Concurrent inference
+        # and other users keep resolving their normal directories.
+        return candidate[1]
     if create:
         d.mkdir(parents=True, exist_ok=True)
     return d
@@ -63,6 +75,58 @@ HMT_CALIBRATED = "hmt_calibrated.pt"
 HMT_FP32_ONNX = "hmt_fp32.onnx"
 HMT_INT8_ONNX = "hmt_int8.onnx"
 MODEL_ARTIFACTS = (HMT_INT8_ONNX, HMT_FP32_ONNX, HMT_CALIBRATED, HMT_CKPT)
+
+
+def publish_graphs(source: Path, live: Path, report: dict) -> None:
+    """Install complete graphs, closing the INT8 gate before a failing graph."""
+    report.update(
+        fp32_path=str(live / HMT_FP32_ONNX),
+        int8_path=str(live / HMT_INT8_ONNX),
+    )
+    (source / ONNX_EXPORT_REPORT).write_text(json.dumps(report, indent=2))
+    files = [HMT_FP32_ONNX, HMT_INT8_ONNX, ONNX_EXPORT_REPORT]
+    if not report["delta_passed"]:
+        files = [HMT_FP32_ONNX, ONNX_EXPORT_REPORT, HMT_INT8_ONNX]
+    for name in files:
+        (source / name).replace(live / name)
+
+
+@contextmanager
+def checkpoint_candidate(user_id: str) -> Iterator[Callable[[], dict[str, str]]]:
+    """Isolate the automatic rebuild until training and export both finish.
+
+    asyncio.to_thread copies the task context into both training workers.
+    An early return, error or cancellation discards the unpublished candidate.
+    """
+    live = user_ckpt_dir(user_id, create=True)
+    with TemporaryDirectory(dir=live, prefix=".candidate-") as temp:
+        source = Path(temp)
+
+        def publish() -> dict[str, str]:
+            files = [
+                L0_MAE_CKPT,
+                HMT_CKPT,
+                HMT_CALIBRATED,
+                "calibration_report.json",
+                ARCH_STAMP,
+            ]
+            for name in [*files, HMT_FP32_ONNX, HMT_INT8_ONNX, ONNX_EXPORT_REPORT]:
+                if not (source / name).stat().st_size:
+                    raise ValueError(f"Empty candidate artifact {name}")
+            report = json.loads((source / ONNX_EXPORT_REPORT).read_text())
+            publish_graphs(source, live, report)
+            for name in files:
+                (source / name).replace(live / name)
+            return {
+                "l0_checkpoint": str(live / L0_MAE_CKPT),
+                "hmt_checkpoint": str(live / HMT_CKPT),
+            }
+
+        token = _candidate.set((live, source))
+        try:
+            yield publish
+        finally:
+            _candidate.reset(token)
 
 
 def architecture_fingerprint() -> str:
