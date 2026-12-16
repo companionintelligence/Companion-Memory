@@ -24,12 +24,21 @@ describe('offScriptLine', () => {
         date: '2026-07-14',
         buckets: Array.from({ length: 8 }, (_, i) => ({
           bucketIndex: i,
+          issuedL0: 'WORK',
+          decisionPolicy: 'argmax-v1',
           predictedL0: [{ label: 'WORK', probability: 0.9 }],
           actualL0: 'LEISURE',
         })),
       },
     ];
 
+    const legacy = [
+      {
+        ...history[0],
+        buckets: history[0].buckets.map((slot) => ({ ...slot, issuedL0: null, decisionPolicy: null })),
+      },
+    ];
+    expect(offScriptFromHistory({ historyDays: legacy, weekday: 'Tuesday', hour: 20 })).toBeNull();
     expect(offScriptFromHistory({ historyDays: history, weekday: 'Tuesday', hour: 20, drift: false })).toBe(
       'Tonight does not look like your usual Tuesday.',
     );

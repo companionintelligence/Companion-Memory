@@ -511,12 +511,15 @@ export type CalibrationScoreType = {
   coverage?: Maybe<Scalars['Float']['output']>;
   driftFlag: Scalars['Boolean']['output'];
   ece?: Maybe<Scalars['Float']['output']>;
+  issuedDecisionAgreement?: Maybe<Scalars['Float']['output']>;
+  issuedDecisionCount?: Maybe<Scalars['Int']['output']>;
   l0Top1Acc?: Maybe<Scalars['Float']['output']>;
   l1Top3Acc?: Maybe<Scalars['Float']['output']>;
-  /** hmt / b0 / b1 / b2 */
+  /** hmt / logit / b0 / b1 / b2 */
   modelVersion?: Maybe<Scalars['String']['output']>;
   nBuckets?: Maybe<Scalars['Int']['output']>;
   scoredAt: Scalars['String']['output'];
+  scoringMethod?: Maybe<Scalars['String']['output']>;
 };
 
 export type CommunicationAttachmentType = {
@@ -1498,6 +1501,7 @@ export type ForageTrialType = {
 export type ForecastBucketType = {
   __typename?: 'ForecastBucketType';
   bucketIndex: Scalars['Int']['output'];
+  decisionPolicy?: Maybe<Scalars['String']['output']>;
   l0Probs: Array<ProbabilityEntryType>;
   l1Probs: Array<ProbabilityEntryType>;
   l2Probs?: Maybe<Array<ProbabilityEntryType>>;
@@ -1514,10 +1518,17 @@ export type ForecastHistoryBucketType = {
   __typename?: 'ForecastHistoryBucketType';
   actualL0?: Maybe<Scalars['String']['output']>;
   bucketIndex: Scalars['Int']['output'];
+  decisionPolicy?: Maybe<Scalars['String']['output']>;
+  forecastId?: Maybe<Scalars['String']['output']>;
+  issuedAt: Scalars['String']['output'];
+  /** The returned activity, when recorded with a known policy. */
+  issuedL0?: Maybe<Scalars['String']['output']>;
+  modelFamily?: Maybe<Scalars['String']['output']>;
+  /** Raw probabilities. Use issuedL0 for the actual model choice. */
   predictedL0: Array<ForecastHistoryProbType>;
 };
 
-/** One past local day of logged forecast buckets */
+/** One past UTC day of logged forecast buckets */
 export type ForecastHistoryDayType = {
   __typename?: 'ForecastHistoryDayType';
   buckets: Array<ForecastHistoryBucketType>;
@@ -1534,11 +1545,13 @@ export type ForecastHistoryProbType = {
 export type ForecastType = {
   __typename?: 'ForecastType';
   buckets: Array<ForecastBucketType>;
+  /** Private generation ID for a fully recorded day. Null when the write is unconfirmed or the writer predates receipts. */
+  forecastId?: Maybe<Scalars['String']['output']>;
   /** ISO-8601 timestamp when this forecast was generated */
   generatedAt: Scalars['String']['output'];
-  /** Forecast horizon, e.g. "48h" */
+  /** Forecast horizon, currently "24h" */
   horizon: Scalars['String']['output'];
-  /** Served histogram model: hmt, b1, or b2 (D3 gate). */
+  /** Served histogram model version or family (hmt, logit, b0, b1, b2). */
   modelVersion?: Maybe<Scalars['String']['output']>;
   /** Live progress inside the active step, e.g. "1200 of 8400". */
   pipelineDetail?: Maybe<Scalars['String']['output']>;
@@ -3641,7 +3654,7 @@ export type Query = {
   forage?: Maybe<ForageTrialType>;
   /** Fetch the HBPE day-ahead forecast histogram */
   forecast?: Maybe<ForecastType>;
-  /** Past forecast-vs-actual buckets from hbpe.prediction_log */
+  /** First forecast in the 24 hours before each completed UTC day, by slot and optionally filtered by model family. */
   forecastHistory: Array<ForecastHistoryDayType>;
   geocode: GeocodeResultType;
   geocodingConfigured: Scalars['Boolean']['output'];
@@ -3963,6 +3976,7 @@ export type QueryForecastArgs = {
 
 export type QueryForecastHistoryArgs = {
   days?: InputMaybe<Scalars['Int']['input']>;
+  modelFamily?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -6323,10 +6337,13 @@ export type MarkSummaryAsDismissedMutationVariables = Exact<{
 
 export type MarkSummaryAsDismissedMutation = { __typename?: 'Mutation', markSummaryAsDismissed?: { __typename?: 'SummaryType', id: string, dismissed: boolean } | null };
 
-export type GetForecastExtrasQueryVariables = Exact<{ [key: string]: never; }>;
+export type GetForecastExtrasQueryVariables = Exact<{
+  modelFamily?: InputMaybe<Scalars['String']['input']>;
+  withHistory: Scalars['Boolean']['input'];
+}>;
 
 
-export type GetForecastExtrasQuery = { __typename?: 'Query', placeForecast: Array<{ __typename?: 'PlaceForecastItemType', lat: number, lng: number, visits: number, share: number, label?: string | null, probability: number, backoffLevel?: string | null }>, predictionCalibration?: { __typename?: 'PredictionCalibrationType', basis: string, latest?: { __typename?: 'CalibrationScoreType', l0Top1Acc?: number | null, ece?: number | null, driftFlag: boolean, modelVersion?: string | null } | null } | null, forecastHistory: Array<{ __typename?: 'ForecastHistoryDayType', date: string, buckets: Array<{ __typename?: 'ForecastHistoryBucketType', bucketIndex: number, actualL0?: string | null, predictedL0: Array<{ __typename?: 'ForecastHistoryProbType', label: string, probability: number }> }> }> };
+export type GetForecastExtrasQuery = { __typename?: 'Query', placeForecast: Array<{ __typename?: 'PlaceForecastItemType', lat: number, lng: number, visits: number, share: number, label?: string | null, probability: number, backoffLevel?: string | null }>, predictionCalibration?: { __typename?: 'PredictionCalibrationType', basis: string, latest?: { __typename?: 'CalibrationScoreType', l0Top1Acc?: number | null, ece?: number | null, driftFlag: boolean, modelVersion?: string | null, nBuckets?: number | null, scoringMethod?: string | null, issuedDecisionCount?: number | null, issuedDecisionAgreement?: number | null } | null } | null, forecastHistory?: Array<{ __typename?: 'ForecastHistoryDayType', date: string, buckets: Array<{ __typename?: 'ForecastHistoryBucketType', bucketIndex: number, actualL0?: string | null, modelFamily?: string | null, issuedL0?: string | null, decisionPolicy?: string | null, predictedL0: Array<{ __typename?: 'ForecastHistoryProbType', label: string, probability: number }> }> }> };
 
 export type GetAcquisitionReceiptQueryVariables = Exact<{
   id: Scalars['ID']['input'];
@@ -7794,7 +7811,7 @@ export const UpdateEventPageFieldsDocument = {"kind":"Document","definitions":[{
 export const GetSummariesDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"GetSummaries"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"first"}},"type":{"kind":"NamedType","name":{"kind":"Name","value":"Int"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"summaries"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"first"},"value":{"kind":"Variable","name":{"kind":"Name","value":"first"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"edges"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"node"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"title"}},{"kind":"Field","name":{"kind":"Name","value":"periodType"}},{"kind":"Field","name":{"kind":"Name","value":"seen"}},{"kind":"Field","name":{"kind":"Name","value":"dismissed"}},{"kind":"Field","name":{"kind":"Name","value":"summaryText"}},{"kind":"Field","name":{"kind":"Name","value":"keyInsights"}},{"kind":"Field","name":{"kind":"Name","value":"tags"}},{"kind":"Field","name":{"kind":"Name","value":"activityCounts"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"total"}}]}},{"kind":"Field","name":{"kind":"Name","value":"insights"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"title"}},{"kind":"Field","name":{"kind":"Name","value":"summaryText"}},{"kind":"Field","name":{"kind":"Name","value":"keyActions"}},{"kind":"Field","name":{"kind":"Name","value":"relevanceScore"}},{"kind":"Field","name":{"kind":"Name","value":"tags"}},{"kind":"Field","name":{"kind":"Name","value":"relatedEntityIds"}}]}}]}}]}},{"kind":"Field","name":{"kind":"Name","value":"pageInfo"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"hasNextPage"}}]}},{"kind":"Field","name":{"kind":"Name","value":"totalCount"}}]}}]}}]} as unknown as DocumentNode<GetSummariesQuery, GetSummariesQueryVariables>;
 export const MarkSummaryAsSeenDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"mutation","name":{"kind":"Name","value":"MarkSummaryAsSeen"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"id"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"ID"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"markSummaryAsSeen"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"seen"}}]}}]}}]} as unknown as DocumentNode<MarkSummaryAsSeenMutation, MarkSummaryAsSeenMutationVariables>;
 export const MarkSummaryAsDismissedDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"mutation","name":{"kind":"Name","value":"MarkSummaryAsDismissed"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"id"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"ID"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"markSummaryAsDismissed"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"dismissed"}}]}}]}}]} as unknown as DocumentNode<MarkSummaryAsDismissedMutation, MarkSummaryAsDismissedMutationVariables>;
-export const GetForecastExtrasDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"GetForecastExtras"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"placeForecast"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"k"},"value":{"kind":"IntValue","value":"5"}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"lat"}},{"kind":"Field","name":{"kind":"Name","value":"lng"}},{"kind":"Field","name":{"kind":"Name","value":"visits"}},{"kind":"Field","name":{"kind":"Name","value":"share"}},{"kind":"Field","name":{"kind":"Name","value":"label"}},{"kind":"Field","name":{"kind":"Name","value":"probability"}},{"kind":"Field","name":{"kind":"Name","value":"backoffLevel"}}]}},{"kind":"Field","name":{"kind":"Name","value":"predictionCalibration"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"limit"},"value":{"kind":"IntValue","value":"14"}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"basis"}},{"kind":"Field","name":{"kind":"Name","value":"latest"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"l0Top1Acc"}},{"kind":"Field","name":{"kind":"Name","value":"ece"}},{"kind":"Field","name":{"kind":"Name","value":"driftFlag"}},{"kind":"Field","name":{"kind":"Name","value":"modelVersion"}}]}}]}},{"kind":"Field","name":{"kind":"Name","value":"forecastHistory"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"days"},"value":{"kind":"IntValue","value":"5"}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"date"}},{"kind":"Field","name":{"kind":"Name","value":"buckets"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"bucketIndex"}},{"kind":"Field","name":{"kind":"Name","value":"predictedL0"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"label"}},{"kind":"Field","name":{"kind":"Name","value":"probability"}}]}},{"kind":"Field","name":{"kind":"Name","value":"actualL0"}}]}}]}}]}}]} as unknown as DocumentNode<GetForecastExtrasQuery, GetForecastExtrasQueryVariables>;
+export const GetForecastExtrasDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"GetForecastExtras"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"modelFamily"}},"type":{"kind":"NamedType","name":{"kind":"Name","value":"String"}}},{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"withHistory"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"Boolean"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"placeForecast"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"k"},"value":{"kind":"IntValue","value":"5"}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"lat"}},{"kind":"Field","name":{"kind":"Name","value":"lng"}},{"kind":"Field","name":{"kind":"Name","value":"visits"}},{"kind":"Field","name":{"kind":"Name","value":"share"}},{"kind":"Field","name":{"kind":"Name","value":"label"}},{"kind":"Field","name":{"kind":"Name","value":"probability"}},{"kind":"Field","name":{"kind":"Name","value":"backoffLevel"}}]}},{"kind":"Field","name":{"kind":"Name","value":"predictionCalibration"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"limit"},"value":{"kind":"IntValue","value":"14"}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"basis"}},{"kind":"Field","name":{"kind":"Name","value":"latest"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"l0Top1Acc"}},{"kind":"Field","name":{"kind":"Name","value":"ece"}},{"kind":"Field","name":{"kind":"Name","value":"driftFlag"}},{"kind":"Field","name":{"kind":"Name","value":"modelVersion"}},{"kind":"Field","name":{"kind":"Name","value":"nBuckets"}},{"kind":"Field","name":{"kind":"Name","value":"scoringMethod"}},{"kind":"Field","name":{"kind":"Name","value":"issuedDecisionCount"}},{"kind":"Field","name":{"kind":"Name","value":"issuedDecisionAgreement"}}]}}]}},{"kind":"Field","name":{"kind":"Name","value":"forecastHistory"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"days"},"value":{"kind":"IntValue","value":"5"}},{"kind":"Argument","name":{"kind":"Name","value":"modelFamily"},"value":{"kind":"Variable","name":{"kind":"Name","value":"modelFamily"}}}],"directives":[{"kind":"Directive","name":{"kind":"Name","value":"include"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"if"},"value":{"kind":"Variable","name":{"kind":"Name","value":"withHistory"}}}]}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"date"}},{"kind":"Field","name":{"kind":"Name","value":"buckets"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"bucketIndex"}},{"kind":"Field","name":{"kind":"Name","value":"predictedL0"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"label"}},{"kind":"Field","name":{"kind":"Name","value":"probability"}}]}},{"kind":"Field","name":{"kind":"Name","value":"actualL0"}},{"kind":"Field","name":{"kind":"Name","value":"modelFamily"}},{"kind":"Field","name":{"kind":"Name","value":"issuedL0"}},{"kind":"Field","name":{"kind":"Name","value":"decisionPolicy"}}]}}]}}]}}]} as unknown as DocumentNode<GetForecastExtrasQuery, GetForecastExtrasQueryVariables>;
 export const GetAcquisitionReceiptDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"GetAcquisitionReceipt"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"id"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"ID"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"receipt"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"merchantName"}},{"kind":"Field","name":{"kind":"Name","value":"merchantEntityId"}},{"kind":"Field","name":{"kind":"Name","value":"placeEntityId"}},{"kind":"Field","name":{"kind":"Name","value":"purchasedAt"}},{"kind":"Field","name":{"kind":"Name","value":"orderNumber"}},{"kind":"Field","name":{"kind":"Name","value":"channel"}},{"kind":"Field","name":{"kind":"Name","value":"paymentMethod"}},{"kind":"Field","name":{"kind":"Name","value":"paymentLast4"}},{"kind":"Field","name":{"kind":"Name","value":"currency"}},{"kind":"Field","name":{"kind":"Name","value":"totalMinor"}}]}}]}}]} as unknown as DocumentNode<GetAcquisitionReceiptQuery, GetAcquisitionReceiptQueryVariables>;
 export const GetAcquisitionPlaceDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"GetAcquisitionPlace"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"id"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"ID"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"place"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"name"}}]}}]}}]} as unknown as DocumentNode<GetAcquisitionPlaceQuery, GetAcquisitionPlaceQueryVariables>;
 export const UpdateItemPageFieldsDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"mutation","name":{"kind":"Name","value":"UpdateItemPageFields"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"input"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"UpdateItemInput"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"updateItem"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"input"},"value":{"kind":"Variable","name":{"kind":"Name","value":"input"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"success"}},{"kind":"Field","name":{"kind":"Name","value":"item"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"name"}},{"kind":"Field","name":{"kind":"Name","value":"description"}},{"kind":"Field","name":{"kind":"Name","value":"category"}},{"kind":"Field","name":{"kind":"Name","value":"brand"}},{"kind":"Field","name":{"kind":"Name","value":"model"}},{"kind":"Field","name":{"kind":"Name","value":"currentValue"}}]}}]}}]}}]} as unknown as DocumentNode<UpdateItemPageFieldsMutation, UpdateItemPageFieldsMutationVariables>;
