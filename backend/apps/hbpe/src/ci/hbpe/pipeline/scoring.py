@@ -26,7 +26,7 @@ been backfilled (``actual_l0 IS NOT NULL``) it computes:
   * **Per-class recall** — support + recall for each of the 8 L0 classes, stored
     inside ``reliability_json`` next to the ECE bins so SLEEP/WORK cannot hide
     in the average top-1. No extra column (this table has no ``properties`` JSONB).
-  * **Coverage** — fraction of this model's issued buckets in the window
+  * **Coverage** — fraction of this model's distinct elapsed target slots
     that carry a backfilled actual.
   * **Drift** — a rolling-window signal: L0 top-1 accuracy over the scored window
     vs. an equal-length *trailing baseline* window immediately before it.  Flags
@@ -425,26 +425,31 @@ _ENSURE_TABLE_SQL = """
         ON hbpe.prediction_score (user_id, model_version, scored_at DESC);
 """
 
-# The coverage denominator and the scored rows must come from the same
-# family, including the legacy aliases used before HMT had a short name.
-_MODEL_WINDOW_SQL = """
+# The endpoint issues the following UTC day's 96 slots. Anchor each window
+# to the end of that target day, so adjacent drift windows cannot both count
+# one slot. Bound predicted_at too for Timescale chunk pruning. Pick the first
+# pre-day forecast BEFORE checking labels, even if a later refresh was labeled.
+# A NULL family requests the union of slots for walk-forward baseline replay.
+FIRST_ISSUES_SQL = """
+    SELECT DISTINCT ON (p.horizon_start, p.bucket_index)
+           p.horizon_start, p.bucket_index, p.l0_probs, p.l1_probs,
+           p.actual_l0, p.actual_l1
+    FROM hbpe.prediction_log p
     WHERE p.user_id = %(user_id)s
-      AND p.predicted_at >= %(start)s
-      AND p.predicted_at <  %(end)s
+      AND p.predicted_at > %(start)s - INTERVAL '48 hours'
+      AND p.predicted_at < %(end)s
+      AND p.horizon_start > %(start)s - INTERVAL '24 hours'
+      AND p.horizon_start <= %(end)s - INTERVAL '24 hours'
+      AND p.predicted_at >= p.horizon_start - INTERVAL '24 hours'
+      AND p.predicted_at < p.horizon_start
       AND (
-            (
-                %(model_version)s = 'hmt'
-                AND (
-                    p.model_version IS NULL
-                    OR p.model_version = 'hmt'
-                    OR p.model_version LIKE 'hmt%%'
-                    OR p.model_version LIKE '%%.onnx%%'
-                    OR p.model_version LIKE '%%.pt%%'
-                    OR p.model_version = 'unknown'
-                )
-            )
-            OR p.model_version = %(model_version)s
+            %(model_version)s IS NULL
+            OR COALESCE(
+                substring(lower(btrim(p.model_version)) FROM '^(hmt|logit|b[012])($|[-_@.])'),
+                CASE WHEN lower(btrim(p.model_version)) ~ '[.](onnx|pt)(@|$)' THEN 'hmt' END
+            ) = %(model_version)s
           )
+    ORDER BY p.horizon_start, p.bucket_index, p.predicted_at, p.id
 """
 
 # actual_l1 is a cluster UUID while l1_probs is keyed by display name, so carry
@@ -454,19 +459,17 @@ _MODEL_WINDOW_SQL = """
 _FETCH_ROWS_SQL = f"""
     SELECT p.l0_probs, p.l1_probs, p.actual_l0, p.actual_l1,
            c.label AS actual_l1_label
-    FROM hbpe.prediction_log p
+    FROM ({FIRST_ISSUES_SQL}) p
     LEFT JOIN hbpe.l1_clusters c
-      ON c.cluster_id::text = p.actual_l1
-    {_MODEL_WINDOW_SQL}
-      AND p.actual_l0 IS NOT NULL
+      ON c.user_id = %(user_id)s AND c.cluster_id::text = p.actual_l1
+    WHERE p.actual_l0 IS NOT NULL
 """
 
 _COVERAGE_SQL = f"""
     SELECT
         COUNT(*)                                        AS total,
         COUNT(*) FILTER (WHERE p.actual_l0 IS NOT NULL) AS filled
-    FROM hbpe.prediction_log p
-    {_MODEL_WINDOW_SQL}
+    FROM ({FIRST_ISSUES_SQL}) p
 """
 
 _INSERT_SCORE_SQL = """
@@ -572,9 +575,9 @@ def score_and_store(
 
     Args:
         user_id:      User UUID string.
-        window_start: Start of the scoring window (``predicted_at`` lower bound,
-                      inclusive).  Defaults to ``window_end - window_days``.
-        window_end:   End of the window (exclusive).  Defaults to now (UTC).
+        window_start: Exclusive lower bound on UTC target day completion.
+                      Defaults to ``window_end - window_days``.
+        window_end:   Inclusive upper bound on completion. Defaults to now (UTC).
         window_days:  Width of the default window in days.
         n_bins:       Reliability/ECE bin count.
         model_version: Forecast family for the recent and trailing windows.

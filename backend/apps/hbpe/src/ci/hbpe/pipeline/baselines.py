@@ -25,7 +25,7 @@ import numpy as np
 
 from ci.hbpe.buckets import BUCKETS_PER_DAY
 from ci.hbpe.pipeline.hmm import LAPLACE, N_DAYPARTS, daypart_of, laplace_transitions
-from ci.hbpe.pipeline.scoring import ScoreResult, score_predictions
+from ci.hbpe.pipeline.scoring import FIRST_ISSUES_SQL, ScoreResult, score_predictions
 from ci.hbpe.pipeline.serve import MODEL_B0, MODEL_B1, MODEL_B2
 from ci.hbpe.tokenizer.vocab_registry import L0_CLASSES
 
@@ -144,20 +144,19 @@ def fetch_occupancy_rows(user_id: str) -> list[dict]:
 def fetch_actual_rows(
     user_id: str, start: datetime.datetime, end: datetime.datetime
 ) -> list[dict]:
-    """Backfilled log rows with horizon + bucket so baselines can emit a vector."""
+    """One row per elapsed target, including gaps for the coverage denominator."""
     from ci.hbpe.database import get_conn
 
-    sql = """
+    sql = f"""
         SELECT horizon_start, bucket_index, actual_l0, actual_l1
-        FROM hbpe.prediction_log
-        WHERE user_id = %s
-          AND predicted_at >= %s
-          AND predicted_at <  %s
-          AND actual_l0 IS NOT NULL
+        FROM ({FIRST_ISSUES_SQL}) AS issued
     """
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, (user_id, start, end))
+            cur.execute(
+                sql,
+                {"user_id": user_id, "start": start, "end": end, "model_version": None},
+            )
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
 
@@ -232,7 +231,8 @@ def score_baselines_and_store(
 
     try:
         occupancy = fetch_occupancy_rows(user_id)
-        actuals = fetch_actual_rows(user_id, start, end)
+        targets = fetch_actual_rows(user_id, start, end)
+        actuals = [r for r in targets if r["actual_l0"] is not None]
     except Exception as exc:
         log.info("baseline occupancy/actuals skipped: %s", exc)
         return {"status": "skipped", "reason": str(exc)}
@@ -241,7 +241,7 @@ def score_baselines_and_store(
         return {"status": "skipped", "reason": "no_scored_buckets"}
 
     emitted = emit_for_actuals(occupancy, actuals)
-    coverage = 1.0
+    coverage = len(actuals) / len(targets)
     out: dict = {
         "status": "scored",
         "models": {},

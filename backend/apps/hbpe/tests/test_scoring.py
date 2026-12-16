@@ -495,8 +495,8 @@ def test_logit_scores_use_own_coverage_and_trailing_history(monkeypatch):
     assert len(reads) == 3
     for sql, params in reads:
         assert params["model_version"] == "logit"
-        assert "p.model_version = %(model_version)s" in sql
-        assert "%(model_version)s = 'hmt'" in sql  # legacy aliases only apply to HMT
+        assert scoring.FIRST_ISSUES_SQL in sql
+        assert " = %(model_version)s" in sql
     (_, recent), (_, coverage), (_, previous) = reads
     assert recent == coverage
     assert previous["end"] == recent["start"]
@@ -555,3 +555,28 @@ def test_logit_diagnostics_do_not_displace_candidates_in_serve_gate(monkeypatch)
     [(sql, params)] = cur.executed
     assert params == ("user-6", "logit")
     assert sql.index("model_version IS DISTINCT FROM %s") < sql.index("LIMIT 40")
+
+
+def test_baselines_count_unlabeled_slots_in_coverage(monkeypatch):
+    from ci.hbpe import database
+    from ci.hbpe.pipeline import baselines
+
+    rows = [
+        {
+            "horizon_start": datetime.date(2026, 5, 1),
+            "bucket_index": i,
+            "actual_l0": WORK if i == 0 else None,
+        }
+        for i in range(4)
+    ]
+    monkeypatch.setattr(baselines, "fetch_actual_rows", lambda *args: rows)
+    monkeypatch.setattr(baselines, "fetch_occupancy_rows", lambda *args: [])
+    monkeypatch.setattr(database, "get_conn", lambda: contextlib.nullcontext(None))
+    monkeypatch.setattr(scoring, "ensure_score_table", lambda conn: None)
+    scored = []
+    monkeypatch.setattr(
+        scoring, "insert_score_row", lambda conn, **kw: scored.append(kw)
+    )
+    baselines.score_baselines_and_store("user-1")
+    assert {r["model_version"] for r in scored} == {"b0", "b1", "b2"}
+    assert all(r["coverage"] == 0.25 and r["result"].n_l0 == 1 for r in scored)
