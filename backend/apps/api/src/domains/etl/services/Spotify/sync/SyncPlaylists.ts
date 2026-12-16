@@ -1,49 +1,83 @@
 import type { BaseClient, Connection } from '@ci/domains/connections';
 
-interface SpotifyPlaylistItem {
-  tracks?: {
-    href: string;
-    total: number;
-  };
-  [key: string]: unknown;
+import type { SpotifyPlaylist, SpotifyPlaylistEntry } from '../transform/types';
+
+interface SpotifyPage<T> {
+  items: T[];
+  next?: string | null;
+  total?: number;
+  offset?: number;
 }
 
-interface SpotifyTracksResponse {
-  items: unknown[];
-  next?: string;
+function checkPage<T>(page: SpotifyPage<T>) {
+  if (
+    !Array.isArray(page?.items) ||
+    (page.next != null && (typeof page.next !== 'string' || !page.next || !page.items.length)) ||
+    (!page.next &&
+      page.total != null &&
+      page.offset != null &&
+      page.offset + page.items.length !== page.total)
+  ) {
+    throw new Error('Invalid or incomplete Spotify playlist page');
+  }
 }
 
-async function fetchAllTracks(
+async function fetchPlaylistItems(
   client: BaseClient,
   connection: Connection,
-  tracksHref: string,
-): Promise<unknown[]> {
-  const allTracks: unknown[] = [];
-  let nextUrl: string | undefined = tracksHref;
-
-  while (nextUrl) {
-    try {
-      // Extract the path from the full URL if needed
-      const url = nextUrl.startsWith('http') ? new URL(nextUrl).pathname + new URL(nextUrl).search : nextUrl;
-
-      const response = (await client.request(connection, url)) as SpotifyTracksResponse;
-
-      if (response.items && response.items.length > 0) {
-        allTracks.push(...response.items);
-      }
-
-      nextUrl = response.next;
-    } catch (error) {
-      client.logger.error('Failed to fetch playlist tracks', {
-        tracksHref: nextUrl,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-      // Stop pagination on error but return what we have
-      break;
-    }
+  playlist: SpotifyPlaylist,
+): Promise<SpotifyPlaylist> {
+  // Spotify now returns items.href. Older apps receive tracks.href instead.
+  // A followed playlist can legitimately expose only its metadata.
+  const key = playlist.items ? 'items' : 'tracks';
+  const summary = playlist[key];
+  if (!summary?.href) {
+    return playlist;
   }
 
-  return allTracks;
+  const items: Array<SpotifyPlaylistEntry | null> = [];
+  let next: string | null | undefined = summary.href;
+  let total = summary.total;
+  const seen = new Set<string>();
+
+  while (next) {
+    if (seen.has(next)) {
+      throw new Error('Repeated Spotify playlist items page');
+    }
+
+    seen.add(next);
+
+    // requestRaw retains the HTTP status and applies the client's provider URL guard.
+    // Editorial playlists can return 404. Keep the rest of the user's playlists
+    // when access is denied, but never turn an interrupted download into success.
+    const response = await client.requestRaw(connection, next);
+    if (!response.ok) {
+      if (seen.size === 1 && (response.status === 403 || response.status === 404)) {
+        return { ...playlist, [key]: { ...summary, accessError: response.status } };
+      }
+
+      throw new Error(`Spotify playlist items request failed (HTTP ${response.status})`);
+    }
+
+    const page = (await response.json()) as SpotifyPage<SpotifyPlaylistEntry | null>;
+    checkPage(page);
+    total ??= page.total;
+    if (
+      (page.offset != null && page.offset !== items.length) ||
+      (page.total != null && page.total !== total)
+    ) {
+      throw new Error('Spotify playlist changed during pagination');
+    }
+
+    items.push(...page.items);
+    next = page.next;
+  }
+
+  if (total != null && total !== items.length) {
+    throw new Error('Incomplete Spotify playlist items');
+  }
+
+  return { ...playlist, [key]: { ...summary, total, items, next: null } };
 }
 
 export async function syncPlaylists({
@@ -55,73 +89,22 @@ export async function syncPlaylists({
   client: BaseClient;
   nextCursor: Record<string, unknown>;
 }): Promise<{ data: Record<string, unknown>; nextCursor?: Record<string, unknown> }> {
-  try {
-    client.logger.log('Performing Spotify Playlists sync', {
-      connectionId: connection.id,
-      nextCursor,
-    });
-
-    const endpoint = nextCursor.nextUrl ? String(nextCursor.nextUrl) : `/v1/me/playlists?limit=50`;
-
-    const response = (await client.request(connection, endpoint)) as {
-      items: SpotifyPlaylistItem[];
-      next?: string;
-    };
-
-    const playlists = response.items || [];
-    const nextUrl = response.next;
-
-    // Fetch tracks for each playlist
-    const playlistsWithTracks = await Promise.all(
-      playlists.map(async (playlist) => {
-        if (playlist.tracks?.href) {
-          try {
-            const tracks = await fetchAllTracks(client, connection, playlist.tracks.href);
-
-            return {
-              ...playlist,
-              tracks: {
-                ...playlist.tracks,
-                items: tracks,
-              },
-            };
-          } catch (error) {
-            client.logger.error('Failed to fetch tracks for playlist', {
-              playlistId: (playlist as { id?: string }).id,
-              error: error instanceof Error ? error.message : 'Unknown error',
-            });
-
-            // Return playlist without tracks if fetching fails
-            return playlist;
-          }
-        }
-
-        return playlist;
-      }),
-    );
-
-    client.logger.log('Spotify Playlists sync call completed', {
-      connectionId: connection.id,
-      playlistCount: playlistsWithTracks.length,
-      hasNextPage: !!nextUrl,
-    });
-
-    return {
-      data: {
-        playlists: playlistsWithTracks,
-      },
-      nextCursor: nextUrl
-        ? {
-            nextUrl,
-          }
-        : {},
-    };
-  } catch (err) {
-    client.logger.error('Failed to sync Spotify Playlists', {
-      connectionId: connection.id,
-      error: err instanceof Error ? err.message : 'Unknown error',
-    });
-
-    throw err;
+  const endpoint = nextCursor.nextUrl ? String(nextCursor.nextUrl) : '/v1/me/playlists?limit=50';
+  const response = await client.request<SpotifyPage<SpotifyPlaylist>>(connection, endpoint);
+  checkPage(response);
+  if (response.next === endpoint) {
+    throw new Error('Repeated Spotify playlists page');
   }
+
+  const playlists = await Promise.all(
+    response.items.map((playlist) => fetchPlaylistItems(client, connection, playlist)),
+  );
+
+  client.logger.log('Spotify Playlists sync call completed', {
+    connectionId: connection.id,
+    playlistCount: playlists.length,
+    hasNextPage: !!response.next,
+  });
+
+  return { data: { playlists }, nextCursor: response.next ? { nextUrl: response.next } : {} };
 }
