@@ -3,8 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 
 import type { RequestContext } from '@ci/common/context';
+import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import config from '@ci/configuration';
 
 import { ImportRunsController } from '../ImportRunsController';
@@ -97,6 +99,7 @@ function makeController(
       async () => ({ run: RUN, stages: STAGES }),
     ),
     listRuns: jest.fn(async () => [RUN]),
+    countRuns: jest.fn(async () => 0),
     getRunDetail: jest.fn(async () =>
       overrides.detail === undefined ? { run: RUN, stages: STAGES } : overrides.detail,
     ),
@@ -589,11 +592,26 @@ describe('ImportRunsController.recognize', () => {
   );
 });
 
+describe('ImportRunsController.count', () => {
+  it.each([0, 201])('returns the owner’s full count of %i without listing runs', async (count) => {
+    const { controller, runs } = makeController();
+    runs.countRuns.mockResolvedValueOnce(count);
+
+    expect(Reflect.getMetadata(PATH_METADATA, controller.count)).toBe('run-count');
+    expect(Reflect.getMetadata(GUARDS_METADATA, controller.count)).toContain(JwtOrApiKeyAuthGuard);
+    await expect(controller.count(ctx)).resolves.toEqual({ count });
+    expect(runs.countRuns).toHaveBeenCalledWith({ userId: ctx.userId });
+    expect(runs.listRuns).not.toHaveBeenCalled();
+  });
+});
+
 describe('ImportRunsController authentication', () => {
   it('refuses an unauthenticated caller rather than reading another user', async () => {
     const { controller, runs } = makeController();
 
     await expect(controller.list({} as RequestContext)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(controller.count({} as RequestContext)).rejects.toBeInstanceOf(BadRequestException);
+    expect(runs.countRuns).not.toHaveBeenCalled();
     expect(runs.listRuns).not.toHaveBeenCalled();
   });
 });

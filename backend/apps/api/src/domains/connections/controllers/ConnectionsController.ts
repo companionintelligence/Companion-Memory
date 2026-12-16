@@ -6,6 +6,7 @@ import {
   Controller,
   Get,
   ForbiddenException,
+  Header,
   HttpCode,
   InternalServerErrorException,
   NotFoundException,
@@ -160,6 +161,15 @@ export class ConnectionsController {
     const connections = await this.connectionService.findAll(serviceContext);
 
     return connections.map(connectionResponse);
+  }
+
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @Get('coverage')
+  async coverage(@Context() context: RequestContext) {
+    const accounts = await this.connectionService.coverage(toServiceContext(context));
+
+    return { accounts };
   }
 
   @UseGuards(JwtOrApiKeyAuthGuard)

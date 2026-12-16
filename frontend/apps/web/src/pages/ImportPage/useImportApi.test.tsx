@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { enterNativeShell, NATIVE_MEMORY_ORIGIN } from '@/test/nativeShell';
@@ -37,6 +37,42 @@ beforeEach(() => {
 });
 
 describe('useImportApi', () => {
+  it.each([0, 200, 425])('gets an exact count of %i without downloading history', async (count) => {
+    const request = vi.mocked(fetch).mockResolvedValueOnce(Response.json({ count }));
+    const { result } = renderHook(useImportApi);
+
+    await expect(result.current.countRuns()).resolves.toEqual({ count, lowerBound: false });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][0]).toBe('/api/import/run-count');
+  });
+
+  it.each([0, 19, 200])('falls back to a page of %i runs on an older API', async (count) => {
+    const request = vi
+      .mocked(fetch)
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(Array.from({ length: count }, (_, id) => ({ id }))));
+    const { result } = renderHook(useImportApi);
+
+    await expect(result.current.countRuns()).resolves.toEqual({ count, lowerBound: count === 200 });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toBe('/api/import/runs?limit=200');
+  });
+
+  it.each([403, 500])('leaves errors visible when the count request fails with %i', async (status) => {
+    const request = vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }));
+    const { result } = renderHook(useImportApi);
+
+    await expect(result.current.countRuns()).rejects.toMatchObject({ status });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an invalid count instead of showing an empty history', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ count: null }));
+    const { result } = renderHook(useImportApi);
+
+    await expect(result.current.countRuns()).rejects.toThrow('Invalid import run count');
+  });
+
   it('returns the same object across renders', () => {
     const seen: unknown[] = [];
 

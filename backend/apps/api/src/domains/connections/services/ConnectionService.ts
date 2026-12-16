@@ -8,6 +8,8 @@ import { SYSTEM_USER, UserServiceContext, type ServiceContext } from '@ci/common
 import { ConnectionEntity, type Connection } from '../entities/ConnectionEntity';
 import type { CreateConnectionDto, UpdateConnectionDto } from '../types';
 
+import { connectionCoverage } from './connectionCoverage';
+
 @Injectable()
 export class ConnectionService {
   constructor(
@@ -63,6 +65,10 @@ export class ConnectionService {
     });
 
     return entities.map((entity) => ConnectionEntity.toEgressType(entity));
+  }
+
+  async coverage(context: UserServiceContext) {
+    return connectionCoverage(this.connectionRepository.manager, context);
   }
 
   async findByIds(context: ServiceContext, ids: string[]): Promise<(Connection | null)[]> {

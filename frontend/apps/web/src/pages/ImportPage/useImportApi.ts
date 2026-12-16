@@ -6,6 +6,7 @@ import {
   assertApplianceWritable,
   buildApiUrl,
   fetchJson,
+  FetchJsonError,
   isOfflineWriteError,
 } from '@ci/common';
 
@@ -461,6 +462,28 @@ export function useImportApi() {
     [authHeaders],
   );
 
+  const countRuns = useCallback(async (): Promise<{ count: number; lowerBound: boolean }> => {
+    try {
+      const result = await fetchJson<{ count: number }>('/api/import/run-count', { headers: authHeaders() });
+
+      if (!result || !Number.isSafeInteger(result.count) || result.count < 0) {
+        throw new Error('Invalid import run count');
+      }
+
+      return { count: result.count, lowerBound: false };
+    } catch (error) {
+      if (!(error instanceof FetchJsonError) || error.status !== 404) {
+        throw error;
+      }
+
+      // Older servers only list runs. A full first page is a lower bound.
+      const limit = 200;
+      const runs = await listRuns(limit);
+
+      return { count: runs.length, lowerBound: runs.length >= limit };
+    }
+  }, [authHeaders, listRuns]);
+
   const listUnpushed = useCallback(
     async (): Promise<UnpushedRun[]> =>
       (await fetchJson<UnpushedRun[]>('/api/import/runs/unpushed', { headers: authHeaders() })) ?? [],
@@ -727,6 +750,7 @@ export function useImportApi() {
       listBundles,
       getObjectCounts,
       listRuns,
+      countRuns,
       listUnpushed,
       getRun,
       getActiveImports,
@@ -751,6 +775,7 @@ export function useImportApi() {
       listBundles,
       getObjectCounts,
       listRuns,
+      countRuns,
       listUnpushed,
       getRun,
       getActiveImports,

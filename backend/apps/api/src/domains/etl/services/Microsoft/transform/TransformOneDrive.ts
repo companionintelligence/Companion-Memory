@@ -213,6 +213,7 @@ export class OneDriveTransformService {
       await this.fileService.create(
         { userId },
         {
+          connectionId,
           filename: itemName,
           contentType: mimeType,
           externalId: webUrl ?? graphItemId,

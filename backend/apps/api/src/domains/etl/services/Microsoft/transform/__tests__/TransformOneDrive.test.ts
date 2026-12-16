@@ -116,19 +116,23 @@ describe('OneDriveTransformService.transformOneDrive', () => {
 
     expect(fileService.create).toHaveBeenCalledWith(
       { userId: 'user-1' },
-      expect.objectContaining({ externalId: 'item-1' }),
+      expect.objectContaining({ connectionId: 'conn-1', externalId: 'item-1' }),
     );
   });
 
-  it('does not write a content row for a non-document type', async () => {
+  it('attributes a non-document pointer to its connection without creating a content row', async () => {
     const { service, contentService, fileService } = build();
 
     await service.transformOneDrive({
       connection,
-      syncJob: syncJobWithItem(docItem({ file: { mimeType: 'image/jpeg' } })),
+      syncJob: syncJobWithItem(docItem({ name: 'photo.jpg', file: { mimeType: 'image/jpeg' } })),
     });
 
     expect(contentService.create).not.toHaveBeenCalled();
     expect(fileService.create).toHaveBeenCalledTimes(1);
+    expect(fileService.create).toHaveBeenCalledWith(
+      { userId: 'user-1' },
+      expect.objectContaining({ connectionId: 'conn-1', externalId: 'https://onedrive.live.com/item-1' }),
+    );
   });
 });
