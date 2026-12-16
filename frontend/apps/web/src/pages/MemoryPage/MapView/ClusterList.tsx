@@ -15,7 +15,7 @@ export function ClusterList<T>({ items, renderItem }: { items: T[]; renderItem: 
 
   return (
     <>
-      <div key={current} className="max-h-72 overflow-y-auto py-2">
+      <div key={current} className="max-h-[clamp(4rem,100cqh-7rem,18rem)] overflow-y-auto py-2">
         {items.slice(start, end).map(renderItem)}
       </div>
       {lastPage > 0 && (

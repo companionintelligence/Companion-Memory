@@ -141,3 +141,14 @@
   background-color: var(--accent);
   color: var(--accent-foreground);
 }
+
+/* The cluster list sizes against the space left inside the page, including
+   on short phones where the app bars take a large part of the viewport. */
+.leaflet-container:has(> .leaflet-memory-cluster-pane) {
+  container-type: size;
+}
+
+/* Above the floating map controls (400), below the map status overlay (500). */
+.leaflet-pane.leaflet-memory-cluster-pane {
+  z-index: 450;
+}

@@ -68,6 +68,7 @@ import { TimelineView } from '../TimelineView';
 import { AreaLayer, useSearchAreas, type AreaMode } from './AreaLayer';
 import { ClusterList } from './ClusterList';
 import { clusterDiameterPx, mergeCollidingClusters, type PixelCluster } from './clusterOverlap';
+import { attachClusterPopupPane, CLUSTER_POPUP_PANE } from './clusterPopupPane';
 import { LocationAlwaysBanner } from './LocationAlwaysBanner';
 import { readCoordinates, readGeoJsonPoint } from './mapCoordinates';
 import { pinCoverage } from './pinCoverage';
@@ -610,7 +611,10 @@ function ClusterPopupContent({
   const fmt = useDateTimeFormat();
 
   return (
-    <div className="w-72 overflow-hidden text-card-foreground" onClick={(event) => event.stopPropagation()}>
+    <div
+      className="w-72 max-w-[calc(100cqw-1rem)] overflow-hidden text-card-foreground"
+      onClick={(event) => event.stopPropagation()}
+    >
       <ClusterList
         items={cluster.items}
         renderItem={(pin) => {
@@ -705,7 +709,7 @@ function ClusterMarker({
     >
       <Popup
         className="custom-popup memory-map-cluster-popup"
-        minWidth={288}
+        pane={CLUSTER_POPUP_PANE}
         maxWidth={320}
         // Leaflet keeps a popup 5px inside the map. Counting the panel too
         // stops a group beside it opening its popup half under the timeline.
@@ -766,6 +770,8 @@ function ClusteredMarkers({
 }) {
   const map = useLeafletMap();
   const fmt = useDateTimeFormat();
+  useEffect(() => attachClusterPopupPane(map), [map]);
+
   const [chatPin, setChatPin] = useState<Pin | null>(null);
   // One state for both, because clustering depends on both: zoom decides the
   // projection, the viewport decides which pins are candidates at all.
@@ -1873,7 +1879,9 @@ function MobileMapSurface({ view, readOnly }: { view: ReturnType<typeof useMapVi
         filtered={filtered}
         onRetry={refetch}
       />
-      <PlaybackBar />
+      {/* A short phone can leave less than 350px below the explorer tabs.
+          Keep the centre pin tappable and let the transport scroll when necessary. */}
+      <PlaybackBar className="max-h-[max(5rem,100cqh-15rem)] overflow-y-auto overscroll-contain" />
     </Map>
   );
 }
