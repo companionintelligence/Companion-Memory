@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
+import { JobControlStore } from '@ci/common/job-controls';
 import { LoggerService } from '@ci/common/logging';
 import { BrowserActivityCreatedEvent } from '@ci/domains/browser-activity/events';
 import { ThreadCreatedEvent } from '@ci/domains/conversations/events';
@@ -25,7 +26,7 @@ import { PositionCreatedEvent } from '@ci/domains/position/events';
 import { ENTITY_SOURCE_MAP } from '@ci/domains/search-ingress';
 import { DEVICE_INDEXED_ENTITIES } from '@ci/domains/search-next';
 
-import { positionBackfillPages } from './positionBackfill';
+import { backfillPositions } from './positionBackfill';
 
 /**
  * The search-index pgboss queue the *SearchIndexListeners consume. Re-emitting a
@@ -492,24 +493,41 @@ export class SearchIndexBackfillService {
     // jobs — and reports the error instead of throwing a 500 that hides them.
     // The idempotent LEFT JOIN makes a re-run resume from what's still missing.
     try {
-      const pages =
-        entityType === 'position'
-          ? positionBackfillPages(this.dataSource, batchSize, userId)
-          : this.missingPages(entityType, batchSize, userId);
-      for await (const rows of pages) {
+      const enqueue = async (page: Array<{ id: string }>) => {
+        // sendMany can resolve without enqueuing when the operator has
+        // disabled or suppressed the queue. Never acknowledge that page.
+        // A pause only stops consumption, so those sends are still valid.
+        if (
+          entityType === 'position' &&
+          (JobControlStore.queueMode(SEARCH_INDEX_QUEUE, { interactive: false }) === 'disabled' ||
+            process.env.CI_QUEUE_SUPPRESS?.split(',').some((name) => name.trim() === SEARCH_INDEX_QUEUE))
+        ) {
+          throw new Error('Position backfill stopped: search-index queue is disabled or suppressed');
+        }
+
+        await this.events.sendMany(
+          SEARCH_INDEX_QUEUE,
+          page.map((row) => ({
+            name: spec.event,
+            data: backfillEventPayload(spec, row),
+          })),
+        );
+        enqueued += page.length;
+      };
+
+      if (entityType === 'position') {
+        await backfillPositions(this.dataSource, batchSize, userId, limitPerType, enqueue);
+
+        return { count: enqueued };
+      }
+
+      for await (const rows of this.missingPages(entityType, batchSize, userId)) {
         // Trim the final page so we never exceed limitPerType.
         const room = limitPerType != null ? Math.max(limitPerType - enqueued, 0) : rows.length;
         const page = rows.slice(0, room);
 
         if (page.length > 0) {
-          await this.events.sendMany(
-            SEARCH_INDEX_QUEUE,
-            page.map((row) => ({
-              name: spec.event,
-              data: backfillEventPayload(spec, row),
-            })),
-          );
-          enqueued += page.length;
+          await enqueue(page);
         }
 
         if (limitPerType != null && enqueued >= limitPerType) {
