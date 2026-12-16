@@ -23,6 +23,22 @@ describe('ClusterList', () => {
     expect(screen.getByText('Event 1')).toBeVisible();
   });
 
+  it('returns keyboard focus to the start of a new page when the paging control becomes disabled', () => {
+    const renderItem = (id: number) => <button key={id}>Event {id}</button>;
+
+    render(<ClusterList items={items.slice(0, 31)} renderItem={renderItem} />);
+    const next = screen.getByRole('button', { name: 'Next pins' });
+    next.focus();
+    fireEvent.click(next, { detail: 0 });
+    expect(next).toBeDisabled();
+    expect(screen.getByRole('group', { name: 'Pins 31–31 of 31' })).toHaveFocus();
+    const previous = screen.getByRole('button', { name: 'Previous pins' });
+    previous.focus();
+    fireEvent.click(previous, { detail: 0 });
+    expect(previous).toBeDisabled();
+    expect(screen.getByRole('group', { name: 'Pins 1–30 of 31' })).toHaveFocus();
+  });
+
   it('keeps the last partial page reachable without adding controls to small groups', () => {
     const renderItem = (id: number) => <div key={id}>Event {id}</div>;
     const { rerender } = render(<ClusterList items={items.slice(0, 31)} renderItem={renderItem} />);

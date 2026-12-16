@@ -67,6 +67,7 @@ import {
 import { TimelineView } from '../TimelineView';
 
 import { AreaLayer, useSearchAreas, type AreaMode } from './AreaLayer';
+import { attachClusterKeyboard } from './clusterKeyboard';
 import { ClusterList } from './ClusterList';
 import { clusterDiameterPx, mergeCollidingClusters, type PixelCluster } from './clusterOverlap';
 import { attachClusterPopupPane, CLUSTER_POPUP_PANE } from './clusterPopupPane';
@@ -671,9 +672,18 @@ function ClusterMarker({
 }) {
   const map = useLeafletMap();
   const icon = useMemo(() => makeClusterIcon(count), [count]);
+  const markerRef = useRef<L.Marker | null>(null);
+
+  useEffect(() => {
+    if (markerRef.current) {
+      return attachClusterKeyboard(markerRef.current, count);
+    }
+  }, [count]);
+
   // "Center visible pins" frames the group's pins rather than its middle.
   const registerPins = useCallback(
     (marker: L.Marker | null) => {
+      markerRef.current = marker;
       if (marker) {
         setGroupedPoints(
           marker,
