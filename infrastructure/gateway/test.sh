@@ -11,6 +11,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 conf="$work/trusted-proxies.conf"
+export ATLAS_PHOTO_MAP="$work/atlas-photo.map"
+unset APP_ATLAS_ORIGIN
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 run() { TRUSTED_PROXIES_CONF="$conf" ALLOWED_HOSTS_CONF="$work/allowed-hosts.conf" TRUSTED_PROXY_CIDRS="${1-}" sh "$here/entrypoint.sh" true 2>"$work/stderr"; }
@@ -107,6 +109,46 @@ fallback=$(printf '%s\n' "$blocks" | grep -F '    location /static/ { |' || true
 [ "$(printf '%s\n' "$fallback" | grep -c .)" = "1" ] || fail "expected one 'location /static/' block"
 case "$fallback" in *"return 404;"*) ;; *) fail "location /static/ does not answer 404" ;; esac
 case "$fallback" in *proxy_pass*) fail "location /static/ passes requests on instead of answering 404" ;; esac
+
+# Only successful raster GETs at the opted-in site may be read across origins.
+grep -Fq 'map "$request_method:$status:$sent_http_content_type:$http_origin" $atlas_photo_origin {' "$nginx_conf" \
+  || fail "wrong Atlas photo map key"
+grep -Fq 'include /etc/nginx/atlas-photo.map;' "$nginx_conf" || fail "Atlas rule is not loaded"
+[ "$(grep -c 'add_header Access-Control-Allow-Origin' "$nginx_conf")" = 1 ] || fail "extra CORS header"
+for directive in 'add_header Access-Control-Allow-Origin $atlas_photo_origin;' \
+                 'add_header Vary Origin always;' \
+                 'proxy_hide_header Access-Control-Allow-Origin;' \
+                 'proxy_hide_header Access-Control-Allow-Credentials;'; do
+  printf '%s\n' "$store" | grep -Fq "$directive" || fail "missing signed-link directive: $directive"
+done
+grep -q 'add_header Access-Control-Allow-Credentials' "$nginx_conf" && fail "credentialed reads enabled"
+
+[ ! -s "$ATLAS_PHOTO_MAP" ] || fail "photos enabled without opt-in"
+APP_ATLAS_ORIGIN=https://atlas.ci.computer run ""
+photo_re=$(sed -n 's/^"~\([^"]*\)" "https:\/\/atlas\.ci\.computer";$/\1/p' "$ATLAS_PHOTO_MAP")
+[ -n "$photo_re" ] && [ "$(wc -l < "$ATLAS_PHOTO_MAP")" -eq 1 ] || fail "expected one Atlas rule"
+photo_allows() { printf '%s\n' "$1" | LC_ALL=C grep -Eq "$photo_re"; }
+photo_allows 'GET:200:image/jpeg:https://atlas.ci.computer' || fail "JPEG denied"
+photo_allows 'GET:206:image/webp:https://atlas.ci.computer' || fail "WebP range denied"
+for key in 'GET:200:image/jpeg:' 'GET:200:image/jpeg:null' \
+           'GET:200:image/jpeg:https://atlas.ci.computer.example' \
+           'GET:200:image/jpeg:https://atlas-ci-computer' \
+           'GET:200:image/jpeg:https://atlas.ci.computer:443' \
+           'GET:200:image/jpeg:http://atlas.ci.computer' \
+           'GET:200:image/svg+xml:https://atlas.ci.computer' \
+           'GET:200:application/pdf:https://atlas.ci.computer' \
+           'GET:403:image/jpeg:https://atlas.ci.computer' \
+           'HEAD:200:image/jpeg:https://atlas.ci.computer' \
+           'PUT:200:image/jpeg:https://atlas.ci.computer' \
+           'OPTIONS:200:image/jpeg:https://atlas.ci.computer'; do
+  if photo_allows "$key"; then fail "photo rule allowed $key"; fi
+done
+# A restart with an invalid or cleared field must also remove a previous opt-in.
+for origin in '' '*' 'https://atlas.ci.computer/' 'https://atlas.ci.computer.example' \
+              'https://atlas.ci.computer,https://other.example' 'https://atlas.ci.computer;'; do
+  APP_ATLAS_ORIGIN="$origin" run ""
+  [ ! -s "$ATLAS_PHOTO_MAP" ] || fail "invalid setting enabled photo CORS"
+done
 
 # The regex itself, on the shapes it must admit and refuse (nginx matches the
 # decoded, normalized path, without the query).
