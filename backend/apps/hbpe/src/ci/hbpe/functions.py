@@ -13,6 +13,7 @@ API's forecast status endpoint reads it to show real progress (e.g.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -126,9 +127,9 @@ async def _rebuild(user_id: str, steps: dict, step: Callable[[str], None]) -> bo
     from ci.hbpe.pipeline.bootstrap import calibrate_and_export_onnx, train_hmt_model
 
     try:
-        with checkpoint_candidate(user_id) as publish:
+        with checkpoint_candidate(user_id) as (inputs, publish):
             step("train")
-            steps["train"] = await _safe(train_hmt_model(user_id), "train")
+            steps["train"] = await _safe(train_hmt_model(user_id, inputs), "train")
             if not _completed(steps["train"]):
                 return False
 
@@ -141,7 +142,14 @@ async def _rebuild(user_id: str, steps: dict, step: Callable[[str], None]) -> bo
             if not _completed(steps["export"]):
                 return False
 
-            trained.update(publish())
+            # Publication fsyncs files and checks the corpus in Postgres.
+            # Keep staging alive until the worker has released it on cancel.
+            publication = asyncio.create_task(asyncio.to_thread(publish))
+            try:
+                trained.update(await asyncio.shield(publication))
+            except asyncio.CancelledError:
+                await publication
+                raise
             return True
     except Exception as exc:
         log.exception("Could not stage or publish HMT checkpoints")

@@ -142,7 +142,9 @@ def test_failed_exports_preserve_served_graphs(monkeypatch, tmp_path, empty):
 @pytest.mark.asyncio
 async def test_short_history_skips_before_training(monkeypatch):
     monkeypatch.setattr(dataset, "_fetch_dates", lambda _: [])
-    result = await bootstrap.train_hmt_model("u")
+    from ci.hbpe.model.training_inputs import TrainingInputs
+
+    result = await bootstrap.train_hmt_model("u", TrainingInputs("u"))
     assert result["skipped"] and result["reason"] == "no_training_data"
 
 
@@ -185,7 +187,14 @@ async def test_failed_steps_block_only_their_dependents(
         bootstrap, "serialize_token_stream", AsyncMock(return_value={"rows": 10})
     )
 
-    async def train_step(user_id):
+    from ci.hbpe.model import training_inputs
+
+    monkeypatch.setattr(
+        training_inputs, "_versions", lambda _, days: dict.fromkeys(days, b"v1")
+    )
+
+    async def train_step(user_id, inputs):
+        await asyncio.to_thread(inputs.pin, user_id, ["2026-05-01"])
         # Both real workers use to_thread. Only their writes should be staged.
         source = await asyncio.to_thread(checkpoints.user_ckpt_dir, user_id)
         assert source != live

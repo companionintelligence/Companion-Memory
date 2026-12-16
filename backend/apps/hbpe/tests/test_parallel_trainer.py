@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ci.hbpe.model.export_training_dataset import write_training_export
 from ci.hbpe.model.parallel_trainer import (
     TokenStreamFileDataset,
     collate_hmt_joint_batch,
@@ -158,32 +159,19 @@ def test_parallel_train_l0_mae_and_hmt_joint(tmp_path: Path):
 
 
 def test_run_headless_job_runner(tmp_path: Path):
-    uid = "headless-user"
-    days = [_generate_synthetic_day(i, n_tokens=10) for i in range(6)]
-
-    dataset_path = tmp_path / "dataset.jsonl"
-    with dataset_path.open("w", encoding="utf-8") as f:
-        for d in days:
-            f.write(json.dumps(d) + "\n")
-
-    manifest = {
-        "jobId": "job-test-123",
-        "userId": uid,
-        "appId": "ci-memory",
-        "jobType": "hbpe_bootstrap_hmt",
-        "hyperparameters": {
-            "batchSize": 2,
-            "epochs": 2,
+    export = write_training_export(
+        [_generate_synthetic_day(i, n_tokens=10) for i in range(6)],
+        tmp_path / "export",
+        {
+            "userId": "00000000-0000-0000-0000-000000000001",
+            "jobId": "job-test-123",
+            "hyperparameters": {"batchSize": 2, "epochs": 2},
+            "resourcePolicy": {"devicePreference": "cpu"},
         },
-        "resourcePolicy": {
-            "devicePreference": "cpu",
-        },
-    }
-    manifest_path = tmp_path / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    )
 
     out_dir = tmp_path / "artifacts"
-    summary = run_headless_job(manifest_path, dataset_path, out_dir)
+    summary = run_headless_job(export.manifest_path, export.dataset_path, out_dir)
 
     assert summary["status"] == "COMPLETED"
     assert summary["jobId"] == "job-test-123"

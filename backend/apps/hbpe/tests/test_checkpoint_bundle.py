@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from ci.hbpe.model import checkpoints as cp
-from ci.hbpe.model import lora
+from ci.hbpe.model import lora, training_inputs
 from ci.hbpe.model.train_io import AdapterMismatch
 from ci.hbpe.model.vocab import _SPECIAL, _make_vocab
 from ci.hbpe.pipeline import inference_engine as ie
@@ -22,6 +22,9 @@ OTHER = "00000000-0000-0000-0000-000000000002"
 @pytest.fixture
 def root(monkeypatch, tmp_path):
     monkeypatch.setattr(cp.settings, "models_dir", str(tmp_path))
+    monkeypatch.setattr(
+        training_inputs, "_versions", lambda _, days: dict.fromkeys(days, b"v1")
+    )
     return cp.user_ckpt_dir(USER, create=True)
 
 
@@ -47,7 +50,8 @@ def stage(version: int):
 
 
 def promote(version: int):
-    with cp.checkpoint_candidate(USER) as publish:
+    with cp.checkpoint_candidate(USER) as (inputs, publish):
+        inputs.pin(USER, ["2026-05-01"])
         stage(version)
         return Path(publish()["hmt_checkpoint"]).parent
 
@@ -102,7 +106,8 @@ def test_failed_pointer_commit_keeps_prior_generation_and_adapter(root, monkeypa
 )
 def test_inconsistent_candidates_never_publish(root, bad):
     first = promote(1)
-    with pytest.raises(ValueError), cp.checkpoint_candidate(USER) as publish:
+    with pytest.raises(ValueError), cp.checkpoint_candidate(USER) as (inputs, publish):
+        inputs.pin(USER, ["2026-05-01"])
         path = stage(2)
         if bad == "vocab":
             (path / cp.L1_VOCAB).unlink()
@@ -121,7 +126,8 @@ def test_inconsistent_candidates_never_publish(root, bad):
 
 
 def test_stale_builder_cannot_replace_a_new_generation(root):
-    with cp.checkpoint_candidate(USER) as publish:
+    with cp.checkpoint_candidate(USER) as (inputs, publish):
+        inputs.pin(USER, ["2026-05-01"])
         stage(1)
         winner = Context().run(promote, 2)
         with pytest.raises(RuntimeError, match="already published"):
@@ -221,3 +227,30 @@ def test_cutover_during_session_load_never_rebinds_the_temperature(root, monkeyp
     assert engine._l1_vocab.decode(4) == "cluster-1"
     assert cp.user_ckpt_dir(USER) != first
     assert not cp.int8_is_servable(USER)
+
+
+@pytest.mark.parametrize("status", ["unpinned", "rewritten", "queued", "unavailable"])
+def test_invalid_sources_keep_previous_model_and_adapter(root, monkeypatch, status):
+    previous = promote(1)
+    cp.lora_adapter_path(USER).write_bytes(b"previous")
+    with cp.checkpoint_candidate(USER) as (inputs, publish):
+        if status != "unpinned":
+            inputs.pin(USER, ["2026-05-01"])
+        stage(2)
+
+        def after_fit(_, days):
+            if status == "unavailable":
+                raise RuntimeError("eligibility unavailable")
+            return dict.fromkeys(days, b"v2") if status == "rewritten" else {}
+
+        monkeypatch.setattr(training_inputs, "_versions", after_fit)
+        with pytest.raises(
+            RuntimeError
+            if status == "unavailable"
+            else training_inputs.TrainingInputsChanged
+        ):
+            publish()
+    assert cp.user_ckpt_dir(USER) == previous
+    assert cp.lora_adapter_path(USER).read_bytes() == b"previous"
+    assert not list(root.glob(".candidate-*"))
+    assert list(root.glob(".bundle-*")) == [previous]

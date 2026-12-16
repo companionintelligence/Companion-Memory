@@ -1550,7 +1550,7 @@ def _stub_nightly(monkeypatch) -> list[str]:
     order: list[str] = []
 
     def _step(name: str, result: dict | None = None):
-        async def _fn(_user_id):
+        async def _fn(_user_id, *_args):
             order.append(name)
             return result if result is not None else {"step": name}
 
@@ -1562,7 +1562,7 @@ def _stub_nightly(monkeypatch) -> list[str]:
     from ci.hbpe.pipeline import bootstrap, nightly_runner
 
     monkeypatch.setattr(
-        checkpoints, "checkpoint_candidate", lambda _: nullcontext(lambda: {})
+        checkpoints, "checkpoint_candidate", lambda _: nullcontext((None, lambda: {}))
     )
     for name in (
         "serialize_token_stream",
