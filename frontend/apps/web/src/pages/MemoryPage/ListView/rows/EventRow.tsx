@@ -4,6 +4,7 @@ import { EventIcon } from '@/components/icons';
 import { PendingImage } from '@/components/PendingImage';
 import { gql, useFragment, type FragmentType } from '@/graphql';
 
+import { useEventDescriptionPreview } from '../../Components/useEventDescriptionPreview';
 import { eventDisplayTitle } from '../../Components/utils';
 
 import { EntityRow } from './EntityRow';
@@ -28,6 +29,7 @@ interface Props {
 
 export function EventRow({ event, time, onClick }: Props) {
   const data = useFragment(EVENT_FRAGMENT, event);
+  const description = useEventDescriptionPreview(data.description);
 
   // Photo/video events show their thumbnail in the compact icon slot (mirrors
   // FileRow) and a derived "Photo · place · date" title instead of a filename.
@@ -43,7 +45,7 @@ export function EventRow({ event, time, onClick }: Props) {
     <EntityRow
       icon={thumbUrl ? <PendingImage src={thumbUrl} /> : <EventIcon />}
       title={title || 'Untitled event'}
-      subtitle={data.description}
+      subtitle={description}
       time={time}
       onClick={onClick}
     />
