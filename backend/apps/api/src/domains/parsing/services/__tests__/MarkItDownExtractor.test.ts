@@ -16,6 +16,35 @@ describe('MarkItDownExtractor', () => {
     jest.restoreAllMocks();
   });
 
+  it.each([
+    ['application/octet-stream', 'report.PDF', 'application/pdf'],
+    ['application', 'notes.md', 'text/markdown'],
+    ['text/plain; charset=UTF-8', 'unknown', 'text/plain'],
+  ])('sends the supported type for %s and %s in both form fields', async (mimeType, filename, expected) => {
+    const input = { ...request, mimeType, filename };
+    const fetchMock = jest.fn(
+      async (_url: unknown, _init?: RequestInit) =>
+        new Response(JSON.stringify({ sections: [], warnings: [] })),
+    );
+    global.fetch = fetchMock;
+    expect(extractor().supports(input)).toBe(true);
+    await extractor().parse(input);
+    const form = fetchMock.mock.calls[0][1]?.body as FormData;
+    expect(form.get('mime_type')).toBe(expected);
+    expect(form.get('file')).toMatchObject({ type: expected, name: filename });
+  });
+
+  it.each([
+    ['application/octet-stream', 'file.bin'],
+    ['image/png', 'file.pdf'],
+  ])('rejects %s and %s before sending any bytes', async (mimeType, filename) => {
+    const input = { ...request, mimeType, filename };
+    global.fetch = jest.fn();
+    expect(extractor().supports(input)).toBe(false);
+    await expect(extractor().parse(input)).rejects.toBeInstanceOf(UnparseableDocumentError);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it('bounds the whole request with a timeout', async () => {
     const timeout = jest.spyOn(AbortSignal, 'timeout');
     const fetchMock = jest.fn(async () => new Response(JSON.stringify({ sections: [], warnings: [] })));

@@ -78,8 +78,7 @@ function makeListener(fileOverrides: Record<string, unknown> = {}) {
   const createdChunks = [{ id: 'chunk-1', chunkerVersion: '1.2.0' }];
 
   const chunkService = {
-    deleteByFileId: jest.fn(async () => {}),
-    createMany: jest.fn(async () => createdChunks),
+    replaceForFile: jest.fn(async () => createdChunks),
   };
 
   const eventService = { send: jest.fn(async () => {}) };
@@ -136,8 +135,8 @@ describe('FileDocumentParseListener', () => {
 
     await call({ userId: 'user-1', fileId: 'file-1', thingCapture: false }, ack);
 
-    expect(chunkService.deleteByFileId).toHaveBeenCalledWith('file-1');
-    expect(chunkService.createMany).toHaveBeenCalledTimes(1);
+    expect(chunkService.replaceForFile).toHaveBeenCalledWith('user-1', 'file-1', expect.any(Array));
+    expect(chunkService.replaceForFile).toHaveBeenCalledTimes(1);
     expect(eventService.send).toHaveBeenCalledWith(
       'document.parsed',
       expect.objectContaining({ fileId: 'file-1', userId: 'user-1', chunkIds: ['chunk-1'] }),
@@ -166,8 +165,7 @@ describe('FileDocumentParseListener', () => {
     await call({ userId: 'user-1', fileId: 'file-1', thingCapture: false }, ack);
 
     expect(parserService.parse).not.toHaveBeenCalled();
-    expect(chunkService.deleteByFileId).not.toHaveBeenCalled();
-    expect(chunkService.createMany).not.toHaveBeenCalled();
+    expect(chunkService.replaceForFile).not.toHaveBeenCalled();
     expect(eventService.send).not.toHaveBeenCalled();
     expect(queryCalls).toHaveLength(0);
     expect(logger.log).toHaveBeenCalledWith('File already parsed, skipping', { fileId: 'file-1' });
@@ -180,7 +178,7 @@ describe('FileDocumentParseListener', () => {
     await call({ userId: 'user-1', fileId: 'file-1', thingCapture: false }, makeAck());
 
     expect(parserService.parse).toHaveBeenCalledTimes(1);
-    expect(chunkService.createMany).toHaveBeenCalledTimes(1);
+    expect(chunkService.replaceForFile).toHaveBeenCalledTimes(1);
   });
 
   /**
@@ -209,12 +207,30 @@ describe('FileDocumentParseListener', () => {
     expect(ack.fail).toHaveBeenCalledWith(parseError);
   });
 
+  it('bounds indexing requests and emits every chunk once for long documents', async () => {
+    const { call, chunkService, eventService } = makeListener();
+    const chunks = Array.from({ length: 69 }, (_, i) => ({ id: String(i), chunkerVersion: '1' }));
+    chunkService.replaceForFile.mockResolvedValue(chunks);
+    await call({ userId: 'user-1', fileId: 'file-1', thingCapture: false }, makeAck());
+
+    expect(eventService.send).toHaveBeenCalledTimes(3);
+    for (const [index, start] of [0, 32, 64].entries()) {
+      expect(eventService.send).toHaveBeenNthCalledWith(
+        index + 1,
+        'document.parsed',
+        expect.objectContaining({
+          chunkIds: chunks.slice(start, start + 32).map((c) => c.id),
+        }),
+      );
+    }
+  });
+
   it('fails the job when persisting chunks fails', async () => {
     const { call, chunkService } = makeListener();
     const ack = makeAck();
     const writeError = new Error('DB write failed');
 
-    chunkService.createMany.mockRejectedValue(writeError);
+    chunkService.replaceForFile.mockRejectedValue(writeError);
 
     await expect(
       call({ userId: 'user-1', fileId: 'file-1', thingCapture: false }, ack),

@@ -15,18 +15,33 @@ import {
   UnparseableDocumentError,
 } from './DocumentExtractor';
 
-const SUPPORTED_MIME_TYPES = new Set([
-  'application/pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.ms-excel',
-  'application/msword',
-  'text/csv',
-  'text/plain',
-  'text/markdown',
+const MIME_BY_EXTENSION = new Map([
+  ['.pdf', 'application/pdf'],
+  ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ['.xls', 'application/vnd.ms-excel'],
+  ['.doc', 'application/msword'],
+  ['.csv', 'text/csv'],
+  ['.txt', 'text/plain'],
+  ['.md', 'text/markdown'],
 ]);
+const SUPPORTED_MIME_TYPES = new Set(MIME_BY_EXTENSION.values());
 
-const SUPPORTED_EXTENSIONS = new Set(['.csv', '.doc', '.docx', '.md', '.pdf', '.txt', '.xls', '.xlsx']);
+function parserMime(target: DocumentParseTarget): string | undefined {
+  const mime = target.mimeType.split(';', 1)[0].trim().toLowerCase();
+
+  if (SUPPORTED_MIME_TYPES.has(mime)) {
+    return mime;
+  }
+
+  // Extension fallback is for missing or generic transport metadata. An
+  // explicit, incompatible media type must not acquire a new parser.
+  if (!['', 'application', 'application/octet-stream', 'binary/octet-stream'].includes(mime)) {
+    return undefined;
+  }
+
+  return MIME_BY_EXTENSION.get(extname(target.filename).toLowerCase());
+}
 
 /**
  * How long one parse request may take end to end. The sidecar converts one
@@ -54,17 +69,20 @@ export class MarkItDownExtractor implements DocumentExtractor {
   }
 
   supports(target: DocumentParseTarget): boolean {
-    const normalizedExtension = extname(target.filename).toLowerCase();
-
-    return SUPPORTED_MIME_TYPES.has(target.mimeType) || SUPPORTED_EXTENSIONS.has(normalizedExtension);
+    return parserMime(target) != null;
   }
 
   async parse(input: DocumentParseRequest): Promise<ParsedDocument> {
     const url = `${config.services.parser.host}/parse`;
+    const mimeType = parserMime(input);
+    if (!mimeType) {
+      throw new UnparseableDocumentError('Unsupported document type');
+    }
+
     const form = new FormData();
 
-    form.append('file', new Blob([input.fileBytes], { type: input.mimeType }), input.filename);
-    form.append('mime_type', input.mimeType);
+    form.append('file', new Blob([input.fileBytes], { type: mimeType }), input.filename);
+    form.append('mime_type', mimeType);
 
     const response = await fetch(url, {
       method: 'POST',
