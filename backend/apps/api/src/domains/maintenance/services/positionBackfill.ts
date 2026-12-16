@@ -15,10 +15,12 @@ const POSITION_PAGE = `
       FROM ci.position p
      WHERE ($1::timestamptz IS NULL OR (p.time, p.user_id) > ($1::timestamptz, $2::uuid))
        AND ($3::uuid IS NULL OR p.user_id = $3::uuid)
+       AND p.time <= $5::timestamptz
      ORDER BY p.time, p.user_id
      LIMIT $4
   )
   SELECT s.time::text AS ts, s.user_id::text AS owner, s.id::text AS id,
+         ($6::timestamptz IS NOT NULL AND (s.time, s.user_id) <= ($6::timestamptz, $7::uuid)) AS replayed,
          floor(extract(epoch FROM s.time) / 86400)::int AS day,
          CASE WHEN u.id IS NOT NULL AND s.location IS NOT NULL AND COALESCE(btrim(s.address), '') <> ''
               THEN ROW(s.user_id,
@@ -33,16 +35,44 @@ const POSITION_PAGE = `
     LEFT JOIN ci_search.index_skips k ON k.entity_type = 'position' AND k.entity_id = s.id
    ORDER BY s.time, s.user_id`;
 
+// Freeze the upper bound across restarts. A busy stream cannot keep this
+// sweep alive forever and starve backdated fixes on the next fresh pass.
+const START_POSITION_SWEEP = `
+  SELECT c.after_time::text AS ts, c.after_owner::text AS owner,
+         (c.after_time - interval '48 hours')::text AS rewind,
+         COALESCE(c.through_time, (
+             SELECT p.time FROM ci.position p
+              WHERE $1::uuid IS NULL OR p.user_id = $1::uuid
+              ORDER BY p.time DESC LIMIT 1
+         ))::text AS through
+    FROM (SELECT $1::uuid AS owner) scope
+    LEFT JOIN ci_search.position_backfill_checkpoints c
+      ON c.scope_owner IS NOT DISTINCT FROM scope.owner`;
+
+const SAVE_POSITION_SWEEP = `
+  INSERT INTO ci_search.position_backfill_checkpoints (scope_owner, after_time, after_owner, through_time)
+  VALUES ($1, $2, $3, $4)
+  ON CONFLICT (scope_owner) DO UPDATE
+    SET after_time = EXCLUDED.after_time, after_owner = EXCLUDED.after_owner, through_time = EXCLUDED.through_time`;
+
+interface SweepStart {
+  ts: string | null;
+  owner: string | null;
+  rewind: string | null;
+  through: string | null;
+}
+
 interface PositionRow {
   ts: string;
   owner: string;
+  replayed: boolean;
   day: number;
   id: string | null;
   cell: string | null;
   missing: boolean;
 }
 
-async function readPage(runner: QueryRunner, params: unknown[]): Promise<PositionRow[]> {
+async function boundedQuery<T>(runner: QueryRunner, sql: string, params: unknown[]): Promise<T[]> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       // Commit before enqueue or backoff: retention must be able to take its
@@ -51,28 +81,30 @@ async function readPage(runner: QueryRunner, params: unknown[]): Promise<Positio
         await manager.query("SET LOCAL statement_timeout = '5s'");
         await manager.query("SET LOCAL lock_timeout = '500ms'");
 
-        return manager.query(POSITION_PAGE, params);
+        return manager.query(sql, params);
       });
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
       // 57014 also covers operator cancellation. Respect a manual stop.
       const timedOut = code === '57014' && error instanceof Error && /timeout/i.test(error.message);
-      if (attempt > 0 || (!timedOut && code !== '55P03')) {
+      if (attempt >= 2 || (!timedOut && code !== '55P03')) {
         throw error;
       }
 
       // Retry the identical cursor only after the transaction rolled back.
-      await delay(500);
+      await delay(250 * 2 ** attempt);
     }
   }
 }
 
 /** Hold only an advisory lease across pages, never a transaction or table lock. */
-export async function* positionBackfillPages(
+export async function backfillPositions(
   dataSource: DataSource,
   batchSize: number,
-  userId?: string,
-): AsyncGenerator<Array<{ id: string }>> {
+  userId: string | undefined,
+  limit: number | undefined,
+  enqueue: (rows: Array<{ id: string }>) => Promise<void>,
+): Promise<void> {
   const runner = dataSource.createQueryRunner();
   const shared = userId != null ? '_shared' : '';
   const gate = "hashtext('ci.position.backfill'), 0";
@@ -94,21 +126,42 @@ export async function* positionBackfillPages(
       throw new Error('Position backfill already running for this scope');
     }
 
+    const scope = userId ?? null;
+    const [start] = await boundedQuery<SweepStart>(runner, START_POSITION_SWEEP, [scope]);
+    if (start.through == null) {
+      return;
+    }
+
+    // Rebuild the cell set in memory from raw rows. Even a 24-hour date-line
+    // shift plus a repeated local hour fits in this overlap. PostgreSQL compares
+    // the exact (time, user_id) key so sub-millisecond ties survive a restart.
     const seen = new Map<number, Set<string>>();
-    let cursor: PositionRow | undefined;
-    for (;;) {
-      const rows = await readPage(runner, [
-        cursor?.ts ?? null,
-        cursor?.owner ?? null,
-        userId ?? null,
+    let cursor = { ts: start.rewind, owner: start.owner };
+    let remaining = limit ?? Infinity;
+    while (remaining > 0) {
+      const rows = await boundedQuery<PositionRow>(runner, POSITION_PAGE, [
+        cursor.ts,
+        cursor.owner,
+        scope,
         Math.min(batchSize, 2000),
+        start.through,
+        start.ts,
+        start.owner,
       ]);
       if (!rows.length) {
+        await boundedQuery(
+          runner,
+          'DELETE FROM ci_search.position_backfill_checkpoints WHERE scope_owner IS NOT DISTINCT FROM $1::uuid',
+          [scope],
+        );
+
         return;
       }
 
       const page: Array<{ id: string }> = [];
-      for (const { day, cell, id, missing } of rows) {
+      let last = rows[rows.length - 1];
+      for (const row of rows) {
+        const { day, cell, id, missing, replayed } = row;
         if (cell == null) {
           continue;
         }
@@ -130,18 +183,27 @@ export async function* positionBackfillPages(
         }
 
         seen.get(day)!.add(cell);
-        if (missing && id != null) {
+        if (!replayed && missing && id != null) {
           page.push({ id });
+          if (page.length === remaining) {
+            last = row;
+            break;
+          }
         }
       }
 
       if (page.length) {
-        yield page;
+        await enqueue(page);
+        remaining -= page.length;
       }
 
-      // An entirely filtered page still advances. A timeout or failed enqueue
-      // never reaches this point. A fresh sweep rechecks the durable index.
-      cursor = rows[rows.length - 1];
+      // A crash between enqueue and checkpoint can repeat a page. It must
+      // never skip unsent rows. Replaying context cannot move a cursor back.
+      if (!last.replayed) {
+        await boundedQuery(runner, SAVE_POSITION_SWEEP, [scope, last.ts, last.owner, start.through]);
+      }
+
+      cursor = last;
     }
   } finally {
     try {
