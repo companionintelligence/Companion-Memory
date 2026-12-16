@@ -25,7 +25,7 @@ export function Controls({ className, position = 'top-left', panelInset = 0 }: P
   return (
     <Panel position={position} className={cn('p-2', className)}>
       <Tooltip.Provider>
-        <div className="flex flex-col gap-2">
+        <div data-map-controls={position} className="flex flex-col gap-2">
           <ButtonGroup orientation="vertical">
             <Tooltip delayDuration={600}>
               <Tooltip.Content side={tooltipSide}>Zoom in</Tooltip.Content>
