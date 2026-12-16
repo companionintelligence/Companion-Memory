@@ -5,8 +5,9 @@ The histogram endpoint logs each issued 96-bucket forecast to
 ``hbpe.prediction_log`` and the Phase 5a backfill (``actuals_backfill.py``) later
 fills ``actual_l0/l1/l2`` once each forecast window has elapsed. The nightly
 job scores HMT and logit separately. Logit can adjust its displayed label
-after computing probabilities. The log contains the probabilities alone,
-so top-1 here measures their argmax.
+after computing probabilities. Top-1, calibration and drift measure the
+raw distribution. Decision accuracy uses only the explicit, versioned label
+returned with a logged issuance. A legacy probability vector cannot recover it.
 
 This module closes that loop.  Over a window of ``prediction_log`` rows that have
 been backfilled (``actual_l0 IS NOT NULL``) it computes:
@@ -74,13 +75,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ci.hbpe.database import get_conn
+from ci.hbpe.pipeline.forecast_receipts import KNOWN_POLICIES, supports_receipts
 from ci.hbpe.tokenizer.vocab_registry import L0_CLASSES
 
 log = logging.getLogger(__name__)
 
 # ── Tunables ────────────────────────────────────────────────────────────────────
 
-# Default scoring window: reconsider forecasts issued in the last N days.  Rows
+# Delimit these rows from historical per-request scoring in reliability_json.
+SCORING_METHOD = "first-eligible-utc-day-completion-v1"
+
+# Default scoring window: reconsider target days completed in the last N days.  Rows
 # are only scored once their actuals have been backfilled, so this comfortably
 # covers the 14-day backfill lookback.
 DEFAULT_WINDOW_DAYS = 14
@@ -276,6 +281,7 @@ class ScoreResult:
     l1_top3_acc: float | None = None
     ece: float | None = None
     reliability: list[dict] = field(default_factory=list)
+    issued_decision: dict = field(default_factory=dict)
     per_class: dict[str, dict[str, float | int | None]] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -287,6 +293,7 @@ class ScoreResult:
             "l1_top3_acc": self.l1_top3_acc,
             "ece": self.ece,
             "reliability": self.reliability,
+            "issued_decision": self.issued_decision,
             "per_class": self.per_class,
         }
 
@@ -306,6 +313,7 @@ def score_predictions(
     ``l1_actual_keys`` before the top-3 comparison.  Rows with no ``actual_l0``
     are skipped defensively (the caller's query already filters them).
     """
+    policies: dict[str, dict[str, int]] = {}
     brier_sum = 0.0
     top1_correct = 0
     n_l0 = 0
@@ -329,6 +337,23 @@ def score_predictions(
         pred = argmax_class(l0_probs, classes)
         is_correct = pred == actual_l0
         top1_correct += 1 if is_correct else 0
+
+        # No inferred decisions for old logs or replayed baselines. Never
+        # substitute a later receipt when the first issuance lacks one.
+        policy = row.get("decision_policy")
+        decision = row.get("predicted_l0")
+        if (
+            row.get("forecast_id")
+            and policy in KNOWN_POLICIES
+            and decision in class_support
+            and actual_l0 in class_support
+        ):
+            counts = policies.setdefault(
+                policy, {"n": 0, "correct": 0, "different_from_argmax": 0}
+            )
+            counts["n"] += 1
+            counts["correct"] += int(decision == actual_l0)
+            counts["different_from_argmax"] += int(decision != pred)
 
         confidences.append(top1_confidence(l0_probs, classes))
         correct_flags.append(is_correct)
@@ -356,7 +381,14 @@ def score_predictions(
         for c in classes
     }
 
+    decisions = sum(counts["n"] for counts in policies.values())
+    hits = sum(counts["correct"] for counts in policies.values())
     return ScoreResult(
+        issued_decision={
+            "n": decisions,
+            "accuracy": hits / decisions if decisions else None,
+            "by_policy": policies,
+        },
         n_l0=n_l0,
         n_l1=l1_total,
         brier=(brier_sum / n_l0) if n_l0 else None,
@@ -431,9 +463,7 @@ _ENSURE_TABLE_SQL = """
 # pre-day forecast BEFORE checking labels, even if a later refresh was labeled.
 # A NULL family requests the union of slots for walk-forward baseline replay.
 FIRST_ISSUES_SQL = """
-    SELECT DISTINCT ON (p.horizon_start, p.bucket_index)
-           p.horizon_start, p.bucket_index, p.l0_probs, p.l1_probs,
-           p.actual_l0, p.actual_l1
+    SELECT DISTINCT ON (p.horizon_start, p.bucket_index) p.*
     FROM hbpe.prediction_log p
     WHERE p.user_id = %(user_id)s
       AND p.predicted_at > %(start)s - INTERVAL '48 hours'
@@ -456,14 +486,23 @@ FIRST_ISSUES_SQL = """
 # the cluster's label along (LEFT JOIN — the row may have been deleted) for the
 # display-name translation in ``l1_actual_keys``.  Text-cast join: actual_l1 is
 # TEXT and not guaranteed to parse as a UUID.
-_FETCH_ROWS_SQL = f"""
-    SELECT p.l0_probs, p.l1_probs, p.actual_l0, p.actual_l1,
-           c.label AS actual_l1_label
+_ROW_SOURCE_SQL = f"""
     FROM ({FIRST_ISSUES_SQL}) p
     LEFT JOIN hbpe.l1_clusters c
       ON c.user_id = %(user_id)s AND c.cluster_id::text = p.actual_l1
     WHERE p.actual_l0 IS NOT NULL
 """
+
+_LEGACY_PROJECTION = """
+    SELECT p.l0_probs, p.l1_probs, p.actual_l0, p.actual_l1,
+           c.label AS actual_l1_label
+"""
+_FETCH_LEGACY_ROWS_SQL = _LEGACY_PROJECTION + _ROW_SOURCE_SQL
+_FETCH_ROWS_SQL = (
+    _LEGACY_PROJECTION
+    + ", p.forecast_id, p.predicted_l0, p.decision_policy"
+    + _ROW_SOURCE_SQL
+)
 
 _COVERAGE_SQL = f"""
     SELECT
@@ -499,7 +538,7 @@ def _fetch_scored_rows(
 ) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute(
-            _FETCH_ROWS_SQL,
+            _FETCH_ROWS_SQL if supports_receipts(cur) else _FETCH_LEGACY_ROWS_SQL,
             {
                 "user_id": user_id,
                 "start": start,
@@ -540,7 +579,12 @@ def insert_score_row(
     model_version: str,
 ) -> tuple:
     reliability_json = json.dumps(
-        {"bins": result.reliability, "per_class": result.per_class}
+        {
+            "bins": result.reliability,
+            "per_class": result.per_class,
+            "scoring_method": SCORING_METHOD,
+            "issued_decision": result.issued_decision,
+        }
     )
     with conn.cursor() as cur:
         cur.execute(
@@ -662,6 +706,8 @@ def score_and_store(
         "drift_flag": drift_flag,
         "model_version": model_version,
         "per_class": result.per_class,
+        "scoring_method": SCORING_METHOD,
+        "issued_decision": result.issued_decision,
         "baseline_top1_acc": (
             round(base_result.l0_top1_acc, 6)
             if base_result.l0_top1_acc is not None

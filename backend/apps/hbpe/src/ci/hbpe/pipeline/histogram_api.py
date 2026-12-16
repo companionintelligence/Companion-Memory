@@ -18,9 +18,11 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import uuid
 
 import psycopg2.extras
 
+from ci.hbpe.buckets import BUCKETS_PER_DAY
 from ci.hbpe.database import get_conn
 from ci.hbpe.model.checkpoints import (
     HMT_CALIBRATED,
@@ -30,17 +32,26 @@ from ci.hbpe.model.checkpoints import (
     model_exists,
     user_ckpt_dir,
 )
+from ci.hbpe.pipeline.forecast_receipts import KNOWN_POLICIES, supports_receipts
 
 log = logging.getLogger(__name__)
 
 # Only 24h horizon supported currently (96 × 15-min buckets)
 SUPPORTED_HORIZONS = {"24h"}
 
-_INSERT_LOG_SQL = """
+_INSERT_LEGACY_SQL = """
     INSERT INTO hbpe.prediction_log
         (user_id, predicted_at, horizon_start, bucket_index,
          l0_probs, l1_probs, l2_probs, model_version)
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+_INSERT_LOG_SQL = """
+    INSERT INTO hbpe.prediction_log
+        (user_id, predicted_at, horizon_start, bucket_index,
+         l0_probs, l1_probs, l2_probs, model_version,
+         forecast_id, predicted_l0, decision_policy)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 
 
@@ -65,6 +76,7 @@ def build_histogram(
         {
           "horizon": "24h",
           "generated_at": "<ISO timestamp>",
+          "forecast_id": "<UUID or null if receipt unavailable>",
           "buckets": [<96 bucket dicts>]
         }
 
@@ -118,10 +130,14 @@ def build_histogram(
                 "READY" if (user_id and model_exists(user_id)) else "COLD_START"
             )
 
+    forecast_id = None
     if user_id:
-        _log_prediction(user_id, now, horizon_start, buckets, model_version)
+        forecast_id = _log_prediction(
+            user_id, now, horizon_start, buckets, model_version
+        )
 
     payload: dict = {
+        "forecast_id": forecast_id,
         "horizon": horizon,
         "generated_at": now.isoformat() + "Z",
         "system_status": system_status,
@@ -159,37 +175,59 @@ def _log_prediction(
     horizon_start: datetime.datetime,
     buckets: list[dict],
     model_version: str | None = None,
-) -> None:
-    """
-    Write all forecast buckets (96 for the 24h horizon) to hbpe.prediction_log in
-    a single batch.
+) -> str | None:
+    """Return an opaque issuance ID only after committing the complete response.
 
-    Non-fatal: any DB error is logged and swallowed so it never affects the
-    API response.  actual_l0/l1/l2 are left NULL here; the nightly
-    ``backfill_actuals`` step (ci.pipeline.actuals_backfill) fills them once the
-    forecast window has elapsed and the day's token_stream labels exist.
+    Old databases retain the probability log while dbmate catches up. Even on
+    upgraded databases a write failure must leave the returned forecast usable.
     """
-    version = model_version or _model_version(user_id)
-    rows = [
-        (
-            user_id,
-            predicted_at,
-            horizon_start,
-            b["bucket_index"],
-            json.dumps(b["l0_probs"]),
-            json.dumps(b["l1_probs"]),
-            json.dumps(b["l2_probs"]) if b.get("l2_probs") else None,
-            version,
-        )
-        for b in buckets
-    ]
     try:
+        if len(buckets) != BUCKETS_PER_DAY or any(
+            b["bucket_index"] != index
+            or b.get("predicted_l0") not in b["l0_probs"]
+            or b.get("decision_policy") not in KNOWN_POLICIES
+            for index, b in enumerate(buckets)
+        ):
+            log.warning("Skipping incomplete prediction_log issuance")
+            return None
+        version = model_version or _model_version(user_id)
+        # The engine uses naive UTC. Make the timezone explicit at the DB
+        # boundary even if the connection's session timezone is non-UTC.
+        issued = predicted_at.replace(tzinfo=datetime.UTC)
+        target = horizon_start.replace(tzinfo=datetime.UTC)
+        rows = [
+            (
+                user_id,
+                issued,
+                target,
+                b["bucket_index"],
+                json.dumps(b["l0_probs"]),
+                json.dumps(b["l1_probs"]),
+                json.dumps(b["l2_probs"]) if b.get("l2_probs") else None,
+                version,
+            )
+            for b in buckets
+        ]
+        forecast_id = None
         with get_conn() as conn:
             with conn.cursor() as cur:
-                psycopg2.extras.execute_batch(cur, _INSERT_LOG_SQL, rows)
-        log.debug("Logged %d prediction buckets for user=%s", len(rows), user_id[:8])
-    except Exception:
-        log.exception("prediction_log write failed (non-fatal)")
+                if supports_receipts(cur):
+                    forecast_id = str(uuid.uuid4())
+                    psycopg2.extras.execute_batch(
+                        cur,
+                        _INSERT_LOG_SQL,
+                        [
+                            (*row, forecast_id, b["predicted_l0"], b["decision_policy"])
+                            for row, b in zip(rows, buckets, strict=True)
+                        ],
+                    )
+                else:
+                    psycopg2.extras.execute_batch(cur, _INSERT_LEGACY_SQL, rows)
+        return forecast_id
+    except Exception as exc:
+        # Driver errors can include parameter values and private label names.
+        log.warning("prediction_log write failed (%s)", type(exc).__name__)
+        return None
 
 
 def _model_version(user_id: str | None = None) -> str:

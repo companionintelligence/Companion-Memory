@@ -379,6 +379,8 @@ class _FakeCursor:
         elif "INSERT INTO hbpe.prediction_score" in sql:
             self._last = "insert"
             self.insert_params = params
+        elif "pg_catalog.pg_attribute" in sql:
+            self._last = "receipt_columns"
         elif "COUNT(*)" in sql:
             self._last = "coverage"
         elif "SELECT p.l0_probs" in sql:
@@ -391,6 +393,8 @@ class _FakeCursor:
         return self._row_batches.pop(0) if self._row_batches else []
 
     def fetchone(self):
+        if self._last == "receipt_columns":
+            return (False,)
         if self._last == "coverage":
             return self._coverage
         if self._last == "insert":
@@ -447,6 +451,9 @@ def test_score_and_store_persists_metrics(monkeypatch):
     assert cur.insert_params["model_version"] == "hmt"
     # reliability_json is ECE bins + per-class recall (no extra column)
     payload = json.loads(cur.insert_params["reliability_json"])
+    assert payload["scoring_method"] == out["scoring_method"] == scoring.SCORING_METHOD
+    assert payload["issued_decision"] == out["issued_decision"]
+    assert payload["issued_decision"]["accuracy"] is None
     assert payload["bins"][-1]["bin"] == 9
     assert payload["per_class"][WORK]["support"] == 25
     assert payload["per_class"][WORK]["recall"] == pytest.approx(1.0)

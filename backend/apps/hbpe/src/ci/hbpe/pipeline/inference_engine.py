@@ -64,6 +64,7 @@ from ci.hbpe.pipeline.baselines import (
     count_history_days,
     occupancy_counts,
 )
+from ci.hbpe.pipeline.forecast_receipts import ARGMAX_POLICY, PRIOR_POLICY
 from ci.hbpe.pipeline.hmm import (
     apply_class_priors,
     forward_backward,
@@ -779,11 +780,12 @@ class InferenceEngine:
         # containing no SLEEP and no background at all, which inverts the
         # correction and boosts exactly the classes it is meant to discount —
         # measured, that turned every morning bucket into SLEEP.
-        decision_arr = (
-            prior_correct(emissions, dense_history)
-            if served == MODEL_LOGIT and dense_history
-            else emissions
-        )
+        if served == MODEL_LOGIT and dense_history:
+            decision_arr = prior_correct(emissions, dense_history)
+            policy = PRIOR_POLICY
+        else:
+            decision_arr = emissions
+            policy = ARGMAX_POLICY
 
         results: list[dict] = []
         for b in range(N_BUCKETS):
@@ -814,6 +816,7 @@ class InferenceEngine:
                     # Consumers that render one label per bucket should read
                     # this; consumers that need probabilities read l0_probs.
                     "predicted_l0": predicted_l0,
+                    "decision_policy": policy,
                     "l1_probs": l1_probs,
                     "l2_probs": {},
                     "q10": q10,
