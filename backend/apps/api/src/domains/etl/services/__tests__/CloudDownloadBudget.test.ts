@@ -34,9 +34,12 @@ describe('CloudDownloadBudget', () => {
     expect(query).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO'), expect.anything());
     free.mockResolvedValue(reserve + 15);
     const lease = await budget.reserve('drop', 'owner', 'conn', 5);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO'), ['drop', 10]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO'), ['owner', 'drop', 10]);
     await lease.release();
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('WHERE drop_id = $1'), ['drop']);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('WHERE user_id = $1 AND drop_id = $2'), [
+      'owner',
+      'drop',
+    ]);
   });
 
   it('fails closed when storage is unavailable or the connection is inactive', async () => {

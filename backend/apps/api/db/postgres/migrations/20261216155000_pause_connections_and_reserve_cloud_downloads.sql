@@ -5,10 +5,13 @@ ALTER TABLE ci.connections ADD COLUMN sync_paused_at timestamptz;
 ALTER TABLE ci.connections ADD CONSTRAINT connections_paused_is_inactive
   CHECK (sync_paused_at IS NULL OR NOT active);
 
--- Shared by every download worker on this appliance. No account, OAuth or
--- filename data. Abandoned claims expire even after an unclean shutdown.
+-- Every worker accounts for all reservations. Only the owner can renew or
+-- release a claim. Account erasure removes abandoned claims immediately.
+-- Expiry handles a worker crash without exposing filenames or credentials.
 CREATE TABLE ci_etl.cloud_download_reservations (
-  drop_id uuid PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES ci.users(id) ON DELETE CASCADE,
+  drop_id uuid NOT NULL,
+  PRIMARY KEY (user_id, drop_id),
   projected_bytes bigint NOT NULL CHECK (projected_bytes >= 0),
   expires_at timestamptz NOT NULL
 );

@@ -97,7 +97,7 @@ export class CloudDownloadBudget {
               SELECT 1 FROM ci.connections
               WHERE id = $1 AND user_id = $2 AND active AND NOT needs_reauth AND revocation_pending_at IS NULL
             ) AS enabled,
-            (SELECT COALESCE(sum(projected_bytes), 0) FROM ci_etl.cloud_download_reservations WHERE drop_id <> $3)
+            (SELECT COALESCE(sum(projected_bytes), 0) FROM ci_etl.cloud_download_reservations WHERE (user_id,drop_id) <> ($2::uuid,$3::uuid))
               + (SELECT COALESCE(sum(s.size_bytes), 0) FROM ci_import.staged_sources s
                  JOIN ci_import.import_runs r ON r.id = s.run_id
                  WHERE s.status IN ('claimed', 'moved') AND r.status IN ('queued', 'running')) AS committed`,
@@ -109,13 +109,13 @@ export class CloudDownloadBudget {
 
           await checkFree(Number(state.committed) + remaining);
           await tx.query(
-            `INSERT INTO ci_etl.cloud_download_reservations (drop_id, projected_bytes, expires_at)
-             VALUES ($1, $2, clock_timestamp() + interval '5 minutes')
-             ON CONFLICT (drop_id) DO UPDATE
+            `INSERT INTO ci_etl.cloud_download_reservations (user_id, drop_id, projected_bytes, expires_at)
+             VALUES ($1, $2, $3, clock_timestamp() + interval '5 minutes')
+             ON CONFLICT (user_id, drop_id) DO UPDATE
              SET projected_bytes = excluded.projected_bytes, expires_at = excluded.expires_at`,
             // Other workers see the full projection until handoff, even when a
             // retry removes a partial file and has to write those bytes again.
-            [dropId, projected],
+            [userId, dropId, projected],
           );
         });
       } catch (error) {
@@ -162,7 +162,10 @@ export class CloudDownloadBudget {
       release: async () => {
         // A failed cleanup must never unwind a registered import. Its lease expires.
         await this.db
-          .query('DELETE FROM ci_etl.cloud_download_reservations WHERE drop_id = $1', [dropId])
+          .query('DELETE FROM ci_etl.cloud_download_reservations WHERE user_id = $1 AND drop_id = $2', [
+            userId,
+            dropId,
+          ])
           .catch(() => undefined);
       },
     };
