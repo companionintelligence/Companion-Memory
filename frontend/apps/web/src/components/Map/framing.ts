@@ -42,11 +42,13 @@ export function coveredEdges(map: Pick<LeafletMap, 'getContainer'>): CoveredEdge
   const container = map.getContainer();
   const box = container.getBoundingClientRect();
   const topBar = container.querySelector<HTMLElement>(`[${MAP_TOP_BAR_ATTRIBUTE}]`);
+  const notice = container.querySelector<HTMLElement>('[data-map-pin-notice]')?.getBoundingClientRect();
+  const noticeDepth = notice && notice.height > 0 ? box.bottom - notice.top : 0;
   const top = topBar ? topBar.getBoundingClientRect().bottom - box.top : 0;
 
   return {
     top: Number.isFinite(top) && top > 0 ? top : 0,
-    bottom: playbackClearance(container),
+    bottom: Math.max(playbackClearance(container), noticeDepth),
     ...(box.height > 0 ? { mapHeight: box.height } : {}),
   };
 }

@@ -19,6 +19,7 @@ import { useAnswersFromDevice, useReplicaDatabase } from '@/api/powersync/device
 import { listLocalPins } from '@/api/powersync/localList';
 import { ChatAbout, ChatAboutSheet } from '@/components/ChatWithAgent';
 import { Map, MapAttribution } from '@/components/Map';
+import { fitPinSet } from '@/components/Map/fitPinSet';
 import {
   FIT_PADDING_PX,
   MAP_TOP_BAR_ATTRIBUTE,
@@ -1115,6 +1116,7 @@ function PinCountNotice({ notice, offline }: { notice: string | null; offline: b
   return (
     <div
       role="status"
+      data-map-pin-notice=""
       className="pointer-events-none absolute inset-x-3 bottom-[calc(var(--playback-bar-clearance,0.5rem)+0.5rem)] z-400 flex flex-col items-start gap-1 device:left-[312px]"
     >
       {offline && (
@@ -1317,14 +1319,11 @@ function FitBoundsToPins({
     });
 
     if (action === 'pins') {
-      const bounds = L.latLngBounds(pins.map((pin) => [pin.coords.lat, pin.coords.lng] as [number, number]));
+      const points = pins.map((pin) => [pin.coords.lat, pin.coords.lng] as [number, number]);
 
       cancelRefit.current?.();
       cancelRefit.current = fitClearOfPlaybackBar(map, () =>
-        map.fitBounds(bounds, {
-          ...pinFitPadding(panelInset, FIT_PADDING_PX, coveredEdges(map)),
-          maxZoom: 13,
-        }),
+        fitPinSet(map, points, panelInset, FIT_PADDING_PX, 13),
       );
     } else if (action === 'area' && areaBounds != null) {
       cancelRefit.current?.();

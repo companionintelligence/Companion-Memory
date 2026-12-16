@@ -41,3 +41,56 @@ it('keeps an open cluster above sibling controls and aligned after panning befor
     map.remove();
   }
 });
+
+it.each(['close', 'drag', 'zoom', 'pan', 'detach'])('undoes only popup movement on %s', (action) => {
+  const container = document.createElement('div');
+  Object.defineProperty(container, 'clientWidth', { value: 1042 });
+  Object.defineProperty(container, 'clientHeight', { value: 414 });
+  const map = L.map(container, { center: [0, 0], zoom: 3, zoomAnimation: false, fadeAnimation: false });
+
+  try {
+    const detach = attachClusterPopupPane(map);
+    const home = map.getCenter();
+    const popup = L.popup({ pane: CLUSTER_POPUP_PANE, autoPan: false })
+      .setLatLng([0, 0])
+      .setContent('Cluster')
+      .openOn(map);
+
+    // A popup can be measured twice, as its list loads.
+    for (const amount of [90, 70]) {
+      map.fire('autopanstart');
+      map.panBy([0, amount], { animate: false });
+    }
+
+    if (action === 'drag') {
+      map.fire('dragstart');
+    }
+
+    if (action === 'zoom') {
+      map.zoomIn();
+    }
+
+    if (action === 'pan') {
+      map.panBy([30, 0], { animate: false });
+    }
+
+    if (action === 'detach') {
+      detach();
+    }
+
+    const beforeClose = map.getCenter();
+
+    if (action === 'pan') {
+      // A second layout after a deliberate pan can trigger another popup adjustment.
+      map.fire('autopanstart');
+      map.panBy([0, 40], { animate: false });
+    }
+
+    expect(beforeClose.equals(home)).toBe(false);
+    popup.close();
+    expect(map.getCenter().equals(action === 'close' ? home : beforeClose)).toBe(true);
+    detach();
+  } finally {
+    map.remove();
+  }
+});
