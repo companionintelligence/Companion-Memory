@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import { type ServiceContext, type UserServiceContext } from '@ci/common/context';
@@ -16,7 +16,11 @@ export class EmbeddingService {
     private readonly embeddingRepo: Repository<EmbeddingEntity>,
   ) {}
 
-  async upsert(context: UserServiceContext, data: UpsertEmbeddingDto): Promise<Embedding | null> {
+  async upsert(
+    context: UserServiceContext,
+    data: UpsertEmbeddingDto,
+    manager?: EntityManager,
+  ): Promise<Embedding | null> {
     // Single-statement upsert on the (entity_type, entity_id) unique key. Replaces
     // the previous SELECT-then-INSERT/UPDATE-then-SELECT run inside an explicit
     // transaction (3 statements + BEGIN/COMMIT) — a per-row cost that left >95% of
@@ -31,7 +35,7 @@ export class EmbeddingService {
       user_id: string;
       created_at: Date;
       updated_at: Date;
-    }> = await this.embeddingRepo.query(
+    }> = await (manager ?? this.embeddingRepo).query(
       `INSERT INTO ci_search.embeddings (id, entity_type, entity_id, embedding, user_id, source_hash)
        VALUES ($1, $2, $3, $4::vector, $5, $6)
        ON CONFLICT (entity_type, entity_id)

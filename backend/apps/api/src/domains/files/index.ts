@@ -139,3 +139,4 @@ export {
   type SavedSearchDeletedPayload,
 } from './events';
 export { FileVariant } from './types';
+export type { FileTextCoverage } from './services/fileTextCoverage';

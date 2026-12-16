@@ -772,12 +772,17 @@ export interface FindItemsFilter {
  * `ItemService.findPage`) and parses it back as the column's own type, so nothing rounds.
  */
 export interface ItemPosition {
+  /** Undefined for Newest, null for an unseen item in Recently seen. */
+  lastSeenAt?: string | null;
   createdAt: string;
   id: string;
 }
 
 /** Keyset cursor for {@link ItemService.findPage}: `(createdAt, id)` DESC. Pass both halves of an {@link ItemPosition}. */
 export interface ItemKeyset {
+  /** Sort by sightings first and resume tied or unseen items by creation time and ID. */
+  recentlySeen?: boolean;
+  afterLastSeenAt?: string | null;
   limit?: number;
   afterCreatedAt?: string | null;
   afterId?: string | null;
@@ -785,6 +790,8 @@ export interface ItemKeyset {
 
 /** One page of owned units, newest first. */
 export interface ItemPage {
+  /** Count of all matching items before the seek, when requested. */
+  matchingCount?: number;
   items: Item[];
   /** Where each of {@link items} sits, index for index: a client may resume from any row, not only the last. */
   positions: ItemPosition[];

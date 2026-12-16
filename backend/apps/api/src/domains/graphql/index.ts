@@ -47,6 +47,7 @@ import { EventContentsLoader } from './loaders/EventContentsLoader';
 import { EventLoader } from './loaders/EventLoader';
 import { EventMediaLoader } from './loaders/EventMediaLoader';
 import { FileItemsLoader } from './loaders/FileItemsLoader';
+import { FileTextCoverageLoader } from './loaders/FileTextCoverageLoader';
 import { ItemAcquisitionLoader, ReceiptLineItemsLoader } from './loaders/ItemAcquisitionLoader';
 import { ItemFileLoader } from './loaders/ItemFileLoader';
 import { ItemIdentifierLoader, ProductIdentifierLoader } from './loaders/ItemIdentifierLoader';
@@ -250,6 +251,7 @@ import { UserResolver } from './resolvers/UserResolver';
     PlaceVisitStatsLoader,
     PlaceResolver,
     PositionResolver,
+    FileTextCoverageLoader,
     PreviewLoader,
     PlaybackLoader,
     ProductIdentifierLoader,

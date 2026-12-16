@@ -8,7 +8,15 @@ function makeAck(): Acknowledgement {
 }
 
 function makeListener(chunks: Record<string, unknown>[], alreadyEmbeddedIds: string[] = []) {
-  const chunkService = { findByIds: jest.fn().mockResolvedValue(chunks) };
+  const manager = { query: jest.fn() };
+  const chunkService = {
+    findByIds: jest.fn().mockResolvedValue(chunks),
+    withCurrentChunk: jest.fn(async (_chunk: unknown, write: (tx: typeof manager) => Promise<void>) => {
+      await write(manager);
+
+      return true;
+    }),
+  };
   const embeddingGenerationService = {
     generateEmbeddings: jest
       .fn()
@@ -42,7 +50,7 @@ function makeListener(chunks: Record<string, unknown>[], alreadyEmbeddedIds: str
       }
     ).indexChunks(payload, ack);
 
-  return { call, chunkService, embeddingGenerationService, embeddingService, vectorService, logger };
+  return { call, chunkService, embeddingGenerationService, embeddingService, vectorService, logger, manager };
 }
 
 function chunk(overrides: Record<string, unknown> = {}) {
@@ -58,10 +66,11 @@ function chunk(overrides: Record<string, unknown> = {}) {
 
 describe('FileChunkSearchIndexListener.indexChunks', () => {
   it('looks up every chunk id from the payload and indexes each one, scoped to its own user', async () => {
-    const { call, chunkService, embeddingGenerationService, embeddingService, vectorService } = makeListener([
-      chunk({ id: 'c1', userId: 'user-1', content: 'First chunk of text.' }),
-      chunk({ id: 'c2', userId: 'user-2', content: 'Second chunk of text.' }),
-    ]);
+    const { call, chunkService, embeddingGenerationService, embeddingService, vectorService, manager } =
+      makeListener([
+        chunk({ id: 'c1', userId: 'user-1', content: 'First chunk of text.' }),
+        chunk({ id: 'c2', userId: 'user-2', content: 'Second chunk of text.' }),
+      ]);
     const ack = makeAck();
 
     await call({ fileId: 'file-1', userId: 'user-1', chunkIds: ['c1', 'c2'] } as never, ack);
@@ -77,18 +86,62 @@ describe('FileChunkSearchIndexListener.indexChunks', () => {
     expect(embeddingService.upsert).toHaveBeenCalledWith(
       { userId: 'user-1' },
       expect.objectContaining({ entityType: 'file-chunk', entityId: 'c1' }),
+      manager,
     );
     expect(embeddingService.upsert).toHaveBeenCalledWith(
       { userId: 'user-2' },
       expect.objectContaining({ entityType: 'file-chunk', entityId: 'c2' }),
+      manager,
     );
     expect(vectorService.upsert).toHaveBeenCalledTimes(2);
     expect(ack.done).toHaveBeenCalledTimes(1);
     expect(ack.fail).not.toHaveBeenCalled();
   });
 
+  it('discards a result superseded during generation without blocking a live chunk', async () => {
+    const stale = chunk({ id: 'old' });
+    const live = chunk({ id: 'live' });
+    const {
+      call,
+      chunkService,
+      embeddingGenerationService,
+      embeddingService,
+      vectorService,
+      logger,
+      manager,
+    } = makeListener([stale, live]);
+    const ack = makeAck();
+    embeddingGenerationService.generateEmbeddings.mockImplementationOnce(async () => {
+      expect(chunkService.withCurrentChunk).not.toHaveBeenCalled();
+      chunkService.withCurrentChunk.mockResolvedValueOnce(false);
+
+      return [[1], [2]];
+    });
+
+    await call({ fileId: 'file-1', userId: 'user-1', chunkIds: ['old', 'live'] }, ack);
+    expect(chunkService.withCurrentChunk).toHaveBeenNthCalledWith(1, stale, expect.any(Function));
+    expect(embeddingService.upsert).toHaveBeenCalledTimes(1);
+    expect(embeddingService.upsert).toHaveBeenCalledWith(
+      { userId: 'user-1' },
+      expect.objectContaining({ entityId: 'live', embedding: [2] }),
+      manager,
+    );
+    expect(vectorService.upsert).toHaveBeenCalledTimes(1);
+    expect(vectorService.upsert).toHaveBeenCalledWith(
+      { userId: 'user-1' },
+      expect.objectContaining({ entityId: 'live' }),
+      manager,
+    );
+    expect(logger.log).toHaveBeenCalledWith(
+      'Document chunks indexed',
+      expect.objectContaining({ indexed: 1 }),
+    );
+    expect(ack.done).toHaveBeenCalledTimes(1);
+    expect(ack.fail).not.toHaveBeenCalled();
+  });
+
   it('weights an available sectionTitle above the chunk content', async () => {
-    const { call, vectorService } = makeListener([
+    const { call, vectorService, manager } = makeListener([
       chunk({ sectionTitle: 'Introduction', content: 'The chunk body.' }),
     ]);
 
@@ -102,17 +155,21 @@ describe('FileChunkSearchIndexListener.indexChunks', () => {
           { text: 'The chunk body.', weight: 3 },
         ],
       }),
+      manager,
     );
   });
 
   it('omits the sectionTitle entry when the chunk has none', async () => {
-    const { call, vectorService } = makeListener([chunk({ sectionTitle: null, content: 'Body only.' })]);
+    const { call, vectorService, manager } = makeListener([
+      chunk({ sectionTitle: null, content: 'Body only.' }),
+    ]);
 
     await call({ fileId: 'file-1', chunkIds: ['chunk-1'] } as never, makeAck());
 
     expect(vectorService.upsert).toHaveBeenCalledWith(
       { userId: 'user-1' },
       expect.objectContaining({ searchableText: [{ text: 'Body only.', weight: 3 }] }),
+      manager,
     );
   });
 
@@ -235,6 +292,7 @@ describe('FileChunkSearchIndexListener.indexChunks', () => {
     expect(embeddingService.upsert).not.toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ entityId: 'c1' }),
+      expect.anything(),
     );
     expect(vectorService.upsert).toHaveBeenCalledTimes(3);
     expect(ack.done).toHaveBeenCalledTimes(1);

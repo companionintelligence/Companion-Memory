@@ -604,34 +604,65 @@ export class ItemService {
       qb.andWhere('item.acquired_at <= :acquiredTo', { acquiredTo: filter.acquiredTo });
     }
 
-    // Composite seek past (createdAt, id). Both halves are required: created_at
-    // alone drops every row that shares a timestamp with the cursor, which on a
-    // bulk import is most of the page.
+    // The default Things view sorts by sightings. Do not lose items with
+    // no sightings or round either cursor component to JS milliseconds.
+    const recent = keyset.recentlySeen === true;
+    const matchingCount = recent ? await qb.clone().getCount() : undefined;
+
+    if (recent) {
+      qb.addSelect(
+        `to_char(item.last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        'position_last_seen_at',
+      )
+        .orderBy('item.last_seen_at', 'DESC', 'NULLS LAST')
+        .addOrderBy('item.created_at', 'DESC')
+        .addOrderBy('item.object_id', 'DESC');
+    }
+
+    // Both creation time and ID are required even when every sighting
+    // shares the same instant, as on a bulk import.
     if (keyset.afterCreatedAt != null && keyset.afterId != null) {
-      qb.andWhere('(item.created_at, item.object_id) < (:afterCreatedAt, :afterId)', {
-        afterCreatedAt: keyset.afterCreatedAt,
-        afterId: keyset.afterId,
-      });
+      const seek = '(item.created_at, item.object_id) < (:afterCreatedAt, :afterId)';
+      const params = { afterCreatedAt: keyset.afterCreatedAt, afterId: keyset.afterId };
+
+      if (!recent) {
+        qb.andWhere(seek, params);
+      } else if (keyset.afterLastSeenAt == null) {
+        qb.andWhere(`(item.last_seen_at IS NULL AND ${seek})`, params);
+      } else {
+        qb.andWhere(
+          `(item.last_seen_at IS NULL OR
+             (item.last_seen_at, item.created_at, item.object_id) < (:afterSeen, :afterCreatedAt, :afterId))`,
+          { ...params, afterSeen: keyset.afterLastSeenAt },
+        );
+      }
     }
 
     const { entities: rows, raw } = await qb.getRawAndEntities<{
       position_id: string;
       position_created_at: string | null;
+      position_last_seen_at?: string | null;
     }>();
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
-    const exactCreatedAt = new Map(raw.map((row) => [row.position_id, row.position_created_at]));
+    const exactPosition = new Map(raw.map((row) => [row.position_id, row]));
     const positions: ItemPosition[] = page.map((row) => {
-      const createdAt = exactCreatedAt.get(row.id);
+      const rawPosition = exactPosition.get(row.id);
+      const createdAt = rawPosition?.position_created_at;
 
       if (createdAt == null) {
         throw new Error(`Item ${row.id} has no created_at, so it has no place in the things list`);
       }
 
-      return { createdAt, id: row.id };
+      return {
+        createdAt,
+        id: row.id,
+        ...(recent ? { lastSeenAt: rawPosition?.position_last_seen_at ?? null } : {}),
+      };
     });
 
     return {
+      ...(matchingCount != null ? { matchingCount } : {}),
       items: await this.composeMany(page),
       positions,
       hasMore,

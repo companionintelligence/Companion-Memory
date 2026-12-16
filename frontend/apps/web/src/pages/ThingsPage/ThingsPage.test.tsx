@@ -112,11 +112,12 @@ const makeThing = (id: string, name: string) => ({
 const makeThingsResult = (
   nodes: ReturnType<typeof makeThing>[],
   totalCount = nodes.length,
-  pageInfoOverrides: { hasNextPage?: boolean; endCursor?: string | null } = {},
+  pageInfoOverrides: { hasNextPage?: boolean; endCursor?: string | null; matchingCount?: number } = {},
 ) => ({
   items: {
     __typename: 'ItemConnection' as const,
     totalCount,
+    matchingCount: pageInfoOverrides.matchingCount ?? null,
     pageInfo: {
       __typename: 'PageInfo' as const,
       hasNextPage: pageInfoOverrides.hasNextPage ?? false,
@@ -220,6 +221,28 @@ const duplicatesMock = (result: GetItemDuplicatesQuery, maxUsageCount = 3) =>
   mockQuery(GET_ITEM_DUPLICATES, { limit: 20, offset: 0 }, result, { maxUsageCount });
 
 describe('ThingsPage', () => {
+  it('shows an exact default count only when the server counted beyond the search window', async () => {
+    renderWithProviders(<ThingsPage />, {
+      route: '/memory/things',
+      mocks: [
+        mockQuery(
+          GET_THINGS,
+          BASE_VARIABLES,
+          makeThingsResult([makeThing(THING_A, 'Drill')], 2006, {
+            matchingCount: 2006,
+            hasNextPage: true,
+            endCursor: THING_A,
+          }),
+        ),
+        duplicatesMock(NO_DUPLICATES),
+      ],
+    });
+
+    expect(await screen.findByText('1 thing shown')).toBeVisible();
+    expect(screen.getByText(`1 of ${(2006).toLocaleString()} loaded`)).toBeVisible();
+    expect(screen.queryByText(/Only recent things/)).toBeNull();
+  });
+
   it('counts displayed things without mistaking the 2,000-row search window for a library total', async () => {
     renderWithProviders(<ThingsPage />, {
       route: '/memory/things',

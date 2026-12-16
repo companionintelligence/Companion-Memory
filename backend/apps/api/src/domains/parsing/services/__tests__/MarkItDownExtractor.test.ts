@@ -64,6 +64,30 @@ describe('MarkItDownExtractor', () => {
     await expect(extractor().parse(request)).rejects.toBeInstanceOf(UnparseableDocumentError);
   });
 
+  it.each([
+    [422, 'memory_limit', 'memory_limit'],
+    [422, 'encoding', 'encoding'],
+    [422, 'encrypted', 'encrypted'],
+    [422, 'file name from upstream', 'conversion_failed'],
+    [422, 'no_text', 'conversion_failed'],
+    [413, 'archive_limit', 'archive_limit'],
+    [415, 'memory_limit', 'unsupported_type'],
+    [504, null, 'timeout'],
+    [503, 'memory_limit', 'service_error'],
+  ] as const)('keeps only an allowed reason for %i and %s', async (status, header, reason) => {
+    global.fetch = jest.fn(
+      async () =>
+        new Response('private words in a document', {
+          status,
+          headers: header ? { 'X-Parser-Reason': header } : {},
+        }),
+    ) as unknown as typeof fetch;
+
+    await expect(extractor().parse(request)).rejects.toThrow(
+      new Error(`Parser service returned ${status} (${reason})`),
+    );
+  });
+
   it.each([500, 502, 503])('leaves a %i retryable', async (status) => {
     global.fetch = jest.fn(async () => new Response('down', { status })) as unknown as typeof fetch;
 

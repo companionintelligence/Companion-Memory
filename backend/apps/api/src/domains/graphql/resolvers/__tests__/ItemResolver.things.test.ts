@@ -417,3 +417,50 @@ describe('object-identity global ids', () => {
     );
   });
 });
+
+describe('Recently seen on the Things page', () => {
+  it('uses one database page per request and resumes from its last unseen item', async () => {
+    const item = makeItem();
+    const { resolver, itemService } = build({
+      itemService: {
+        findPage: jest.fn(async () => ({
+          items: [item],
+          positions: [{ createdAt: CREATED_AT_EXACT, lastSeenAt: null, id: ITEM_A }],
+          hasMore: true,
+          matchingCount: 2006,
+          nextCursor: null,
+        })),
+      },
+    });
+    const get = (after?: string) =>
+      resolver.items(
+        context,
+        { first: 1, after },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ItemSortOrder.RECENTLY_SEEN,
+      );
+    const connection = await get();
+
+    expect(connection.matchingCount).toBe(2006);
+    expect(connection.totalCount).toBe(2006);
+    expect(connection.pageInfo.hasNextPage).toBe(true);
+    await get(connection.pageInfo.endCursor ?? undefined);
+    expect(itemService.findPage).toHaveBeenCalledTimes(2);
+    expect(itemService.findPage).toHaveBeenLastCalledWith(
+      { userId: 'user-1' },
+      {},
+      {
+        limit: 1,
+        recentlySeen: true,
+        afterLastSeenAt: null,
+        afterCreatedAt: CREATED_AT_EXACT,
+        afterId: ITEM_A,
+      },
+    );
+  });
+});
