@@ -107,7 +107,7 @@ export class FileDocumentParseListener {
         contentType: file.contentType,
       });
 
-      await this.updateParseStatus(file.id, context.userId, ParseStatus.SKIPPED);
+      await this.updateParseStatus(file, ParseStatus.SKIPPED);
 
       return;
     }
@@ -117,7 +117,7 @@ export class FileDocumentParseListener {
         fileId: file.id,
       });
 
-      await this.updateParseStatus(file.id, context.userId, ParseStatus.SKIPPED);
+      await this.updateParseStatus(file, ParseStatus.SKIPPED);
 
       return;
     }
@@ -131,12 +131,12 @@ export class FileDocumentParseListener {
       const parseError = `File is ${size} bytes; the parser reads at most ${MAX_PARSE_BYTES}`;
 
       this.logger.log('File too large to parse, skipping', { fileId: file.id, bytes: size });
-      await this.updateParseStatus(file.id, context.userId, ParseStatus.FAILED, parseError);
+      await this.updateParseStatus(file, ParseStatus.FAILED, parseError);
 
       return;
     }
 
-    if (!(await this.updateParseStatus(file.id, context.userId, ParseStatus.PROCESSING))) {
+    if (!(await this.updateParseStatus(file, ParseStatus.PROCESSING))) {
       return;
     }
 
@@ -170,9 +170,13 @@ export class FileDocumentParseListener {
         parserVersion: databaseText(parsed.parser.version),
         chunkerVersion: chunkDtos[0]?.chunkerVersion ?? null,
       };
-      const chunks = await this.chunkService.replaceForFile(file.userId, file.id, chunkDtos, metadata);
+      const { bucket, key, hash, size: storedSize } = file;
+      const chunks = await this.chunkService.replaceForFile(file.userId, file.id, chunkDtos, {
+        ...metadata,
+        source: { bucket, key, hash, size: storedSize },
+      });
       if (chunks == null) {
-        // Another worker completed while this one was extracting text.
+        // A sibling completed or the stored source changed during extraction.
         return;
       }
 
@@ -190,7 +194,7 @@ export class FileDocumentParseListener {
         error: message,
       });
 
-      await this.updateParseStatus(file.id, context.userId, ParseStatus.FAILED, message);
+      await this.updateParseStatus(file, ParseStatus.FAILED, message);
 
       // The parser refused this file (too large, an archive bomb, out of time
       // or memory). Retrying would send the same bytes back for the same
@@ -299,8 +303,7 @@ export class FileDocumentParseListener {
   }
 
   private async updateParseStatus(
-    fileId: string,
-    userId: string,
+    file: File,
     status: ParseStatus.PROCESSING | ParseStatus.SKIPPED | ParseStatus.FAILED,
     parseError?: string,
   ): Promise<boolean> {
@@ -309,8 +312,18 @@ export class FileDocumentParseListener {
          SET parse_status = $1, parse_error = $2,
              parsed_at = NULL, parser_name = NULL, parser_version = NULL, chunker_version = NULL
        WHERE id = $3 AND user_id = $4 AND deleted_at IS NULL
-         AND parse_status IS DISTINCT FROM 'completed'`,
-      [status, parseError == null ? null : databaseText(parseError), fileId, userId],
+         AND parse_status IS DISTINCT FROM 'completed'
+         AND (bucket, key, hash, size) IS NOT DISTINCT FROM ($5::text, $6::uuid, $7::text, $8::bigint)`,
+      [
+        status,
+        parseError == null ? null : databaseText(parseError),
+        file.id,
+        file.userId,
+        file.bucket,
+        file.key,
+        file.hash,
+        file.size,
+      ],
     );
 
     return affected === 1;

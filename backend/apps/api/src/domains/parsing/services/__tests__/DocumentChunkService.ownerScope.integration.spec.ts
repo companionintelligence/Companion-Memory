@@ -10,6 +10,7 @@ import { acquireSchemaWriteLock, type SchemaLock } from '../../../__tests__/supp
 import { FileChunkEntity } from '../../entities/FileChunkEntity';
 import { FileDocumentParseListener } from '../../listeners/FileDocumentParseListener';
 import { DocumentChunkService } from '../DocumentChunkService';
+import { UnparseableDocumentError } from '../DocumentExtractor';
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
@@ -265,6 +266,8 @@ describeWithDb(`DocumentChunkService owner scope (${availability.target})`, () =
       chunkerVersion: '1',
     };
 
+    const attempt = { ...version, source: { bucket: null, key: null, hash: null, size: null } };
+
     const start = async () => {
       await query("UPDATE ci.files SET parse_status = 'processing' WHERE id = $1", [ownerFileId]);
 
@@ -273,7 +276,8 @@ describeWithDb(`DocumentChunkService owner scope (${availability.target})`, () =
 
     const current = async () => {
       const [row] = await query(
-        `SELECT id, user_id AS "userId", parse_status AS "parseStatus", parse_error AS "parseError",
+        `SELECT id, user_id AS "userId", bucket, key, hash, size, content_type AS "contentType", filename,
+                parse_status AS "parseStatus", parse_error AS "parseError",
                 parsed_at AS "parsedAt", parser_name AS "parserName",
                 parser_version AS "parserVersion", chunker_version AS "chunkerVersion"
            FROM ci.files WHERE id = $1`,
@@ -297,9 +301,105 @@ describeWithDb(`DocumentChunkService owner scope (${availability.target})`, () =
       return listener.parseDocument({ userId: ownerId, fileId: ownerFileId, thingCapture: false });
     };
 
+    const upload = async (send: jest.Mock, parse: () => Promise<void>) => {
+      const original = await service.findByIds({ userId: ownerId }, ownerChunks);
+      const listener = new FileDocumentParseListener(
+        repository,
+        { findById: current, getFileContent: async () => new Uint8Array([1, 2]) } as never,
+        {
+          canParse: () => true,
+          parse: async () => {
+            await parse();
+
+            return { parser: { name: 'spec', version: '1' }, warnings: [] };
+          },
+        } as never,
+        { chunkDocument: () => original } as never,
+        service,
+        { send } as never,
+        logger as never,
+      );
+
+      await listener.parseDocument({ userId: ownerId, fileId: ownerFileId, thingCapture: false });
+    };
+
+    const stored = async () =>
+      query(
+        "UPDATE ci.files SET bucket = 'files', key = gen_random_uuid(), hash = 'original', size = 2 WHERE id = $1",
+        [ownerFileId],
+      );
+
+    it.each([true, false])(
+      'keeps the first success when a duplicate fails (failure first: %s)',
+      async (failureFirst) => {
+        await stored();
+        const send = jest.fn().mockResolvedValue(['accepted']);
+        const refuse = async () => {
+          throw new UnparseableDocumentError('parser timed out');
+        };
+
+        const succeed = jest.fn().mockResolvedValue(undefined);
+
+        // Pause one parse inside the extractor while another delivery finishes.
+        await upload(send, async () => {
+          await upload(send, failureFirst ? refuse : succeed);
+          expect((await current()).parseStatus).toBe(failureFirst ? 'failed' : 'completed');
+          if (!failureFirst) {
+            await refuse();
+          }
+        });
+        expect(await current()).toMatchObject({ parseStatus: 'completed', parseError: null });
+        const ids = (await service.findByFileId({ userId: ownerId }, ownerFileId)).map((row) => row.id);
+        expect(ids).toHaveLength(2);
+        expect(ids).not.toEqual(ownerChunks);
+        expect(send).toHaveBeenCalledWith('document.parsed', {
+          fileId: ownerFileId,
+          userId: ownerId,
+          chunkIds: ids,
+        });
+
+        const replay = jest.fn();
+        await upload(send, replay);
+        expect(replay).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(['processing', 'failed'])(
+      'rejects stale completions if the source changed while %s',
+      async (status) => {
+        await stored();
+        const send = jest.fn();
+        await upload(send, async () => {
+          await query("UPDATE ci.files SET hash = 'replacement', parse_status = $2 WHERE id = $1", [
+            ownerFileId,
+            status,
+          ]);
+        });
+        expect(await current()).toMatchObject({ parseStatus: status, parsedAt: null, hash: 'replacement' });
+        expect((await service.findByFileId({ userId: ownerId }, ownerFileId)).map((row) => row.id)).toEqual(
+          ownerChunks,
+        );
+        expect(send).not.toHaveBeenCalled();
+      },
+    );
+
+    it('cannot mark a replacement object failed under the same file id', async () => {
+      await stored();
+      const send = jest.fn();
+      await upload(send, async () => {
+        await query('UPDATE ci.files SET key = gen_random_uuid(), parse_status = NULL WHERE id = $1', [
+          ownerFileId,
+        ]);
+        throw new UnparseableDocumentError('old object refused');
+      });
+      expect(await current()).toMatchObject({ parseStatus: null, parseError: null, parsedAt: null });
+      expect(send).not.toHaveBeenCalled();
+    });
+
     it('preserves the winning ids on a late completion and retries only the exact outstanding version', async () => {
       const original = await start();
-      const saved = await service.replaceForFile(ownerId, ownerFileId, original, version);
+      const saved = await service.replaceForFile(ownerId, ownerFileId, original, attempt);
       const ids = saved?.map((chunk) => chunk.id);
       expect(ids).toHaveLength(2);
       expect(await current()).toMatchObject({
@@ -307,7 +407,7 @@ describeWithDb(`DocumentChunkService owner scope (${availability.target})`, () =
         parseStatus: 'completed',
         parseError: 'index_queue_pending',
       });
-      expect(await service.replaceForFile(ownerId, ownerFileId, [], version)).toBeNull();
+      expect(await service.replaceForFile(ownerId, ownerFileId, [], attempt)).toBeNull();
       expect(await service.pendingIndexIds(ownerId, ownerFileId, version)).toEqual(ids);
       expect(await service.pendingIndexIds(strangerId, ownerFileId, version)).toEqual([]);
       expect(await service.pendingIndexIds(ownerId, strangerFileId, version)).toEqual([]);
@@ -335,7 +435,7 @@ describeWithDb(`DocumentChunkService owner scope (${availability.target})`, () =
         chunkIds: ids,
       });
       expect(await service.pendingIndexIds(ownerId, ownerFileId, version)).toEqual([]);
-      expect(await service.replaceForFile(ownerId, ownerFileId, [], version)).toBeNull();
+      expect(await service.replaceForFile(ownerId, ownerFileId, [], attempt)).toBeNull();
       expect((await service.findByFileId({ userId: ownerId }, ownerFileId)).map((row) => row.id)).toEqual(
         ids,
       );
@@ -344,14 +444,14 @@ describeWithDb(`DocumentChunkService owner scope (${availability.target})`, () =
     it('rolls completion back with a failed chunk insert and commits an empty extraction without a pending job', async () => {
       const [chunk] = await start();
       await expect(
-        service.replaceForFile(ownerId, ownerFileId, [{ ...chunk, content: 'bad\u0000text' }], version),
+        service.replaceForFile(ownerId, ownerFileId, [{ ...chunk, content: 'bad\u0000text' }], attempt),
       ).rejects.toThrow();
       expect(await current()).toMatchObject({ parseStatus: 'processing', parseError: null, parsedAt: null });
       expect((await service.findByFileId({ userId: ownerId }, ownerFileId)).map((row) => row.id)).toEqual(
         ownerChunks,
       );
 
-      await service.replaceForFile(ownerId, ownerFileId, [], { ...version, chunkerVersion: null });
+      await service.replaceForFile(ownerId, ownerFileId, [], { ...attempt, chunkerVersion: null });
       expect(await current()).toMatchObject({
         parseStatus: 'completed',
         parseError: null,
@@ -362,7 +462,7 @@ describeWithDb(`DocumentChunkService owner scope (${availability.target})`, () =
 
     it('does not clear a handoff if ids change during dispatch, or publish a mix of versions', async () => {
       const original = await start();
-      const saved = await service.replaceForFile(ownerId, ownerFileId, original, version);
+      const saved = await service.replaceForFile(ownerId, ownerFileId, original, attempt);
       const send = jest.fn(async () => {
         await query('UPDATE ci.file_chunks SET id = gen_random_uuid() WHERE id = $1', [saved?.[0].id]);
 

@@ -6,6 +6,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { type ServiceContext, SYSTEM_USER } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { keysetSeek } from '@ci/common/persistence';
+import type { File } from '@ci/domains/files';
 import { type EntityIdentifier, type IndexableEntity } from '@ci/domains/search-next';
 
 import { FileChunkEntity, type FileChunk } from '../entities/FileChunkEntity';
@@ -13,6 +14,8 @@ import { type CreateChunkDto, ParseStatus } from '../types';
 
 export const INDEX_PENDING = 'index_queue_pending';
 export const INDEX_FAILED = 'index_queue_failed';
+
+type ParseSource = Pick<File, 'bucket' | 'key' | 'hash' | 'size'>;
 
 export interface ParseCompletion {
   parsedAt: Date;
@@ -55,23 +58,26 @@ export class DocumentChunkService {
     userId: string,
     fileId: string,
     chunks: CreateChunkDto[],
-    completion: ParseCompletion,
+    completion: ParseCompletion & { source: ParseSource },
   ): Promise<FileChunk[] | null>;
 
   async replaceForFile(
     userId: string,
     fileId: string,
     chunks: CreateChunkDto[],
-    completion?: ParseCompletion,
+    completion?: ParseCompletion & { source: ParseSource },
   ): Promise<FileChunk[] | null> {
     if (!userId || !fileId || chunks.some((chunk) => chunk.userId !== userId || chunk.fileId !== fileId)) {
       throw new Error('Parsed chunks do not belong to this file');
     }
 
     return this.chunkRepository.manager.transaction(async (manager) => {
-      const owned = await manager.query<Array<{ parse_status: string | null }>>(
-        'SELECT parse_status FROM ci.files WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE',
-        [fileId, userId],
+      const source = completion?.source;
+      const owned = await manager.query<Array<{ parse_status: string | null; same_source: boolean }>>(
+        `SELECT parse_status,
+                (bucket, key, hash, size) IS NOT DISTINCT FROM ($3::text, $4::uuid, $5::text, $6::bigint) AS same_source
+           FROM ci.files WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+        [fileId, userId, source?.bucket, source?.key, source?.hash, source?.size],
       );
 
       if (!owned.length) {
@@ -79,10 +85,11 @@ export class DocumentChunkService {
       }
 
       if (completion) {
-        // Duplicate upload jobs can parse the same bytes concurrently. The
-        // first completion owns this version. A late worker must leave both
-        // its ids and its queue marker alone, even after successful dispatch.
-        if (owned[0].parse_status !== ParseStatus.PROCESSING) {
+        // Duplicate jobs can finish in either order. A sibling's failure
+        // must not discard a valid extraction of the same stored bytes.
+        // A completed parse, an explicit reset or a new object always wins.
+        const { parse_status: status, same_source: sameSource } = owned[0];
+        if (!source || !sameSource || (status !== ParseStatus.PROCESSING && status !== ParseStatus.FAILED)) {
           return null;
         }
 

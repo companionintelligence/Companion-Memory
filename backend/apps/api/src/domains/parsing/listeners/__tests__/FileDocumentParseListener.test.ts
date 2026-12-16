@@ -33,6 +33,8 @@ function makeListener(fileOverrides: Record<string, unknown> = {}) {
     userId: 'user-1',
     bucket: 'files',
     key: 'user-1/file-1',
+    hash: 'source-hash',
+    size: '3',
     contentType: 'application/pdf',
     filename: 'doc.pdf',
     parseStatus: null as string | null,
@@ -138,6 +140,7 @@ describe('FileDocumentParseListener', () => {
     await call({ userId: 'user-1', fileId: 'file-1', thingCapture: false }, ack);
 
     expect(chunkService.replaceForFile).toHaveBeenCalledWith('user-1', 'file-1', expect.any(Array), {
+      source: { bucket: 'files', key: 'user-1/file-1', hash: 'source-hash', size: '3' },
       parsedAt: expect.any(Date),
       parserName: 'markitdown',
       parserVersion: '1.0.0',
@@ -149,7 +152,14 @@ describe('FileDocumentParseListener', () => {
       expect.objectContaining({ fileId: 'file-1', userId: 'user-1', chunkIds: ['chunk-1'] }),
     );
 
-    expect(queryCalls[0].slice(-2)).toEqual(['file-1', 'user-1']);
+    expect(queryCalls[0].slice(2)).toEqual([
+      'file-1',
+      'user-1',
+      'files',
+      'user-1/file-1',
+      'source-hash',
+      '3',
+    ]);
     expect(queryCalls[1].slice(0, 2)).toEqual([ParseStatus.COMPLETED, null]);
     expect(queryCalls[1].slice(-3)).toEqual(['file-1', 'user-1', ['chunk-1']]);
 
