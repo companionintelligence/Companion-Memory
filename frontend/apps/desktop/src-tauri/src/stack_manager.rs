@@ -3128,9 +3128,10 @@ mod tests {
         lines.sort_unstable();
 
         let data = "/mnt/c/Users/me/AppData/Roaming/computer.ci.app.server";
-        let inbox = r"C:\Users\me\AppData\Roaming\computer.ci.app.server\import-work".to_string()
-            + std::path::MAIN_SEPARATOR_STR
-            + "inbox";
+        // The inbox keeps the platform's own separators, so on Linux and macOS
+        // the parts joined onto the made-up Windows folder are joined with `/`.
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let inbox = format!(r"C:\Users\me\AppData\Roaming\computer.ci.app.server{sep}import-work{sep}inbox");
         assert_eq!(
             lines,
             [
