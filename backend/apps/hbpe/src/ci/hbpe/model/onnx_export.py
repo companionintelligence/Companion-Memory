@@ -30,6 +30,9 @@ from ci.hbpe.model.calibration import _build_full_batch
 from ci.hbpe.model.checkpoints import (
     HMT_FP32_ONNX,
     HMT_INT8_ONNX,
+    L1_VOCAB,
+    adapter_identity,
+    bundle_vocab,
     publish_graphs,
     user_ckpt_dir,
     write_architecture_stamp,
@@ -225,7 +228,8 @@ def export_and_quantize(
     and onnx_export_report.json to {models_dir}/hmt/.
     """
     l0_vocab = build_l0_vocab()
-    l1_vocab = build_l1_vocab(user_id)
+    ckpt_dir = user_ckpt_dir(user_id)
+    l1_vocab = bundle_vocab(ckpt_dir) or build_l1_vocab(user_id)
     cal_batches = _build_ort_batches(val_ds, l0_vocab, l1_vocab)
     test_batches = _build_ort_batches(test_ds, l0_vocab, l1_vocab)
     if not cal_batches or not test_batches:
@@ -234,7 +238,7 @@ def export_and_quantize(
         )
 
     # Neither a partial graph nor a stale passing report may expose a bad INT8.
-    ckpt_dir = user_ckpt_dir(user_id, create=True)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=ckpt_dir, prefix=".export-") as tmp:
         staging = Path(tmp)
         report = _export_candidate(
@@ -264,7 +268,14 @@ def _export_candidate(
     model, _temp = _load_calibrated(user_id, l0_vocab, l1_vocab, "cpu")
     adapter_path = ckpt_dir / f"lora_{user_id}.pt"
     if adapter_path.exists():
-        load_adapter(model, adapter_path)
+        managed = (ckpt_dir / L1_VOCAB).exists()
+        load_adapter(
+            model,
+            adapter_path,
+            strict=managed,
+            expect=adapter_identity(ckpt_dir, l1_vocab),
+            require_metadata=managed,
+        )
         merge_adapter(model)
         log.info("Merged LoRA adapter into backbone for export")
 

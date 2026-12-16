@@ -23,7 +23,12 @@ import math
 import torch
 import torch.nn.functional as F
 
-from ci.hbpe.model.checkpoints import HMT_CALIBRATED, HMT_CKPT, user_ckpt_dir
+from ci.hbpe.model.checkpoints import (
+    HMT_CALIBRATED,
+    HMT_CKPT,
+    bundle_vocab,
+    user_ckpt_dir,
+)
 from ci.hbpe.model.dataset import (
     InsufficientTrainingData,
     TokenStreamDataset,
@@ -81,7 +86,7 @@ def calibrate(
             )
 
     l0_vocab = build_l0_vocab()
-    l1_vocab = build_l1_vocab(user_id)
+    l1_vocab = bundle_vocab(ckpt_dir) or build_l1_vocab(user_id)
 
     model = _load_hmt(src_ckpt, l0_vocab, l1_vocab, device)
 

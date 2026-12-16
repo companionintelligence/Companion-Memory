@@ -189,21 +189,26 @@ async def test_failed_steps_block_only_their_dependents(
         # Both real workers use to_thread. Only their writes should be staged.
         source = await asyncio.to_thread(checkpoints.user_ckpt_dir, user_id)
         assert source != live
-        for name in [
-            checkpoints.HMT_CKPT,
-            checkpoints.L0_MAE_CKPT,
-            checkpoints.ARCH_STAMP,
-        ]:
-            (source / name).write_bytes(b"candidate")
+        checkpoints.write_architecture_stamp(user_id)
+        checkpoints.save_candidate_vocab(source, VOCAB)
+        (source / checkpoints.L0_MAE_CKPT).write_bytes(b"candidate")
+        torch.save(
+            {
+                "architecture": checkpoints.architecture_fingerprint(),
+                "l1_vocab_fingerprint": checkpoints.l1_vocab_fingerprint(VOCAB),
+                "l1_vocab_size": len(VOCAB),
+            },
+            source / checkpoints.HMT_CKPT,
+        )
         return {"hmt_checkpoint": str(source / checkpoints.HMT_CKPT)}
 
     async def export_step(user_id):
         source = await asyncio.to_thread(checkpoints.user_ckpt_dir, user_id)
-        assert (source / checkpoints.HMT_CKPT).read_bytes() == b"candidate"
+        ckpt = torch.load(source / checkpoints.HMT_CKPT, weights_only=True)
+        torch.save({**ckpt, "temperature": 1.0}, source / checkpoints.HMT_CALIBRATED)
+        (source / "calibration_report.json").write_text('{"temperature": 1.0}')
         assert (live / checkpoints.HMT_CKPT).read_bytes() == b"previous"
         for name in [
-            checkpoints.HMT_CALIBRATED,
-            "calibration_report.json",
             checkpoints.HMT_INT8_ONNX,
             checkpoints.HMT_FP32_ONNX,
         ]:
@@ -228,18 +233,21 @@ async def test_failed_steps_block_only_their_dependents(
             failed.side_effect = RuntimeError("failure")
 
     result = await pipeline(user)
-    assert checkpoints.user_ckpt_dir(user) == live
+    active = checkpoints.user_ckpt_dir(user)
     assert not list(live.glob(".candidate-*"))
     for name in (checkpoints.HMT_CKPT, checkpoints.ARCH_STAMP):
-        assert (live / name).read_bytes() == (b"previous" if fail else b"candidate")
+        assert (live / name).read_bytes() == b"previous"
     if not fail:
+        assert active != live
+        assert checkpoints.architecture_matches(user)
         assert result["steps"]["train"]["result"]["hmt_checkpoint"] == str(
-            live / checkpoints.HMT_CKPT
+            active / checkpoints.HMT_CKPT
         )
         assert not checkpoints.int8_is_servable(user)
-        report = json.loads((live / checkpoints.ONNX_EXPORT_REPORT).read_text())
-        assert report["fp32_path"] == str(live / checkpoints.HMT_FP32_ONNX)
+        report = json.loads((active / checkpoints.ONNX_EXPORT_REPORT).read_text())
+        assert report["fp32_path"] == str(active / checkpoints.HMT_FP32_ONNX)
     else:
+        assert active == live
         assert not (live / checkpoints.HMT_FP32_ONNX).exists()
     train.assert_awaited_once()
     assert export.await_count == int(fail != "train")

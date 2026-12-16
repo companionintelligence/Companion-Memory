@@ -28,9 +28,9 @@ from ci.hbpe.model.checkpoints import (
     HMT_CALIBRATED,
     HMT_FP32_ONNX,
     HMT_INT8_ONNX,
+    checkpoint_snapshot,
     int8_is_servable,
     model_exists,
-    user_ckpt_dir,
 )
 from ci.hbpe.pipeline.forecast_receipts import KNOWN_POLICIES, supports_receipts
 
@@ -239,12 +239,12 @@ def _model_version(user_id: str | None = None) -> str:
     """
     if not user_id:
         return "unknown"
-    ckpt_dir = user_ckpt_dir(user_id)
-    names = (HMT_INT8_ONNX, HMT_FP32_ONNX, HMT_CALIBRATED)
-    for name in names:
-        if name == HMT_INT8_ONNX and not int8_is_servable(user_id):
-            continue
-        p = ckpt_dir / name
-        if p.exists():
-            return f"{name}@{int(p.stat().st_mtime)}"
+    with checkpoint_snapshot(user_id) as ckpt_dir:
+        names = (HMT_INT8_ONNX, HMT_FP32_ONNX, HMT_CALIBRATED)
+        for name in names:
+            if name == HMT_INT8_ONNX and not int8_is_servable(user_id):
+                continue
+            p = ckpt_dir / name
+            if p.exists():
+                return f"{name}@{int(p.stat().st_mtime)}"
     return "unknown"

@@ -31,6 +31,7 @@ from ci.hbpe.model.checkpoints import (
     L0_MAE_CKPT,
     architecture_fingerprint,
     l1_vocab_fingerprint,
+    save_candidate_vocab,
     user_ckpt_dir,
     write_architecture_stamp,
 )
@@ -431,6 +432,7 @@ def train_hmt_joint(
             "(every epoch loss was non-finite or no epoch improved)"
         )
     atomic_torch_save(best_checkpoint, ckpt_path)
+    save_candidate_vocab(ckpt_dir, l1_vocab)
     write_architecture_stamp(user_id)
     log.info(
         "HMT joint fine-tuning complete. Best val=%.4f  ckpt=%s", best_val, ckpt_path
