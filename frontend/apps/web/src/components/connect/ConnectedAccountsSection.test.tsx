@@ -103,6 +103,26 @@ describe('account coverage', () => {
     expect(screen.queryByText('Messages')).toBeNull();
   });
 
+  it('flags an import failure on a syncing account without counting runs as records', async () => {
+    mock.accounts = [account('work', 'work@example.org')];
+    mock.fetch.mockResolvedValueOnce({
+      accounts: [
+        {
+          ...stats,
+          failedEndpoints: [],
+          imports: { total: 4, completed: 3, partial: 0, failed: 1, cancelled: 0 },
+        },
+      ],
+    });
+    show();
+    const row = (
+      await screen.findByRole('button', { name: /Records for Google work@example.org, 1,301/ })
+    ).closest('li')!;
+    expect(row).toHaveTextContent('Syncing');
+    expect(row).toHaveTextContent('1 failed import');
+    expect(row).not.toHaveTextContent('Separate imports');
+  });
+
   it('does not report zero for an unavailable API and refreshes both sources', async () => {
     mock.fetch.mockRejectedValueOnce(new Error('private connection error'));
     show();

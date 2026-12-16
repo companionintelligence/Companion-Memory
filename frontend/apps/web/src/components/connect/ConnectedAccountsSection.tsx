@@ -118,6 +118,8 @@ function rawId(type: 'provider' | 'connection', id: string) {
 function AccountStatus({ account, coverage }: { account: Connection; coverage?: AccountCoverage }) {
   const failed = coverage?.failedEndpoints ?? [];
   const warning = account.needsReauth || failed.length > 0;
+  const failedImports = coverage?.imports?.failed ?? 0;
+  const partialImports = coverage?.imports?.partial ?? 0;
   const status = account.needsReauth
     ? 'Reconnect'
     : failed.length
@@ -166,6 +168,17 @@ function AccountStatus({ account, coverage }: { account: Connection; coverage?: 
           <span className="sr-only">Last successful sync </span>
           {date.format(new Date(coverage.lastSyncedAt))}
         </time>
+      )}
+      {(failedImports > 0 || partialImports > 0) && (
+        <span className="block basis-full text-amber-800 dark:text-amber-300">
+          {[
+            failedImports && count.format(failedImports) + ' failed',
+            partialImports && count.format(partialImports) + ' partial',
+          ]
+            .filter(Boolean)
+            .join(', ')}{' '}
+          {failedImports + partialImports === 1 ? 'import' : 'imports'}
+        </span>
       )}
     </div>
   );
