@@ -417,33 +417,9 @@ export class ReceiptService {
     });
   }
 
-  /**
-   * Keyset page of receipts, newest purchase first.
-   *
-   * Ordered `(purchased_at DESC NULLS LAST, receipt_id DESC)` to match
-   * `receipts_user_time_idx`, which means the seek predicate has THREE cases,
-   * not one:
-   *
-   *  - no cursor — the first page;
-   *  - a cursor with a timestamp — everything strictly older, plus the whole
-   *    NULL tail (NULLS LAST puts undated receipts after every dated one);
-   *  - a cursor with no timestamp — we are already inside the NULL tail, so
-   *    only the id breaks the tie.
-   *
-   * Collapsing those into `purchased_at < :after` would silently drop every
-   * undated receipt from every page after the first, which on an OCR backlog is
-   * most of them.
-   */
-  async find(context: ServiceContext, filter: FindReceiptsFilter = {}): Promise<ReceiptPage> {
-    const limit = Math.min(Math.max(filter.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
-
-    const qb = this.receiptRepository
-      .createQueryBuilder('receipt')
-      .orderBy('receipt.purchased_at', 'DESC', 'NULLS LAST')
-      .addOrderBy('receipt.receipt_id', 'DESC')
-      // One sentinel row past the page tells us whether there is a next page
-      // without a second COUNT.
-      .limit(limit + 1);
+  /** The same owner and filters apply to every page and to the total across pages. */
+  private matchingReceipts(context: ServiceContext, filter: FindReceiptsFilter) {
+    const qb = this.receiptRepository.createQueryBuilder('receipt');
 
     if (context.userId !== SYSTEM_USER) {
       qb.andWhere('receipt.user_id = :userId', { userId: context.userId });
@@ -483,6 +459,40 @@ export class ReceiptService {
     if (filter.purchasedTo != null) {
       qb.andWhere('receipt.purchased_at <= :purchasedTo', { purchasedTo: filter.purchasedTo });
     }
+
+    return qb;
+  }
+
+  /** Count the filtered set before applying any keyset cursor or page limit. */
+  countMatching(context: ServiceContext, filter: FindReceiptsFilter = {}): Promise<number> {
+    return this.matchingReceipts(context, filter).getCount();
+  }
+
+  /**
+   * Keyset page of receipts, newest purchase first.
+   *
+   * Ordered `(purchased_at DESC NULLS LAST, receipt_id DESC)` to match
+   * `receipts_user_time_idx`, which means the seek predicate has THREE cases,
+   * not one:
+   *
+   *  - no cursor — the first page;
+   *  - a cursor with a timestamp — everything strictly older, plus the whole
+   *    NULL tail (NULLS LAST puts undated receipts after every dated one);
+   *  - a cursor with no timestamp — we are already inside the NULL tail, so
+   *    only the id breaks the tie.
+   *
+   * Collapsing those into `purchased_at < :after` would silently drop every
+   * undated receipt from every page after the first, which on an OCR backlog is
+   * most of them.
+   */
+  async find(context: ServiceContext, filter: FindReceiptsFilter = {}): Promise<ReceiptPage> {
+    const limit = Math.min(Math.max(filter.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
+
+    const qb = this.matchingReceipts(context, filter)
+      .orderBy('receipt.purchased_at', 'DESC', 'NULLS LAST')
+      .addOrderBy('receipt.receipt_id', 'DESC')
+      // A sentinel lets callers that only need a page avoid a count.
+      .limit(limit + 1);
 
     if (filter.afterId != null) {
       if (filter.afterPurchasedAt != null) {
