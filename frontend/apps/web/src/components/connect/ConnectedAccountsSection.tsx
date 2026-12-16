@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 
 import { useQuery } from '@apollo/client/react';
-import { GlobalUID } from '@ci/common';
+import { formatBytes, GlobalUID, IEC_UNITS } from '@ci/common';
 import { cn } from '@ci/shadcn';
 import { AlertCircle, ChevronDown, ChevronRight, RefreshCw } from '@ci/shadcn/icons';
 import { Link } from 'react-router-dom';
@@ -229,6 +229,23 @@ function Breakdown({ coverage, endpoints }: { coverage: AccountCoverage; endpoin
         <p>No records attributed to this account yet.</p>
       )}
       <CloudImports imports={coverage.imports} />
+      {coverage.downloads && (
+        <p className="mt-2 text-xs">
+          {count.format(coverage.downloads.files)} downloaded
+          {coverage.downloads.bytes != null && (
+            <> · {formatBytes(coverage.downloads.bytes, { units: IEC_UNITS })}</>
+          )}
+          {' · '}
+          {formatBytes(coverage.downloads.stagedBytes, { units: IEC_UNITS })} staged for active imports
+          {coverage.downloads.failed > 0 && (
+            <span className="mt-1 block text-amber-800 dark:text-amber-300">
+              {count.format(coverage.downloads.failed)}{' '}
+              {coverage.downloads.failed === 1 ? 'download' : 'downloads'} failed. Remaining download size
+              unknown.
+            </span>
+          )}
+        </p>
+      )}
       {Boolean(coverage.deferred) && (
         <p className="mt-2 text-amber-800 dark:text-amber-300">
           {coverage.deferred} {coverage.deferred === 1 ? 'batch is' : 'batches are'} waiting to retry. Check

@@ -183,6 +183,21 @@ describeWithDb(`ConnectionService account boundaries (${availability.target})`, 
     expect(accounts.find((a) => a.connectionId === second)).toMatchObject({ total: 0, records: [] });
   });
 
+  it('scopes cloud transfer bytes to downloaded revisions for the current owner', async () => {
+    const id = await connect(owner, signal, 'files');
+    await runner.query(
+      `INSERT INTO ci_etl.cloud_file_ingests
+    (user_id,connection_id,provider,external_file_id,revision,byte_size,status)
+    VALUES ($1,$2,'google_drive','a','1',32768,'downloaded'),
+           ($1,$2,'google_drive','b','2',1234,'failed'),
+           ($3,$2,'google_drive','c','1',1234,'downloaded')`,
+      [owner, id, member],
+    );
+    expect(await service.coverage({ userId: owner })).toMatchObject([
+      { connectionId: id, downloads: { files: 1, bytes: 32768, failed: 1, stagedBytes: 0 } },
+    ]);
+  });
+
   it('counts cloud import runs separately by owner and origin, including queued and running runs', async () => {
     const first = await connect(owner, signal, 'first');
     const second = await connect(owner, signal, 'second');
@@ -244,6 +259,7 @@ describeWithDb(`ConnectionService account boundaries (${availability.target})`, 
         lastFailureAt: expect.any(String),
         syncing: true,
         deferred: 1,
+        downloads: null,
         failedEndpoints: ['Files', 'Mail'],
       },
     ]);

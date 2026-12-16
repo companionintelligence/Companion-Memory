@@ -45,6 +45,7 @@ function account(id: string, label: string) {
 const stats = {
   connectionId: 'work',
   total: 1301,
+  downloads: { files: 42, bytes: 2.5 * 1024 ** 3, failed: 3, stagedBytes: 1024 ** 2 },
   imports: { total: 9, completed: 4, partial: 2, failed: 1, cancelled: 1 },
   records: [
     { kind: 'communications', count: 1300 },
@@ -94,6 +95,10 @@ describe('account coverage', () => {
     expect(screen.getByText('Separate imports').parentElement).toHaveTextContent(
       '4 completed, 2 partial, 1 failed, 1 cancelled, 1 in progress',
     );
+    expect(screen.getByText(/42 downloaded/)).toHaveTextContent(
+      '2.5 GiB · 1.0 MiB staged for active imports',
+    );
+    expect(screen.getByText(/3 downloads failed/)).toHaveTextContent('Remaining download size unknown');
     expect(screen.getByText('Messages').parentElement).toHaveTextContent('1,300');
     expect(screen.getByText('Events').parentElement).toHaveTextContent('1');
     expect(within(home.closest('li')!).queryByText('Messages')).toBeNull();
