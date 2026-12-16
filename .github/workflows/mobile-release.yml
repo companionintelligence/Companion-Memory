@@ -275,7 +275,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NODE_VERSION: '22'
+  NODE_VERSION: '24'
   VITE_DISABLE_PWA: 'true'
   # Phone cloud-connect talks to production Portal, not the internal Hub appliance host.
   VITE_CI_CLOUD_URL: 'https://hub.ci.computer'
