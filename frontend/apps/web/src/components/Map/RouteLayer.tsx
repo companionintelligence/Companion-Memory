@@ -1,15 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 
 import L, { type LatLngExpression } from 'leaflet';
 
 import { useSessionAuth } from '@/hooks/useSessionAuth';
 
-import {
-  isGoogleMapsConfigured,
-  loadGoogleMaps,
-  resolveGoogleMapsApiKey,
-  type MapsSession,
-} from './googleMaps';
+import { loadGoogleMaps, resolveGoogleMapsApiKey, type MapsSession } from './googleMaps';
 import { useMap as useLeafletMap } from './reactLeaflet';
 import { useMap } from './useMap';
 
@@ -23,11 +18,16 @@ class RouteEngine extends L.LayerGroup {
 
   private session: MapsSession | null = null;
 
-  setSession(session: MapsSession | null) {
-    this.session = session;
+  cancel() {
+    // An issued request cannot be retracted. Ignore its result and stop
+    // before issuing the next request for this route.
+    this.generation++;
+    this.clearLayers();
+    this.session = null;
   }
 
-  async update(locations: L.LatLng[]): Promise<void> {
+  async update(locations: L.LatLng[], session: MapsSession): Promise<void> {
+    this.session = session;
     const generation = ++this.generation;
 
     this.clearLayers();
@@ -130,65 +130,41 @@ export function RouteLayer({ locations = [] }: { locations?: LatLngExpression[] 
   // and gating on the token left the phone's map without its route layer.
   const { ready, headers } = useSessionAuth();
   const session = useMemo<MapsSession>(() => ({ ready, headers }), [ready, headers]);
-  const [configured, setConfigured] = useState(() => isGoogleMapsConfigured());
-
   const engine = useMemo(() => new RouteEngine(), []);
 
   useEffect(() => {
-    engine.setSession(session);
-  }, [engine, session]);
+    // Both the configuration lookup and the billed Directions requests wait
+    // for the user to turn routes on. Removing the layer alone used to hide
+    // the lines but still sent up to 49 pairs of coordinates to Google.
+    if (!displayRoutes || !session.ready) {
+      return;
+    }
 
-  // Resolve Hub-injected runtime key when Vite did not bake one in.
-  useEffect(() => {
     let cancelled = false;
+    let added = false;
 
     void resolveGoogleMapsApiKey(session).then((key) => {
-      if (!cancelled) {
-        setConfigured(Boolean(key));
+      if (cancelled || !key) {
+        return;
       }
+
+      map.addLayer(engine);
+      added = true;
+      void engine.update(
+        locations.map((loc) => L.latLng(loc)),
+        session,
+      );
     });
 
     return () => {
       cancelled = true;
+
+      if (added) {
+        engine.cancel();
+        map.removeLayer(engine);
+      }
     };
-  }, [session]);
-
-  // Route drawing depends on the billed Google Directions API. When no key is
-  // configured, skip the layer entirely so we never hit the API (which would
-  // otherwise emit a REQUEST_DENIED / billing error per location pair on load).
-  useEffect(() => {
-    if (!configured) {
-      return;
-    }
-
-    map.addLayer(engine);
-
-    return () => {
-      map.removeLayer(engine);
-    };
-  }, [map, engine, configured]);
-
-  useEffect(() => {
-    if (!configured) {
-      return;
-    }
-
-    const latLngs = locations.map((loc) => L.latLng(loc));
-
-    void engine.update(latLngs);
-  }, [locations, engine, configured]);
-
-  useEffect(() => {
-    if (!configured) {
-      return;
-    }
-
-    if (displayRoutes) {
-      map.addLayer(engine);
-    } else {
-      map.removeLayer(engine);
-    }
-  }, [displayRoutes, engine, map, configured]);
+  }, [displayRoutes, engine, locations, map, session]);
 
   return null;
 }

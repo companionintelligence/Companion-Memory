@@ -15,9 +15,8 @@ import L, { type LatLngExpression } from 'leaflet';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
-import { useAnswersFromDevice } from '@/api/powersync/deviceFallback';
+import { useAnswersFromDevice, useReplicaDatabase } from '@/api/powersync/deviceFallback';
 import { listLocalPins } from '@/api/powersync/localList';
-import { getReplicaDatabase } from '@/api/powersync/session';
 import { ChatAbout, ChatAboutSheet } from '@/components/ChatWithAgent';
 import { Map, MapAttribution } from '@/components/Map';
 import {
@@ -67,9 +66,11 @@ import {
 import { TimelineView } from '../TimelineView';
 
 import { AreaLayer, useSearchAreas, type AreaMode } from './AreaLayer';
+import { ClusterList } from './ClusterList';
 import { clusterDiameterPx, mergeCollidingClusters, type PixelCluster } from './clusterOverlap';
 import { LocationAlwaysBanner } from './LocationAlwaysBanner';
 import { readCoordinates, readGeoJsonPoint } from './mapCoordinates';
+import { pinCoverage } from './pinCoverage';
 import { fitActionFor, fitSignature, mostRecentDatedPin, pinsInBounds, routePoints } from './pinSet';
 import { PositionTraceLayer, TraceToggleControl } from './TraceLayer';
 import { HOME_MAP_ZOOM, useHomeMapCenter } from './useHomeMapCenter';
@@ -159,7 +160,10 @@ type Pin = {
   id: string;
   coords: { lat: number; lng: number };
   title: string;
-  timeLabel: string | null;
+  // Only an open popup or chat needs formatted dates. Eagerly formatting up
+  // to ten thousand ranges can keep the whole map off screen.
+  startTime?: string | null;
+  endTime?: string | null;
   /** Sort key (epoch ms) — the route line follows visit order, not latitude. */
   sortTime: number;
   variant: MarkerVariant;
@@ -171,14 +175,26 @@ type Pin = {
   route?: string;
 };
 
-function pinChatContext(pin: Pin, fmt: DateTimeFormatter): AgentChatContext {
+function pinTimeLabel(pin: Pin, fmt: DateTimeFormatter): string | null {
+  if (pin.entity) {
+    return clusterItemTime(pin.entity, fmt);
+  }
+
+  return pin.startTime ? formatEventTimeRange(pin.startTime, pin.endTime, fmt) : null;
+}
+
+function pinChatContext(
+  pin: Pin,
+  fmt: DateTimeFormatter,
+  timeLabel = pinTimeLabel(pin, fmt),
+): AgentChatContext {
   if (pin.entity) {
     return entityToAgentChatContext(pin.entity, fmt);
   }
 
   return namedChatContext({
     title: pin.title,
-    body: pin.timeLabel,
+    body: timeLabel,
     sourceKind: 'EventType',
     sourceId: pin.id,
   });
@@ -228,7 +244,7 @@ function entityTime(entity: EntityItem): number {
 /** Pins from the map's own `mapPins` read — the signed-in user's whole located set. */
 function useMapPins({ skip }: { skip: boolean }) {
   const [{ searchVariables }] = useEntityService();
-  const fmt = useDateTimeFormat();
+
   // Paging and the explorer-only knobs (sort order, includeFiles, hasLocation —
   // which mapPins forces on) are dropped: the map asks for a set, not a page.
   const {
@@ -276,20 +292,21 @@ function useMapPins({ skip }: { skip: boolean }) {
         // not a real moment — same rule getEntityTimestamp applies on the
         // timeline/explorer side. Without this a saved place captioned itself
         // "Yesterday 9:56 PM" using the instant the import happened to run.
-        const dated = pin.startTime && pin.timeSource !== INGEST_TIME_SOURCE;
+        const startTime = pin.timeSource === INGEST_TIME_SOURCE ? null : pin.startTime;
 
         return {
           id: pin.id,
           coords: { lat: pin.latitude, lng: pin.longitude },
           title: pin.title || 'Untitled event',
-          timeLabel: dated ? formatEventTimeRange(pin.startTime, pin.endTime, fmt) : null,
-          sortTime: dated ? new Date(pin.startTime as string).getTime() : 0,
+          startTime,
+          endTime: pin.endTime,
+          sortTime: startTime ? Date.parse(startTime) || 0 : 0,
           variant: 'event' as MarkerVariant,
           entity: null,
         };
       })
       .sort((a, b) => a.sortTime - b.sortTime);
-  }, [data, fmt]);
+  }, [data]);
 
   const refetchPins = useCallback(() => {
     void refetch();
@@ -315,11 +332,14 @@ function useMapPins({ skip }: { skip: boolean }) {
  * map keeps reading that feed (and its "Load more pins" control) rather than
  * `mapPins`, which answers for the signed-in caller's own memories.
  */
-function useFeedPins() {
+function useFeedPins({ skip }: { skip: boolean }) {
   const [{ data, loading, error }] = useEntityService();
-  const fmt = useDateTimeFormat();
 
   const pins = useMemo<Pin[]>(() => {
+    if (skip) {
+      return [];
+    }
+
     return data
       .map((entity) => ({ entity, coords: getEntityCoordinates(entity) }))
       .filter((item): item is { entity: EntityItem; coords: { lat: number; lng: number } } => {
@@ -329,13 +349,12 @@ function useFeedPins() {
         id: entity.id,
         coords,
         title: clusterItemTitle(entity),
-        timeLabel: clusterItemTime(entity, fmt),
         sortTime: entityTime(entity),
         variant: markerVariant(entity),
         entity,
       }))
       .sort((a, b) => a.sortTime - b.sortTime);
-  }, [data, fmt]);
+  }, [data, skip]);
 
   return { pins, loading, error: error != null };
 }
@@ -349,29 +368,32 @@ function useFeedPins() {
 function useLocalPins({ skip }: { skip: boolean }) {
   const [searchParams] = useSearchParams();
   const { pathname } = useLocation();
-  const fmt = useDateTimeFormat();
   const options = useMemo(() => localListOptionsFromParams(searchParams, pathname), [searchParams, pathname]);
+  const database = useReplicaDatabase();
   const key = JSON.stringify(options.query);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{
     key: string;
+    database: typeof database;
     pins: Pin[];
     totalCount: number;
     truncated: boolean;
     loading: boolean;
     error: boolean;
-  }>({ key: '', pins: [], totalCount: 0, truncated: false, loading: true, error: false });
+  }>({ key: '', database: null, pins: [], totalCount: 0, truncated: false, loading: true, error: false });
 
   useEffect(() => {
-    const database = getReplicaDatabase();
-
     if (skip || database == null) {
       return;
     }
 
     let cancelled = false;
 
-    setState((previous) => ({ ...previous, key, loading: true, error: false }));
+    setState((previous) =>
+      previous.key === key && previous.database === database
+        ? { ...previous, loading: true, error: false }
+        : { key, database, pins: [], totalCount: 0, truncated: false, loading: true, error: false },
+    );
 
     listLocalPins(database, options.query)
       .then(({ pins, totalCount, truncated }) => {
@@ -381,6 +403,7 @@ function useLocalPins({ skip }: { skip: boolean }) {
 
         setState({
           key,
+          database,
           pins: pins
             .map((pin) => {
               const occurredAt = pin.occurredAt ? pin.occurredAt.replace(' ', 'T') : null;
@@ -389,8 +412,8 @@ function useLocalPins({ skip }: { skip: boolean }) {
                 id: pin.id,
                 coords: { lat: pin.lat, lng: pin.lng },
                 title: pin.title || 'Untitled event',
-                timeLabel: occurredAt ? formatEventTimeRange(occurredAt, null, fmt) : null,
-                sortTime: occurredAt ? new Date(occurredAt).getTime() : 0,
+                startTime: occurredAt,
+                sortTime: occurredAt ? Date.parse(occurredAt) || 0 : 0,
                 variant: 'event' as MarkerVariant,
                 entity: null,
                 route: savedRecordRoute(pin.entityType, pin.entityId),
@@ -414,18 +437,22 @@ function useLocalPins({ skip }: { skip: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [attempt, fmt, key, options.query, skip]);
+  }, [attempt, database, key, options.query, skip]);
 
   const refetch = useCallback(() => setAttempt((n) => n + 1), []);
 
+  // A filter or replica switch must not show the old result while the new
+  // read is pending, including the render before the effect starts.
+  const current = !skip && state.key === key && state.database === database;
+
   return {
-    pins: state.pins,
+    pins: current ? state.pins : [],
     areas: Array.isArray(options.query.areas) ? (options.query.areas as Bbox[]) : null,
-    loading: state.loading,
-    error: state.error,
+    loading: !current || state.loading,
+    error: current && state.error,
     refetch,
-    totalCount: state.totalCount,
-    truncated: state.truncated,
+    totalCount: current ? state.totalCount : 0,
+    truncated: current && state.truncated,
   };
 }
 
@@ -584,28 +611,33 @@ function ClusterPopupContent({
 
   return (
     <div className="w-72 overflow-hidden text-card-foreground" onClick={(event) => event.stopPropagation()}>
-      <div className="max-h-72 overflow-y-auto py-2">
-        {cluster.items.map((pin) => (
-          <ChatAbout key={pin.id} context={pinChatContext(pin, fmt)}>
-            <button
-              type="button"
-              className="flex w-full items-start gap-2 px-3 py-2 text-left text-card-foreground transition-colors duration-150 hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-              onClick={() => onSelect(pin)}
-            >
-              <Calendar className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">{pin.title}</span>
-                {pin.timeLabel && (
-                  <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-                    <Clock className="h-3 w-3" />
-                    {pin.timeLabel}
-                  </span>
-                )}
-              </span>
-            </button>
-          </ChatAbout>
-        ))}
-      </div>
+      <ClusterList
+        items={cluster.items}
+        renderItem={(pin) => {
+          const timeLabel = pinTimeLabel(pin, fmt);
+
+          return (
+            <ChatAbout key={pin.id} context={pinChatContext(pin, fmt, timeLabel)}>
+              <button
+                type="button"
+                className="flex w-full items-start gap-2 px-3 py-2 text-left text-card-foreground transition-colors duration-150 hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                onClick={() => onSelect(pin)}
+              >
+                <Calendar className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">{pin.title}</span>
+                  {timeLabel && (
+                    <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+                      <Clock className="h-3 w-3" />
+                      {timeLabel}
+                    </span>
+                  )}
+                </span>
+              </button>
+            </ChatAbout>
+          );
+        }}
+      />
 
       <div className="border-t border-border p-0">
         <Button type="button" size="sm" className="w-full rounded-none border-0" onClick={onZoom}>
@@ -1024,11 +1056,13 @@ function MapTopBar({ children, className }: { children: ReactNode; className?: s
 function LoadMorePinsControl({
   shown,
   hasNextPage,
+  failed,
   loadingMore,
   onLoadMore,
 }: {
   shown: number;
   hasNextPage: boolean;
+  failed: boolean;
   loadingMore: boolean;
   onLoadMore: () => void;
 }) {
@@ -1038,8 +1072,14 @@ function LoadMorePinsControl({
     return null;
   }
 
+  const count = shown === 1 ? '1 pin loaded' : `${shown.toLocaleString()} pins loaded`;
+  const action = failed ? 'Retry loading results' : 'Load more results';
+
   return (
-    <div ref={isolate} className="absolute bottom-4 left-1/2 z-400 -translate-x-1/2">
+    <div
+      ref={isolate}
+      className="absolute bottom-[calc(var(--playback-bar-clearance,0.5rem)+0.5rem)] left-1/2 z-400 -translate-x-1/2"
+    >
       <Button
         variant="outline"
         size="sm"
@@ -1052,41 +1092,40 @@ function LoadMorePinsControl({
         ) : (
           <MapPin className="mr-1 h-4 w-4" />
         )}
-        {loadingMore ? 'Loading…' : `Load more pins (${shown} shown)`}
+        {loadingMore ? 'Loading…' : `${action} (${count})`}
       </Button>
     </div>
   );
 }
 
-/**
- * Says how much of the located set is on screen when the pin cap cut it short,
- * so a partial world is never presented as the whole one.
- */
-/** The map's "Saved on this phone" caption, where the list has its own. */
-function LocalPinsNotice() {
+/** Keep both captions above the measured playback bar, clear of the desktop timeline panel. */
+function PinCountNotice({ notice, offline }: { notice: string | null; offline: boolean }) {
   const { t } = useTranslation();
 
-  return (
-    <div className="pointer-events-none absolute bottom-14 left-1/2 z-400 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2">
-      <div
-        className="rounded-md border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground shadow-md"
-        data-testid="local-map-caption"
-      >
-        <span className="font-medium text-foreground">{t('MEMORY_LOCAL_LIST_HEADING')}</span>
-        {' · '}
-        {t('MEMORY_LOCAL_MAP_DESCRIPTION')}
-      </div>
-    </div>
-  );
-}
+  if (!notice && !offline) {
+    return null;
+  }
 
-function PinCountNotice({ shown, totalCount }: { shown: number; totalCount: number }) {
   return (
-    <div className="pointer-events-none absolute bottom-4 left-1/2 z-400 -translate-x-1/2">
-      <div className="rounded-md border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground shadow-md">
-        Showing {shown.toLocaleString()} of {totalCount.toLocaleString()} pins — narrow the dates, or search
-        this area, to see the rest.
-      </div>
+    <div
+      role="status"
+      className="pointer-events-none absolute inset-x-3 bottom-[calc(var(--playback-bar-clearance,0.5rem)+0.5rem)] z-400 flex flex-col items-start gap-1 device:left-[312px]"
+    >
+      {offline && (
+        <div
+          className="max-w-sm rounded-md border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground shadow-md"
+          data-testid="local-map-caption"
+        >
+          <span className="font-medium text-foreground">{t('MEMORY_LOCAL_LIST_HEADING')}</span>
+          {' · '}
+          {t('MEMORY_LOCAL_MAP_DESCRIPTION')}
+        </div>
+      )}
+      {notice && (
+        <div className="max-w-sm rounded-md border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground shadow-md">
+          {notice}
+        </div>
+      )}
     </div>
   );
 }
@@ -1101,6 +1140,7 @@ function PinCountNotice({ shown, totalCount }: { shown: number; totalCount: numb
  * panel at all, so it said nothing whatsoever.
  */
 function MapStatusOverlay({
+  offline,
   loading,
   error,
   empty,
@@ -1108,6 +1148,7 @@ function MapStatusOverlay({
   onRetry,
   className,
 }: {
+  offline: boolean;
   loading: boolean;
   error: boolean;
   empty: boolean;
@@ -1117,9 +1158,6 @@ function MapStatusOverlay({
 }) {
   const isolate = useMapIsolation();
   const [searchParams] = useSearchParams();
-  // When the pins come from this phone's replica, an error is the phone's copy
-  // failing to read, not the connection; the copy must say which.
-  const offline = useAnswersFromDevice();
   const { t } = useTranslation();
   // The card covers most of a phone's map, so a person who only wants to pan
   // can put it away. Dismissal is per result: a change of filters or query
@@ -1424,12 +1462,13 @@ function MapTimelineConnector({
  * paging control). The signed-in map reads `mapPins`.
  */
 function useMapView(readOnly: boolean, sharedAreas: readonly Bbox[] | null = null) {
-  const [{ hasNextPage, loadingMore, loadMore }, { setActiveEntity }] = useEntityService();
+  const [{ hasNextPage, loadingMore, loadMore, refetch: refetchFeed }, { setActiveEntity }] =
+    useEntityService();
   const navigate = useNavigate();
   // The phone's replica answers while the appliance does not; the shared
   // viewer's results are the owner's and have no copy on this phone.
   const offline = useAnswersFromDevice() && !readOnly;
-  const feed = useFeedPins();
+  const feed = useFeedPins({ skip: !readOnly });
   const owned = useMapPins({ skip: readOnly || offline });
   const local = useLocalPins({ skip: !offline });
   const [searchParams] = useSearchParams();
@@ -1507,19 +1546,21 @@ function useMapView(readOnly: boolean, sharedAreas: readonly Bbox[] | null = nul
     searchAreas: readOnly ? sharedAreas : offline ? local.areas : (owned.areas as Bbox[] | null),
     routeLocations,
     selectPin,
-    // First load only: a background refetch must not blank a map that is
-    // already showing pins.
-    loading: source.loading && pins.length === 0,
-    error: source.error && pins.length === 0,
-    empty: !source.loading && !source.error && pins.length === 0,
+    ...pinCoverage({
+      shown: pins.length,
+      totalCount: readOnly ? pins.length : offline ? local.totalCount : owned.totalCount,
+      truncated: !readOnly && (offline ? local.truncated : owned.truncated),
+      loading: source.loading,
+      error: source.error,
+      moreSharedResults: readOnly && hasNextPage,
+    }),
     // The location filter cannot narrow a read that already requires coordinates.
     filtered:
       countActiveFilters(searchParams) - (searchParams.get('hasLocation') === '1' ? 1 : 0) > 0 ||
       Boolean(searchParams.get('search')?.trim()),
-    refetch: readOnly ? undefined : offline ? local.refetch : owned.refetch,
+    refetch: readOnly ? refetchFeed : offline ? local.refetch : owned.refetch,
+    sharedPageFailed: readOnly && hasNextPage && feed.error,
     setActiveEntity,
-    truncated: !readOnly && (offline ? local.truncated : owned.truncated),
-    totalCount: readOnly ? pins.length : offline ? local.totalCount : owned.totalCount,
     hasNextPage,
     loadingMore,
     loadMore,
@@ -1584,8 +1625,7 @@ function DesktopMapSurface({ view, readOnly }: { view: ReturnType<typeof useMapV
     empty,
     filtered,
     refetch,
-    truncated,
-    totalCount,
+    notice,
     hasNextPage,
     loadingMore,
     loadMore,
@@ -1689,12 +1729,12 @@ function DesktopMapSurface({ view, readOnly }: { view: ReturnType<typeof useMapV
         <LoadMorePinsControl
           shown={pins.length}
           hasNextPage={hasNextPage}
+          failed={view.sharedPageFailed}
           loadingMore={loadingMore}
           onLoadMore={loadMore}
         />
       )}
-      {offline && <LocalPinsNotice />}
-      {truncated && !playing && <PinCountNotice shown={pins.length} totalCount={totalCount} />}
+      <PinCountNotice offline={offline} notice={playing ? null : notice} />
       {/* The connector is a hover affordance for a still map. During a
           fly-through it would whip a dashed line across the viewport on every
           frame, and recompute two bounding rects to do it. */}
@@ -1715,6 +1755,7 @@ function DesktopMapSurface({ view, readOnly }: { view: ReturnType<typeof useMapV
           itself rather than half-hidden behind the panel. Padding, not `left`,
           so it cannot collide with the `inset-0` on the same element. */}
       <MapStatusOverlay
+        offline={offline}
         loading={loading}
         error={error}
         empty={empty}
@@ -1760,8 +1801,7 @@ function MobileMapSurface({ view, readOnly }: { view: ReturnType<typeof useMapVi
     empty,
     filtered,
     refetch,
-    truncated,
-    totalCount,
+    notice,
     hasNextPage,
     loadingMore,
     loadMore,
@@ -1802,13 +1842,13 @@ function MobileMapSurface({ view, readOnly }: { view: ReturnType<typeof useMapVi
         <LoadMorePinsControl
           shown={pins.length}
           hasNextPage={hasNextPage}
+          failed={view.sharedPageFailed}
           loadingMore={loadingMore}
           onLoadMore={loadMore}
         />
       )}
       {/* Both live at the bottom centre; the transport wins while it is out. */}
-      {offline && <LocalPinsNotice />}
-      {truncated && !playing && <PinCountNotice shown={pins.length} totalCount={totalCount} />}
+      <PinCountNotice offline={offline} notice={playing ? null : notice} />
       <Map.RouteLayer locations={routeLocations} />
       <PlaybackTrackLayer />
       <ClusteredMarkers pins={revealedPins} onSelect={selectPin} />
@@ -1825,7 +1865,14 @@ function MobileMapSurface({ view, readOnly }: { view: ReturnType<typeof useMapVi
       />
       <RecentPinCamera pin={recentPin} />
       <HomeCamera center={recentPin ? null : homeCenter} />
-      <MapStatusOverlay loading={loading} error={error} empty={empty} filtered={filtered} onRetry={refetch} />
+      <MapStatusOverlay
+        offline={offline}
+        loading={loading}
+        error={error}
+        empty={empty}
+        filtered={filtered}
+        onRetry={refetch}
+      />
       <PlaybackBar />
     </Map>
   );
