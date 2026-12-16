@@ -286,7 +286,14 @@ function OnlineGalleryView() {
         )}
 
         <div className="py-3 text-center text-xs text-muted-foreground">
-          {formatLoadedCount({ loaded: data.length, totalCount, loadingMore, hasNextPage })}
+          {mediaEntries.length.toLocaleString()} with media ·{' '}
+          {formatLoadedCount({
+            loaded: data.length,
+            totalCount,
+            loadingMore,
+            hasNextPage,
+            showMatchUnit: true,
+          })}
         </div>
       </div>
 

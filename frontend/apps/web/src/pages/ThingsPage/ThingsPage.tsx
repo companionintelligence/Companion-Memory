@@ -581,7 +581,15 @@ function RemoteThingsPage() {
   // focus on the first keystroke of every new query.
   const view = data ?? previousData;
   const things: ThingNode[] = useMemo(() => (view?.items.edges ?? []).map((edge) => edge.node), [view]);
-  const totalCount = view?.items.totalCount ?? 0;
+  // ItemResolver only counts the current page for Newest and a bounded
+  // candidate window for refined queries. Neither is a library total.
+  const refined =
+    variables.sort !== 'NEWEST' || variables.query != null || condition != null || hasIdentifier != null;
+  const more = view?.items.pageInfo.hasNextPage ?? false;
+  // A truncated window keeps hasNextPage true even after its last match.
+  // Another fetch would rescan the same window and return no new rows.
+  const windowExhausted = refined && more && things.length >= (view?.items.totalCount ?? 0);
+  const loaded = things.length.toLocaleString();
 
   const duplicates = duplicatesData?.itemDuplicates;
   const duplicateGroups = duplicates?.groups ?? [];
@@ -612,10 +620,17 @@ function RemoteThingsPage() {
   );
 
   const pagination = useInfiniteConnection({
-    connection: view?.items,
+    connection: view && {
+      totalCount: things.length,
+      pageInfo: { ...view.items.pageInfo, hasNextPage: more && !windowExhausted },
+    },
     loadedCount: things.length,
     fetchNextPage,
   });
+
+  const statusLabel = windowExhausted
+    ? `${loaded} loaded · Only recent things were checked. To browse older things, sort by Newest and clear search, condition and code filters.`
+    : `${loaded} loaded${pagination.loadingMore ? ' · loading…' : more ? '' : ' · end'}`;
 
   const markFilterChanged = useCallback(() => {
     pagination.reset();
@@ -811,7 +826,9 @@ function RemoteThingsPage() {
 
               <Tabs.Content value="things" className="flex flex-col gap-2 device:gap-4">
                 <div className="flex items-center justify-between gap-2 device:justify-start">
-                  <div className="text-sm text-muted-foreground">{totalCount} things</div>
+                  <div className="text-sm text-muted-foreground">
+                    {loaded} {things.length === 1 ? 'thing' : 'things'} shown
+                  </div>
                   {isMobile ? (
                     <Button
                       type="button"
@@ -952,7 +969,13 @@ function RemoteThingsPage() {
 
                 {things.length === 0 ? (
                   <div className="relative min-h-[12rem]">
-                    <EmptyState message="No things found" />
+                    <EmptyState
+                      message={
+                        windowExhausted
+                          ? 'No matches among the recent things checked. Narrow by category or brand to search older things.'
+                          : 'No things found'
+                      }
+                    />
                   </div>
                 ) : (
                   <>
@@ -976,7 +999,7 @@ function RemoteThingsPage() {
                       ))}
                     </EntityGrid>
 
-                    <InfiniteListFooter pagination={pagination} noun="things" />
+                    <InfiniteListFooter pagination={{ ...pagination, statusLabel }} noun="things" />
                   </>
                 )}
               </Tabs.Content>

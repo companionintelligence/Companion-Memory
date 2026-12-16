@@ -17,7 +17,7 @@ import { ActivityTimelineRail } from './ActivityTimelineRail';
 import { EntityDetails } from './Components/EntityDetails';
 import { ExplorerToolbar } from './Components/ExplorerToolbar/ExplorerToolbar';
 import { hasWhenFilter } from './Components/ExplorerToolbar/filterParams';
-import { applyViewFilterDefaults, readMemoryView } from './Components/ExplorerToolbar/viewFilterSupport';
+import { paramsForMemoryView } from './Components/ExplorerToolbar/viewFilterSupport';
 import { LazyView, type ViewLoader } from './Components/LazyView';
 import { isEventsExplorer } from './explorerRoute';
 import { ExploreView } from './ExploreView';
@@ -83,16 +83,7 @@ export default function DesktopMemoryPage() {
   // restores in the same view; list is the desktop default since it always
   // shows results (the map renders empty for data without coordinates).
   const activeTab = searchParams.get('view') ?? 'list';
-  // Switching view never changes the filter set behind the user's back — the
-  // one exception is the Map tab, which applies "Has a location" as a real,
-  // chipped, removable filter (see applyViewFilterDefaults).
-  const setActiveTab = (next: string) =>
-    setSearchParams((params) => {
-      const nextParams = new URLSearchParams(params);
-      nextParams.set('view', next);
-
-      return applyViewFilterDefaults(nextParams, readMemoryView(next));
-    });
+  const setActiveTab = (next: string) => setSearchParams((params) => paramsForMemoryView(params, next));
   // Advanced filters render inside the header search panel and stay visible.
   // Events is a What-bar filter, not a top-level view — rewrite legacy ?view=events. The view it
   // once addressed (`EventsView`, a TimelineView pinned to Event cards) was deleted: nothing had
