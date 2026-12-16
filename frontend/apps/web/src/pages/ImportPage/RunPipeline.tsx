@@ -188,6 +188,10 @@ function StageDetail({
 }) {
   const detail = stage.detail ?? {};
 
+  if (stage.kind === 'media') {
+    return stage.status === 'completed' ? <MediaOutcome detail={detail} /> : null;
+  }
+
   const recognized = Array.isArray(detail.recognized) ? (detail.recognized as string[]) : [];
   const rejected = Array.isArray(detail.rejected)
     ? (detail.rejected as Array<{ archive?: string; reason?: string }>)
@@ -218,7 +222,13 @@ function StageDetail({
     : [];
   // Whatever is left is the by-design half — an album, a place, a gmail thread.
   const excludedEntities = Math.max(skippedEntities - unresolvedCount, 0);
-  const deduped = typeof detail.deduped === 'number' ? detail.deduped : 0;
+  const pushed = stage.kind === 'push' && typeof detail.pushed === 'number' ? detail.pushed : null;
+  const skipped = typeof detail.deduped === 'number' ? detail.deduped : 0;
+  // PushStage historically grouped all three reasons under `deduped`.
+  const drops = isRecord(detail.summary) && isRecord(detail.summary.drops) ? detail.summary.drops : null;
+  const duplicates = drops ? count(drops.already_in_destination) : skipped;
+  const elsewhere = count(drops?.represented_elsewhere);
+  const unrouted = count(drops?.no_destination);
   const failed = typeof detail.failed === 'number' ? detail.failed : 0;
   // UnpackStage's note that it copied the inbox unit but could not delete it.
   const leftInInbox = isRecord(detail.leftInInbox) ? detail.leftInInbox : null;
@@ -230,7 +240,8 @@ function StageDetail({
     !destinations &&
     !skippedEntities &&
     !unresolvedCount &&
-    !deduped &&
+    pushed == null &&
+    !skipped &&
     !failed &&
     !parserFailures.length
   ) {
@@ -253,6 +264,13 @@ function StageDetail({
           in the catalogue's words. */}
       {recognized.length ? <p>Found: {serviceLabels(recognized, sources).join(', ')}</p> : null}
 
+      {pushed != null && (
+        <p className="text-sm font-medium text-foreground">
+          {pushed.toLocaleString()} {pushed === 1 ? 'record' : 'records'} pushed
+          {skipped ? ` · ${skipped.toLocaleString()} skipped` : null}
+        </p>
+      )}
+
       {destinations ? (
         <p>
           Saved:{' '}
@@ -270,9 +288,11 @@ function StageDetail({
           occurrence, so fifty listens of one audiobook are fifty events and a
           single document. A first Amazon archive deduped 4,985 of 10,808 rows
           that way. */}
-      {deduped ? (
-        <p>{compactNumber(deduped)} already in your memory (repeat references to the same thing)</p>
+      {duplicates ? (
+        <p>{compactNumber(duplicates)} already in your memory (repeat references to the same thing)</p>
       ) : null}
+      {elsewhere ? <p>{elsewhere.toLocaleString()} represented elsewhere</p> : null}
+      {unrouted ? <p className="text-destructive">{unrouted.toLocaleString()} had no destination</p> : null}
 
       {/* The only route back for these rows. The push reads `pending` and these
           are `failed`, Sync skips a run that already has a push stage, and the
@@ -354,6 +374,65 @@ function RunStatusBadge({ status }: { status: string }) {
   const variant = status === 'failed' ? 'destructive' : status === 'partial' ? 'secondary' : 'outline';
 
   return <Badge variant={variant}>{runStatusLabel(status)}</Badge>;
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+/** File outcomes belong to media items, independently of the record push.
+ * Whole-run counts include previous attempts. Legacy counts cover this attempt only.
+ */
+function MediaOutcome({ detail }: { detail: Record<string, unknown> }) {
+  const summary = isRecord(detail.summary) ? detail.summary : null;
+  const units = Array.isArray(summary?.units) ? summary.units.filter(isRecord) : [];
+  const media = units.find((unit) => unit.unit === 'object_store');
+  const attachments = units.find((unit) => unit.unit === 'communication_attachments');
+  const legacy = isRecord(detail.attachments) ? detail.attachments : null;
+  const stored = media ? count(media.produced) : count(detail.uploaded) + count(detail.deduped);
+  const missing = count(media?.dropped ?? detail.failed);
+  const attached = count(attachments?.produced ?? legacy?.files);
+  const declined = count(attachments?.dropped ?? legacy?.declined);
+
+  if (!stored && !missing && !attached && !declined) {
+    return null;
+  }
+
+  return (
+    <div className="space-y-1 pt-1 text-sm">
+      {!media && count(detail.carriedOver) > 0 && <p className="text-muted-foreground">This attempt only</p>}
+      {stored > 0 && (
+        <p>
+          {stored.toLocaleString()} {stored === 1 ? 'media item has a file' : 'media items have files'}
+        </p>
+      )}
+      {attached > 0 && (
+        <p>
+          {attached.toLocaleString()} {attached === 1 ? 'attachment stored' : 'attachments stored'}
+        </p>
+      )}
+      {missing > 0 || declined > 0 ? (
+        <div role="alert" className="rounded-md border border-destructive/40 p-2">
+          {missing > 0 && (
+            <p className="font-medium text-destructive">
+              {missing.toLocaleString()}{' '}
+              {missing === 1 ? 'media item is missing its file' : 'media items are missing files'}
+            </p>
+          )}
+          {declined > 0 && (
+            <p className="font-medium text-destructive">
+              {declined.toLocaleString()}{' '}
+              {declined === 1 ? 'attachment could not be saved' : 'attachments could not be saved'}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            A saved record can still lack its file. Keep the original export and recover only the affected
+            files. Retrying record writes cannot restore them.
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

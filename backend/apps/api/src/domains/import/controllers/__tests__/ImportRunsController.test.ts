@@ -98,7 +98,7 @@ function makeController(
     startRun: jest.fn<Promise<{ run: typeof RUN; stages: typeof STAGES }>, [unknown, { stages?: string[] }]>(
       async () => ({ run: RUN, stages: STAGES }),
     ),
-    listRuns: jest.fn(async () => [RUN]),
+    listRuns: jest.fn(async () => [{ ...RUN, records: 216, skippedRecords: 4, fileIssues: 2 }]),
     countRuns: jest.fn(async () => 0),
     getRunDetail: jest.fn(async () =>
       overrides.detail === undefined ? { run: RUN, stages: STAGES } : overrides.detail,
@@ -245,6 +245,7 @@ describe('ImportRunsController.get', () => {
     const [listed] = await controller.list(ctx);
 
     expect(listed.dataSources).toEqual(['audible', 'amazon']);
+    expect(listed).toMatchObject({ records: 216, skippedRecords: 4, fileIssues: 2 });
   });
 
   it.each(['-1', '0', '2.5', 'lots'])(

@@ -127,6 +127,12 @@ export interface UnpushedRun {
   pendingEntities: number;
 }
 
+interface ImportOutcomes {
+  records: number;
+  skippedRecords: number | null;
+  fileIssues: number | null;
+}
+
 /**
  * The pg-boss delivery making a claim — recorded by
  * {@link ImportRunService.claimStage} so that, if the stage goes silent, the
@@ -1277,7 +1283,7 @@ export class ImportRunService {
        */
       before?: { createdAt: Date; id: string };
     } = {},
-  ): Promise<(ImportRun & { records: number; stalled: boolean })[]> {
+  ): Promise<(ImportRun & ImportOutcomes & { stalled: boolean })[]> {
     const query = this.dataSource
       .getRepository(ImportRunEntity)
       .createQueryBuilder('run')
@@ -1316,18 +1322,18 @@ export class ImportRunService {
     // count of rows this run actually wrote.
     //
     // One extra query for the whole page, not one per run. Extracted to
-    // `recordsFor` so the active snapshot reports the same number by the same
+    // `outcomesFor` so the active snapshot reports the same number by the same
     // rule rather than growing a second, subtly different definition of
     // "records imported".
     const runIds = runs.map((run) => run.id);
-    const [recordsByRun, stalledRuns] = await Promise.all([
-      this.recordsFor(runIds),
+    const [outcomes, stalledRuns] = await Promise.all([
+      this.outcomesFor(runIds),
       this.stalledRunsFor(runIds),
     ]);
 
     return runs.map((run) => ({
       ...run,
-      records: recordsByRun.get(run.id) ?? 0,
+      ...(outcomes.get(run.id) ?? { records: 0, skippedRecords: null, fileIssues: null }),
       stalled: stalledRuns.has(run.id),
     }));
   }
@@ -1503,20 +1509,53 @@ export class ImportRunService {
    * report the same number by the same rule instead of inventing a second one.
    */
   async recordsFor(runIds: readonly string[]): Promise<Map<string, number>> {
+    const outcomes = await this.outcomesFor(runIds);
+
+    return new Map([...outcomes].map(([id, outcome]) => [id, outcome.records]));
+  }
+
+  /**
+   * The push counts records. A stored record can still lack a file. Prefer
+   * MediaStage's whole-run summary over per-attempt counters on a resumed run.
+   * A null sum means the stage did not report the outcome, distinct from zero.
+   * Read only the stage ledger for the caller's page, never the staged files.
+   */
+  private async outcomesFor(runIds: readonly string[]): Promise<Map<string, ImportOutcomes>> {
     if (runIds.length === 0) {
       return new Map();
     }
 
-    const rows = await this.dataSource.query<Array<{ run_id: string; records: string | null }>>(
-      `SELECT run_id, SUM((detail->>'pushed')::bigint)::bigint AS records
+    const rows = await this.dataSource.query<
+      Array<{
+        run_id: string;
+        records: string | null;
+        skipped: string | null;
+        issues: string | null;
+      }>
+    >(
+      `SELECT run_id,
+              SUM((detail->>'pushed')::bigint) FILTER (WHERE kind = 'push') AS records,
+              SUM((detail->>'deduped')::bigint) FILTER (WHERE kind = 'push') AS skipped,
+              SUM(COALESCE(
+                (detail #>> '{summary,dropped}')::bigint,
+                (detail->>'failed')::bigint + COALESCE((detail #>> '{attachments,declined}')::bigint, 0)
+              )) FILTER (WHERE kind = 'media' AND status = 'completed') AS issues
          FROM ci_import.import_stages
-        WHERE run_id = ANY($1::uuid[]) AND kind = 'push'
-          AND detail ? 'pushed'
+        WHERE run_id = ANY($1::uuid[]) AND kind IN ('push', 'media')
         GROUP BY run_id`,
       [[...runIds]],
     );
 
-    return new Map(rows.map((row) => [row.run_id, Number(row.records ?? 0)]));
+    return new Map(
+      rows.map((row) => [
+        row.run_id,
+        {
+          records: Number(row.records ?? 0),
+          skippedRecords: row.skipped == null ? null : Number(row.skipped),
+          fileIssues: row.issues == null ? null : Number(row.issues),
+        },
+      ]),
+    );
   }
 
   /**

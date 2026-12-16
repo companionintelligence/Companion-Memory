@@ -83,6 +83,42 @@ describe('useJobsList — search debounce', () => {
     expect((fetchJson.mock.calls[0] as unknown as [string])[0]).toContain('search=foo');
   });
 
+  it('clears the old total immediately and ignores out-of-order responses after category changes', async () => {
+    let resolveOld!: (value: JobListResponse) => void;
+    fetchJson
+      .mockResolvedValueOnce({ ...EMPTY_RESPONSE, total: 6344 })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ...EMPTY_RESPONSE, total: 156 });
+
+    const { result, rerender } = renderHook(
+      ({ category }) => useJobsList({ ...DEFAULT_JOB_FILTERS, category }, 0),
+      { initialProps: { category: 'graph' } },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.data?.total).toBe(6344);
+    void result.current.refresh();
+
+    rerender({ category: 'llm' });
+    expect(result.current).toMatchObject({ data: null, loading: true, error: null });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.data?.total).toBe(156);
+    await act(async () => {
+      resolveOld({ ...EMPTY_RESPONSE, total: 6345 });
+    });
+    expect(result.current.data?.total).toBe(156);
+    rerender({ category: 'graph' });
+    expect(result.current.data?.total).toBe(6344);
+  });
+
   it('encodes every non-empty filter into the query string', async () => {
     renderHook(() =>
       useJobsList(

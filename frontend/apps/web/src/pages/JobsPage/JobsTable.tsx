@@ -118,7 +118,7 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
     <ChipRow phone={phone} label="Job category" wideClassName="flex flex-wrap items-center gap-1">
       <CategoryChip
         label="All"
-        count={allCategoriesTotal}
+        count={data ? allCategoriesTotal : null}
         selected={filters.category === ''}
         onSelect={() => onChange({ category: '', type: '', offset: 0 })}
       />
@@ -134,7 +134,7 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
               title={`${system.label} · ${categoryLabel(category)}`}
               icon={categoryIcon(category)}
               dot={categoryDot(category)}
-              count={categoryCounts[category] ?? 0}
+              count={data ? (categoryCounts[category] ?? 0) : null}
               selected={filters.category === category}
               // Changing category invalidates a type from a different category,
               // so clear it rather than leaving a pair that matches nothing.
@@ -153,7 +153,7 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
             label={categoryLabel(UNCLASSIFIED_CATEGORY)}
             title="No taxonomy entry — a gap in domains/events/taxonomy.ts, not a kind of work"
             icon={categoryIcon(UNCLASSIFIED_CATEGORY)}
-            count={unclassifiedCount}
+            count={data ? unclassifiedCount : null}
             selected={filters.category === UNCLASSIFIED_CATEGORY}
             onSelect={() => onChange({ category: UNCLASSIFIED_CATEGORY, type: '', offset: 0 })}
           />
@@ -169,7 +169,7 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
         // shows what picking it would yield. `total` does NOT — it reflects
         // the active filter — so using it for "All" made the All tab count
         // collapse to the current selection the moment one was made.
-        const count = tab.key ? data?.stateCounts?.[tab.key] : allStatesTotal;
+        const count = tab.key ? data?.stateCounts?.[tab.key] : data ? allStatesTotal : null;
         // A ghost button on a dark card reads as text, so the selected tab
         // was easy to lose. Selection now carries a filled surface AND a
         // ring; unselected tabs keep a border so they read as controls.
@@ -235,9 +235,12 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
       <Card.Header className={cn('gap-2.5', cardPad(phone))}>
         <div className="flex flex-col gap-1">
           <Card.Title className="text-base">Jobs</Card.Title>
-          <Card.Description>
-            {loading && !data
-              ? 'Loading…'
+          <Card.Description aria-live="polite" aria-atomic="true">
+            {filters.category ? <span className="sr-only">{categoryLabel(filters.category)} · </span> : null}
+            {!data
+              ? loading
+                ? 'Loading…'
+                : 'Jobs unavailable.'
               : total === 0
                 ? 'No jobs match these filters.'
                 : `${from.toLocaleString()}–${to.toLocaleString()} of ${total.toLocaleString()}`}
@@ -325,7 +328,7 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
 
         {loading && !data ? (
           <Skeleton className={phone ? 'h-48 w-full' : 'h-[400px] w-full'} />
-        ) : items.length === 0 ? (
+        ) : !data ? null : items.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground">Nothing matches these filters.</p>
         ) : phone ? (
           <ul>
@@ -394,7 +397,7 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
           </Button>
           <span className="text-xs text-muted-foreground">
             Page {Math.floor(filters.offset / filters.limit) + 1} of{' '}
-            {Math.max(Math.ceil(total / filters.limit), 1)}
+            {data ? Math.max(Math.ceil(total / filters.limit), 1) : '…'}
           </span>
           <Button
             size="sm"
@@ -713,7 +716,7 @@ function CategoryChip({
   title?: string;
   icon?: LucideIcon;
   dot?: string;
-  count: number;
+  count: number | null;
   selected: boolean;
   onSelect: () => void;
 }) {
@@ -750,7 +753,7 @@ function CategoryChip({
           selected ? 'bg-primary/20 text-foreground' : 'text-muted-foreground',
         )}
       >
-        {count.toLocaleString()}
+        {count?.toLocaleString() ?? '…'}
       </span>
     </Button>
   );

@@ -74,6 +74,9 @@ export interface RunSummary {
    * fetching every run's stages. Zero for a run that has not pushed yet.
    */
   records?: number;
+  /** Skipped records and media/attachment problems are independent of pushed records. */
+  skippedRecords?: number | null;
+  fileIssues?: number | null;
   /**
    * A stage of this run is `running` but has stopped heartbeating — see
    * {@link StageSummary.stalled}. The run's own `status` is a cache written on
@@ -336,7 +339,13 @@ export class ImportRunsController {
       },
     );
 
-    return runs.map((run) => ({ ...toRunSummary(run), records: run.records, stalled: run.stalled }));
+    return runs.map((run) => ({
+      ...toRunSummary(run),
+      records: run.records,
+      skippedRecords: run.skippedRecords,
+      fileIssues: run.fileIssues,
+      stalled: run.stalled,
+    }));
   }
 
   // Keep this outside runs/:runId so an older server answers 404 instead of treating "count" as a UUID.

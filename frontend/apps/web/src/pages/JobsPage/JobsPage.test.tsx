@@ -409,6 +409,18 @@ describe('JobsPage table', () => {
     expect(line.closest('table')).toHaveClass('table-fixed');
   });
 
+  it('announces the category and result count together and links appliance health to account progress', () => {
+    render({ routerEntries: ['/jobs/category/llm'], list: list({ total: 156 }) });
+    const result = screen.getByText(/of 156/);
+    expect(result).toHaveAttribute('aria-live', 'polite');
+    expect(result).toHaveAttribute('aria-atomic', 'true');
+    expect(result).toHaveTextContent(/Model.*of 156/);
+    expect(screen.getByRole('link', { name: /account’s progress/ })).toHaveAttribute(
+      'href',
+      '/settings/status',
+    );
+  });
+
   it('asks the server for the filters rather than filtering in the browser', () => {
     render();
 
