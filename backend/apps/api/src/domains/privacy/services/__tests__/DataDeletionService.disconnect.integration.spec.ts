@@ -198,7 +198,7 @@ describeWithDb(`Connection evidence and ownership (${availability.target})`, () 
       [owner, other, first],
     );
     await runner.query(
-      "INSERT INTO ci_etl.connection_sync_jobs (user_id, connection_id, endpoint_name, type) VALUES ($1, $3, 'Files', 'incremental'), ($2, $3, 'Files', 'incremental')",
+      "INSERT INTO ci_etl.connection_sync_jobs (user_id, connection_id, endpoint_name, type) VALUES ($1, $3, 'Files', 'incremental'), ($2, $3, 'Contacts', 'incremental')",
       [owner, other, first],
     );
 
