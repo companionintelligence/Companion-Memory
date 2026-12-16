@@ -24,7 +24,8 @@ import torch
 import torch.nn.functional as F
 
 from ci.hbpe.model.checkpoints import HMT_CALIBRATED, HMT_CKPT, user_ckpt_dir
-from ci.hbpe.model.dataset import TokenStreamDataset
+from ci.hbpe.model.dataset import TokenStreamDataset, checkpoint_splits
+from ci.hbpe.model.train_io import atomic_torch_save
 from ci.hbpe.model.transformer import HMTModel
 from ci.hbpe.model.vocab import (
     EOD_IDX,
@@ -63,10 +64,21 @@ def calibrate(
             else ("mps" if torch.backends.mps.is_available() else "cpu")
         )
 
+    # Read the weights and manifest together. The checkpoint path can be
+    # replaced during the temperature search, so never reload it at save time.
+    ckpt_dir = user_ckpt_dir(user_id)
+    src_ckpt = torch.load(ckpt_dir / HMT_CKPT, map_location="cpu", weights_only=True)
+    if "split_manifest" in src_ckpt:
+        dates = checkpoint_splits(src_ckpt)["val"]
+        if val_ds.user_id != user_id or val_ds.dates != dates or val_ds.extra_sequences:
+            raise ValueError(
+                "Calibration data does not match the checkpoint validation split"
+            )
+
     l0_vocab = build_l0_vocab()
     l1_vocab = build_l1_vocab(user_id)
 
-    model = _load_hmt(user_id, l0_vocab, l1_vocab, device)
+    model = _load_hmt(src_ckpt, l0_vocab, l1_vocab, device)
 
     # Measure ECE before scaling
     ece_before = _measure_ece(
@@ -89,11 +101,9 @@ def calibrate(
     )
 
     # Save calibrated checkpoint (same weights + fingerprint, add temperature)
-    ckpt_dir = user_ckpt_dir(user_id, create=True)
-    src_ckpt = torch.load(ckpt_dir / HMT_CKPT, map_location=device, weights_only=True)
     src_ckpt["temperature"] = best_T
     cal_path = ckpt_dir / HMT_CALIBRATED
-    torch.save(src_ckpt, cal_path)
+    atomic_torch_save(src_ckpt, cal_path)
     log.info("Saved calibrated checkpoint → %s", cal_path)
 
     report = {
@@ -115,9 +125,7 @@ def calibrate(
 # ── Internals ─────────────────────────────────────────────────────────────────
 
 
-def _load_hmt(user_id: str, l0_vocab: Vocab, l1_vocab: Vocab, device: str) -> HMTModel:
-    ckpt_path = user_ckpt_dir(user_id) / HMT_CKPT
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
+def _load_hmt(ckpt: dict, l0_vocab: Vocab, l1_vocab: Vocab, device: str) -> HMTModel:
     model = HMTModel(l0_vocab_size=len(l0_vocab), l1_vocab_size=len(l1_vocab)).to(
         device
     )
