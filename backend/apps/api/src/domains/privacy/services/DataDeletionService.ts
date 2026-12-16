@@ -15,6 +15,7 @@ import {
   type BaseClient,
   type Connection,
 } from '@ci/domains/connections';
+import { clearHbpeLinks, lockFiles, readFileTrail } from '@ci/domains/memory';
 import { OrphanCleanupService } from '@ci/domains/search-ingress';
 import {
   AccountPurgeService,
@@ -67,10 +68,8 @@ export interface DisconnectResult {
   /** Per-table row counts purged (e.g. { "ci.communications": 42 }). */
   deletedCounts: Record<string, number>;
   /**
-   * Rows this connection delivered that SURVIVED the purge because
-   * ci.record_sources shows another arrival still evidences them (e.g. the
-   * same email also came from a Takeout import). Their connection_id link is
-   * cleared; the records stay.
+   * Canonical rows retained due to another direct link or arrival, including
+   * an archive import. Only links to the disconnected account are cleared.
    */
   retainedCounts: Record<string, number>;
   totalDeleted: number;
@@ -169,10 +168,16 @@ export class DataDeletionService implements AccountGrantRevoker {
    * not owned by the caller (so a caller can never disconnect another user's
    * connection, and enumeration is not possible).
    */
-  async disconnectConnection(context: UserServiceContext, connectionId: string): Promise<DisconnectResult> {
-    // Owner scoping: load the connection ONLY if it belongs to the caller.
+  async disconnectConnection(context: UserServiceContext, requestedId: string): Promise<DisconnectResult> {
+    const { userId } = context;
+
+    // TypeORM can omit undefined predicates. Never let one broaden a revocation.
+    if (!userId || !requestedId) {
+      throw new NotFoundException('Connection not found');
+    }
+
     const connection = await this.connectionRepository.findOne({
-      where: { id: connectionId, userId: context.userId },
+      where: { id: requestedId, userId },
       relations: { provider: true },
     });
 
@@ -180,93 +185,105 @@ export class DataDeletionService implements AccountGrantRevoker {
       throw new NotFoundException('Connection not found');
     }
 
+    // PostgreSQL accepts noncanonical UUID input. Compare the stored ID
+    // with legacy text links and JSON graph properties throughout the purge.
+    const connectionId = connection.id;
     const providerId = connection.providerId ?? null;
 
-    // 1) Revoke the OAuth grant with the provider (best-effort; never blocks).
+    // Provider revocation is best-effort and precedes all database locks.
     const tokenRevoked = (await this.revocationOutcome(connection)) === 'revoked';
 
-    // 2) Purge data DERIVED from this connection (top-level connection_id links).
     const deletedCounts: Record<string, number> = {};
     const retainedCounts: Record<string, number> = {};
 
-    // 2a) This connection's own arrivals leave the multi-provenance ledger
-    // FIRST, so they cannot count as "evidence" protecting their own rows in
-    // the guarded deletes below (docs/design/cross-pipeline-identity.md §5).
-    const ledgerDeleted = await this.deleteConnectionArrivals(context.userId, connectionId);
-    if (ledgerDeleted > 0) {
-      deletedCounts['ci.record_sources'] = ledgerDeleted;
-    }
-
-    for (const scoped of CONNECTION_SCOPED_TABLES) {
-      if (scoped.recordTable != null && scoped.pkColumn != null && scoped.userColumn != null) {
-        // Ledgered table: delete only rows with NO remaining arrival from any
-        // other source — a record the import (or another connection) also
-        // delivered survives the disconnect. Rows that predate the ledger
-        // (no arrivals at all) keep the old behavior and are purged.
-        const deleted = await this.deleteConnectionRowsWithoutOtherEvidence(scoped, connectionId);
-        if (deleted > 0) {
-          deletedCounts[`${scoped.schema}.${scoped.table}`] = deleted;
-        }
-
-        // Survivors keep their data but must not dangle a link to a
-        // connection row deleted below.
-        const retained = await this.unlinkSurvivors(scoped, connectionId);
-        if (retained > 0) {
-          retainedCounts[`${scoped.schema}.${scoped.table}`] = retained;
-        }
-
-        continue;
-      }
-
-      const count = await this.deleteWhere(
-        scoped.schema,
-        scoped.table,
-        scoped.connectionColumn,
-        connectionId,
+    // Serialize disconnects per owner so simultaneous removals cannot each
+    // count the other as surviving evidence.
+    const auditId = await this.dataSource.transaction(async (manager) => {
+      await manager.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('ci.disconnect:' || $1::uuid::text, 0))`,
+        [userId],
       );
-      if (count > 0) {
-        deletedCounts[`${scoped.schema}.${scoped.table}`] = count;
+      const owned = await manager.query<Array<{ id: string }>>(
+        'SELECT id FROM ci.connections WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [connectionId, userId],
+      );
+      if (owned.length !== 1) {
+        throw new NotFoundException('Connection not found');
       }
-    }
 
-    // Graph entities/relationships derived from this connection carry the
-    // connection id inside their JSONB `properties`, scoped to the owner.
-    const graphEntities = await this.deleteGraphByConnection('entities', context.userId, connectionId);
-    if (graphEntities > 0) {
-      deletedCounts['ci.entities'] = graphEntities;
-    }
+      // Keep arrivals until we have found even records whose direct link was
+      // cleared by a previous disconnect. Only other arrivals protect a row.
+      for (const scoped of CONNECTION_SCOPED_TABLES) {
+        if (scoped.recordTable != null) {
+          await this.purgeLedgeredRows(manager, scoped, userId, connectionId, deletedCounts, retainedCounts);
+        } else if (scoped.schema === 'ci' && scoped.table === 'files') {
+          await this.purgeConnectionFiles(manager, userId, connectionId, deletedCounts);
+        } else {
+          countDeleted(
+            deletedCounts,
+            `${scoped.schema}.${scoped.table}`,
+            await manager.query(
+              `DELETE FROM "${scoped.schema}"."${scoped.table}" WHERE "${scoped.connectionColumn}" = $1 AND user_id = $2`,
+              [connectionId, userId],
+            ),
+          );
+        }
+      }
 
-    const graphRelationships = await this.deleteGraphByConnection(
-      'relationships',
-      context.userId,
-      connectionId,
-    );
-    if (graphRelationships > 0) {
-      deletedCounts['ci.relationships'] = graphRelationships;
-    }
+      countDeleted(
+        deletedCounts,
+        'ci.record_sources',
+        await manager.query('DELETE FROM ci.record_sources WHERE user_id = $1 AND connection_id = $2', [
+          userId,
+          connectionId,
+        ]),
+      );
 
-    // 3) Delete the connection row itself (hard delete — supersedes the old
-    // soft-delete that left tokens + derived data orphaned).
-    const connDeleted = await this.deleteWhere('ci', 'connections', 'id', connectionId);
-    if (connDeleted > 0) {
-      deletedCounts['ci.connections'] = connDeleted;
-    }
+      // A graph marker alone must never cascade into a surviving canonical
+      // record. These entity types are removed by primary key above.
+      for (const table of ['relationships', 'entities']) {
+        countDeleted(
+          deletedCounts,
+          `ci.${table}`,
+          await manager.query(
+            `DELETE FROM "ci"."${table}"
+            WHERE owner_user_id = $1 AND properties->>'connection_id' = $2
+            ${table === 'entities' ? "AND entity_type NOT IN ('Communication', 'Content', 'Event', 'File')" : ''}`,
+            [userId, connectionId],
+          ),
+        );
+      }
 
-    // 4) Reap search-index rows whose source row we just deleted.
-    await this.cleanupSearchIndex();
+      countDeleted(
+        deletedCounts,
+        'ci.connections',
+        await manager.query('DELETE FROM "ci"."connections" WHERE "id" = $1 AND user_id = $2', [
+          connectionId,
+          userId,
+        ]),
+      );
+      if (deletedCounts['ci.connections'] !== 1) {
+        throw new NotFoundException('Connection not found');
+      }
 
-    const totalDeleted = sumCounts(deletedCounts);
-
-    const auditId = await this.writeAudit({
-      subjectUserId: context.userId,
-      requestedByUserId: context.userId,
-      scope: 'connection',
-      connectionId,
-      providerId,
-      tokenRevoked,
-      deletedCounts,
-      totalDeleted,
+      return this.writeAudit(
+        {
+          subjectUserId: userId,
+          requestedByUserId: userId,
+          scope: 'connection',
+          connectionId,
+          providerId,
+          tokenRevoked,
+          deletedCounts,
+          totalDeleted: sumCounts(deletedCounts),
+        },
+        manager,
+      );
     });
+
+    // The orphan sweep uses another connection and must see committed rows.
+    await this.cleanupSearchIndex();
+    const totalDeleted = sumCounts(deletedCounts);
 
     this.logger.log('Connection disconnected and derived data purged', {
       connectionId,
@@ -949,87 +966,397 @@ export class DataDeletionService implements AccountGrantRevoker {
     }
   }
 
-  /** Remove one connection's arrivals from the multi-provenance ledger. */
-  private async deleteConnectionArrivals(userId: string, connectionId: string): Promise<number> {
-    const result = await this.dataSource.query(
-      `DELETE FROM ci.record_sources WHERE user_id = $1 AND connection_id = $2`,
-      [userId, connectionId],
-    );
-
-    return affectedRows(result);
-  }
-
   /**
-   * Delete a ledgered table's connection-scoped rows ONLY where no arrival
-   * from any other source remains in ci.record_sources (this connection's own
-   * arrivals were removed first). A row with zero ledger arrivals — written
-   * before the ledger existed, or by a path that does not ledger — has no
-   * counter-evidence and is purged, matching the pre-ledger behavior.
+   * A direct link alone still covers pre-ledger rows. An arrival alone is
+   * enough to find a row, but never to override another direct link or an
+   * import (whose arrival has a null connection_id). Only the internal plan
+   * supplies identifiers. Communications uses text for its direct link.
    */
-  private async deleteConnectionRowsWithoutOtherEvidence(
+  private async purgeLedgeredRows(
+    manager: EntityManager,
     scoped: ConnectionScopedTable,
-    connectionId: string,
-  ): Promise<number> {
-    // Identifiers come from the trusted internal deletion plan; the value is
-    // always a bound parameter (same contract as deleteWhere).
-    const result = await this.dataSource.query(
-      `DELETE FROM "${scoped.schema}"."${scoped.table}" t
-        WHERE t."${scoped.connectionColumn}" = $1
-          AND NOT EXISTS (
-            SELECT 1 FROM ci.record_sources rs
-             WHERE rs.user_id = t."${scoped.userColumn}"
-               AND rs.record_table = '${scoped.recordTable}'
-               AND rs.record_id = t."${scoped.pkColumn}"
-          )`,
-      [connectionId],
-    );
-
-    return affectedRows(result);
-  }
-
-  /** Clear the connection link on rows that survived the guarded delete. */
-  private async unlinkSurvivors(scoped: ConnectionScopedTable, connectionId: string): Promise<number> {
-    const result = await this.dataSource.query(
-      `UPDATE "${scoped.schema}"."${scoped.table}" SET "${scoped.connectionColumn}" = NULL
-        WHERE "${scoped.connectionColumn}" = $1`,
-      [connectionId],
-    );
-
-    return affectedRows(result);
-  }
-
-  /**
-   * DELETE ... WHERE <column> = <value>, returning the affected row count.
-   */
-  private async deleteWhere(schema: string, table: string, column: string, value: string): Promise<number> {
-    // schema/table/column come exclusively from the trusted internal deletion
-    // plan (never request input); the value is always a bound parameter.
-    const result = await this.dataSource.query(`DELETE FROM "${schema}"."${table}" WHERE "${column}" = $1`, [
-      value,
-    ]);
-
-    return affectedRows(result);
-  }
-
-  /**
-   * Delete graph rows (ci.entities / ci.relationships) whose JSONB `properties`
-   * carry this connection's id, scoped to the owner so we never touch another
-   * user's graph.
-   */
-  private async deleteGraphByConnection(
-    table: 'entities' | 'relationships',
     userId: string,
     connectionId: string,
-  ): Promise<number> {
-    const ownerColumn = 'owner_user_id';
-    const result = await this.dataSource.query(
-      `DELETE FROM "ci"."${table}"
-        WHERE "${ownerColumn}" = $1
-          AND properties->>'connection_id' = $2`,
-      [userId, connectionId],
+    deletedCounts: Record<string, number>,
+    retainedCounts: Record<string, number>,
+  ): Promise<void> {
+    const { table, recordTable, pkColumn } = scoped;
+    const key = `ci.${table}`;
+    const directType = table === 'communications' ? 'text' : 'uuid';
+    let after: string | null = null;
+
+    for (;;) {
+      const rows: Array<{ id: string; keep: boolean }> = await manager.query(
+        `SELECT t."${pkColumn}" AS id,
+                (t.connection_id IS NOT NULL AND t.connection_id <> $1::${directType}) OR EXISTS (
+                  SELECT 1 FROM ci.record_sources rs
+                   WHERE rs.user_id = t.user_id AND rs.record_table = '${recordTable}'
+                     AND rs.record_id = t."${pkColumn}" AND rs.connection_id IS DISTINCT FROM $1::uuid
+                ) AS keep
+           FROM "ci"."${table}" t
+          WHERE t.user_id = $2
+            AND (t.connection_id = $1::${directType} OR t."${pkColumn}" IN (
+              SELECT record_id FROM ci.record_sources
+               WHERE user_id = $2 AND record_table = '${recordTable}' AND connection_id = $1::uuid
+            ))
+            AND ($3::uuid IS NULL OR t."${pkColumn}" > $3)
+          ORDER BY t."${pkColumn}" LIMIT ${DISCONNECT_BATCH} FOR UPDATE OF t`,
+        [connectionId, userId, after],
+      );
+      if (!rows.length) {
+        return;
+      }
+
+      const survivors = rows.filter((row) => row.keep).map((row) => row.id);
+      if (survivors.length) {
+        await manager.query(
+          `UPDATE "ci"."${table}" SET "connection_id" = NULL
+            WHERE connection_id = $1 AND user_id = $2 AND "${pkColumn}" = ANY($3::uuid[])`,
+          [connectionId, userId, survivors],
+        );
+        await manager.query(
+          `UPDATE ci.entities SET properties = properties - 'connection_id'
+            WHERE owner_user_id = $2 AND entity_id = ANY($3::uuid[]) AND properties->>'connection_id' = $1`,
+          [connectionId, userId, survivors],
+        );
+        retainedCounts[key] = (retainedCounts[key] ?? 0) + survivors.length;
+      }
+
+      const ids = rows.filter((row) => !row.keep).map((row) => row.id);
+      if (ids.length) {
+        if (table === 'events') {
+          await this.prepareEventRemoval(manager, userId, connectionId, ids, deletedCounts);
+        }
+
+        if (table === 'events' || table === 'content') {
+          await this.queueChangedDays(manager, userId, table, ids);
+        }
+
+        await this.deleteCanonicalRows(manager, userId, table, ids, deletedCounts);
+      }
+
+      if (rows.length < DISCONNECT_BATCH) {
+        return;
+      }
+
+      after = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
+   * ci.content.event_id cascades on physical event deletion. The content
+   * pass already handled direct arrivals. Detach independently sourced
+   * children and explicitly tear down the rest, including their HBPE labels.
+   */
+  private async prepareEventRemoval(
+    manager: EntityManager,
+    userId: string,
+    connectionId: string,
+    eventIds: string[],
+    counts: Record<string, number>,
+  ): Promise<void> {
+    for (;;) {
+      const children = await manager.query<Array<{ id: string; user_id: string; keep: boolean }>>(
+        `SELECT c.id, c.user_id, c.connection_id IS NOT NULL OR EXISTS (
+           SELECT 1 FROM ci.record_sources rs
+            WHERE rs.user_id = c.user_id AND rs.record_table = 'content'
+              AND rs.record_id = c.id AND rs.connection_id IS DISTINCT FROM $2::uuid
+         ) AS keep
+           FROM ci.content c WHERE c.event_id = ANY($1::uuid[])
+          ORDER BY c.id LIMIT ${DISCONNECT_BATCH} FOR UPDATE OF c`,
+        [eventIds, connectionId],
+      );
+      if (children.some((child) => child.user_id !== userId)) {
+        throw new Error('Cannot disconnect an event with content owned by another account');
+      }
+
+      const detach = children.filter((child) => child.keep).map((child) => child.id);
+      if (detach.length) {
+        await manager.query(
+          'UPDATE ci.content SET event_id = NULL WHERE id = ANY($1::uuid[]) AND user_id = $2',
+          [detach, userId],
+        );
+      }
+
+      const remove = children.filter((child) => !child.keep).map((child) => child.id);
+      if (remove.length) {
+        await this.deleteCanonicalRows(manager, userId, 'content', remove, counts);
+      }
+
+      if (children.length < DISCONNECT_BATCH) {
+        break;
+      }
+    }
+  }
+
+  /**
+   * HBPE reads a linked content row for an event's L2 token. The parent
+   * may survive this disconnect on independent evidence. Invalidate its
+   * day before deleting that content, even when the parent stays put.
+   * Children removed by prepareEventRemoval share their parent's day.
+   */
+  private async queueChangedDays(
+    manager: EntityManager,
+    userId: string,
+    table: 'events' | 'content',
+    ids: string[],
+  ): Promise<void> {
+    const isContent = table === 'content';
+    // The nightly drain acknowledges a specific queued_at. Even a repeat
+    // within this transaction must be distinguishable from a prior request.
+    await manager.query(
+      `INSERT INTO hbpe.reserialize_days AS q (user_id, date, reason)
+       SELECT DISTINCT e.user_id, (e.start_time AT TIME ZONE 'UTC')::date, 'event_changed'
+         FROM ci.events e
+         ${isContent ? 'JOIN ci.content c ON c.event_id = e.event_id AND c.user_id = e.user_id' : ''}
+        WHERE e.user_id = $2 AND ${isContent ? 'c.id' : 'e.event_id'} = ANY($1::uuid[]) AND e.start_time IS NOT NULL
+        ORDER BY 1, 2
+       ON CONFLICT (user_id, date) DO UPDATE SET
+         reason = EXCLUDED.reason,
+         queued_at = GREATEST(clock_timestamp(), q.queued_at + interval '1 microsecond')`,
+      [ids, userId],
+    );
+  }
+
+  /**
+   * Membership FKs check IDs but do not establish ownership. The parent
+   * records are already locked. Keep memberships and their clusters stable
+   * while clearHbpeLinks deletes assignments and adjusts member counts.
+   */
+  private async checkHbpeOwners(
+    manager: EntityManager,
+    userId: string,
+    table: 'events' | 'content',
+    ids: string[],
+  ): Promise<void> {
+    const [labels, clusters, key] =
+      table === 'events'
+        ? ['l1_event_cluster', 'l1_clusters', 'event_id']
+        : ['l2_content_cluster', 'l2_clusters', 'content_id'];
+    const memberships = await manager.query<Array<{ owned: boolean }>>(
+      `SELECT c.user_id = $2 AS owned
+         FROM hbpe.${labels} l JOIN hbpe.${clusters} c ON c.cluster_id = l.cluster_id
+        WHERE l.${key} = ANY($1::uuid[])
+        ORDER BY c.cluster_id, l.${key} FOR UPDATE OF l, c`,
+      [ids, userId],
+    );
+    if (memberships.some((row) => !row.owned)) {
+      throw new Error('Cannot disconnect a record with HBPE links owned by another account');
+    }
+
+    if (table === 'content') {
+      const contexts = await manager.query<Array<{ owned: boolean }>>(
+        `SELECT user_id = $2 AS owned FROM hbpe.content_context
+          WHERE content_id = ANY($1::uuid[]) ORDER BY content_id FOR UPDATE`,
+        [ids, userId],
+      );
+      if (contexts.some((row) => !row.owned)) {
+        throw new Error('Cannot disconnect a record with HBPE links owned by another account');
+      }
+    }
+  }
+
+  private async deleteCanonicalRows(
+    manager: EntityManager,
+    userId: string,
+    table: string,
+    ids: string[],
+    counts: Record<string, number>,
+  ): Promise<void> {
+    if (table === 'events' || table === 'content') {
+      await this.checkHbpeOwners(manager, userId, table, ids);
+      await clearHbpeLinks(manager, table === 'events' ? 'ci.events' : 'ci.content', ids);
+    }
+
+    const pk = table === 'events' ? 'event_id' : 'id';
+    const deleted = await manager.query(
+      `DELETE FROM "ci"."${table}" WHERE "${pk}" = ANY($1::uuid[]) AND user_id = $2`,
+      [ids, userId],
+    );
+    if (affectedRows(deleted) !== ids.length) {
+      throw new Error('Disconnect lost a locked record');
+    }
+
+    countDeleted(counts, `ci.${table}`, deleted);
+
+    const kind = table === 'events' ? 'Event' : table === 'content' ? 'Content' : 'Communication';
+    if (kind !== 'Content') {
+      countDeleted(
+        counts,
+        'ci.identifier_claims',
+        await manager.query(
+          `DELETE FROM ci.identifier_claims
+          WHERE owner_user_id = $2 AND subject_type = $3 AND subject_id = ANY($1::uuid[])`,
+          [ids, userId, kind.toLowerCase()],
+        ),
+      );
+    }
+
+    await this.deleteOwnedSearchRows(manager, userId, kind.toLowerCase(), ids, counts);
+    await this.deleteOwnedGraph(manager, userId, kind, ids, counts);
+  }
+
+  /**
+   * A cloud connection owns only the pointers it wrote. Lock
+   * descendants before allowing the file and chunk FKs to cascade. A variant
+   * with another direct source stays with that source and keeps its subtree.
+   */
+  private async purgeConnectionFiles(
+    manager: EntityManager,
+    userId: string,
+    connectionId: string,
+    counts: Record<string, number>,
+  ): Promise<void> {
+    for (;;) {
+      const roots = await manager.query<Array<{ id: string }>>(
+        `SELECT id FROM ci.files WHERE user_id = $2 AND connection_id = $1
+           ORDER BY id LIMIT ${DISCONNECT_BATCH} FOR UPDATE`,
+        [connectionId, userId],
+      );
+      if (!roots.length) {
+        return;
+      }
+
+      const fileIds = roots.map((row) => row.id);
+      const tree = async () => (await lockFiles(manager, userId, { fileIds })).map((row) => row.id);
+      let ids = await tree();
+      const detached = await manager.query(
+        `WITH RECURSIVE owned AS (
+           SELECT id FROM ci.files WHERE id = ANY($1::uuid[]) AND user_id = $2
+           UNION
+           SELECT c.id FROM ci.files c JOIN owned p ON c.parent_id = p.id
+            WHERE c.user_id = $2 AND (c.connection_id IS NULL OR c.connection_id = $3)
+         )
+         UPDATE ci.files SET parent_id = NULL
+          WHERE parent_id IN (SELECT id FROM owned) AND user_id = $2 AND connection_id <> $3`,
+        [fileIds, userId, connectionId],
+      );
+      if (affectedRows(detached)) {
+        ids = await tree();
+      }
+
+      const conflict = await manager.query(
+        `SELECT 1 FROM ci.files WHERE parent_id = ANY($1::uuid[]) AND user_id IS DISTINCT FROM $2
+         UNION ALL
+         SELECT 1 FROM ci.file_chunks WHERE file_id = ANY($1::uuid[]) AND user_id IS DISTINCT FROM $2
+         LIMIT 1`,
+        [ids, userId],
+      );
+      if (conflict.length) {
+        throw new Error('Cannot disconnect a file with derivatives owned by another account');
+      }
+
+      const trail = await readFileTrail(manager, userId, ids);
+      if (trail.chunkIds.length) {
+        // Bound the cascade to exactly the owner's locked files. A racing
+        // change of chunk ownership must abort before a parent is deleted.
+        const chunks = await manager.query(
+          'DELETE FROM ci.file_chunks WHERE file_id = ANY($1::uuid[]) AND user_id = $2',
+          [ids, userId],
+        );
+        if (affectedRows(chunks) !== trail.chunkIds.length) {
+          throw new Error('Disconnect lost a file chunk');
+        }
+
+        countDeleted(counts, 'ci.file_chunks', chunks);
+      }
+
+      await this.deleteOwnedSearchRows(manager, userId, 'file', ids, counts);
+      await this.deleteOwnedSearchRows(manager, userId, 'file-chunk', trail.chunkIds, counts);
+      await this.deleteOwnedGraph(
+        manager,
+        userId,
+        'File',
+        trail.nodes.map((node) => node.entity_id),
+        counts,
+      );
+      const deleted = await manager.query(
+        `DELETE FROM ci.files WHERE id = ANY($1::uuid[]) AND user_id = $2
+          AND (connection_id IS NULL OR connection_id = $3)`,
+        [ids, userId, connectionId],
+      );
+      if (affectedRows(deleted) !== ids.length) {
+        throw new Error('Disconnect lost a locked file');
+      }
+
+      countDeleted(counts, 'ci.files', deleted);
+      if (roots.length < DISCONNECT_BATCH) {
+        return;
+      }
+    }
+  }
+
+  private async deleteOwnedSearchRows(
+    manager: EntityManager,
+    userId: string,
+    kind: string,
+    ids: string[],
+    counts: Record<string, number>,
+  ): Promise<void> {
+    if (!ids.length) {
+      return;
+    }
+
+    // Skips have no user_id. The kind and the locked, owner-checked primary
+    // keys together identify exactly the rows being removed by this purge.
+    countDeleted(
+      counts,
+      'ci_search.index_skips',
+      await manager.query(
+        'DELETE FROM ci_search.index_skips WHERE entity_type = $2 AND entity_id = ANY($1::uuid[])',
+        [ids, kind],
+      ),
     );
 
-    return affectedRows(result);
+    for (const table of ['embeddings', 'vectors']) {
+      countDeleted(
+        counts,
+        `ci_search.${table}`,
+        await manager.query(
+          `DELETE FROM ci_search.${table} WHERE user_id = $2 AND entity_type = $3 AND entity_id = ANY($1::uuid[])`,
+          [ids, userId, kind],
+        ),
+      );
+    }
+  }
+
+  /** The detail FK does not remove the graph node, its edges or their change history. */
+  private async deleteOwnedGraph(
+    manager: EntityManager,
+    userId: string,
+    kind: string,
+    ids: string[],
+    counts: Record<string, number>,
+  ): Promise<void> {
+    if (!ids.length) {
+      return;
+    }
+
+    const edges = await manager.query<[Array<{ relationship_id: string }>, number]>(
+      `DELETE FROM ci.relationships WHERE owner_user_id = $2
+        AND (from_entity_id = ANY($1::uuid[]) OR to_entity_id = ANY($1::uuid[]))
+        RETURNING relationship_id`,
+      [ids, userId],
+    );
+    countDeleted(counts, 'ci.relationships', edges);
+    countDeleted(
+      counts,
+      'ci.entities',
+      await manager.query(
+        'DELETE FROM ci.entities WHERE entity_id = ANY($1::uuid[]) AND owner_user_id = $2 AND entity_type = $3',
+        [ids, userId, kind],
+      ),
+    );
+    // The delete triggers themselves can write old titles to the delta log.
+    countDeleted(
+      counts,
+      'ci.graph_deltas',
+      await manager.query(
+        `DELETE FROM ci.graph_deltas WHERE owner_user_id = $2
+        AND (entity_id = ANY($1::uuid[]) OR relationship_id = ANY($3::uuid[]))`,
+        [ids, userId, edges[0].map((edge) => edge.relationship_id)],
+      ),
+    );
   }
 
   /**
@@ -1083,6 +1410,15 @@ export class DataDeletionService implements AccountGrantRevoker {
     const saved = within ? await within.save(record) : await this.auditRepository.save(record);
 
     return saved.id;
+  }
+}
+
+const DISCONNECT_BATCH = 1000;
+
+function countDeleted(counts: Record<string, number>, table: string, result: unknown): void {
+  const count = affectedRows(result);
+  if (count > 0) {
+    counts[table] = (counts[table] ?? 0) + count;
   }
 }
 

@@ -1,0 +1,547 @@
+import { randomUUID } from 'node:crypto';
+
+import { NotFoundException } from '@nestjs/common';
+import { DataSource, type QueryRunner, type Repository } from 'typeorm';
+
+import { createSyntheticTestUser } from '../../../__tests__/support/applianceUser';
+import { databaseAvailability, dataSourceConnection } from '../../../__tests__/support/databaseConnection';
+import { acquireSchemaWriteLock, type SchemaLock } from '../../../__tests__/support/schemaLock';
+import { DataDeletionAuditEntity } from '../../entities/DataDeletionAuditEntity';
+import { DataDeletionService } from '../DataDeletionService';
+
+const ENV = { urlEnvVar: 'MEMORY_TEST_DATABASE_URL' };
+const availability = databaseAvailability(ENV);
+const describeWithDb = availability.available ? describe : describe.skip;
+
+if (!availability.available) {
+  console.warn(`[privacy/disconnect.integration] SKIPPED — ${availability.reason}`);
+}
+
+jest.setTimeout(60_000);
+
+describeWithDb(`Connection evidence and ownership (${availability.target})`, () => {
+  let db: DataSource;
+  let lock: SchemaLock | null = null;
+  let runner: QueryRunner;
+  let audit: Repository<DataDeletionAuditEntity>;
+  let service: DataDeletionService;
+  let owner: string;
+  let other: string;
+  const first = randomUUID();
+  const second = randomUUID();
+  const cleanOrphans = jest.fn();
+
+  beforeAll(async () => {
+    db = new DataSource({
+      type: 'postgres',
+      ...dataSourceConnection(ENV),
+      entities: [DataDeletionAuditEntity],
+      synchronize: false,
+    });
+    await db.initialize();
+    lock = await acquireSchemaWriteLock(db, 'privacy/disconnect.integration');
+  });
+
+  afterAll(async () => {
+    await lock?.release();
+    await db?.destroy();
+  });
+
+  beforeEach(async () => {
+    runner = db.createQueryRunner();
+    await runner.connect();
+    await runner.startTransaction();
+    await runner.query("SET LOCAL TIME ZONE 'America/Los_Angeles'");
+    owner = await createSyntheticTestUser((sql, params) => runner.query(sql, params), 'disconnect-owner');
+    other = await createSyntheticTestUser((sql, params) => runner.query(sql, params), 'disconnect-other');
+    const provider = randomUUID();
+    await runner.query("INSERT INTO ci.providers (id, name) VALUES ($1, 'disconnect-spec')", [provider]);
+    await runner.query(
+      `INSERT INTO ci.connections (id, user_id, provider_id, name, active, external_id)
+       VALUES ($1, $3, $4, 'First', true, 'first'), ($2, $3, $4, 'Second', true, 'second')`,
+      [first, second, owner, provider],
+    );
+
+    // The service's transaction becomes a savepoint under the fixture. No
+    // provider client or global orphan sweep ever touches a real account.
+    cleanOrphans.mockReset();
+    audit = runner.manager.getRepository(DataDeletionAuditEntity);
+    service = new DataDeletionService(
+      { transaction: runner.manager.transaction.bind(runner.manager) } as DataSource,
+      {
+        findOne: async ({ where }: { where: { id: string; userId: string } }) => {
+          const [row] = await runner.query(
+            'SELECT id, provider_id AS "providerId" FROM ci.connections WHERE id = $1 AND user_id = $2',
+            [where.id, where.userId],
+          );
+
+          return row;
+        },
+      } as never,
+      audit,
+      { getClientByProviderId: () => null } as never,
+      { cleanOrphans } as never,
+      {} as never,
+      {} as never,
+      { setContext: jest.fn(), log: jest.fn() } as never,
+      {} as never,
+      {} as never,
+    );
+  });
+
+  afterEach(async () => {
+    await runner.rollbackTransaction();
+    await runner.release();
+  });
+
+  const disconnect = (id: string = first) => service.disconnectConnection({ userId: owner }, id);
+  const node = async (kind: string, userId: string, connection: string | null) => {
+    const id = randomUUID();
+    await runner.query(
+      `INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name, properties)
+       VALUES ($1, $2, $3, 'fixture', jsonb_build_object('connection_id', $4::text))`,
+      [id, kind, userId, connection],
+    );
+
+    return id;
+  };
+
+  const content = async (connection: string | null, user = owner, event: string | null = null) => {
+    const id = await node('Content', user, connection);
+    await runner.query(
+      'INSERT INTO ci.content (id, user_id, connection_id, event_id) VALUES ($1, $2, $3, $4)',
+      [id, user, connection, event],
+    );
+
+    return id;
+  };
+
+  const event = async (at: string, connection = first, user = owner) => {
+    const id = await node('Event', user, connection);
+    await runner.query(
+      'INSERT INTO ci.events (event_id, user_id, start_time, connection_id) VALUES ($1, $2, $3, $4)',
+      [id, user, at, connection],
+    );
+
+    return id;
+  };
+
+  const arrive = async (id: string, connection: string | null, table = 'content', user = owner) => {
+    await runner.query(
+      `INSERT INTO ci.record_sources
+         (user_id, record_table, record_id, connection_id, source_type, source_system, source_id)
+       VALUES ($1, $2, $3, $4, $5, 'fixture', $6)`,
+      [user, table, id, connection, connection == null ? 'IMPORT' : 'ETL', randomUUID()],
+    );
+  };
+
+  it('keeps other evidence and deletes the canonical row only after its final arrival leaves', async () => {
+    const shared = await content(first);
+    const imported = await content(first);
+    const unlinked = await content(null);
+    const unrelated = await content(null);
+    const conflict = await content(second);
+    await arrive(shared, first);
+    await arrive(shared, second);
+    await arrive(shared, second);
+    await arrive(imported, first);
+    await arrive(imported, null);
+    await arrive(unlinked, first);
+    await arrive(conflict, first);
+
+    const a = await disconnect();
+    expect(a.deletedCounts['ci.content']).toBe(1);
+    expect(a.deletedCounts['ci.record_sources']).toBe(4);
+    expect(a.retainedCounts['ci.content']).toBe(3);
+    const remaining = () =>
+      runner.query('SELECT id, connection_id FROM ci.content WHERE user_id = $1', [owner]);
+    expect(await remaining()).toEqual(
+      expect.arrayContaining([
+        { id: shared, connection_id: null },
+        { id: imported, connection_id: null },
+        { id: unrelated, connection_id: null },
+        { id: conflict, connection_id: second },
+      ]),
+    );
+    expect(await runner.query('SELECT entity_id FROM ci.entities WHERE entity_id = $1', [unlinked])).toEqual(
+      [],
+    );
+
+    const b = await disconnect(second);
+    expect(b.deletedCounts['ci.content']).toBe(2);
+    expect(b.deletedCounts['ci.record_sources']).toBe(2);
+    expect(await remaining()).toHaveLength(2);
+    expect(await runner.query('SELECT entity_id FROM ci.entities WHERE entity_id = $1', [shared])).toEqual(
+      [],
+    );
+    expect(await runner.query('SELECT record_id FROM ci.record_sources WHERE user_id = $1', [owner])).toEqual(
+      [{ record_id: imported }],
+    );
+    expect(
+      await runner.query(
+        'SELECT deleted_counts, total_deleted FROM ci.data_deletion_audit WHERE id = $1 AND subject_user_id = $2',
+        [b.auditId, owner],
+      ),
+    ).toEqual([{ deleted_counts: b.deletedCounts, total_deleted: b.totalDeleted }]);
+    await expect(disconnect(second)).rejects.toBeInstanceOf(NotFoundException);
+    expect(cleanOrphans).toHaveBeenCalledTimes(2);
+  });
+
+  it('scopes both direct and ledger-only records even with malformed cross-account references', async () => {
+    const owned = await content(first);
+    const foreign = await content(first, other);
+    await arrive(owned, null, 'content', other);
+    await arrive(foreign, first, 'content', other);
+    await arrive(foreign, first);
+    await runner.query(
+      "INSERT INTO ci.files (user_id, connection_id, content_type) VALUES ($1, $3, 'text/plain'), ($2, $3, 'text/plain')",
+      [owner, other, first],
+    );
+    await runner.query(
+      "INSERT INTO ci_etl.connection_sync_jobs (user_id, connection_id, endpoint_name, type) VALUES ($1, $3, 'Files', 'incremental'), ($2, $3, 'Files', 'incremental')",
+      [owner, other, first],
+    );
+
+    await expect(service.disconnectConnection({ userId: other }, first)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    const result = await disconnect();
+    expect(result.deletedCounts).toMatchObject({
+      'ci.content': 1,
+      'ci.files': 1,
+      'ci_etl.connection_sync_jobs': 1,
+      'ci.record_sources': 1,
+    });
+    for (const table of ['ci.content', 'ci.files', 'ci_etl.connection_sync_jobs']) {
+      expect(await runner.query(`SELECT user_id FROM ${table} WHERE connection_id = $1`, [first])).toEqual([
+        { user_id: other },
+      ]);
+    }
+
+    expect(
+      await runner.query('SELECT record_id FROM ci.record_sources WHERE user_id = $1', [other]),
+    ).toHaveLength(2);
+    expect(
+      await runner.query('SELECT owner_user_id FROM ci.entities WHERE entity_id = $1', [foreign]),
+    ).toEqual([{ owner_user_id: other }]);
+  });
+
+  it('visits late pages once, even when earlier rows were unlinked instead of deleted', async () => {
+    await runner.query(
+      `WITH nodes AS (
+        INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name)
+        SELECT gen_random_uuid(), 'Content', $1, 'fixture' FROM generate_series(1, 1005)
+        RETURNING entity_id
+      ), added AS (
+        INSERT INTO ci.content (id, user_id, connection_id)
+        SELECT entity_id, $1, $2 FROM nodes RETURNING id
+      )
+      INSERT INTO ci.record_sources
+        (user_id, record_table, record_id, source_type, source_system, source_id)
+      SELECT $1, 'content', id, 'ci.import', 'fixture', id::text FROM added ORDER BY added.id LIMIT 1001`,
+      [owner, first],
+    );
+    const result = await disconnect();
+
+    expect(result.retainedCounts['ci.content']).toBe(1001);
+    expect(result.deletedCounts['ci.content']).toBe(4);
+    expect(
+      await runner.query(
+        'SELECT count(*)::int AS n FROM ci.content WHERE user_id = $1 AND connection_id IS NULL',
+        [owner],
+      ),
+    ).toEqual([{ n: 1001 }]);
+  });
+
+  const file = async (userId: string, connection: string | null, parent: string | null = null) => {
+    const id = randomUUID();
+    await runner.query(
+      "INSERT INTO ci.files (id, user_id, connection_id, parent_id, content_type) VALUES ($1, $2, $3, $4, 'text/plain')",
+      [id, userId, connection, parent],
+    );
+
+    return id;
+  };
+
+  const chunk = async (fileId: string, userId: string) => {
+    const id = randomUUID();
+    await runner.query(
+      `INSERT INTO ci.file_chunks (id, file_id, user_id, chunk_index, content, parser_name, parser_version, chunker_version)
+       VALUES ($1, $2, $3, 0, 'fixture', 'fixture', 'v1', 'v1')`,
+      [id, fileId, userId],
+    );
+    await runner.query(
+      "INSERT INTO ci_search.embeddings (id, entity_type, entity_id, user_id) VALUES (gen_random_uuid(), 'file-chunk', $1, $2)",
+      [id, userId],
+    );
+
+    await runner.query(
+      "INSERT INTO ci_search.index_skips (entity_type, entity_id, reason) VALUES ('file-chunk', $1, 'fixture')",
+      [id],
+    );
+
+    return id;
+  };
+
+  it('removes a pointer and its chunk index but detaches a different source with its subtree intact', async () => {
+    const root = await file(owner, first);
+    const preview = await file(owner, null, root);
+    const kept = await file(owner, second, preview);
+    const keptPreview = await file(owner, null, kept);
+    await chunk(preview, owner);
+    const keptChunk = await chunk(keptPreview, owner);
+
+    const result = await disconnect();
+
+    expect(result.deletedCounts['ci.files']).toBe(2);
+    expect(result.deletedCounts['ci.file_chunks']).toBe(1);
+    expect(result.deletedCounts['ci_search.embeddings']).toBe(1);
+    expect(result.deletedCounts['ci_search.index_skips']).toBe(1);
+    expect(
+      await runner.query('SELECT entity_id FROM ci_search.index_skips WHERE entity_id = $1', [keptChunk]),
+    ).toHaveLength(1);
+    expect(await runner.query('SELECT id, parent_id FROM ci.files WHERE user_id = $1', [owner])).toEqual(
+      expect.arrayContaining([
+        { id: kept, parent_id: null },
+        { id: keptPreview, parent_id: kept },
+      ]),
+    );
+    expect(
+      await runner.query('SELECT entity_id FROM ci_search.embeddings WHERE user_id = $1', [owner]),
+    ).toEqual([{ entity_id: keptChunk }]);
+  });
+
+  it.each(['variant', 'chunk'])('aborts before cascading to a different account’s %s', async (kind) => {
+    const root = await file(owner, first);
+    const preview = await file(owner, null, root);
+    if (kind === 'variant') {
+      await file(other, null, preview);
+    } else {
+      await chunk(preview, other);
+    }
+
+    await expect(disconnect()).rejects.toThrow('derivatives owned by another account');
+    expect(await runner.query('SELECT id FROM ci.files WHERE id = $1', [root])).toHaveLength(1);
+    expect(cleanOrphans).not.toHaveBeenCalled();
+  });
+
+  it('applies the same final-source rule to text connection ids on communications', async () => {
+    const id = await node('Communication', owner, first);
+    await runner.query(
+      `INSERT INTO ci.communications (id, time, user_id, connection_id, communication_type, direction, content)
+       VALUES ($1, now(), $2, $3, 'email', 'inbound', 'fixture')`,
+      [id, owner, first],
+    );
+    await runner.query(
+      `INSERT INTO ci.graph_deltas (node_type, entity_id, entity_type, change_type, changed_fields, owner_user_id)
+       VALUES ('entity', $1, 'Communication', 'created', '{}'::jsonb, $2)`,
+      [id, owner],
+    );
+    await runner.query(
+      `INSERT INTO ci_search.vectors (id, entity_type, entity_id, vector, user_id)
+       VALUES (gen_random_uuid(), 'communication', $1, to_tsvector('simple', 'fixture'), $2)`,
+      [id, owner],
+    );
+    await runner.query(
+      `INSERT INTO ci.identifier_claims (owner_user_id, subject_type, subject_id, role, kind, value_normalized)
+       VALUES ($1, 'communication', $2, 'from', 'email', 'sender@example.invalid')`,
+      [owner, id],
+    );
+    await arrive(id, second, 'communications');
+    // PostgreSQL accepts equivalent uppercase UUID input, but the legacy direct link is text.
+    await disconnect(first.toUpperCase());
+    expect(await runner.query('SELECT connection_id FROM ci.communications WHERE id = $1', [id])).toEqual([
+      { connection_id: null },
+    ]);
+    const result = await disconnect(second);
+
+    expect(result.deletedCounts['ci.graph_deltas']).toBeGreaterThanOrEqual(1);
+    expect(result.deletedCounts['ci_search.vectors']).toBe(1);
+    expect(result.deletedCounts['ci.identifier_claims']).toBe(1);
+    expect(await runner.query('SELECT id FROM ci.communications WHERE id = $1', [id])).toEqual([]);
+  });
+
+  it('detaches evidenced children, clears HBPE links, and requeues only deleted UTC days', async () => {
+    const doomed = await event('2023-01-03T01:00Z');
+    await event('2023-01-03T02:00Z');
+    const retained = await event('2023-04-07T01:00Z');
+    await arrive(retained, second, 'events');
+    const child = await content(null, owner, doomed);
+    const independent = await content(first, owner, doomed);
+    await arrive(independent, null);
+    const [{ cluster_id: l1 }] = await runner.query(
+      "INSERT INTO hbpe.l1_clusters (user_id, l0_class, label, member_count) VALUES ($1, 'x', 'fixture', 2) RETURNING cluster_id",
+      [owner],
+    );
+    const [{ cluster_id: l2 }] = await runner.query(
+      "INSERT INTO hbpe.l2_clusters (user_id, l0_class, l1_cluster_id, label, member_count) VALUES ($1, 'x', $2, 'fixture', 2) RETURNING cluster_id",
+      [owner, l1],
+    );
+    await runner.query(
+      'INSERT INTO hbpe.l1_event_cluster (event_id, cluster_id, similarity) VALUES ($1, $3, 0.9), ($2, $3, 0.9)',
+      [doomed, retained, l1],
+    );
+    await runner.query(
+      'INSERT INTO hbpe.l2_content_cluster (content_id, cluster_id, similarity) VALUES ($1, $3, 0.9), ($2, $3, 0.9)',
+      [child, independent, l2],
+    );
+    await runner.query(
+      "INSERT INTO hbpe.content_context (content_id, user_id, l0_class, l1_cluster_id) VALUES ($1, $2, 'x', $3)",
+      [child, owner, l1],
+    );
+    await runner.query(
+      `INSERT INTO hbpe.reserialize_days (user_id, date, reason, queued_at)
+       VALUES ($1, '2023-01-03', 'seed', '2099-01-01T00:00Z'), ($2, '2023-01-03', 'other', now())`,
+      [owner, other],
+    );
+
+    const result = await disconnect();
+    expect(result.deletedCounts['ci.events']).toBe(2);
+    expect(result.deletedCounts['ci.content']).toBe(1);
+    expect(await runner.query('SELECT id, event_id FROM ci.content WHERE user_id = $1', [owner])).toEqual([
+      { id: independent, event_id: null },
+    ]);
+    expect(
+      await runner.query('SELECT event_id FROM hbpe.l1_event_cluster WHERE cluster_id = $1', [l1]),
+    ).toEqual([{ event_id: retained }]);
+    expect(
+      await runner.query('SELECT content_id FROM hbpe.l2_content_cluster WHERE cluster_id = $1', [l2]),
+    ).toEqual([{ content_id: independent }]);
+    const days = () =>
+      runner.query(
+        "SELECT date::text, reason, queued_at > '2099-01-01T00:00Z' AS bumped FROM hbpe.reserialize_days WHERE user_id = $1 ORDER BY date",
+        [owner],
+      );
+    expect(await days()).toEqual([{ date: '2023-01-03', reason: 'event_changed', bumped: true }]);
+    expect(
+      await runner.query('SELECT reason FROM hbpe.reserialize_days WHERE user_id = $1', [other]),
+    ).toEqual([{ reason: 'other' }]);
+
+    await disconnect(second);
+    expect(await days()).toHaveLength(2);
+    expect(
+      await runner.query('SELECT member_count FROM hbpe.l1_clusters WHERE cluster_id = $1', [l1]),
+    ).toEqual([{ member_count: 0 }]);
+    expect(
+      await runner.query('SELECT member_count FROM hbpe.l2_clusters WHERE cluster_id = $1', [l2]),
+    ).toEqual([{ member_count: 1 }]);
+  });
+
+  it('invalidates L2 tokens on a surviving event only when its linked content loses final evidence', async () => {
+    const parent = await event('2023-05-02T01:00Z', second);
+    const unchanged = await event('2023-05-03T01:00Z', second);
+    const foreign = await event('2023-05-04T01:00Z', second, other);
+    const deleted = await content(first, owner, parent);
+    await content(first, owner, parent);
+    await content(first, owner, foreign);
+    const kept = await content(first, owner, unchanged);
+    await arrive(kept, null);
+    const [{ cluster_id: l1 }] = await runner.query(
+      "INSERT INTO hbpe.l1_clusters (user_id, l0_class, label) VALUES ($1, 'x', 'fixture') RETURNING cluster_id",
+      [owner],
+    );
+    const [{ cluster_id: l2 }] = await runner.query(
+      "INSERT INTO hbpe.l2_clusters (user_id, l0_class, l1_cluster_id, label, member_count) VALUES ($1, 'x', $2, 'fixture', 1) RETURNING cluster_id",
+      [owner, l1],
+    );
+    await runner.query(
+      'INSERT INTO hbpe.l2_content_cluster (content_id, cluster_id, similarity) VALUES ($1, $2, 0.9)',
+      [deleted, l2],
+    );
+    await runner.query(
+      "INSERT INTO hbpe.reserialize_days (user_id, date, reason, queued_at) VALUES ($1, '2023-05-02', 'seed', '2099-01-01T00:00Z')",
+      [owner],
+    );
+
+    const result = await disconnect();
+    expect(result.deletedCounts['ci.content']).toBe(3);
+    expect(await runner.query('SELECT event_id FROM ci.events WHERE event_id = $1', [parent])).toHaveLength(
+      1,
+    );
+    expect(await runner.query('SELECT id FROM ci.content WHERE user_id = $1', [owner])).toEqual([
+      { id: kept },
+    ]);
+    expect(
+      await runner.query('SELECT content_id FROM hbpe.l2_content_cluster WHERE cluster_id = $1', [l2]),
+    ).toEqual([]);
+    expect(
+      await runner.query(
+        "SELECT date::text, user_id, queued_at > '2099-01-01T00:00Z' AS bumped FROM hbpe.reserialize_days WHERE user_id IN ($1, $2)",
+        [owner, other],
+      ),
+    ).toEqual([{ date: '2023-05-02', user_id: owner, bumped: true }]);
+  });
+
+  it.each(['event', 'content', 'context'])(
+    'refuses a foreign HBPE %s link before changing another account',
+    async (kind) => {
+      const id = kind === 'event' ? await event('2023-05-02T01:00Z') : await content(first);
+      const [{ cluster_id: l1 }] = await runner.query(
+        "INSERT INTO hbpe.l1_clusters (user_id, l0_class, label, member_count) VALUES ($1, 'x', 'fixture', 1) RETURNING cluster_id",
+        [other],
+      );
+      if (kind === 'event') {
+        await runner.query(
+          'INSERT INTO hbpe.l1_event_cluster (event_id, cluster_id, similarity) VALUES ($1, $2, 0.9)',
+          [id, l1],
+        );
+      } else if (kind === 'content') {
+        const [{ cluster_id: l2 }] = await runner.query(
+          "INSERT INTO hbpe.l2_clusters (user_id, l0_class, l1_cluster_id, label, member_count) VALUES ($1, 'x', $2, 'fixture', 1) RETURNING cluster_id",
+          [other, l1],
+        );
+        await runner.query(
+          'INSERT INTO hbpe.l2_content_cluster (content_id, cluster_id, similarity) VALUES ($1, $2, 0.9)',
+          [id, l2],
+        );
+      } else {
+        await runner.query(
+          "INSERT INTO hbpe.content_context (content_id, user_id, l0_class, l1_cluster_id) VALUES ($1, $2, 'x', $3)",
+          [id, other, l1],
+        );
+      }
+
+      await expect(disconnect()).rejects.toThrow('HBPE links owned by another account');
+      expect(
+        await runner.query('SELECT member_count FROM hbpe.l1_clusters WHERE cluster_id = $1', [l1]),
+      ).toEqual([{ member_count: 1 }]);
+      expect(await runner.query('SELECT id FROM ci.connections WHERE id = $1', [first])).toHaveLength(1);
+      expect(
+        await runner.query('SELECT date FROM hbpe.reserialize_days WHERE user_id = $1', [owner]),
+      ).toEqual([]);
+      expect(cleanOrphans).not.toHaveBeenCalled();
+    },
+  );
+
+  it('aborts before cascading across an owner boundary', async () => {
+    const parent = await event('2023-03-06T13:00Z');
+    const child = await content(null, other, parent);
+    await expect(disconnect()).rejects.toThrow('content owned by another account');
+    expect(await runner.query('SELECT event_id FROM ci.content WHERE id = $1', [child])).toEqual([
+      { event_id: parent },
+    ]);
+    expect(cleanOrphans).not.toHaveBeenCalled();
+  });
+
+  it('rolls back all database work, including the queue, when the audit cannot be saved', async () => {
+    const id = await event('2023-03-06T13:00Z');
+    await arrive(id, first, 'events');
+    jest.spyOn(audit, 'create').mockImplementationOnce(() => {
+      throw new Error('audit failure');
+    });
+
+    await expect(disconnect()).rejects.toThrow('audit failure');
+    expect(await runner.query('SELECT id FROM ci.connections WHERE id = $1', [first])).toHaveLength(1);
+    expect(await runner.query('SELECT event_id FROM ci.events WHERE event_id = $1', [id])).toHaveLength(1);
+    expect(await runner.query('SELECT entity_id FROM ci.entities WHERE entity_id = $1', [id])).toHaveLength(
+      1,
+    );
+    expect(
+      await runner.query('SELECT record_id FROM ci.record_sources WHERE record_id = $1', [id]),
+    ).toHaveLength(1);
+    expect(await runner.query('SELECT date FROM hbpe.reserialize_days WHERE user_id = $1', [owner])).toEqual(
+      [],
+    );
+    expect(cleanOrphans).not.toHaveBeenCalled();
+  });
+});

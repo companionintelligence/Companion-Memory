@@ -38,8 +38,8 @@ function makeDataSource(initial: Record<string, Row[]>) {
   const run = async (sql: string, params: unknown[] = []): Promise<unknown> => {
     const value = params[0] as string;
 
-    // Ledger arrival removal: DELETE FROM ci.record_sources WHERE user_id = $1 AND connection_id = $2
-    if (sql.includes('ci.record_sources WHERE user_id')) {
+    // Drop only this owner's arrivals.
+    if (sql.startsWith('DELETE FROM ci.record_sources WHERE user_id')) {
       const key = 'ci.record_sources';
       const before = store[key]?.length ?? 0;
       store[key] = (store[key] ?? []).filter((r) => !(r.user === params[0] && r.connection === params[1]));
@@ -47,35 +47,60 @@ function makeDataSource(initial: Record<string, Row[]>) {
       return [[], before - (store[key]?.length ?? 0)];
     }
 
-    // Guarded connection delete: only rows with NO remaining ledger evidence go.
-    const guarded = /DELETE FROM "(\w+)"\."(\w+)" t\s+WHERE t\."connection_id" = \$1\s+AND NOT EXISTS/.exec(
-      sql,
-    );
-    if (guarded) {
-      const key = `${guarded[1]}.${guarded[2]}`;
-      const recordTable = /rs\.record_table = '(\w+)'/.exec(sql)?.[1];
+    // Model only the small fixtures here. The PostgreSQL suite exercises the
+    // real predicates, graph cascades, labels, batching and rollback.
+    const selection = /FROM "ci"\."(\w+)" t/.exec(sql);
+    if (selection) {
+      const table = selection[1];
       const ledger = store['ci.record_sources'] ?? [];
-      const before = store[key]?.length ?? 0;
-      store[key] = (store[key] ?? []).filter((r) => {
-        if (r.connection !== value) {
-          return true;
+
+      return (store[`ci.${table}`] ?? []).flatMap((r, i) => {
+        const id = r.id ?? String(i);
+        const arrivals = ledger.filter(
+          (rs) => rs.user === r.user && rs.recordTable === table && rs.recordId === id,
+        );
+        if (
+          r.user !== params[1] ||
+          (r.connection !== value && !arrivals.some((rs) => rs.connection === value))
+        ) {
+          return [];
         }
 
-        return ledger.some(
-          (rs) => rs.user === r.user && rs.recordTable === recordTable && rs.recordId === r.id,
-        );
+        return [
+          {
+            id,
+            keep:
+              (r.connection != null && r.connection !== value) ||
+              arrivals.some((rs) => rs.connection !== value),
+          },
+        ];
       });
-
-      return [[], before - (store[key]?.length ?? 0)];
     }
 
-    // Survivor unlink: UPDATE ... SET "connection_id" = NULL WHERE "connection_id" = $1
-    const unlink = /UPDATE "(\w+)"\."(\w+)" SET "connection_id" = NULL/.exec(sql);
+    if (
+      sql.includes('FROM ci.content c WHERE c.event_id') ||
+      sql.includes('SELECT id FROM ci.files') ||
+      (sql.includes('AS owned') && sql.includes('FROM hbpe.'))
+    ) {
+      return [];
+    }
+
+    const canonical = /DELETE FROM "ci"\."(\w+)" WHERE "(?:id|event_id)" = ANY/.exec(sql);
+    if (canonical) {
+      const key = `ci.${canonical[1]}`;
+      const before = store[key].length;
+      const ids = params[0] as string[];
+      store[key] = store[key].filter((r, i) => r.user !== params[1] || !ids.includes(r.id ?? String(i)));
+
+      return [[], before - store[key].length];
+    }
+
+    const unlink = /UPDATE "ci"\."(\w+)" SET "connection_id" = NULL/.exec(sql);
     if (unlink) {
-      const key = `${unlink[1]}.${unlink[2]}`;
+      const key = `ci.${unlink[1]}`;
       let count = 0;
       for (const r of store[key] ?? []) {
-        if (r.connection === value) {
+        if (r.connection === value && r.user === params[1]) {
           delete r.connection;
           count += 1;
         }
@@ -85,7 +110,7 @@ function makeDataSource(initial: Record<string, Row[]>) {
     }
 
     // Graph connection-scoped delete (properties->>'connection_id').
-    if (sql.includes("properties->>'connection_id'")) {
+    if (sql.startsWith('DELETE') && sql.includes("properties->>'connection_id'")) {
       const owner = params[0] as string;
       const conn = params[1] as string;
       const match = /FROM "ci"\."(\w+)"/.exec(sql);
@@ -104,12 +129,12 @@ function makeDataSource(initial: Record<string, Row[]>) {
       const before = store[key]?.length ?? 0;
       store[key] = (store[key] ?? []).filter((r) => {
         if (col === 'connection_id') {
-          return r.connection !== value;
+          return r.connection !== value || r.user !== params[1];
         }
 
         // Deleting the connection row itself: DELETE FROM ci.connections WHERE id = <connId>.
         if (key === 'ci.connections' && col === 'id') {
-          return r.connection !== value;
+          return r.connection !== value || r.user !== params[1];
         }
 
         // user_id / owner_user_id / id all match on the row's owning user (for
@@ -212,6 +237,22 @@ function makeService(opts: {
           return { id: c.id, provider_id: c.providerId };
         })
         .sort((a, b) => a.id.localeCompare(b.id));
+    }
+
+    if (sql.includes('SELECT id FROM ci.connections WHERE id = $1 AND user_id = $2 FOR UPDATE')) {
+      return connections.filter((c) => c.id === params[0] && c.userId === params[1]);
+    }
+
+    if (sql.startsWith('DELETE FROM "ci"."connections"')) {
+      const index = connections.findIndex((c) => c.id === params[0] && c.userId === params[1]);
+      if (index < 0) {
+        return [[], 0];
+      }
+
+      connections.splice(index, 1);
+      await run(sql, params);
+
+      return [[], 1];
     }
 
     // What is still to revoke.
@@ -435,8 +476,7 @@ describe('DataDeletionService.disconnectConnection', () => {
           { user: 'user-1', connection: 'conn-1', id: 'comm-etl-only' },
         ],
         'ci.record_sources': [
-          // The connection's own arrival — removed first, so it cannot
-          // protect its own rows.
+          // The connection's own arrival cannot protect its rows.
           { user: 'user-1', connection: 'conn-1', recordTable: 'communications', recordId: 'comm-both' },
           // The import's arrival — the evidence that keeps the row alive.
           { user: 'user-1', recordTable: 'communications', recordId: 'comm-both' },
@@ -460,7 +500,7 @@ describe('DataDeletionService.disconnectConnection', () => {
   });
 
   it('revokes the grant, hard-deletes the connection + its derived data, cleans the index, and audits', async () => {
-    const { service, store, savedAudits, cleanOrphans, client } = makeService({
+    const { service, store, savedAudits, cleanOrphans, client, journal } = makeService({
       connections: [{ id: 'conn-1', userId: 'user-1', providerId: 'google' }],
       store: {
         'ci.connections': [{ user: 'user-1', connection: 'conn-1' }],
@@ -486,6 +526,8 @@ describe('DataDeletionService.disconnectConnection', () => {
 
     const result = await service.disconnectConnection({ userId: 'user-1' }, 'conn-1');
 
+    expect(journal.slice(0, 2)).toEqual(['provider:revoke', 'tx:begin']);
+    expect(journal.slice(-3)).toEqual(['tx:audit:completed', 'tx:commit', 'sweep']);
     // Revocation was attempted for this connection.
     expect((client as FakeGoogleClient).revoke).toHaveBeenCalledTimes(1);
     expect(result.tokenRevoked).toBe(true);
@@ -522,6 +564,21 @@ describe('DataDeletionService.disconnectConnection', () => {
     expect(store['ci.communications']).toEqual([{ user: 'user-1', connection: 'conn-1' }]);
   });
 
+  it('rejects missing owner or connection scope before trying provider revocation', async () => {
+    const { service, journal } = makeService({
+      connections: [{ id: 'conn-1', userId: 'user-1', providerId: 'google' }],
+      store: {},
+    });
+
+    await expect(service.disconnectConnection({ userId: '' }, 'conn-1')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    await expect(service.disconnectConnection({ userId: 'user-1' }, '')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(journal).toEqual([]);
+  });
+
   it('is idempotent: a second disconnect of an already-gone connection 404s', async () => {
     const { service } = makeService({
       connections: [{ id: 'conn-1', userId: 'user-1', providerId: 'google' }],
@@ -529,10 +586,9 @@ describe('DataDeletionService.disconnectConnection', () => {
     });
 
     await service.disconnectConnection({ userId: 'user-1' }, 'conn-1');
-    // The connection is gone from the (mocked) repo? The repo mock still returns
-    // it, so simulate real behaviour by asserting the second run does not throw
-    // AND re-audits — here we assert no throw for a repeat purge.
-    await expect(service.disconnectConnection({ userId: 'user-1' }, 'conn-1')).resolves.toBeDefined();
+    await expect(service.disconnectConnection({ userId: 'user-1' }, 'conn-1')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it('still purges when revocation is unsupported (no throw, tokenRevoked=false)', async () => {
