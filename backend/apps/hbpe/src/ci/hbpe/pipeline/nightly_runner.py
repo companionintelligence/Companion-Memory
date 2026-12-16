@@ -655,7 +655,7 @@ async def recurrence_profile(user_id: str) -> dict:
     return await asyncio.get_event_loop().run_in_executor(None, _run)
 
 
-# ── Phase 5 stubs ──────────────────────────────────────────────────────────────
+# ── Phase 5 ────────────────────────────────────────────────────────────────────
 
 
 async def drift_detection(user_id: str) -> str:
@@ -664,21 +664,25 @@ async def drift_detection(user_id: str) -> str:
     from ci.hbpe.pipeline.baselines import score_baselines_and_store
     from ci.hbpe.pipeline.l2_gate import count_l2_tokens
     from ci.hbpe.pipeline.scoring import score_and_store
+    from ci.hbpe.pipeline.serve import MODEL_HMT, MODEL_LOGIT
 
-    result = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: score_and_store(user_id)
-    )
-    status = str(result.get("status", "scored"))
-    log.info("drift_detection: %s (user=%s)", status, user_id)
+    # Score the probabilities actually issued by each family. Logit can serve
+    # before a neural checkpoint exists. Keep the two histories separate and
+    # give them and the replayed baselines the same window boundary.
+    end = datetime.now(UTC)
+    status = "skipped"
+    for version in (MODEL_HMT, MODEL_LOGIT):
+        result = await asyncio.to_thread(
+            score_and_store, user_id, window_end=end, model_version=version
+        )
+        if result["status"] == "scored":
+            status = "scored"
+        log.info("drift_detection %s: %s (user=%s)", version, result["status"], user_id)
 
-    base = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: score_baselines_and_store(user_id)
-    )
+    base = await asyncio.to_thread(score_baselines_and_store, user_id, window_end=end)
     log.info("drift_detection baselines: %s (user=%s)", base.get("status"), user_id)
 
-    n_l2 = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: count_l2_tokens(user_id)
-    )
+    n_l2 = await asyncio.to_thread(count_l2_tokens, user_id)
     log.info("L2 token count user=%s n=%d", user_id[:8], n_l2)
 
     return status

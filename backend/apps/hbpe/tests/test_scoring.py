@@ -475,6 +475,83 @@ def test_score_and_store_skips_when_no_actuals(monkeypatch):
     assert out["status"] == "skipped"
     assert out["reason"] == "no_scored_buckets"
     assert out["coverage"] == pytest.approx(0.0)
-    # nothing was inserted
+    # An empty family does not bootstrap a table or leave an empty score.
     assert cur.insert_params is None
     assert not any("INSERT INTO hbpe.prediction_score" in s for s, _ in cur.executed)
+    assert not any("CREATE TABLE" in s for s, _ in cur.executed)
+
+
+def test_logit_scores_use_own_coverage_and_trailing_history(monkeypatch):
+    cur = _FakeCursor([[_wrong_row()] * 25, [_correct_row()] * 25], (50, 25))
+    _patch_conn(monkeypatch, cur)
+
+    out = scoring.score_and_store("user-4", model_version="logit")
+
+    assert out["model_version"] == "logit"
+    assert out["coverage"] == 0.5
+    assert out["drift_flag"] is True
+    assert cur.insert_params["model_version"] == "logit"
+    reads = [(sql, p) for sql, p in cur.executed if "FROM hbpe.prediction_log" in sql]
+    assert len(reads) == 3
+    for sql, params in reads:
+        assert params["model_version"] == "logit"
+        assert "p.model_version = %(model_version)s" in sql
+        assert "%(model_version)s = 'hmt'" in sql  # legacy aliases only apply to HMT
+    (_, recent), (_, coverage), (_, previous) = reads
+    assert recent == coverage
+    assert previous["end"] == recent["start"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("families", "expected"),
+    [
+        (set(), "skipped"),
+        ({"logit"}, "scored"),
+        ({"hmt"}, "scored"),
+        ({"hmt", "logit"}, "scored"),
+    ],
+)
+async def test_nightly_scores_only_families_with_actuals(
+    monkeypatch, families, expected
+):
+    from ci.hbpe.pipeline import baselines, l2_gate, nightly_runner
+
+    batches = []
+    for name, row in (("hmt", _wrong_row()), ("logit", _correct_row())):
+        batches.extend([[row], []] if name in families else [[]])
+    cur = _FakeCursor(batches, (1, 1))
+    _patch_conn(monkeypatch, cur)
+    baseline_calls = []
+
+    def replay(user_id, *, window_end):
+        baseline_calls.append((user_id, window_end))
+        return {"status": "scored"}
+
+    monkeypatch.setattr(baselines, "score_baselines_and_store", replay)
+    monkeypatch.setattr(l2_gate, "count_l2_tokens", lambda uid: 0)
+
+    assert await nightly_runner.drift_detection("user-5") == expected
+    windows = [p for sql, p in cur.executed if "COUNT(*)" in sql]
+    assert [p["model_version"] for p in windows] == ["hmt", "logit"]
+    assert windows[0]["end"] == windows[1]["end"]
+    assert baseline_calls == [("user-5", windows[0]["end"])]
+    writes = [
+        p for sql, p in cur.executed if "INSERT INTO hbpe.prediction_score" in sql
+    ]
+    assert len(writes) == len(families)
+    assert {p["model_version"] for p in writes} == families
+    for score in writes:
+        assert score["l0_top1_acc"] == (
+            1.0 if score["model_version"] == "logit" else 0.0
+        )
+
+
+def test_logit_diagnostics_do_not_displace_candidates_in_serve_gate(monkeypatch):
+    cur = _FakeCursor([], (0, 0))
+    cur.description = [("model_version",)]
+    _patch_conn(monkeypatch, cur)
+    assert scoring.fetch_latest_by_version("user-6") == {}
+    [(sql, params)] = cur.executed
+    assert params == ("user-6", "logit")
+    assert sql.index("model_version IS DISTINCT FROM %s") < sql.index("LIMIT 40")
