@@ -116,6 +116,39 @@ describeWithDb(`DocumentChunkService.findLeadingByFileId (${availability.target}
     await runner.release();
   });
 
+  it('replaces large documents in bounded inserts and rolls back every batch on a late error', async () => {
+    const chunks = Array.from({ length: 6100 }, (_, chunkIndex) => ({
+      userId: ownerId,
+      fileId: pdfId,
+      chunkIndex,
+      content: 'text',
+      parserName: 'spec',
+      parserVersion: '1',
+      chunkerVersion: '1',
+      sourceLocator: { page: chunkIndex },
+      sectionTitle: null,
+    }));
+    await expect(service.replaceForFile(strangerId, pdfId, [])).rejects.toThrow('no longer available');
+    await expect(service.replaceForFile(ownerId, otherFileId, chunks)).rejects.toThrow('do not belong');
+    await expect(
+      service.replaceForFile(ownerId, pdfId, [
+        ...chunks.slice(0, 500),
+        { ...chunks[500], content: 'a\u0000b' },
+      ]),
+    ).rejects.toThrow();
+    expect(await repository.countBy({ fileId: pdfId })).toBe(4);
+    const saved = await service.replaceForFile(ownerId, pdfId, chunks);
+    expect(saved).toHaveLength(chunks.length);
+    expect(await repository.countBy({ fileId: pdfId })).toBe(chunks.length);
+    expect(await repository.findOneBy({ id: saved[6099].id })).toMatchObject({
+      fileId: pdfId,
+      chunkIndex: 6099,
+    });
+    await service.replaceForFile(ownerId, pdfId, []);
+    expect(await repository.countBy({ fileId: pdfId })).toBe(0);
+    expect(await repository.countBy({ fileId: otherFileId })).toBe(1);
+  });
+
   it('returns the first chunks of the file in reading order, whatever order they were written in', async () => {
     const chunks = await service.findLeadingByFileId({ userId: ownerId }, pdfId, 3);
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -110,6 +110,45 @@ async def _safe(coro: Awaitable, step_name: str) -> dict:
         return {"status": "error", "error": str(exc)}
 
 
+def _completed(step: dict) -> bool:
+    """A successful request can still be a skip when there was no usable data."""
+    result = step.get("result")
+    return (
+        step.get("status") == "ok"
+        and isinstance(result, dict)
+        and not result.get("skipped")
+    )
+
+
+async def _rebuild(user_id: str, steps: dict, step: Callable[[str], None]) -> bool:
+    """Never export an earlier run's checkpoint or publish a failed rebuild."""
+    from ci.hbpe.model.checkpoints import checkpoint_candidate
+    from ci.hbpe.pipeline.bootstrap import calibrate_and_export_onnx, train_hmt_model
+
+    try:
+        with checkpoint_candidate(user_id) as publish:
+            step("train")
+            steps["train"] = await _safe(train_hmt_model(user_id), "train")
+            if not _completed(steps["train"]):
+                return False
+
+            # A temporary path isn't a published checkpoint.
+            trained = steps["train"]["result"]
+            trained.pop("l0_checkpoint", None)
+            trained.pop("hmt_checkpoint", None)
+            step("export")
+            steps["export"] = await _safe(calibrate_and_export_onnx(user_id), "export")
+            if not _completed(steps["export"]):
+                return False
+
+            trained.update(publish())
+            return True
+    except Exception as exc:
+        log.exception("Could not stage or publish HMT checkpoints")
+        steps["checkpoints"] = {"status": "error", "error": str(exc)}
+        return False
+
+
 async def nightly(
     user_id: str,
     summary_start_date: str | None = None,
@@ -121,11 +160,7 @@ async def nightly(
     (re)bootstrap on vocab drift, LoRA fine-tune, backfill actuals, rebuild
     recurrence profiles.
     """
-    from ci.hbpe.pipeline.bootstrap import (
-        calibrate_and_export_onnx,
-        serialize_token_stream,
-        train_hmt_model,
-    )
+    from ci.hbpe.pipeline.bootstrap import serialize_token_stream
     from ci.hbpe.pipeline.nightly_runner import (
         backfill_actuals,
         cache_invalidation,
@@ -219,19 +254,22 @@ async def nightly(
         boot_check = await _safe(needs_bootstrap(user_id), "bootstrap_check")
         results["steps"]["bootstrap_check"] = boot_check
 
-        if boot_check.get("result", {}).get("needs"):
-            step("train")
-            results["steps"]["train"] = await _safe(train_hmt_model(user_id), "train")
-
-            step("export")
-            results["steps"]["export"] = await _safe(
-                calibrate_and_export_onnx(user_id), "export"
-            )
-
-        step("lora")
-        results["steps"]["step4_lora"] = await _safe(
-            lora_fine_tune(user_id), "step4_lora"
+        serialized = results["steps"]["serialize"]
+        ready = (
+            _completed(serialized)
+            and serialized["result"].get("rows") != 0
+            and _completed(boot_check)
         )
+        if ready and boot_check["result"].get("needs"):
+            ready = await _rebuild(user_id, results["steps"], step)
+
+        # A failed rebuild can leave an older checkpoint on disk. Never export
+        # that file as a new candidate or adapt a stale base after a failure.
+        if ready:
+            step("lora")
+            results["steps"]["step4_lora"] = await _safe(
+                lora_fine_tune(user_id), "step4_lora"
+            )
 
         step("backfill_actuals")
         results["steps"]["step4b_backfill_actuals"] = await _safe(
@@ -269,11 +307,7 @@ async def bootstrap(
     train the HMT model, calibrate/export ONNX, initial LoRA fine-tune.
     Fail-fast on training/export; labeling steps use fail-continue.
     """
-    from ci.hbpe.pipeline.bootstrap import (
-        calibrate_and_export_onnx,
-        serialize_token_stream,
-        train_hmt_model,
-    )
+    from ci.hbpe.pipeline.bootstrap import serialize_token_stream
     from ci.hbpe.pipeline.nightly_runner import (
         label_summary_tokens,
         label_unlabeled,
@@ -312,21 +346,15 @@ async def bootstrap(
             results["abort_reason"] = "no_token_data"
             return results
 
-        step("train")
-        results["steps"]["train"] = await _safe(train_hmt_model(user_id), "train")
-
-        train = results["steps"]["train"]
-        if train.get("status") == "error":
+        if not await _rebuild(user_id, results["steps"], step):
+            for name, reason in (
+                ("train", "no_training_data"),
+                ("export", "no_evaluation_data"),
+            ):
+                if results["steps"].get(name, {}).get("result", {}).get("skipped"):
+                    results["aborted"] = True
+                    results["abort_reason"] = reason
             return results
-        if train.get("result", {}).get("skipped"):
-            results["aborted"] = True
-            results["abort_reason"] = "no_training_data"
-            return results
-
-        step("export")
-        results["steps"]["export"] = await _safe(
-            calibrate_and_export_onnx(user_id), "export"
-        )
 
         step("lora")
         results["steps"]["lora"] = await _safe(lora_fine_tune(user_id), "lora")

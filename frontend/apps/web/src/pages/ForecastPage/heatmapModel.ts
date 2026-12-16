@@ -3,10 +3,8 @@
  * forecast day, 96 fifteen-minute columns, kept free of React so it runs in the fast
  * `node` vitest project.
  *
- * The point of the grid is the *misses*. `predictionCalibration` already tells
- * you the model is x% accurate; nothing on this page tells you WHERE it was
- * wrong. Every past cell here carries both the observed class and the class the
- * model had predicted for that slot, so a disagreement can be marked.
+ * Past cells compare an explicitly recorded choice with a later inferred
+ * label. A maximum probability alone cannot establish what the model chose.
  *
  * ── Time basis ───────────────────────────────────────────────────────────────
  * HBPE bins behaviour by UTC time-of-day: `hbpe.prediction_log.horizon_start` is
@@ -25,6 +23,7 @@
 
 import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
 
+export const FIRST_ISSUE_METHOD = 'first-eligible-utc-day-completion-v1';
 export const HEATMAP_COLUMNS = 96;
 export const MINUTES_PER_SLOT = 15;
 
@@ -44,7 +43,9 @@ export interface ProbabilityEntryLike {
 export interface HistoryBucketLike {
   bucketIndex: number;
   predictedL0: ProbabilityEntryLike[];
-  actualL0: string | null;
+  issuedL0?: string | null;
+  decisionPolicy?: string | null;
+  actualL0?: string | null;
 }
 
 /** One day of `forecastHistory`: a UTC calendar date and its logged buckets. */
@@ -57,6 +58,7 @@ export interface HistoryDayLike {
 export interface ForecastBucketLike {
   bucketIndex: number;
   startTime: string;
+  predictedL0?: string | null;
   l0Probs: ProbabilityEntryLike[];
 }
 
@@ -71,13 +73,15 @@ export interface HeatmapCell {
   opacity: number;
   /** 'actual' = what happened; 'predicted' = what the model expected. */
   kind: 'actual' | 'predicted';
+  /** Explicit model choice, distinct from the highest probability. */
+  issuedL0: string | null;
   /** Dominant predicted class for the slot, when a prediction was logged. */
   predictedDominant: string | null;
   /** Full predicted distribution, for the tooltip. */
   predictedProbs: ProbabilityEntryLike[];
   /** Observed class, once the nightly actuals backfill has run. */
   actualL0: string | null;
-  /** True when the observed class disagrees with the predicted dominant one. */
+  /** True when the observed class disagrees with the issued choice. */
   divergent: boolean;
 }
 
@@ -195,17 +199,17 @@ function clampOpacity(probability: number): number {
  * would silently turn a real miss between two unrecognised labels into a match —
  * and hiding misses is the one thing this panel must not do.
  */
-function diverges(predictedDominant: string | null, actual: string): boolean {
-  if (!predictedDominant) {
+function diverges(issuedL0: string | null, actual: string): boolean {
+  if (!issuedL0) {
     return false;
   }
 
-  return predictedDominant.trim().toUpperCase() !== actual.trim().toUpperCase();
+  return issuedL0.trim().toUpperCase() !== actual.trim().toUpperCase();
 }
 
 /**
  * Cells for one logged past day. An observed slot renders the ACTUAL class at
- * full opacity and is flagged when the model's dominant class disagreed; a slot
+ * full opacity and is flagged when the issued choice disagreed; a slot
  * whose actual has not been backfilled yet falls back to the prediction at
  * confidence opacity, so a not-yet-scored day is visibly softer than a scored one.
  */
@@ -221,6 +225,11 @@ export function buildHistoryCells(day: HistoryDayLike): HeatmapCells {
     }
 
     const dominant = dominantEntry(bucket.predictedL0 ?? []);
+    // Do not interpret a new policy on an older client. Missing evidence
+    // still allows the raw probabilities and inferred label to be shown.
+    const known = bucket.decisionPolicy === 'argmax-v1' || bucket.decisionPolicy === 'prior-corrected-v1';
+    const issued = known ? bucket.predictedL0?.find((entry) => entry.label === bucket.issuedL0) : undefined;
+    const issuedL0 = issued?.label ?? null;
 
     if (bucket.actualL0) {
       cells[column] = {
@@ -229,10 +238,11 @@ export function buildHistoryCells(day: HistoryDayLike): HeatmapCells {
         colorLabel: bucket.actualL0,
         opacity: 1,
         kind: 'actual',
+        issuedL0,
         predictedDominant: dominant?.label ?? null,
         predictedProbs: bucket.predictedL0 ?? [],
         actualL0: bucket.actualL0,
-        divergent: diverges(dominant?.label ?? null, bucket.actualL0),
+        divergent: diverges(issuedL0, bucket.actualL0),
       };
       continue;
     }
@@ -241,8 +251,9 @@ export function buildHistoryCells(day: HistoryDayLike): HeatmapCells {
       cells[column] = {
         column,
         localMin: column * MINUTES_PER_SLOT,
-        colorLabel: dominant.label,
-        opacity: clampOpacity(dominant.probability),
+        colorLabel: issuedL0 ?? dominant.label,
+        opacity: clampOpacity(issued?.probability ?? dominant.probability),
+        issuedL0,
         kind: 'predicted',
         predictedDominant: dominant.label,
         predictedProbs: bucket.predictedL0 ?? [],
@@ -277,6 +288,8 @@ export function buildForecastRow(buckets: ForecastBucketLike[]): HeatmapRow | nu
       continue;
     }
 
+    const issued = bucket.l0Probs.find((entry) => entry.label === bucket.predictedL0);
+
     // The row's UTC forecast day = the horizon start, i.e. this bucket's instant
     // walked back by its own index. Every bucket agrees, so the first wins.
     dateKey ??= utcDateKey(
@@ -286,8 +299,9 @@ export function buildForecastRow(buckets: ForecastBucketLike[]): HeatmapRow | nu
     cells[column] = {
       column,
       localMin: column * MINUTES_PER_SLOT,
-      colorLabel: dominant.label,
-      opacity: clampOpacity(dominant.probability),
+      colorLabel: issued?.label ?? dominant.label,
+      opacity: clampOpacity(issued?.probability ?? dominant.probability),
+      issuedL0: issued?.label ?? null,
       kind: 'predicted',
       predictedDominant: dominant.label,
       predictedProbs: bucket.l0Probs ?? [],
@@ -329,7 +343,7 @@ export function buildHeatmapRows(
 }
 
 export interface DivergenceTally {
-  /** 15-minute slots with a backfilled actual. */
+  /** Visible slots with both a known choice and a backfilled actual. */
   scored: number;
   /** Of those, how many the model got wrong. */
   missed: number;
@@ -342,7 +356,7 @@ export function tallyDivergence(rows: HeatmapRow[]): DivergenceTally {
 
   for (const row of rows) {
     for (const cell of row.cells) {
-      if (cell?.kind !== 'actual' || !cell.predictedDominant) {
+      if (cell?.kind !== 'actual' || !cell.issuedL0) {
         continue;
       }
 

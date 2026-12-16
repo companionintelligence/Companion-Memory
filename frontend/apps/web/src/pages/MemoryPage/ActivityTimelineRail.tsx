@@ -105,7 +105,9 @@ function RailContent() {
   // Buckets come back ordered by day, so the first one is the scroll bound.
   // Until data arrives (or when there is none) the bound collapses to today,
   // which just disables scrolling into the past.
-  const startKey = buckets?.[0]?.date ?? endKey;
+  const firstBucket = buckets?.[0]?.date ?? endKey;
+  // A date entered directly should be visible even if it predates the first result.
+  const startKey = selection && selection.start < firstBucket ? selection.start : firstBucket;
 
   const paramsRange = useMemo(
     () => rangeFromParams(searchParams.get('from'), searchParams.get('to')),
@@ -144,6 +146,7 @@ function RailContent() {
     // Day-granular comparison above means re-dragging the same days over a
     // params range that carries specific times won't clobber those times.
     setSearchParams((params) => {
+      params.delete('when');
       params.set('from', dayBoundIso(selection.start, 'start'));
       params.set('to', dayBoundIso(selection.end, 'end'));
 
@@ -151,7 +154,51 @@ function RailContent() {
     });
   }, [selection, paramsRange, setSelection, setSearchParams]);
 
-  return <TimelineGrid data={buckets} start={startKey} end={endKey} className="min-h-0 flex-1" />;
+  const selectedDay = selection && selection.start === selection.end ? selection.start : '';
+  const dayInput = useRef<HTMLInputElement>(null);
+
+  // Keep the native date editor mounted so submitting with Enter retains focus.
+  useEffect(() => {
+    if (dayInput.current) {
+      dayInput.current.value = selectedDay;
+    }
+  }, [selectedDay]);
+
+  return (
+    <>
+      <form
+        className="mb-3 flex items-end gap-1 text-xs"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const day = new FormData(event.currentTarget).get('day');
+          if (typeof day === 'string' && day >= HISTORY_START && day <= endKey) {
+            setSelection({ start: day, end: day });
+          }
+        }}
+      >
+        <label className="flex min-w-0 flex-1 flex-col gap-1">
+          Filter by day
+          <input
+            ref={dayInput}
+            name="day"
+            type="date"
+            required
+            min={HISTORY_START}
+            max={endKey}
+            className="h-9 min-w-0 rounded-md border bg-background px-2"
+          />
+        </label>
+        <button
+          className="h-9 rounded-md border px-2 font-medium hover:bg-muted"
+          type="submit"
+          aria-label="Go to day"
+        >
+          Go
+        </button>
+      </form>
+      <TimelineGrid data={buckets} start={startKey} end={endKey} cellSize={24} className="min-h-0 flex-1" />
+    </>
+  );
 }
 
 /**

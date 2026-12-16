@@ -34,8 +34,10 @@ import { CloudFileIngestEntity } from './entities/CloudFileIngestEntity';
 import { CloudFolderExportEntity } from './entities/CloudFolderExportEntity';
 import { ConnectionSyncJobEntity } from './entities/ConnectionSyncJobEntity';
 import { SyncOrchestrator } from './listeners/SyncOrchestrator';
+import { CloudDownloadBudget } from './services/CloudDownloadBudget';
 import { CloudFileIngestLedgerService } from './services/CloudFileIngestLedgerService';
 import { CloudFileIngestService } from './services/CloudFileIngestService';
+import { CloudFileRequest } from './services/CloudFileRequest';
 import { CloudFolderExportLedgerService } from './services/CloudFolderExportLedgerService';
 import { CloudFolderIngestService } from './services/CloudFolderIngestService';
 import { ConnectionSyncJobService } from './services/ConnectionSyncJobService';
@@ -114,6 +116,8 @@ import { SyncNowService } from './services/SyncNowService';
     MailAttachmentService,
     SyncOrchestrator,
     CloudFileIngestLedgerService,
+    CloudDownloadBudget,
+    CloudFileRequest,
     CloudFileIngestService,
     CloudFolderExportLedgerService,
     CloudFolderIngestService,

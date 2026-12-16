@@ -47,6 +47,85 @@ function runWith(detail: Record<string, unknown>): ImportRunDetail {
 }
 
 describe('RunPipeline stage detail', () => {
+  it('accounts for skipped records separately from missing media, including files lost on a previous attempt', () => {
+    const run = runWith({
+      pushed: 216,
+      deduped: 4,
+      failed: 0,
+      summary: { drops: { already_in_destination: 4 } },
+    });
+    const media = {
+      ...run.stages[0],
+      id: 'store',
+      kind: 'media',
+      seq: 1,
+      detail: {
+        uploaded: 1,
+        failed: 0,
+        carriedOver: 219,
+        summary: {
+          units: [
+            { unit: 'object_store', produced: 218, dropped: 2 },
+            { unit: 'communication_attachments', produced: 3, dropped: 1 },
+          ],
+        },
+      },
+    };
+    render(
+      <RunPipeline
+        run={{ ...run, stages: [media, ...run.stages] }}
+        onRetryFailedPush={vi.fn()}
+        onRetryStage={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('216 records pushed · 4 skipped')).toBeInTheDocument();
+    expect(screen.getByText('218 media items have files')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('2 media items are missing files');
+    expect(screen.getByRole('alert')).toHaveTextContent('1 attachment could not be saved');
+    expect(screen.queryByRole('button', { name: /try/i })).not.toBeInTheDocument();
+  });
+
+  it('does not label unsupported or differently routed records as duplicates', () => {
+    render(
+      <RunPipeline
+        run={runWith({
+          pushed: 2,
+          deduped: 3,
+          summary: { drops: { no_destination: 2, represented_elsewhere: 1 } },
+        })}
+      />,
+    );
+    expect(screen.getByText('2 had no destination')).toBeInTheDocument();
+    expect(screen.getByText('1 represented elsewhere')).toBeInTheDocument();
+    expect(screen.queryByText(/already in your memory/i)).toBeNull();
+  });
+
+  it('limits retry for an interrupted media upload to its failed stage', () => {
+    const run = runWith({ pushed: 216, failed: 0 });
+    const media = {
+      ...run.stages[0],
+      id: 'store',
+      kind: 'media',
+      status: 'failed',
+      seq: 1,
+      detail: {},
+      error: 'Interrupted',
+    };
+    const retry = vi.fn();
+    const retryPush = vi.fn();
+    render(
+      <RunPipeline
+        run={{ ...run, stages: [media, ...run.stages] }}
+        onRetryFailedPush={retryPush}
+        onRetryStage={retry}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledWith('store');
+    expect(retryPush).not.toHaveBeenCalled();
+  });
+
   it('explains the repeats without claiming a previous import', () => {
     // The common case is repeats WITHIN this run, so copy that says "from an
     // earlier import" would be wrong on most first imports.

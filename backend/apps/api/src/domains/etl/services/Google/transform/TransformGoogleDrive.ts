@@ -11,6 +11,7 @@ import {
 } from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
+import { CloudDownloadDeferred, downloadWorkers } from '../../CloudDownloadBudget';
 import { CloudFileIngestService } from '../../CloudFileIngestService';
 import { isPhotoOrVideoType, isZipArchive } from '../../cloudFileTypes';
 import { CloudFolderIngestService } from '../../CloudFolderIngestService';
@@ -116,17 +117,10 @@ export class GoogleDriveTransformService {
       const mediaSet = new Set(media);
 
       await this.processDriveMedia({ media, connection, userId });
-      await Promise.all(
-        files
-          .filter((file) => !mediaSet.has(file))
-          .map(
-            async (file) =>
-              await this.processDriveFile({
-                file,
-                connection,
-                userId,
-              }),
-          ),
+      await downloadWorkers(
+        files.filter((file) => !mediaSet.has(file)),
+        4,
+        (file) => this.processDriveFile({ file, connection, userId }),
       );
 
       this.logger.log('Google Drive transformation completed', {
@@ -207,6 +201,10 @@ export class GoogleDriveTransformService {
 
       await this.fileService.removePointersByExternalIds({ userId }, imported);
     } catch (error) {
+      if (error instanceof CloudDownloadDeferred) {
+        throw error;
+      }
+
       this.logger.error('Error processing Drive media', {
         userId,
         connectionId: connection.id,
@@ -315,7 +313,13 @@ export class GoogleDriveTransformService {
         const result = await this.cloudFileIngestService.ingestDriveDocument({
           connection,
           userId,
-          file: { id: fileId, name: fileName, mimeType, modifiedTime: file.modifiedTime ?? null },
+          file: {
+            id: fileId,
+            name: fileName,
+            mimeType,
+            modifiedTime: file.modifiedTime ?? null,
+            size: file.size != null ? Number(file.size) : null,
+          },
         });
 
         if (result.outcome === 'failed') {
@@ -380,6 +384,10 @@ export class GoogleDriveTransformService {
         mimeType,
       });
     } catch (error) {
+      if (error instanceof CloudDownloadDeferred) {
+        throw error;
+      }
+
       this.logger.error('Error processing individual Drive file', {
         userId,
         connectionId,

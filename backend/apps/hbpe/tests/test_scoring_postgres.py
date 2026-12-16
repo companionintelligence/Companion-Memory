@@ -8,7 +8,7 @@ import psycopg2
 import pytest
 
 from ci.hbpe import database
-from ci.hbpe.pipeline import baselines, scoring
+from ci.hbpe.pipeline import baselines, forecast_receipts, scoring
 
 
 def test_score_first_eligible_issue_once_per_target(monkeypatch):
@@ -53,7 +53,12 @@ def test_score_first_eligible_issue_once_per_target(monkeypatch):
                     ("a", start, end, 0, "{}", "WORK", "logit"),
                 ],
             )
-        for attr in ("_FETCH_ROWS_SQL", "_COVERAGE_SQL"):
+        monkeypatch.setattr(
+            forecast_receipts,
+            "_RECEIPT_COLUMNS_SQL",
+            forecast_receipts._RECEIPT_COLUMNS_SQL.replace("hbpe.", "pg_temp."),
+        )
+        for attr in ("_FETCH_LEGACY_ROWS_SQL", "_COVERAGE_SQL"):
             monkeypatch.setattr(
                 scoring, attr, getattr(scoring, attr).replace("hbpe.", "pg_temp.")
             )

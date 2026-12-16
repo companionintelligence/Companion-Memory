@@ -11,6 +11,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Req,
@@ -170,6 +171,29 @@ export class ConnectionsController {
     const accounts = await this.connectionService.coverage(toServiceContext(context));
 
     return { accounts };
+  }
+
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @Get('sync-controls')
+  async syncControls(@Context() context: RequestContext) {
+    return this.connectionService.syncControls(toServiceContext(context));
+  }
+
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @RequireCapability(WRITE_CAPABILITY)
+  @Post(':id/pause')
+  @HttpCode(200)
+  async pause(@Context() context: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.connectionService.setSyncPaused(toServiceContext(context), id, true);
+  }
+
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @RequireCapability(WRITE_CAPABILITY)
+  @Post(':id/resume')
+  @HttpCode(200)
+  async resume(@Context() context: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.connectionService.setSyncPaused(toServiceContext(context), id, false);
   }
 
   @UseGuards(JwtOrApiKeyAuthGuard)

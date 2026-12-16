@@ -16,8 +16,10 @@ Implements T4.1 (CI-Server-0ue).
 
 from __future__ import annotations
 
-import json
+import inspect
 import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
@@ -28,15 +30,20 @@ from ci.hbpe.model.calibration import _build_full_batch
 from ci.hbpe.model.checkpoints import (
     HMT_FP32_ONNX,
     HMT_INT8_ONNX,
+    L1_VOCAB,
+    adapter_identity,
+    bundle_vocab,
+    publish_graphs,
     user_ckpt_dir,
     write_architecture_stamp,
 )
-from ci.hbpe.model.dataset import TokenStreamDataset
+from ci.hbpe.model.dataset import InsufficientTrainingData, TokenStreamDataset
 from ci.hbpe.model.evaluator import _load_calibrated
 from ci.hbpe.model.lora import load_adapter, merge_adapter
 from ci.hbpe.model.transformer import HMTModel, hierarchical_src_mask
 from ci.hbpe.model.vocab import (
     EOD_IDX,
+    MASK_IDX,
     PAD_IDX,
     SOD_IDX,
     Vocab,
@@ -49,7 +56,7 @@ log = logging.getLogger(__name__)
 OPSET = 17
 DELTA_LIMIT = 0.01  # 1 percentage-point max L0 top-1 delta
 ONNX_SEQ_LEN = 256  # Static length; runtime inputs are padded to this width
-_SPECIAL_IDX = {PAD_IDX, SOD_IDX, EOD_IDX}
+_SPECIAL_IDX = {PAD_IDX, MASK_IDX, SOD_IDX, EOD_IDX}
 
 
 # ── ONNX-safe wrapper ──────────────────────────────────────────────────────────
@@ -121,22 +128,29 @@ class _CalibrationReader:
         self._idx = 0
 
 
-def _build_ort_inputs(
+_ORTBatch = tuple[dict[str, np.ndarray], list[tuple[int, int]]]
+
+
+def _build_ort_batches(
     dataset: TokenStreamDataset,
     l0_vocab: Vocab,
     l1_vocab: Vocab,
-    l0_vsize: int,
-    l1_vsize: int,
-) -> list[dict[str, np.ndarray]]:
-    """Convert a TokenStreamDataset into a list of numpy input dicts for ORT."""
-    inputs = []
+) -> list[_ORTBatch]:
+    """Pair inputs with their own labels before filtering sparse days."""
+    batches = []
     for day_tokens in dataset:
         batch = _build_full_batch(day_tokens, l0_vocab, l1_vocab, "cpu")
         if batch is None:
             continue
-        token_ids, bucket_idxs, level_ids, padding_mask, _, _ = batch
-        inputs.append(_make_ort_input(token_ids, bucket_idxs, level_ids, padding_mask))
-    return inputs
+        token_ids, bucket_idxs, level_ids, padding_mask, l0, l1 = batch
+        labels = [
+            (i, idx) for i, idx in enumerate(l0[0].tolist()) if idx not in _SPECIAL_IDX
+        ]
+        if not labels or not any(idx not in _SPECIAL_IDX for idx in l1[0].tolist()):
+            continue
+        inputs = _make_ort_input(token_ids, bucket_idxs, level_ids, padding_mask)
+        batches.append((inputs, labels))
+    return batches
 
 
 def _make_ort_input(
@@ -183,30 +197,19 @@ def _make_ort_input(
 # ── Accuracy helpers ───────────────────────────────────────────────────────────
 
 
-def _ort_l0_top1(
-    sess,
-    ort_inputs: list[dict[str, np.ndarray]],
-    dataset: TokenStreamDataset,
-    l0_vocab: Vocab,
-    l1_vocab: Vocab,
-) -> float:
-    """Run all val/test days through an ORT session; return L0 top-1 accuracy."""
+def _ort_l0_top1(sess, batches: list[_ORTBatch]) -> float:
+    """Compare both models with the exact same observed targets."""
     correct = total = 0
-    for inp, day_tokens in zip(ort_inputs, dataset, strict=True):
-        batch = _build_full_batch(day_tokens, l0_vocab, l1_vocab, "cpu")
-        if batch is None:
-            continue
-        _, _, level_ids, _, l0_targets, _ = batch
-        l0_logits_np = sess.run(["l0_logits"], inp)[0]  # (1, T, V_l0)
-        l0_pos = np.where(level_ids[0].numpy() == 0)[0]
-        for i in l0_pos:
-            true_idx = int(l0_targets[0, i])
-            if true_idx in _SPECIAL_IDX:
-                continue
-            pred = int(np.argmax(l0_logits_np[0, i]))
-            correct += int(pred == true_idx)
+    for inp, labels in batches:
+        logits = sess.run(["l0_logits"], inp)[0]
+        for i, true_idx in labels:
+            if not np.isfinite(logits[0, i]).all():
+                raise FloatingPointError("Non-finite ONNX logits")
+            correct += int(np.argmax(logits[0, i]) == true_idx)
             total += 1
-    return correct / max(total, 1)
+    if not total:
+        raise InsufficientTrainingData("No ONNX test targets")
+    return correct / total
 
 
 # ── Main entry point ───────────────────────────────────────────────────────────
@@ -224,21 +227,55 @@ def export_and_quantize(
     Returns a report dict; writes hmt_fp32.onnx, hmt_int8.onnx,
     and onnx_export_report.json to {models_dir}/hmt/.
     """
+    l0_vocab = build_l0_vocab()
+    ckpt_dir = user_ckpt_dir(user_id)
+    l1_vocab = bundle_vocab(ckpt_dir) or build_l1_vocab(user_id)
+    cal_batches = _build_ort_batches(val_ds, l0_vocab, l1_vocab)
+    test_batches = _build_ort_batches(test_ds, l0_vocab, l1_vocab)
+    if not cal_batches or not test_batches:
+        raise InsufficientTrainingData(
+            "ONNX requires usable validation and test batches"
+        )
+
+    # Neither a partial graph nor a stale passing report may expose a bad INT8.
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=ckpt_dir, prefix=".export-") as tmp:
+        staging = Path(tmp)
+        report = _export_candidate(
+            user_id, l0_vocab, l1_vocab, cal_batches, test_batches, ckpt_dir, staging
+        )
+        publish_graphs(staging, ckpt_dir, report)
+    write_architecture_stamp(user_id)
+    return report
+
+
+def _export_candidate(
+    user_id: str,
+    l0_vocab: Vocab,
+    l1_vocab: Vocab,
+    cal_batches: list[_ORTBatch],
+    test_batches: list[_ORTBatch],
+    ckpt_dir: Path,
+    staging: Path,
+) -> dict:
     import onnxruntime as ort
     from onnxruntime.quantization import QuantType, quantize_static
 
-    ckpt_dir = user_ckpt_dir(user_id, create=True)
-    fp32_path = ckpt_dir / HMT_FP32_ONNX
-    int8_path = ckpt_dir / HMT_INT8_ONNX
-
-    l0_vocab = build_l0_vocab()
-    l1_vocab = build_l1_vocab(user_id)
+    fp32_path = staging / HMT_FP32_ONNX
+    int8_path = staging / HMT_INT8_ONNX
 
     # ── 1. Load backbone and merge LoRA if present ─────────────────────────────
     model, _temp = _load_calibrated(user_id, l0_vocab, l1_vocab, "cpu")
     adapter_path = ckpt_dir / f"lora_{user_id}.pt"
     if adapter_path.exists():
-        load_adapter(model, adapter_path)
+        managed = (ckpt_dir / L1_VOCAB).exists()
+        load_adapter(
+            model,
+            adapter_path,
+            strict=managed,
+            expect=adapter_identity(ckpt_dir, l1_vocab),
+            require_metadata=managed,
+        )
         merge_adapter(model)
         log.info("Merged LoRA adapter into backbone for export")
 
@@ -263,6 +300,10 @@ def export_and_quantize(
 
     # ── 3. FP32 ONNX export ───────────────────────────────────────────────────
     log.info("Exporting fp32 ONNX → %s", fp32_path)
+    # Older Torch versions keep weights inline by default and lack this flag.
+    options = {}
+    if "external_data" in inspect.signature(torch.onnx.export).parameters:
+        options["external_data"] = False
     torch.onnx.export(
         wrapper,
         (ex_tokens, ex_buckets, ex_levels, ex_mask),
@@ -271,14 +312,13 @@ def export_and_quantize(
         output_names=["l0_logits", "l1_logits"],
         opset_version=OPSET,
         do_constant_folding=True,
+        **options,
     )
     fp32_size_mb = fp32_path.stat().st_size / 1_048_576
     log.info("FP32 ONNX size: %.2f MB", fp32_size_mb)
 
     # ── 4. Build calibration data and INT8 quantise ────────────────────────────
-    log.info("Building calibration data from val set (%d days)", len(val_ds))
-    cal_inputs = _build_ort_inputs(val_ds, l0_vocab, l1_vocab, l0_vsize, l1_vsize)
-    reader = _CalibrationReader(cal_inputs)
+    reader = _CalibrationReader([inp for inp, _ in cal_batches])
 
     log.info("Quantising to INT8 → %s", int8_path)
     quantize_static(
@@ -291,14 +331,13 @@ def export_and_quantize(
     log.info("INT8 ONNX size: %.2f MB", int8_size_mb)
 
     # ── 5. Accuracy delta check on test set ────────────────────────────────────
-    log.info("Measuring accuracy delta on test set (%d days)", len(test_ds))
-    test_inputs = _build_ort_inputs(test_ds, l0_vocab, l1_vocab, l0_vsize, l1_vsize)
+    log.info("Measuring accuracy delta on %d usable test days", len(test_batches))
 
     sess_fp32 = ort.InferenceSession(str(fp32_path))
     sess_int8 = ort.InferenceSession(str(int8_path))
 
-    acc_fp32 = _ort_l0_top1(sess_fp32, test_inputs, test_ds, l0_vocab, l1_vocab)
-    acc_int8 = _ort_l0_top1(sess_int8, test_inputs, test_ds, l0_vocab, l1_vocab)
+    acc_fp32 = _ort_l0_top1(sess_fp32, test_batches)
+    acc_int8 = _ort_l0_top1(sess_int8, test_batches)
     delta = abs(acc_fp32 - acc_int8)
 
     log.info(
@@ -308,9 +347,9 @@ def export_and_quantize(
         delta * 100,
     )
 
-    report = {
-        "fp32_path": str(fp32_path),
-        "int8_path": str(int8_path),
+    return {
+        "test_days": len(test_batches),
+        "test_targets": sum(len(labels) for _, labels in test_batches),
         "fp32_size_mb": round(fp32_size_mb, 3),
         "int8_size_mb": round(int8_size_mb, 3),
         "l0_acc_fp32": acc_fp32,
@@ -319,10 +358,3 @@ def export_and_quantize(
         "delta_limit": DELTA_LIMIT,
         "delta_passed": delta <= DELTA_LIMIT,
     }
-
-    out = ckpt_dir / "onnx_export_report.json"
-    out.write_text(json.dumps(report, indent=2))
-    write_architecture_stamp(user_id)
-    log.info("ONNX export report → %s", out)
-
-    return report

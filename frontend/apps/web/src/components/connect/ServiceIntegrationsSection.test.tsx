@@ -267,3 +267,15 @@ describe('ServiceIntegrationsSection provider cards', () => {
     expect(screen.getByText('provider page')).toBeInTheDocument();
   });
 });
+
+it('identifies a paused provider without calling it connected', () => {
+  render(
+    <MemoryRouter>
+      <ServiceIntegrationsSection paused={[{ providerId: '01a10dc2-7dc5-7d4c-b3ab-7d3caaf7ebd3' }]} />
+    </MemoryRouter>,
+  );
+  const dropbox = screen.getByRole('button', { name: /Dropbox/ });
+  expect(dropbox).toHaveTextContent('1 paused');
+  expect(dropbox).not.toHaveTextContent('Connected');
+  expect(dropbox).toHaveAccessibleName(/Add another account/);
+});

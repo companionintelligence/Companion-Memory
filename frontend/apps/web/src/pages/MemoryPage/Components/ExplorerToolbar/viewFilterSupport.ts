@@ -106,22 +106,12 @@ export function droppedFilters(view: MemoryView, params: URLSearchParams): Filte
 }
 
 /**
- * Filters a *view switch* turns on. The map is a pins surface: with no "Has a
- * location" filter the shared result set is dominated by rows that carry no
- * coordinates, and the map reads as empty. So clicking the Map tab applies it —
- * but as a real URL filter with its own removable chip, which then means the
- * same thing in List, Gallery and Graph too.
- *
- * This is the honest version of what MemoryPage used to do: it forced
- * `hasLocation` on whenever `?view=map`, invisibly, which also flipped the
- * whole browse to events-only (the server routes `hasLocation` through its
- * event filter). Deep links are left exactly as written — only a tab click
- * applies this, and only when the user has expressed no preference.
+ * Map pins already require coordinates. Keep that scope local to the map
+ * query so changing views never writes over a person's location choice.
  */
-export function applyViewFilterDefaults(params: URLSearchParams, view: MemoryView): URLSearchParams {
-  if (view === 'map' && params.get('hasLocation') == null) {
-    params.set('hasLocation', '1');
-  }
+export function paramsForMemoryView(params: URLSearchParams, view: string): URLSearchParams {
+  const next = new URLSearchParams(params);
+  next.set('view', view);
 
-  return params;
+  return next;
 }

@@ -10,7 +10,7 @@ import { FileUploadedEvent, type FileUploadedPayload } from '@ci/domains/files/e
 
 import { FileChunkEntity } from '../entities/FileChunkEntity';
 import { DocumentParsedEvent } from '../events';
-import { DocumentChunkerService } from '../services/DocumentChunkerService';
+import { databaseText, DocumentChunkerService } from '../services/DocumentChunkerService';
 import { DocumentChunkService } from '../services/DocumentChunkService';
 import { MAX_PARSE_BYTES, UnparseableDocumentError } from '../services/DocumentExtractor';
 import { DocumentParserService } from '../services/DocumentParserService';
@@ -129,8 +129,7 @@ export class FileDocumentParseListener {
 
       this.logger.log('Generated chunks', { fileId: file.id, count: chunkDtos.length });
 
-      await this.chunkService.deleteByFileId(file.id);
-      const chunks = await this.chunkService.createMany(chunkDtos);
+      const chunks = await this.chunkService.replaceForFile(file.userId, file.id, chunkDtos);
 
       await this.updateParseStatus(file.id, ParseStatus.COMPLETED, {
         parsedAt: new Date(),
@@ -139,11 +138,16 @@ export class FileDocumentParseListener {
         chunkerVersion: chunks[0]?.chunkerVersion ?? null,
       });
 
-      await this.eventService.send(DocumentParsedEvent, {
-        fileId: file.id,
-        userId: file.userId,
-        chunkIds: chunks.map((c) => c.id),
-      });
+      // Each event is a single embedding request. Bound the model input and
+      // the resulting vector array even for a multi-thousand-section report.
+      const perEvent = 32;
+      for (let offset = 0; offset < Math.max(1, chunks.length); offset += perEvent) {
+        await this.eventService.send(DocumentParsedEvent, {
+          fileId: file.id,
+          userId: file.userId,
+          chunkIds: chunks.slice(offset, offset + perEvent).map((c) => c.id),
+        });
+      }
 
       this.logger.log('Document parse complete', {
         fileId: file.id,
@@ -196,10 +200,10 @@ export class FileDocumentParseListener {
        WHERE id = $7`,
       [
         status,
-        extra.parseError ?? null,
+        extra.parseError == null ? null : databaseText(extra.parseError),
         extra.parsedAt ?? null,
-        extra.parserName ?? null,
-        extra.parserVersion ?? null,
+        extra.parserName == null ? null : databaseText(extra.parserName),
+        extra.parserVersion == null ? null : databaseText(extra.parserVersion),
         extra.chunkerVersion ?? null,
         fileId,
       ],

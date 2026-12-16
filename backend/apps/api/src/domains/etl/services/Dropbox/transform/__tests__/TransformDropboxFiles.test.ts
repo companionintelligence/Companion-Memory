@@ -126,7 +126,13 @@ describe('DropboxFilesTransformService', () => {
     expect(cloudFileIngestService.ingestDropboxDocument).toHaveBeenCalledWith({
       connection,
       userId: 'user-1',
-      file: { id: 'id:report.pdf', name: 'report.pdf', mimeType: 'application/pdf', rev: 'rev-1' },
+      file: {
+        id: 'id:report.pdf',
+        name: 'report.pdf',
+        mimeType: 'application/pdf',
+        rev: 'rev-1',
+        size: 2048,
+      },
     });
     expect(fileService.create).not.toHaveBeenCalled();
   });

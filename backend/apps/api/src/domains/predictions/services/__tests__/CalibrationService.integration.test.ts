@@ -32,7 +32,7 @@ describeWithDb('CalibrationService.getReport', () => {
       );
       CREATE TEMP TABLE prediction_score (
         id serial, user_id uuid, model_version text, scored_at timestamptz, l0_top1_acc float,
-        brier float, l1_top3_acc float, ece float, coverage float, drift_flag boolean, n_buckets int
+        brier float, l1_top3_acc float, ece float, coverage float, drift_flag boolean, n_buckets int, reliability_json jsonb
       )
     `);
     const query = (sql: string, params: unknown[]) =>
@@ -129,6 +129,35 @@ describeWithDb('CalibrationService.getReport', () => {
       expect(report.loggedFamily).toBe('hmt');
       expect(report.latest?.l0Top1Acc).toBe(0.45);
       expect(report.history.map((score) => score.l0Top1Acc)).toEqual([0.45, 0.4]);
+    },
+  );
+
+  it.each<[string, string | null, number, number | null, number | null]>([
+    ['logit', 'first-eligible-utc-day-completion-v1', 5, 0.8, 0.8],
+    ['hmt', 'first-eligible-utc-day-completion-v1', 5, 0, 0],
+    ['b1', 'first-eligible-utc-day-completion-v1', 5, 0.8, null],
+    ['hmt', 'first-eligible-utc-day-completion-v2', 5, 0.8, null],
+    ['logit', null, 5, 0.8, null],
+    ['logit', 'first-eligible-utc-day-completion-v1', 6, 0.8, null],
+    ['logit', 'first-eligible-utc-day-completion-v1', 0, null, null],
+    ['logit', 'first-eligible-utc-day-completion-v1', 4, 1.5, null],
+  ])(
+    'checks evidence for %s %s with %s choices and %s accuracy',
+    async (model, method, n, accuracy, expected) => {
+      await issue(model);
+      await runner.query(
+        `INSERT INTO pg_temp.prediction_score
+        (user_id, model_version, scored_at, n_buckets, reliability_json, l0_top1_acc)
+       VALUES ($1, $2, '2026-07-01', 5, $3, .4)`,
+        [owner.userId, model, { scoring_method: method, issued_decision: { n, accuracy } }],
+      );
+      const report = await service.getReport(owner);
+      expect(report.latest).toMatchObject({
+        l0Top1Acc: 0.4,
+        scoringMethod: method,
+        issuedDecisionCount: expected == null && n !== 0 ? null : n,
+        issuedDecisionAgreement: expected,
+      });
     },
   );
 

@@ -145,6 +145,7 @@ function loadedRow(n: number, overrides: Partial<LoadedRow> = {}): LoadedRow {
 }
 
 interface StageHarness {
+  warn: jest.Mock;
   stage: EventReverseStage;
   reverseGeocode: jest.Mock;
   sendMany: jest.Mock;
@@ -182,15 +183,17 @@ function makeStage(rows: LoadedRow[] = [], opts: { writeError?: Error } = {}): S
   const reverseGeocode = jest.fn(async () => okOutcome());
   const sendMany = jest.fn(async () => undefined);
 
+  const logger = makeLogger();
   const stage = new EventReverseStage(
     { query } as never,
     { reverseGeocode } as never,
-    makeLogger() as never,
+    logger as never,
     { sendMany } as never,
   );
 
   return {
     stage,
+    warn: logger.warn,
     reverseGeocode,
     sendMany,
     statements,
@@ -634,6 +637,9 @@ describe('EventReverseStage.run — the transient/permanent split', () => {
     h.reverseGeocode.mockResolvedValue(transientOutcome('OVER_QUERY_LIMIT'));
 
     const results = await h.stage.run(ctx, [eventId(1)]);
+    expect(h.warn).toHaveBeenCalledWith('Reverse-geocode provider unavailable', {
+      status: 'OVER_QUERY_LIMIT',
+    });
 
     // `provider_unavailable` is load-bearing: it is in TRANSIENT_FAILURE_REASONS,
     // which is what tells the ledger to refund the attempt. Its sibling stage is

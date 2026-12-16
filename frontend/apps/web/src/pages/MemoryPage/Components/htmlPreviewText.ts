@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify';
 
 /**
- * Elements that start a new line in a note. Their text is kept apart by a space.
+ * Elements that start a new line in the preview. Their text is kept apart by a space.
  * They are also the only tags the sanitizer keeps.
  */
 const BLOCK_TAGS = [
@@ -60,10 +60,10 @@ const BLOCKS = BLOCK_TAGS.join(', ');
 const INVISIBLE_ONLY = /^[\s\u00AD\u200B-\u200D\u2060\uFEFF]*$/;
 
 /**
- * A note's text on one line, for a list row's preview.
+ * Rich text on one line for a card or list preview.
  *
  * Stripping every tag with nothing in its place glued a heading to the
- * paragraph under it ("Trip ideasLisbon, Porto"). The note is sanitized down to
+ * paragraph under it ("Trip ideasLisbon, Porto"). The HTML is sanitized down to
  * its block elements instead and read back in a detached document. Every other
  * tag goes but keeps its text, apart from those whose content is never text to
  * read (script, style, svg, math, title, template and the like), which go whole.
@@ -73,7 +73,7 @@ const INVISIBLE_ONLY = /^[\s\u00AD\u200B-\u200D\u2060\uFEFF]*$/;
  * `RETURN_DOM`, DOMPurify removes a kept block that carries an `is` attribute
  * along with all of its text.
  */
-export function notePreviewText(html: string): string {
+export function htmlPreviewText(html: string): string {
   const clean = DOMPurify.sanitize(html, { ALLOWED_TAGS: BLOCK_TAGS, ALLOWED_ATTR: [] });
   const { body } = new DOMParser().parseFromString(clean, 'text/html');
 

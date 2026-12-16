@@ -211,6 +211,7 @@ def load_adapter(
     *,
     strict: bool = False,
     expect: dict[str, str | None] | None = None,
+    require_metadata: bool = False,
 ) -> HMTModel:
     """
     Load LoRA parameters from *path* and apply them to *model*.
@@ -229,6 +230,10 @@ def load_adapter(
     alpha = ckpt.get("lora_alpha", LORA_ALPHA)
 
     if expect:
+        if require_metadata and not all(
+            (ckpt.get("meta") or {}).get(k) == v for k, v in expect.items()
+        ):
+            raise AdapterMismatch("Missing or mismatched adapter metadata")
         check_adapter_meta(ckpt.get("meta"), **expect)
 
     if not isinstance(model.encoder.layers[0].self_attn, LoRAMHA):

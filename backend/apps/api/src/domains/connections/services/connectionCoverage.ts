@@ -5,22 +5,26 @@ import type { UserServiceContext } from '@ci/common/context';
 /** Only aggregates leave this query. Never select job payloads, errors, or provider credentials. */
 interface CoverageRow {
   connectionId: string;
+  downloads: ConnectionCoverage['downloads'];
   counts: Record<string, number> | null;
   imports: ConnectionCoverage['imports'] | null;
   lastSyncedAt: Date | null;
   lastFailureAt: Date | null;
   syncing: boolean;
+  deferred: number;
   failedEndpoints: string[];
 }
 
 export interface ConnectionCoverage {
   connectionId: string;
   total: number;
+  downloads: { files: number; bytes: number | null; failed: number; stagedBytes: number } | null;
   records: { kind: string; count: number }[];
   imports: { total: number; completed: number; partial: number; failed: number; cancelled: number };
   lastSyncedAt: string | null;
   lastFailureAt: string | null;
   syncing: boolean;
+  deferred: number;
   failedEndpoints: string[];
 }
 
@@ -35,7 +39,8 @@ export interface ConnectionCoverage {
  */
 const COVERAGE_SQL = `
   WITH accounts AS (
-    SELECT id, active_endpoints FROM ci.connections WHERE user_id = $1 AND active
+    SELECT id, active_endpoints FROM ci.connections WHERE user_id = $1 AND revocation_pending_at IS NULL
+      AND (active OR (sync_paused_at IS NOT NULL AND NULLIF(access_token, '') IS NOT NULL))
   ), arrivals AS (
     SELECT s.connection_id, s.record_table, s.record_id
     FROM ci.record_sources s JOIN accounts a ON a.id = s.connection_id
@@ -91,10 +96,31 @@ const COVERAGE_SQL = `
     FROM ci_import.import_runs r JOIN accounts a ON a.id = r.origin_connection_id
     WHERE r.user_id = $1
     GROUP BY r.origin_connection_id
+  ), staged AS (
+    SELECT r.origin_connection_id AS account, sum(s.size_bytes) AS bytes
+    FROM ci_import.import_runs r JOIN accounts a ON a.id = r.origin_connection_id
+    JOIN ci_import.staged_sources s ON s.run_id = r.id AND s.user_id = r.user_id
+    WHERE r.user_id = $1 AND r.status IN ('queued', 'running') AND s.status IN ('claimed', 'moved')
+    GROUP BY r.origin_connection_id
+  ), downloads AS (
+    -- Current ledger entries, not a bill for storage. A failed entry can
+    -- retain the old revision's size. Never use that to predict a retry.
+    SELECT f.connection_id AS account, jsonb_build_object(
+      'files', count(*) FILTER (WHERE f.status = 'downloaded'),
+      'bytes', CASE WHEN count(*) FILTER (WHERE f.status = 'downloaded' AND f.byte_size IS NULL) = 0
+        THEN sum(f.byte_size) FILTER (WHERE f.status = 'downloaded') END,
+      'failed', count(*) FILTER (WHERE f.status = 'failed'),
+      'stagedBytes', coalesce(max(s.bytes),0)
+    ) AS totals
+    FROM ci_etl.cloud_file_ingests f JOIN accounts a ON a.id = f.connection_id
+    LEFT JOIN staged s ON s.account = a.id
+    WHERE f.user_id = $1 AND f.status IN ('downloaded','failed')
+    GROUP BY f.connection_id
   ), endpoint_runs AS (
     -- Historical and incremental runs can fail independently. A successful fetch is still
     -- processing until its transform completes, and even then can have a transformError.
     SELECT a.id AS account, j.endpoint_name, j.type,
+      count(*) FILTER (WHERE j.status = 'success' AND j.last_transformed IS NULL AND j.error ? 'transformDeferred') AS deferred,
       bool_or(j.status IN ('pending', 'in_progress')
           OR (j.status = 'success' AND j.last_transformed IS NULL)) AS syncing,
       max(coalesce(j.completed_at, j.last_transformed)) FILTER (
@@ -109,16 +135,17 @@ const COVERAGE_SQL = `
       AND (j.status <> 'success' OR j.fetched_by_executor)
     GROUP BY a.id, j.endpoint_name, j.type
   ), activity AS (
-    SELECT account, bool_or(syncing) AS syncing, max(synced_at) AS synced_at, max(failed_at) AS failed_at,
+    SELECT account, sum(deferred) AS deferred, bool_or(syncing) AS syncing, max(synced_at) AS synced_at, max(failed_at) AS failed_at,
       array_agg(DISTINCT endpoint_name ORDER BY endpoint_name) FILTER (
         WHERE failed_at IS NOT NULL AND (synced_at IS NULL OR failed_at >= synced_at)
       ) AS failures
     FROM endpoint_runs GROUP BY account
   )
-  SELECT a.id AS "connectionId", c.counts, i.imports, j.synced_at AS "lastSyncedAt", j.failed_at AS "lastFailureAt",
-         coalesce(j.syncing, false) AS syncing, coalesce(j.failures, ARRAY[]::text[]) AS "failedEndpoints"
+  SELECT a.id AS "connectionId", c.counts, d.totals AS downloads, i.imports, j.synced_at AS "lastSyncedAt", j.failed_at AS "lastFailureAt",
+         coalesce(j.deferred, 0)::integer AS deferred, coalesce(j.syncing, false) AS syncing, coalesce(j.failures, ARRAY[]::text[]) AS "failedEndpoints"
   FROM accounts a
   LEFT JOIN counts c ON c.account = a.id
+  LEFT JOIN downloads d ON d.account = a.id
   LEFT JOIN cloud_imports i ON i.account = a.id
   LEFT JOIN activity j ON j.account = a.id
   ORDER BY a.id
@@ -143,10 +170,12 @@ export async function connectionCoverage(
       connectionId: row.connectionId,
       total: records.reduce((sum, record) => sum + record.count, 0),
       records,
+      downloads: row.downloads,
       imports: row.imports ?? { total: 0, completed: 0, partial: 0, failed: 0, cancelled: 0 },
       lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
       lastFailureAt: row.lastFailureAt?.toISOString() ?? null,
       syncing: row.syncing,
+      deferred: row.deferred,
       failedEndpoints: row.failedEndpoints,
     };
   });

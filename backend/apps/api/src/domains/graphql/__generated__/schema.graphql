@@ -471,13 +471,16 @@ type CalibrationScoreType {
   coverage: Float
   driftFlag: Boolean!
   ece: Float
+  issuedDecisionAgreement: Float
+  issuedDecisionCount: Int
   l0Top1Acc: Float
   l1Top3Acc: Float
 
-  """hmt / b0 / b1 / b2"""
+  """hmt / logit / b0 / b1 / b2"""
   modelVersion: String
   nBuckets: Int
   scoredAt: String!
+  scoringMethod: String
 }
 
 type CommunicationAttachmentType {
@@ -1484,6 +1487,7 @@ type ForageTrialType {
 """One 15-minute forecast bucket from the HBPE histogram"""
 type ForecastBucketType {
   bucketIndex: Int!
+  decisionPolicy: String
   l0Probs: [ProbabilityEntryType!]!
   l1Probs: [ProbabilityEntryType!]!
   l2Probs: [ProbabilityEntryType!]
@@ -1503,10 +1507,19 @@ type ForecastBucketType {
 type ForecastHistoryBucketType {
   actualL0: String
   bucketIndex: Int!
+  decisionPolicy: String
+  forecastId: String
+  issuedAt: String!
+
+  """The returned activity, when recorded with a known policy."""
+  issuedL0: String
+  modelFamily: String
+
+  """Raw probabilities. Use issuedL0 for the actual model choice."""
   predictedL0: [ForecastHistoryProbType!]!
 }
 
-"""One past local day of logged forecast buckets"""
+"""One past UTC day of logged forecast buckets"""
 type ForecastHistoryDayType {
   buckets: [ForecastHistoryBucketType!]!
   date: String!
@@ -1521,15 +1534,20 @@ type ForecastHistoryProbType {
 type ForecastType {
   buckets: [ForecastBucketType!]!
 
+  """
+  Private generation ID for a fully recorded day. Null when the write is unconfirmed or the writer predates receipts.
+  """
+  forecastId: String
+
   """ISO-8601 timestamp when this forecast was generated"""
   generatedAt: String!
 
   """
-  Forecast horizon, e.g. "48h"
+  Forecast horizon, currently "24h"
   """
   horizon: String!
 
-  """Served histogram model: hmt, b1, or b2 (D3 gate)."""
+  """Served histogram model version or family (hmt, logit, b0, b1, b2)."""
   modelVersion: String
 
   """Live progress inside the active step, e.g. "1200 of 8400"."""
@@ -3080,8 +3098,10 @@ type Query {
   """Fetch the HBPE day-ahead forecast histogram"""
   forecast(horizon: String = "24h"): ForecastType
 
-  """Past forecast-vs-actual buckets from hbpe.prediction_log"""
-  forecastHistory(days: Int = 5): [ForecastHistoryDayType!]!
+  """
+  First forecast in the 24 hours before each completed UTC day, by slot and optionally filtered by model family.
+  """
+  forecastHistory(days: Int = 5, modelFamily: String): [ForecastHistoryDayType!]!
   geocode(query: String!): GeocodeResultType!
   geocodingConfigured: Boolean!
 

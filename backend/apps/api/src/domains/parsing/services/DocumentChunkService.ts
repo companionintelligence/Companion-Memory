@@ -38,35 +38,35 @@ export class DocumentChunkService {
     this.logger.setContext(DocumentChunkService.name);
   }
 
-  async createMany(chunks: CreateChunkDto[]): Promise<FileChunk[]> {
-    if (chunks.length === 0) {
-      return [];
+  /** Replace one owner's derived rows atomically, including a valid empty parse. */
+  async replaceForFile(userId: string, fileId: string, chunks: CreateChunkDto[]): Promise<FileChunk[]> {
+    if (!userId || !fileId || chunks.some((chunk) => chunk.userId !== userId || chunk.fileId !== fileId)) {
+      throw new Error('Parsed chunks do not belong to this file');
     }
 
-    const entities = chunks.map((chunk) =>
-      this.chunkRepository.create({
-        id: uuidv7(),
-        fileId: chunk.fileId,
-        userId: chunk.userId,
-        chunkIndex: chunk.chunkIndex,
-        content: chunk.content,
-        sectionTitle: chunk.sectionTitle,
-        sourceLocator: chunk.sourceLocator,
-        parserName: chunk.parserName,
-        parserVersion: chunk.parserVersion,
-        chunkerVersion: chunk.chunkerVersion,
-      }),
-    );
+    return this.chunkRepository.manager.transaction(async (manager) => {
+      const owned = await manager.query(
+        'SELECT id FROM ci.files WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE',
+        [fileId, userId],
+      );
 
-    const saved = await this.chunkRepository.save(entities);
+      if (!owned.length) {
+        throw new Error('The file is no longer available to this owner');
+      }
 
-    this.logger.log('Persisted document chunks', { count: saved.length });
+      const repository = manager.getRepository(FileChunkEntity);
+      await repository.delete({ userId, fileId });
 
-    return saved;
-  }
+      // Keep every INSERT far under the PostgreSQL protocol's parameter
+      // limit. A later failure rolls back the delete and all prior batches.
+      const rows = chunks.map((chunk) => repository.create({ ...chunk, id: uuidv7() }));
+      const batchSize = 500;
+      for (let offset = 0; offset < rows.length; offset += batchSize) {
+        await repository.save(rows.slice(offset, offset + batchSize));
+      }
 
-  async deleteByFileId(fileId: string): Promise<void> {
-    await this.chunkRepository.delete({ fileId });
+      return rows;
+    });
   }
 
   /**

@@ -779,6 +779,7 @@ async def serialize_token_stream(user_id: str) -> dict:
 
 async def train_hmt_model(user_id: str) -> dict:
     """L0 MAE pre-training followed by HMT joint fine-tuning."""
+    from ci.hbpe.model.dataset import InsufficientTrainingData
 
     def _run() -> dict:
         from ci.hbpe.model.dataset import TokenStreamDataset, make_splits
@@ -813,11 +814,15 @@ async def train_hmt_model(user_id: str) -> dict:
             "val_days": len(val_ds),
         }
 
-    return await asyncio.get_event_loop().run_in_executor(None, _run)
+    try:
+        return await asyncio.to_thread(_run)
+    except InsufficientTrainingData as exc:
+        return {"skipped": True, "reason": "no_training_data", "detail": str(exc)}
 
 
 async def calibrate_and_export_onnx(user_id: str) -> dict:
     """Temperature calibration + ONNX FP32 export + INT8 quantization."""
+    from ci.hbpe.model.dataset import InsufficientTrainingData
 
     def _run() -> dict:
         from ci.hbpe.model.calibration import calibrate
@@ -838,7 +843,10 @@ async def calibrate_and_export_onnx(user_id: str) -> dict:
             "l0_acc_int8": rep["l0_acc_int8"],
         }
 
-    return await asyncio.get_event_loop().run_in_executor(None, _run)
+    try:
+        return await asyncio.to_thread(_run)
+    except InsufficientTrainingData as exc:
+        return {"skipped": True, "reason": "no_evaluation_data", "detail": str(exc)}
 
 
 def _rollup_in_training(day: dict, training_dates: set[str]) -> bool:

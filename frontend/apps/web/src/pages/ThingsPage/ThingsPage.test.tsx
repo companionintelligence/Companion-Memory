@@ -220,19 +220,59 @@ const duplicatesMock = (result: GetItemDuplicatesQuery, maxUsageCount = 3) =>
   mockQuery(GET_ITEM_DUPLICATES, { limit: 20, offset: 0 }, result, { maxUsageCount });
 
 describe('ThingsPage', () => {
-  it('renders the search box, the total count and the things themselves', async () => {
+  it('counts displayed things without mistaking the 2,000-row search window for a library total', async () => {
     renderWithProviders(<ThingsPage />, {
       route: '/memory/things',
       mocks: [
-        mockQuery(GET_THINGS, BASE_VARIABLES, makeThingsResult([makeThing(THING_A, 'Drill')], 42), {
-          maxUsageCount: 3,
-        }),
+        mockQuery(
+          GET_THINGS,
+          BASE_VARIABLES,
+          makeThingsResult([makeThing(THING_A, 'Drill')], 2000, { hasNextPage: true, endCursor: THING_A }),
+          {
+            maxUsageCount: 3,
+          },
+        ),
         duplicatesMock(NO_DUPLICATES),
       ],
     });
 
-    expect(await screen.findByText('42 things')).toBeInTheDocument();
+    expect(await screen.findByText('1 thing shown')).toBeInTheDocument();
+    expect(screen.getByText('1 loaded')).toBeInTheDocument();
+    expect(screen.queryByText(/2,?000/)).not.toBeInTheDocument();
     expect(await screen.findByText('Drill')).toBeInTheDocument();
+  });
+
+  it('reports a limited scan when the last window match still leaves older things unchecked', async () => {
+    renderWithProviders(<ThingsPage />, {
+      route: '/memory/things',
+      mocks: [
+        mockQuery(
+          GET_THINGS,
+          BASE_VARIABLES,
+          makeThingsResult([makeThing(THING_A, 'Drill')], 1, {
+            hasNextPage: true,
+            endCursor: THING_A,
+          }),
+        ),
+        duplicatesMock(NO_DUPLICATES),
+      ],
+    });
+
+    expect(await screen.findByText(/Only recent things were checked/)).toBeInTheDocument();
+    expect(screen.queryByText(/· end/)).not.toBeInTheDocument();
+  });
+
+  it('qualifies an empty result when the scan stopped early', async () => {
+    renderWithProviders(<ThingsPage />, {
+      route: '/memory/things',
+      mocks: [
+        mockQuery(GET_THINGS, BASE_VARIABLES, makeThingsResult([], 0, { hasNextPage: true })),
+        duplicatesMock(NO_DUPLICATES),
+      ],
+    });
+
+    expect(await screen.findByText(/No matches among the recent things checked/)).toBeInTheDocument();
+    expect(screen.queryByText('No things found')).not.toBeInTheDocument();
   });
 
   /**
@@ -607,7 +647,8 @@ describe('ThingsPage', () => {
 
       expect(await screen.findByText('Desk lamp')).toBeInTheDocument();
       expect(screen.getByText('Drill')).toBeInTheDocument();
-      expect(screen.getByText(/loaded/).textContent).toContain('2 of 2 loaded · end');
+      expect(screen.getByText('2 things shown')).toBeInTheDocument();
+      expect(screen.getByText('2 loaded · end')).toBeInTheDocument();
     } finally {
       observer.restore();
     }

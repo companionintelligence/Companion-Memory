@@ -103,7 +103,7 @@ describe('StoryTimelineView', () => {
 
   it('uses a compact mobile timeline shell and keeps its status below the canvas', () => {
     const drill = eventAt('drill', new Date(2026, 6, 1, 10), 'Drill run');
-    useEntityServiceMock.mockReturnValue(baseService({ data: [drill], totalCount: 2 }));
+    useEntityServiceMock.mockReturnValue(baseService({ data: [drill], totalCount: 1 }));
 
     renderTimeline();
 
@@ -112,7 +112,7 @@ describe('StoryTimelineView', () => {
     const mobileGuidance = screen.getByText('Swipe or use arrows · tap an event to open');
     expect(mobileGuidance).toHaveClass('device:hidden');
     expect(mobileGuidance.parentElement).toHaveClass('border-t', 'device:absolute');
-    expect(screen.getByText('1 of 1 loaded · end')).toBeInTheDocument();
+    expect(screen.getByText('1 slide · 1 of 1 match loaded · end')).toBeInTheDocument();
   });
 
   it('does not open the detail drawer on TimelineJS landing change', () => {
@@ -159,17 +159,47 @@ describe('StoryTimelineView', () => {
     expect(setActiveEntityMock).toHaveBeenCalledWith(drill);
   });
 
-  it('shows how many dated slides are loaded, not just the ones that fit the window', () => {
+  it('distinguishes mounted slides from loaded matches', () => {
     const flood = Array.from({ length: 80 }, (_, index) =>
       eventAt(`e-${index}`, new Date(2026, 5, 1 + index, 10), `Item ${index}`),
     );
-    useEntityServiceMock.mockReturnValue(baseService({ data: flood }));
+    useEntityServiceMock.mockReturnValue(baseService({ data: flood, totalCount: 80 }));
 
     renderTimeline();
 
     // 80 dated rows are in hand but the deck only ever mounts a window of
     // MEMORY_TIMELINE_MAX_SLIDES (48) — the count must say so, not go silent.
-    expect(screen.getByText('48 of 80 loaded · end')).toBeInTheDocument();
+    expect(screen.getByText('48 slides · 80 of 80 matches loaded · end')).toBeInTheDocument();
+  });
+
+  it('keeps the full match total when a day exceeds the timeline cap', () => {
+    const data = Array.from({ length: 240 }, (_, i) => eventAt(`event-${i}`, new Date(2026, 6, 1, 0, i)));
+    const loadMore = vi.fn();
+    useEntityServiceMock.mockReturnValue(
+      baseService({ data, totalCount: 1146, hasNextPage: true, loadMore }),
+    );
+
+    renderTimeline('/memory/events?view=timeline&from=2026-07-01&to=2026-07-01');
+
+    expect(screen.getByText('240 slides · 240 of 1,146 matches loaded')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'See more in List' })).toHaveAttribute(
+      'href',
+      '/memory/events?view=list&from=2026-07-01&to=2026-07-01',
+    );
+    expect(loadMore).not.toHaveBeenCalled();
+  });
+
+  it('qualifies an empty timeline when only the first pages have been searched for slides', () => {
+    const data = Array.from({ length: 90 }, (_, i) =>
+      entity({ __typename: 'PersonType', id: `person-${i}` }),
+    );
+    useEntityServiceMock.mockReturnValue(baseService({ data, totalCount: 1146, hasNextPage: true }));
+
+    renderTimeline();
+
+    expect(screen.getByText('No dated memories in the loaded results')).toBeInTheDocument();
+    expect(screen.getByText('90 of 1,146 matches loaded')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'See more in List' })).toBeInTheDocument();
   });
 
   it('shows the timeline, not an endless skeleton, when a later search page fails', () => {
@@ -186,6 +216,7 @@ describe('StoryTimelineView', () => {
     renderTimeline();
 
     expect(screen.getByTestId('memory-timeline')).toBeInTheDocument();
+    expect(screen.getByText('2 slides · 2 matches loaded')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
   });

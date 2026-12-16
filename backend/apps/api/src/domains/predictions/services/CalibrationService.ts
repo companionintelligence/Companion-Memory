@@ -5,9 +5,14 @@ import { DataSource } from 'typeorm';
 import type { UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 
+import { decisionEvidence, familySql } from './forecastEvidence';
+
 export const CALIBRATION_BASIS = 'self-consistency-vs-qwen-labels';
 
 export interface CalibrationScore {
+  scoringMethod?: string | null;
+  issuedDecisionCount?: number | null;
+  issuedDecisionAgreement?: number | null;
   scoredAt: string;
   brier: number | null;
   l0Top1Acc: number | null;
@@ -25,17 +30,6 @@ export interface CalibrationReport {
   loggedFamily: string | null;
   latest: CalibrationScore | null;
   history: CalibrationScore[];
-}
-
-// HBPE now stores short names. Older checkpoints used names such as
-// hmt_int8.onnx@<mtime> or hmt-v2. An unidentified log must not select a score.
-function familySql(column: 'l.model_version' | 's.model_version'): string {
-  const version = `lower(btrim(${column}))`;
-
-  return `COALESCE(
-    substring(${version} FROM '^(hmt|logit|b[012])($|[-_@.])'),
-    CASE WHEN ${version} ~ '[.](onnx|pt)(@|$)' THEN 'hmt' END
-  )`;
 }
 
 /**
@@ -66,7 +60,7 @@ export class CalibrationService {
           LIMIT 1
         )
         SELECT logged.family AS logged_family, s.scored_at, s.brier, s.l0_top1_acc, s.l1_top3_acc,
-               s.ece, s.coverage, s.drift_flag, s.n_buckets, s.model_version
+               s.ece, s.coverage, s.drift_flag, s.n_buckets, s.model_version, s.reliability_json
         FROM logged
         LEFT JOIN hbpe.prediction_score s
           ON s.user_id = $1 AND ${familySql('s.model_version')} = logged.family
@@ -101,6 +95,7 @@ export class CalibrationService {
     const scoredAt = row.scored_at instanceof Date ? row.scored_at.toISOString() : String(row.scored_at);
 
     return {
+      ...decisionEvidence(row),
       scoredAt,
       brier: numOrNull(row.brier),
       l0Top1Acc: numOrNull(row.l0_top1_acc),

@@ -132,6 +132,7 @@ function positionRow(n: number, point = MOUNTAIN_VIEW, time = new Date('2024-05-
 }
 
 interface StageHarness {
+  warn: jest.Mock;
   stage: PositionReverseStage;
   reverseGeocode: jest.Mock;
   sendMany: jest.Mock;
@@ -172,15 +173,17 @@ function makeStage(rows: PositionRow[] = [], opts: { writeError?: Error } = {}):
 
   const sendMany = jest.fn(async () => undefined);
 
+  const logger = makeLogger();
   const stage = new PositionReverseStage(
     { query } as never,
     { reverseGeocode } as never,
-    makeLogger() as never,
+    logger as never,
     { sendMany } as never,
   );
 
   return {
     stage,
+    warn: logger.warn,
     reverseGeocode,
     sendMany,
     statements,
@@ -579,6 +582,7 @@ describe('PositionReverseStage.run — every id gets exactly one answer', () => 
     h.reverseGeocode.mockResolvedValue(transientOutcome('UNKNOWN_ERROR'));
 
     const results = await h.stage.run(ctx, [positionId(1)]);
+    expect(h.warn).toHaveBeenCalledWith('Reverse-geocode provider unavailable', { status: 'UNKNOWN_ERROR' });
 
     expect(results.get(positionId(1))?.outcome).toBe('failed');
     expect(results.get(positionId(1))?.reason).toBe('provider_unavailable');

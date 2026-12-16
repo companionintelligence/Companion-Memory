@@ -12,14 +12,7 @@ export class ReceiptConnection implements Connection {
   @Field(() => PageInfo)
   pageInfo!: PageInfo;
 
-  /**
-   * Receipts matching the filter, as far as the keyset walk knows.
-   *
-   * `ReceiptService.find` is a pure keyset read with no COUNT — deliberately, so
-   * cost stays bounded by page size — so this is the number of rows returned so
-   * far, not a library-wide total. `pageInfo.hasNextPage` is the honest answer
-   * to "is there more".
-   */
+  /** All receipts matching the caller's filters, including those outside the current page. */
   @Field(() => Int)
   totalCount!: number;
 }

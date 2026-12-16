@@ -7,11 +7,13 @@ import { useAuth } from '@/hooks';
 export interface AccountCoverage {
   connectionId: string;
   total: number;
+  downloads?: { files: number; bytes: number | null; failed: number; stagedBytes: number } | null;
   imports: { total: number; completed: number; partial: number; failed: number; cancelled: number };
   records: { kind: string; count: number }[];
   lastSyncedAt: string | null;
   lastFailureAt: string | null;
   syncing: boolean;
+  deferred?: number;
   failedEndpoints: string[];
 }
 

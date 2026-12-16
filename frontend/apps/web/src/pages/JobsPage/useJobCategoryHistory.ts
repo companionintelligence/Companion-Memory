@@ -1,9 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
-
-import { fetchJson } from '@ci/common';
-
-import { readJobsSnapshot, writeJobsSnapshot } from './jobsSnapshots';
-import { useJobsAuth } from './useJobsAuth';
+import { useJobsQuery } from './useJobsQuery';
 
 export interface JobCategoryHistoryPoint {
   readonly at: string;
@@ -50,67 +45,5 @@ function categoryHistoryUrl(windowHours: number): string {
 export function useJobCategoryHistory(windowHours: number, refreshIntervalMs = 60000) {
   const url = categoryHistoryUrl(windowHours);
 
-  const [data, setData] = useState<JobCategoryHistoryResponse | null>(
-    () => readJobsSnapshot<JobCategoryHistoryResponse>(url)?.value ?? null,
-  );
-  const [loading, setLoading] = useState(() => readJobsSnapshot(url) == null);
-  const [error, setError] = useState<string | null>(null);
-
-  const { ready, headers } = useJobsAuth();
-
-  // A window already drawn this session redraws at once instead of emptying
-  // the chart while it is re-read.
-  useEffect(() => {
-    const snapshot = readJobsSnapshot<JobCategoryHistoryResponse>(url);
-
-    if (snapshot) {
-      setData(snapshot.value);
-      setLoading(false);
-    }
-  }, [url]);
-
-  const load = useCallback(async () => {
-    if (!ready) {
-      return;
-    }
-
-    try {
-      const response = await fetchJson<JobCategoryHistoryResponse>(url, { headers });
-
-      setData(response ?? null);
-      setError(null);
-
-      if (response) {
-        writeJobsSnapshot(url, response);
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [ready, headers, url]);
-
-  useEffect(() => {
-    if (!ready) {
-      return;
-    }
-
-    void load();
-
-    if (refreshIntervalMs <= 0) {
-      return;
-    }
-
-    const handle = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        return;
-      }
-
-      void load();
-    }, refreshIntervalMs);
-
-    return () => window.clearInterval(handle);
-  }, [ready, load, refreshIntervalMs]);
-
-  return { data, loading, error, refresh: load } as const;
+  return useJobsQuery<JobCategoryHistoryResponse>(url, refreshIntervalMs);
 }

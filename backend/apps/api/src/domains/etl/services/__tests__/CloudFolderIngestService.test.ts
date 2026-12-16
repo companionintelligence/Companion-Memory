@@ -5,6 +5,7 @@ import path from 'node:path';
 import config from '@ci/configuration';
 
 import type { CloudFolderExport } from '../../entities/CloudFolderExportEntity';
+import { CloudDownloadDeferred } from '../CloudDownloadBudget';
 import { CloudFolderIngestService } from '../CloudFolderIngestService';
 
 let uploadsDir: string;
@@ -137,6 +138,12 @@ function build(remote: Record<string, string> = REMOTE, driveNodes: DriveNode[] 
     error: jest.fn(),
   };
 
+  const lease = {
+    discard: jest.fn(),
+    check: jest.fn(async () => undefined),
+    release: jest.fn(async () => undefined),
+  };
+  const budget = { reserve: jest.fn(async () => lease) };
   const service = new CloudFolderIngestService(
     dropboxClient as never,
     googleClient as never,
@@ -146,10 +153,13 @@ function build(remote: Record<string, string> = REMOTE, driveNodes: DriveNode[] 
     fileService as never,
     ledger as never,
     logger as never,
+    budget as never,
   );
 
   return {
     service,
+    budget,
+    lease,
     dropboxClient,
     googleClient,
     connections,
@@ -275,6 +285,23 @@ describe('CloudFolderIngestService.claimDropboxFiles', () => {
 });
 
 describe('CloudFolderIngestService.ingestSettledDropboxFolders', () => {
+  it('charges the entire export before scheduling downloads and leaves it retryable on low disk', async () => {
+    const { service, budget, ledger, dropboxClient, importRuns } = build();
+    ledger.claimSettled.mockResolvedValue([folder()]);
+    budget.reserve.mockRejectedValue(new CloudDownloadDeferred('reserve'));
+    await service.ingestSettledDropboxFolders({ connection, userId: 'user-1' });
+    expect(budget.reserve).toHaveBeenCalledWith(
+      expect.any(String),
+      'user-1',
+      expect.any(String),
+      Object.values(REMOTE).reduce((sum, body) => sum + Buffer.byteLength(body), 0),
+    );
+    expect(dropboxClient.download).not.toHaveBeenCalled();
+    expect(importRuns.startRun).not.toHaveBeenCalled();
+    expect(ledger.markFailed).toHaveBeenCalledWith('folder-1', 'reserve');
+    expect(ledger.markImported).not.toHaveBeenCalled();
+  });
+
   it('downloads a settled folder with its structure intact and starts ONE run for it', async () => {
     const { service, dropboxClient, stagedSources, importRuns, fileService, ledger } = build();
     ledger.claimSettled.mockResolvedValue([folder()]);

@@ -31,10 +31,15 @@ from ci.hbpe.model.checkpoints import (
     L0_MAE_CKPT,
     architecture_fingerprint,
     l1_vocab_fingerprint,
+    save_candidate_vocab,
     user_ckpt_dir,
     write_architecture_stamp,
 )
-from ci.hbpe.model.dataset import TokenStreamDataset, split_metadata
+from ci.hbpe.model.dataset import (
+    InsufficientTrainingData,
+    TokenStreamDataset,
+    split_metadata,
+)
 from ci.hbpe.model.train_io import (
     atomic_torch_save,
     resolve_device,
@@ -61,7 +66,24 @@ PATIENCE = 7  # early-stopping patience (epochs without val improvement)
 WEIGHT_DECAY = 0.01
 
 # Tokens that are never masked (structural tokens)
-_NO_MASK = {SOD_IDX, EOD_IDX, PAD_IDX}
+_NO_MASK = {SOD_IDX, EOD_IDX, PAD_IDX, MASK_IDX}
+
+
+def _snapshot(model: nn.Module) -> dict[str, torch.Tensor]:
+    """Freeze the best epoch off-device until the entire run succeeds."""
+    return {
+        name: param.detach().to("cpu", copy=True)
+        for name, param in model.state_dict().items()
+    }
+
+
+def _epoch_loss(total: float, batches: int, stage: str, training: bool) -> float:
+    split = "training" if training else "validation"
+    if not batches:
+        raise InsufficientTrainingData(f"No usable {stage} {split} batches")
+    if not math.isfinite(total):
+        raise FloatingPointError(f"Non-finite {stage} {split} loss")
+    return total / batches
 
 
 def _note_train_progress(user_id: str, phase: str, epoch: int, n_epochs: int) -> None:
@@ -111,6 +133,7 @@ def train_l0_mae(
     ckpt_path = ckpt_dir / L0_MAE_CKPT
 
     best_val_loss = math.inf
+    best_checkpoint = None
     patience_counter = 0
 
     for epoch in range(1, N_EPOCHS + 1):
@@ -118,8 +141,10 @@ def train_l0_mae(
         train_loss = _run_epoch(
             model, train_ds, vocab, device, optimiser, training=True
         )
-        val_loss = _run_epoch(
-            model, val_ds, vocab, device, optimiser=None, training=False
+        val_loss = (
+            _run_epoch(model, val_ds, vocab, device, optimiser=None, training=False)
+            if len(val_ds)
+            else train_loss
         )
         scheduler.step()
 
@@ -132,20 +157,17 @@ def train_l0_mae(
         if improved:
             best_val_loss = monitor
             patience_counter = 0
-            atomic_torch_save(
-                {
-                    **metadata,
-                    "epoch": epoch,
-                    "model_state": model.state_dict(),
-                    "vocab_size": len(vocab),
-                    "val_loss": best_val_loss,
-                    "monitor": monitor_name,
-                    "architecture": architecture_fingerprint(),
-                },
-                ckpt_path,
-            )
+            best_checkpoint = {
+                **metadata,
+                "epoch": epoch,
+                "model_state": _snapshot(model),
+                "vocab_size": len(vocab),
+                "val_loss": best_val_loss,
+                "monitor": monitor_name,
+                "architecture": architecture_fingerprint(),
+            }
             log.info(
-                "Epoch %d/%d  train=%.4f  val=%.4f  ✓ saved",
+                "Epoch %d/%d  train=%.4f  val=%.4f  best so far",
                 epoch,
                 N_EPOCHS,
                 train_loss,
@@ -166,11 +188,12 @@ def train_l0_mae(
                 log.info("Early stopping at epoch %d", epoch)
                 break
 
-    if not math.isfinite(best_val_loss) or not ckpt_path.exists():
+    if not math.isfinite(best_val_loss) or best_checkpoint is None:
         raise RuntimeError(
             f"L0 MAE training produced no checkpoint for {user_id} "
             "(every epoch loss was non-finite or no epoch improved)"
         )
+    atomic_torch_save(best_checkpoint, ckpt_path)
     log.info(
         "L0 MAE pre-training complete. Best val loss=%.4f  checkpoint=%s",
         best_val_loss,
@@ -216,7 +239,7 @@ def _run_epoch(
             total_loss += loss.item()
             n_batches += 1
 
-    return total_loss / max(n_batches, 1)
+    return _epoch_loss(total_loss, n_batches, "MAE", training)
 
 
 def _prepare_batch(
@@ -339,6 +362,7 @@ def train_hmt_joint(
     ckpt_path = ckpt_dir / HMT_CKPT
     l1_fp = l1_vocab_fingerprint(l1_vocab)
     best_val = math.inf
+    best_checkpoint = None
     patience_ctr = 0
 
     for epoch in range(1, N_EPOCHS + 1):
@@ -346,8 +370,18 @@ def train_hmt_joint(
         tr_loss = _run_joint_epoch(
             model, train_ds, l0_vocab, l1_vocab, device, optimiser, training=True
         )
-        vl_loss = _run_joint_epoch(
-            model, val_ds, l0_vocab, l1_vocab, device, optimiser=None, training=False
+        vl_loss = (
+            _run_joint_epoch(
+                model,
+                val_ds,
+                l0_vocab,
+                l1_vocab,
+                device,
+                optimiser=None,
+                training=False,
+            )
+            if len(val_ds)
+            else tr_loss
         )
         scheduler.step()
 
@@ -359,23 +393,19 @@ def train_hmt_joint(
         if monitor < best_val - 1e-4:
             best_val = monitor
             patience_ctr = 0
-            atomic_torch_save(
-                {
-                    **metadata,
-                    "epoch": epoch,
-                    "model_state": model.state_dict(),
-                    "l0_vocab_size": len(l0_vocab),
-                    "l1_vocab_size": len(l1_vocab),
-                    "l1_vocab_fingerprint": l1_fp,
-                    "architecture": architecture_fingerprint(),
-                    "val_loss": best_val,
-                    "monitor": monitor_name,
-                },
-                ckpt_path,
-            )
-            write_architecture_stamp(user_id)
+            best_checkpoint = {
+                **metadata,
+                "epoch": epoch,
+                "model_state": _snapshot(model),
+                "l0_vocab_size": len(l0_vocab),
+                "l1_vocab_size": len(l1_vocab),
+                "l1_vocab_fingerprint": l1_fp,
+                "architecture": architecture_fingerprint(),
+                "val_loss": best_val,
+                "monitor": monitor_name,
+            }
             log.info(
-                "Epoch %d/%d  train=%.4f  val=%.4f  ✓ saved",
+                "Epoch %d/%d  train=%.4f  val=%.4f  best so far",
                 epoch,
                 N_EPOCHS,
                 tr_loss,
@@ -396,11 +426,14 @@ def train_hmt_joint(
                 log.info("Early stopping at epoch %d", epoch)
                 break
 
-    if not math.isfinite(best_val) or not ckpt_path.exists():
+    if not math.isfinite(best_val) or best_checkpoint is None:
         raise RuntimeError(
             f"HMT joint training produced no checkpoint for {user_id} "
             "(every epoch loss was non-finite or no epoch improved)"
         )
+    atomic_torch_save(best_checkpoint, ckpt_path)
+    save_candidate_vocab(ckpt_dir, l1_vocab)
+    write_architecture_stamp(user_id)
     log.info(
         "HMT joint fine-tuning complete. Best val=%.4f  ckpt=%s", best_val, ckpt_path
     )
@@ -452,7 +485,7 @@ def _run_joint_epoch(
             total_loss += loss.item()
             n_batches += 1
 
-    return total_loss / max(n_batches, 1)
+    return _epoch_loss(total_loss, n_batches, "HMT", training)
 
 
 def _prepare_joint_batch(
@@ -464,13 +497,10 @@ def _prepare_joint_batch(
     """
     Build a joint L0+L1 batch from one day's tokens.
 
-    Returns None if the day has no L1 tokens (no training signal for joint loss).
+    Require actual L0 and live L1 targets. A retired cluster encodes as PAD.
     Each token gets a level_id: 0=L0/SOD/EOD, 1=L1.
     """
     rows = [t for t in day_tokens if t["level"] in ("SOD", "EOD", "L0", "L1")]
-    if not any(t["level"] == "L1" for t in rows):
-        return None
-
     token_ids = []
     bucket_ids = []
     level_ids = []
@@ -494,6 +524,12 @@ def _prepare_joint_batch(
             level_ids.append(1)
             l0_targets.append(PAD_IDX)  # ignored at loss time
             l1_targets.append(idx)
+
+    if not all(
+        any(idx not in _NO_MASK for idx in target)
+        for target in (l0_targets, l1_targets)
+    ):
+        return None
 
     t_tok = torch.tensor([token_ids], dtype=torch.long, device=device)
     t_bkt = torch.tensor([bucket_ids], dtype=torch.long, device=device)

@@ -255,6 +255,9 @@ export interface ImportRun {
    * endpoint carries the same number spread across its stages.
    */
   readonly records?: number;
+  /** Independent run outcomes on the history list. Absent on older servers. */
+  readonly skippedRecords?: number | null;
+  readonly fileIssues?: number | null;
 }
 
 export interface ImportRunDetail extends ImportRun {
@@ -802,57 +805,77 @@ export function useImportApi() {
  */
 export function useRunProgress(runId: string | null, intervalMs = 2_000) {
   const { getRun, ready } = useImportApi();
-  const [run, setRun] = useState<ImportRunDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const isInitialLoad = useRef(true);
+  const [detail, setDetail] = useState<ImportRunDetail | null>(null);
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
+  const active = useRef<string | null>(null);
+  const pending = useRef(false);
+  const sequence = useRef(0);
+
+  // The visible detail and its mutation buttons must always address the same run.
+  const run = detail?.id === runId ? detail : null;
+  const error = !run && failure?.id === runId ? failure.message : null;
 
   const load = useCallback(async () => {
-    if (!ready || runId == null) {
+    if (!ready || runId == null || active.current !== runId) {
       return;
     }
 
+    const request = ++sequence.current;
+    pending.current = true;
     try {
-      setRun(await getRun(runId));
-      setError(null);
-      isInitialLoad.current = false;
+      const result = await getRun(runId);
+      if (request !== sequence.current) {
+        return;
+      }
+
+      if (result?.id !== runId) {
+        throw new Error('Import unavailable');
+      }
+
+      setDetail(result);
+      setFailure(null);
     } catch (err: unknown) {
-      // Only the first failure is worth showing: a blip mid-import should not
-      // replace a progress bar someone is watching with an error banner.
-      if (isInitialLoad.current) {
-        setError(err instanceof Error ? err.message : String(err));
+      if (request === sequence.current) {
+        setFailure({ id: runId, message: err instanceof Error ? err.message : String(err) });
+      }
+    } finally {
+      if (request === sequence.current) {
+        pending.current = false;
       }
     }
   }, [getRun, ready, runId]);
 
   useEffect(() => {
-    // Clearing on a null id is the whole point of a null id. Without this the
-    // last run stayed in state after it was deselected, so closing an opened
-    // import called its handler, set the id to null, and changed nothing on
-    // screen — the page still had a run to render.
-    if (runId == null) {
-      setRun(null);
-      setError(null);
-
-      return;
-    }
-
-    if (!ready) {
-      return;
-    }
-
-    isInitialLoad.current = true;
+    active.current = runId;
+    setDetail(null);
+    setFailure(null);
     void load();
-  }, [load, ready, runId]);
+
+    return () => {
+      active.current = null;
+      ++sequence.current;
+      pending.current = false;
+    };
+  }, [load, runId]);
 
   useEffect(() => {
     if (!ready || runId == null || isRunFinished(run)) {
       return;
     }
 
-    const handle = window.setInterval(() => void load(), intervalMs);
+    // Keep automatic recovery for a transient first-load failure in the wizard
+    // as well as in History, where a manual retry is also available.
+    const handle = window.setInterval(
+      () => {
+        if (!pending.current) {
+          void load();
+        }
+      },
+      error ? Math.max(intervalMs, 15_000) : intervalMs,
+    );
 
     return () => window.clearInterval(handle);
-  }, [intervalMs, load, ready, run, runId]);
+  }, [intervalMs, load, ready, run, runId, error]);
 
   return { run, error, refresh: load } as const;
 }

@@ -7,6 +7,7 @@ import AdmZip from 'adm-zip';
 import config from '@ci/configuration';
 
 import type { CloudFileIngest } from '../../entities/CloudFileIngestEntity';
+import { CloudDownloadDeferred } from '../CloudDownloadBudget';
 import {
   CloudFileIngestService,
   DROPBOX_PROVIDER,
@@ -42,29 +43,8 @@ function makeLogger() {
   return { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() };
 }
 
-/**
- * A `Response`-shaped stub good enough for `requestRaw`'s two call sites:
- * `.ok` and `.arrayBuffer()`.
- *
- * `Buffer.from(body, 'utf8').buffer` is NOT this string's bytes alone —
- * Node allocates small buffers out of a shared internal pool, so the
- * `ArrayBuffer` backing a short `Buffer` is the whole (much larger) pool,
- * with `byteOffset`/`byteLength` marking where this string actually sits
- * inside it. Slicing with those bounds (rather than a bare `.slice(0)`) is
- * what makes this behave like a real fetch `Response`, whose `arrayBuffer()`
- * always returns exactly the body's own bytes.
- */
 function okResponse(body: string) {
-  return {
-    ok: true,
-    status: 200,
-    statusText: 'OK',
-    arrayBuffer: async () => {
-      const buf = Buffer.from(body, 'utf8');
-
-      return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-    },
-  };
+  return new Response(body);
 }
 
 function failResponse(status: number, statusText: string) {
@@ -103,6 +83,12 @@ function build() {
 
   const dropboxClient = { download: jest.fn() };
 
+  const lease = {
+    discard: jest.fn(),
+    check: jest.fn(async () => undefined),
+    release: jest.fn(async () => undefined),
+  };
+  const budget = { reserve: jest.fn(async () => lease) };
   const service = new CloudFileIngestService(
     googleClient as never,
     dropboxClient as never,
@@ -110,11 +96,27 @@ function build() {
     importRuns as never,
     ledger as never,
     makeLogger() as never,
+    budget as never,
+    {
+      fetch: (account: unknown, _client: unknown, read: (value: unknown) => Promise<Response>) =>
+        read(account),
+    } as never,
   );
 
   const connection = { id: 'conn-1', accessToken: 'token' } as never;
 
-  return { service, googleClient, dropboxClient, stagedSources, importRuns, ledger, connection, calls };
+  return {
+    service,
+    lease,
+    budget,
+    googleClient,
+    dropboxClient,
+    stagedSources,
+    importRuns,
+    ledger,
+    connection,
+    calls,
+  };
 }
 
 describe('CloudFileIngestService.ingestDriveDocument', () => {
@@ -437,7 +439,9 @@ describe('CloudFileIngestService.ingestDriveArchive', () => {
 
   it('records a failure, and no verdict, when the listing cannot be read', async () => {
     const { service, googleClient, ledger, connection } = build();
-    googleClient.requestRaw.mockResolvedValue(new Response('nope', { status: 403, statusText: 'Forbidden' }));
+    googleClient.requestRaw.mockResolvedValue(
+      new Response('nope', { status: 500, statusText: 'Server Error' }),
+    );
 
     const result = await service.ingestDriveArchive({
       connection,
@@ -551,6 +555,93 @@ describe('CloudFileIngestService — photo and video batches', () => {
     relativePath: `Camera Uploads/${name}`,
     ...overrides,
   });
+
+  it('reserves the whole page before opening any file and preserves a retryable page on low space', async () => {
+    const { service, budget, dropboxClient, stagedSources, ledger, connection } = build();
+    budget.reserve.mockRejectedValue(new CloudDownloadDeferred('reserve'));
+    await expect(
+      service.ingestDropboxMedia({
+        connection,
+        userId: 'user-1',
+        files: [media('a.jpg', 'aaaa'), media('b.jpg', 'bbbbbb')],
+      }),
+    ).rejects.toThrow('reserve');
+    expect(budget.reserve).toHaveBeenCalledWith(expect.any(String), 'user-1', 'conn-1', 10);
+    expect(dropboxClient.download).not.toHaveBeenCalled();
+    expect(stagedSources.registerUpload).not.toHaveBeenCalled();
+    expect(ledger.recordSuccess).not.toHaveBeenCalled();
+  });
+
+  it('waits for active writers and never stages a partial page under new pressure', async () => {
+    const { service, lease, dropboxClient, stagedSources, ledger, connection } = build();
+    lease.check.mockRejectedValueOnce(new CloudDownloadDeferred('disk full'));
+    dropboxClient.download.mockImplementation(async () => new Response('aaaa'));
+    await expect(
+      service.ingestDropboxMedia({
+        connection,
+        userId: 'user-1',
+        files: [media('a.jpg', 'aaaa'), media('b.jpg', 'aaaa')],
+      }),
+    ).rejects.toThrow('disk full');
+    expect(await readdir(uploadsDir)).toEqual([]);
+    expect(stagedSources.registerUpload).not.toHaveBeenCalled();
+    expect(ledger.recordSuccess).not.toHaveBeenCalled();
+    expect(lease.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a registered drop when a later ledger write fails', async () => {
+    const { service, dropboxClient, ledger, connection, importRuns } = build();
+    ledger.recordSuccess.mockRejectedValue(new Error('connection lost'));
+    dropboxClient.download.mockImplementation(async () => new Response('aaaa'));
+    await expect(
+      service.ingestDropboxMedia({
+        connection,
+        userId: 'user-1',
+        files: [media('a.jpg', 'aaaa')],
+      }),
+    ).rejects.toThrow('handoff');
+    expect(importRuns.startRun).toHaveBeenCalledTimes(1);
+    const [drop] = await readdir(uploadsDir);
+    expect(await readFile(path.join(uploadsDir, drop, 'Dropbox', 'Camera Uploads', 'a.jpg'), 'utf8')).toBe(
+      'aaaa',
+    );
+    expect(ledger.recordFailure).not.toHaveBeenCalled();
+  });
+
+  it('does not let one file permission refusal hold up its siblings or retry immediately', async () => {
+    const { service, dropboxClient, ledger, connection } = build();
+    dropboxClient.download.mockImplementation(async (_c: unknown, id: string) =>
+      id === 'id:a.jpg' ? new Response('no', { status: 403 }) : new Response('aaaa'),
+    );
+    const result = await service.ingestDropboxMedia({
+      connection,
+      userId: 'user-1',
+      files: [media('a.jpg', 'aaaa'), media('b.jpg', 'aaaa')],
+    });
+    expect(dropboxClient.download).toHaveBeenCalledTimes(2);
+    expect(result.downloaded).toEqual(['id:b.jpg']);
+    expect(ledger.recordFailure).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ attemptCount: 1 }),
+    );
+  });
+
+  it.each([401, 429])(
+    'does not retry an exhausted HTTP %i refusal inside a download loop',
+    async (status) => {
+      const { service, dropboxClient, ledger, connection } = build();
+      dropboxClient.download.mockImplementation(async () => new Response('no', { status }));
+      await expect(
+        service.ingestDropboxMedia({
+          connection,
+          userId: 'user-1',
+          files: [media('a.jpg', 'aaaa')],
+        }),
+      ).rejects.toThrow(String(status));
+      expect(dropboxClient.download).toHaveBeenCalledTimes(1);
+      expect(ledger.recordSuccess).not.toHaveBeenCalled();
+    },
+  );
 
   it('downloads a page of media into one folder and starts ONE run for all of it', async () => {
     const { service, dropboxClient, stagedSources, importRuns, ledger, connection } = build();

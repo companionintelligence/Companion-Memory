@@ -6,7 +6,14 @@ import { ForecastBucketType } from './ForecastBucketType';
 
 @ObjectType({ description: '96-bucket (15-min) HBPE day-ahead forecast' })
 export class ForecastType {
-  @Field(() => String, { description: 'Forecast horizon, e.g. "48h"' })
+  @Field(() => String, {
+    nullable: true,
+    description:
+      'Private generation ID for a fully recorded day. Null when the write is unconfirmed or the writer predates receipts.',
+  })
+  forecastId?: string | null;
+
+  @Field(() => String, { description: 'Forecast horizon, currently "24h"' })
   horizon!: string;
 
   @Field(() => String, { description: 'ISO-8601 timestamp when this forecast was generated' })
@@ -20,7 +27,7 @@ export class ForecastType {
 
   @Field(() => String, {
     nullable: true,
-    description: 'Served histogram model: hmt, b1, or b2 (D3 gate).',
+    description: 'Served histogram model version or family (hmt, logit, b0, b1, b2).',
   })
   modelVersion?: string | null;
 
@@ -47,6 +54,7 @@ export class ForecastType {
 
   static toType(source: ForecastResponse): ForecastType {
     return {
+      forecastId: source.forecast_id ?? null,
       horizon: source.horizon,
       generatedAt: source.generated_at,
       systemStatus: source.system_status,

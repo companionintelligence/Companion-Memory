@@ -52,6 +52,52 @@ describe('SystemStatusSection', () => {
     expect(screen.getByRole('link', { name: 'Manage sources' })).toHaveAttribute('href', '/sources/connect');
   });
 
+  it('separates readiness from delayed work, shows throughput and routes to the affected states', async () => {
+    h.fetchJson.mockResolvedValue(
+      operations({
+        processing: {
+          waiting: 36015,
+          active: 1,
+          failed: 4,
+          delayed: 3,
+          oldestDueAt: '2026-11-23T10:45:00Z',
+          completedLastHour: 234,
+          lastCompletedAt: '2026-11-23T11:59:00Z',
+        },
+        dependencies: [
+          { name: 'postgres', ok: true },
+          { name: 'processing', ok: false },
+        ],
+        downloadStorage: { freeBytes: 16 * 1024 ** 3, reserveBytes: 32 * 1024 ** 3 },
+      }),
+    );
+    renderSection();
+
+    expect(await screen.findByText('Your database · Ready')).toBeInTheDocument();
+    expect(screen.queryByText(/Background processing ·/)).toBeNull();
+    expect(screen.getByText('1h 15m')).toBeInTheDocument();
+    expect(screen.getByText('234')).toBeInTheDocument();
+    expect(screen.getByText(/3 jobs have waited/)).toBeInTheDocument();
+    expect(screen.getByText(/16 GiB free · 32 GiB reserved/)).toBeInTheDocument();
+    expect(screen.getByText(/reached its storage reserve/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Waiting jobs' })).toHaveAttribute('href', '/jobs?state=created');
+    expect(screen.getByRole('link', { name: 'Running jobs' })).toHaveAttribute('href', '/jobs?state=active');
+    expect(screen.getByRole('link', { name: 'Failed jobs' })).toHaveAttribute('href', '/jobs?state=failed');
+    expect(screen.getByRole('link', { name: 'Import history' })).toHaveAttribute(
+      'href',
+      '/sources/import?view=history',
+    );
+  });
+
+  it('does not diagnose a stalled worker or invent zero throughput when progress is unknown', async () => {
+    h.fetchJson.mockResolvedValue(operations({ processing: { detail: 'timed out after 2000ms' } }));
+    renderSection();
+    expect(await screen.findByRole('alert')).toHaveTextContent('This service took too long');
+    expect(screen.queryByText(/check the worker/i)).toBeNull();
+    expect(screen.queryByText(/0 waiting/)).toBeNull();
+    expect(screen.queryByText(/Appliance storage/)).toBeNull();
+  });
+
   it('keeps the previous result, marked stale, when a refresh fails', async () => {
     h.fetchJson.mockResolvedValueOnce(operations());
     renderSection();

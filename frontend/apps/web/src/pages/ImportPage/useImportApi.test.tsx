@@ -134,6 +134,31 @@ describe('useRunProgress', () => {
     return <span data-testid="run">{run == null ? 'none' : run.id}</span>;
   }
 
+  it('never attaches old run details to another run’s controls', async () => {
+    let finish!: (response: Response) => void;
+    const response = (id: string) => Response.json({ id, status: 'completed', stages: [], percent: 100 });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response('run-1'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(response('run-3'));
+
+    const { rerender } = render(<Probe runId="run-1" />);
+    await screen.findByText('run-1');
+    rerender(<Probe runId="run-2" />);
+    expect(screen.getByTestId('run')).toHaveTextContent('none');
+    rerender(<Probe runId="run-3" />);
+    await screen.findByText('run-3');
+    await act(async () => {
+      finish(response('run-2'));
+    });
+    expect(screen.getByTestId('run')).toHaveTextContent('run-3');
+  });
+
   it('drops the run when the id goes null', async () => {
     vi.stubGlobal(
       'fetch',

@@ -31,12 +31,16 @@ VAL_FRACTION = 0.15
 TEST_DAYS = 14
 
 
+class InsufficientTrainingData(ValueError):
+    """The current corpus cannot supply a usable split. Retry after new data."""
+
+
 def make_splits(user_id: str) -> dict[Split, list[str]]:
     """Split distinct observed dates once, before either training stage."""
     dates = sorted(set(_fetch_dates(user_id)))
     if len(dates) < TEST_DAYS + 2:
-        raise ValueError(
-            f"Only {len(dates)} days in hbpe.token_stream for user {user_id}. "
+        raise InsufficientTrainingData(
+            f"Only {len(dates)} days in hbpe.token_stream. "
             f"Need at least {TEST_DAYS + 2}."
         )
 

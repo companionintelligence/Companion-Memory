@@ -1556,8 +1556,14 @@ def _stub_nightly(monkeypatch) -> list[str]:
 
         return _fn
 
+    from contextlib import nullcontext
+
+    from ci.hbpe.model import checkpoints
     from ci.hbpe.pipeline import bootstrap, nightly_runner
 
+    monkeypatch.setattr(
+        checkpoints, "checkpoint_candidate", lambda _: nullcontext(lambda: {})
+    )
     for name in (
         "serialize_token_stream",
         "train_hmt_model",
