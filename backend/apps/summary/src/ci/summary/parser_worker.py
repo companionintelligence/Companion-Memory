@@ -44,8 +44,7 @@ MAX_ARCHIVE_MEMBERS = 10_000
 MAX_COMPRESSION_RATIO = 100
 # Per document, once its turn comes.
 CONVERT_TIMEOUT_SECONDS = 120.0
-# The child's address space. A worker with MarkItDown loaded maps about 1.4 GB
-# before it reads anything; the rest is the document's.
+# The child's address space includes the converter libraries and thread stacks.
 CONVERT_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
 
 _CONTEXT = multiprocessing.get_context("spawn")
@@ -137,6 +136,14 @@ def serve(conn: Connection, memory_bytes: int) -> None:
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
     limit = memory_bytes if hard == resource.RLIM_INFINITY else min(memory_bytes, hard)
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    # Spawn isolates these settings from the summary service. On a many-core
+    # host, native thread pools can reserve nearly all of RLIMIT_AS before
+    # the first page. Set the limits before importing MarkItDown / NumPy.
+    for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ[key] = "1"
+
+    from markitdown import FileConversionException
+
     markitdown = _new_markitdown()
 
     while True:
@@ -147,15 +154,27 @@ def serve(conn: Connection, memory_bytes: int) -> None:
 
         try:
             text = markitdown.convert(path).text_content or ""
-        except MemoryError:
-            # The heap may be in any state after this. "fatal" tells the parent
-            # this child is done, so the next document gets a fresh one.
-            conn.send(
-                ("fatal", "the document needs more memory than the parser allows")
-            )
-            return
-        except Exception as exc:  # every failure here is this document's
-            conn.send(("error", str(exc) or exc.__class__.__name__))
+        except Exception as exc:
+            # MarkItDown catches converter errors and attaches the individual
+            # exceptions to the failed attempts. A wrapped OOM must retire
+            # the worker just like a direct one. Never parse error messages:
+            # they may include text from the document.
+            if isinstance(exc, MemoryError) or (
+                isinstance(exc, FileConversionException)
+                and any(
+                    attempt.exc_info is not None
+                    and isinstance(attempt.exc_info[1], MemoryError)
+                    for attempt in exc.attempts or ()
+                )
+            ):
+                conn.send(
+                    ("fatal", "the document needs more memory than the parser allows")
+                )
+                return
+
+            # This string crosses the process boundary and can end up in
+            # logs and parse_error. Preserve the class, never the input.
+            conn.send(("error", type(exc).__name__))
             continue
 
         conn.send(("ok", text))
