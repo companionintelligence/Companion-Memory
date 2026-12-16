@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { gql } from '@apollo/client';
 import { useQuery } from '@apollo/client/react';
 import { GlobalUID, getWebOrigin } from '@ci/common';
-import { cn, Dialog, Button } from '@ci/shadcn';
+import { cn, Dialog, Button, Input } from '@ci/shadcn';
 import {
   Activity,
   Award,
@@ -14,8 +14,6 @@ import {
   Files,
   FileText,
   Folder,
-  GitBranch,
-  GitCommit,
   Hash,
   Heart,
   Image,
@@ -25,6 +23,8 @@ import {
   Music,
   Package,
   Play,
+  Plus,
+  Search,
   ShoppingBag,
   Table,
   Timer,
@@ -89,7 +89,7 @@ function lastSyncedAt(syncState: unknown): string | null {
 
   const value = (syncState as { lastSyncedAt?: unknown }).lastSyncedAt;
 
-  return typeof value === 'string' ? value : null;
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
 }
 
 export interface ServiceProviderConfig {
@@ -97,16 +97,7 @@ export interface ServiceProviderConfig {
   logo: string;
   /** The service, as someone would say it out loud. */
   name: string;
-  /**
-   * What connecting it actually puts in your memory.
-   *
-   * These cards used to carry a sentence of marketing per service ("Link your
-   * Google account for Gmail, Calendar, Drive, Photos, and YouTube") on a
-   * full-bleed brand-coloured block — three to a row, one screen per six
-   * services, and the answer to "what do I get" buried in prose you had to
-   * read to compare anything. A named list of objects is the same information
-   * scannable: down a column, in the same position on every card.
-   */
+  /** Offered data types, independent of which ones an account has selected. */
   tracks: TrackedObject[];
   disabled?: boolean;
 }
@@ -128,7 +119,6 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
     tracks: [
       { icon: Mail, label: 'Outlook mail' },
       { icon: Calendar, label: 'Calendar' },
-      { icon: Contact, label: 'Contacts' },
       { icon: Folder, label: 'OneDrive files' },
     ],
   },
@@ -139,9 +129,11 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
     tracks: [
       { icon: Mail, label: 'Gmail' },
       { icon: Calendar, label: 'Calendar' },
-      { icon: Image, label: 'Photos' },
+      { icon: Contact, label: 'Contacts' },
       { icon: Folder, label: 'Drive files' },
-      { icon: Play, label: 'YouTube history' },
+      { icon: Play, label: 'YouTube likes & playlists' },
+      { icon: Video, label: 'YouTube subscriptions' },
+      { icon: Activity, label: 'YouTube channel activity' },
     ],
   },
   {
@@ -149,7 +141,7 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
     logo: '/branding/meta/logo.svg',
     name: 'Meta',
     tracks: [
-      { icon: MessageSquare, label: 'Posts' },
+      { icon: MessageSquare, label: 'Facebook posts' },
       { icon: Image, label: 'Photos' },
       { icon: Video, label: 'Videos' },
     ],
@@ -159,9 +151,11 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
     logo: '/branding/spotify/logo.svg',
     name: 'Spotify',
     tracks: [
-      { icon: Music, label: 'Listening history' },
+      { icon: Music, label: 'Recently played' },
       { icon: ListMusic, label: 'Playlists' },
-      { icon: Heart, label: 'Saved tracks' },
+      { icon: Heart, label: 'Saved tracks & shows' },
+      { icon: Bookmark, label: 'Saved episodes & audiobooks' },
+      { icon: Users, label: 'Top artists' },
     ],
   },
   {
@@ -172,17 +166,14 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
       { icon: Package, label: 'Game library' },
       { icon: Timer, label: 'Playtime' },
       { icon: Award, label: 'Achievements' },
+      { icon: Users, label: 'Friends' },
     ],
   },
   {
     rawId: '019d7a32-e4b0-7f01-b5c2-8a1d3e6f9c04',
     logo: '/branding/github/logo.svg',
     name: 'GitHub',
-    tracks: [
-      { icon: GitBranch, label: 'Repositories' },
-      { icon: GitCommit, label: 'Commits' },
-      { icon: Activity, label: 'Issues & pull requests' },
-    ],
+    tracks: [{ icon: Activity, label: 'Recent activity events' }],
   },
   {
     rawId: '019e3d77-c6e3-8f14-da06-2b5f7c0e1d19',
@@ -215,10 +206,7 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
     rawId: '01a10dc2-7dc5-7d4c-b3ab-7d3caaf7ebd3',
     logo: '/branding/dropbox/logo.svg',
     name: 'Dropbox',
-    tracks: [
-      { icon: Files, label: 'Files' },
-      { icon: FileText, label: 'Documents' },
-    ],
+    tracks: [{ icon: Files, label: 'Files & documents' }],
   },
   {
     rawId: 'discord',
@@ -295,15 +283,144 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
   },
 ];
 
-/**
- * Same shape as Signal's tracks — both are text-message history plus who it
- * was with — since BlueBubbles is also iMessage/SMS, just off a self-hosted
- * Mac rather than an OAuth account.
- */
-const BLUEBUBBLES_TRACKS: TrackedObject[] = [
-  { icon: MessageSquare, label: 'Messages' },
-  { icon: Contact, label: 'Contacts' },
-];
+interface ServiceOption {
+  name: string;
+  logo?: string;
+  tracks: TrackedObject[];
+  disabled?: boolean;
+  count: number;
+  needsSetup?: boolean;
+  activity?: { label: 'fetched' | 'last activity'; at: string };
+  onSelect: () => void;
+}
+
+function ServicePicker({ services }: { services: ServiceOption[] }) {
+  const [query, setQuery] = useState('');
+  const search = useRef<HTMLInputElement>(null);
+  const terms = query
+    .trim()
+    .toLowerCase()
+    .replace(/\be-?mail\b/g, 'mail')
+    .split(/\s+/);
+  const matches = services.filter(({ name, tracks }) => {
+    const text = [name, ...tracks.map((track) => track.label)].join(' ').toLowerCase();
+
+    return terms.every((term) => text.includes(term));
+  });
+  const available = matches.filter((service) => !service.disabled);
+  const upcoming = matches.filter((service) => service.disabled);
+
+  return (
+    <section className="@container/services space-y-3" aria-label="Add a service">
+      <div className="flex flex-col gap-2 @lg/services:flex-row @lg/services:items-center @lg/services:justify-between">
+        <h3 className="text-base font-semibold">Add a service</h3>
+        <div className="relative @lg/services:w-64">
+          <Search
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            ref={search}
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search services or data"
+            aria-label="Search services"
+            className="pl-8"
+          />
+        </div>
+      </div>
+      {available.length > 0 && (
+        <div className="grid grid-cols-1 gap-2 @2xl/services:grid-cols-2">
+          {available.map(({ name, logo, tracks, count, activity, needsSetup, onSelect }) => (
+            <button
+              key={name}
+              type="button"
+              onClick={onSelect}
+              className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-lg border border-border bg-card px-3 py-2.5 text-left text-card-foreground transition-colors hover:border-primary/50 hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            >
+              <span
+                className={cn(
+                  'flex size-8 shrink-0 items-center justify-center rounded-md p-1.5',
+                  logo ? 'bg-white ring-1 ring-black/5' : 'bg-muted text-muted-foreground',
+                )}
+              >
+                {logo ? (
+                  <img src={logo} alt="" className="size-full object-contain" />
+                ) : (
+                  <MessageSquare aria-hidden className="size-full" />
+                )}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="text-sm font-semibold">{name}</span>{' '}
+                  {count > 0 && (
+                    <span className="text-xs font-medium text-green-700 dark:text-green-400">
+                      {count === 1 ? 'Connected' : `${count} connected`}
+                      {activity && (
+                        <time dateTime={activity.at}>
+                          {' '}
+                          · {activity.label} {new Date(activity.at).toLocaleDateString()}
+                        </time>
+                      )}
+                    </span>
+                  )}
+                  {needsSetup && <span className="text-xs text-muted-foreground">OAuth app required</span>}
+                </span>{' '}
+                <span className="block text-xs leading-5 text-muted-foreground">
+                  {tracks.map((track) => track.label).join(' · ')}
+                </span>
+              </span>
+              <span className="sr-only">
+                {needsSetup
+                  ? 'Set up OAuth app'
+                  : !logo
+                    ? 'Open settings'
+                    : count
+                      ? 'Add another account'
+                      : 'Connect'}
+              </span>
+              <Plus
+                aria-hidden
+                className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
+              />
+            </button>
+          ))}
+        </div>
+      )}
+      {upcoming.length > 0 && (
+        <details className="text-sm text-muted-foreground" open={Boolean(query.trim())}>
+          <summary className="cursor-pointer py-1 hover:text-foreground">
+            Coming soon ({upcoming.length})
+          </summary>
+          <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-2">
+            {upcoming.map(({ name, logo }) => (
+              <li key={name} className="flex items-center gap-1.5">
+                <img className="size-5 rounded bg-white p-0.5" src={logo} alt="" />
+                {name}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {matches.length === 0 && (
+        <p role="status" className="text-sm text-muted-foreground">
+          No services match your search.{' '}
+          <button
+            type="button"
+            className="cursor-pointer underline underline-offset-2"
+            onClick={() => {
+              setQuery('');
+              search.current?.focus();
+            }}
+          >
+            Clear search
+          </button>
+        </p>
+      )}
+    </section>
+  );
+}
 
 interface SetupProviderState {
   name: string;
@@ -334,57 +451,34 @@ export function ServiceIntegrationsSection({
 
   const [setupProvider, setSetupProvider] = useState<SetupProviderState | null>(null);
 
-  const connections =
-    connectionsData?.connections?.edges?.map(
-      (edge: { node: { providerId: string; active: boolean; syncState?: unknown } }) => edge.node,
-    ) ?? [];
-
   const connectionsCount: Record<string, number> = {};
   const lastSyncByProvider: Record<string, string> = {};
 
-  connections.forEach((c: { providerId: string; active: boolean; syncState?: unknown }) => {
-    if (!c.active) {
+  connectionsData?.connections.edges.forEach(({ node: c }) => {
+    if (!c.active || c.needsReauth) {
       return;
     }
 
     const rawId = toRawProviderId(c.providerId);
     connectionsCount[rawId] = (connectionsCount[rawId] ?? 0) + 1;
 
-    // Newest wins: with two Google accounts the card should report the one
-    // that ran most recently, not whichever the server listed first.
+    // Only successful fetches set lastSyncedAt. Account edits and transforms have their own clocks.
     const synced = lastSyncedAt(c.syncState);
 
-    if (synced && (lastSyncByProvider[rawId] == null || synced > lastSyncByProvider[rawId])) {
+    if (
+      synced &&
+      (lastSyncByProvider[rawId] == null || Date.parse(synced) > Date.parse(lastSyncByProvider[rawId]))
+    ) {
       lastSyncByProvider[rawId] = synced;
     }
   });
 
-  const providers =
-    providersData?.providers.edges.map(
-      (edge: {
-        node: {
-          id: string;
-          name: string | null;
-          authType: string | null;
-          localOnly: boolean;
-          providerKeys: unknown;
-          appSetupUrl: string | null;
-          scopes: string[] | null;
-        };
-      }) => edge.node,
-    ) || [];
+  const providerMap = new Map(
+    providersData?.providers.edges.map(({ node }) => [toRawProviderId(node.id), node]),
+  );
 
-  const providerMap = useMemo(() => {
-    const map: Record<string, (typeof providers)[number]> = {};
-    providers.forEach((p: (typeof providers)[number]) => {
-      map[GlobalUID.parse('provider', p.id)] = p;
-    });
-
-    return map;
-  }, [providers]);
-
-  function handleProviderClick(rawId: string) {
-    const provider = providerMap[rawId];
+  const services = SERVICE_PROVIDERS.map((config) => {
+    const provider = providerMap.get(config.rawId);
     // The setup dialog is for an OAuth app, so it is for OAuth providers only.
     // `localOnly` alone is not that signal: the server forces it true for every
     // oauth2 provider while there are no CI Portal credentials, but Signal is
@@ -392,131 +486,117 @@ export function ServiceIntegrationsSection({
     // network, there is no cloud proxy) and signs in with an API key that its
     // provider page asks for — an "OAuth Setup" dialog for it described an app
     // that does not exist.
-    const needsOwnOAuthApp = provider?.authType === 'oauth2' && provider.localOnly && !provider.providerKeys;
+    const needsSetup = provider?.authType === 'oauth2' && provider.localOnly && !provider.providerKeys;
 
-    if (needsOwnOAuthApp) {
-      setSetupProvider({
-        name: provider.name ?? 'Provider',
-        appSetupUrl: provider.appSetupUrl ?? null,
-        scopes: provider.scopes ?? null,
-      });
-
-      return;
+    function onSelect() {
+      if (needsSetup) {
+        setSetupProvider({
+          name: provider.name ?? config.name,
+          appSetupUrl: provider.appSetupUrl,
+          scopes: provider.scopes,
+        });
+      } else if (onProviderSelect) {
+        onProviderSelect(config.rawId);
+      } else {
+        navigate(`/providers/${config.rawId}`);
+      }
     }
 
-    if (onProviderSelect) {
-      onProviderSelect(rawId);
+    const at = lastSyncByProvider[config.rawId];
 
-      return;
-    }
-
-    navigate(`/providers/${rawId}`);
-  }
+    return {
+      ...config,
+      count: connectionsCount[config.rawId] ?? 0,
+      activity: at ? { label: 'fetched' as const, at } : undefined,
+      needsSetup,
+      onSelect,
+    };
+  });
 
   return (
     <>
-      {/* Three to a row, as on every other path. The cards are a list of names
-          rather than seventeen full-bleed brand panels, so the catalogue is
-          comparable at a glance either way — and matching the other paths
-          matters more than fitting one more column. */}
-      <div
-        className={cn(
-          'grid grid-cols-1 gap-2 sm:grid-cols-2 md:gap-4 lg:grid-cols-3',
-          variant === 'onboarding' && 'max-w-6xl',
-        )}
-      >
-        {SERVICE_PROVIDERS.map((config) => {
-          const count = connectionsCount[config.rawId] ?? 0;
-
-          return (
+      {variant === 'onboarding' ? (
+        <div className="grid max-w-6xl grid-cols-1 gap-2 sm:grid-cols-2 md:gap-4 lg:grid-cols-3">
+          {services.map((service) => (
             <SourceCard
-              key={config.rawId}
-              logo={config.logo}
-              name={config.name}
-              tracks={config.tracks}
-              count={count}
-              lastActivityAt={lastSyncByProvider[config.rawId] ?? null}
-              activityVerb="synced"
-              // `disabled` is "not implemented yet". Connected cards stay
-              // clickable so a second account of the same service can be added,
-              // matching /sources/connect.
-              comingSoon={Boolean(config.disabled)}
-              onSelect={() => handleProviderClick(config.rawId)}
+              key={service.rawId}
+              logo={service.logo}
+              name={service.name}
+              tracks={service.tracks}
+              count={service.count}
+              comingSoon={service.disabled}
+              onSelect={service.onSelect}
             />
-          );
-        })}
-
-        {/* Not one of the OAuth `providers` above — a single appliance-wide
-            connection configured on its own settings page (see
-            useBlueBubblesStatus) — so it isn't in `SERVICE_PROVIDERS` and
-            can't route through `handleProviderClick`. Onboarding skips it: it
-            needs a self-hosted Mac reachable from this appliance, not a
-            one-click sign-in. */}
-        {variant === 'page' && (
-          <SourceCard
-            icon={<MessageSquare aria-hidden className="h-full w-full" strokeWidth={1.5} />}
-            name="BlueBubbles"
-            tracks={BLUEBUBBLES_TRACKS}
-            count={blueBubbles.enabled ? 1 : 0}
-            lastActivityAt={blueBubbles.lastActivityAt}
-            activityVerb="synced"
-            onSelect={() => navigate('/settings/bluebubbles')}
-          />
-        )}
-      </div>
+          ))}
+        </div>
+      ) : (
+        <ServicePicker
+          services={[
+            ...services,
+            // BlueBubbles is configured on the appliance, outside the OAuth catalog.
+            {
+              name: 'BlueBubbles',
+              tracks: [
+                { icon: MessageSquare, label: 'iMessage & SMS' },
+                { icon: Contact, label: 'Contacts' },
+              ],
+              count: blueBubbles.enabled ? 1 : 0,
+              activity:
+                blueBubbles.lastActivityAt && Number.isFinite(Date.parse(blueBubbles.lastActivityAt))
+                  ? { label: 'last activity', at: blueBubbles.lastActivityAt }
+                  : undefined,
+              onSelect: () => navigate('/settings/bluebubbles'),
+            },
+          ]}
+        />
+      )}
 
       <Dialog open={setupProvider != null} onOpenChange={() => setSetupProvider(null)}>
-        <Dialog.Content className="sm:max-w-[500px] [&>button]:cursor-pointer">
+        <Dialog.Content className="max-h-[85dvh] overflow-y-auto sm:max-w-[500px] [&>button]:cursor-pointer">
           <Dialog.Header>
             <Dialog.Title>{setupProvider?.name} — OAuth Setup</Dialog.Title>
             <Dialog.Description>
-              We cannot provide cloud OAuth for this provider at this time, but you can create and connect
-              your own OAuth app for this provider. See{' '}
-              <a
-                href={setupProvider?.appSetupUrl ?? '#'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline text-blue-600"
-              >
-                this link
-              </a>{' '}
-              for more information on creating an app.
+              This service requires your own OAuth app.{' '}
+              {setupProvider?.appSetupUrl && (
+                <a
+                  href={setupProvider.appSetupUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-foreground underline underline-offset-2"
+                >
+                  Open {setupProvider.name} setup guide
+                </a>
+              )}
             </Dialog.Description>
           </Dialog.Header>
-          <ul className="px-6 pb-4 space-y-3 text-sm text-gray-700 dark:text-gray-300 list-disc list-outside">
-            <li>If the setup asks for an app type, it should be &apos;Web&apos;.</li>
+          <ol className="ml-5 list-decimal space-y-3 text-sm">
             <li>
-              The callback URL you need to register with the app is{' '}
-              <code className="bg-gray-100 dark:bg-gray-800 px-1 py-0.5 rounded text-xs break-all">
+              Create a web app and register this exact callback URL.
+              <code className="mt-1 block select-all break-all rounded bg-muted p-2 text-xs">
                 {callbackUrl}
               </code>
-              .
             </li>
             {setupProvider?.scopes && setupProvider.scopes.length > 0 && (
               <li>
-                You may need to explicitly enable the following scopes on the OAuth app:
-                <ul className="mt-2 space-y-1 list-disc list-outside ml-6">
+                Enable these permissions if prompted.
+                <ul className="mt-1 space-y-1">
                   {setupProvider.scopes.map((scope) => (
                     <li key={scope}>
-                      <code className="bg-gray-100 dark:bg-gray-800 px-1 py-0.5 rounded text-xs break-all">
-                        {scope}
-                      </code>
+                      <code className="break-all rounded bg-muted px-1 py-0.5 text-xs">{scope}</code>
                     </li>
                   ))}
                 </ul>
               </li>
             )}
-            <li>Once you have made the OAuth app, you will need to generate a secret in the OAuth app.</li>
             <li>
-              With the OAuth app&apos;s ID/Client ID and Secret in hand, go to{' '}
-              <a href="/settings/oauth" className="underline text-blue-600 hover:text-blue-800">
+              Generate a client secret. Save it with the client ID in{' '}
+              <a href="/settings/oauth" className="underline underline-offset-2">
                 Settings → OAuth credentials
-              </a>{' '}
-              in this app, and copy the app&apos;s ID/Client ID to the &apos;Client ID&apos; field for that
-              provider, and the app&apos;s secret to &apos;Client Secret&apos; field. Make sure to save. Then
-              come back to this page.
+              </a>
+              .
             </li>
-          </ul>
+            <li>Return to Services and select {setupProvider?.name} to connect.</li>
+          </ol>
           <Dialog.Footer>
             <Button variant="outline" onClick={() => setSetupProvider(null)}>
               Close

@@ -1252,6 +1252,11 @@ export class ImportRunService {
     return this.dataSource.getRepository(ImportStageEntity).find({ where: { runId }, order: { seq: 'ASC' } });
   }
 
+  /** All runs in the caller's history, without paging or loading any stage details. */
+  async countRuns(ctx: UserServiceContext): Promise<number> {
+    return this.dataSource.getRepository(ImportRunEntity).countBy({ userId: ctx.userId });
+  }
+
   /**
    * A user's runs, newest first.
    *

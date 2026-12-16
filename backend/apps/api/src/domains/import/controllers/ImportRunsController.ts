@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   NotFoundException,
   Param,
   Post,
@@ -336,6 +337,16 @@ export class ImportRunsController {
     );
 
     return runs.map((run) => ({ ...toRunSummary(run), records: run.records, stalled: run.stalled }));
+  }
+
+  // Keep this outside runs/:runId so an older server answers 404 instead of treating "count" as a UUID.
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @Get('run-count')
+  async count(@Context() context: RequestContext): Promise<{ count: number }> {
+    const userId = requireUserId(context);
+
+    return { count: await this.runs.countRuns({ userId }) };
   }
 
   /**

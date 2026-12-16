@@ -19,6 +19,9 @@ import { ConnectionService } from '../ConnectionService';
  * the real schema: another account's row counts, active or not; the caller's own does not; a
  * different number or provider does not.
  *
+ * Coverage must stay on the caller's side of this boundary even when a source or sync
+ * job row points at a connection belonging to the other user.
+ *
  * Every test runs in one transaction on one connection and rolls back.
  */
 const ENV = { urlEnvVar: 'MEMORY_TEST_DATABASE_URL' };
@@ -33,7 +36,7 @@ jest.setTimeout(60_000);
 
 const NUMBER = '+15550001111';
 
-describeWithDb(`ConnectionService.externalAccountHeldByAnotherUser (${availability.target})`, () => {
+describeWithDb(`ConnectionService account boundaries (${availability.target})`, () => {
   let dataSource: DataSource;
   let schemaLock: SchemaLock | null = null;
   let runner: QueryRunner;
@@ -44,11 +47,14 @@ describeWithDb(`ConnectionService.externalAccountHeldByAnotherUser (${availabili
   let other: string;
 
   const connect = async (userId: string, providerId: string, externalId: string, active = true) => {
+    const id = uuidv7();
     await runner.query(
       `INSERT INTO ci.connections (id, user_id, provider_id, name, active, external_id)
        VALUES ($1, $2, $3, 'Signal', $4, $5)`,
-      [uuidv7(), userId, providerId, active, externalId],
+      [id, userId, providerId, active, externalId],
     );
+
+    return id;
   };
 
   beforeAll(async () => {
@@ -127,5 +133,118 @@ describeWithDb(`ConnectionService.externalAccountHeldByAnotherUser (${availabili
     await connect(owner, other, NUMBER);
 
     expect(await service.externalAccountHeldByAnotherUser(member, signal, NUMBER)).toBe(false);
+  });
+
+  it('counts each live record once per active account, including a second arrival of an import', async () => {
+    const first = await connect(owner, signal, 'first');
+    const second = await connect(owner, signal, 'second');
+    await connect(owner, signal, 'paused', false);
+    await connect(member, signal, 'theirs');
+    const content = uuidv7();
+    const imported = uuidv7();
+    const foreign = uuidv7();
+    await runner.query(
+      `INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name) VALUES
+         ($1, 'Content', $4, 'from sync'), ($2, 'Content', $4, 'from import'), ($3, 'Content', $5, 'foreign')`,
+      [content, imported, foreign, owner, member],
+    );
+    await runner.query(
+      `INSERT INTO ci.content (id, user_id, connection_id) VALUES
+         ($1, $4, $6), ($2, $4, NULL), ($3, $5, $6)`,
+      [content, imported, foreign, owner, member, first],
+    );
+    await runner.query(
+      `INSERT INTO ci.record_sources
+         (user_id, record_table, record_id, connection_id, source_type, source_system, source_id) VALUES
+         ($1, 'content', $2, $5, 'ETL', 'coverage', 'direct'),
+         ($1, 'content', $3, $5, 'ETL', 'coverage', 'arrival'),
+         ($1, 'content', $3, $5, 'ETL', 'coverage', 'another'),
+         ($1, 'content', $4, $5, 'ETL', 'coverage', 'wrong-owner'),
+         ($1, 'content', $7, $5, 'ETL', 'coverage', 'stale'),
+         ($8, 'content', $3, $6, 'ETL', 'coverage', 'foreign-arrival')`,
+      [owner, content, imported, foreign, first, second, uuidv7(), member],
+    );
+    await runner.query(
+      `INSERT INTO ci.files (user_id, connection_id, content_type, deleted_at) VALUES
+         ($1, $2, 'text/plain', NULL), ($1, $2, 'text/plain', now()), ($3, $2, 'text/plain', NULL)`,
+      [owner, first, member],
+    );
+
+    const accounts = await service.coverage({ userId: owner });
+
+    expect(accounts).toHaveLength(2);
+    expect(accounts.find((a) => a.connectionId === first)).toMatchObject({
+      total: 3,
+      records: [
+        { kind: 'content', count: 2 },
+        { kind: 'files', count: 1 },
+      ],
+    });
+    expect(accounts.find((a) => a.connectionId === second)).toMatchObject({ total: 0, records: [] });
+  });
+
+  it('counts cloud import runs separately by owner and origin, including queued and running runs', async () => {
+    const first = await connect(owner, signal, 'first');
+    const second = await connect(owner, signal, 'second');
+    const paused = await connect(owner, signal, 'paused', false);
+    const theirs = await connect(member, signal, 'theirs');
+    await runner.query(
+      `INSERT INTO ci_import.import_runs (user_id, origin_connection_id, source, status) VALUES
+         ($1, $2, 'connections', 'completed'), ($1, $2, 'connections', 'completed'),
+         ($1, $2, 'connections', 'partial'), ($1, $2, 'connections', 'failed'),
+         ($1, $2, 'connections', 'cancelled'), ($1, $2, 'connections', 'queued'),
+         ($1, $2, 'connections', 'running'), ($1, $3, 'connections', 'failed'),
+         ($1, $4, 'connections', 'failed'), ($1, $5, 'connections', 'failed'),
+         ($6, $2, 'connections', 'failed'), ($1, NULL, 'wizard', 'completed')`,
+      [owner, first, second, paused, theirs, member],
+    );
+
+    const accounts = await service.coverage({ userId: owner });
+
+    expect(accounts).toHaveLength(2);
+    expect(accounts.find((a) => a.connectionId === first)).toMatchObject({
+      total: 0,
+      records: [],
+      imports: { total: 7, completed: 2, partial: 1, failed: 1, cancelled: 1 },
+    });
+    expect(accounts.find((a) => a.connectionId === second)).toMatchObject({
+      total: 0,
+      imports: { total: 1, completed: 0, partial: 0, failed: 1, cancelled: 0 },
+    });
+  });
+
+  it('keeps pending transforms and failed backfills distinct from a successful poll', async () => {
+    const id = await connect(owner, signal, 'first');
+    await runner.query(
+      `UPDATE ci.connections SET active_endpoints = '["Mail","Contacts","Files","Posts"]' WHERE id = $1`,
+      [id],
+    );
+    await runner.query(
+      `INSERT INTO ci_etl.connection_sync_jobs
+         (user_id, connection_id, endpoint_name, type, status, completed_at, fetched_by_executor, last_transformed, error)
+       VALUES
+         ($1, $2, 'Mail', 'historical', 'failed', now() - interval '1 day', false, NULL, NULL),
+         ($1, $2, 'Mail', 'incremental', 'success', now(), true, now(), NULL),
+         ($1, $2, 'Posts', 'incremental', 'failed', now() - interval '1 day', false, NULL, NULL),
+         ($1, $2, 'Posts', 'incremental', 'success', now(), true, now(), NULL),
+         ($1, $2, 'Contacts', 'incremental', 'success', now(), true, NULL, NULL),
+         ($1, $2, 'Files', 'incremental', 'success', now(), true, now(), '{"transformError":"private"}'),
+         ($1, $2, 'Disabled', 'incremental', 'failed', now(), false, NULL, NULL),
+         ($3, $2, 'Posts', 'historical', 'failed', now(), false, NULL, NULL)`,
+      [owner, id, member],
+    );
+
+    expect(await service.coverage({ userId: owner })).toEqual([
+      {
+        connectionId: id,
+        total: 0,
+        records: [],
+        imports: { total: 0, completed: 0, partial: 0, failed: 0, cancelled: 0 },
+        lastSyncedAt: expect.any(String),
+        lastFailureAt: expect.any(String),
+        syncing: true,
+        failedEndpoints: ['Files', 'Mail'],
+      },
+    ]);
   });
 });

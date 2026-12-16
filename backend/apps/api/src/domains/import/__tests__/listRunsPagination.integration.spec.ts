@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { createStagingHarness, importDatabase, type StagingHarness } from './support/stagingHarness';
 
 /**
@@ -48,7 +50,32 @@ describeWithDatabase(`listRuns keyset pagination (${importDatabase.target})`, ()
   });
 
   afterAll(async () => {
-    await teardown();
+    try {
+      await harness.dataSource.query('DELETE FROM ci_import.import_runs WHERE user_id = $1', [
+        harness.userId,
+      ]);
+    } finally {
+      await teardown();
+    }
+  });
+
+  it('counts every run for one owner even above the page cap', async () => {
+    const userId = randomUUID();
+
+    expect(await harness.service.countRuns({ userId })).toBe(0);
+    try {
+      await harness.dataSource.query(
+        `INSERT INTO ci_import.import_runs (user_id, status)
+         SELECT $1::uuid, CASE WHEN i % 2 = 0 THEN 'failed' ELSE 'completed' END
+         FROM generate_series(1, 201) i`,
+        [userId],
+      );
+
+      expect(await harness.service.countRuns({ userId })).toBe(201);
+      expect(await harness.service.countRuns({ userId: harness.userId })).toBe(7);
+    } finally {
+      await harness.dataSource.query('DELETE FROM ci_import.import_runs WHERE user_id = $1', [userId]);
+    }
   });
 
   it('chains pages by cursor with every run seen exactly once, ties included', async () => {
