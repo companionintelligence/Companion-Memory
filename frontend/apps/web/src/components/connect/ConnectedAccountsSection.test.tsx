@@ -172,3 +172,61 @@ describe('account coverage', () => {
     expect(mock.fetch).not.toHaveBeenCalled();
   });
 });
+
+describe('retained sync controls', () => {
+  function showPaused(canResume: boolean) {
+    mock.authenticated = true;
+    mock.accounts = [];
+    mock.fetch.mockReset().mockResolvedValue({ accounts: [{ ...stats, failedEndpoints: [], deferred: 1 }] });
+    const controls = {
+      paused: [
+        {
+          id: 'work',
+          providerId: '01a10dc2-7dc5-7d4c-b3ab-7d3caaf7ebd3',
+          providerName: 'Dropbox',
+          name: 'Dropbox',
+          accountLabel: 'saved@example.org',
+          pausedAt: '2026-12-16T00:00:00Z',
+          activeEndpoints: ['Files'],
+          canResume,
+        },
+      ],
+      pausable: [],
+      unavailable: false,
+      change: vi.fn().mockResolvedValue(undefined),
+      refresh: vi.fn(),
+    };
+    render(
+      <MemoryRouter>
+        <ConnectedAccountsSection controls={controls} />
+      </MemoryRouter>,
+    );
+
+    return controls;
+  }
+
+  it('shows counts even when every account is paused and requires an explicit confirmation to resume', async () => {
+    const controls = showPaused(true);
+    const records = await screen.findByRole('button', {
+      name: 'Records for Dropbox saved@example.org, 1,301',
+    });
+    expect(records.closest('li')).toHaveTextContent('Paused');
+    fireEvent.click(records);
+    expect(screen.getByText(/1 batch is waiting to retry/)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Manage Dropbox/ })).toBeNull();
+    const resume = screen.getByRole('button', { name: 'Resume sync for Dropbox saved@example.org' });
+    fireEvent.click(resume);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(controls.change).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume sync for Dropbox saved@example.org' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm resume' }));
+    await waitFor(() => expect(controls.change).toHaveBeenCalledWith('work', false));
+  });
+
+  it('does not offer to resume an ineligible grant', async () => {
+    const controls = showPaused(false);
+    expect(await screen.findByText(/Check account authorization/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Resume/ })).toBeNull();
+    expect(controls.change).not.toHaveBeenCalled();
+  });
+});

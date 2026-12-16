@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Not, IsNull, MoreThan, Repository } from 'typeorm';
 import { v7 as uuid7 } from 'uuid';
@@ -9,6 +9,29 @@ import { ConnectionEntity, type Connection } from '../entities/ConnectionEntity'
 import type { CreateConnectionDto, UpdateConnectionDto } from '../types';
 
 import { connectionCoverage } from './connectionCoverage';
+
+// A retained OAuth grant and an explicit pause are distinct from an
+// abandoned authorization, a deleted grant and pending account erasure.
+const retained = `c.revocation_pending_at IS NULL AND NULLIF(c.access_token, '') IS NOT NULL
+  AND p.id = c.provider_id AND p.auth_type = 'oauth2'`;
+const eligible = `NOT c.needs_reauth
+  AND (NULLIF(c.refresh_token, '') IS NOT NULL OR c.token_expiry > clock_timestamp())`;
+const noDuplicate = `NOT EXISTS (
+  SELECT 1 FROM ci.connections other
+  WHERE other.user_id = c.user_id AND other.provider_id = c.provider_id AND other.id <> c.id
+    AND other.active AND (c.external_id IS NULL OR other.external_id IS NULL OR other.external_id = c.external_id)
+)`;
+
+export interface SyncControlRow {
+  id: string;
+  name: string | null;
+  accountLabel: string | null;
+  providerId: string;
+  providerName: string;
+  pausedAt: Date | null;
+  canResume: boolean;
+  activeEndpoints: string[];
+}
 
 @Injectable()
 export class ConnectionService {
@@ -69,6 +92,44 @@ export class ConnectionService {
 
   async coverage(context: UserServiceContext) {
     return connectionCoverage(this.connectionRepository.manager, context);
+  }
+
+  /** Read cached labels only. Paused accounts must never refresh OAuth or contact the provider here. */
+  async syncControls(context: UserServiceContext) {
+    const rows = await this.connectionRepository.manager.query<SyncControlRow[]>(
+      `SELECT c.id, c.name, c.account_label AS "accountLabel", c.provider_id AS "providerId",
+        p.name AS "providerName", c.sync_paused_at AS "pausedAt", c.active_endpoints AS "activeEndpoints",
+        COALESCE((${eligible}) AND ${noDuplicate}, false) AS "canResume"
+       FROM ci.connections c JOIN ci.providers p ON p.id = c.provider_id
+       WHERE c.user_id = $1 AND ${retained}
+         AND ((c.active AND ${eligible}) OR (NOT c.active AND c.sync_paused_at IS NOT NULL))
+       ORDER BY p.name, c.account_label, c.id`,
+      [context.userId],
+    );
+
+    return {
+      pausable: rows.filter((row) => !row.pausedAt).map((row) => row.id),
+      paused: rows.filter((row) => row.pausedAt),
+    };
+  }
+
+  async setSyncPaused(context: UserServiceContext, id: string, paused: boolean) {
+    // Recheck ownership, authorization and the current state at the write.
+    // Keep the cursor, grants, selected scopes and import history unchanged.
+    const [rows] = await this.connectionRepository.manager.query(
+      `UPDATE ci.connections c SET active = $3, updated_at = now(),
+          sync_paused_at = CASE WHEN $3 THEN NULL ELSE clock_timestamp() END
+       FROM ci.providers p
+       WHERE c.id = $1 AND c.user_id = $2 AND ${retained} AND ${eligible}
+       AND ${paused ? 'c.active AND c.sync_paused_at IS NULL' : 'NOT c.active AND c.sync_paused_at IS NOT NULL AND ' + noDuplicate}
+       RETURNING c.id`,
+      [id, context.userId, !paused],
+    );
+    if (!rows.length) {
+      throw new ConflictException('Sync state or authorization changed. Refresh this account.');
+    }
+
+    return { id, paused };
   }
 
   async findByIds(context: ServiceContext, ids: string[]): Promise<(Connection | null)[]> {
@@ -133,6 +194,7 @@ export class ConnectionService {
     const result = await this.connectionRepository.update(
       {
         id,
+        ...(rest.active === true && { syncPausedAt: IsNull() }),
         ...(context.userId !== SYSTEM_USER && {
           user: {
             id: context.userId,
@@ -197,6 +259,7 @@ export class ConnectionService {
       },
       {
         active: false,
+        syncPausedAt: null,
       },
     );
 

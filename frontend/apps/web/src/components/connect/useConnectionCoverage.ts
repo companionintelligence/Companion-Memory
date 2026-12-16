@@ -12,6 +12,7 @@ export interface AccountCoverage {
   lastSyncedAt: string | null;
   lastFailureAt: string | null;
   syncing: boolean;
+  deferred?: number;
   failedEndpoints: string[];
 }
 

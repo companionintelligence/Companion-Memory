@@ -10,6 +10,7 @@ interface CoverageRow {
   lastSyncedAt: Date | null;
   lastFailureAt: Date | null;
   syncing: boolean;
+  deferred: number;
   failedEndpoints: string[];
 }
 
@@ -21,6 +22,7 @@ export interface ConnectionCoverage {
   lastSyncedAt: string | null;
   lastFailureAt: string | null;
   syncing: boolean;
+  deferred: number;
   failedEndpoints: string[];
 }
 
@@ -35,7 +37,8 @@ export interface ConnectionCoverage {
  */
 const COVERAGE_SQL = `
   WITH accounts AS (
-    SELECT id, active_endpoints FROM ci.connections WHERE user_id = $1 AND active
+    SELECT id, active_endpoints FROM ci.connections WHERE user_id = $1 AND revocation_pending_at IS NULL
+      AND (active OR (sync_paused_at IS NOT NULL AND NULLIF(access_token, '') IS NOT NULL))
   ), arrivals AS (
     SELECT s.connection_id, s.record_table, s.record_id
     FROM ci.record_sources s JOIN accounts a ON a.id = s.connection_id
@@ -95,6 +98,7 @@ const COVERAGE_SQL = `
     -- Historical and incremental runs can fail independently. A successful fetch is still
     -- processing until its transform completes, and even then can have a transformError.
     SELECT a.id AS account, j.endpoint_name, j.type,
+      count(*) FILTER (WHERE j.status = 'success' AND j.last_transformed IS NULL AND j.error ? 'transformDeferred') AS deferred,
       bool_or(j.status IN ('pending', 'in_progress')
           OR (j.status = 'success' AND j.last_transformed IS NULL)) AS syncing,
       max(coalesce(j.completed_at, j.last_transformed)) FILTER (
@@ -109,14 +113,14 @@ const COVERAGE_SQL = `
       AND (j.status <> 'success' OR j.fetched_by_executor)
     GROUP BY a.id, j.endpoint_name, j.type
   ), activity AS (
-    SELECT account, bool_or(syncing) AS syncing, max(synced_at) AS synced_at, max(failed_at) AS failed_at,
+    SELECT account, sum(deferred) AS deferred, bool_or(syncing) AS syncing, max(synced_at) AS synced_at, max(failed_at) AS failed_at,
       array_agg(DISTINCT endpoint_name ORDER BY endpoint_name) FILTER (
         WHERE failed_at IS NOT NULL AND (synced_at IS NULL OR failed_at >= synced_at)
       ) AS failures
     FROM endpoint_runs GROUP BY account
   )
   SELECT a.id AS "connectionId", c.counts, i.imports, j.synced_at AS "lastSyncedAt", j.failed_at AS "lastFailureAt",
-         coalesce(j.syncing, false) AS syncing, coalesce(j.failures, ARRAY[]::text[]) AS "failedEndpoints"
+         coalesce(j.deferred, 0)::integer AS deferred, coalesce(j.syncing, false) AS syncing, coalesce(j.failures, ARRAY[]::text[]) AS "failedEndpoints"
   FROM accounts a
   LEFT JOIN counts c ON c.account = a.id
   LEFT JOIN cloud_imports i ON i.account = a.id
@@ -147,6 +151,7 @@ export async function connectionCoverage(
       lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
       lastFailureAt: row.lastFailureAt?.toISOString() ?? null,
       syncing: row.syncing,
+      deferred: row.deferred,
       failedEndpoints: row.failedEndpoints,
     };
   });

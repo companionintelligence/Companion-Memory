@@ -10,6 +10,7 @@ import { gql } from '@/graphql';
 
 import { SERVICE_PROVIDERS } from './ServiceIntegrationsSection';
 import { type AccountCoverage, useConnectionCoverage } from './useConnectionCoverage';
+import type { SyncControls } from './useSyncControls';
 
 export interface Provider {
   readonly id: string;
@@ -117,24 +118,26 @@ function rawId(type: 'provider' | 'connection', id: string) {
 
 function AccountStatus({ account, coverage }: { account: Connection; coverage?: AccountCoverage }) {
   const failed = coverage?.failedEndpoints ?? [];
-  const warning = account.needsReauth || failed.length > 0;
+  const warning = account.needsReauth || failed.length > 0 || Boolean(coverage?.deferred);
   const failedImports = coverage?.imports?.failed ?? 0;
   const partialImports = coverage?.imports?.partial ?? 0;
-  const status = account.needsReauth
-    ? 'Reconnect'
-    : failed.length
-      ? failed.length === 1
-        ? `${failed[0]} failed`
-        : `${failed.length} services failed`
-      : !account.active
-        ? 'Paused'
-        : !coverage
-          ? 'Connected'
-          : coverage.syncing
-            ? 'Syncing'
-            : coverage.lastSyncedAt
-              ? 'Synced'
-              : 'Awaiting sync';
+  const status = !account.active
+    ? 'Paused'
+    : account.needsReauth
+      ? 'Reconnect'
+      : failed.length
+        ? failed.length === 1
+          ? `${failed[0]} failed`
+          : `${failed.length} services failed`
+        : coverage?.deferred
+          ? 'Sync delayed'
+          : !coverage
+            ? 'Connected'
+            : coverage.syncing
+              ? 'Syncing'
+              : coverage.lastSyncedAt
+                ? 'Synced'
+                : 'Awaiting sync';
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs @xl:block">
@@ -226,6 +229,12 @@ function Breakdown({ coverage, endpoints }: { coverage: AccountCoverage; endpoin
         <p>No records attributed to this account yet.</p>
       )}
       <CloudImports imports={coverage.imports} />
+      {Boolean(coverage.deferred) && (
+        <p className="mt-2 text-amber-800 dark:text-amber-300">
+          {coverage.deferred} {coverage.deferred === 1 ? 'batch is' : 'batches are'} waiting to retry. Check
+          available space and account access. Paused accounts wait until you resume sync.
+        </p>
+      )}
       {coverage.failedEndpoints.length > 0 && (
         <p className="mt-2 text-amber-800 dark:text-amber-300">
           Sync failed for {coverage.failedEndpoints.join(', ')}.{' '}
@@ -247,12 +256,15 @@ function AccountRow({
   account,
   coverage,
   loading,
+  controls,
 }: {
+  controls?: SyncControls;
   account: Connection;
   coverage?: AccountCoverage;
   loading: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [action, setAction] = useState<'confirm' | 'saving' | 'error'>();
   const id = rawId('connection', account.id);
   const provider = account.provider;
   const brand = SERVICE_PROVIDERS.find((item) => item.rawId === rawId('provider', provider?.id ?? ''));
@@ -265,32 +277,60 @@ function AccountRow({
   const detailId = `records-${id}`;
   const href = `/connections/${encodeURIComponent(id)}`;
 
+  const paused = controls?.paused.find((row) => row.id === id);
+  const canChange = account.active ? controls?.pausable.includes(id) : paused?.canResume;
+  const verb = account.active ? 'Pause' : 'Resume';
+  const identity = (
+    <>
+      {brand ? (
+        <img src={brand.logo} className="size-7 shrink-0 rounded-md bg-white object-contain p-1" alt="" />
+      ) : (
+        <span
+          className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-xs font-semibold"
+          aria-hidden
+        >
+          {name[0]}
+        </span>
+      )}
+      <div className="min-w-0">
+        <div className="text-xs text-muted-foreground">{name}</div>
+        <span className="block text-sm font-medium [overflow-wrap:anywhere] group-hover:underline">
+          {label}
+        </span>
+      </div>
+    </>
+  );
+
   return (
     <li>
       <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1 gap-y-0.5 px-3 py-2 @xl:grid-cols-[minmax(0,1fr)_9rem_7rem_2rem] @xl:gap-3 @xl:px-4">
-        <Link
-          className="group flex min-w-0 items-center gap-3 rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
-          to={href}
-        >
-          {brand ? (
-            <img src={brand.logo} className="size-7 shrink-0 rounded-md bg-white object-contain p-1" alt="" />
-          ) : (
-            <span
-              className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-xs font-semibold"
-              aria-hidden
-            >
-              {name[0]}
-            </span>
-          )}
-          <div className="min-w-0">
-            <div className="text-xs text-muted-foreground">{name}</div>
-            <span className="block text-sm font-medium [overflow-wrap:anywhere] group-hover:underline">
-              {label}
-            </span>
-          </div>
-        </Link>
+        {account.active ? (
+          <Link
+            className="group flex min-w-0 items-center gap-3 rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+            to={href}
+          >
+            {identity}
+          </Link>
+        ) : (
+          <div className="flex min-w-0 items-center gap-3">{identity}</div>
+        )}
         <div className="col-span-3 col-start-1 row-start-2 pl-10 @xl:col-span-1 @xl:col-start-2 @xl:row-start-1 @xl:pl-0">
           <AccountStatus account={account} coverage={coverage} />
+          {canChange && !action && (
+            <button
+              type="button"
+              className="min-h-8 text-xs font-medium text-primary underline underline-offset-2"
+              onClick={() => setAction('confirm')}
+              aria-label={verb + ' sync for ' + name + ' ' + label}
+            >
+              {verb} sync
+            </button>
+          )}
+          {paused && !paused.canResume && (
+            <span className="block text-xs text-muted-foreground">
+              Check account authorization before resuming.
+            </span>
+          )}
         </div>
         {coverage ? (
           <button
@@ -312,14 +352,57 @@ function AccountRow({
             {loading ? 'Counting…' : 'Unavailable'}
           </span>
         )}
-        <Link
-          to={href}
-          aria-label={`Manage ${name} ${label}`}
-          className="col-start-3 row-start-1 grid min-h-10 min-w-8 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring @xl:col-start-4"
-        >
-          <ChevronRight className="size-4" aria-hidden />
-        </Link>
+        {account.active && (
+          <Link
+            to={href}
+            aria-label={`Manage ${name} ${label}`}
+            className="col-start-3 row-start-1 grid min-h-10 min-w-8 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring @xl:col-start-4"
+          >
+            <ChevronRight className="size-4" aria-hidden />
+          </Link>
+        )}
       </div>
+      {canChange && controls && action && (
+        <div
+          className="flex flex-wrap items-center gap-3 border-t bg-muted/30 px-4 py-3 text-sm"
+          role="group"
+          aria-label={verb + ' sync'}
+        >
+          <p className="min-w-48 flex-1">
+            {action === 'error'
+              ? 'Could not confirm this change. Refresh to check the account.'
+              : account.active
+                ? 'Stop new syncs? Current imports may finish. Your authorization and saved records stay here.'
+                : 'Resume automatic sync? This account may start downloading files and importing records immediately.'}
+          </p>
+          {action !== 'error' && (
+            <button
+              type="button"
+              className="min-h-9 rounded-md bg-primary px-3 text-primary-foreground"
+              disabled={action === 'saving'}
+              onClick={async () => {
+                setAction('saving');
+                try {
+                  await controls.change(id, account.active);
+                  setAction(undefined);
+                } catch {
+                  setAction('error');
+                }
+              }}
+            >
+              {action === 'saving' ? 'Saving…' : 'Confirm ' + verb.toLowerCase()}
+            </button>
+          )}
+          <button
+            type="button"
+            className="min-h-9 underline"
+            disabled={action === 'saving'}
+            onClick={() => setAction(undefined)}
+          >
+            {action === 'error' ? 'Dismiss' : 'Cancel'}
+          </button>
+        </div>
+      )}
       {expanded && coverage && (
         <div id={detailId}>
           <Breakdown coverage={coverage} endpoints={account.activeEndpoints ?? []} />
@@ -329,9 +412,9 @@ function AccountRow({
   );
 }
 
-export function ConnectedAccountsSection() {
+export function ConnectedAccountsSection({ controls }: { controls?: SyncControls } = {}) {
   const { data, loading, error, refetch } = useQuery(GET_CONNECTIONS);
-  const accounts = useMemo(
+  const activeAccounts = useMemo(
     () =>
       (data?.connections.edges.map(({ node }) => node) ?? []).sort(
         (a, b) =>
@@ -340,6 +423,19 @@ export function ConnectedAccountsSection() {
       ),
     [data],
   );
+  const pausedAccounts: Connection[] = (controls?.paused ?? []).map((row) => ({
+    id: row.id,
+    name: row.name,
+    accountLabel: row.accountLabel,
+    needsReauth: false,
+    active: false,
+    activeEndpoints: row.activeEndpoints,
+    provider: { id: row.providerId, name: row.providerName, endpoints: [] },
+  }));
+  const accounts = [
+    ...activeAccounts.filter((row) => !pausedAccounts.some((p) => p.id === rawId('connection', row.id))),
+    ...pausedAccounts,
+  ];
   const { rows, updating, reload } = useConnectionCoverage(accounts.map((a) => a.id).join(','));
   if (loading && !data) {
     return (
@@ -374,6 +470,7 @@ export function ConnectedAccountsSection() {
           type="button"
           onClick={() => {
             reload();
+            controls?.refresh();
             void refetch().catch(() => undefined);
           }}
           disabled={updating || loading}
@@ -399,6 +496,7 @@ export function ConnectedAccountsSection() {
             <AccountRow
               key={account.id}
               account={account}
+              controls={controls}
               coverage={rows?.get(rawId('connection', account.id))}
               loading={rows === undefined}
             />
@@ -407,7 +505,7 @@ export function ConnectedAccountsSection() {
       </div>
       {data?.connections.pageInfo.hasNextPage && (
         <p className="mt-2 text-xs text-muted-foreground">
-          Showing {accounts.length} of {data.connections.totalCount} accounts.
+          Showing {activeAccounts.length} of {data.connections.totalCount} active accounts.
         </p>
       )}
     </section>

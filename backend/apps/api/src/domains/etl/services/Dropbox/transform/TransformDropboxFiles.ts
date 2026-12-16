@@ -6,6 +6,7 @@ import { FileService } from '@ci/domains/files';
 import { mimeForFile } from '@ci/domains/import';
 
 import { ConnectionSyncJob } from '../../../types';
+import { CloudDownloadDeferred, downloadWorkers } from '../../CloudDownloadBudget';
 import { CloudFileIngestService } from '../../CloudFileIngestService';
 import { isDownloadableDocumentType, isPhotoOrVideoType, isZipArchive } from '../../cloudFileTypes';
 import { CloudFolderIngestService } from '../../CloudFolderIngestService';
@@ -85,10 +86,10 @@ export class DropboxFilesTransformService {
     const mediaSet = new Set(media);
 
     await this.processMedia({ media, connection, userId });
-    await Promise.all(
-      files
-        .filter((file) => !mediaSet.has(file))
-        .map((file) => this.processFile({ file, connection, userId })),
+    await downloadWorkers(
+      files.filter((file) => !mediaSet.has(file)),
+      4,
+      (file) => this.processFile({ file, connection, userId }),
     );
 
     this.logger.log('Dropbox transformation completed', { userId, syncJobId, processedCount: files.length });
@@ -156,6 +157,10 @@ export class DropboxFilesTransformService {
 
       await this.fileService.removePointersByExternalIds({ userId }, imported);
     } catch (error) {
+      if (error instanceof CloudDownloadDeferred) {
+        throw error;
+      }
+
       this.logger.error('Error processing Dropbox media', {
         userId,
         connectionId: connection.id,
@@ -208,7 +213,7 @@ export class DropboxFilesTransformService {
         const result = await this.cloudFileIngestService.ingestDropboxDocument({
           connection,
           userId,
-          file: ingestFile,
+          file: { ...ingestFile, size: file.size ?? null },
         });
 
         if (result.outcome === 'failed') {
@@ -225,6 +230,10 @@ export class DropboxFilesTransformService {
 
       await this.createPointerFile(userId, connection.id, file, mimeType);
     } catch (error) {
+      if (error instanceof CloudDownloadDeferred) {
+        throw error;
+      }
+
       this.logger.error('Error processing individual Dropbox file', {
         userId,
         connectionId: connection.id,

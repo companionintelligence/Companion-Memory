@@ -227,7 +227,7 @@ describeWithDb(`ConnectionService account boundaries (${availability.target})`, 
          ($1, $2, 'Mail', 'incremental', 'success', now(), true, now(), NULL),
          ($1, $2, 'Posts', 'incremental', 'failed', now() - interval '1 day', false, NULL, NULL),
          ($1, $2, 'Posts', 'incremental', 'success', now(), true, now(), NULL),
-         ($1, $2, 'Contacts', 'incremental', 'success', now(), true, NULL, NULL),
+         ($1, $2, 'Contacts', 'incremental', 'success', now(), true, NULL, '{"transformDeferred":true}'),
          ($1, $2, 'Files', 'incremental', 'success', now(), true, now(), '{"transformError":"private"}'),
          ($1, $2, 'Disabled', 'incremental', 'failed', now(), false, NULL, NULL),
          ($3, $2, 'Posts', 'historical', 'failed', now(), false, NULL, NULL)`,
@@ -243,8 +243,56 @@ describeWithDb(`ConnectionService account boundaries (${availability.target})`, 
         lastSyncedAt: expect.any(String),
         lastFailureAt: expect.any(String),
         syncing: true,
+        deferred: 1,
         failedEndpoints: ['Files', 'Mail'],
       },
+    ]);
+  });
+
+  it('retains only explicit pauses and resumes only the owner’s same authorized grant', async () => {
+    const id = await connect(owner, other, 'account');
+    await connect(owner, other, 'abandoned', false);
+    await runner.query("UPDATE ci.providers SET auth_type='oauth2' WHERE id=$1", [other]);
+    await runner.query(
+      `UPDATE ci.connections SET needs_reauth=false, access_token='test-access',
+                       refresh_token='test-refresh', sync_state='{"cursor":"kept"}', account_label='saved@example.invalid'
+                       WHERE provider_id=$1`,
+      [other],
+    );
+    expect(await service.syncControls({ userId: owner })).toEqual({ pausable: [id], paused: [] });
+    await expect(service.setSyncPaused({ userId: member }, id, true)).rejects.toThrow();
+    await service.setSyncPaused({ userId: owner }, id, true);
+    const controls = await service.syncControls({ userId: owner });
+    expect(controls).toEqual({
+      pausable: [],
+      paused: [
+        expect.objectContaining({
+          id,
+          canResume: true,
+          accountLabel: 'saved@example.invalid',
+        }),
+      ],
+    });
+    expect(JSON.stringify(controls)).not.toContain('test-access');
+    expect(await service.coverage({ userId: owner })).toMatchObject([{ connectionId: id }]);
+    await expect(service.setSyncPaused({ userId: member }, id, false)).rejects.toThrow();
+    await runner.query('UPDATE ci.connections SET needs_reauth=true WHERE id=$1', [id]);
+    await expect(service.setSyncPaused({ userId: owner }, id, false)).rejects.toThrow();
+    await runner.query(
+      'UPDATE ci.connections SET needs_reauth=false,revocation_pending_at=now() WHERE id=$1',
+      [id],
+    );
+    expect(await service.syncControls({ userId: owner })).toEqual({ pausable: [], paused: [] });
+    await expect(service.setSyncPaused({ userId: owner }, id, false)).rejects.toThrow();
+    await runner.query('UPDATE ci.connections SET revocation_pending_at=NULL WHERE id=$1', [id]);
+    await service.setSyncPaused({ userId: owner }, id, false);
+    expect(
+      await runner.query(
+        'SELECT active,sync_paused_at,sync_state,refresh_token FROM ci.connections WHERE id=$1',
+        [id],
+      ),
+    ).toEqual([
+      { active: true, sync_paused_at: null, sync_state: { cursor: 'kept' }, refresh_token: 'test-refresh' },
     ]);
   });
 });

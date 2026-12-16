@@ -289,6 +289,7 @@ interface ServiceOption {
   tracks: TrackedObject[];
   disabled?: boolean;
   count: number;
+  pausedCount?: number;
   needsSetup?: boolean;
   activity?: { label: 'fetched' | 'last activity'; at: string };
   onSelect: () => void;
@@ -332,7 +333,7 @@ function ServicePicker({ services }: { services: ServiceOption[] }) {
       </div>
       {available.length > 0 && (
         <div className="grid grid-cols-1 gap-2 @2xl/services:grid-cols-2">
-          {available.map(({ name, logo, tracks, count, activity, needsSetup, onSelect }) => (
+          {available.map(({ name, logo, tracks, count, pausedCount, activity, needsSetup, onSelect }) => (
             <button
               key={name}
               type="button"
@@ -365,6 +366,9 @@ function ServicePicker({ services }: { services: ServiceOption[] }) {
                       )}
                     </span>
                   )}
+                  {Boolean(pausedCount) && (
+                    <span className="text-xs text-muted-foreground">{pausedCount} paused</span>
+                  )}
                   {needsSetup && <span className="text-xs text-muted-foreground">OAuth app required</span>}
                 </span>{' '}
                 <span className="block text-xs leading-5 text-muted-foreground">
@@ -376,7 +380,7 @@ function ServicePicker({ services }: { services: ServiceOption[] }) {
                   ? 'Set up OAuth app'
                   : !logo
                     ? 'Open settings'
-                    : count
+                    : count || pausedCount
                       ? 'Add another account'
                       : 'Connect'}
               </span>
@@ -430,11 +434,13 @@ interface SetupProviderState {
 
 interface ServiceIntegrationsSectionProps {
   variant?: 'page' | 'onboarding';
+  paused?: readonly { providerId: string }[];
   onProviderSelect?: (rawProviderId: string) => void;
 }
 
 export function ServiceIntegrationsSection({
   variant = 'page',
+  paused = [],
   onProviderSelect,
 }: ServiceIntegrationsSectionProps) {
   const navigate = useNavigate();
@@ -507,6 +513,7 @@ export function ServiceIntegrationsSection({
     return {
       ...config,
       count: connectionsCount[config.rawId] ?? 0,
+      pausedCount: paused.filter((row) => row.providerId === config.rawId).length,
       activity: at ? { label: 'fetched' as const, at } : undefined,
       needsSetup,
       onSelect,
