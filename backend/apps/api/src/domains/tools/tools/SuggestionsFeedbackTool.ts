@@ -66,11 +66,30 @@ export class SuggestionsFeedbackTool extends BaseTool<SuggestionsFeedbackInput, 
       return { ok: false, id: input.id, accepted: input.accepted, text: 'No such suggestion.' };
     }
 
+    if (row.acceptedAt && row.dismissedAt) {
+      return {
+        ok: false,
+        id: row.id,
+        accepted: input.accepted,
+        text: 'This suggestion has conflicting prior feedback. No change was made.',
+      };
+    }
+
+    const accepted = Boolean(row.acceptedAt);
+    if (accepted !== input.accepted) {
+      return {
+        ok: false,
+        id: row.id,
+        accepted,
+        text: accepted ? 'This suggestion was already accepted.' : 'This suggestion was already dismissed.',
+      };
+    }
+
     return {
       ok: true,
       id: row.id,
-      accepted: input.accepted,
-      text: input.accepted ? 'Noted — suggestion accepted.' : 'Noted — suggestion dismissed.',
+      accepted,
+      text: accepted ? 'Noted — suggestion accepted.' : 'Noted — suggestion dismissed.',
     };
   }
 }

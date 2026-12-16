@@ -3,7 +3,7 @@ import { CloudSun } from '@ci/shadcn/icons';
 
 import { type ForecastBucket, useForecastService, useWeekAheadService } from '@/api';
 import { useFeatures } from '@/common/feature';
-import { ForecastStrip } from '@/components/ForecastStrip';
+import { ForecastStrip, forecastFamily } from '@/components/ForecastStrip/ForecastStrip';
 import { PageContent } from '@/components/layout';
 import { WeekAhead } from '@/components/WeekAhead';
 import { placeVisible } from '@/lib/forecastDisplay';
@@ -24,6 +24,11 @@ export function ForecastPage() {
   const extras = useForecastExtras();
   const { week, due } = useWeekAheadService();
   const places = extras.places.filter(placeVisible);
+  // Forecast and calibration arrive independently. A model switch must not
+  // carry the previous family's agreement score or drift warning into the strip.
+  const family = forecast && forecastBuilt(forecast) ? forecastFamily(forecast.modelVersion) : null;
+  const latest = extras.calibration?.latest;
+  const score = family && forecastFamily(latest?.modelVersion) === family ? latest : null;
 
   return (
     <>
@@ -66,10 +71,7 @@ export function ForecastPage() {
               />
             </div>
             <NextForecast />
-            <OffScript
-              historyDays={extras.historyDays}
-              drift={Boolean(extras.calibration?.latest?.driftFlag)}
-            />
+            <OffScript historyDays={extras.historyDays} drift={Boolean(score?.driftFlag)} />
             <WeekAhead week={week} due={due} />
             {places.length > 0 ? <NextPlacesPanel places={places} /> : null}
             <div
@@ -79,7 +81,9 @@ export function ForecastPage() {
                 containIntrinsicSize: 'auto none auto 220px',
               }}
             >
-              <CalibrationPanel calibration={extras.calibration} />
+              {family && extras.calibration ? (
+                <CalibrationPanel family={family} score={score ?? null} />
+              ) : null}
               {/* The starter prior names one class for every slot. Like the
                   strip, the heatmap's forecast row waits for a built forecast. */}
               <DivergenceHeatmapPanel

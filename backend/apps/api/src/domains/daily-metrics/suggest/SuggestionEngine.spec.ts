@@ -70,6 +70,8 @@ function memoryRepo() {
       if (row) {
         Object.assign(row, patch);
       }
+
+      return { affected: row ? 1 : 0 };
     }),
     find: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
       return rows.filter((row) =>
@@ -171,6 +173,20 @@ describe('SuggestionEngine.propose', () => {
 
     expect(persisted.length).toBeGreaterThan(0);
     expect(persisted.every((row) => row.correlationId === 'corr-1' || row.anomalyId)).toBe(true);
+    // A scan can see a live card just before feedback closes it. A conditional
+    // update that lost that race must skip it instead of saving the stale row.
+    suggestions.update.mockResolvedValueOnce({ affected: 0 });
+    expect(await engine.propose(CONTEXT, [], 'UTC')).toEqual([]);
+    expect(suggestions.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: persisted[0].id,
+        userId: USER,
+        acceptedAt: expect.objectContaining({ _type: 'isNull' }),
+        dismissedAt: expect.objectContaining({ _type: 'isNull' }),
+      }),
+      expect.anything(),
+    );
+    expect(suggestions.save).toHaveBeenCalledTimes(1);
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -242,6 +258,22 @@ function makeFeedbackEngine(seedRow?: Record<string, unknown>) {
     suggestions.rows.push(seedRow);
   }
 
+  const tx = {
+    getRepository: () => suggestions,
+    query: jest.fn(async (_sql: string, [userId, key, alpha, beta]: [string, string, number, number]) => {
+      const previous = await arms.findOne({ where: { userId, key } });
+      await arms.save({
+        userId,
+        key,
+        alpha: Number(previous?.alpha ?? 1) + alpha - 1,
+        beta: Number(previous?.beta ?? 1) + beta - 1,
+      });
+    }),
+  };
+  Object.assign(suggestions, {
+    manager: { transaction: (work: (manager: typeof tx) => unknown) => work(tx) },
+  });
+
   const markAsSeen = jest.fn();
   const markAsDismissed = jest.fn();
   const decayNoveltyForMetric = jest.fn();
@@ -256,10 +288,34 @@ function makeFeedbackEngine(seedRow?: Record<string, unknown>) {
     logger(),
   );
 
-  return { engine, suggestions, arms, markAsSeen, markAsDismissed, decayNoveltyForMetric };
+  return { engine, suggestions, arms, tx, markAsSeen, markAsDismissed, decayNoveltyForMetric };
 }
 
 describe('SuggestionEngine.feedback', () => {
+  it.each([true, false])(
+    'applies the first decision (%s) once across retries and conflicting requests',
+    async (accepted) => {
+      const { engine, tx, markAsSeen, markAsDismissed, decayNoveltyForMetric } = makeFeedbackEngine({
+        id: 'sugg-1',
+        userId: USER,
+        key: 'rel.conversations_low',
+        actionId: 'action-1',
+        correlationId: 'corr-1',
+        acceptedAt: null,
+        dismissedAt: null,
+        evidence: EVIDENCE,
+      });
+
+      const first = await engine.feedback(CONTEXT, 'sugg-1', accepted);
+      expect(await engine.feedback(CONTEXT, 'sugg-1', accepted)).toEqual(first);
+      expect(await engine.feedback(CONTEXT, 'sugg-1', !accepted)).toEqual(first);
+      expect(tx.query).toHaveBeenCalledTimes(1);
+      expect(markAsSeen).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(markAsDismissed).toHaveBeenCalledTimes(accepted ? 0 : 1);
+      expect(decayNoveltyForMetric).toHaveBeenCalledTimes(accepted ? 0 : 1);
+    },
+  );
+
   it('returns null without writing anything when the suggestion does not exist or is not owned by the user', async () => {
     const { engine, arms, markAsSeen, markAsDismissed } = makeFeedbackEngine();
 
@@ -287,7 +343,7 @@ describe('SuggestionEngine.feedback', () => {
 
     expect(result?.acceptedAt).toBeInstanceOf(Date);
     expect(result?.dismissedAt).toBeNull();
-    expect(markAsSeen).toHaveBeenCalledWith(CONTEXT, 'action-1');
+    expect(markAsSeen).toHaveBeenCalledWith(CONTEXT, 'action-1', expect.anything());
     expect(markAsDismissed).not.toHaveBeenCalled();
     // bumpArm creates a fresh arm since none existed, biased toward accept (alpha+1, beta unchanged).
     expect(arms.rows).toEqual([
@@ -311,12 +367,12 @@ describe('SuggestionEngine.feedback', () => {
 
     expect(result?.dismissedAt).toBeInstanceOf(Date);
     expect(result?.acceptedAt).toBeNull();
-    expect(markAsDismissed).toHaveBeenCalledWith(CONTEXT, 'action-1');
+    expect(markAsDismissed).toHaveBeenCalledWith(CONTEXT, 'action-1', expect.anything());
     expect(markAsSeen).not.toHaveBeenCalled();
     expect(arms.rows).toEqual([
       expect.objectContaining({ userId: USER, key: 'money.spend_spike', alpha: 1, beta: 2 }),
     ]);
-    expect(decayNoveltyForMetric).toHaveBeenCalledWith(USER, EVIDENCE.metric);
+    expect(decayNoveltyForMetric).toHaveBeenCalledWith(USER, EVIDENCE.metric, expect.anything());
   });
 
   it('does not decay correlation novelty on accept, even when the suggestion has a correlationId', async () => {

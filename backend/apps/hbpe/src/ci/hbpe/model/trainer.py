@@ -34,7 +34,7 @@ from ci.hbpe.model.checkpoints import (
     user_ckpt_dir,
     write_architecture_stamp,
 )
-from ci.hbpe.model.dataset import TokenStreamDataset
+from ci.hbpe.model.dataset import TokenStreamDataset, split_metadata
 from ci.hbpe.model.train_io import (
     atomic_torch_save,
     resolve_device,
@@ -84,12 +84,15 @@ def train_l0_mae(
     train_ds: TokenStreamDataset,
     val_ds: TokenStreamDataset,
     device: str | None = None,
+    *,
+    test_dates: list[str] | None = None,
 ) -> Path:
     """
     Pre-train the L0 MAE model and save the best checkpoint.
 
     Returns the path to the saved checkpoint.
     """
+    metadata = split_metadata(train_ds, val_ds, test_dates)
     device = resolve_device(device)
     seed_everything()
     log.info(
@@ -131,6 +134,7 @@ def train_l0_mae(
             patience_counter = 0
             atomic_torch_save(
                 {
+                    **metadata,
                     "epoch": epoch,
                     "model_state": model.state_dict(),
                     "vocab_size": len(vocab),
@@ -162,7 +166,7 @@ def train_l0_mae(
                 log.info("Early stopping at epoch %d", epoch)
                 break
 
-    if not ckpt_path.exists():
+    if not math.isfinite(best_val_loss) or not ckpt_path.exists():
         raise RuntimeError(
             f"L0 MAE training produced no checkpoint for {user_id} "
             "(every epoch loss was non-finite or no epoch improved)"
@@ -278,6 +282,8 @@ def train_hmt_joint(
     train_ds: TokenStreamDataset,
     val_ds: TokenStreamDataset,
     device: str | None = None,
+    *,
+    test_dates: list[str] | None = None,
 ) -> Path:
     """
     Fine-tune HMTModel (L0+L1) from the L0 MAE checkpoint.
@@ -287,6 +293,7 @@ def train_hmt_joint(
 
     Returns path to saved hmt_checkpoint.pt.
     """
+    metadata = split_metadata(train_ds, val_ds, test_dates)
     device = resolve_device(device)
     seed_everything()
 
@@ -307,9 +314,10 @@ def train_hmt_joint(
     ckpt_dir = user_ckpt_dir(user_id, create=True)
     mae_ckpt = ckpt_dir / L0_MAE_CKPT
     if mae_ckpt.exists():
-        mae_state = torch.load(mae_ckpt, map_location=device, weights_only=True)[
-            "model_state"
-        ]
+        mae = torch.load(mae_ckpt, map_location=device, weights_only=True)
+        if metadata and mae.get("split_manifest") != metadata["split_manifest"]:
+            raise ValueError("Pretraining split does not match joint training")
+        mae_state = mae["model_state"]
         # Copy weights that match (token_emb, pos_emb, encoder)
         model_state = model.state_dict()
         transferred = {
@@ -353,6 +361,7 @@ def train_hmt_joint(
             patience_ctr = 0
             atomic_torch_save(
                 {
+                    **metadata,
                     "epoch": epoch,
                     "model_state": model.state_dict(),
                     "l0_vocab_size": len(l0_vocab),
@@ -387,7 +396,7 @@ def train_hmt_joint(
                 log.info("Early stopping at epoch %d", epoch)
                 break
 
-    if not ckpt_path.exists():
+    if not math.isfinite(best_val) or not ckpt_path.exists():
         raise RuntimeError(
             f"HMT joint training produced no checkpoint for {user_id} "
             "(every epoch loss was non-finite or no epoch improved)"

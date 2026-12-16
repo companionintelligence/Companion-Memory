@@ -91,7 +91,9 @@ export class SuggestionEngine {
         evidence,
       });
 
-      persisted.push(row);
+      if (row) {
+        persisted.push(row);
+      }
     }
 
     const promote = await this.featureService.isFeatureEnabled('derivation.engines');
@@ -128,38 +130,57 @@ export class SuggestionEngine {
     id: string,
     accepted: boolean,
   ): Promise<MetricSuggestion | null> {
-    const entity = await this.suggestions.findOne({ where: { id, userId: context.userId } });
-    if (!entity) {
-      return null;
-    }
+    // A suggestion is one observation. The first committed answer wins. A
+    // retry or opposite answer gets that outcome without replaying its effects.
+    return this.suggestions.manager.transaction(async (manager) => {
+      const suggestions = manager.getRepository(MetricSuggestionEntity);
+      const entity = await suggestions.findOne({
+        where: { id, userId: context.userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!entity) {
+        return null;
+      }
 
-    const now = new Date();
-    if (accepted) {
-      entity.acceptedAt = now;
-    } else {
-      entity.dismissedAt = now;
-    }
+      if (entity.acceptedAt || entity.dismissedAt) {
+        return MetricSuggestionEntity.toEgressType(entity);
+      }
 
-    const saved = await this.suggestions.save(entity);
-
-    if (entity.actionId) {
       if (accepted) {
-        await this.actionService.markAsSeen(context, entity.actionId);
+        entity.acceptedAt = new Date();
       } else {
-        await this.actionService.markAsDismissed(context, entity.actionId);
+        entity.dismissedAt = new Date();
       }
-    }
 
-    await this.bumpArm(context.userId, entity.key as SuggestionArmKey, accepted);
+      const saved = await suggestions.save(entity);
 
-    if (!accepted && entity.correlationId) {
-      const metric = entity.evidence?.metric;
-      if (metric) {
-        await this.correlationEngine.decayNoveltyForMetric(context.userId, metric);
+      if (entity.actionId) {
+        if (accepted) {
+          await this.actionService.markAsSeen(context, entity.actionId, manager);
+        } else {
+          await this.actionService.markAsDismissed(context, entity.actionId, manager);
+        }
       }
-    }
 
-    return MetricSuggestionEntity.toEgressType(saved);
+      // Separate suggestions can update one arm. Add only this observation
+      // on conflict so the Beta(1,1) prior is counted exactly once.
+      const { alpha, beta } = updateArm(1, 1, accepted);
+      await manager.query(
+        `INSERT INTO ci_derived.suggestion_arms AS arm (user_id, key, alpha, beta)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id, key) DO UPDATE
+         SET alpha = arm.alpha + (EXCLUDED.alpha - 1),
+             beta = arm.beta + (EXCLUDED.beta - 1),
+             updated_at = now()`,
+        [context.userId, entity.key, alpha, beta],
+      );
+
+      if (!accepted && entity.correlationId && entity.evidence?.metric) {
+        await this.correlationEngine.decayNoveltyForMetric(context.userId, entity.evidence.metric, manager);
+      }
+
+      return MetricSuggestionEntity.toEgressType(saved);
+    });
   }
 
   private async promote(
@@ -225,47 +246,22 @@ export class SuggestionEngine {
       anomalyId: string | null;
       evidence: MetricSuggestion['evidence'];
     },
-  ): Promise<MetricSuggestion> {
-    const existing = await this.suggestions.findOne({
-      where: { userId, key: fields.key, acceptedAt: IsNull(), dismissedAt: IsNull() },
-    });
+  ): Promise<MetricSuggestion | null> {
+    const live = { userId, key: fields.key, acceptedAt: IsNull(), dismissedAt: IsNull() };
+    const existing = await this.suggestions.findOne({ where: live });
+    const changes = { ...fields, computedAt: new Date() };
+    if (existing) {
+      // Feedback may have won after the read. Saving the stale entity would
+      // clear its decision and allow another vote on the same suggestion.
+      const result = await this.suggestions.update({ ...live, id: existing.id }, changes);
 
-    const entity = existing ?? this.suggestions.create({ id: uuidv7(), userId });
-    entity.key = fields.key;
-    entity.title = fields.title;
-    entity.text = fields.text;
-    entity.priority = fields.priority;
-    entity.correlationId = fields.correlationId;
-    entity.anomalyId = fields.anomalyId;
-    entity.evidence = fields.evidence;
-    entity.computedAt = new Date();
+      return result.affected ? MetricSuggestionEntity.toEgressType({ ...existing, ...changes }) : null;
+    }
 
+    const entity = this.suggestions.create({ id: uuidv7(), userId, ...changes });
     const saved = await this.suggestions.save(entity);
 
     return MetricSuggestionEntity.toEgressType(saved);
-  }
-
-  private async bumpArm(userId: string, key: SuggestionArmKey, accepted: boolean): Promise<void> {
-    const existing = await this.arms.findOne({ where: { userId, key } });
-    const next = updateArm(existing?.alpha ?? 1, existing?.beta ?? 1, accepted);
-    if (existing) {
-      existing.alpha = next.alpha;
-      existing.beta = next.beta;
-      existing.updatedAt = new Date();
-      await this.arms.save(existing);
-
-      return;
-    }
-
-    await this.arms.save(
-      this.arms.create({
-        userId,
-        key,
-        alpha: next.alpha,
-        beta: next.beta,
-        updatedAt: new Date(),
-      }),
-    );
   }
 }
 

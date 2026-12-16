@@ -5,6 +5,7 @@ import type { ForecastBucket } from '@/api/useForecastService';
 
 import {
   BranchTexturePanel,
+  CalibrationPanel,
   DivergenceHeatmapPanel,
   OccupancyHonestyPanel,
   SaccadePanel,
@@ -112,20 +113,40 @@ describe('SaccadePanel', () => {
   });
 });
 
+describe('CalibrationPanel', () => {
+  const score = { l0Top1Acc: 0.65, ece: 0.015, driftFlag: false };
+
+  it('explains that a logit score compares inferred labels', () => {
+    render(<CalibrationPanel family="logit" score={score} />);
+
+    expect(screen.getByText(/most recently logged forecast used Logit/)).toBeInTheDocument();
+    expect(screen.getByText(/label inferred later/)).toBeInTheDocument();
+    expect(screen.queryByText(/baseline/)).not.toBeInTheDocument();
+  });
+
+  it('identifies a baseline score as a replay', () => {
+    render(<CalibrationPanel family="b1" score={score} />);
+
+    expect(screen.getByText(/replays the B1 baseline/)).toBeInTheDocument();
+  });
+});
+
 describe('DivergenceHeatmapPanel', () => {
-  it('rings only the half-hours the model got wrong', () => {
+  it('rings only the quarter-hours when the labels and forecasts differ', () => {
     render(<DivergenceHeatmapPanel historyDays={history} buckets={forecastBuckets} />);
 
     expect(screen.getAllByTestId('heatmap-cell-divergent')).toHaveLength(2);
-    expect(screen.getByText('Missed 2 of 3 scored slots (67%).')).toBeInTheDocument();
+    expect(
+      screen.getByText('Forecasts and inferred labels differed in 2 of 3 slots (67%).'),
+    ).toBeInTheDocument();
   });
 
-  it('names the miss in the cell title so hovering explains it', () => {
+  it('distinguishes forecast and inferred label in the cell title', () => {
     render(<DivergenceHeatmapPanel historyDays={history} buckets={[]} />);
 
     const [miss] = screen.getAllByTestId('heatmap-cell-divergent');
 
-    expect(miss.getAttribute('title')).toContain('predicted WORK (70%), actually LEISURE — missed');
+    expect(miss.getAttribute('title')).toContain('predicted WORK (70%), inferred LEISURE');
   });
 
   it('draws a row per logged day plus the day ahead, with a seam between them', () => {
@@ -156,7 +177,7 @@ describe('DivergenceHeatmapPanel', () => {
 
     expect(screen.queryAllByTestId('heatmap-cell-divergent')).toHaveLength(0);
     expect(
-      screen.getByText(/No slots scored yet — rings appear once the nightly actuals backfill/),
+      screen.getByText(/No comparisons yet. Rings appear once Memory has inferred labels/),
     ).toBeInTheDocument();
   });
 

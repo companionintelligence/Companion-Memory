@@ -3,7 +3,7 @@ import { useMemo } from 'react';
 import { Card, cn } from '@ci/shadcn';
 
 import type { ForecastBucket } from '@/api/useForecastService';
-import { l0Background } from '@/components/ForecastStrip/ForecastStrip';
+import { forecastModelName, l0Background } from '@/components/ForecastStrip/ForecastStrip';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import { normalizeClass } from '@/lib/activityPalette';
 import { HOUR_MINUTE, type DateTimeFormatter } from '@/lib/dateTimeFormat';
@@ -45,14 +45,10 @@ type PlaceItem = {
   backoffLevel?: string | null;
 };
 
-type Calibration = {
-  basis: string;
-  latest: {
-    l0Top1Acc: number | null;
-    ece: number | null;
-    driftFlag: boolean;
-    modelVersion?: string | null;
-  } | null;
+type CalibrationScore = {
+  l0Top1Acc: number | null;
+  ece: number | null;
+  driftFlag: boolean;
 };
 
 function topLabel(
@@ -216,9 +212,9 @@ export function SaccadePanel({
       <Card.Header>
         <Card.Title>What would collapse {clock}</Card.Title>
         <Card.Description>
-          Discrete saccades over history days, not pixels. Ranked by how much that day&apos;s same half-hour
-          disagrees with tomorrow (KL). High disagreement is high epistemic value — reading that slice would
-          move the call. Matrices that never fill: duration, source type, L2.
+          Discrete saccades over history days, not pixels. Ranked by how much that day&apos;s same
+          quarter-hour disagrees with tomorrow (KL). High disagreement is high epistemic value — reading that
+          slice would move the call. Matrices that never fill: duration, source type, L2.
         </Card.Description>
       </Card.Header>
       <Card.Content className="flex flex-col gap-3">
@@ -229,7 +225,7 @@ export function SaccadePanel({
               <span className="w-28 shrink-0 font-medium">{formatRowLabel(row.date)}</span>
               <span className="min-w-0 flex-1 truncate text-muted-foreground">
                 {row.observed
-                  ? `observed ${row.observed}`
+                  ? `inferred ${row.observed}`
                   : row.predicted
                     ? `predicted ${row.predicted}`
                     : 'no label'}
@@ -386,32 +382,36 @@ export function NextPlacesPanel({ places }: { places: PlaceItem[] }) {
   );
 }
 
-export function CalibrationPanel({ calibration }: { calibration: Calibration | null }) {
-  if (!calibration?.latest) {
-    return null;
-  }
-
-  const acc = calibration.latest.l0Top1Acc;
-  const ece = calibration.latest.ece;
+export function CalibrationPanel({ family, score }: { family: string; score: CalibrationScore | null }) {
+  const model = forecastModelName(family);
+  const replay = /^b[012]$/.test(family);
 
   return (
     <Card>
       <Card.Header>
-        <Card.Title>Forecast trust</Card.Title>
+        <Card.Title>Forecast agreement</Card.Title>
         <Card.Description>
-          Self-consistency against pipeline labels ({calibration.basis}), not ground-truth accuracy.
+          {score
+            ? 'Memory compares the most likely activity with a label inferred later from your data. Both can be wrong.'
+            : `No score is available for ${model} yet. Memory needs past forecasts and later activity labels to compare.`}
         </Card.Description>
       </Card.Header>
-      <Card.Content className="flex flex-col gap-1 text-sm">
-        <div>Top-1 match: {acc == null ? '—' : `${Math.round(acc * 100)}%`}</div>
-        <div>Calibration error (ECE): {ece == null ? '—' : ece.toFixed(3)}</div>
-        {calibration.latest.modelVersion && calibration.latest.modelVersion !== 'hmt' && (
-          <div>Served from the {calibration.latest.modelVersion} baseline (not the transformer).</div>
-        )}
-        {calibration.latest.driftFlag && (
-          <div className="text-destructive">Self-consistency has drifted below its recent baseline.</div>
-        )}
-      </Card.Content>
+      {score && (
+        <Card.Content className="flex flex-col gap-1 text-sm">
+          <div>
+            {replay
+              ? `This score replays the ${model} on earlier days.`
+              : `Your most recently logged forecast used ${model}.`}
+          </div>
+          <div>
+            Top activity match · {score.l0Top1Acc == null ? '—' : `${Math.round(score.l0Top1Acc * 100)}%`}
+          </div>
+          <div>Calibration error (ECE) · {score.ece == null ? '—' : score.ece.toFixed(3)}</div>
+          {score.driftFlag && (
+            <div className="text-destructive">Agreement has dropped compared with the previous period.</div>
+          )}
+        </Card.Content>
+      )}
     </Card>
   );
 }
@@ -439,12 +439,12 @@ function cellTitle(cell: HeatmapCell, rowLabel: string, fmt: DateTimeFormatter):
   }
 
   if (!cell.predictedDominant) {
-    return `${window}: ${cell.actualL0} — nothing was predicted for this slot`;
+    return `${window}: inferred ${cell.actualL0}, no forecast for this slot`;
   }
 
   return cell.divergent
-    ? `${window}: predicted ${cell.predictedDominant} (${confidence}), actually ${cell.actualL0} — missed`
-    : `${window}: ${cell.actualL0}, as predicted (${confidence})`;
+    ? `${window}: predicted ${cell.predictedDominant} (${confidence}), inferred ${cell.actualL0}`
+    : `${window}: inferred ${cell.actualL0}, matching the forecast (${confidence})`;
 }
 
 function HeatmapCellView({ cell, rowLabel }: { cell: HeatmapCell | null; rowLabel: string }) {
@@ -468,14 +468,9 @@ function HeatmapCellView({ cell, rowLabel }: { cell: HeatmapCell | null; rowLabe
 }
 
 /**
- * Where the model was wrong.
- *
- * "Forecast trust" reports top-1 match and ECE — one number for how often the
- * model is right, with no way to see WHICH hours it misses. This grid puts each
- * logged day on a row of 96 fifteen-minute slots: past days render the class that actually
- * happened, ringed wherever the model's dominant class disagreed; then a seam;
- * then the day ahead at confidence opacity. A ring that keeps landing at 6pm
- * says something an aggregate ECE never can.
+ * A ring compares the highest probability in a logged forecast to the later
+ * inferred label. The two can differ even when the strip displays that label,
+ * because the strip can show a prior-corrected choice.
  *
  * Rows are the model's forecast days (HBPE logs and bins by UTC); columns are
  * the viewer's local clock — the same display-only reordering the strip above
@@ -510,24 +505,22 @@ export function DivergenceHeatmapPanel({
   const { scored, missed } = useMemo(() => tallyDivergence(rows), [rows]);
   const firstAhead = rows.findIndex((row) => row.kind === 'ahead');
 
-  // Nothing logged and nothing forecast — "Forecast trust" already says the
-  // engine is cold, so an empty grid would only repeat it.
   if (rows.length === 0) {
     return null;
   }
 
   const summary =
     scored === 0
-      ? 'No slots scored yet — rings appear once the nightly actuals backfill has run.'
-      : `Missed ${missed} of ${scored} scored slots (${Math.round((missed / scored) * 100)}%).`;
+      ? 'No comparisons yet. Rings appear once Memory has inferred labels for past forecasts.'
+      : `Forecasts and inferred labels differed in ${missed} of ${scored} slots (${Math.round((missed / scored) * 100)}%).`;
 
   return (
     <Card className={className}>
       <Card.Header>
-        <Card.Title>Where it was wrong</Card.Title>
+        <Card.Title>Where forecasts and labels differ</Card.Title>
         <Card.Description>
-          Each row is a forecast day, each cell a 15-minute slot on your local clock. Past days show what
-          actually happened; a ring marks a slot the model called differently.
+          Each row shows a day in 15-minute slots on your local clock. A ring marks a difference between the
+          most likely activity and the label Memory inferred later.
         </Card.Description>
       </Card.Header>
       <Card.Content className="flex flex-col gap-3">
@@ -555,7 +548,7 @@ export function DivergenceHeatmapPanel({
                 <>
                   <div />
                   <div className="flex items-center gap-2 py-0.5" role="separator">
-                    <span className="text-[9px] text-muted-foreground">observed</span>
+                    <span className="text-[9px] text-muted-foreground">past</span>
                     <div className="flex-1 border-t border-dashed border-border" />
                     <span className="text-[9px] text-muted-foreground">forecast</span>
                   </div>
@@ -579,8 +572,8 @@ export function DivergenceHeatmapPanel({
 
         <p className="text-sm text-muted-foreground">{summary}</p>
         <p className="text-[10px] text-muted-foreground">
-          Solid cells are observed. Faded cells are predictions — the fainter the cell, the less sure the
-          model was.
+          Solid cells show inferred labels. Faded cells show predictions, with fainter colors for lower
+          confidence.
         </p>
       </Card.Content>
     </Card>

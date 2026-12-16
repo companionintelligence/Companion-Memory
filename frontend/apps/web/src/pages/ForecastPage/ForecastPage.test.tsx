@@ -73,7 +73,7 @@ describe('ForecastPage — off vs unreachable', () => {
         generatedAt: '2026-10-20T08:00:00Z',
         systemStatus: 'READY',
         stillLearning: false,
-        modelVersion: 'hmt',
+        modelVersion: 'hmt_int8.onnx@1234',
         pipelineEtaSeconds: null,
         pipelineDetail: null,
         buckets: [
@@ -121,10 +121,32 @@ describe('ForecastPage — off vs unreachable', () => {
 
     renderWithProviders(<ForecastPage />);
 
-    expect(screen.getByText('Forecast trust')).toBeInTheDocument();
-    expect(screen.getByText('Top-1 match: 82%')).toBeInTheDocument();
-    expect(screen.getByText('Where it was wrong')).toBeInTheDocument();
+    expect(screen.getByText('Forecast agreement')).toBeInTheDocument();
+    expect(screen.getByText('Top activity match · 82%')).toBeInTheDocument();
+    expect(screen.getByText('Where forecasts and labels differ')).toBeInTheDocument();
   });
+
+  it.each([null, 'b0', 'b1', 'b2', 'hmt'])(
+    'withholds other scores and drift while logit has no score (received %s)',
+    (modelVersion) => {
+      h.forecast.data = {
+        generatedAt: '2026-10-20T08:00:00Z',
+        systemStatus: 'READY',
+        modelVersion: 'logit',
+        buckets: [],
+      };
+      h.extras.calibration = {
+        basis: 'self-consistency-vs-qwen-labels',
+        latest: modelVersion ? { l0Top1Acc: 0.82, ece: 0.041, driftFlag: true, modelVersion } : null,
+      };
+
+      renderWithProviders(<ForecastPage />);
+
+      expect(screen.getByText(/No score is available for Logit yet/)).toBeInTheDocument();
+      expect(screen.queryByText(/Top activity match/)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('off-script')).not.toBeInTheDocument();
+    },
+  );
 
   // Until the account has history the service serves its starter prior, one
   // class for every slot. The heatmap drew it as tomorrow's row on a new account.
@@ -159,6 +181,6 @@ describe('ForecastPage — off vs unreachable', () => {
     renderWithProviders(<ForecastPage />);
 
     expect(screen.getByText('Tomorrow’s Forecast')).toBeInTheDocument();
-    expect(screen.queryByText('Where it was wrong')).not.toBeInTheDocument();
+    expect(screen.queryByText('Where forecasts and labels differ')).not.toBeInTheDocument();
   });
 });

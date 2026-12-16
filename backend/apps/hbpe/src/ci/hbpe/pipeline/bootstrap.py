@@ -789,17 +789,22 @@ async def train_hmt_model(user_id: str) -> dict:
         try:
             from ci.hbpe.pipeline.token_rollup import fetch_rollup_days
 
-            extra = [_rollup_as_day(day) for day in fetch_rollup_days(user_id)]
+            training_dates = set(splits["train"])
+            extra = [
+                _rollup_as_day(day)
+                for day in fetch_rollup_days(user_id)
+                if _rollup_in_training(day, training_dates)
+            ]
         except Exception:
             extra = []
         train_ds = TokenStreamDataset(user_id, splits["train"], extra)
         val_ds = TokenStreamDataset(user_id, splits["val"])
 
-        if len(train_ds) == 0:
+        if not train_ds.dates:
             return {"skipped": True, "reason": "no_training_data"}
 
-        l0_ckpt = train_l0_mae(user_id, train_ds, val_ds)
-        hmt_ckpt = train_hmt_joint(user_id, train_ds, val_ds)
+        l0_ckpt = train_l0_mae(user_id, train_ds, val_ds, test_dates=splits["test"])
+        hmt_ckpt = train_hmt_joint(user_id, train_ds, val_ds, test_dates=splits["test"])
 
         return {
             "l0_checkpoint": str(l0_ckpt),
@@ -816,10 +821,11 @@ async def calibrate_and_export_onnx(user_id: str) -> dict:
 
     def _run() -> dict:
         from ci.hbpe.model.calibration import calibrate
-        from ci.hbpe.model.dataset import TokenStreamDataset, make_splits
+        from ci.hbpe.model.checkpoints import HMT_CKPT
+        from ci.hbpe.model.dataset import TokenStreamDataset, load_checkpoint_splits
         from ci.hbpe.model.onnx_export import export_and_quantize
 
-        splits = make_splits(user_id)
+        splits = load_checkpoint_splits(user_id, HMT_CKPT)
         val_ds = TokenStreamDataset(user_id, splits["val"])
         test_ds = TokenStreamDataset(user_id, splits["test"])
 
@@ -833,6 +839,25 @@ async def calibrate_and_export_onnx(user_id: str) -> dict:
         }
 
     return await asyncio.get_event_loop().run_in_executor(None, _run)
+
+
+def _rollup_in_training(day: dict, training_dates: set[str]) -> bool:
+    """Require every possible source date, including sparse weeks, to be in train.
+
+    token_rollup groups weekdays and weekends by Monday. Its prior-year
+    archetype also includes the week on either side of that Monday's week.
+    """
+    offsets = {
+        "weekly_weekday": range(5),
+        "weekly_weekend": range(5, 7),
+        "prior_year": range(-7, 14),
+    }.get(day.get("tier"))
+    if not offsets:
+        return False
+    start = date.fromisoformat(day["date"])
+    return all(
+        (start + timedelta(days=i)).isoformat() in training_dates for i in offsets
+    )
 
 
 def _rollup_as_day(day: dict) -> list[dict]:
