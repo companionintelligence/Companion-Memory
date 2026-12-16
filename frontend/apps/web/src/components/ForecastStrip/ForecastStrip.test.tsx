@@ -66,6 +66,17 @@ function slotColors(container: HTMLElement): string[] {
   );
 }
 
+describe('ForecastStrip model label', () => {
+  it.each([
+    ['logit', 'Logit · Generated'],
+    ['hmt_int8.onnx@1234', 'HMT · Generated'],
+    ['b1', 'B1 baseline · Generated'],
+  ])('labels %s by family', (modelVersion, label) => {
+    const { container } = renderStrip([bucket()], { modelVersion });
+    expect(container).toHaveTextContent(label);
+  });
+});
+
 describe('ForecastStrip class selection', () => {
   it('paints the class HBPE chose, not the most probable one', () => {
     // The posterior prefers UNKNOWN 0.84; the server's floored prior correction
@@ -144,6 +155,7 @@ describe('forecastStatusLabel', () => {
   it('puts a known status or step into words', () => {
     expect(forecastStatusLabel('COLD_START')).toBe('Waiting to initialize...');
     expect(forecastStatusLabel('NIGHTLY:label')).toBe('Labeling new events...');
+    expect(forecastStatusLabel('NIGHTLY:backfill_actuals')).toBe('Inferring labels for past activity...');
   });
 
   it('reads a step it does not know as an update, and drops anything else rather than print it raw', () => {
