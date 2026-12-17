@@ -344,7 +344,8 @@ export { changedFieldsBetween } from './services/GraphDeltaWriter';
 export type { MapPin } from './services/CalendarEventService';
 // What `FileService.purge` answers with, and the error that says a purge deleted a file's stored
 // objects and then could not delete its records.
-export { StoredObjectsDeletedError, type PurgedFiles } from './services/filePurge';
+export { lockFiles, readFileTrail, StoredObjectsDeletedError, type PurgedFiles } from './services/filePurge';
+export { clearHbpeLinks } from './services/purgeTeardown';
 // What `ProductModelService.purge` answers with: the models that went and the records only unlinked.
 export type { PurgedProducts } from './services/productPurge';
 // What a purge of content or of an event did about the stored files it wrapped: the ones it deleted,
