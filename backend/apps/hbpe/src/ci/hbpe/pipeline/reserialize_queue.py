@@ -218,9 +218,9 @@ def drain(
         has landed.
       * token rows, beyond ``cap``: deferred, still queued.
 
-    Newest first, like the purge tier: recurrence reads the last 180 days of
-    hbpe.token_stream and seasonal 800, so the stale days nearest the live
-    window are the ones a forecast reads.
+    Prioritize recent dates for recurrence. When demand exceeds the budget,
+    reserve a tenth of attempts for dates that have waited longest since
+    their last change. A single available slot goes to the newest date.
 
     A rewrite that raises, or whose read came back incomplete, stays queued for
     the next run. serialize_day is told to require a complete read: a day the
@@ -235,7 +235,15 @@ def drain(
     held = _held_days(user_id, unvisited)
     work = sorted(held - (zero_writes or set()), reverse=True)
     failed = len(held) - len(work)
-    batch = work[: max(cap, 0)]
+    limit = max(cap, 0)
+    batch = work[:limit]
+    if len(work) > limit >= 2:
+        reserved = max(1, limit // 10)
+        recent = limit - reserved
+        # A new notification bumps queued_at. Equal stamps are common for
+        # bulk changes, so prefer older dates on a tie in the reserved slots.
+        waiting = sorted(work[recent:], key=lambda day: (queued[day], day))
+        batch = work[:recent] + waiting[:reserved]
     deferred = len(work) - len(batch)
 
     done = {d: queued_at for d, queued_at in queued.items() if d not in held}
@@ -262,22 +270,29 @@ def drain(
         serialized += 1
         rows += n
 
-    _consume(user_id, done)
+    consumed = _consume(user_id, done)
     if batch or deferred or failed:
         log.info(
             "Re-serialize queue for user=%s: %d rewritten, %d failed, %d deferred, "
-            "%d settled without a visit",
+            "%d needed no extra visit, %d queue entries removed",
             user_id[:8],
             serialized,
             failed,
             deferred,
             settled,
+            consumed,
         )
-    return _stats(len(queued), serialized, rows, settled, deferred, failed)
+    return _stats(len(queued), serialized, rows, settled, deferred, failed, consumed)
 
 
 def _stats(
-    queued: int, serialized: int, rows: int, settled: int, deferred: int, failed: int
+    queued: int,
+    serialized: int,
+    rows: int,
+    settled: int,
+    deferred: int,
+    failed: int,
+    consumed: int = 0,
 ) -> dict[str, str | int]:
     """What the nightly result reports for the drain."""
     return {
@@ -286,6 +301,7 @@ def _stats(
         "serialized": serialized,
         "rows": rows,
         "settled": settled,
+        "consumed": consumed,
         "deferred": deferred,
         "failed": failed,
     }
