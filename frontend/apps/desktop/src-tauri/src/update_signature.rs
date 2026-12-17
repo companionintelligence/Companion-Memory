@@ -57,11 +57,13 @@ pub(crate) const DEV_UPDATE_KEYS: &[&str] =
 
 /// SLH-DSA-SHA2-128s public keys (32 bytes, hex) that sign production releases
 /// (`dl.ci.computer/memory`).
-pub(crate) const PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] = &[];
+pub(crate) const PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] =
+    &["b5373304607f60b50e7c0722a0933a31075de6d68cbd456764565d7806e36da5"];
 
 /// SLH-DSA-SHA2-128s public keys (32 bytes, hex) that sign dev releases
 /// (`dl-dev.ci.computer/memory`).
-pub(crate) const DEV_UPDATE_KEYS_SLH_DSA: &[&str] = &[];
+pub(crate) const DEV_UPDATE_KEYS_SLH_DSA: &[&str] =
+    &["a917a5b787cd8a873ca476d1a11c7a18ceb34c1b604ea446e3e773d0db956baa"];
 
 /// Debug builds only: keys to accept as well, for a local update server
 /// (`CI_MEMORY_UPDATE_BASE_URL`).

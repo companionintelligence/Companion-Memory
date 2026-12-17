@@ -6,10 +6,10 @@
  * of these leaves every desktop on its release. Copied from Companion Hub's
  * scripts/__tests__/desktop-update-manifest.test.ts and changed where Memory differs.
  *
- * Making an SLH-DSA signature needs Node 26 or newer. The tests that make one exist only there; on
- * older Node a test that the signer refuses to run takes their place. They are not skips, because
- * ci.yml's test-root fails on any skip and runs Node 22; its test-update-signing job runs this file
- * on Node 26, and CI_REQUIRE_SLH_DSA fails it if that Node cannot sign.
+ * Making an SLH-DSA signature needs Node 26 or newer, and this suite runs on Node 22 (ci.yml's
+ * test-root). The signer's tests that make one are in scripts/release/sign-desktop-manifest.test.mjs,
+ * which ci.yml's test-update-signing job runs on Node 26. Here, on older Node, a test checks that the
+ * signer refuses to run.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -38,49 +38,8 @@ const BUILD = path.join(repoRoot, 'scripts/release/build-desktop-manifest.mjs');
 const SIGN = path.join(repoRoot, 'scripts/release/sign-desktop-manifest.mjs');
 const UPLOAD = path.join(repoRoot, 'scripts/release/upload-desktop-r2.sh');
 const KEYS_FILE = path.join(repoRoot, 'frontend/apps/desktop/src-tauri/src/update_signature.rs');
-const PREFIX = 'companion-memory desktop update manifest v1\n';
-const SLH_DSA_PREFIX = 'companion-memory desktop update manifest slh-dsa-sha2-128s v1\n';
-/** The SLH-DSA test vector, a signature `signManifest` made; update_signature.rs checks it too. */
-const SLH_DSA_VECTOR = path.join(
-  repoRoot,
-  'frontend/apps/desktop/src-tauri/testdata/update-manifest-vector.slh-dsa.sig',
-);
 const VECTOR_MANIFEST = '{"version":"2026.11.26","platforms":{}}';
 const slhDsa = canSignSlhDsa();
-
-/** The SLH-DSA test key update_signature.rs's `test_key` derives from seeds 7, 8 and 9: its secret
- * key is those three 16-byte seeds and the public root. */
-const SLH_DSA_TEST_SECRET = `${'07'.repeat(16)}${'08'.repeat(16)}${'09'.repeat(16)}44edf54d899bbbe92b1f041eb358f860`;
-const SLH_DSA_TEST_PUBLIC = `${'09'.repeat(16)}44edf54d899bbbe92b1f041eb358f860`;
-
-function slhDsaTestKey() {
-  return crypto.createPrivateKey({
-    key: Buffer.concat([
-      Buffer.from('3052020100300b06096086480165030403140440', 'hex'),
-      Buffer.from(SLH_DSA_TEST_SECRET, 'hex'),
-    ]),
-    format: 'der',
-    type: 'pkcs8',
-  });
-}
-
-function verifySlhDsa(manifest: Buffer, signatureHex: string, publicHex: string, prefix = SLH_DSA_PREFIX) {
-  const publicKey = crypto.createPublicKey({
-    key: Buffer.concat([
-      Buffer.from('3030300b0609608648016503040314032100', 'hex'),
-      Buffer.from(publicHex, 'hex'),
-    ]),
-    format: 'der',
-    type: 'spki',
-  });
-
-  return crypto.verify(
-    null,
-    Buffer.concat([Buffer.from(prefix), manifest]),
-    publicKey,
-    Buffer.from(signatureHex, 'hex'),
-  );
-}
 
 const BASE = 'https://dl-dev.ci.computer/memory';
 
@@ -92,25 +51,6 @@ function seededKey(seedByte: number) {
   ]);
 
   return crypto.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
-}
-
-function pem(key: crypto.KeyObject) {
-  return key.export({ format: 'pem', type: 'pkcs8' }).toString();
-}
-
-function verify(manifest: Buffer, signatureHex: string, publicHex: string, prefix = PREFIX) {
-  const publicKey = crypto.createPublicKey({
-    key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(publicHex, 'hex')]),
-    format: 'der',
-    type: 'spki',
-  });
-
-  return crypto.verify(
-    null,
-    Buffer.concat([Buffer.from(prefix), manifest]),
-    publicKey,
-    Buffer.from(signatureHex, 'hex'),
-  );
 }
 
 const SERVER = {
@@ -385,12 +325,6 @@ describe('desktop-server-images.mjs', () => {
 });
 
 describe('sign-desktop-manifest.mjs on this Node', () => {
-  test('can make an SLH-DSA signature where CI requires it', () => {
-    if (process.env.CI_REQUIRE_SLH_DSA) {
-      assert.equal(slhDsa, true, `Node ${process.version} cannot make SLH-DSA signatures`);
-    }
-  });
-
   if (!slhDsa) {
     test('refuses to sign on a Node that cannot make SLH-DSA signatures', () => {
       writeFullRelease();
@@ -399,116 +333,6 @@ describe('sign-desktop-manifest.mjs on this Node', () => {
       assert.match(result.stderr, /Sign with Node 26 or newer/);
     });
   }
-});
-
-// Only where Node can make SLH-DSA signatures (see the top of this file).
-(slhDsa ? describe : () => {})('sign-desktop-manifest.mjs', () => {
-  /** A manifest, the two keys it is signed with, and an update_signature.rs that lists them. */
-  function setUp() {
-    writeFullRelease();
-    const manifest = buildOk();
-    const ed25519 = seededKey(1);
-    const slhDsaKey = slhDsaTestKey();
-    const keysFile = keysFileListing(publicKeyHex(ed25519), publicKeyHex(slhDsaKey));
-
-    return {
-      manifest,
-      ed25519,
-      slhDsaKey,
-      keysFile,
-      pems: { ed25519: pem(ed25519), slhDsa: pem(slhDsaKey) },
-    };
-  }
-
-  test('signs with both keys update_signature.rs lists, as the app verifies them', () => {
-    const { manifest, ed25519, slhDsaKey, keysFile, pems } = setUp();
-
-    const result = sign(manifest, 'production', keysFile, pems);
-
-    assert.equal(result.status, 0, result.stderr);
-    const bytes = fs.readFileSync(manifest);
-    const signature = fs.readFileSync(`${manifest}.sig`, 'utf8');
-    assert.match(signature, /^[0-9a-f]{128}\n$/);
-    assert.equal(verify(bytes, signature.trim(), publicKeyHex(ed25519)), true);
-    const slhDsaSignature = fs.readFileSync(`${manifest}.slh-dsa.sig`, 'utf8');
-    assert.match(slhDsaSignature, /^[0-9a-f]{15712}\n$/);
-    assert.equal(verifySlhDsa(bytes, slhDsaSignature.trim(), publicKeyHex(slhDsaKey)), true);
-    // Never a Companion Hub signature.
-    assert.equal(
-      verify(bytes, signature.trim(), publicKeyHex(ed25519), 'companion-hub desktop update manifest v1\n'),
-      false,
-    );
-    assert.equal(
-      verifySlhDsa(
-        bytes,
-        slhDsaSignature.trim(),
-        publicKeyHex(slhDsaKey),
-        'companion-hub desktop update manifest slh-dsa-sha2-128s v1\n',
-      ),
-      false,
-    );
-  });
-
-  test("refuses a key the environment's list lacks, for either signature, and writes neither file", () => {
-    const { manifest, keysFile, pems } = setUp();
-
-    // Another key, and the production keys used for dev.
-    for (const [environment, keys] of [
-      ['production', { ...pems, ed25519: pem(seededKey(2)) }],
-      ['production', { ...pems, slhDsa: pem(crypto.generateKeyPairSync('slh-dsa-sha2-128s').privateKey) }],
-      ['dev', pems],
-    ] as const) {
-      const result = sign(manifest, environment, keysFile, keys);
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /is not in/);
-    }
-
-    assert.equal(fs.existsSync(`${manifest}.sig`), false);
-    assert.equal(fs.existsSync(`${manifest}.slh-dsa.sig`), false);
-  });
-
-  test('refuses to run without both keys, or with a key of the wrong type, naming the secret', () => {
-    const { manifest, keysFile, pems } = setUp();
-
-    assert.match(
-      sign(manifest, 'production', keysFile, { slhDsa: pems.slhDsa }).stderr,
-      /MEMORY_DESKTOP_UPDATE_SIGNING_KEY secret is not set/,
-    );
-    assert.match(
-      sign(manifest, 'dev', keysFile, { slhDsa: pems.slhDsa }).stderr,
-      /MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV secret is not set/,
-    );
-    assert.match(
-      sign(manifest, 'production', keysFile, { ed25519: pems.ed25519 }).stderr,
-      /MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA secret is not set/,
-    );
-    const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const ec = sign(manifest, 'production', keysFile, { ...pems, ed25519: pem(privateKey) });
-    assert.equal(ec.status, 1);
-    assert.match(ec.stderr, /must be Ed25519/);
-    // The two keys each in the other's secret.
-    const swapped = sign(manifest, 'production', keysFile, { ed25519: pems.slhDsa, slhDsa: pems.ed25519 });
-    assert.equal(swapped.status, 1);
-    assert.match(swapped.stderr, /must be Ed25519/);
-    const mlDsa = sign(manifest, 'production', keysFile, {
-      ...pems,
-      slhDsa: pem(crypto.generateKeyPairSync('ml-dsa-65').privateKey),
-    });
-    assert.match(mlDsa.stderr, /must be SLH-DSA-SHA2-128s/);
-    assert.equal(fs.existsSync(`${manifest}.sig`), false);
-  });
-
-  test('makes the SLH-DSA signature the Rust tests check (update_signature.rs, matches_the_release_workflow_signer)', () => {
-    const key = slhDsaTestKey();
-    assert.equal(publicKeyHex(key), SLH_DSA_TEST_PUBLIC);
-    const manifest = Buffer.from(VECTOR_MANIFEST);
-    // SLH-DSA signing is randomized, so the vector is one signature this signer made, not the only one.
-    assert.equal(verifySlhDsa(manifest, signManifest(manifest, key), SLH_DSA_TEST_PUBLIC), true);
-    assert.equal(
-      verifySlhDsa(manifest, fs.readFileSync(SLH_DSA_VECTOR, 'utf8').trim(), SLH_DSA_TEST_PUBLIC),
-      true,
-    );
-  });
 });
 
 describe('sign-desktop-manifest.mjs key lists and the Ed25519 vector', () => {
