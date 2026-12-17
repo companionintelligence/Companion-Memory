@@ -427,6 +427,49 @@ export function flushOutbox(options: FlushOutboxOptions = {}): Promise<FlushOutb
   return run;
 }
 
+/**
+ * Rows per page when draining. A long trip out of reach leaves tens of thousands of fixes, and
+ * listing them in one response outlasts the sidecar timeout, which would leave them all unsent.
+ */
+export const DRAIN_PAGE_SIZE = 500;
+
+/** How often a running drain has the queue's counts read again. */
+export const DRAIN_PROGRESS_INTERVAL_MS = 2_000;
+
+/**
+ * Every pending row, oldest first, reading a page at a time as the caller gets through them.
+ * Moves on by `seq`, so a row that stays queued (failed, or another account's) is seen once.
+ */
+async function* pendingRows(firstPage: OutboxItem[]): AsyncGenerator<OutboxItem> {
+  let page = firstPage;
+  let after = 0;
+
+  for (;;) {
+    const seen = after;
+    // The sidecar already orders by `seq`; sorting again makes the FIFO guarantee local to
+    // this file rather than an assumption about a response we don't control. One that predates
+    // paging answers every call with the whole queue, hence the filter.
+    const rows = page.filter((row) => row.seq > seen).sort((a, b) => a.seq - b.seq);
+
+    yield* rows;
+
+    // Short, so it was the last page; or longer than asked for, so it was everything.
+    if (rows.length === 0 || page.length !== DRAIN_PAGE_SIZE) {
+      return;
+    }
+
+    after = rows[rows.length - 1].seq;
+
+    const next = await listOutbox('pending', { limit: DRAIN_PAGE_SIZE, after });
+
+    if (!next.ok) {
+      return;
+    }
+
+    page = next.value.items;
+  }
+}
+
 async function drain(options: FlushOutboxOptions): Promise<FlushOutboxSummary> {
   const { signal, recordTransientFailures = true } = options;
 
@@ -440,18 +483,16 @@ async function drain(options: FlushOutboxOptions): Promise<FlushOutboxSummary> {
   // stamped for the current one and go out in this drain. See outboxOwners.ts.
   await adoptEarlierOutboxRows(signal);
 
-  const listing = await listOutbox('pending');
+  const firstPage = await listOutbox('pending', { limit: DRAIN_PAGE_SIZE });
 
-  if (!listing.ok) {
-    return { ...EMPTY_SUMMARY, unavailable: listing.reason === 'unavailable' };
+  if (!firstPage.ok) {
+    return { ...EMPTY_SUMMARY, unavailable: firstPage.reason === 'unavailable' };
   }
 
-  // The sidecar already orders by `seq`; sorting again makes the FIFO guarantee local to
-  // this file rather than an assumption about a response we don't control.
-  const queue = [...listing.value.items].sort((a, b) => a.seq - b.seq);
   const summary: FlushOutboxSummary = { ...EMPTY_SUMMARY };
+  let lastNotifiedAt = Date.now();
 
-  for (const entry of queue) {
+  for await (const entry of pendingRows(firstPage.value.items)) {
     if (signal?.aborted) {
       summary.aborted = true;
       break;
@@ -479,6 +520,12 @@ async function drain(options: FlushOutboxOptions): Promise<FlushOutboxSummary> {
 
     if (outcome === 'sent') {
       summary.succeeded += 1;
+
+      // A long queue takes many minutes, and the count on screen should fall as it goes.
+      if (Date.now() - lastNotifiedAt >= DRAIN_PROGRESS_INTERVAL_MS) {
+        lastNotifiedAt = Date.now();
+        notifyQueueChanged();
+      }
     } else {
       summary.failed += 1;
     }
@@ -666,20 +713,22 @@ export async function drainOutboxBeforeSignOut(timeoutMs = SIGN_OUT_DRAIN_TIMEOU
  * then goes ahead as it would with an empty queue.
  */
 export async function countUnsentBeforeSignOut(): Promise<number> {
-  const listing = await listOutbox('all');
+  const listing = await listOutbox('all', { limit: 1 });
 
-  if (!listing.ok) {
-    return 0;
-  }
-
-  return listing.value.items.length;
+  return listing.ok ? listing.value.counts.total : 0;
 }
 
 /**
- * Called when rows leave the queue other than through a drain, so a mounted
- * {@link OutboxQueueProvider} re-reads its counts instead of showing the old ones.
+ * Called while a drain is sending rows, and when rows leave the queue other than through one,
+ * so a mounted {@link OutboxQueueProvider} re-reads its counts instead of showing the old ones.
  */
-const queueClearedListeners = new Set<() => void>();
+const queueChangedListeners = new Set<() => void>();
+
+function notifyQueueChanged(): void {
+  for (const listener of queueChangedListeners) {
+    listener();
+  }
+}
 
 /**
  * Sign-out, step three, after the key is dropped: delete every queued row and forget the
@@ -695,10 +744,7 @@ export async function clearOutboxAfterSignOut(): Promise<void> {
   resetIngestFinishState();
   await clearOutbox();
   forgetOutboxOwners();
-
-  for (const listener of queueClearedListeners) {
-    listener();
-  }
+  notifyQueueChanged();
 }
 
 /** Queue depth as the UI sees it. All zeros with `available: false` when there is no sidecar. */
@@ -711,6 +757,8 @@ export interface OutboxQueueState {
   needsAttention: number;
   total: number;
   capacity: OutboxCapacity | null;
+  /** Room for location fixes; null with no sidecar, or one that counts them with the rest. */
+  positionCapacity: OutboxCapacity | null;
   /** Re-read the counts (does not trigger a flush). */
   refresh: () => void;
 }
@@ -722,7 +770,21 @@ const EMPTY_QUEUE = {
   needsAttention: 0,
   total: 0,
   capacity: null,
+  positionCapacity: null,
 } satisfies Omit<OutboxQueueState, 'refresh'>;
+
+/** For a sidecar that predates `counts.pendingByKind`; that one also lists every row. */
+function countPendingByKind(items: readonly OutboxItem[]): Record<string, number> {
+  const byKind: Record<string, number> = {};
+
+  for (const item of items) {
+    if (item.status === 'pending') {
+      byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
+    }
+  }
+
+  return byKind;
+}
 
 /**
  * How often the queue provider re-drains while the mode is `"connected"`, the app is
@@ -760,20 +822,15 @@ function useOutboxQueueState(): OutboxQueueState {
     const id = requestIdRef.current + 1;
     requestIdRef.current = id;
 
-    void listOutbox('all').then((result) => {
+    // Counts only: one row is the fewest the sidecar will list.
+    void listOutbox('all', { limit: 1 }).then((result) => {
       if (id !== requestIdRef.current) {
         return;
       }
 
       if (result.ok) {
-        const { counts, capacity, items } = result.value;
-        const pendingByKind: Record<string, number> = {};
-
-        for (const item of items) {
-          if (item.status === 'pending') {
-            pendingByKind[item.kind] = (pendingByKind[item.kind] ?? 0) + 1;
-          }
-        }
+        const { counts, capacity, positionCapacity, items } = result.value;
+        const pendingByKind = counts.pendingByKind ?? countPendingByKind(items);
 
         setSnapshot({
           available: true,
@@ -782,6 +839,7 @@ function useOutboxQueueState(): OutboxQueueState {
           needsAttention: counts.needsAttention,
           total: counts.total,
           capacity,
+          positionCapacity: positionCapacity ?? null,
         });
 
         return;
@@ -801,10 +859,10 @@ function useOutboxQueueState(): OutboxQueueState {
   }, [refresh, mode]);
 
   useEffect(() => {
-    queueClearedListeners.add(refresh);
+    queueChangedListeners.add(refresh);
 
     return () => {
-      queueClearedListeners.delete(refresh);
+      queueChangedListeners.delete(refresh);
     };
   }, [refresh]);
 

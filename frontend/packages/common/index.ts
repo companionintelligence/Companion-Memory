@@ -271,6 +271,7 @@ export type {
   OutboxFailureReason,
   OutboxItem,
   OutboxListing,
+  OutboxPage,
   OutboxResult,
   OutboxStatus,
   OutboxStatusFilter,

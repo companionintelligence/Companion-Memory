@@ -203,6 +203,53 @@ class AndroidLocationPlatform(context: Context) : LocationPlatform {
         NotificationManagerCompat.from(app).cancel(NUDGE_NOTIFICATION_ID)
     }
 
+    override fun showQueueNotice(full: Boolean) {
+        val manager = NotificationManagerCompat.from(app)
+        if (!manager.areNotificationsEnabled()) {
+            Log.w(TAG, "notifications disabled; cannot say the location queue is ${if (full) "full" else "nearly full"}")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
+                NotificationChannel(QUEUE_CHANNEL_ID, "Locations waiting to upload", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    setShowBadge(false)
+                },
+            )
+        }
+        val launch = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
+        val tap = PendingIntent.getActivity(
+            app,
+            REQUEST_QUEUE_TAP,
+            launch,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val title = if (full) "New locations aren't being saved" else "Almost out of room for locations"
+        val text = if (full) {
+            "This phone is full of locations that haven't uploaded. Open Companion where it can reach your Memory to send them."
+        } else {
+            "Many locations are waiting on this phone. Open Companion where it can reach your Memory to send them."
+        }
+        val notification = NotificationCompat.Builder(app, QUEUE_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setSmallIcon(NotificationIcons.small(app))
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+        try {
+            manager.notify(QUEUE_NOTIFICATION_ID, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "could not post the queue notice: ${e.message}")
+        }
+    }
+
+    override fun clearQueueNotice() {
+        NotificationManagerCompat.from(app).cancel(QUEUE_NOTIFICATION_ID)
+    }
+
     override fun nowMs(): Long = System.currentTimeMillis()
 
     override fun requestUpload(soon: Boolean) {
@@ -231,5 +278,8 @@ class AndroidLocationPlatform(context: Context) : LocationPlatform {
         const val NUDGE_CHANNEL_ID = "ci_location_resume"
         const val NUDGE_NOTIFICATION_ID = 41_002
         const val REQUEST_NUDGE_TAP = 4103
+        const val QUEUE_CHANNEL_ID = "ci_location_queue"
+        const val QUEUE_NOTIFICATION_ID = 41_003
+        const val REQUEST_QUEUE_TAP = 4104
     }
 }

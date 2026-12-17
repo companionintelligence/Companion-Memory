@@ -114,7 +114,7 @@ All routes require `Authorization: Bearer <token>` except the `OPTIONS` prefligh
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/outbox` | Enqueue one item. `201`, or `507` when full. |
-| `GET` | `/api/outbox` | List items oldest-first. Optional `?status=pending\|needs_attention\|all` (default `all`). |
+| `GET` | `/api/outbox` | List items oldest-first. Optional `?status=pending\|needs_attention\|all` (default `all`), `limit` and `after` (a `seq`) to page. |
 | `DELETE` | `/api/outbox` | Remove every item. Sign-out only. `200 {"deleted": n}`. |
 | `POST` | `/api/outbox/owner` | Re-stamp the rows of earlier owner stamps to the current one. `200 {"updated": n}`. |
 | `GET` | `/api/outbox/{id}` | One item **including** `payload`. `404` if unknown. |
@@ -163,8 +163,9 @@ All routes require `Authorization: Bearer <token>` except the `OPTIONS` prefligh
     { "id": "…", "kind": "note", "capturedAt": "…", "seq": 1,
       "status": "pending", "attempts": 0, "lastError": null, "owner": "…" }
   ],
-  "counts":   { "pending": 1, "needsAttention": 0, "total": 1 },
-  "capacity": { "max": 5000, "used": 1, "warnAt": 4000 }
+  "counts":   { "pending": 1, "needsAttention": 0, "total": 1, "pendingByKind": { "note": 1 } },
+  "capacity": { "max": 5000, "used": 1, "warnAt": 4000 },            // everything but fixes
+  "positionCapacity": { "max": 100000, "used": 0, "warnAt": 80000 }  // kind "positions"
 }
 ```
 
@@ -172,6 +173,8 @@ All routes require `Authorization: Bearer <token>` except the `OPTIONS` prefligh
   wall clock -- device clocks move backwards (NTP correction, manual change) and replay
   order must not. `seq` is also never reused after a delete (SQLite `AUTOINCREMENT`),
   so a new item can't sort ahead of one already queued.
+- **Page through a long queue** with `limit` and `after`, the last `seq` seen. `counts` and
+  both capacities always cover the whole queue, so `?limit=1` is a cheap queue-depth read.
 - **List responses deliberately omit `payload`** -- payloads can be large (media, long
   notes) and a queue-depth poll shouldn't stream them. Use `GET /api/outbox/{id}` for the
   full item.
@@ -225,10 +228,14 @@ These are the point of the feature, not incidental:
 - **The write is committed before the response is returned** -- never buffered in memory
   and flushed later. A force-quit or reboot immediately after the `201` cannot lose the
   item. (iOS additionally sets `PRAGMA synchronous = FULL`.)
-- **Capacity: hard cap of 5000 items, `warnAt` at 80% (4000).** At the cap, enqueue returns
+- **Capacity: hard caps of 100,000 location fixes and 5,000 of everything else, `warnAt` at
+  80% of each.** A moving phone queues a fix about every 150 m, so when fixes shared the 5,000
+  a trip out of reach of Memory filled it after some 750 km and the rest was refused. The web
+  app shows a banner from `warnAt` on, and Android also posts a notification, because the
+  recorder runs with the app closed. At the cap, enqueue returns
   `507` and the caller must surface it. The queue **never** silently drops or evicts user
   data to make room -- an older capture is also something nobody agreed to lose. Callers
-  see pressure coming via the `capacity` block on `GET /api/outbox` before hitting the wall.
+  see pressure coming via the capacity blocks on `GET /api/outbox` before hitting the wall.
 - **`MAX_ATTEMPTS = 5`** failed attempts before an item lands in `needs_attention`.
 - **Nothing is ever discarded silently.** Every terminal state is either an explicit
   `DELETE` (successful flush or deliberate user discard) or a visible `needs_attention`

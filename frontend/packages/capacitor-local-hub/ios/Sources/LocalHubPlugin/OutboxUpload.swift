@@ -41,7 +41,7 @@ enum OutboxOwnerStamp {
 
 /// The outbox as the uploader needs it; `OutboxStore` conforms (OutboxBackgroundUpload.swift).
 protocol UploadOutbox: AnyObject {
-    func list(status: String?) throws -> [OutboxItem]
+    func list(status: String?, limit: Int?, afterSeq: Int64) throws -> [OutboxItem]
     func item(id: String) throws -> OutboxItem?
     func delete(id: String) throws -> Bool
     func recordFailedAttempt(id: String, error: String, permanent: Bool) throws -> OutboxItem?
@@ -86,7 +86,7 @@ final class OutboxUploader {
     static let finishStages = ["reverse_position", "estimate_locations"]
     /// `RETRYABLE_CLIENT_STATUSES` in `outboxFlush.ts`; 409 added for a finish already running.
     private static let retryableClientStatuses: Set<Int> = [401, 403, 408, 409, 425, 429]
-    private static let maxPasses = 20
+    private static let pageSize = 500
 
     private let outbox: UploadOutbox
     private let transport: UploadTransport
@@ -114,16 +114,16 @@ final class OutboxUploader {
         let stamp = OutboxOwnerStamp.of(origin: base, apiKey: apiKey)
         var sent = 0
 
-        // Re-listed until a pass finds nothing: the tracker can queue fixes while this runs. Each
-        // pass removes or parks every row it saw, so the loop ends; the cap is a backstop.
-        for _ in 0..<Self.maxPasses {
-            let batch = try outbox.list(status: "pending")
-                .filter { $0.kind == kind && $0.owner == stamp }
-                .sorted { $0.seq < $1.seq }
-            if batch.isEmpty {
+        // A page at a time, oldest first, until a page comes back empty. New fixes get a higher
+        // seq, so ones the tracker queues while this runs are picked up by a later page.
+        var after: Int64 = 0
+        while true {
+            let page = try outbox.list(status: "pending", limit: Self.pageSize, afterSeq: after)
+            guard let last = page.last else {
                 break
             }
-            for row in batch {
+            after = last.seq
+            for row in page where row.kind == kind && row.owner == stamp {
                 guard let payload = try outbox.item(id: row.id)?.payload else { continue }
                 let response = await transport.postJSON(url: base + Self.positionsPath, apiKey: apiKey, body: payload)
                 if response.ok {

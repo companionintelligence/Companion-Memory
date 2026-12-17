@@ -14,6 +14,7 @@ import { setApiBaseUrl } from '@ci/common/src/utils/apiBase';
 // vitest hoists every `vi.mock` above the imports, so the mocks below are in
 // place before this module loads.
 import {
+  DRAIN_PROGRESS_INTERVAL_MS,
   OUTBOX_REDRAIN_INTERVAL_MS,
   OutboxQueueProvider,
   useOutboxQueue,
@@ -166,6 +167,34 @@ describe('outbox re-drain tick', () => {
 
     expect(h.items.size).toBe(0);
     expect(screen.getByTestId('pending')).toHaveTextContent('0');
+  });
+
+  it('counts the queue down while a drain is still running', async () => {
+    h.items.set('c', { id: 'c', seq: 3, kind: 'positions', status: 'pending', attempts: 0, owner: null });
+    // Each send takes a full progress interval, as a long queue over a slow tunnel does.
+    h.fetchJson.mockImplementation(async (path: string) => {
+      if (path.includes('/positions')) {
+        await new Promise((resolve) => setTimeout(resolve, DRAIN_PROGRESS_INTERVAL_MS));
+      }
+
+      return {};
+    });
+
+    render(
+      <OutboxQueueProvider args={[]}>
+        <Pending />
+      </OutboxQueueProvider>,
+    );
+    await settle();
+    expect(screen.getByTestId('pending')).toHaveTextContent('3');
+
+    for (const left of ['2', '1', '0']) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(DRAIN_PROGRESS_INTERVAL_MS);
+      });
+      await settle();
+      expect(screen.getByTestId('pending')).toHaveTextContent(left);
+    }
   });
 
   it('does not tick once nothing is pending', async () => {

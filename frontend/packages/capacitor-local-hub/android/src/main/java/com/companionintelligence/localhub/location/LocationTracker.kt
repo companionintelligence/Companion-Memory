@@ -58,6 +58,14 @@ interface LocationPlatform {
      */
     fun showGrantLapsedNudge(config: LocationTrackingConfig)
     fun clearNudge()
+
+    /**
+     * Tell the person the phone is running out of room for fixes it cannot upload ([full]
+     * false), or has run out and is refusing new ones ([full] true). The app is usually closed
+     * when this happens, so a notice inside it would be seen only once the trip is over.
+     */
+    fun showQueueNotice(full: Boolean)
+    fun clearQueueNotice()
     fun nowMs(): Long
 
     /**
@@ -92,6 +100,11 @@ data class TrackingState(
     val movementAnchor: GateSample? = null,
     /** When the stationary-detect sensor last fired with no movement since; null once the phone moves. */
     val stationaryNotedAtMs: Long? = null,
+    /**
+     * The worst queue notice already shown ([LocationTracker.QUEUE_OK], `_NEARLY_FULL` or
+     * `_FULL`), so each is posted once and not again with every fix.
+     */
+    val queueNotice: Int = LocationTracker.QUEUE_OK,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("config", config.toJson())
@@ -101,6 +114,7 @@ data class TrackingState(
         .put("lastMovementAtMs", lastMovementAtMs)
         .put("movementAnchor", movementAnchor?.let(::sampleJson) ?: JSONObject.NULL)
         .put("stationaryNotedAtMs", stationaryNotedAtMs ?: JSONObject.NULL)
+        .put("queueNotice", queueNotice)
 
     companion object {
         /**
@@ -118,6 +132,7 @@ data class TrackingState(
                 lastMovementAtMs = json.optLong("lastMovementAtMs", 0L),
                 movementAnchor = json.optJSONObject("movementAnchor")?.let(::sampleFromJson),
                 stationaryNotedAtMs = if (json.isNull("stationaryNotedAtMs")) null else json.optLong("stationaryNotedAtMs"),
+                queueNotice = json.optInt("queueNotice", LocationTracker.QUEUE_OK),
             )
         }
 
@@ -240,6 +255,7 @@ class LocationTracker(
             lastAccepted = previous?.lastAccepted,
             lastSeen = previous?.lastSeen,
             lastMovementAtMs = platform.nowMs(),
+            queueNotice = previous?.queueNotice ?: QUEUE_OK,
         )
         persist(next)
         platform.clearNudge()
@@ -436,16 +452,32 @@ class LocationTracker(
         }
         return when (outcome) {
             is EnqueueOutcome.Created, is EnqueueOutcome.Duplicate -> {
-                persist(next.copy(lastAccepted = seen))
+                val queueNotice = if (outcome is EnqueueOutcome.Created) {
+                    noticeQueue(next.queueNotice, if (outcome.nearlyFull) QUEUE_NEARLY_FULL else QUEUE_OK)
+                } else {
+                    next.queueNotice
+                }
+                persist(next.copy(lastAccepted = seen, queueNotice = queueNotice))
                 platform.requestUpload(soon = false)
                 listener?.invoke(PositionRecordJson.eventBody(fix))
                 FixOutcome.Queued(record.getString("source_id"))
             }
             EnqueueOutcome.AtCapacity -> {
-                persist(next)
+                persist(next.copy(queueNotice = noticeQueue(next.queueNotice, QUEUE_FULL)))
                 FixOutcome.Failed("outbox at capacity")
             }
         }
+    }
+
+    /**
+     * Posts a queue notice when things got worse than [shown], takes it down once there is
+     * plenty of room again, and returns what now stands. A queue hovering at its cap keeps
+     * the one notice instead of alternating between the two.
+     */
+    private fun noticeQueue(shown: Int, level: Int): Int = when {
+        level > shown -> level.also { platform.showQueueNotice(full = level == QUEUE_FULL) }
+        level == QUEUE_OK && shown != QUEUE_OK -> level.also { platform.clearQueueNotice() }
+        else -> shown
     }
 
     sealed class FixOutcome {
@@ -553,5 +585,10 @@ class LocationTracker(
         const val STILL_TIMEOUT_MS = 5L * 60L * 1000L
         /** The clock once the stationary-detect sensor has confirmed the phone is physically at rest. */
         const val STILL_CONFIRMED_TIMEOUT_MS = 3L * 60L * 1000L
+
+        /** [TrackingState.queueNotice] levels, worst last. */
+        const val QUEUE_OK = 0
+        const val QUEUE_NEARLY_FULL = 1
+        const val QUEUE_FULL = 2
     }
 }

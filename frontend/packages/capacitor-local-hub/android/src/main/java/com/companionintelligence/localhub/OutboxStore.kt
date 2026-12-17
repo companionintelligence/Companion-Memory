@@ -3,6 +3,7 @@ package com.companionintelligence.localhub
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import com.companionintelligence.localhub.location.PositionRecordJson
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -52,7 +53,15 @@ data class OutboxItem(
 )
 
 /** Aggregate counts backing the `counts` block of `GET /api/outbox`. */
-data class OutboxCounts(val pending: Int, val needsAttention: Int, val total: Int)
+data class OutboxCounts(
+    val pending: Int,
+    val needsAttention: Int,
+    val total: Int,
+    /** Location fixes held, whatever their status; they have a cap of their own. */
+    val positions: Int = 0,
+    /** The pending rows by `kind`, so a queue-depth read needs none of the rows themselves. */
+    val pendingByKind: Map<String, Int> = emptyMap(),
+)
 
 /**
  * Result of an enqueue attempt. [Duplicate] is what makes the enqueue endpoint idempotent:
@@ -60,11 +69,16 @@ data class OutboxCounts(val pending: Int, val needsAttention: Int, val total: In
  * rather than a second copy of the user's capture.
  */
 sealed class EnqueueOutcome {
-    data class Created(val item: OutboxItem) : EnqueueOutcome()
+    /** [nearlyFull]: the item's share of the queue has reached its warning mark. */
+    data class Created(val item: OutboxItem, val nearlyFull: Boolean = false) : EnqueueOutcome()
 
     data class Duplicate(val item: OutboxItem) : EnqueueOutcome()
 
-    /** The queue is at [OutboxStore.MAX_ITEMS]; the caller must surface this, never drop the capture. */
+    /**
+     * The item's share of the queue is full ([OutboxStore.MAX_POSITIONS] for location fixes,
+     * [OutboxStore.MAX_ITEMS] for everything else); the caller must surface this, never drop
+     * the capture silently.
+     */
     object AtCapacity : EnqueueOutcome()
 }
 
@@ -81,11 +95,17 @@ sealed class EnqueueOutcome {
  * only `LocalHubPlugin` calls it, on the concrete type.
  */
 interface OutboxQueue {
-    /** Hard cap on stored items; echoed to callers so a full queue is a reported condition. */
+    /** Hard cap on stored items other than location fixes; echoed so a full queue is a reported condition. */
     val maxItems: Int
 
     /** The depth at which callers should start warning; echoed alongside [maxItems]. */
     val warnAt: Int
+
+    /** Hard cap on stored location fixes, counted apart from everything else. */
+    val maxPositions: Int
+
+    /** The depth at which callers should start warning about fixes; echoed alongside [maxPositions]. */
+    val warnPositionsAt: Int
 
     fun enqueue(
         kind: String,
@@ -95,7 +115,11 @@ interface OutboxQueue {
         owner: String? = null,
     ): EnqueueOutcome
 
-    fun list(statusFilter: String?): List<OutboxItem>
+    /**
+     * Oldest-first. [afterSeq] and [limit] page through a queue that can hold
+     * [OutboxStore.MAX_POSITIONS] rows: pass the last `seq` seen to get the next page.
+     */
+    fun list(statusFilter: String?, limit: Int? = null, afterSeq: Long = 0): List<OutboxItem>
 
     fun get(id: String): OutboxItem?
 
@@ -135,9 +159,10 @@ interface OutboxQueue {
  *   *lower* than one already issued and silently jump the queue. Ordering never consults
  *   the wall clock -- `capturedAt` is client time and can move backwards (NTP correction,
  *   manual clock change) without disturbing replay order.
- * - Capacity is a hard cap ([MAX_ITEMS]) that rejects, never evicts. Callers watch
- *   [WARN_AT] (80%) via the `capacity` block on the list endpoint so a full queue is a
- *   visible condition rather than a surprise.
+ * - Capacity is a hard cap that rejects, never evicts. Location fixes have a cap of their own
+ *   ([MAX_POSITIONS]): a long trip records thousands, and they must neither run out of room
+ *   early nor take the room a note needs. Everything else shares [MAX_ITEMS]. Callers watch
+ *   the 80% marks via the capacity blocks on the list endpoint.
  *
  * ### Encryption at rest
  *
@@ -189,6 +214,8 @@ class OutboxStore(
      */
     private val legacyPlaintextDatabaseName: String? = LEGACY_PLAINTEXT_DATABASE_NAME,
     keyProvider: OutboxDatabaseKey = OutboxDatabaseKey(CompanionSecureStore.outboxKeys(context)),
+    /** Hard cap on location fixes; overridable for the same reason as [maxItems]. */
+    override val maxPositions: Int = MAX_POSITIONS,
 ) : SQLiteOpenHelper(
     context.applicationContext,
     databaseName,
@@ -211,6 +238,9 @@ class OutboxStore(
 
     /** 80% of [maxItems]; reported to callers so queue pressure is visible before the wall. */
     override val warnAt: Int = maxItems * 8 / 10
+
+    /** 80% of [maxPositions]. */
+    override val warnPositionsAt: Int = maxPositions * 8 / 10
 
     private val appContext = context.applicationContext
     private val legacyDatabaseFile: File? =
@@ -252,6 +282,15 @@ class OutboxStore(
         // The flusher's hot query is "oldest pending item(s) first"; this index serves both
         // that and the status-filtered list without a sort step.
         db.execSQL("CREATE INDEX ${TABLE_NAME}_status_seq ON $TABLE_NAME ($COLUMN_STATUS, $COLUMN_SEQ)")
+        createKindIndex(db)
+    }
+
+    /**
+     * Covers the per-kind counts. Every enqueue takes one, every few seconds while the phone
+     * moves, and without the index each would read and decrypt the whole table.
+     */
+    private fun createKindIndex(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS ${TABLE_NAME}_kind_status ON $TABLE_NAME ($COLUMN_KIND, $COLUMN_STATUS)")
     }
 
     /**
@@ -261,7 +300,8 @@ class OutboxStore(
      * step, because the plain driver cannot open a SQLCipher file at all and vice versa.
      *
      * v2 adds [COLUMN_OWNER]. Existing rows keep `NULL` there, which the flusher reads as
-     * "queued before stamping existed". Anything else still refuses to run: this table holds
+     * "queued before stamping existed". v3 adds the index behind the per-kind counts
+     * ([createKindIndex]) and touches no row. Anything else still refuses to run: this table holds
      * user captures that have not reached the server yet, so a destructive upgrade would be
      * exactly the silent data loss the whole design exists to prevent. Future versions MUST
      * migrate rather than drop.
@@ -272,6 +312,10 @@ class OutboxStore(
             db.execSQL("ALTER TABLE $TABLE_NAME ADD COLUMN $COLUMN_OWNER TEXT")
             version = 2
         }
+        if (version == 2 && newVersion >= 3) {
+            createKindIndex(db)
+            version = 3
+        }
         if (version != newVersion) {
             throw IllegalStateException("No outbox migration path from $oldVersion to $newVersion")
         }
@@ -279,7 +323,7 @@ class OutboxStore(
 
     /**
      * Commits one item and returns it, or reports [EnqueueOutcome.Duplicate] for a replayed
-     * [idempotencyKey] / [EnqueueOutcome.AtCapacity] when the queue is full.
+     * [idempotencyKey] / [EnqueueOutcome.AtCapacity] when the kind's share is full.
      *
      * [capturedAt] is stored verbatim: it is the *client's* capture time and must never be
      * replaced with server/device-receive time, or the timeline the user sees would shift
@@ -301,7 +345,10 @@ class OutboxStore(
                 return EnqueueOutcome.Duplicate(existing)
             }
 
-            if (countWhere(db, null) >= maxItems) {
+            val isPosition = kind == PositionRecordJson.OUTBOX_KIND
+            val positions = countPositions(db)
+            val held = if (isPosition) positions else countWhere(db, null) - positions
+            if (held >= (if (isPosition) maxPositions else maxItems)) {
                 db.setTransactionSuccessful()
                 return EnqueueOutcome.AtCapacity
             }
@@ -322,7 +369,10 @@ class OutboxStore(
                 ?: throw IllegalStateException("Outbox row $seq vanished immediately after insert")
 
             db.setTransactionSuccessful()
-            return EnqueueOutcome.Created(created)
+            return EnqueueOutcome.Created(
+                created,
+                nearlyFull = held + 1 >= (if (isPosition) warnPositionsAt else warnAt),
+            )
         } finally {
             // endTransaction() is what fsyncs the commit -- it runs before the HTTP response
             // is written, which is the durability guarantee the contract advertises.
@@ -331,16 +381,19 @@ class OutboxStore(
     }
 
     /** Oldest-first (FIFO) list. [statusFilter] of `null` means every status. Payloads omitted. */
-    override fun list(statusFilter: String?): List<OutboxItem> {
+    override fun list(statusFilter: String?, limit: Int?, afterSeq: Long): List<OutboxItem> {
         val db = database()
+        // afterSeq is a Long, so it is safe to inline; bound arguments are strings here.
+        val selection = "$COLUMN_SEQ > $afterSeq" + if (statusFilter != null) " AND $COLUMN_STATUS = ?" else ""
         val cursor = db.query(
             TABLE_NAME,
             LIST_COLUMNS,
-            statusFilter?.let { "$COLUMN_STATUS = ?" },
+            selection,
             statusFilter?.let { arrayOf(it) },
             null,
             null,
             "$COLUMN_SEQ ASC",
+            limit?.toString(),
         )
         return cursor.use {
             buildList {
@@ -443,7 +496,13 @@ class OutboxStore(
         val pending = countWhere(db, STATUS_PENDING)
         val needsAttention = countWhere(db, STATUS_NEEDS_ATTENTION)
         // Counted rather than summed so a row in some future status can't make total lie.
-        return OutboxCounts(pending = pending, needsAttention = needsAttention, total = countWhere(db, null))
+        return OutboxCounts(
+            pending = pending,
+            needsAttention = needsAttention,
+            total = countWhere(db, null),
+            positions = countPositions(db),
+            pendingByKind = countPendingByKind(db),
+        )
     }
 
     // ------------------------------------------------------------------ plaintext -> encrypted
@@ -577,6 +636,34 @@ class OutboxStore(
         }
     }
 
+    /** Location fixes held, whatever their status. */
+    private fun countPositions(db: SQLiteDatabase): Int =
+        db.compileStatement("SELECT COUNT(*) FROM $TABLE_NAME WHERE $COLUMN_KIND = ?").use {
+            it.bindString(1, PositionRecordJson.OUTBOX_KIND)
+            it.simpleQueryForLong().toInt()
+        }
+
+    private fun countPendingByKind(db: SQLiteDatabase): Map<String, Int> {
+        val cursor = db.query(
+            TABLE_NAME,
+            arrayOf(COLUMN_KIND, "COUNT(*)"),
+            // The unary + keeps SQLite off the (status, seq) index, which would fetch every row
+            // for its kind; the (kind, status) one answers this without touching the table.
+            "+$COLUMN_STATUS = ?",
+            arrayOf(STATUS_PENDING),
+            COLUMN_KIND,
+            null,
+            null,
+        )
+        return cursor.use {
+            buildMap {
+                while (it.moveToNext()) {
+                    put(it.getString(0), it.getInt(1))
+                }
+            }
+        }
+    }
+
     private fun queryOne(
         db: SQLiteDatabase,
         selection: String,
@@ -623,7 +710,7 @@ class OutboxStore(
          */
         const val LEGACY_PLAINTEXT_DATABASE_NAME = "ci_local_hub_outbox.db"
 
-        private const val DATABASE_VERSION = 2
+        private const val DATABASE_VERSION = 3
 
         const val TABLE_NAME = "outbox"
 
@@ -645,11 +732,18 @@ class OutboxStore(
         const val MAX_ATTEMPTS = 5
 
         /**
-         * Production hard cap. Enqueue returns HTTP 507 at this many rows -- it never evicts
+         * Production hard cap on everything but location fixes. Enqueue returns HTTP 507 at this many rows -- it never evicts
          * an older capture to make room, because the older capture is also user data nobody
          * agreed to lose.
          */
         const val MAX_ITEMS = 5000
+
+        /**
+         * Production hard cap on location fixes. A moving phone queues one about every 150 m,
+         * so the 5,000 they used to share with everything else filled after roughly 750 km out
+         * of reach of Memory, and the rest of the trip was refused. This covers some 15,000 km.
+         */
+        const val MAX_POSITIONS = 100_000
 
         private val LIST_COLUMNS = arrayOf(
             COLUMN_SEQ,

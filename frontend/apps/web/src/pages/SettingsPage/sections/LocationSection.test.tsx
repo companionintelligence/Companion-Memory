@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   fetchJson: vi.fn(),
   openNativeLocationSettings: vi.fn(),
   pendingByKind: {} as Record<string, number>,
+  refreshQueue: vi.fn(),
   getBackgroundUpload: vi.fn(),
   setBackgroundUpload: vi.fn(),
 }));
@@ -33,7 +34,7 @@ vi.mock('@ci/common', async (importOriginal) => ({
   isIosPlatform: h.isIosPlatform,
   isAndroidPlatform: h.isAndroidPlatform,
   openNativeLocationSettings: h.openNativeLocationSettings,
-  useOutboxQueue: () => ({ pendingByKind: h.pendingByKind }),
+  useOutboxQueue: () => ({ pendingByKind: h.pendingByKind, refresh: h.refreshQueue }),
   getBackgroundUpload: h.getBackgroundUpload,
   setBackgroundUpload: h.setBackgroundUpload,
 }));
@@ -184,6 +185,16 @@ describe('LocationSection', () => {
 
     await waitFor(() => expect(fact('From your devices')).toBe('1'));
     expect(fact('Waiting to upload from this device')).toBe('80');
+  });
+
+  it('reads the waiting count again from Refresh stats, not only the uploaded one', async () => {
+    h.refreshQueue.mockClear();
+    render(<LocationSection />);
+    await waitFor(() => expect(h.fetchJson).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh stats' }));
+
+    expect(h.refreshQueue).toHaveBeenCalledTimes(1);
   });
 
   it('says nothing about waiting fixes when none are queued', async () => {

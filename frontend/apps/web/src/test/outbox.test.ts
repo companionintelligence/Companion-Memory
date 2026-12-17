@@ -13,6 +13,7 @@ import {
   type OutboxItem,
 } from '@ci/common/src/utils/outbox';
 import {
+  DRAIN_PAGE_SIZE,
   clearOutboxAfterSignOut,
   countUnsentBeforeSignOut,
   drainOutboxBeforeSignOut,
@@ -121,7 +122,10 @@ function item(overrides: Partial<OutboxItem> & Pick<OutboxItem, 'id' | 'seq'>): 
  * behaviors the contract cares about: FIFO by `seq`, idempotent enqueue, MAX_ATTEMPTS
  * escalation to `needs_attention`, and rows only ever leaving on an explicit delete.
  */
-function fakeSidecar(seed: OutboxItem[] = [], options: { max?: number; reassign?: boolean } = {}) {
+function fakeSidecar(
+  seed: OutboxItem[] = [],
+  options: { max?: number; reassign?: boolean; paging?: boolean } = {},
+) {
   const max = options.max ?? 5000;
   const store = new Map(seed.map((entry) => [entry.id, { ...entry }]));
   const byKey = new Map<string, string>();
@@ -139,18 +143,25 @@ function fakeSidecar(seed: OutboxItem[] = [], options: { max?: number; reassign?
     const verb = segments[3];
 
     if (call.method === 'GET' && !id) {
-      const status = new URLSearchParams(query ?? '').get('status');
+      const params = new URLSearchParams(query ?? '');
+      const status = params.get('status');
       const all = listOf('all');
+      const paging = options.paging !== false;
+      const after = paging ? Number(params.get('after') ?? 0) : 0;
+      const limit = paging ? Number(params.get('limit') ?? Infinity) : Infinity;
 
       return jsonResponse(200, {
         // List responses deliberately omit payloads, exactly as the sidecar does.
-        items: listOf(status).map((entry) => {
-          const summary = { ...entry };
+        items: listOf(status)
+          .filter((entry) => entry.seq > after)
+          .slice(0, limit)
+          .map((entry) => {
+            const summary = { ...entry };
 
-          delete summary.payload;
+            delete summary.payload;
 
-          return summary;
-        }),
+            return summary;
+          }),
         counts: {
           pending: all.filter((entry) => entry.status === 'pending').length,
           needsAttention: all.filter((entry) => entry.status === 'needs_attention').length,
@@ -663,6 +674,27 @@ describe('flushOutbox — draining', () => {
     expect(store.size).toBe(0);
   });
 
+  it.each([
+    ['reads a queue longer than one page', true, DRAIN_PAGE_SIZE + 1],
+    ['sends each row once from a phone app that predates paging', false, DRAIN_PAGE_SIZE],
+    ['and from one holding more than a page', false, DRAIN_PAGE_SIZE + 1],
+  ])('%s, past rows that stay queued', async (_name, paging, mine) => {
+    setNativeWindow();
+    // Another account's rows fill the front of the queue and never leave it.
+    const theirs = paging ? DRAIN_PAGE_SIZE : 0;
+    const seed = Array.from({ length: theirs + mine }, (_, index) =>
+      item({ id: `r${index}`, seq: index + 1, owner: index < theirs ? 'someone else' : null }),
+    );
+    const { handler, store } = fakeSidecar(seed, { paging });
+    const calls = installFetch(route(handler, applianceAccepts));
+
+    const summary = await flushOutbox();
+
+    expect(summary).toMatchObject({ succeeded: mine, skipped: theirs, failed: 0 });
+    expect(store.size).toBe(theirs);
+    expect(calls.filter((call) => call.url === '/api/position')).toHaveLength(mine);
+  });
+
   it('serializes: a second call joins the drain in flight instead of double-flushing', async () => {
     setNativeWindow();
     const { handler } = fakeSidecar([item({ id: 'a', seq: 1 }), item({ id: 'b', seq: 2 })]);
@@ -674,7 +706,7 @@ describe('flushOutbox — draining', () => {
     expect(first.attempted).toBe(2);
 
     // One drain means exactly one list request and one onward POST per item.
-    expect(calls.filter((call) => call.path === '/api/outbox?status=pending')).toHaveLength(1);
+    expect(calls.filter((call) => call.path.startsWith('/api/outbox?status=pending'))).toHaveLength(1);
     expect(calls.filter((call) => call.url === '/api/position')).toHaveLength(2);
   });
 
@@ -785,7 +817,7 @@ describe('flushOutbox — draining', () => {
     const first = await flushOutbox();
 
     expect(await joined!).toBe(first);
-    expect(calls.filter((call) => call.path === '/api/outbox?status=pending')).toHaveLength(1);
+    expect(calls.filter((call) => call.path.startsWith('/api/outbox?status=pending'))).toHaveLength(1);
   });
 
   it('reports unavailable on web without attempting anything', async () => {

@@ -126,9 +126,9 @@ export function LocationSection() {
 
   // Fixes recorded while the app was closed wait in this device's outbox until the app can
   // reach the appliance, so the stats above lag a trip until that upload lands. Show the
-  // waiting count beside them, and recount once it drops: the queue refreshes after each
-  // drain, so a drop means positions just arrived.
-  const { pendingByKind } = useOutboxQueue();
+  // waiting count beside them, and recount as it drops: the queue refreshes while a drain
+  // runs and after it, so a drop means positions just arrived.
+  const { pendingByKind, refresh: refreshQueue } = useOutboxQueue();
   const waitingCount = pendingByKind[POSITION_OUTBOX_KIND] ?? 0;
   const previousWaitingRef = useRef(waitingCount);
 
@@ -263,7 +263,14 @@ export function LocationSection() {
       <SettingsGroup
         title="Recorded positions"
         actions={
-          <Button variant="ghost" size="sm" onClick={() => void refreshStats()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              refreshQueue();
+              void refreshStats();
+            }}
+          >
             <RefreshCw aria-hidden="true" />
             Refresh stats
           </Button>

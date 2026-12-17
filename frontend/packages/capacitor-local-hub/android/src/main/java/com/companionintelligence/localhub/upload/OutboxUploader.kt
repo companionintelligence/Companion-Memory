@@ -47,6 +47,8 @@ class OutboxUploader(
     private val outbox: OutboxQueue,
     private val transport: UploadTransport,
     private val finishDebt: IngestFinishDebt,
+    /** True once Android has ended the job: a long queue outlasts one job, and the next carries on. */
+    private val isStopped: () -> Boolean = { false },
 ) {
     sealed class Outcome {
         /** Everything sendable went out (possibly nothing), and no processing is owed. */
@@ -60,16 +62,19 @@ class OutboxUploader(
         val stamp = OutboxOwnerStamp.of(base, apiKey)
         var sent = 0
 
-        // Re-listed until a pass finds nothing: the tracker can queue fixes while this runs.
-        // Each pass either removes rows or parks them, so the loop ends; the cap is a backstop.
-        for (pass in 0 until MAX_PASSES) {
-            val batch = outbox.list(STATUS_PENDING)
-                .filter { it.kind == PositionRecordJson.OUTBOX_KIND && it.owner == stamp }
-                .sortedBy { it.seq }
-            if (batch.isEmpty()) {
-                break
-            }
-            for (row in batch) {
+        // A page at a time, oldest first, until a page comes back empty. New fixes get a higher
+        // seq, so ones the tracker queues while this runs are picked up by a later page.
+        var after = 0L
+        while (true) {
+            val page = outbox.list(STATUS_PENDING, PAGE_SIZE, after)
+            after = page.lastOrNull()?.seq ?: break
+            for (row in page) {
+                if (row.kind != PositionRecordJson.OUTBOX_KIND || row.owner != stamp) {
+                    continue
+                }
+                if (isStopped()) {
+                    return Outcome.RetryLater(sent, "the job was stopped")
+                }
                 val payload = outbox.get(row.id)?.payload ?: continue
                 val response = transport.postJson("$base$POSITIONS_PATH", apiKey, payload)
                 when {
@@ -108,7 +113,7 @@ class OutboxUploader(
         val FINISH_STAGES = listOf("reverse_position", "estimate_locations")
 
         private const val STATUS_PENDING = "pending"
-        private const val MAX_PASSES = 20
+        internal const val PAGE_SIZE = 500
 
         /** `RETRYABLE_CLIENT_STATUSES` in `outboxFlush.ts`; 409 added for a finish already running. */
         private val RETRYABLE_CLIENT_STATUSES = setOf(401, 403, 408, 409, 425, 429)

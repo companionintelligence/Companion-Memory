@@ -18,6 +18,8 @@ import org.robolectric.annotation.Config
 private class MemoryOutbox : OutboxQueue {
     override val maxItems = 100
     override val warnAt = 80
+    override val maxPositions = 100
+    override val warnPositionsAt = 80
     val rows = mutableListOf<OutboxItem>()
     private var seq = 0L
 
@@ -31,8 +33,10 @@ private class MemoryOutbox : OutboxQueue {
     override fun enqueue(kind: String, payloadJson: String, capturedAt: String, idempotencyKey: String, owner: String?): EnqueueOutcome =
         throw UnsupportedOperationException()
 
-    override fun list(statusFilter: String?): List<OutboxItem> =
-        rows.filter { statusFilter == null || it.status == statusFilter }.map { it.copy(payload = null) }
+    override fun list(statusFilter: String?, limit: Int?, afterSeq: Long): List<OutboxItem> =
+        rows.filter { (statusFilter == null || it.status == statusFilter) && it.seq > afterSeq }
+            .take(limit ?: Int.MAX_VALUE)
+            .map { it.copy(payload = null) }
 
     override fun get(id: String): OutboxItem? = rows.firstOrNull { it.id == id }
 
@@ -223,6 +227,29 @@ class OutboxUploaderTest {
         val outcome = uploader(ScriptedTransport(201, 409)).drain(origin, key)
 
         assertTrue(outcome is OutboxUploader.Outcome.RetryLater)
+        assertTrue(debt.owed)
+    }
+
+    @Test
+    fun `a queue longer than a page goes out whole, past rows that stay`() {
+        repeat(OutboxUploader.PAGE_SIZE) { outbox.add(kind = "note", owner = mine) }
+        repeat(OutboxUploader.PAGE_SIZE + 1) { outbox.add(owner = mine) }
+
+        val outcome = uploader(ScriptedTransport()).drain(origin, key)
+
+        assertEquals(OutboxUploader.Outcome.Done(OutboxUploader.PAGE_SIZE + 1), outcome)
+        assertTrue(outbox.rows.all { it.kind == "note" })
+    }
+
+    @Test
+    fun `a stopped job sends nothing more and leaves the rest queued`() {
+        repeat(3) { outbox.add(owner = mine) }
+        val transport = ScriptedTransport()
+
+        val outcome = OutboxUploader(outbox, transport, debt, isStopped = { transport.requests.size == 1 }).drain(origin, key)
+
+        assertTrue(outcome is OutboxUploader.Outcome.RetryLater)
+        assertEquals(listOf(0, 0), outbox.rows.map { it.attempts })
         assertTrue(debt.owed)
     }
 
