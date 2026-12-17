@@ -87,8 +87,9 @@ once for Android, then `testflight-distribute.yml` for the iOS testers) and,
 last, a check of every platform. It runs the same workflows you can still
 dispatch one at a time. It is a dry run unless dispatched with
 `-f dry_run=false`: a dry run only checks the tag, `xcode_version`, the test runs
-and the phone decision and, when the phones are to be built, that their iOS runner
-has that Xcode. A release looks there too, before it publishes anything. iOS and
+and the phone decision and, when the phones are to be built, that Play has release
+notes to show and that their iOS runner has that Xcode. A release checks both too,
+before it publishes anything. iOS and
 Android are separate steps, so an iOS build reaches TestFlight testers even when
 the Play upload fails. Memory Desktop runs as a dispatched run of its own, linked
 from the release run's summary, which waits for it: its Windows lane signs with
@@ -107,6 +108,8 @@ refs/tags/<tag>`); push it and re-run the failed job. A missing `mobile-v` tag
 only warns, and the next `phones=auto` run then rebuilds the phones.
 
 ```bash
+# 0. If the release builds the phone apps, merge scripts/release/play-notes/<version>.txt
+#    first (see "Play release notes" below).
 # 1. Test the commit you will tag and wait for these to pass: the gates that
 #    publish.yml's GATED_WORKFLOWS marks required (ci.yml,
 #    migration-integrity-check.yml and product-safety.yml today) plus
@@ -151,6 +154,15 @@ bundles; a dependency-only release still reaches the phones. Each phone release 
 is what the next run compares against. `phones=always` and `phones=skip`
 override it. The desktop app has no such shortcut: it runs the server images
 it was built with, so it needs a build for every server release.
+
+**Play release notes.** A release that builds the phone apps needs
+`scripts/release/play-notes/<version>.txt`: plain text, 500 characters at most,
+saying what changed for someone who has the version now in production on Play.
+One file per release means last time's notes can't go out again. The first job
+stops without it and `mobile-release.yml` sends it with the upload, so a build
+promoted to production already has its notes. A re-cut such as 2026.11.17.1 uses
+2026.11.17's file. Check one with
+`node scripts/release/play-notes.mjs 2026.11.17`.
 
 **Not in the run:** the CI-Marketplace pin bump and its `deploy.yml` per
 environment (another repository), the Homebrew cask and Scoop manifest for the

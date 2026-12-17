@@ -225,7 +225,9 @@ A tag push runs nothing; an `ios-v*`, `android-v*` or `mobile-release-v*` tag on
 the version, and `-f platform` picks the lanes. Production is promoted by hand in the Play
 Console. A dry run never calls Play: any commit there spends the version code and, by
 default, cancels a change that is in review. The upload of a real run does the same, so
-check the Console for a change in review first. The iOS side is in the
+check the Console for a change in review first. A real run also needs
+`scripts/release/play-notes/<version>.txt`, the notes Play shows with the build
+(500 characters at most). It stops before building without it. The iOS side is in the
 [iOS README](../ios/README.md#store-releases-githubworkflowsmobile-releaseyml).
 
 > GitHub only exposes a `workflow_dispatch` workflow that exists on the default branch,

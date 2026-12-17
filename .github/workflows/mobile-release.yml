@@ -22,6 +22,9 @@
 # BUILD_NUMBER_EPOCH), and Apple and Google permanently reject a number they have seen, so a
 # failure after a successful upload still costs that number.
 #
+# An upload to Play needs its release notes: scripts/release/play-notes/<version>.txt, 500
+# characters at most. Without that file the run stops before it builds. A dry run needs none.
+#
 # Testers: release.yml adds the uploaded build to the TestFlight groups. After a direct run,
 # dispatch testflight-distribute.yml with the build number. App Store review and Play's
 # production track stay manual, in the stores' consoles.
@@ -389,6 +392,13 @@ jobs:
           HAS_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
           HAS_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
         run: node scripts/release/mobile-gates.mjs
+
+      # Before the build: the notes go up with the bundle. A missing file should cost a minute.
+      - name: Check the Play release notes
+        if: steps.gates.outputs.android_upload == 'true'
+        env:
+          NAME: ${{ steps.v.outputs.name }}
+        run: node scripts/release/play-notes.mjs "$NAME"
 
   ios:
     name: iOS
@@ -937,6 +947,13 @@ jobs:
           path: frontend/apps/android/android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
 
+      # scripts/release/play-notes/<version>.txt, as the file name the upload action reads.
+      - name: Write the Play release notes
+        if: needs.version.outputs.android_upload == 'true'
+        env:
+          NAME: ${{ needs.version.outputs.name }}
+        run: node scripts/release/play-notes.mjs "$NAME" "$RUNNER_TEMP/play-notes"
+
       # The internal track only; production is promoted by hand in the Play Console. The action
       # commits the edit with Play's default changesInReviewBehavior (it has no input for it), so
       # this upload cancels a change that is in review.
@@ -950,6 +967,7 @@ jobs:
           releaseFiles: frontend/apps/android/android/app/build/outputs/bundle/release/app-release.aab
           track: internal
           status: completed
+          whatsNewDirectory: ${{ runner.temp }}/play-notes
 
       - name: Summarize
         if: always()
