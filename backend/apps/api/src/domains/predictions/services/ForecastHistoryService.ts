@@ -9,6 +9,14 @@ import { familySql } from './forecastEvidence';
 
 export const FORECAST_HISTORY_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+// Both branches are fixed SQL. A queued date still has a valid prediction,
+// but its stored observation may come from an edited or deleted source.
+const ELIGIBLE_ACTUAL_SQL = `CASE WHEN NOT EXISTS (
+                 SELECT 1 FROM hbpe.reserialize_days q
+                 WHERE q.user_id = i.user_id
+                   AND q.date = (i.horizon_start AT TIME ZONE 'UTC')::date
+               ) THEN i.actual_l0 END`;
+
 // Keep the same class support as HBPE scoring (tokenizer/vocab_registry.py).
 // A new vocabulary needs a compatible reader before it can count as evidence.
 const L0_CLASSES = new Set([
@@ -86,6 +94,19 @@ export class ForecastHistoryService {
     family: string | null,
   ): Promise<ForecastHistoryDay[]> {
     try {
+      // Avoid referencing a missing queue in a transaction during rollout.
+      // The API must be able to see both key columns and all invalidations.
+      // On older or restricted schemas retain the forecast but withhold outcomes.
+      const [queue] = (await this.dataSource.query(`
+        SELECT count(*) = 2 AS readable
+        FROM pg_catalog.pg_attribute
+        WHERE attrelid = to_regclass('hbpe.reserialize_days')
+          AND attname IN ('user_id', 'date')
+          AND has_column_privilege(attrelid, attnum, 'SELECT')
+          AND NOT row_security_active(attrelid)
+      `)) as Array<{ readable: boolean }>;
+      const actual = queue?.readable === true ? ELIGIBLE_ACTUAL_SQL : 'NULL::text';
+
       // Match HBPE's first eligible issue per target, before filtering for a
       // receipt or an actual. Bounds are absolute UTC instants, independent
       // of the database timezone. Legacy clients can still request all models.
@@ -112,7 +133,7 @@ export class ForecastHistoryService {
           ORDER BY l.horizon_start, l.bucket_index, l.predicted_at, l.id
         )
         SELECT (i.horizon_start AT TIME ZONE 'UTC')::date::text AS date,
-               i.bucket_index, i.l0_probs, i.actual_l0, i.family, i.predicted_at,
+               i.bucket_index, i.l0_probs, ${actual} AS actual_l0, i.family, i.predicted_at,
                r.forecast_id, r.predicted_l0, r.decision_policy
         FROM issued i
         CROSS JOIN LATERAL jsonb_to_record(to_jsonb(i))

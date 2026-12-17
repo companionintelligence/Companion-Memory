@@ -41,6 +41,9 @@ describeWithDb('ForecastHistoryService', () => {
 
   beforeEach(async () => {
     await runner.startTransaction();
+    await runner.query(`CREATE TEMP TABLE reserialize_days (
+      user_id uuid, date date, PRIMARY KEY (user_id, date)
+    )`);
     await runner.query(`CREATE TEMP TABLE prediction_log (
       id serial, user_id uuid, model_version text, predicted_at timestamptz,
       horizon_start timestamptz, bucket_index int, l0_probs jsonb, actual_l0 text
@@ -79,6 +82,45 @@ describeWithDb('ForecastHistoryService', () => {
         issuedL0: null,
         decisionPolicy: null,
       },
+    ]);
+  });
+
+  it('hides a queued legacy outcome on its UTC date without removing the forecast', async () => {
+    await runner.query(
+      `INSERT INTO pg_temp.prediction_log
+       (user_id, model_version, horizon_start, bucket_index, predicted_at, l0_probs, actual_l0)
+       VALUES ($1,'logit','2026-01-10 00:00Z',0,'2026-01-09 01:00Z','{"WORK":1}','WORK')`,
+      [owner.userId],
+    );
+    const lookup = () => service.getHistory(owner, '2026-01-10');
+    const [original] = await lookup();
+    expect(original).toMatchObject({ actualL0: 'WORK', forecastId: null, issuedL0: null });
+    await runner.query(`INSERT INTO pg_temp.reserialize_days VALUES ($1,'2026-01-09'), ($2,'2026-01-10')`, [
+      owner.userId,
+      other,
+    ]);
+    expect(await lookup()).toEqual([original]);
+    await runner.query(`INSERT INTO pg_temp.reserialize_days VALUES ($1,'2026-01-10')`, [owner.userId]);
+    expect(await lookup()).toEqual([{ ...original, actualL0: null }]);
+  });
+
+  it('retains the receipt and withholds outcomes on a schema without the queue', async () => {
+    await migrate();
+    await runner.query('DROP TABLE pg_temp.reserialize_days');
+    await runner.query(
+      `INSERT INTO pg_temp.prediction_log
+       (user_id, model_version, horizon_start, bucket_index, predicted_at, l0_probs,
+        actual_l0, forecast_id, predicted_l0, decision_policy)
+       VALUES ($1,'logit','2026-01-10 00:00Z',0,'2026-01-09 01:00Z','{"WORK":1}',
+               'WORK',$2,'WORK','argmax-v1')`,
+      [owner.userId, receipt],
+    );
+    expect(await service.getHistory(owner, '2026-01-10')).toMatchObject([
+      { actualL0: null, forecastId: receipt, issuedL0: 'WORK', predictedL0: [{ label: 'WORK' }] },
+    ]);
+    // The reader must not abort the surrounding transaction or mutate stored labels.
+    expect(await runner.query('SELECT actual_l0 FROM pg_temp.prediction_log')).toEqual([
+      { actual_l0: 'WORK' },
     ]);
   });
 
@@ -131,8 +173,24 @@ describeWithDb('ForecastHistoryService', () => {
       { buckets: [{ modelFamily: 'hmt', issuedL0: 'SLEEP' }] },
     ]);
     expect(await service.getRecentDays(owner, 1, 'unknown')).toEqual([]);
-    expect(await service.getRecentDays({ userId: other }, 1, 'logit')).toMatchObject([
-      { buckets: [{ issuedL0: 'SLEEP' }] },
+    // Invalidate only the caller's UTC target. Do not replace the first issue
+    // with a later refresh, hide the slot or lose a prior-corrected decision.
+    await runner.query('INSERT INTO pg_temp.reserialize_days VALUES ($1, $2)', [owner.userId, days[0].date]);
+    expect(await service.getRecentDays(owner, 1, 'logit')).toEqual([
+      { date: days[0].date, buckets: days[0].buckets.map((bucket) => ({ ...bucket, actualL0: null })) },
     ]);
+    expect(await service.getRecentDays(owner, 1, 'hmt')).toMatchObject([
+      { buckets: [{ issuedL0: 'SLEEP', actualL0: null }] },
+    ]);
+    expect(await service.getRecentDays({ userId: other }, 1, 'logit')).toMatchObject([
+      { buckets: [{ issuedL0: 'SLEEP', actualL0: 'SLEEP' }] },
+    ]);
+    await runner.query('DELETE FROM pg_temp.reserialize_days WHERE user_id = $1', [owner.userId]);
+    await runner.query(
+      "UPDATE pg_temp.prediction_log SET actual_l0 = 'SOCIAL' WHERE user_id = $1 AND bucket_index = 0",
+      [owner.userId],
+    );
+    const [corrected] = await service.getRecentDays(owner, 1, 'logit');
+    expect(corrected.buckets[0]).toEqual({ ...days[0].buckets[0], actualL0: 'SOCIAL' });
   });
 });
