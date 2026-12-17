@@ -17,20 +17,36 @@ where Memory differs. Both apps share the download buckets, so Memory keeps to a
 dl.ci.computer/memory/latest.json                    {"version":"2026.11.26","date":"..."}
 dl.ci.computer/memory/v<version>/manifest.json       installers (url, size, sha256) and server images
 dl.ci.computer/memory/v<version>/manifest.json.sig   Ed25519 signature of manifest.json
+dl.ci.computer/memory/v<version>/manifest.json.slh-dsa.sig   SLH-DSA-SHA2-128s signature of manifest.json
 dl.ci.computer/memory/v<version>/macos/universal/    Companion.Memory_<version>_universal.dmg
 dl.ci.computer/memory/v<version>/windows/x64/        the .msi and the -setup.exe
 dl.ci.computer/memory/v<version>/linux/deb/x64/      the .deb
 dl.ci.computer/memory/v<version>/linux/rpm/x64/      the .rpm
 ```
 
-| Build | Feed | Bucket | Signing key secret |
+| Build | Feed | Bucket | Signing key secrets |
 | --- | --- | --- | --- |
-| production (`update_feed=production`, what `release.yml` runs) | `https://dl.ci.computer/memory` | `dl-prod` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY` |
-| dev (`update_feed=dev`) | `https://dl-dev.ci.computer/memory` | `dl-dev` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV` |
+| production (`update_feed=production`, what `release.yml` runs) | `https://dl.ci.computer/memory` | `dl-prod` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY`, `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA` |
+| dev (`update_feed=dev`) | `https://dl-dev.ci.computer/memory` | `dl-dev` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV`, `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV` |
 | local (`yarn build`, `yarn dev`) | the dev feed | | |
 
-`CI_MEMORY_ENVIRONMENT=production` at build time picks the production feed and key. Anything else
-reads the dev feed and trusts only the dev key (test: `updater::tests::the_feed_is_the_memory_folder_on_the_download_hosts`).
+`CI_MEMORY_ENVIRONMENT=production` at build time picks the production feed and keys. Anything else
+reads the dev feed and trusts only the dev keys (test: `updater::tests::the_feed_is_the_memory_folder_on_the_download_hosts`).
+
+The manifest is signed twice, and the app installs nothing unless both signatures verify
+(`src-tauri/src/update_signature.rs`; the decision is Companion Hub's
+`docs/adr/003-post-quantum-update-signing.md`):
+
+- Ed25519 over `companion-memory desktop update manifest v1\n` followed by the manifest's exact bytes.
+  Installs from before the second signature read only this one.
+- SLH-DSA-SHA2-128s, a post-quantum signature whose security rests on SHA-256 alone, over
+  `companion-memory desktop update manifest slh-dsa-sha2-128s v1\n` followed by the manifest's exact
+  bytes. It still holds if Ed25519 is broken, by a quantum computer or otherwise.
+
+Either one alone is refused (`update_signature::tests::refuses_either_signature_alone_or_the_two_swapped`,
+`updater::tests::an_update_is_refused_when_the_manifest_is_unsigned_or_signed_by_another_key`). The
+prefixes are Memory's own, so a manifest signed for Companion Hub never verifies here
+(`update_signature::tests::refuses_an_slh_dsa_signature_without_its_own_prefix`).
 
 Test names below are the Rust tests in `src-tauri` (`cargo test <name>`), the script tests in
 `scripts/desktop-update-manifest.test.ts` and the web tests in `frontend/apps/web`.
@@ -171,14 +187,15 @@ The two feed jobs:
 
 - `update-manifest` syncs the compose files at the bundled image tag, lists their images
   (`scripts/release/desktop-server-images.mjs`), writes `manifest.json` (`build-desktop-manifest.mjs`)
-  and signs it (`sign-desktop-manifest.mjs`). A release whose images aren't all in their registry
+  and signs it twice (`sign-desktop-manifest.mjs`, on Node 26: older Node cannot make SLH-DSA
+  signatures). A release whose images aren't all in their registry
   stops here (`desktop-update-manifest.test.ts`, "fails when an image isn't in its registry, so the
   release stays off the feed"). The signer refuses a key `update_signature.rs` doesn't list for that
   feed, so a release can't ship a manifest its own app would refuse ("refuses a key the environment's
-  list lacks, so a release never ships a manifest its own app refuses").
+  list lacks, for either signature, and writes neither file").
 - `update-feed` uploads it all with `upload-desktop-r2.sh`. It writes under `memory/` only and
   deletes nothing ("writes nothing outside memory/ and deletes nothing, whatever the manifest says").
-  `memory/latest.json` goes last ("writes under memory/ only: installers, then the signature, the
+  `memory/latest.json` goes last ("writes under memory/ only: installers, then the signatures, the
   manifest and latest.json last"), once every server image is in its registry ("leaves latest.json
   alone when a server image isn't in its registry"). On production it also waits for all four
   platform keys (`darwin-aarch64`, `darwin-x86_64`, `windows-x86_64`, `linux-x86_64`), so a run that
@@ -204,21 +221,36 @@ its own feed's key and bucket:
 | Environment | Secret | What |
 | --- | --- | --- |
 | `production-update-signing` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY` | Ed25519 private key, PKCS#8 PEM, for the production feed |
-| `dev-update-signing` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV` | the same for the dev feed |
+| `production-update-signing` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA` | SLH-DSA-SHA2-128s private key, PKCS#8 PEM, for the production feed |
+| `dev-update-signing` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV` | the Ed25519 one for the dev feed |
+| `dev-update-signing` | `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV` | the SLH-DSA one for the dev feed |
 | `production` | `CF_R2_DL_API_TOKEN` | Cloudflare R2 API token, Object Read & Write on `dl-prod` only |
 | `dev` | `CF_R2_DL_API_TOKEN` | the same on `dl-dev` only |
 | `production` and `dev` | `CF_ACCOUNT_ID` | the Cloudflare account that owns the buckets |
 
 Without them the two feed jobs skip with a warning on the run page and a production run's GitHub
-Release goes out as before.
+Release goes out as before. The lists in `update_signature.rs` are different: a build with an empty
+list for its feed could never update, so the `version` job fails the whole run before any build
+when either list is empty.
 
-To make a key: `openssl genpkey -algorithm ed25519 -out production.key`. Its public half, for
-`update_signature.rs`, is
-`openssl pkey -in production.key -pubout -outform DER | tail -c 32 | xxd -p -c 64`.
+To make a key, on a trusted machine with Node 26 or newer:
+
+```bash
+node scripts/release/new-desktop-update-key.mjs slh-dsa production production-slh-dsa.pem
+```
+
+The first argument is `ed25519` or `slh-dsa`, the second `production` or `dev`. It writes the private
+key, readable only by you and never over an existing file, and prints the secret to store it in and
+the public key to add to `update_signature.rs` (`PRODUCTION_UPDATE_KEYS`, `DEV_UPDATE_KEYS`,
+`PRODUCTION_UPDATE_KEYS_SLH_DSA` or `DEV_UPDATE_KEYS_SLH_DSA`). Keep an offline backup and delete the
+local copy. Memory's keys are its own: never reuse a Companion Hub key.
 
 To rotate one: add the new public key to the list in `update_signature.rs` and release. Only then
 sign with the new key. Every install that took that release accepts either. Drop the old key a
-release later.
+release later. Each of the four keys rotates on its own.
+
+Installs from before the SLH-DSA signature check only the Ed25519 one. They update to the first
+release signed with both, and need both from then on.
 
 ## Testing
 
@@ -226,6 +258,7 @@ From the repository root:
 
 ```bash
 (cd frontend/apps/desktop/src-tauri && cargo test)        # updater, signature, images, versions
+# On Node 26 or newer, or the tests that make an SLH-DSA signature are left out
 yarn node --require ./scripts/pnp-tsx-compat.cjs --import tsx --test scripts/desktop-update-manifest.test.ts
 (cd frontend/apps/web && yarn vitest run src/pages/SettingsPage src/components/DesktopUpdate)
 ```
@@ -233,24 +266,29 @@ yarn node --require ./scripts/pnp-tsx-compat.cjs --import tsx --test scripts/des
 The Rust tests include a local feed end to end (check, manifest, signature, download, checksum) and
 the order of the update's steps with stand-ins for Docker and the installer.
 
-A local feed works in debug builds only. Release builds ignore both variables below.
+A local feed works in debug builds only. Release builds ignore the three variables below. Signing
+needs Node 26 or newer.
 
 ```bash
-# A throwaway key the debug build accepts and a keys file that lists it for the signer
-openssl genpkey -algorithm ed25519 -out /tmp/feed.key
-PUB=$(openssl pkey -in /tmp/feed.key -pubout -outform DER | tail -c 32 | xxd -p -c 64)
-printf 'const PRODUCTION_UPDATE_KEYS: &[&str] = &[];\nconst DEV_UPDATE_KEYS: &[&str] = &["%s"];\n' "$PUB" > /tmp/feed-keys.rs
+# Throwaway keys the debug build accepts and a keys file that lists them for the signer
+node scripts/release/new-desktop-update-key.mjs ed25519 dev /tmp/feed.key
+node scripts/release/new-desktop-update-key.mjs slh-dsa dev /tmp/feed-slh-dsa.key
+pub() { node --input-type=module -e "import fs from 'node:fs'; import crypto from 'node:crypto'; import { publicKeyHex } from './scripts/release/sign-desktop-manifest.mjs'; console.log(publicKeyHex(crypto.createPrivateKey(fs.readFileSync(process.argv[1]))))" "$1"; }
+PUB=$(pub /tmp/feed.key); PUB_SLH_DSA=$(pub /tmp/feed-slh-dsa.key)
+printf 'const PRODUCTION_UPDATE_KEYS: &[&str] = &[];\nconst DEV_UPDATE_KEYS: &[&str] = &["%s"];\nconst PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] = &[];\nconst DEV_UPDATE_KEYS_SLH_DSA: &[&str] = &["%s"];\n' "$PUB" "$PUB_SLH_DSA" > /tmp/feed-keys.rs
 
 # artifacts/release-linux/deb/<a .deb built with yarn build>, then:
 node scripts/release/desktop-server-images.mjs frontend/apps/desktop/src-tauri/resources "$(cat frontend/apps/desktop/src-tauri/resources/image-tag.txt)" /tmp/server-images.json
 RELEASE_VERSION=2026.12.1 DOWNLOAD_BASE_URL=http://127.0.0.1:8765/memory \
   node scripts/release/build-desktop-manifest.mjs artifacts /tmp/server-images.json /tmp/manifest.json
 MEMORY_DESKTOP_UPDATE_SIGNING_KEY="$(cat /tmp/feed.key)" \
+MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA="$(cat /tmp/feed-slh-dsa.key)" \
   node scripts/release/sign-desktop-manifest.mjs /tmp/manifest.json dev /tmp/feed-keys.rs
 
 # Lay out /tmp/feed/memory/ as the table at the top, with latest.json naming 2026.12.1, then
 python3 -m http.server 8765 -d /tmp/feed &
-CI_MEMORY_UPDATE_BASE_URL=http://127.0.0.1:8765/memory CI_MEMORY_UPDATE_PUBLIC_KEY=$PUB yarn dev
+CI_MEMORY_UPDATE_BASE_URL=http://127.0.0.1:8765/memory CI_MEMORY_UPDATE_PUBLIC_KEY=$PUB \
+  CI_MEMORY_UPDATE_PUBLIC_KEY_SLH_DSA=$PUB_SLH_DSA yarn dev
 ```
 
 A dev app uses the same data folder and compose project (`ci-server-desktop`) as an installed

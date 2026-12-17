@@ -540,6 +540,54 @@ jobs:
             exit 1
           fi
 
+  # Memory Desktop's update manifest is signed with SLH-DSA as well as Ed25519, and Node 22 cannot
+  # make SLH-DSA signatures, so the root tests above leave out the ones that sign. Here they run on
+  # Node 26, the version desktop-release.yml's update-manifest job signs with. CI_REQUIRE_SLH_DSA
+  # fails the file if this Node cannot sign, and a skip fails the step as it does above.
+  test-update-signing:
+    name: Run update signing tests (Node 26)
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: node:26
+      options: --init
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Restore node modules
+        uses: actions/cache@v6
+        with:
+          path: |
+            **/node_modules
+            .yarn/cache
+          key: ${{ runner.os }}-modules-${{ hashFiles('**/yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-modules-
+
+      - name: Install dependencies
+        run: yarn install --immutable
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run the update signing tests
+        timeout-minutes: 5
+        shell: bash
+        env:
+          CI_REQUIRE_SLH_DSA: '1'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          node --require ./scripts/pnp-tsx-compat.cjs --import tsx --test --test-reporter=tap \
+            scripts/desktop-update-manifest.test.ts | tee "$RUNNER_TEMP/update-signing.tap"
+          if ! grep -qx '# skipped 0' "$RUNNER_TEMP/update-signing.tap"; then
+            echo "::error::Update signing tests skipped, or the output had no '# skipped 0' line."
+            exit 1
+          fi
+
   typecheck:
     name: Type check ${{ matrix.name }}
     needs: install

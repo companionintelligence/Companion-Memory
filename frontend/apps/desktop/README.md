@@ -338,5 +338,6 @@ Not silently missing — just out of scope for this first pass:
   the GitHub Release it puts the release on the update feed
   (`update-manifest` and `update-feed`, see [SELF-UPDATE.md](SELF-UPDATE.md)).
   Those two jobs skip with a warning when their secrets
-  (`MEMORY_DESKTOP_UPDATE_SIGNING_KEY`, `CF_R2_DL_API_TOKEN`, `CF_ACCOUNT_ID`)
+  (`MEMORY_DESKTOP_UPDATE_SIGNING_KEY`, `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA`,
+  `CF_R2_DL_API_TOKEN`, `CF_ACCOUNT_ID`)
   are missing.
