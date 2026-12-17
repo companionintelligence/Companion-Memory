@@ -117,19 +117,28 @@ const COVERAGE_SQL = `
     WHERE f.user_id = $1 AND f.status IN ('downloaded','failed')
     GROUP BY f.connection_id
   ), endpoint_runs AS (
-    -- Historical and incremental runs can fail independently. A successful fetch is still
-    -- processing until its transform completes, and even then can have a transformError.
+    -- Historical and incremental runs can fail independently. A newer executor fetch
+    -- clears a plain network failure in that lane, even while waiting for a transform.
+    -- Other failures (permissions, transform errors, unknown shapes) still require
+    -- a clean transform. Preserve failure history separately from active warnings.
     SELECT a.id AS account, j.endpoint_name, j.type,
       count(*) FILTER (WHERE j.status = 'success' AND j.last_transformed IS NULL AND j.error ? 'transformDeferred') AS deferred,
       bool_or(j.status IN ('pending', 'in_progress')
           OR (j.status = 'success' AND j.last_transformed IS NULL)) AS syncing,
+      max(coalesce(j.completed_at, j.last_transformed)) FILTER (WHERE j.status = 'success') AS fetched_at,
       max(coalesce(j.completed_at, j.last_transformed)) FILTER (
         WHERE j.status = 'success' AND j.last_transformed IS NOT NULL
           AND NOT coalesce(j.error ? 'transformError', false)
       ) AS synced_at,
       max(coalesce(j.completed_at, j.updated_at)) FILTER (
         WHERE j.status = 'failed' OR j.error ? 'transformError'
-      ) AS failed_at
+      ) AS failed_at,
+      max(coalesce(j.completed_at, j.updated_at)) FILTER (
+        WHERE j.error ? 'transformError'
+          OR (j.status = 'failed'
+            AND j.error IS DISTINCT FROM '{"error":"fetch failed"}'::jsonb
+            AND j.error IS DISTINCT FROM '{"error":"terminated"}'::jsonb)
+      ) AS needs_transform_at
     FROM ci_etl.connection_sync_jobs j JOIN accounts a ON a.id = j.connection_id
     WHERE j.user_id = $1 AND a.active_endpoints ? j.endpoint_name
       AND (j.status <> 'success' OR j.fetched_by_executor)
@@ -137,7 +146,8 @@ const COVERAGE_SQL = `
   ), activity AS (
     SELECT account, sum(deferred) AS deferred, bool_or(syncing) AS syncing, max(synced_at) AS synced_at, max(failed_at) AS failed_at,
       array_agg(DISTINCT endpoint_name ORDER BY endpoint_name) FILTER (
-        WHERE failed_at IS NOT NULL AND (synced_at IS NULL OR failed_at >= synced_at)
+        WHERE (failed_at IS NOT NULL AND (fetched_at IS NULL OR failed_at >= fetched_at))
+           OR (needs_transform_at IS NOT NULL AND (synced_at IS NULL OR needs_transform_at >= synced_at))
       ) AS failures
     FROM endpoint_runs GROUP BY account
   )

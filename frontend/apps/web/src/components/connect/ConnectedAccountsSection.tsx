@@ -213,7 +213,15 @@ function CloudImports({ imports }: { imports: AccountCoverage['imports'] }) {
   );
 }
 
-function Breakdown({ coverage, endpoints }: { coverage: AccountCoverage; endpoints: readonly string[] }) {
+function Breakdown({
+  coverage,
+  endpoints,
+  active,
+}: {
+  coverage: AccountCoverage;
+  endpoints: readonly string[];
+  active: boolean;
+}) {
   return (
     <div className="border-t bg-muted/30 px-4 py-3 text-sm">
       {coverage.records.length ? (
@@ -246,10 +254,13 @@ function Breakdown({ coverage, endpoints }: { coverage: AccountCoverage; endpoin
           )}
         </p>
       )}
-      {Boolean(coverage.deferred) && (
+      {coverage.deferred != null && coverage.deferred > 0 && (
         <p className="mt-2 text-amber-800 dark:text-amber-300">
-          {coverage.deferred} {coverage.deferred === 1 ? 'batch is' : 'batches are'} waiting to retry. Check
-          available space and account access. Paused accounts wait until you resume sync.
+          {count.format(coverage.deferred)}{' '}
+          {coverage.deferred === 1 ? 'fetched batch is' : 'fetched batches are'} waiting for processing.{' '}
+          {active
+            ? 'Memory retries automatically. If the delay continues, check storage and account access.'
+            : 'Processing will wait until you resume sync.'}
         </p>
       )}
       {coverage.failedEndpoints.length > 0 && (
@@ -422,7 +433,7 @@ function AccountRow({
       )}
       {expanded && coverage && (
         <div id={detailId}>
-          <Breakdown coverage={coverage} endpoints={account.activeEndpoints ?? []} />
+          <Breakdown coverage={coverage} endpoints={account.activeEndpoints ?? []} active={account.active} />
         </div>
       )}
     </li>
