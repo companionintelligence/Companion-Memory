@@ -153,6 +153,13 @@ internal class FakeOutbox(
         return deleteResult
     }
 
+    val deletedBatches = mutableListOf<List<String>>()
+    override fun deleteMany(ids: List<String>): Int {
+        thrown?.let { throw it }
+        deletedBatches += ids
+        return ids.size
+    }
+
     override fun deleteAll(): Int {
         thrown?.let { throw it }
         deleteAllCalls++

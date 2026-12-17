@@ -42,6 +42,8 @@ private class MemoryOutbox : OutboxQueue {
 
     override fun delete(id: String): Boolean = rows.removeIf { it.id == id }
 
+    override fun deleteMany(ids: List<String>): Int = ids.count { delete(it) }
+
     override fun deleteAll(): Int = rows.size.also { rows.clear() }
 
     override fun reassignOwner(from: List<String>, to: String): Int {
@@ -239,6 +241,68 @@ class OutboxUploaderTest {
 
         assertEquals(OutboxUploader.Outcome.Done(OutboxUploader.PAGE_SIZE + 1), outcome)
         assertTrue(outbox.rows.all { it.kind == "note" })
+    }
+
+    /** The real payload shape; the bare ones elsewhere cannot be merged and so go one at a time. */
+    private fun addFix(n: Int) = outbox.add(owner = mine, payload = "{\"records\":[{\"n\":$n}]}")
+
+    /** Plays the appliance: stores what it accepts, refuses what [refuses] says, 400s on [invalid]. */
+    private inner class Appliance(val invalid: Int? = null, val refuses: (batch: List<Int>) -> List<Int>) : UploadTransport {
+        val batches = mutableListOf<List<Int>>()
+        override fun postJson(url: String, apiKey: String, body: String): UploadResponse {
+            val records = JSONObject(body).optJSONArray("records") ?: return UploadResponse(201)
+            val batch = (0 until records.length()).map { records.getJSONObject(it).getInt("n") }
+            batches += batch
+            if (invalid in batch) return UploadResponse(400)
+            val rejected = refuses(batch).joinToString(",") { "{\"index\":${batch.indexOf(it)},\"reason\":\"no\"}" }
+            return UploadResponse(201, body = "{\"ingested\":0,\"duplicate\":0,\"rejected\":[$rejected]}")
+        }
+    }
+
+    @Test
+    fun `fixes go out in batches, oldest first`() {
+        val count = OutboxUploader.BATCH_SIZE + 2
+        repeat(count) { addFix(it) }
+        val appliance = Appliance { emptyList() }
+
+        assertEquals(OutboxUploader.Outcome.Done(count), uploader(appliance).drain(origin, key))
+        assertEquals((0 until count).chunked(OutboxUploader.BATCH_SIZE), appliance.batches)
+        assertTrue(outbox.rows.isEmpty())
+    }
+
+    @Test
+    fun `a fix refused inside a 201 stays queued, and the rest of its batch goes`() {
+        repeat(4) { addFix(it) }
+        val appliance = Appliance { batch -> batch.filter { it == 2 } }
+
+        assertEquals(OutboxUploader.Outcome.Done(3), uploader(appliance).drain(origin, key))
+        assertEquals(listOf(listOf(0, 1, 2, 3), listOf(2)), appliance.batches)
+        val kept = outbox.rows.single()
+        assertEquals("id-3", kept.id)
+        assertEquals("pending", kept.status)
+        assertEquals(1, kept.attempts)
+    }
+
+    @Test
+    fun `one invalid fix fails its batch but only it is parked`() {
+        repeat(3) { addFix(it) }
+
+        val outcome = uploader(Appliance(invalid = 1) { emptyList() }).drain(origin, key)
+
+        assertEquals(OutboxUploader.Outcome.Done(2), outcome)
+        assertEquals("needs_attention", outbox.rows.single().status)
+    }
+
+    @Test
+    fun `an appliance refusing everything ends the drain before every fix loses an attempt`() {
+        repeat(10) { addFix(it) }
+
+        val outcome = uploader(Appliance { it }).drain(origin, key)
+
+        assertTrue(outcome is OutboxUploader.Outcome.RetryLater)
+        assertEquals(10, outbox.rows.size)
+        assertEquals(OutboxUploader.MAX_REFUSED_IN_A_ROW, outbox.rows.sumOf { it.attempts })
+        assertFalse(debt.owed)
     }
 
     @Test

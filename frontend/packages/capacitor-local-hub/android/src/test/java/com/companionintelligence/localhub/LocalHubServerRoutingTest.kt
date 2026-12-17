@@ -142,6 +142,20 @@ class LocalHubServerRoutingTest {
     }
 
     @Test
+    fun anUploadedBatch_isDeletedInOneCall_andMalformedIdsTouchNothing() {
+        val outbox = FakeOutbox()
+
+        val response = serve(request(Method.POST, "/api/outbox/delete", body = "{\"ids\":[\"a\",\"b\"]}"), outbox)
+
+        assertEquals(200, response.code())
+        assertEquals(2, JSONObject(response.text()).getInt("deleted"))
+        for (bad in listOf("{}", "{\"ids\":[]}", "{\"ids\":[\"a\",7]}", "{\"ids\":[\"\"]}")) {
+            assertEquals(bad, 400, serve(request(Method.POST, "/api/outbox/delete", body = bad), outbox).code())
+        }
+        assertEquals(listOf(listOf("a", "b")), outbox.deletedBatches)
+    }
+
+    @Test
     fun aFullOutbox_is507_andTheDetailNamesTheStoresOwnCap() {
         val outbox = FakeOutbox(maxItems = 7, warnAt = 3)
         outbox.nextEnqueueOutcome = EnqueueOutcome.AtCapacity

@@ -55,6 +55,7 @@ import {
   listOutbox,
   outboxOwnerStamp,
   recordOutboxAttempt,
+  removeOutboxItems,
   type OutboxCapacity,
   type OutboxItem,
 } from './outbox';
@@ -490,7 +491,50 @@ async function drain(options: FlushOutboxOptions): Promise<FlushOutboxSummary> {
   }
 
   const summary: FlushOutboxSummary = { ...EMPTY_SUMMARY };
+  const run: PositionRun = { refusedInARow: 0, paused: false, signal };
   let lastNotifiedAt = Date.now();
+  let batch: OutboxItem[] = [];
+
+  const settle = (outcome: FlushOutcome) => {
+    if (outcome === 'aborted') {
+      summary.aborted = true;
+
+      return;
+    }
+
+    if (outcome === 'skipped') {
+      summary.skipped += 1;
+
+      return;
+    }
+
+    summary.attempted += 1;
+
+    if (outcome !== 'sent') {
+      summary.failed += 1;
+
+      return;
+    }
+
+    summary.succeeded += 1;
+
+    // A long queue takes many minutes, and the count on screen should fall as it goes.
+    if (Date.now() - lastNotifiedAt >= DRAIN_PROGRESS_INTERVAL_MS) {
+      lastNotifiedAt = Date.now();
+      notifyQueueChanged();
+    }
+  };
+
+  const sendBatch = async () => {
+    const rows = batch;
+    batch = [];
+
+    if (rows.length === 1) {
+      settle(await flushOne(rows[0], recordTransientFailures, signal));
+    } else if (rows.length > 1) {
+      (await flushPositions(rows, run)).forEach(settle);
+    }
+  };
 
   for await (const entry of pendingRows(firstPage.value.items)) {
     if (signal?.aborted) {
@@ -504,35 +548,39 @@ async function drain(options: FlushOutboxOptions): Promise<FlushOutboxSummary> {
       continue;
     }
 
-    const outcome = await flushOne(entry, recordTransientFailures, signal);
-
-    if (outcome === 'aborted') {
-      summary.aborted = true;
-      break;
-    }
-
-    if (outcome === 'skipped') {
-      summary.skipped += 1;
-      continue;
-    }
-
-    summary.attempted += 1;
-
-    if (outcome === 'sent') {
-      summary.succeeded += 1;
-
-      // A long queue takes many minutes, and the count on screen should fall as it goes.
-      if (Date.now() - lastNotifiedAt >= DRAIN_PROGRESS_INTERVAL_MS) {
-        lastNotifiedAt = Date.now();
-        notifyQueueChanged();
+    if (entry.kind === POSITION_OUTBOX_KIND) {
+      if (run.paused) {
+        continue;
       }
+
+      batch.push(entry);
+
+      if (batch.length < POSITION_BATCH_SIZE) {
+        continue;
+      }
+
+      await sendBatch();
     } else {
-      summary.failed += 1;
+      // The fixes ahead of it first, so the queue still goes out in order.
+      await sendBatch();
+      settle(await flushOne(entry, recordTransientFailures, signal));
+    }
+
+    if (summary.aborted) {
+      break;
     }
 
     // Found out during this drain (`fetchJson.ts` asked Memory after a refusal): stop here too.
     if (memorySignInEnded()) {
       break;
+    }
+  }
+
+  if (batch.length > 0 && !memorySignInEnded() && !summary.aborted) {
+    if (signal?.aborted) {
+      summary.aborted = true;
+    } else {
+      await sendBatch();
     }
   }
 
@@ -565,15 +613,184 @@ function sendableUnder(owner: string | null | undefined, current: string | null)
 }
 
 /**
- * Flush a single item. `sent` only on a reported success; `skipped` when the row turned out
- * not to belong to the current session, and `aborted` when the drain stops before sending.
- * `recordTransientFailures` is {@link FlushOutboxOptions.recordTransientFailures}.
+ * How one row fared. `sent` only once the appliance accepted it and it left the queue;
+ * `skipped` when it turned out not to belong to the current session, in which case nothing was
+ * sent or recorded. `parked` and `refused` are the appliance's verdict on the row itself (a 4xx,
+ * or a place in a 201's `rejected`); `failed` is anything that may pass on its own. `aborted`
+ * when the drain stopped before the row was sent: it stays queued, with no attempt recorded.
+ */
+type FlushOutcome = 'sent' | 'failed' | 'skipped' | 'parked' | 'refused' | 'aborted';
+
+/** What a drain has learned about sending fixes so far. */
+interface PositionRun {
+  refusedInARow: number;
+  /** Set once sending more fixes is pointless for now; the rest wait for the next drain. */
+  paused: boolean;
+  signal?: AbortSignal;
+}
+
+/**
+ * Fixes per request: some 40 KB. A trip leaves thousands, and a request each made clearing
+ * them take as long as that many round trips.
+ */
+export const POSITION_BATCH_SIZE = 100;
+
+/**
+ * Fixes refused one after another before the drain leaves the rest for later. The appliance
+ * refuses a record inside a 201 while its database is away too, and then it refuses them all.
+ */
+export const MAX_REFUSED_IN_A_ROW = 3;
+
+/**
+ * What a `/v1` endpoint refused, by record index. It answers 201 even when it stored nothing,
+ * so a row may leave the queue only once this has been read.
+ */
+function rejectionsIn(response: unknown): { index: number; reason: string }[] {
+  const rejected = (response as { rejected?: unknown } | null | undefined)?.rejected;
+
+  if (!Array.isArray(rejected)) {
+    return [];
+  }
+
+  return rejected.map((entry: { index?: unknown; reason?: unknown } | null) => ({
+    index: typeof entry?.index === 'number' ? entry.index : -1,
+    reason: typeof entry?.reason === 'string' ? entry.reason : 'Refused by Memory.',
+  }));
+}
+
+/**
+ * Send several fixes as one request; one outcome per row. A batch can fail over a single bad
+ * record, so what it was refused goes again a row at a time, and only a row refused on its own
+ * is held against it. A failure that can pass on its own costs no row an attempt: at a hundred
+ * rows a time, a flapping tunnel would park a whole trip in `needs_attention`.
+ */
+async function flushPositions(rows: readonly OutboxItem[], run: PositionRun): Promise<FlushOutcome[]> {
+  const reads = await Promise.all(rows.map((row) => getOutboxItem(row.id)));
+
+  // The reads can outlast a dropped connection or a sign-out deadline, as in `flushOne`.
+  if (run.signal?.aborted) {
+    return rows.map(() => 'aborted' as const);
+  }
+
+  const outcomes: FlushOutcome[] = [];
+  const batch: OutboxItem[] = [];
+  const records: unknown[] = [];
+  /** Which of `batch` each record came from. */
+  const rowOfRecord: number[] = [];
+  let mergeable = true;
+
+  // Nothing is awaited between this check and the request, as in `flushOne`.
+  for (const read of reads) {
+    if (!read.ok) {
+      outcomes.push('failed');
+    } else if (!sendableNow(read.value.owner)) {
+      outcomes.push('skipped');
+    } else {
+      const own = read.value.payload?.records;
+
+      if (Array.isArray(own)) {
+        records.push(...own);
+        rowOfRecord.push(...own.map(() => batch.length));
+      } else {
+        mergeable = false;
+      }
+
+      batch.push(read.value);
+    }
+  }
+
+  const path = outboxEndpointFor(POSITION_OUTBOX_KIND);
+
+  if (batch.length === 0) {
+    return outcomes;
+  }
+
+  if (!mergeable || !path) {
+    return [...outcomes, ...(await flushEach(batch, run))];
+  }
+
+  const sentUnder = outboxOwnerStamp();
+  let response: unknown;
+
+  try {
+    response = await fetchJson(path, {
+      method: 'POST',
+      allowOffline: true,
+      timeout: FLUSH_TIMEOUT_MS,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ records }),
+    });
+  } catch (err) {
+    if (isPermanentFlushFailure(err)) {
+      return [...outcomes, ...(await flushEach(batch, run))];
+    }
+
+    run.paused = true;
+
+    return [...outcomes, ...batch.map(() => 'failed' as const)];
+  }
+
+  const refusedRows = new Set(rejectionsIn(response).map(({ index }) => rowOfRecord[index]));
+  // A refusal that names no row of ours could be any of them: keep them all.
+  const unclear = refusedRows.has(undefined as unknown as number);
+  const refused = batch.filter((_, index) => unclear || refusedRows.has(index));
+  const accepted = batch.filter((_, index) => !unclear && !refusedRows.has(index));
+
+  if (accepted.length > 0) {
+    run.refusedInARow = 0;
+
+    if (outboxOwnerStamp() === sentUnder) {
+      oweIngestFinish(finishStagesFor(POSITION_OUTBOX_KIND));
+    }
+
+    const removed = await removeOutboxItems(accepted.map((row) => row.id));
+
+    outcomes.push(...accepted.map(() => (removed.ok ? ('sent' as const) : ('failed' as const))));
+  }
+
+  return [...outcomes, ...(await flushEach(refused, run))];
+}
+
+/** The rows of a refused batch one at a time, until sending more looks pointless. */
+async function flushEach(rows: readonly OutboxItem[], run: PositionRun): Promise<FlushOutcome[]> {
+  const outcomes: FlushOutcome[] = [];
+
+  for (const row of rows) {
+    if (run.signal?.aborted) {
+      outcomes.push('aborted');
+      continue;
+    }
+
+    if (run.paused) {
+      outcomes.push('failed');
+      continue;
+    }
+
+    const outcome = await flushOne(row, false, run.signal);
+
+    outcomes.push(outcome);
+
+    if (outcome === 'sent') {
+      run.refusedInARow = 0;
+    } else if (outcome === 'refused') {
+      run.refusedInARow += 1;
+    }
+
+    run.paused = outcome === 'failed' || run.refusedInARow >= MAX_REFUSED_IN_A_ROW;
+  }
+
+  return outcomes;
+}
+
+/**
+ * Flush a single item. `recordTransientFailures` is
+ * {@link FlushOutboxOptions.recordTransientFailures}.
  */
 async function flushOne(
   entry: OutboxItem,
   recordTransientFailures: boolean,
   signal?: AbortSignal,
-): Promise<'sent' | 'failed' | 'skipped' | 'aborted'> {
+): Promise<FlushOutcome> {
   // List responses omit payloads (they can be large), so fetch the full row now.
   const full = await getOutboxItem(entry.id);
 
@@ -607,13 +824,14 @@ async function flushOne(
       permanent: true,
     });
 
-    return 'failed';
+    return 'parked';
   }
 
   const sentUnder = outboxOwnerStamp();
+  let response: unknown;
 
   try {
-    await fetchJson(path, {
+    response = await fetchJson(path, {
       method: 'POST',
       // A queued capture replays on its own; it is not a change the person is making now.
       allowOffline: true,
@@ -638,7 +856,16 @@ async function flushOne(
       });
     }
 
-    return 'failed';
+    return permanent ? 'parked' : 'failed';
+  }
+
+  const [rejection] = rejectionsIn(response);
+
+  if (rejection) {
+    // Not permanent: it may be the appliance's database that is away, not the row.
+    await recordOutboxAttempt(entry.id, { ok: false, error: rejection.reason, permanent: false });
+
+    return 'refused';
   }
 
   // The rows exist on the appliance now, un-enriched and un-indexed. Record the debt

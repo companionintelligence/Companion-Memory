@@ -91,6 +91,7 @@ class LocalHubServer(
             segments.isEmpty() && method == Method.GET -> handleList(session)
             segments.isEmpty() && method == Method.DELETE -> handleClear()
             segments.size == 1 && method == Method.POST && segments[0] == OWNER_SEGMENT -> handleReassignOwner(body)
+            segments.size == 1 && method == Method.POST && segments[0] == DELETE_SEGMENT -> handleDeleteMany(body)
             segments.size == 1 && method == Method.GET -> handleGetOne(segments[0])
             segments.size == 1 && method == Method.DELETE -> handleDelete(segments[0])
             segments.size == 2 && method == Method.POST && segments[1] == ATTEMPT_SEGMENT ->
@@ -222,6 +223,17 @@ class LocalHubServer(
     private fun handleGetOne(id: String): Response {
         val item = outbox.get(id) ?: return notFound()
         return jsonResponse(Response.Status.OK, itemJson(item, includePayload = true).toString())
+    }
+
+    /** `POST /api/outbox/delete` `{"ids": [...]}`: drop an uploaded batch in one commit. */
+    private fun handleDeleteMany(body: JSONObject?): Response {
+        val raw = body?.optJSONArray("ids")
+            ?: return badRequest("Request body must be a JSON object with an \"ids\" array.")
+        val ids = (0 until raw.length()).map { raw.opt(it) as? String ?: "" }
+        if (ids.isEmpty() || ids.size > MAX_DELETE_IDS || ids.any { it.isBlank() }) {
+            return badRequest("\"ids\" must be 1 to $MAX_DELETE_IDS non-empty strings.")
+        }
+        return jsonResponse(Response.Status.OK, JSONObject().put("deleted", outbox.deleteMany(ids)).toString())
     }
 
     private fun handleDelete(id: String): Response =
@@ -411,6 +423,8 @@ class LocalHubServer(
         private const val MAX_REASSIGN_FROM = 64
         private const val STATUS_PARAM = "status"
         private const val LIMIT_PARAM = "limit"
+        private const val DELETE_SEGMENT = "delete"
+        private const val MAX_DELETE_IDS = 500
         private const val AFTER_PARAM = "after"
         private const val STATUS_FILTER_ALL = "all"
         private const val AUTH_HEADER = "Authorization"

@@ -125,6 +125,9 @@ interface OutboxQueue {
 
     fun delete(id: String): Boolean
 
+    /** Removes these items in one commit: an uploaded batch. Returns how many were still there. */
+    fun deleteMany(ids: List<String>): Int
+
     /** Removes every item, whatever its status. Only sign-out uses it. Returns how many went. */
     fun deleteAll(): Int
 
@@ -410,6 +413,14 @@ class OutboxStore(
     /** Removes one item. Returns false if [id] was already gone. */
     override fun delete(id: String): Boolean = synchronized(writeLock) {
         database().delete(TABLE_NAME, "$COLUMN_ID = ?", arrayOf(id)) > 0
+    }
+
+    override fun deleteMany(ids: List<String>): Int = synchronized(writeLock) {
+        if (ids.isEmpty()) {
+            return 0
+        }
+        val placeholders = ids.joinToString(",") { "?" }
+        database().delete(TABLE_NAME, "$COLUMN_ID IN ($placeholders)", ids.toTypedArray())
     }
 
     /**

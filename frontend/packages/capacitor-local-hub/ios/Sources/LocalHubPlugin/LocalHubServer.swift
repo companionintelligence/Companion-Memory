@@ -53,6 +53,8 @@ final class LocalHubServer {
     private static let attemptSegment = "attempt"
     private static let retrySegment = "retry"
     private static let ownerSegment = "owner"
+    private static let deleteSegment = "delete"
+    private static let maxDeleteIds = 500
     /// More earlier stamps than one phone could plausibly have held is a malformed request.
     private static let maxReassignFrom = 64
     private static let statusQueryKey = "status"
@@ -338,6 +340,8 @@ final class LocalHubServer {
                 return Self.jsonResponse(["deleted": deleted], statusCode: 200)
             case ("POST", 1) where segments[0] == Self.ownerSegment:
                 return try handleReassignOwner(request, store: store)
+            case ("POST", 1) where segments[0] == Self.deleteSegment:
+                return try handleDeleteMany(request, store: store)
             case ("GET", 1):
                 return try handleGetOne(id: segments[0], store: store)
             case ("DELETE", 1):
@@ -522,6 +526,18 @@ final class LocalHubServer {
         }
         let updated = try store.reassignOwner(from: from, to: to)
         return Self.jsonResponse(["updated": updated], statusCode: 200)
+    }
+
+    /// `POST /api/outbox/delete` `{"ids": [...]}`: drop an uploaded batch in one commit.
+    private func handleDeleteMany(_ request: GCDWebServerRequest, store: OutboxStore) throws -> GCDWebServerResponse {
+        guard let raw = Self.jsonBody(request)?["ids"] as? [Any], !raw.isEmpty, raw.count <= Self.maxDeleteIds else {
+            return Self.badRequest("\"ids\" must be 1 to \(Self.maxDeleteIds) non-empty strings.")
+        }
+        let ids = raw.compactMap { Self.nonEmptyString($0) }
+        guard ids.count == raw.count else {
+            return Self.badRequest("\"ids\" must hold only non-empty strings.")
+        }
+        return Self.jsonResponse(["deleted": try store.deleteMany(ids: ids)], statusCode: 200)
     }
 
     private func handleAttempt(

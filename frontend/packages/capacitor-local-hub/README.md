@@ -117,6 +117,7 @@ All routes require `Authorization: Bearer <token>` except the `OPTIONS` prefligh
 | `GET` | `/api/outbox` | List items oldest-first. Optional `?status=pending\|needs_attention\|all` (default `all`), `limit` and `after` (a `seq`) to page. |
 | `DELETE` | `/api/outbox` | Remove every item. Sign-out only. `200 {"deleted": n}`. |
 | `POST` | `/api/outbox/owner` | Re-stamp the rows of earlier owner stamps to the current one. `200 {"updated": n}`. |
+| `POST` | `/api/outbox/delete` | Remove an uploaded batch, `{"ids": […]}` (1 to 500), in one commit. `200 {"deleted": n}`. |
 | `GET` | `/api/outbox/{id}` | One item **including** `payload`. `404` if unknown. |
 | `DELETE` | `/api/outbox/{id}` | Remove one item (successful flush, or deliberate user discard). `204` / `404`. |
 | `POST` | `/api/outbox/{id}/attempt` | Record a flush outcome. `204` on success, `200` with the updated item on failure, `404` if unknown. |
@@ -557,7 +558,12 @@ work `ci-outbox-upload`, network required) sends the fixes on its own:
   A row goes out only when its owner stamp equals `OutboxOwnerStamp.of(origin, key)`, a port
   of `outboxOwnerStamp()` pinned to fixtures from the TypeScript, so nothing queued under one
   account is sent with another's key. Rows of other kinds are left to the web flusher.
-- **Failures.** `OutboxUploader` mirrors `flushOutbox`: a 2xx deletes the row, a 4xx outside
+- **Batches.** Up to 100 fixes to a request, on both platforms and in the web flusher. The
+  appliance answers 201 even for records it did not store and lists them in `rejected`, so only
+  rows absent from that list are deleted. Refused rows go again one at a time, and only a row
+  refused on its own spends an attempt (or is parked, for a 4xx); three refused in a row end
+  the run, since the appliance also answers this way while its database is away.
+- **Failures.** `OutboxUploader` mirrors `flushOutbox`: an accepted row is deleted, a 4xx outside
   the retryable set parks it in `needs_attention`, anything else ends the run with
   `Result.retry()` (exponential backoff from one minute, up to ten attempts) without spending
   the row's attempts. Then `POST /api/v1/ingest/finish` with `reverse_position` and

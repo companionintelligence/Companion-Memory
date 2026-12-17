@@ -422,6 +422,23 @@ final class OutboxStore {
         }
     }
 
+    /// Removes these items in one commit: an uploaded batch. Returns how many were still there.
+    func deleteMany(ids: [String]) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        return try queue.sync { () -> Int in
+            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+            let statement = try prepare("DELETE FROM outbox WHERE id IN (\(placeholders));")
+            defer { sqlite3_finalize(statement) }
+            for (offset, id) in ids.enumerated() {
+                bindText(statement, Int32(offset + 1), id)
+            }
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw OutboxStoreError.sqlFailed(lastErrorMessage())
+            }
+            return Int(sqlite3_changes(database))
+        }
+    }
+
     /// Removes one item. Returns false if `id` was already gone.
     func delete(id: String) throws -> Bool {
         try queue.sync { () -> Bool in

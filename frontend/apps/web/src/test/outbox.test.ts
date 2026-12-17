@@ -14,6 +14,8 @@ import {
 } from '@ci/common/src/utils/outbox';
 import {
   DRAIN_PAGE_SIZE,
+  MAX_REFUSED_IN_A_ROW,
+  POSITION_BATCH_SIZE,
   clearOutboxAfterSignOut,
   countUnsentBeforeSignOut,
   drainOutboxBeforeSignOut,
@@ -124,7 +126,7 @@ function item(overrides: Partial<OutboxItem> & Pick<OutboxItem, 'id' | 'seq'>): 
  */
 function fakeSidecar(
   seed: OutboxItem[] = [],
-  options: { max?: number; reassign?: boolean; paging?: boolean } = {},
+  options: { max?: number; reassign?: boolean; paging?: boolean; batchDelete?: boolean } = {},
 ) {
   const max = options.max ?? 5000;
   const store = new Map(seed.map((entry) => [entry.id, { ...entry }]));
@@ -237,6 +239,12 @@ function fakeSidecar(
       }
 
       return jsonResponse(200, { updated });
+    }
+
+    if (call.method === 'POST' && id === 'delete' && !verb && options.batchDelete !== false) {
+      const { ids } = call.body as { ids: string[] };
+
+      return jsonResponse(200, { deleted: ids.filter((each) => store.delete(each)).length });
     }
 
     const target = id ? store.get(id) : undefined;
@@ -693,6 +701,170 @@ describe('flushOutbox — draining', () => {
     expect(summary).toMatchObject({ succeeded: mine, skipped: theirs, failed: 0 });
     expect(store.size).toBe(theirs);
     expect(calls.filter((call) => call.url === '/api/position')).toHaveLength(mine);
+  });
+
+  describe('location fixes go out in batches', () => {
+    const fixes = (count: number) =>
+      Array.from({ length: count }, (_, n) =>
+        item({ id: `f${n}`, seq: n + 1, kind: 'positions', payload: { records: [{ n }] } }),
+      );
+    const sentBatches = (calls: RecordedCall[]) =>
+      calls
+        .filter((call) => call.url === '/api/v1/positions')
+        .map((call) => (call.body as { records: { n: number }[] }).records.map((record) => record.n));
+    /** Answers as the appliance does: 201, with what it refused listed by index. */
+    const refusing =
+      (refuse: (n: number) => boolean): Handler =>
+      (call) => {
+        const records = (call.body as { records?: { n: number }[] } | undefined)?.records ?? [];
+
+        return jsonResponse(201, {
+          ingested: 0,
+          duplicate: 0,
+          rejected: records.flatMap(({ n }, index) => (refuse(n) ? [{ index, reason: 'no' }] : [])),
+        });
+      };
+
+    it.each([true, false])('in order, and off the queue together (batch delete: %s)', async (batchDelete) => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(POSITION_BATCH_SIZE + 2), { batchDelete });
+      const calls = installFetch(
+        route(
+          handler,
+          refusing(() => false),
+        ),
+      );
+
+      const summary = await flushOutbox();
+
+      expect(summary).toMatchObject({ succeeded: POSITION_BATCH_SIZE + 2, failed: 0 });
+      expect(sentBatches(calls).map((batch) => batch.length)).toEqual([POSITION_BATCH_SIZE, 2]);
+      expect(sentBatches(calls).flat()).toEqual(fixes(POSITION_BATCH_SIZE + 2).map((_, n) => n));
+      expect(store.size).toBe(0);
+    });
+
+    it('keeps a fix refused inside a 201, alone or in a batch', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(4));
+      const calls = installFetch(
+        route(
+          handler,
+          refusing((n) => n === 2),
+        ),
+      );
+
+      expect(await flushOutbox()).toMatchObject({ succeeded: 3, failed: 1 });
+      expect(sentBatches(calls)).toEqual([[0, 1, 2, 3], [2]]);
+      expect([...store.values()]).toMatchObject([{ id: 'f2', status: 'pending', attempts: 1 }]);
+    });
+
+    it('parks only the invalid fix when it fails the whole batch', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(3));
+      installFetch(
+        route(handler, (call) =>
+          JSON.stringify(call.body ?? null).includes('"n":1')
+            ? jsonResponse(400, { message: 'Validation failed' })
+            : refusing(() => false)(call),
+        ),
+      );
+
+      expect(await flushOutbox()).toMatchObject({ succeeded: 2, failed: 1 });
+      expect([...store.values()]).toMatchObject([{ id: 'f1', status: 'needs_attention' }]);
+    });
+
+    it('leaves the rest for later when everything is refused', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(POSITION_BATCH_SIZE * 2));
+      const calls = installFetch(
+        route(
+          handler,
+          refusing(() => true),
+        ),
+      );
+
+      await flushOutbox();
+
+      expect(store.size).toBe(POSITION_BATCH_SIZE * 2);
+      expect(sentBatches(calls)).toHaveLength(1 + MAX_REFUSED_IN_A_ROW);
+      expect([...store.values()].filter((row) => row.attempts > 0)).toHaveLength(MAX_REFUSED_IN_A_ROW);
+    });
+
+    it('spends no attempts on an unreachable appliance, and does not try every batch against it', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(POSITION_BATCH_SIZE * 3));
+      const calls = installFetch(route(handler, () => jsonResponse(503, {})));
+
+      await flushOutbox();
+
+      expect(sentBatches(calls)).toHaveLength(1);
+      expect([...store.values()].every((row) => row.attempts === 0 && row.status === 'pending')).toBe(true);
+    });
+
+    it('sends no batch when the drain aborts while its fixes are read', async () => {
+      setNativeWindow();
+      const controller = new AbortController();
+      const { handler, store } = fakeSidecar(fixes(3));
+      const calls = installFetch(
+        route(
+          (call) => {
+            if (call.method === 'GET' && call.path === '/api/outbox/f2') {
+              controller.abort();
+            }
+
+            return handler(call);
+          },
+          refusing(() => false),
+        ),
+      );
+
+      expect(await flushOutbox({ signal: controller.signal })).toMatchObject({
+        aborted: true,
+        attempted: 0,
+        failed: 0,
+      });
+      expect(sentBatches(calls)).toHaveLength(0);
+      expect([...store.values()].every((row) => row.attempts === 0 && row.status === 'pending')).toBe(true);
+      expect(store.size).toBe(3);
+    });
+
+    it('stops the row-at-a-time retry of a refused batch when the drain aborts', async () => {
+      setNativeWindow();
+      const controller = new AbortController();
+      const { handler, store } = fakeSidecar(fixes(3));
+      let readsOfF1 = 0;
+      const calls = installFetch(
+        route(
+          (call) => {
+            // The batch reads f1 once; the second read is its own retry.
+            if (call.method === 'GET' && call.path === '/api/outbox/f1' && ++readsOfF1 === 2) {
+              controller.abort();
+            }
+
+            return handler(call);
+          },
+          refusing((n) => n >= 1),
+        ),
+      );
+
+      const summary = await flushOutbox({ signal: controller.signal });
+
+      expect(summary).toMatchObject({ aborted: true, succeeded: 1, failed: 0 });
+      // The batch, and no single-row retry after the abort.
+      expect(sentBatches(calls)).toEqual([[0, 1, 2]]);
+      expect(store.get('f1')).toMatchObject({ status: 'pending', attempts: 0 });
+      expect(store.get('f2')).toMatchObject({ status: 'pending', attempts: 0 });
+    });
+
+    it('keeps every fix when a refusal names none of them', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(2));
+      installFetch(route(handler, () => jsonResponse(201, { rejected: [{ index: 9, reason: 'unclear' }] })));
+
+      await flushOutbox();
+
+      expect(store.size).toBe(2);
+    });
   });
 
   it('serializes: a second call joins the drain in flight instead of double-flushing', async () => {

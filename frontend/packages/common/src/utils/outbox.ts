@@ -13,6 +13,7 @@
  * | `POST   /api/outbox`           | enqueue one item; 201 with `{id,status,capturedAt,seq}` |
  * | `GET    /api/outbox`           | list oldest-first, paged, plus `counts` and capacities  |
  * | `DELETE /api/outbox`           | drop every item (sign-out); 200 with `{deleted}`        |
+ * | `POST   /api/outbox/delete`    | drop an uploaded batch in one commit                    |
  * | `GET    /api/outbox/{id}`      | one item, including its `payload`                       |
  * | `DELETE /api/outbox/{id}`      | drop one item (flushed, or user-discarded); 204         |
  * | `POST   /api/outbox/{id}/attempt` | record a flush outcome                              |
@@ -414,6 +415,31 @@ export async function removeOutboxItem(id: string): Promise<OutboxResult<void>> 
   const result = await callOutbox<never>(`${OUTBOX_PATH}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
   return result.ok ? { ok: true, value: undefined } : result;
+}
+
+/**
+ * Remove an uploaded batch in one commit. A sidecar that predates the route has them removed
+ * one by one. Rows already gone are fine; an error means some may still be queued.
+ */
+export async function removeOutboxItems(ids: readonly string[]): Promise<OutboxResult<void>> {
+  const result = await callOutbox<{ deleted?: number }>(`${OUTBOX_PATH}/delete`, {
+    method: 'POST',
+    body: { ids },
+  });
+
+  if (result.ok) {
+    return { ok: true, value: undefined };
+  }
+
+  for (const id of ids) {
+    const removed = await removeOutboxItem(id);
+
+    if (!removed.ok && removed.reason !== 'not_found') {
+      return removed;
+    }
+  }
+
+  return { ok: true, value: undefined };
 }
 
 /**
