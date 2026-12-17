@@ -32,6 +32,16 @@ def test_score_first_eligible_issue_once_per_target(monkeypatch):
                     bucket_index smallint, l0_probs jsonb, l1_probs jsonb,
                     actual_l0 text, actual_l1 text, model_version text
                 );
+                CREATE TEMP TABLE reserialize_days (
+                    user_id text, date date, PRIMARY KEY(user_id, date)
+                );
+                CREATE TEMP TABLE token_stream (
+                    user_id text, date date, bucket_idx smallint, level text, token_id text
+                );
+                INSERT INTO token_stream VALUES
+                    ('a', '2026-05-02', 0, 'L0', 'WORK'),
+                    ('a', '2026-05-01', 0, 'L0', 'SLEEP'),
+                    ('b', '2026-05-02', 0, 'L0', 'SLEEP');
                 CREATE TEMP TABLE l1_clusters (user_id text, cluster_id text, label text);
                 INSERT INTO l1_clusters VALUES ('other','cluster','private');
             """)
@@ -67,6 +77,11 @@ def test_score_first_eligible_issue_once_per_target(monkeypatch):
             "FIRST_ISSUES_SQL",
             scoring.FIRST_ISSUES_SQL.replace("hbpe.", "pg_temp."),
         )
+        monkeypatch.setattr(
+            baselines,
+            "_OCCUPANCY_SQL",
+            baselines._OCCUPANCY_SQL.replace("hbpe.", "pg_temp."),
+        )
         monkeypatch.setattr(database, "get_conn", lambda: contextlib.nullcontext(conn))
         assert scoring._fetch_coverage(conn, "a", start, end, "logit") == (2, 1)
         assert scoring._fetch_coverage(conn, "a", start, end, "hmt") == (1, 1)
@@ -77,4 +92,17 @@ def test_score_first_eligible_issue_once_per_target(monkeypatch):
         assert scoring.score_predictions(rows).brier == 0
         replay = baselines.fetch_actual_rows("a", start, end)
         assert sorted(r["bucket_index"] for r in replay) == [0, 1, 4]
+        # Queued outcomes stay in denominators but cannot score or feed replay.
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO reserialize_days VALUES ('a', %s)", (start.date(),)
+            )
+        assert scoring._fetch_coverage(conn, "a", start, end, "logit") == (2, 0)
+        assert not scoring._fetch_scored_rows(conn, "a", start, end, "logit")
+        replay = baselines.fetch_actual_rows("a", start, end)
+        assert len(replay) == 3
+        assert all(r["actual_l0"] is None and r["actual_l1"] is None for r in replay)
+        assert scoring._fetch_coverage(conn, "b", start, end, "logit") == (1, 1)
+        assert [r["token_id"] for r in baselines.fetch_occupancy_rows("a")] == ["SLEEP"]
+        assert len(baselines.fetch_occupancy_rows("b")) == 1
         conn.rollback()

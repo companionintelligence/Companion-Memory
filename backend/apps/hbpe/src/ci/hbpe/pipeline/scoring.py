@@ -75,6 +75,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ci.hbpe.database import get_conn
+from ci.hbpe.pipeline.actuals_backfill import ACTUAL_DAY_ELIGIBLE
 from ci.hbpe.pipeline.forecast_receipts import KNOWN_POLICIES, supports_receipts
 from ci.hbpe.tokenizer.vocab_registry import L0_CLASSES
 
@@ -462,8 +463,9 @@ _ENSURE_TABLE_SQL = """
 # one slot. Bound predicted_at too for Timescale chunk pruning. Pick the first
 # pre-day forecast BEFORE checking labels, even if a later refresh was labeled.
 # A NULL family requests the union of slots for walk-forward baseline replay.
-FIRST_ISSUES_SQL = """
-    SELECT DISTINCT ON (p.horizon_start, p.bucket_index) p.*
+FIRST_ISSUES_SQL = f"""
+    SELECT DISTINCT ON (p.horizon_start, p.bucket_index) p.*,
+           {ACTUAL_DAY_ELIGIBLE} AS actual_eligible
     FROM hbpe.prediction_log p
     WHERE p.user_id = %(user_id)s
       AND p.predicted_at > %(start)s - INTERVAL '48 hours'
@@ -490,7 +492,7 @@ _ROW_SOURCE_SQL = f"""
     FROM ({FIRST_ISSUES_SQL}) p
     LEFT JOIN hbpe.l1_clusters c
       ON c.user_id = %(user_id)s AND c.cluster_id::text = p.actual_l1
-    WHERE p.actual_l0 IS NOT NULL
+    WHERE p.actual_eligible AND p.actual_l0 IS NOT NULL
 """
 
 _LEGACY_PROJECTION = """
@@ -507,7 +509,7 @@ _FETCH_ROWS_SQL = (
 _COVERAGE_SQL = f"""
     SELECT
         COUNT(*)                                        AS total,
-        COUNT(*) FILTER (WHERE p.actual_l0 IS NOT NULL) AS filled
+        COUNT(*) FILTER (WHERE p.actual_eligible AND p.actual_l0 IS NOT NULL) AS filled
     FROM ({FIRST_ISSUES_SQL}) p
 """
 
