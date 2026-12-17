@@ -9,7 +9,7 @@ import { expect, test } from './fixtures/authenticated';
 // it, claim a code on it, and resolve a duplicate — against the seeded stack.
 //
 // Every step is skipped rather than failed when the seed has no data for it: an
-// an empty Things list is a legitimate state of the seeded database, and asserting
+// empty Things list is a legitimate state of the seeded database, and asserting
 // on rows that were never seeded would make this spec a seed test rather than a
 // UI test.
 
@@ -30,11 +30,12 @@ const CARDS = '[class*="cursor-pointer"]';
  * returns 0 while the first paint is still in flight, which made
  * `test.skip(count === 0)` fire on a slow render regardless of what the seed
  * holds, silently no-opping the specs below. So wait for the page's own count
- * ("N things", read off `items.totalCount`) to be on screen first, and when it
+ * of displayed rows to be on screen first. The loaded count can be smaller
+ * than the full library and uses locale-specific separators. When it
  * is non-zero wait for a card to actually appear before counting.
  */
 async function countThingCards(page: Page): Promise<number> {
-  const count = page.getByText(/^\d+ things$/);
+  const count = page.getByText(/^\d[\d,.\s]* things? shown$/);
   await expect(count).toBeVisible({ timeout: 15_000 });
 
   const total = Number((await count.innerText()).replace(/\D/g, ''));
@@ -55,16 +56,10 @@ test('things browse loads and searching narrows it server-side', async ({ page }
   const search = page.getByPlaceholder(SEARCH_PLACEHOLDER);
   await expect(search).toBeVisible();
 
-  // "N things" — the page's own count, read straight off `items.totalCount`.
-  const count = page.getByText(/^\d+ things$/);
-  await expect(count).toBeVisible();
-
-  const total = Number((await count.innerText()).replace(/\D/g, ''));
-
-  test.skip(total === 0, 'No things in the seeded database.');
+  const cardCount = await countThingCards(page);
+  test.skip(cardCount === 0, 'No things in the seeded database.');
 
   const cards = page.locator(CARDS, { hasText: /Thing/ });
-  await expect(cards.first()).toBeVisible({ timeout: 15_000 });
 
   // A query that cannot match anything must come back empty from the SERVER,
   // not be silently ignored — the empty state proves the arg reached `items`.
