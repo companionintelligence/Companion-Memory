@@ -115,12 +115,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@apollo/cache-control-types@npm:^1.0.3":
-  version: 1.0.3
-  resolution: "@apollo/cache-control-types@npm:1.0.3"
+"@apollo/cache-control-types@npm:^1.1.0":
+  version: 1.1.0
+  resolution: "@apollo/cache-control-types@npm:1.1.0"
   peerDependencies:
-    graphql: 14.x || 15.x || 16.x
-  checksum: 10c0/b49a9e99c7d5af6dfe12b775eb6374c8a54894e17ffa882b3d85f4501ca19ee413bdcc1a787a4b44dcc2903ce2c28f19b69116f338f88670c4f6f2e10a0bc498
+    graphql: 14.x || 15.x || 16.x || 17.x
+  checksum: 10c0/24a8760c406d9c6693d63a4849564c1ce0e69b08a312ec4e69173f76b04a48cd12ddceafc241d553ae48a3e16b4975344db7d51336df4b28ab81ddf58f289d66
   languageName: node
   linkType: hard
 
@@ -178,49 +178,47 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@apollo/server-gateway-interface@npm:^2.0.0":
-  version: 2.0.0
-  resolution: "@apollo/server-gateway-interface@npm:2.0.0"
+"@apollo/server-gateway-interface@npm:^2.1.0":
+  version: 2.2.0
+  resolution: "@apollo/server-gateway-interface@npm:2.2.0"
   dependencies:
     "@apollo/usage-reporting-protobuf": "npm:^4.1.1"
-    "@apollo/utils.fetcher": "npm:^3.0.0"
-    "@apollo/utils.keyvaluecache": "npm:^4.0.0"
-    "@apollo/utils.logger": "npm:^3.0.0"
+    "@apollo/utils.fetcher": "npm:^2.0.0 || ^3.0.0"
+    "@apollo/utils.keyvaluecache": "npm:^2.1.0 || ^3.0.0 || ^4.0.0"
+    "@apollo/utils.logger": "npm:^2.0.0 || ^3.0.0"
   peerDependencies:
-    graphql: 14.x || 15.x || 16.x
-  checksum: 10c0/75a00aa16a32d9d7f84f303b0aa74a990c236ec484f4fe3a0cf26177d8fa00dbc8b09f3a8143bb3bfc00d87287ae6c74684ac403c20ec350724e88a23325e5bd
+    graphql: 14.x || 15.x || 16.x || 17.x
+  checksum: 10c0/ef71d5f99b02e62a5a6e4d9e2382f4de22690c41f347c276d907b2f7d6837f087e4b98eaa53bee223fafacad07bd24e3f5424f6f0a186a6d9800ba7bf55dc80b
   languageName: node
   linkType: hard
 
-"@apollo/server@npm:^5.5.3":
-  version: 5.5.3
-  resolution: "@apollo/server@npm:5.5.3"
+"@apollo/server@npm:^6.0.0":
+  version: 6.0.0
+  resolution: "@apollo/server@npm:6.0.0"
   dependencies:
-    "@apollo/cache-control-types": "npm:^1.0.3"
-    "@apollo/server-gateway-interface": "npm:^2.0.0"
+    "@apollo/cache-control-types": "npm:^1.1.0"
+    "@apollo/server-gateway-interface": "npm:^2.1.0"
     "@apollo/usage-reporting-protobuf": "npm:^4.1.1"
     "@apollo/utils.createhash": "npm:^3.0.0"
     "@apollo/utils.fetcher": "npm:^3.0.0"
     "@apollo/utils.isnodelike": "npm:^3.0.0"
     "@apollo/utils.keyvaluecache": "npm:^4.0.0"
     "@apollo/utils.logger": "npm:^3.0.0"
-    "@apollo/utils.usagereporting": "npm:^2.1.0"
+    "@apollo/utils.usagereporting": "npm:^3.2.0"
     "@apollo/utils.withrequired": "npm:^3.0.0"
-    "@graphql-tools/merge": "npm:^9.1.1 <9.2.5"
-    "@graphql-tools/schema": "npm:^10.0.0 <10.1.2"
-    "@graphql-tools/utils": "npm:^10.9.1 || ^11.0.0 || >=12.0.0 <12.0.2"
+    "@graphql-tools/schema": "npm:^11.0.0"
     async-retry: "npm:^1.2.1"
     body-parser: "npm:^2.2.2"
-    content-type: "npm:^1.0.5"
+    content-type: "npm:^2.0.0"
     cors: "npm:^2.8.5"
     finalhandler: "npm:^2.1.0"
     loglevel: "npm:^1.6.8"
     lru-cache: "npm:^11.1.0"
     negotiator: "npm:^1.0.0"
-    whatwg-mimetype: "npm:^4.0.0"
+    whatwg-mimetype: "npm:^5.0.0"
   peerDependencies:
-    graphql: ^16.11.0
-  checksum: 10c0/5fee1953b542d7b9e774fccea30e3517aa7abbb1cfeda8c61d4209a0c0c2b0c0bdfbf2fdda842b93d2adb6d54c4e33aafe19780ed8deaa5ffff7c3c7cc2e2837
+    graphql: ^17.1.0
+  checksum: 10c0/21116fef3b352aace2617686f68abfb3a4deb1627ae421695bd9093d52caeb4883d3d30e34141749fe8edcb6053264beb3693a4b3f637088c368f7540945b7d1
   languageName: node
   linkType: hard
 
@@ -243,16 +241,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@apollo/utils.dropunuseddefinitions@npm:^2.0.1":
-  version: 2.0.1
-  resolution: "@apollo/utils.dropunuseddefinitions@npm:2.0.1"
+"@apollo/utils.dropunuseddefinitions@npm:^3.1.0":
+  version: 3.1.0
+  resolution: "@apollo/utils.dropunuseddefinitions@npm:3.1.0"
   peerDependencies:
-    graphql: 14.x || 15.x || 16.x
-  checksum: 10c0/4f646ac18219c16b77ffacf25cd18be4f0dfe7b4bd1fa4d57de7e0105c6f2daa71e30a9ba3266a322d4adb6fbbb2494b053748f3fbe7ed035683cf490b6abf38
+    graphql: 14.x || 15.x || 16.x || 17.x
+  checksum: 10c0/b6994378ce51b22194ed15a0f7007c9a9a51241e80888eb2819714b7c13c1e64e5ddf766694cc7b663e7bccce1c8007af9cb3c7774fb034572231375620eb4f9
   languageName: node
   linkType: hard
 
-"@apollo/utils.fetcher@npm:^3.0.0":
+"@apollo/utils.fetcher@npm:^2.0.0 || ^3.0.0, @apollo/utils.fetcher@npm:^3.0.0":
   version: 3.1.0
   resolution: "@apollo/utils.fetcher@npm:3.1.0"
   checksum: 10c0/5afef2015cce6a372b1309399ce884a325cb0fb548e80779a52916b039de3076a39d38a037ad1075588eb79ea9c41338990c27a5cbe40306e067ed4997aaff62
@@ -266,7 +264,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@apollo/utils.keyvaluecache@npm:^4.0.0":
+"@apollo/utils.keyvaluecache@npm:^2.1.0 || ^3.0.0 || ^4.0.0, @apollo/utils.keyvaluecache@npm:^4.0.0":
   version: 4.0.0
   resolution: "@apollo/utils.keyvaluecache@npm:4.0.0"
   dependencies:
@@ -276,64 +274,64 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@apollo/utils.logger@npm:^3.0.0":
+"@apollo/utils.logger@npm:^2.0.0 || ^3.0.0, @apollo/utils.logger@npm:^3.0.0":
   version: 3.0.0
   resolution: "@apollo/utils.logger@npm:3.0.0"
   checksum: 10c0/728336edaeba310ca9ffc63d58b8dde53357d094ea764e895881d1d90e11b51cd53732d77ed3bfe256ba1943996f1613f069112be9f319dc7503500ffed21be6
   languageName: node
   linkType: hard
 
-"@apollo/utils.printwithreducedwhitespace@npm:^2.0.1":
-  version: 2.0.1
-  resolution: "@apollo/utils.printwithreducedwhitespace@npm:2.0.1"
+"@apollo/utils.printwithreducedwhitespace@npm:^3.1.0":
+  version: 3.1.0
+  resolution: "@apollo/utils.printwithreducedwhitespace@npm:3.1.0"
   peerDependencies:
-    graphql: 14.x || 15.x || 16.x
-  checksum: 10c0/e4af07f8608bff93970574f891c98cb34c960faa3036d467180bb8964684c5d89357311269f78113e1871fc670a2be7672096f6de06180eb170a3219571a7881
+    graphql: 14.x || 15.x || 16.x || 17.x
+  checksum: 10c0/2ab11d38f797b7fbfe38c4e38e73255ec1bd80a44368903cfeb823584d8b81bf32800ca814af4900b17b30fe94dad6bf4c5afcbf9343ffad6d59d93db7c92e4c
   languageName: node
   linkType: hard
 
-"@apollo/utils.removealiases@npm:2.0.1":
-  version: 2.0.1
-  resolution: "@apollo/utils.removealiases@npm:2.0.1"
+"@apollo/utils.removealiases@npm:^3.1.0":
+  version: 3.1.0
+  resolution: "@apollo/utils.removealiases@npm:3.1.0"
   peerDependencies:
-    graphql: 14.x || 15.x || 16.x
-  checksum: 10c0/8783fc0cfc04a3127d6537bef950c500c2ddf50206847e691b630dde9e7f3a402ed540800e19e69405e7421bdcc05fba84ce45cba9a824e550b405900efffcae
+    graphql: 14.x || 15.x || 16.x || 17.x
+  checksum: 10c0/429bf810561b6f1dc270dd00ba8509b5afdc54a1ff71ef6d937136940a714b63a02d4e0088b3b0a0d05d0e0a66fe8992bc661f55c1d43e8da78b92a5a5a9cd18
   languageName: node
   linkType: hard
 
-"@apollo/utils.sortast@npm:^2.0.1":
-  version: 2.0.1
-  resolution: "@apollo/utils.sortast@npm:2.0.1"
+"@apollo/utils.sortast@npm:^3.1.0":
+  version: 3.1.0
+  resolution: "@apollo/utils.sortast@npm:3.1.0"
   dependencies:
     lodash.sortby: "npm:^4.7.0"
   peerDependencies:
-    graphql: 14.x || 15.x || 16.x
-  checksum: 10c0/5b8ccabfa4e86c31ab5108f72bcea8968fdc63f1a9306707365ddf77f7d8bd406dea494b269e4dee210c97a681ee031c60f9a34368dcee4692ec462d076a0bd9
+    graphql: 14.x || 15.x || 16.x || 17.x
+  checksum: 10c0/a3a52e915949ec19d0ffa709ba6506b1b7c79f6afaf60c7dc701c4e0fdaced2f04c519a2c3fb2ab7678b1d49e1b4d1c4146e0ae2bb00e8c5257bbbc77cf36cad
   languageName: node
   linkType: hard
 
-"@apollo/utils.stripsensitiveliterals@npm:^2.0.1":
-  version: 2.0.1
-  resolution: "@apollo/utils.stripsensitiveliterals@npm:2.0.1"
+"@apollo/utils.stripsensitiveliterals@npm:^3.1.0":
+  version: 3.1.0
+  resolution: "@apollo/utils.stripsensitiveliterals@npm:3.1.0"
   peerDependencies:
-    graphql: 14.x || 15.x || 16.x
-  checksum: 10c0/eb6b22e5a140be574e526da044a48ac0f8949b6f87dccb0c4224c02a5a3df4db82873ab128177476765f1091edde4f3dcae5cb73077827b2cb91489c1c7a8130
+    graphql: 14.x || 15.x || 16.x || 17.x
+  checksum: 10c0/28c4e888b33bbdf2305de17e077d9516ef82220450b263043e4d6f4977e5dc842f33f67ae823312ce5d0999e8b224300535d4b5d9d3ffab9391c4684d0aefa87
   languageName: node
   linkType: hard
 
-"@apollo/utils.usagereporting@npm:^2.1.0":
-  version: 2.1.0
-  resolution: "@apollo/utils.usagereporting@npm:2.1.0"
+"@apollo/utils.usagereporting@npm:^3.2.0":
+  version: 3.2.0
+  resolution: "@apollo/utils.usagereporting@npm:3.2.0"
   dependencies:
     "@apollo/usage-reporting-protobuf": "npm:^4.1.0"
-    "@apollo/utils.dropunuseddefinitions": "npm:^2.0.1"
-    "@apollo/utils.printwithreducedwhitespace": "npm:^2.0.1"
-    "@apollo/utils.removealiases": "npm:2.0.1"
-    "@apollo/utils.sortast": "npm:^2.0.1"
-    "@apollo/utils.stripsensitiveliterals": "npm:^2.0.1"
+    "@apollo/utils.dropunuseddefinitions": "npm:^3.1.0"
+    "@apollo/utils.printwithreducedwhitespace": "npm:^3.1.0"
+    "@apollo/utils.removealiases": "npm:^3.1.0"
+    "@apollo/utils.sortast": "npm:^3.1.0"
+    "@apollo/utils.stripsensitiveliterals": "npm:^3.1.0"
   peerDependencies:
-    graphql: 14.x || 15.x || 16.x
-  checksum: 10c0/5c2b06a14c5094d0ee8eab7ff78449da1efff3bb4c82ef311b2bb90190437c6c59f2783702a428775f394f12455a53a9723e625e53e18e47b423df8cb9eb26d8
+    graphql: 14.x || 15.x || 16.x || 17.x
+  checksum: 10c0/9ea5062fdc8ef2d2093cc78037d2347efe3692dc895d233f7fb5e28c992c25f2fba49c22f571f6c5a70a474de614c0dd577bd185783e85df85ead5c53bafdbd0
   languageName: node
   linkType: hard
 
@@ -366,13 +364,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@as-integrations/express5@npm:^1.1.2":
-  version: 1.1.2
-  resolution: "@as-integrations/express5@npm:1.1.2"
+"@as-integrations/express5@npm:^2.0.0":
+  version: 2.0.0
+  resolution: "@as-integrations/express5@npm:2.0.0"
   peerDependencies:
-    "@apollo/server": ^4.0.0 || ^5.0.0
+    "@apollo/server": ^6.0.0
     express: ^5.0.0
-  checksum: 10c0/6bf6ee9afaf236442d468881f6bf37b3833c372fa4d1bab836d67cbd2def4f67182de5352bbda3ac4579992c604a0dd788c0cf1b75d2d01a66990ee3f566abc1
+  checksum: 10c0/0eba79e1d2df0a6bfd25c1567d8a0cdb045739a744481d2cc1b0df43f431ed4947ced05b7ffad6aca6c6fbceabae56c22f769191183904eb270b049b42c78361
   languageName: node
   linkType: hard
 
@@ -2427,14 +2425,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor-community/sqlite@npm:^8.1.1":
-  version: 8.1.1
-  resolution: "@capacitor-community/sqlite@npm:8.1.1"
+"@capacitor-community/sqlite@npm:^9.0.0":
+  version: 9.0.0
+  resolution: "@capacitor-community/sqlite@npm:9.0.0"
   dependencies:
     jeep-sqlite: "npm:^2.7.2"
   peerDependencies:
-    "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/9f1cf3afb6d23b8a24ab5702e318e6f94d72e9cc8d4f297482670396047227f1c7af40b344724ab2f5b6e41eb3756bc6111a9a83620597186adc1da44d16072b
+    "@capacitor/core": ">=9.0.0"
+  checksum: 10c0/eb202e63a370be2cbae45ed449eb4a823136e9a251a90037f5c51d46e3a4173257c2fff0773f8292954a61fd5d2cdab876e04836ff7aeb3519325a4b22664ae4
   languageName: node
   linkType: hard
 
@@ -2478,12 +2476,12 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/be-api@workspace:backend/apps/api"
   dependencies:
-    "@apollo/server": "npm:^5.5.3"
-    "@as-integrations/express5": "npm:^1.1.2"
+    "@apollo/server": "npm:^6.0.0"
+    "@as-integrations/express5": "npm:^2.0.0"
     "@aws-sdk/client-s3": "npm:^3.1188.0"
     "@aws-sdk/s3-request-presigner": "npm:^3.1188.0"
     "@ci/tool-core": "workspace:^"
-    "@inquirer/prompts": "npm:^9.0.0"
+    "@inquirer/prompts": "npm:^10.0.0"
     "@modelcontextprotocol/sdk": "npm:^1.32.0"
     "@nestjs/apollo": "npm:^14.2.2"
     "@nestjs/cli": "npm:^12.0.15"
@@ -2758,7 +2756,7 @@ __metadata:
   resolution: "@ci/fe-web@workspace:frontend/apps/web"
   dependencies:
     "@apollo/client": "npm:^4.3.9"
-    "@capacitor-community/sqlite": "npm:^8.1.1"
+    "@capacitor-community/sqlite": "npm:^9.0.0"
     "@capacitor/core": "npm:^8.6.2"
     "@capacitor/filesystem": "npm:8.1.5"
     "@ci/capture": "workspace:*"
@@ -4088,7 +4086,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@graphql-tools/merge@npm:9.2.8, @graphql-tools/merge@npm:^9.0.6, @graphql-tools/merge@npm:^9.2.4, @graphql-tools/merge@npm:^9.2.6, @graphql-tools/merge@npm:^9.2.8":
+"@graphql-tools/merge@npm:9.2.8, @graphql-tools/merge@npm:^9.0.6, @graphql-tools/merge@npm:^9.2.6, @graphql-tools/merge@npm:^9.2.8":
   version: 9.2.8
   resolution: "@graphql-tools/merge@npm:9.2.8"
   dependencies:
@@ -4100,15 +4098,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@graphql-tools/merge@npm:^9.1.1 <9.2.5":
-  version: 9.2.4
-  resolution: "@graphql-tools/merge@npm:9.2.4"
+"@graphql-tools/merge@npm:^10.0.10":
+  version: 10.0.10
+  resolution: "@graphql-tools/merge@npm:10.0.10"
   dependencies:
-    "@graphql-tools/utils": "npm:^12.0.1"
+    "@graphql-tools/utils": "npm:^13.2.3"
     tslib: "npm:^2.4.0"
   peerDependencies:
-    graphql: ^14.0.0 || ^15.0.0 || ^16.0.0 || ^17.0.0
-  checksum: 10c0/92b90adcbe22768fe1672813d06cf850dd46e7bcf9559d0105bfe4f97b404044a3c5d52910d63ae1b5d0b1a7206c230bac0b74c91503996cc9d5085ed93d7f54
+    graphql: ^16.0.0 || ^17.0.0
+  checksum: 10c0/6e4921d6b9e2e688ed6ac4cfc7ee568a45726458fd5e86e5b360c5c3c2b4c9da983b7bf7363554f809cf09f2cd4da527722a6f95368c6988d15ab5336a636970
   languageName: node
   linkType: hard
 
@@ -4149,16 +4147,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@graphql-tools/schema@npm:^10.0.0 <10.1.2":
-  version: 10.1.1
-  resolution: "@graphql-tools/schema@npm:10.1.1"
+"@graphql-tools/schema@npm:^11.0.0":
+  version: 11.0.10
+  resolution: "@graphql-tools/schema@npm:11.0.10"
   dependencies:
-    "@graphql-tools/merge": "npm:^9.2.4"
-    "@graphql-tools/utils": "npm:^12.0.1"
+    "@graphql-tools/merge": "npm:^10.0.10"
+    "@graphql-tools/utils": "npm:^13.2.3"
     tslib: "npm:^2.4.0"
   peerDependencies:
-    graphql: ^14.0.0 || ^15.0.0 || ^16.0.0 || ^17.0.0
-  checksum: 10c0/ccbfcba82cdcd20049981a229933df43bb927a0502287eb1c5e4d75619c69aa08b4b0960df7155b88cb78211153a9589d49a313ebfde2e7bc2db9fafb306da14
+    graphql: ^16.0.0 || ^17.0.0
+  checksum: 10c0/6184a5f9ae964df7ee4dcabdfcf4504690761ebfeffa3c6aa7cf20980276e5323eb2b70f431184afd745345ee554cab33ddebc1b01ece697fed01a9712adf071
   languageName: node
   linkType: hard
 
@@ -4184,21 +4182,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@graphql-tools/utils@npm:^10.9.1 || ^11.0.0 || >=12.0.0 <12.0.2":
-  version: 12.0.1
-  resolution: "@graphql-tools/utils@npm:12.0.1"
-  dependencies:
-    "@graphql-typed-document-node/core": "npm:^3.1.1"
-    "@whatwg-node/promise-helpers": "npm:^1.0.0"
-    cross-inspect: "npm:1.0.1"
-    tslib: "npm:^2.4.0"
-  peerDependencies:
-    graphql: ^14.0.0 || ^15.0.0 || ^16.0.0 || ^17.0.0
-  checksum: 10c0/46a8878618090524241fd434c5e08d5f2885c7c8d8ec762b3828eff064f74fd446d03c1379d1bce80039e7d4f730fa9a3cfd6e005d3c70b852c712cdb6139f7a
-  languageName: node
-  linkType: hard
-
-"@graphql-tools/utils@npm:^12.0.1, @graphql-tools/utils@npm:^12.0.3, @graphql-tools/utils@npm:^12.1.0":
+"@graphql-tools/utils@npm:^12.0.3, @graphql-tools/utils@npm:^12.1.0":
   version: 12.1.0
   resolution: "@graphql-tools/utils@npm:12.1.0"
   dependencies:
@@ -4209,6 +4193,19 @@ __metadata:
   peerDependencies:
     graphql: ^14.0.0 || ^15.0.0 || ^16.0.0 || ^17.0.0
   checksum: 10c0/a781650a9ccc524170ea04e485fb56f6ec357b2372787cd0056bd3bb0d4c38d10ae5bcbea598256353888dd96424b312e842ee47fc1eb3e6ebeb6bc1313203a3
+  languageName: node
+  linkType: hard
+
+"@graphql-tools/utils@npm:^13.2.3":
+  version: 13.2.3
+  resolution: "@graphql-tools/utils@npm:13.2.3"
+  dependencies:
+    "@graphql-typed-document-node/core": "npm:^3.2.0"
+    "@whatwg-node/promise-helpers": "npm:^2.0.2"
+    tslib: "npm:^2.4.0"
+  peerDependencies:
+    graphql: ^16.0.0 || ^17.0.0
+  checksum: 10c0/49245e09ca0de735daf017b3ac66abe420c86ea0d8686ddf660aa8901a93a0f989622b0a2d34a4a3cf256f6e5aa76ba7b0d064c89bf101af051b047b5d070d23
   languageName: node
   linkType: hard
 
@@ -4447,20 +4444,20 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/checkbox@npm:^6.0.0":
-  version: 6.0.0
-  resolution: "@inquirer/checkbox@npm:6.0.0"
+"@inquirer/checkbox@npm:^7.0.0":
+  version: 7.0.1
+  resolution: "@inquirer/checkbox@npm:7.0.1"
   dependencies:
     "@inquirer/ansi": "npm:^3.0.0"
-    "@inquirer/core": "npm:^13.0.0"
+    "@inquirer/core": "npm:^14.0.1"
     "@inquirer/figures": "npm:^3.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/faae1973a0500813f1a40faaec04f642709962c10faa78a40ece78d333f979101bba360bbeafe155e3ccfc5a960941081939da18831fad861a3c2af437945ccc
+  checksum: 10c0/903035c45b12bb84dd39177bb89d3ec9ef29d3ef62ffd086b4eb329616272ff06e4b50e70b5f3799292ec0073ffa7fea9a81c90274e8a99ed2a2277614082ed1
   languageName: node
   linkType: hard
 
@@ -4509,18 +4506,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/confirm@npm:^7.0.0":
-  version: 7.0.0
-  resolution: "@inquirer/confirm@npm:7.0.0"
+"@inquirer/confirm@npm:^8.0.0":
+  version: 8.0.1
+  resolution: "@inquirer/confirm@npm:8.0.1"
   dependencies:
-    "@inquirer/core": "npm:^13.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/core": "npm:^14.0.1"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/4595a3567835b7f22844b64997eb74c5a52c30aaa68e43f331ad66275d3ded2c77ea96de0b9015eccd7eb6adf726a7bd7904b00cb6e91ecd92e65e13cb5d7863
+  checksum: 10c0/64074720bd8004cff21aef7ec56aba4b9e899a480ef9cb82bd986fca6d37f3e787e15ada64b247fc6c77b07aa515837a17ee8359a7bc9abce1e3472143e8eeb1
   languageName: node
   linkType: hard
 
@@ -4585,13 +4582,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/core@npm:^13.0.0":
-  version: 13.0.0
-  resolution: "@inquirer/core@npm:13.0.0"
+"@inquirer/core@npm:^14.0.1":
+  version: 14.0.1
+  resolution: "@inquirer/core@npm:14.0.1"
   dependencies:
     "@inquirer/ansi": "npm:^3.0.0"
     "@inquirer/figures": "npm:^3.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/type": "npm:5.1.0"
     cli-width: "npm:^4.1.0"
     fast-string-width: "npm:^3.0.2"
     fast-wrap-ansi: "npm:^0.2.0"
@@ -4602,7 +4599,7 @@ __metadata:
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/6b29daa6ab3873f028789ec87c514b42e91331ce9703da139b1d7ae1f04de25311b68b68ef38f248aed4e92b19c19fd6f1da6ec5e994746c30c0e4364847cb59
+  checksum: 10c0/71890b5bdbdc4d277a5d9679b67244d77061f0c232ea01ed7fa0e8d8f3a46ee9918ce23d28a89babe09bf7d649bcc194e90965461d53f42fcc9ea0f829abc910
   languageName: node
   linkType: hard
 
@@ -4654,19 +4651,19 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/editor@npm:^6.0.0":
-  version: 6.0.0
-  resolution: "@inquirer/editor@npm:6.0.0"
+"@inquirer/editor@npm:^7.0.0":
+  version: 7.0.1
+  resolution: "@inquirer/editor@npm:7.0.1"
   dependencies:
-    "@inquirer/core": "npm:^13.0.0"
-    "@inquirer/external-editor": "npm:^4.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/core": "npm:^14.0.1"
+    "@inquirer/external-editor": "npm:^5.0.0"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/c24edae56705f8fed60221692d450fc786fa7e118b0cb1cc63457062a49124eefc8b9e0253227bb59e748fbe60ad14d38a0b7db6d6aeaaa5eeff83bba3629bd6
+  checksum: 10c0/3009ffaf1ffb1cde1225a06304dd48dfa2e67a68da69b0fbe79352fdb2a80d81443fd87043094e3636b684117953951dd57aef793322907949c8b13733a1a09f
   languageName: node
   linkType: hard
 
@@ -4716,18 +4713,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/expand@npm:^6.0.0":
-  version: 6.0.0
-  resolution: "@inquirer/expand@npm:6.0.0"
+"@inquirer/expand@npm:^7.0.0":
+  version: 7.0.1
+  resolution: "@inquirer/expand@npm:7.0.1"
   dependencies:
-    "@inquirer/core": "npm:^13.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/core": "npm:^14.0.1"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/e8a0957b1c09abd43a7ab99ec19a90a7db473efe176837c607608075ea2b8195fb35fabaacb14d42c609b5b1a19319dc7a8640fe7ef40af5f52aa2516fc542b6
+  checksum: 10c0/830a963697dfff622a511c63a6cc584d388a34f8d9c0d3dcc37a0276121fc17ab95036372e3e4089946f784c262b56b978254cb65c2a06da466fb4e5d9f9ca92
   languageName: node
   linkType: hard
 
@@ -4776,18 +4773,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/external-editor@npm:^4.0.0":
-  version: 4.0.0
-  resolution: "@inquirer/external-editor@npm:4.0.0"
-  dependencies:
-    chardet: "npm:^2.1.1"
-    iconv-lite: "npm:^0.7.2"
+"@inquirer/external-editor@npm:^5.0.0":
+  version: 5.0.0
+  resolution: "@inquirer/external-editor@npm:5.0.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/98ddcce5caf1978f32e0420bd9b5e6985539bf35dc6db1dfbae11665731d37a98ed45f64558fdc733112baee843d3a1fb4a491681a8fe4fd0c826f5d60c3e805
+  checksum: 10c0/6a9977c263373fc662ef10db3784628f1e0d2cfd42844837a31965d911203bdb1c1209c27d4aea116685aa4f2dee2fa3f8a6ac6f29cb7373a1cdd74c5f6eac81
   languageName: node
   linkType: hard
 
@@ -4864,18 +4858,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/input@npm:^6.0.0":
-  version: 6.0.0
-  resolution: "@inquirer/input@npm:6.0.0"
+"@inquirer/input@npm:^7.0.0":
+  version: 7.0.1
+  resolution: "@inquirer/input@npm:7.0.1"
   dependencies:
-    "@inquirer/core": "npm:^13.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/core": "npm:^14.0.1"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/cb1d8ff9e501fd25e0cc3c4d5879edec2afd9af2fc92cf6fe770bd7c9f66f11a65169e41175510dbeb1a2b7575b7b481349c5d631c9425682fcf29b9acaa354c
+  checksum: 10c0/777767abef9e06d14d12d80465a2446ca023bcc09df68973f59ba579c040316c7cb7c55d48c68b217f46dd6322681cfe66bfcda68510288f95ab757328a817a0
   languageName: node
   linkType: hard
 
@@ -4924,18 +4918,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/number@npm:^5.0.0":
-  version: 5.0.0
-  resolution: "@inquirer/number@npm:5.0.0"
+"@inquirer/number@npm:^6.0.0":
+  version: 6.0.1
+  resolution: "@inquirer/number@npm:6.0.1"
   dependencies:
-    "@inquirer/core": "npm:^13.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/core": "npm:^14.0.1"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/9efa44117c1cb954e08adbef82d4559c0aadd3c029fe310295f7f6ab8bf5c0b7a7b68d0cdcba733cceb28e2de364c3818de3ebd3772e995194611640656ab9e5
+  checksum: 10c0/ea289a3a06250bd37b4f3e36241d687e90236bf20a76e568783aec2f94e528df1c70b44a8285e7c5f5aa5f7d6928552a8409f414db16129321c6c9b249d89933
   languageName: node
   linkType: hard
 
@@ -4987,19 +4981,19 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/password@npm:^6.0.0":
-  version: 6.0.0
-  resolution: "@inquirer/password@npm:6.0.0"
+"@inquirer/password@npm:^7.0.0":
+  version: 7.0.1
+  resolution: "@inquirer/password@npm:7.0.1"
   dependencies:
     "@inquirer/ansi": "npm:^3.0.0"
-    "@inquirer/core": "npm:^13.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/core": "npm:^14.0.1"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/10addc4d55be1275ab420cdf700ca822a99d3cb00810ea0c44c7fc21d2d01dc68610ffdc9819796e5a28ea58532689af184d0b2f519f958d733e353b63a0c7e5
+  checksum: 10c0/a10405413c3cec5e74fb7fbaea08e5530674e31186c93a7cd28790d08c6368475a97614edc54db4e1a816d76e86cd866b1a5a184bbc0e523a64b1d8d54192781
   languageName: node
   linkType: hard
 
@@ -5049,6 +5043,29 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@inquirer/prompts@npm:^10.0.0":
+  version: 10.0.0
+  resolution: "@inquirer/prompts@npm:10.0.0"
+  dependencies:
+    "@inquirer/checkbox": "npm:^7.0.0"
+    "@inquirer/confirm": "npm:^8.0.0"
+    "@inquirer/editor": "npm:^7.0.0"
+    "@inquirer/expand": "npm:^7.0.0"
+    "@inquirer/input": "npm:^7.0.0"
+    "@inquirer/number": "npm:^6.0.0"
+    "@inquirer/password": "npm:^7.0.0"
+    "@inquirer/rawlist": "npm:^7.0.0"
+    "@inquirer/search": "npm:^6.0.0"
+    "@inquirer/select": "npm:^7.0.0"
+  peerDependencies:
+    "@types/node": ">=18"
+  peerDependenciesMeta:
+    "@types/node":
+      optional: true
+  checksum: 10c0/47ca1c0fb9c9fef1da4c2fc6e30d3dd754a4619cdc57e0052a56343a9d6d1da32a47ac32ceb847e5a39eb39fe20ad02096db140c5e1b68ab1bb19f19bb2908dd
+  languageName: node
+  linkType: hard
+
 "@inquirer/prompts@npm:^7.8.2":
   version: 7.10.1
   resolution: "@inquirer/prompts@npm:7.10.1"
@@ -5069,29 +5086,6 @@ __metadata:
     "@types/node":
       optional: true
   checksum: 10c0/eac309cc75712bc94fc8b6761d6a736786ca1942cf9c90805b2a6049a05ce6131bcfb3aa703d1dbe66874d1b78c2b446044ad9735a2bb76743b8ddcb3dcb4d2a
-  languageName: node
-  linkType: hard
-
-"@inquirer/prompts@npm:^9.0.0":
-  version: 9.0.0
-  resolution: "@inquirer/prompts@npm:9.0.0"
-  dependencies:
-    "@inquirer/checkbox": "npm:^6.0.0"
-    "@inquirer/confirm": "npm:^7.0.0"
-    "@inquirer/editor": "npm:^6.0.0"
-    "@inquirer/expand": "npm:^6.0.0"
-    "@inquirer/input": "npm:^6.0.0"
-    "@inquirer/number": "npm:^5.0.0"
-    "@inquirer/password": "npm:^6.0.0"
-    "@inquirer/rawlist": "npm:^6.0.0"
-    "@inquirer/search": "npm:^5.0.0"
-    "@inquirer/select": "npm:^6.0.0"
-  peerDependencies:
-    "@types/node": ">=18"
-  peerDependenciesMeta:
-    "@types/node":
-      optional: true
-  checksum: 10c0/36a9c09e319406e850a5b144ac4e1a19bb797f85b77e6191547f9baaa3fc61d701bc86bd95c2e9dcf2ad45570c177556baf4111ee099390f894b1bf041d92d2a
   languageName: node
   linkType: hard
 
@@ -5141,18 +5135,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/rawlist@npm:^6.0.0":
-  version: 6.0.0
-  resolution: "@inquirer/rawlist@npm:6.0.0"
+"@inquirer/rawlist@npm:^7.0.0":
+  version: 7.0.1
+  resolution: "@inquirer/rawlist@npm:7.0.1"
   dependencies:
-    "@inquirer/core": "npm:^13.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/core": "npm:^14.0.1"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/d66ae56f1c604449801704ac548c00d2413df22b3258a330e54100d17841f053143adadedb342596f7e80cfc04809262a5972d85402d34eba8fdea2b18864711
+  checksum: 10c0/4329d366a0e7282f3bebfeb79d1fdf2c9baf1797bc82ff2ef5f37595429fa067eec78754d021b2365662590c561a65f79205c9445e9b2a8f3e52c2898c7323ea
   languageName: node
   linkType: hard
 
@@ -5205,19 +5199,19 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/search@npm:^5.0.0":
-  version: 5.0.0
-  resolution: "@inquirer/search@npm:5.0.0"
+"@inquirer/search@npm:^6.0.0":
+  version: 6.0.1
+  resolution: "@inquirer/search@npm:6.0.1"
   dependencies:
-    "@inquirer/core": "npm:^13.0.0"
+    "@inquirer/core": "npm:^14.0.1"
     "@inquirer/figures": "npm:^3.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/e66d97921bd8874e91f4324ee81a1dcca358fc1217be085be8e3e386c672f38800967a18bd2704b36c96d44a7f150ea93f731ee0d47470f3507212e1214d21c4
+  checksum: 10c0/8077e94e6fc7b169d67f857f50fdf135bd457911db464f58f36a433f3280be5ad501d495f576a83868f51eea14ed28c92698485ab5b5458dc0ab5190044c93d8
   languageName: node
   linkType: hard
 
@@ -5273,20 +5267,20 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/select@npm:^6.0.0":
-  version: 6.0.0
-  resolution: "@inquirer/select@npm:6.0.0"
+"@inquirer/select@npm:^7.0.0":
+  version: 7.0.1
+  resolution: "@inquirer/select@npm:7.0.1"
   dependencies:
     "@inquirer/ansi": "npm:^3.0.0"
-    "@inquirer/core": "npm:^13.0.0"
+    "@inquirer/core": "npm:^14.0.1"
     "@inquirer/figures": "npm:^3.0.0"
-    "@inquirer/type": "npm:5.0.0"
+    "@inquirer/type": "npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/fdff2ce1e7f0fda4e064b8358f5eeb48a7922420923120869bf9ae304a0810054b9ef26761b574363561187e901c7be3ff00dc0e30b8e292c4c051cc0fa647a1
+  checksum: 10c0/5dca42c0d643fb08f675325fe321722e6c1ed529739f9763774ae82844af0c8e59e261be231f123b94458264cac44e175bfe750f6087ced4326a3bea022d3f46
   languageName: node
   linkType: hard
 
@@ -5314,15 +5308,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@inquirer/type@npm:5.0.0":
-  version: 5.0.0
-  resolution: "@inquirer/type@npm:5.0.0"
+"@inquirer/type@npm:5.1.0":
+  version: 5.1.0
+  resolution: "@inquirer/type@npm:5.1.0"
   peerDependencies:
     "@types/node": ">=18"
   peerDependenciesMeta:
     "@types/node":
       optional: true
-  checksum: 10c0/238ff0ec61cae2083de0780a0eadbf7e009a392d51614ea2c43f10192780d3cfc3ee0c80ac5e76aaccbc4eb9c40a98575bc2f965212f471c717d26b1228f5f50
+  checksum: 10c0/851715fc08fbade6575cea2ba7ab08a5430babae9ad79aa87dcd33993489eedf9f14ee0235e020d22093c052fda06afcc57158fb3b2043113a4fd6274eb122d0
   languageName: node
   linkType: hard
 
@@ -13256,6 +13250,15 @@ __metadata:
   dependencies:
     tslib: "npm:^2.6.3"
   checksum: 10c0/7a7db7a7d4d6d662d470bd0f4e2dc048cd4b440b696bd19ee5f8019fa2008af19f971fc16b9c7a95a95aa239941142c85d81d2f223c4c1a74a318b4722f6e854
+  languageName: node
+  linkType: hard
+
+"@whatwg-node/promise-helpers@npm:^2.0.2":
+  version: 2.0.2
+  resolution: "@whatwg-node/promise-helpers@npm:2.0.2"
+  dependencies:
+    tslib: "npm:^2.9.1"
+  checksum: 10c0/023090586cb9cfa42bb96606c232c2f6e485352936e71b6c9f5881fb6ca7e0ee9325a1a20c82d4d30ea2afc39fecb1444974313790fe8961658e7437f5fbfe2d
   languageName: node
   linkType: hard
 
@@ -28018,13 +28021,6 @@ __metadata:
   version: 3.6.20
   resolution: "whatwg-fetch@npm:3.6.20"
   checksum: 10c0/fa972dd14091321d38f36a4d062298df58c2248393ef9e8b154493c347c62e2756e25be29c16277396046d6eaa4b11bd174f34e6403fff6aaca9fb30fa1ff46d
-  languageName: node
-  linkType: hard
-
-"whatwg-mimetype@npm:^4.0.0":
-  version: 4.0.0
-  resolution: "whatwg-mimetype@npm:4.0.0"
-  checksum: 10c0/a773cdc8126b514d790bdae7052e8bf242970cebd84af62fb2f35a33411e78e981f6c0ab9ed1fe6ec5071b09d5340ac9178e05b52d35a9c4bcf558ba1b1551df
   languageName: node
   linkType: hard
 
