@@ -5,23 +5,23 @@ __metadata:
   version: 8
   cacheKey: 10c0
 
-"@capacitor-community/sqlite@npm:^8.1.1":
-  version: 8.1.1
-  resolution: "@capacitor-community/sqlite@npm:8.1.1"
+"@capacitor-community/sqlite@npm:^9.0.0":
+  version: 9.0.0
+  resolution: "@capacitor-community/sqlite@npm:9.0.0"
   dependencies:
     jeep-sqlite: "npm:^2.7.2"
   peerDependencies:
-    "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/9f1cf3afb6d23b8a24ab5702e318e6f94d72e9cc8d4f297482670396047227f1c7af40b344724ab2f5b6e41eb3756bc6111a9a83620597186adc1da44d16072b
+    "@capacitor/core": ">=9.0.0"
+  checksum: 10c0/eb202e63a370be2cbae45ed449eb4a823136e9a251a90037f5c51d46e3a4173257c2fff0773f8292954a61fd5d2cdab876e04836ff7aeb3519325a4b22664ae4
   languageName: node
   linkType: hard
 
-"@capacitor-mlkit/barcode-scanning@npm:^8.2.2":
-  version: 8.2.2
-  resolution: "@capacitor-mlkit/barcode-scanning@npm:8.2.2"
+"@capacitor-mlkit/barcode-scanning@npm:^9.0.0":
+  version: 9.0.0
+  resolution: "@capacitor-mlkit/barcode-scanning@npm:9.0.0"
   peerDependencies:
-    "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/6963e53a347bfdde1ef7863b0ffa52a370c78ea328a792f576941803c5027f909e74104b05108385b84e17ba1c005c141a9f5d40ae93afee520ddbdb4eb11fdf
+    "@capacitor/core": ">=9.0.0"
+  checksum: 10c0/01143c1809481b7d538c257507092ca8164d769474830efa3edb1f4f8d25eb4e6501cb4580ae3e16dbb872c62cc49eb6e79bf58009973d415e28acad3537f4ea
   languageName: node
   linkType: hard
 
@@ -198,8 +198,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/fe-android@workspace:."
   dependencies:
-    "@capacitor-community/sqlite": "npm:^8.1.1"
-    "@capacitor-mlkit/barcode-scanning": "npm:^8.2.2"
+    "@capacitor-community/sqlite": "npm:^9.0.0"
+    "@capacitor-mlkit/barcode-scanning": "npm:^9.0.0"
     "@capacitor/android": "npm:^8.6.2"
     "@capacitor/app": "npm:^8.1.2"
     "@capacitor/browser": "npm:^8.0.5"
