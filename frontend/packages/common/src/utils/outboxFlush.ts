@@ -21,7 +21,7 @@
  * it and dying with it ({@link flushOutbox}), and while the mode is `"connected"` and rows
  * are pending, the queue provider re-drains on a timer ({@link OUTBOX_REDRAIN_INTERVAL_MS}).
  *
- * Three properties this file exists to guarantee:
+ * The drain guarantees:
  *
  * 1. **FIFO.** Items drain in ascending `seq`, the sidecar's monotonic counter — never by
  *    `capturedAt`, which is client wall-clock time and can move backwards.
@@ -463,7 +463,12 @@ async function drain(options: FlushOutboxOptions): Promise<FlushOutboxSummary> {
       continue;
     }
 
-    const outcome = await flushOne(entry, recordTransientFailures);
+    const outcome = await flushOne(entry, recordTransientFailures, signal);
+
+    if (outcome === 'aborted') {
+      summary.aborted = true;
+      break;
+    }
 
     if (outcome === 'skipped') {
       summary.skipped += 1;
@@ -514,15 +519,22 @@ function sendableUnder(owner: string | null | undefined, current: string | null)
 
 /**
  * Flush a single item. `sent` only on a reported success; `skipped` when the row turned out
- * not to belong to the current session, in which case nothing was sent or recorded.
+ * not to belong to the current session, and `aborted` when the drain stops before sending.
  * `recordTransientFailures` is {@link FlushOutboxOptions.recordTransientFailures}.
  */
 async function flushOne(
   entry: OutboxItem,
   recordTransientFailures: boolean,
-): Promise<'sent' | 'failed' | 'skipped'> {
+  signal?: AbortSignal,
+): Promise<'sent' | 'failed' | 'skipped' | 'aborted'> {
   // List responses omit payloads (they can be large), so fetch the full row now.
   const full = await getOutboxItem(entry.id);
+
+  // The row read can outlast a dropped connection or a sign-out deadline.
+  // Leave it queued for the next drain if its upload has yet to start.
+  if (signal?.aborted) {
+    return 'aborted';
+  }
 
   if (!full.ok) {
     // Nothing was sent onward, so there is no attempt to report: burning one of the item's
@@ -607,8 +619,8 @@ export const SIGN_OUT_DRAIN_TIMEOUT_MS = 5_000;
  * Bounded because sign-out must not hang on an unreachable appliance. Whatever has not gone
  * by the deadline is counted by {@link countUnsentBeforeSignOut}, so the person can choose
  * to stay signed in, and deleted by {@link clearOutboxAfterSignOut} only if they sign out.
- * The drain itself is aborted between items, and any item still in flight was already sent
- * with this account's key, to this account's server.
+ * The drain is stopped before starting another upload. An upload already in flight
+ * uses the outgoing account's key and server.
  *
  * It runs whether or not the appliance is reachable, so a failure that can pass on its own
  * is not reported (see {@link FlushOutboxOptions.recordTransientFailures}): someone who

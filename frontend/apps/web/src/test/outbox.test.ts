@@ -567,6 +567,33 @@ describe('flushOutbox — draining', () => {
     expect(attempts[0].body).toMatchObject({ ok: false, permanent: false });
   });
 
+  it('lostAcknowledgement: replays the same payload when the success report never reached the sidecar', async () => {
+    setNativeWindow();
+    const capture = item({ id: 'a', seq: 1, payload: { capture: 'original' } });
+    const { handler, store } = fakeSidecar([capture]);
+    let dropReport = true;
+    const calls = installFetch(
+      route((call) => {
+        if (call.path === '/api/outbox/a/attempt' && dropReport) {
+          dropReport = false;
+
+          return jsonResponse(503, { message: 'sidecar restarting' });
+        }
+
+        return handler(call);
+      }, applianceAccepts),
+    );
+
+    await expect(flushOutbox()).resolves.toMatchObject({ attempted: 1, succeeded: 0, failed: 1 });
+    expect(store.get('a')).toEqual(capture);
+    await expect(flushOutbox()).resolves.toMatchObject({ attempted: 1, succeeded: 1, failed: 0 });
+    expect(store.size).toBe(0);
+    expect(calls.filter((call) => call.url === '/api/position').map((call) => call.body)).toEqual([
+      capture.payload,
+      capture.payload,
+    ]);
+  });
+
   it('classifies a 4xx rejection as permanent, parking the item in needs_attention', async () => {
     setNativeWindow();
     const { handler, store } = fakeSidecar([item({ id: 'a', seq: 1 })]);
@@ -672,6 +699,33 @@ describe('flushOutbox — draining', () => {
     expect(calls.filter((call) => call.url === '/api/position')).toHaveLength(1);
     // The undrained item is untouched, not lost.
     expect(store.get('b')).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+
+  it('abortBeforeSend: lets the follow-up send a row when the first drain aborts during its read', async () => {
+    setNativeWindow();
+    const controller = new AbortController();
+    const { handler, store } = fakeSidecar([item({ id: 'a', seq: 1 })]);
+    let followUp: Promise<FlushOutboxSummary> | undefined;
+    const calls = installFetch(
+      route((call) => {
+        if (call.method === 'GET' && call.path === '/api/outbox/a' && !controller.signal.aborted) {
+          controller.abort();
+          followUp = flushOutbox();
+        }
+
+        return handler(call);
+      }, applianceAccepts),
+    );
+
+    expect(await flushOutbox({ signal: controller.signal })).toMatchObject({
+      aborted: true,
+      attempted: 0,
+      succeeded: 0,
+    });
+    expect(followUp).toBeDefined();
+    expect(await followUp).toMatchObject({ aborted: false, attempted: 1, succeeded: 1 });
+    expect(calls.filter((call) => call.url === '/api/position')).toHaveLength(1);
+    expect(store.size).toBe(0);
   });
 
   it('runs a follow-up drain for a call that lands while the drain in flight is being aborted', async () => {

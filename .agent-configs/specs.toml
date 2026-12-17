@@ -162,6 +162,26 @@ target = "MEM-4"
 notes = "One model for the web, Android and iOS drains. Include a crash between the upload and its report, and an aborted drain followed by a new trigger; delivery is at least once through the idempotency key."
 
 [[spec]]
+id = "capture-outbox-recovery"
+title = "The foreground capture drain can recover after abort or a lost acknowledgement"
+kind = "protocol"
+tool = "quint"
+status = "checked"
+gate = "advisory"
+artefacts = [
+  "spec/capture-outbox/recovery.qnt",
+  "spec/capture-outbox/check.sh",
+  "frontend/apps/web/src/test/outbox.test.ts",
+]
+covers = ["frontend/packages/common/src/utils/outboxFlush.ts"]
+docs = ["spec/capture-outbox/README.md"]
+requires = ["node", "quint"]
+check = ["bash", "spec/capture-outbox/check.sh"]
+properties = ["recoveryInvariant", "abortBeforeSendTest", "lostAcknowledgementTest"]
+target = "MEM-4"
+notes = "Checks one foreground capture through the Quint model and the shared TypeScript drain with a simulated sidecar. The wider capture-outbox-drain entry tracks native queue and multi-row coverage."
+
+[[spec]]
 id = "pending-actions-tool-gate"
 title = "Pending agent actions and the tool gate: nothing queued runs without approval, and runs at most once"
 kind = "state-machine"
