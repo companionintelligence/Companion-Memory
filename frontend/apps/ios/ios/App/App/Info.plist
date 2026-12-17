@@ -45,7 +45,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Companion uses the camera to capture photos and videos for your memory, and to scan a QR code to connect to your Companion Memory server.</string>
+	<string>Companion uses the camera to scan documents, take photos and videos, and read the QR code for your Memory server.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Companion uses Face ID to unlock the app when you have turned on the app lock, so only you can see your memory.</string>
 	<key>NSLocalNetworkUsageDescription</key>

@@ -5,7 +5,7 @@
  * empty state guides instead of reporting `Total Connections: 0`, and that the
  * import half stays hidden when the appliance has importing turned off.
  */
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { renderWithProviders } from '@/test/renderWithProviders';
@@ -251,7 +251,11 @@ describe('SourcesPage on a phone', () => {
     expect(row).toHaveClass('flex');
     expect(row?.className).not.toMatch(/grid-cols/);
 
-    for (const link of screen.getAllByRole('link')) {
+    const segments = within(screen.getByRole('region', { name: 'Ways to add data' })).getAllByRole('link');
+    expect(segments).toHaveLength(3);
+    expect(screen.getByRole('link', { name: /Uncloud and organize/ })).toHaveAttribute('href', '/uncloud');
+
+    for (const link of segments) {
       expect(link).toHaveClass('flex-auto');
     }
   });

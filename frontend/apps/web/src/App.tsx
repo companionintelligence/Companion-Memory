@@ -70,6 +70,8 @@ const FeedPage = lazy(() => import('@/pages/FeedPage'));
 const AsksPage = lazy(() => import('@/pages/AsksPage'));
 const ForecastPage = lazy(() => import('@/pages/ForecastPage'));
 const ItemPage = lazy(() => import('@/pages/ItemPage'));
+const UncloudPage = lazy(() => import('@/pages/ScanPage/UncloudPage'));
+const ScanPage = lazy(() => import('@/pages/ScanPage'));
 const SourcesPage = lazy(() => import('@/pages/SourcesPage'));
 const JobsPage = lazy(() => import('@/pages/JobsPage'));
 const ApprovalsPage = lazy(() => import('@/pages/ApprovalsPage'));
@@ -746,6 +748,22 @@ function AppRoutes() {
             />
           )}
 
+          <Route
+            path="/uncloud"
+            element={
+              <ProtectedRoute>
+                <UncloudPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/scan"
+            element={
+              <ProtectedRoute>
+                <ScanPage />
+              </ProtectedRoute>
+            }
+          />
           {/* Getting data in — one page, two halves. `/sources` and any
               unrecognised half normalise to /sources/connect inside the page,
               which is also where /sources/import lands when `import.page` is
