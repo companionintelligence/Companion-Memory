@@ -1,9 +1,13 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/renderWithProviders';
 
-import { DocumentSearchStatus, GET_FILE_TEXT_COVERAGE } from './DocumentSearchStatus';
+import { DocumentSearchStatus, GET_CONTENT_DOCUMENT, GET_FILE_TEXT_COVERAGE } from './DocumentSearchStatus';
+import { ReadOnlyProvider } from './readOnly';
+
+const session = vi.hoisted(() => ({ ready: true }));
+vi.mock('@/hooks/useSessionAuth', () => ({ useSessionAuth: () => session }));
 
 const request = { query: GET_FILE_TEXT_COVERAGE, variables: { id: 'file-id' } };
 
@@ -32,6 +36,66 @@ function response(status: string, reason: string | null, chunks = 0, indexed = 0
 }
 
 describe('DocumentSearchStatus', () => {
+  it.each(['shared', 'signed out'])('never requests owner diagnostics when %s', (mode) => {
+    const queried = vi.fn(() => true);
+    session.ready = mode === 'shared';
+    try {
+      renderWithProviders(
+        <ReadOnlyProvider value={mode === 'shared'}>
+          <DocumentSearchStatus id="file-id" />
+          <DocumentSearchStatus contentId="content-id" />
+        </ReadOnlyProvider>,
+        {
+          mocks: [
+            {
+              request: { query: GET_CONTENT_DOCUMENT, variables: queried },
+              result: { data: { content: null } },
+            },
+            {
+              request: { query: GET_FILE_TEXT_COVERAGE, variables: queried },
+              result: { data: { file: null } },
+            },
+          ],
+        },
+      );
+      expect(screen.queryByRole('region', { name: 'Document search' })).toBeNull();
+      expect(queried).not.toHaveBeenCalled();
+    } finally {
+      session.ready = true;
+    }
+  });
+
+  it.each([
+    { id: 'another-content' },
+    { externalId: 'opaque-provider-id' },
+    { mediaUrl: null },
+    { mimetype: 'audio/mpeg' },
+  ])('withholds the file query for an unconfirmed content link %j', async (override) => {
+    const queried = vi.fn(() => true);
+    renderWithProviders(<DocumentSearchStatus contentId="content-id" />, {
+      mocks: [
+        {
+          request: { query: GET_CONTENT_DOCUMENT, variables: { id: 'content-id' } },
+          result: {
+            data: {
+              content: {
+                __typename: 'ContentType',
+                id: 'content-id',
+                externalId: '01a04136-0ced-7697-99d9-000000000001',
+                mediaUrl: '/companion/key',
+                mimetype: 'application/pdf',
+                ...override,
+              },
+            },
+          },
+        },
+        { request: { query: GET_FILE_TEXT_COVERAGE, variables: queried }, result: { data: { file: null } } },
+      ],
+    });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Document search' })).toBeNull());
+    expect(queried).not.toHaveBeenCalled();
+  });
+
   it('does not conflate conversion with full index coverage', async () => {
     renderWithProviders(<DocumentSearchStatus id="file-id" />, {
       mocks: [response('completed', null, 5, 3)],

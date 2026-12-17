@@ -13,6 +13,8 @@ import { GET_FILE_TEXT_COVERAGE } from './DocumentSearchStatus';
 import { EntityDrawerHostProvider } from './drawerHost';
 import { FileDetails } from './FileDetails';
 
+vi.mock('@/hooks/useSessionAuth', () => ({ useSessionAuth: () => ({ ready: true }) }));
+
 vi.mock('@/components/ChatWithAgent', () => ({
   ChatWithAgentMenu: () => null,
 }));
