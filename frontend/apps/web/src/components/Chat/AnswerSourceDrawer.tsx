@@ -25,7 +25,8 @@ export default function AnswerSourceDrawer({ kind, id, onClose }: Props) {
   const { data, loading, error, refetch } = useQuery(GET_DRAWER_NODE, {
     variables: { id: globalId ?? '' },
     skip: !globalId,
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
+    context: { queryDeduplication: false },
   });
   const node = data?.node;
 

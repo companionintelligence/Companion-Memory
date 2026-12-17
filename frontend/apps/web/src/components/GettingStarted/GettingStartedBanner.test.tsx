@@ -1,8 +1,9 @@
 import type { DesktopRecommendedModel } from '@ci/common';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { recordAnswerCheck } from '@/lib/answerChecks';
 import { isGettingStartedActive, markGettingStartedActive } from '@/lib/gettingStarted';
 import { takeQuestionDraft } from '@/lib/questionDraft';
 
@@ -374,6 +375,22 @@ describe('GettingStartedBanner', () => {
     renderBanner();
     expect(screen.queryByText('You’re all set')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Review question' })).toBeNull();
+  });
+
+  it('retires the first question after checking an answer without remounting the shell', () => {
+    markGettingStartedActive('u1');
+    h.chatFlag = true;
+    h.status.totals = { ...EMPTY, events: 1 };
+    h.status.failedIndexingItems = 0;
+    render(
+      <MemoryRouter initialEntries={['/memory/chat']}>
+        <GettingStartedBanner />
+        <Link to="/memory">Back to library</Link>
+      </MemoryRouter>,
+    );
+    recordAnswerCheck('u1', 'useful');
+    fireEvent.click(screen.getByText('Back to library'));
+    expect(screen.queryByTestId('getting-started')).toBeNull();
   });
 
   it('falls back to record search with chat off', () => {

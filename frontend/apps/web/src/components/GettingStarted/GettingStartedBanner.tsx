@@ -4,7 +4,7 @@ import { useQuery } from '@apollo/client/react';
 import { useDeviceLayout } from '@ci/common';
 import { Button, IconButton, useToast } from '@ci/shadcn';
 import { AlertCircle, Check, Circle, Loader2, Sparkles, X } from '@ci/shadcn/icons';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, type Location, useLocation } from 'react-router-dom';
 
 import { useFeatures } from '@/common/feature';
 import { gql } from '@/graphql';
@@ -58,6 +58,8 @@ const STATUS_ICON: Record<StepStatus, { Icon: typeof Check; className: string; s
 export function GettingStartedBanner() {
   const { user } = useCurrentUser();
   const userId = user?.id ?? null;
+  // The shell stays mounted. Recheck local progress when returning from Chat.
+  const location = useLocation();
   // Local override so closing takes effect at once instead of on the next
   // render that happens to re-read storage.
   const [closedFor, setClosedFor] = useState<string | null>(null);
@@ -75,6 +77,7 @@ export function GettingStartedBanner() {
     <GettingStartedBannerBody
       key={userId}
       userId={userId}
+      location={location}
       onDismiss={() => {
         dismissGettingStarted(userId);
         setClosedFor(userId);
@@ -83,9 +86,16 @@ export function GettingStartedBanner() {
   );
 }
 
-function GettingStartedBannerBody({ userId, onDismiss }: { userId: string; onDismiss: () => void }) {
+function GettingStartedBannerBody({
+  userId,
+  location,
+  onDismiss,
+}: {
+  userId: string;
+  location: Location;
+  onDismiss: () => void;
+}) {
   const { toast } = useToast();
-  const location = useLocation();
   const { isMobile } = useDeviceLayout();
   const { isFeatureEnabled } = useFeatures();
   const importsEnabled = isFeatureEnabled('import.page');
