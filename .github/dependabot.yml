@@ -44,6 +44,12 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # These projects have dedicated npm entries and independent Yarn locks.
+    # The root updater edited both phone manifests without their locks in #3957.
+    exclude-paths:
+      - "frontend/apps/android/**"
+      - "frontend/apps/ios/**"
+      - "frontend/apps/desktop/**"
     ignore:
       # Tailwind 4.3 calls module.registerHooks. Node then passes `conditions` on
       # every require() and Yarn 4.9.1's PnP refuses it, so the web app can't
@@ -95,6 +101,13 @@ updates:
       # until that move is made on purpose.
       - dependency-name: "@capacitor/*"
         versions: [">=9.0.0"]
+      # Keep the same peer constraints if a phone plugin enters the root workspace.
+      - dependency-name: "@capacitor-community/sqlite"
+        versions: [">=9.0.0"]
+      - dependency-name: "@capacitor-mlkit/barcode-scanning"
+        versions: [">=9.0.0"]
+      - dependency-name: "capacitor-secure-storage-plugin"
+        versions: [">=0.15.0"]
     groups:
       minor-patch:
         update-types:
