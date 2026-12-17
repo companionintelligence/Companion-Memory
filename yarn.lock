@@ -2647,7 +2647,7 @@ __metadata:
   dependencies:
     "@ci/common": "workspace:*"
     "@ci/shadcn": "workspace:*"
-    "@types/react": "npm:^19.3.3"
+    "@types/react": "npm:^19.3.4"
     "@types/react-dom": "npm:^19.1.5"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
@@ -2723,7 +2723,7 @@ __metadata:
   resolution: "@ci/common@workspace:frontend/packages/common"
   dependencies:
     "@ci/shadcn": "workspace:*"
-    "@types/react": "npm:^19.3.3"
+    "@types/react": "npm:^19.3.4"
     "@types/react-dom": "npm:^19.1.5"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
@@ -2745,7 +2745,7 @@ __metadata:
     "@tiptap/react": "npm:^3.35.2"
     "@tiptap/starter-kit": "npm:^3.35.2"
     "@tiptap/suggestion": "npm:3.35.2"
-    "@types/react": "npm:^19.3.3"
+    "@types/react": "npm:^19.3.4"
     "@types/react-dom": "npm:^19.1.5"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
@@ -2794,7 +2794,7 @@ __metadata:
     "@types/google.maps": "npm:^3.67.1"
     "@types/leaflet": "npm:^1.9.23"
     "@types/node": "npm:^26.6.11"
-    "@types/react": "npm:^19.3.3"
+    "@types/react": "npm:^19.3.4"
     "@types/react-dom": "npm:^19.1.5"
     "@types/react-router-dom": "npm:^5.3.3"
     "@types/three": "npm:^0.187.0"
@@ -2890,7 +2890,7 @@ __metadata:
     "@radix-ui/react-toggle": "npm:^1.2.4"
     "@radix-ui/react-toggle-group": "npm:^1.2.4"
     "@radix-ui/react-tooltip": "npm:^1.4.4"
-    "@types/react": "npm:^19.3.3"
+    "@types/react": "npm:^19.3.4"
     class-variance-authority: "npm:^0.7.1"
     clsx: "npm:^2.1.1"
     cmdk: "npm:^1.1.1"
@@ -2919,7 +2919,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/template@workspace:frontend/packages/template"
   dependencies:
-    "@types/react": "npm:^19.3.3"
+    "@types/react": "npm:^19.3.4"
     "@types/react-dom": "npm:^19.1.5"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
@@ -12295,12 +12295,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/react@npm:^19.3.3":
-  version: 19.3.3
-  resolution: "@types/react@npm:19.3.3"
+"@types/react@npm:^19.3.4":
+  version: 19.3.4
+  resolution: "@types/react@npm:19.3.4"
   dependencies:
     csstype: "npm:^3.2.2"
-  checksum: 10c0/b435951e715578f769df747431bcdd95e07b93238008365622b76d46e3ec76235c869d3007b2ea9063c30f05c35dc3baa2d9833bf09c3faf1e548f0e028f79ec
+  checksum: 10c0/e064123fbae0fc1440a97737f1a54f344aae2d324f53822845c55fb2f11b5adfd55a93125200c70febbd14ee3018baf308c9c417e3a2c7179cfe9aad47a8173c
   languageName: node
   linkType: hard
 
