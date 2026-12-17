@@ -130,6 +130,11 @@ updates:
       # until that move is made on purpose. capacitor-secure-storage-plugin 0.15 needs Capacitor 9.
       - dependency-name: "@capacitor/*"
         versions: [">=9.0.0"]
+      # These two plugins are outside the @capacitor/* scope. Their v9 releases also require core 9.
+      - dependency-name: "@capacitor-community/sqlite"
+        versions: [">=9.0.0"]
+      - dependency-name: "@capacitor-mlkit/barcode-scanning"
+        versions: [">=9.0.0"]
       - dependency-name: "capacitor-secure-storage-plugin"
         versions: [">=0.15.0"]
     groups:
@@ -165,6 +170,11 @@ updates:
       # #3743 and #3744 raised the packages alone and no phone build worked afterwards. Stay on 8
       # until that move is made on purpose. capacitor-secure-storage-plugin 0.15 needs Capacitor 9.
       - dependency-name: "@capacitor/*"
+        versions: [">=9.0.0"]
+      # These two plugins are outside the @capacitor/* scope. Their v9 releases also require core 9.
+      - dependency-name: "@capacitor-community/sqlite"
+        versions: [">=9.0.0"]
+      - dependency-name: "@capacitor-mlkit/barcode-scanning"
         versions: [">=9.0.0"]
       - dependency-name: "capacitor-secure-storage-plugin"
         versions: [">=0.15.0"]
