@@ -10,9 +10,12 @@ import { useFeatures } from '@/common/feature';
 import { gql } from '@/graphql';
 import { useCurrentUser, useModel } from '@/hooks';
 import { settingsSectionTarget } from '@/layouts/Main/SecondaryNavigation/selfSections';
+import { readAnswerChecks } from '@/lib/answerChecks';
 import { dismissGettingStarted, isGettingStartedActive } from '@/lib/gettingStarted';
+import { CHAT_BASE } from '@/pages/ChatPage/chatPaths';
 import { useActiveImports, useImportApi } from '@/pages/ImportPage/useImportApi';
 
+import { FirstQuestion, firstQuestionFor } from './FirstQuestion';
 import { deriveChecklist, type ChecklistStep, type StepStatus } from './firstSync';
 import { RecommendedModelHint } from './RecommendedModelHint';
 import { useFirstSyncStatus } from './useFirstSyncStatus';
@@ -57,23 +60,30 @@ export function GettingStartedBanner() {
   const userId = user?.id ?? null;
   // Local override so closing takes effect at once instead of on the next
   // render that happens to re-read storage.
-  const [closed, setClosed] = useState(false);
+  const [closedFor, setClosedFor] = useState<string | null>(null);
 
-  if (!userId || closed || !isGettingStartedActive(userId)) {
+  if (
+    !userId ||
+    closedFor === userId ||
+    !isGettingStartedActive(userId) ||
+    readAnswerChecks(userId)?.firstUsefulAt != null
+  ) {
     return null;
   }
 
   return (
     <GettingStartedBannerBody
+      key={userId}
+      userId={userId}
       onDismiss={() => {
         dismissGettingStarted(userId);
-        setClosed(true);
+        setClosedFor(userId);
       }}
     />
   );
 }
 
-function GettingStartedBannerBody({ onDismiss }: { onDismiss: () => void }) {
+function GettingStartedBannerBody({ userId, onDismiss }: { userId: string; onDismiss: () => void }) {
   const { toast } = useToast();
   const location = useLocation();
   const { isMobile } = useDeviceLayout();
@@ -103,6 +113,7 @@ function GettingStartedBannerBody({ onDismiss }: { onDismiss: () => void }) {
     // search readiness is not known from them: an index status that did not answer is not an empty queue.
     totals: status.totals,
     indexingItems: status.error ? null : status.indexingItems,
+    failedIndexingItems: status.failedIndexingItems,
   });
 
   const modelTarget = settingsSectionTarget('model', isMobile, location) ?? { to: '/settings/model' };
@@ -128,12 +139,23 @@ function GettingStartedBannerBody({ onDismiss }: { onDismiss: () => void }) {
     }
   };
 
+  const ready = checklist.allDone && !status.error && status.failedIndexingItems === 0;
+  const question = ready && isFeatureEnabled('chat.page') ? firstQuestionFor(status.totals) : null;
+  // Give the conversation the full viewport while the person checks a source.
+  if (ready && (location.pathname === CHAT_BASE || location.pathname.startsWith(CHAT_BASE + '/'))) {
+    return null;
+  }
+
   const nextStep = checklist.steps.find((step) => step.status !== 'done' && step.status !== 'unknown');
   const headline = status.error
     ? 'Sync status needs attention'
-    : checklist.allDone
-      ? 'You’re all set'
-      : `Getting started · ${checklist.doneCount} of 3`;
+    : question
+      ? 'Check your first answer'
+      : failedIndexing > 0
+        ? 'Some records need attention'
+        : checklist.allDone
+          ? 'You’re all set'
+          : `Getting started · ${checklist.doneCount} of 3`;
   // Folded, the summary names the next thing to do; open, the rows below already
   // say it, and repeating the same sentence twice in a strip is just noise.
   const summary = checklist.countsLine
@@ -168,7 +190,15 @@ function GettingStartedBannerBody({ onDismiss }: { onDismiss: () => void }) {
       );
     }
 
-    if (step.id === 'memory' && step.status === 'attention') {
+    if (step.id === 'memory' && step.status === 'done') {
+      return (
+        <Button asChild size="sm" variant="outline">
+          <Link to="/memory">Find a record</Link>
+        </Button>
+      );
+    }
+
+    if (step.id === 'memory' && step.status === 'attention' && status.unpushedRuns) {
       return (
         <Button size="sm" onClick={() => void saveToMemory()} disabled={saving}>
           {saving ? 'Saving…' : 'Save to memory'}
@@ -207,7 +237,7 @@ function GettingStartedBannerBody({ onDismiss }: { onDismiss: () => void }) {
           aria-expanded={expanded}
           onClick={() => setExpandedChoice(!expanded)}
         >
-          {expanded ? 'Hide' : 'Details'}
+          {expanded ? 'Hide' : question ? 'Try it' : 'Details'}
         </Button>
         <IconButton
           variant="ghost"
@@ -236,7 +266,9 @@ function GettingStartedBannerBody({ onDismiss }: { onDismiss: () => void }) {
           </Button>
         </div>
       ) : null}
-      {expanded ? (
+      {expanded && question ? (
+        <FirstQuestion userId={userId} key={question.label} suggestion={question} />
+      ) : expanded ? (
         <ol className="mt-2 space-y-2 pb-1">
           {checklist.steps.map((step) => {
             const { Icon, className, spin } = STATUS_ICON[step.status];

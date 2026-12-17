@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Link } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { openQuestionDraft } from '@/lib/questionDraft';
 import { renderWithProviders } from '@/test/renderWithProviders';
 
 import ChatPage from './ChatPage';
@@ -13,6 +14,10 @@ import { STARTER_PROMPTS, TOOL_STARTER_PROMPTS, starterPromptsFor } from './star
 import type { Message, Thread } from './types';
 
 const navigate = vi.fn();
+
+vi.mock('@/components/FollowUps/QuestionBrief', () => ({
+  QuestionBrief: ({ userId }: { userId: string }) => <div data-testid="question-brief">{userId}</div>,
+}));
 
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
@@ -102,6 +107,7 @@ vi.mock('@/hooks', async (importOriginal) => {
 
   return {
     ...actual,
+    useCurrentUser: () => ({ user: { id: 'owner' } }),
     useDesktopApp: () => ({ closed: h.desktopAppClosed, refetch: h.refetchDesktopApp }),
     useChatRequester: (opts: { threadId: string | null; onNewThread?: (id: string) => void }) => {
       h.requesterOpts = opts;
@@ -197,6 +203,7 @@ vi.mock('@/components/Chat', () => ({
     localImages,
     blockUploads,
     initialDraft,
+    questionDraft,
     placeholder,
   }: {
     onStop?: () => void;
@@ -206,6 +213,7 @@ vi.mock('@/components/Chat', () => ({
     localImages?: boolean;
     blockUploads?: boolean;
     initialDraft?: string;
+    questionDraft?: { text: string };
     placeholder?: string;
   }) => {
     useEffect(() => {
@@ -214,7 +222,7 @@ vi.mock('@/components/Chat', () => ({
 
     return (
       <>
-        <span data-testid="chat-draft">{initialDraft}</span>
+        <span data-testid="chat-draft">{questionDraft?.text ?? initialDraft}</span>
         <span data-testid="chat-placeholder">{placeholder}</span>
         <span data-testid="chat-disabled">{String(Boolean(disabled))}</span>
         <span data-testid="chat-local-images">{String(Boolean(localImages))}</span>
@@ -736,6 +744,25 @@ describe('ChatPage', () => {
      * "Chat about this" seeds the composer once. That seed belongs to the chat it opened: the next new chat must
      * start with an empty composer, not the old ask coming back.
      */
+    it('opens a follow-up in the current empty chat for review once without posting it', () => {
+      const visit = vi.fn();
+      openQuestionDraft(visit, 'owner', 'What time was the meeting?');
+      const routeState = visit.mock.calls[0]![1].state;
+      renderWithProviders(
+        <>
+          <Link to="/memory/chat" state={routeState}>
+            Review follow-up
+          </Link>
+          <ChatPage />
+        </>,
+        { route: '/memory/chat', path: '/memory/chat/:id?' },
+      );
+      expect(screen.getByTestId('question-brief')).toHaveTextContent('owner');
+      fireEvent.click(screen.getByText('Review follow-up'));
+      expect(screen.getByTestId('chat-draft')).toHaveTextContent('What time was the meeting?');
+      expect(h.submit).not.toHaveBeenCalled();
+    });
+
     it('does not bring a seeded draft back into the next new chat', () => {
       h.seed = { title: 'Picnic', body: 'Bring snacks' };
       renderWithProviders(

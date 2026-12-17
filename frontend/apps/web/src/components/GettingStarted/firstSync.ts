@@ -33,6 +33,7 @@ export interface FirstSyncInputs {
   readonly totals: MemoryTotals | null;
   /** Items still queued for the search index. `null` = unknown. */
   readonly indexingItems: number | null;
+  readonly failedIndexingItems?: number | null;
 }
 
 export type StepStatus = 'done' | 'todo' | 'working' | 'attention' | 'unknown';
@@ -127,7 +128,9 @@ export function deriveChecklist(input: FirstSyncInputs): Checklist {
         detail:
           connections > 0
             ? `${plural(connections, 'account', 'accounts')} connected.`
-            : 'An import is on its way in.',
+            : records > 0
+              ? 'Records are saved in your library.'
+              : 'An import is on its way in.',
       }
     : !dataAnswered
       ? { id: 'data', status: 'unknown', title: 'Checking your sources…', detail: '' }
@@ -174,12 +177,19 @@ export function deriveChecklist(input: FirstSyncInputs): Checklist {
       title: 'Waiting for the first sync',
       detail: 'Connected accounts sync in the background; the first records can take a few minutes.',
     };
-  } else if (input.indexingItems === null) {
+  } else if (input.indexingItems === null || input.failedIndexingItems === null) {
     memory = {
       id: 'memory',
       status: 'unknown',
       title: 'Checking the search index…',
       detail: 'Saved records are shown; search readiness has not been confirmed.',
+    };
+  } else if ((input.failedIndexingItems ?? 0) > 0) {
+    memory = {
+      id: 'memory',
+      status: 'attention',
+      title: 'Some records may be missing from search',
+      detail: 'Check the failed jobs in System status.',
     };
   } else if (indexing > 0) {
     memory = {

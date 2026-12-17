@@ -1,17 +1,23 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PrivacySection } from './PrivacySection';
 
-const h = vi.hoisted(() => ({ fetchJson: vi.fn() }));
+const h = vi.hoisted(() => ({
+  fetchJson: vi.fn(),
+  destinations: vi.fn(),
+  headers: { Authorization: 'Bearer token' },
+}));
 
 vi.mock('@/hooks', () => ({
-  useAuth: () => [{ authToken: 'token', authenticated: true }, {}],
+  useSessionAuth: () => ({ ready: true, headers: h.headers }),
 }));
 
 vi.mock('@ci/common', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ci/common')>()),
-  fetchJson: h.fetchJson,
+  fetchJson: (url: string, options: unknown) =>
+    url === '/api/llm/destinations' ? h.destinations(url, options) : h.fetchJson(url, options),
 }));
 
 const path = (key: string, over = {}) => ({
@@ -28,12 +34,86 @@ const settings = (canEdit: boolean, over: Record<string, object> = {}) => ({
   paths: ['crash_reports', 'place_lookups', 'link_previews', 'portal_oauth'].map((k) => path(k, over[k])),
 });
 
-beforeEach(() => h.fetchJson.mockReset());
+function renderPrivacy() {
+  return render(
+    <MemoryRouter>
+      <PrivacySection />
+    </MemoryRouter>,
+  );
+}
+
+const routes = {
+  chat: { origin: 'https://gateway.test', managed: true },
+  embeddings: { source: 'pinned', origin: 'http://embed.test:8123', fallbackOrigin: null },
+};
+
+beforeEach(() => {
+  h.fetchJson.mockReset().mockResolvedValue(settings(true));
+  h.destinations.mockReset().mockResolvedValue(routes);
+});
 
 describe('PrivacySection', () => {
+  it('shows both configured origins and links to control app access and export data', async () => {
+    renderPrivacy();
+
+    expect(await screen.findByText('https://gateway.test')).toBeInTheDocument();
+    expect(h.destinations).toHaveBeenCalledWith(
+      '/api/llm/destinations',
+      expect.objectContaining({ headers: h.headers }),
+    );
+    expect(screen.getByText('http://embed.test:8123')).toBeInTheDocument();
+    expect(screen.getByText(/Set by Hub or the host/)).toBeInTheDocument();
+    expect(screen.getByText(/cloud provider/)).toBeInTheDocument();
+    expect(screen.getByText(/read-only Memory key/)).toHaveTextContent(/Write access/);
+    expect(screen.queryByText(/never leaves|Ollama fallback/)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Review or revoke keys' })).toHaveAttribute(
+      'href',
+      '/settings/api-keys',
+    );
+    expect(screen.getByRole('link', { name: 'Export your data' })).toHaveAttribute('href', '/settings/data');
+    expect(screen.getByRole('link', { name: 'Model settings' })).toHaveAttribute('href', '/settings/model');
+  });
+
+  it('keeps the fallback separate from unresolved routing and rejects unsafe origins', async () => {
+    h.destinations.mockResolvedValue({
+      chat: { origin: 'https://user:test@gateway.test/private?token=x', managed: false },
+      embeddings: { source: 'unresolved', origin: null, fallbackOrigin: 'http://ollama.test:11434' },
+    });
+    renderPrivacy();
+
+    expect(await screen.findByText('http://ollama.test:11434')).toBeInTheDocument();
+    expect(screen.getByText(/Ollama fallback/)).toBeInTheDocument();
+    expect(screen.getAllByText('Destination unknown')).toHaveLength(2);
+    expect(screen.queryByText(/token=x|gateway.test/)).not.toBeInTheDocument();
+  });
+
+  it('distinguishes a restricted address from an unknown route', async () => {
+    h.destinations.mockResolvedValue({
+      ...routes,
+      embeddings: { ...routes.embeddings, origin: null, restricted: true },
+    });
+    renderPrivacy();
+
+    expect(await screen.findByText(/Only an administrator signed in on the web/)).toBeInTheDocument();
+    expect(screen.getByText(/separately from chat/)).toBeInTheDocument();
+    expect(screen.queryByText('Destination unknown')).not.toBeInTheDocument();
+  });
+
+  it('handles a failed check independently from outbound controls and can retry', async () => {
+    h.destinations.mockRejectedValueOnce(new Error('private endpoint'));
+    renderPrivacy();
+
+    expect(await screen.findByText(/Could not check model destinations/)).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Place lookups' })).toBeEnabled();
+    expect(screen.queryByText(/private endpoint/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('https://gateway.test')).toBeInTheDocument();
+    expect(screen.queryByText(/Could not check model destinations/)).not.toBeInTheDocument();
+  });
+
   it('lists every outbound path', async () => {
     h.fetchJson.mockResolvedValue(settings(true));
-    render(<PrivacySection />);
+    renderPrivacy();
 
     for (const name of ['Crash reports', 'Place lookups', 'Link previews', 'Sign-in through Portal']) {
       expect(await screen.findByRole('switch', { name })).toBeInTheDocument();
@@ -45,9 +125,10 @@ describe('PrivacySection', () => {
     h.fetchJson.mockResolvedValueOnce(
       settings(true, { link_previews: { enabled: false, effective: false } }),
     );
-    render(<PrivacySection />);
+    renderPrivacy();
 
-    fireEvent.click(await screen.findByRole('switch', { name: 'Link previews' }));
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Link previews' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('switch', { name: 'Link previews' }));
 
     await waitFor(() =>
       expect(h.fetchJson).toHaveBeenLastCalledWith(
@@ -62,10 +143,10 @@ describe('PrivacySection', () => {
 
   it('disables the switches and says why for a non-admin', async () => {
     h.fetchJson.mockResolvedValue(settings(false));
-    render(<PrivacySection />);
+    renderPrivacy();
 
-    expect(await screen.findByRole('switch', { name: 'Crash reports' })).toBeDisabled();
-    expect(screen.getByText(/Only an administrator/)).toBeInTheDocument();
+    expect(await screen.findByText(/Only an administrator/)).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Crash reports' })).toBeDisabled();
   });
 
   it('shows the operator lock reason', async () => {
@@ -74,7 +155,7 @@ describe('PrivacySection', () => {
         crash_reports: { effective: false, locked: true, lockedReason: 'Set by whoever runs the appliance.' },
       }),
     );
-    render(<PrivacySection />);
+    renderPrivacy();
 
     expect(await screen.findByText('Set by whoever runs the appliance.')).toBeInTheDocument();
   });

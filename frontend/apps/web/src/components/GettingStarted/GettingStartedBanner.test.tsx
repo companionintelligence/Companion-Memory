@@ -1,9 +1,10 @@
 import type { DesktopRecommendedModel } from '@ci/common';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { isGettingStartedActive, markGettingStartedActive } from '@/lib/gettingStarted';
+import { takeQuestionDraft } from '@/lib/questionDraft';
 
 import type { MemoryTotals } from './firstSync';
 import { GettingStartedBanner } from './GettingStartedBanner';
@@ -28,6 +29,7 @@ const h = vi.hoisted(() => ({
   modelsLoading: false,
   connections: 0,
   importsFlag: true,
+  chatFlag: false,
   snapshot: null as null | { batch: { running: number; queued: number; records: number } },
   status: {
     totals: null as MemoryTotals | null,
@@ -64,7 +66,8 @@ vi.mock('@ci/shadcn', async (importOriginal) => ({
 
 vi.mock('@/common/feature', () => ({
   useFeatures: () => ({
-    isFeatureEnabled: (flag: string) => (flag === 'import.page' ? h.importsFlag : false),
+    isFeatureEnabled: (flag: string) =>
+      flag === 'import.page' ? h.importsFlag : flag === 'chat.page' && h.chatFlag,
   }),
 }));
 
@@ -123,6 +126,7 @@ beforeEach(() => {
   h.modelsLoading = false;
   h.connections = 0;
   h.importsFlag = true;
+  h.chatFlag = false;
   h.snapshot = null;
   h.status = {
     totals: EMPTY,
@@ -164,6 +168,7 @@ describe('GettingStartedBanner', () => {
     h.connections = 1;
     h.status.totals = { ...EMPTY, communications: 12_400, events: 88 };
     h.status.indexingItems = 0;
+    h.status.failedIndexingItems = 0;
     renderBanner();
 
     expect(screen.getByText('You’re all set')).toBeInTheDocument();
@@ -321,9 +326,63 @@ describe('GettingStartedBanner', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(line);
     expect(screen.getByRole('link', { name: 'System status' })).toBeInTheDocument();
-    // A failed job is not a refresh failure: the headline and the checklist stay as they were.
     expect(screen.queryByText('Sync status needs attention')).toBeNull();
-    expect(screen.getByText('You’re all set')).toBeInTheDocument();
+    expect(screen.getByText('Some records need attention')).toBeInTheDocument();
+    expect(screen.queryByText('Saved and indexed.')).toBeNull();
+    expect(screen.queryByText('Save to memory')).toBeNull();
+  });
+
+  it('offers a question only after indexing and hands the topic to the editable chat composer', () => {
+    markGettingStartedActive('u1');
+    h.chatFlag = true;
+    h.status.totals = { ...EMPTY, events: 1 };
+    h.status.failedIndexingItems = 0;
+    let state: unknown;
+    function Location() {
+      const location = useLocation();
+      state = location.state;
+
+      return <span>{location.pathname}</span>;
+    }
+
+    render(
+      <MemoryRouter>
+        <GettingStartedBanner />
+        <Location />
+      </MemoryRouter>,
+    );
+    const send = screen.getByRole('button', { name: 'Review question' });
+    expect(send).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Event title or keyword'), { target: { value: 'Rehearsal' } });
+    fireEvent.click(send);
+    expect(screen.getByText('/memory/chat')).toBeInTheDocument();
+    expect(JSON.stringify(state)).not.toContain('Rehearsal');
+    expect(takeQuestionDraft(state, 'u1')).toContain('Find “Rehearsal” in Memory. When and where');
+    expect(takeQuestionDraft(state, 'u1')).toBeNull();
+  });
+
+  it.each([
+    [0, null],
+    [3, 0],
+    [0, 1],
+  ])('keeps a question out of a pending or failed index (%s, %s)', (waiting, failed) => {
+    markGettingStartedActive('u1');
+    h.chatFlag = true;
+    h.status.totals = { ...EMPTY, events: 1 };
+    h.status.indexingItems = waiting;
+    h.status.failedIndexingItems = failed;
+    renderBanner();
+    expect(screen.queryByText('You’re all set')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review question' })).toBeNull();
+  });
+
+  it('falls back to record search with chat off', () => {
+    markGettingStartedActive('u1');
+    h.status.totals = { ...EMPTY, communications: 2 };
+    h.status.failedIndexingItems = 0;
+    renderBanner();
+    expect(screen.getByRole('link', { name: 'Find a record' })).toHaveAttribute('href', '/memory');
+    expect(screen.queryByRole('button', { name: 'Review question' })).toBeNull();
   });
 
   it('goes away when dismissed, and stays away', () => {

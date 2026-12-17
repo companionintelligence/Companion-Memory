@@ -118,6 +118,31 @@ describe('ChatInput', () => {
     expect(screen.getByRole('textbox')).toBeDisabled();
   });
 
+  it('prepares a question in an empty composer without sending, even when selected twice', () => {
+    const submit = vi.fn();
+    const { rerender } = render(<ChatInput onSubmit={submit} />);
+    const input = screen.getByRole('textbox');
+    rerender(<ChatInput onSubmit={submit} questionDraft={{ text: 'When is rehearsal?' }} />);
+    expect(input).toHaveValue('When is rehearsal?');
+    fireEvent.change(input, { target: { value: '' } });
+    rerender(<ChatInput onSubmit={submit} questionDraft={{ text: 'When is rehearsal?' }} />);
+    expect(input).toHaveValue('When is rehearsal?');
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('keeps a hand-written question and appends a follow-up only on request', () => {
+    const { rerender } = render(<ChatInput />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'Keep my draft.' } });
+    rerender(<ChatInput questionDraft={{ text: 'What changed?' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep draft' }));
+    expect(input).toHaveValue('Keep my draft.');
+    rerender(<ChatInput questionDraft={{ text: 'What changed?' }} />);
+    expect(input).toHaveValue('Keep my draft.');
+    fireEvent.click(screen.getByRole('button', { name: 'Add to draft' }));
+    expect(input).toHaveValue('Keep my draft.\n\nWhat changed?');
+  });
+
   it('applies a new initialDraft after mount', () => {
     const { rerender } = render(<ChatInput initialDraft="" />);
 

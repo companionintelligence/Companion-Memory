@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { fetchJson } from '@ci/common';
 import { Switch } from '@ci/shadcn';
 
-import { useAuth } from '@/hooks';
+import { useSessionAuth } from '@/hooks';
 
 import { SettingsGroup, SettingsNotice, SettingsRow, SettingsSection, SettingsStatus } from '../kit';
+
+import { ModelDestinationsGroup } from './ModelDestinationsGroup';
 
 export type OutboundKey = 'crash_reports' | 'place_lookups' | 'link_previews' | 'portal_oauth';
 
@@ -49,28 +51,35 @@ export const OUTBOUND_COPY: Record<OutboundKey, { label: string; sends: string }
 const KEYS = Object.keys(OUTBOUND_COPY) as OutboundKey[];
 
 export function PrivacySection() {
-  const [{ authToken }] = useAuth();
+  const { ready, headers } = useSessionAuth();
   const [settings, setSettings] = useState<OutboundSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<OutboundKey | null>(null);
 
-  const headers = useCallback(
-    (): Record<string, string> => ({
-      Authorization: `Bearer ${authToken}`,
-      'Content-Type': 'application/json',
-    }),
-    [authToken],
-  );
-
   useEffect(() => {
-    if (!authToken) {
+    setSettings(null);
+    setError(null);
+    if (!ready) {
       return;
     }
 
-    fetchJson<OutboundSettings>('/api/privacy/outbound', { headers: headers() })
-      .then((loaded) => setSettings(loaded ?? null))
-      .catch(() => setError('Failed to load privacy settings.'));
-  }, [authToken, headers]);
+    let active = true;
+    void fetchJson<OutboundSettings>('/api/privacy/outbound', { headers })
+      .then((loaded) => {
+        if (active) {
+          setSettings(loaded ?? null);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setError('Failed to load privacy settings.');
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [ready, headers]);
 
   const toggle = async (key: OutboundKey, enabled: boolean) => {
     setPending(key);
@@ -79,7 +88,7 @@ export function PrivacySection() {
     try {
       const next = await fetchJson<Omit<OutboundSettings, 'canEdit'>>('/api/privacy/outbound', {
         method: 'PUT',
-        headers: headers(),
+        headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ key, enabled }),
       });
       const paths = next?.paths;
@@ -99,14 +108,18 @@ export function PrivacySection() {
   return (
     <SettingsSection
       title="Privacy"
-      description="The few things that can leave this appliance. Each one can be switched off."
-      help="Your memory stays on this appliance. Everything else (search, chat with a local model, sync) never leaves."
+      description="Review where models and connected apps can send your data, then manage optional connections."
     >
+      {ready ? <ModelDestinationsGroup headers={headers} /> : null}
+
       {settings && !settings.canEdit ? (
         <SettingsNotice>Only an administrator can change these.</SettingsNotice>
       ) : null}
 
-      <SettingsGroup>
+      <SettingsGroup
+        title="Optional connections"
+        description="These switches affect everyone on this appliance. Model settings and app permissions are separate."
+      >
         {KEYS.map((key) => {
           const path = byKey.get(key);
           const copy = OUTBOUND_COPY[key];

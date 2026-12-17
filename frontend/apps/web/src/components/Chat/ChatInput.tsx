@@ -85,6 +85,8 @@ interface Props {
   streaming?: boolean;
   placeholder?: string;
   initialDraft?: string;
+  /** Each explicit visit is distinct, even when the same question is chosen twice. */
+  questionDraft?: { text: string };
   /** Tools / thinking / model row. Off in Capture, which has its own selector. */
   showModelControls?: boolean;
   /**
@@ -117,6 +119,7 @@ function ChatInput(
     streaming = false,
     placeholder,
     initialDraft = '',
+    questionDraft,
     showModelControls = true,
     localImages: localImagesMode = false,
     blockUploads = false,
@@ -153,11 +156,42 @@ function ChatInput(
     resolver: formDataResolver(FormSchema),
     defaultValues: { message: initialDraft, fileIds: [] },
   });
-  const { reset, getValues } = form;
+  const { reset, getValues, setValue } = form;
+  const [offer, setOffer] = useState<string | null>(null);
 
+  const previousInitialDraft = useRef(initialDraft);
   useEffect(() => {
+    if (previousInitialDraft.current === initialDraft) {
+      return;
+    }
+
+    previousInitialDraft.current = initialDraft;
     reset({ message: initialDraft, fileIds: getValues('fileIds') ?? [] });
   }, [getValues, initialDraft, reset]);
+
+  const offeredDraft = useRef<Props['questionDraft']>(undefined);
+  useEffect(() => {
+    if (offeredDraft.current === questionDraft) {
+      return;
+    }
+
+    offeredDraft.current = questionDraft;
+    if (!questionDraft) {
+      setOffer(null);
+
+      return;
+    }
+
+    const current = getValues('message');
+    if (current?.trim() || attachments.length || localImages.length || uploading) {
+      setOffer(current === questionDraft.text ? null : questionDraft.text);
+
+      return;
+    }
+
+    setOffer(null);
+    setValue('message', questionDraft.text);
+  }, [getValues, questionDraft, setValue, attachments.length, localImages.length, uploading]);
 
   useEffect(() => {
     if (uploadedFiles.length === 0) {
@@ -300,6 +334,7 @@ function ChatInput(
 
       if (success === true) {
         form.reset({ message: '', fileIds: [] });
+        setOffer(null);
         setAttachments([]);
         setLocalImages([]);
       }
@@ -333,6 +368,29 @@ function ChatInput(
 
   return (
     <Tooltip.Provider>
+      {offer ? (
+        <div className="mb-2 rounded-md border border-border bg-background px-3 py-2 text-sm">
+          <p className="line-clamp-2 break-words">{offer}</p>
+          <div className="mt-2 flex gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={inputDisabled}
+              onClick={() => {
+                const current = getValues('message');
+                setValue('message', current?.trim() ? `${current}\n\n${offer}` : offer);
+                setOffer(null);
+                textareaRef.current?.focus();
+              }}
+            >
+              Add to draft
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setOffer(null)}>
+              Keep draft
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <Form {...form}>
         <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4">
           <div
