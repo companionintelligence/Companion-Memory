@@ -16,8 +16,8 @@
     "android": "node scripts/dev-android.cjs"
   },
   "dependencies": {
-    "@capacitor-community/sqlite": "^8.1.1",
-    "@capacitor-mlkit/barcode-scanning": "^8.2.2",
+    "@capacitor-community/sqlite": "^9.0.0",
+    "@capacitor-mlkit/barcode-scanning": "^9.0.0",
     "@capacitor/android": "^8.7.1",
     "@capacitor/app": "^8.1.2",
     "@capacitor/browser": "^8.0.5",

@@ -24,7 +24,7 @@
   "packageManager": "yarn@4.9.1",
   "dependencies": {
     "@apollo/client": "^4.3.9",
-    "@capacitor-community/sqlite": "^8.1.1",
+    "@capacitor-community/sqlite": "^9.0.0",
     "@capacitor/core": "^8.6.2",
     "@capacitor/filesystem": "8.1.5",
     "@ci/capture": "workspace:*",
@@ -73,7 +73,7 @@
     "rxjs": "^7.8.1",
     "streaming-markdown": "^0.2.15",
     "tailwind-merge": "^3.7.3",
-    "tesseract.js": "6.0.1",
+    "tesseract.js": "7.0.0",
     "tesseract.js-core": "6.1.2",
     "three": "^0.187.0",
     "uuid": "^14.0.3",
