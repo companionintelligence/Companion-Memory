@@ -17,6 +17,8 @@
 # is tagged mobile-v<server version>, which is how the next run knows what changed.
 #
 # To cut a release:
+#   0. If it builds the phone apps, put what changed for people on Android in
+#      scripts/release/play-notes/<version>.txt on main. The run stops without it.
 #   1. Run the test workflows on main and wait for all four to pass:
 #        gh workflow run ci.yml --ref main
 #        gh workflow run migration-integrity-check.yml --ref main
@@ -27,9 +29,9 @@
 #   3. gh workflow run release.yml --ref v2026.11.17 -f dry_run=false
 #
 # Without -f dry_run=false the run is a dry run: it checks the tag, xcode_version,
-# the test runs and the phone-app decision and, when the phones are to be built,
-# looks for that Xcode on their iOS runner. It publishes nothing and skips every
-# job that releases.
+# the test runs and the phone-app decision. When the phones are to be built it
+# also checks the Play release notes and looks for that Xcode on their iOS runner.
+# It publishes nothing and skips every job that releases.
 #
 # publish.yml and desktop-release.yml look for those test runs at the tagged
 # commit. The `plan` job checks for them first, so a missing one fails in a
@@ -201,6 +203,14 @@ jobs:
           node scripts/release/release-plan.mjs phones "${GITHUB_REF_NAME}" "${MODE}" | tee -a "$GITHUB_OUTPUT"
           echo "### Phone apps" >> "$GITHUB_STEP_SUMMARY"
           grep '^reason=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2- >> "$GITHUB_STEP_SUMMARY"
+
+      # Play shows these notes to testers now and to everyone once the build is promoted. mobile-release.yml
+      # checks them too, but only after the server images are published.
+      - name: Check the Play release notes
+        if: steps.phones.outputs.build == 'true'
+        env:
+          APP_VERSION: ${{ steps.phones.outputs.app_version }}
+        run: node scripts/release/play-notes.mjs "${APP_VERSION}"
 
       # The desktop Release's tag is made here, at the start of the run, while
       # main is most likely still at the tagged commit. GitHub refuses the

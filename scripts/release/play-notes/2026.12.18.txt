@@ -1,0 +1,5 @@
+- Map: the buttons along the top no longer run under the zoom buttons.
+- Calendar: the day card lists an event that began yesterday and is still going.
+- Chat: a new chat gets its name by itself, even if you stop the first reply. Long replies stay in view after you scroll up and come back.
+- Relationships: the start and end days you pick are the days saved.
+- Settings > Privacy shows which servers your models run on and what they can receive.
