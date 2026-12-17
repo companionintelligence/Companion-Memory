@@ -21,6 +21,7 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 
 from ci.hbpe.event_status import LIVE_EVENT_SQL
+from ci.hbpe.model.training_inputs import TrainingInputs
 
 log = logging.getLogger(__name__)
 
@@ -681,6 +682,8 @@ def _drain_reserialize_queue(
     visited: set[date],
     today: date,
     serializer,
+    *,
+    zero_writes: set[date] | None = None,
 ) -> dict:
     """reserialize_queue.drain under RESERIALIZE_DAY_CAP, never raising."""
     from ci.hbpe.pipeline import reserialize_queue
@@ -693,6 +696,7 @@ def _drain_reserialize_queue(
             user_id,
             queued,
             visited=visited,
+            zero_writes=zero_writes,
             today=today,
             cap=RESERIALIZE_DAY_CAP,
             serializer=serializer,
@@ -748,15 +752,39 @@ async def serialize_token_stream(user_id: str) -> dict:
             reason = "no_events" if bounds is None else "only_future_events"
             return {"rows": 0, "reason": reason, "reserialize_queue": requeue}
 
-        total_rows = sum(serializer.serialize_day(user_id, d.isoformat()) for d in days)
-        # After the pass, so a queued day the pass rewrote is settled rather
-        # than rewritten twice; before the rollups, so they see the rewrites.
+        pending = queued[0] or {}
+        total_rows = 0
+        rewritten: set[date] = set()
+        for day in days:
+            if day in pending:
+                n = serializer.serialize_day(
+                    user_id, day.isoformat(), require_complete=True
+                )
+            else:
+                n = serializer.serialize_day(user_id, day.isoformat())
+            total_rows += n
+            if n > 0:
+                rewritten.add(day)
+        # A zero may mean an incomplete read that left stale tokens intact.
+        # The drain checks for surviving rows, settles true empties, and
+        # leaves incomplete days queued without spending another slot on them.
         requeue = _drain_reserialize_queue(
-            user_id, queued, set(days), today, serializer
+            user_id,
+            queued,
+            rewritten,
+            today,
+            serializer,
+            zero_writes=set(days) - rewritten,
         )
         from ci.hbpe.pipeline.token_rollup import rebuild_token_rollups
 
-        rollup = rebuild_token_rollups(user_id)
+        # During deploy skew the raw serialize pass can finish, but no
+        # training derivative should be rebuilt without the eligibility gate.
+        rollup = (
+            rebuild_token_rollups(user_id)
+            if queued[0] is not None
+            else {"skipped": True, "reason": "eligibility_unavailable"}
+        )
         # start/end describe the CONTENT tiers, not the merged list. A purge day
         # can sit years behind the corpus the model actually trains on, so
         # reporting days[0] made the nightly result claim a start date for an
@@ -777,7 +805,7 @@ async def serialize_token_stream(user_id: str) -> dict:
     return await asyncio.get_event_loop().run_in_executor(None, _run)
 
 
-async def train_hmt_model(user_id: str) -> dict:
+async def train_hmt_model(user_id: str, inputs: TrainingInputs) -> dict:
     """L0 MAE pre-training followed by HMT joint fine-tuning."""
     from ci.hbpe.model.dataset import InsufficientTrainingData
 
@@ -786,6 +814,7 @@ async def train_hmt_model(user_id: str) -> dict:
         from ci.hbpe.model.trainer import train_hmt_joint, train_l0_mae
 
         splits = make_splits(user_id)
+        inputs.pin(user_id, (d for split in splits.values() for d in split))
         extra: list[list[dict]] = []
         try:
             from ci.hbpe.pipeline.token_rollup import fetch_rollup_days

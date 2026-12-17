@@ -36,6 +36,7 @@ from tempfile import TemporaryDirectory
 
 from ci.hbpe.config import settings
 from ci.hbpe.model.train_io import adapter_meta, atomic_write_text, file_digest
+from ci.hbpe.model.training_inputs import TrainingInputs
 
 log = logging.getLogger(__name__)
 CURRENT = "CURRENT"
@@ -286,7 +287,9 @@ def _prune_bundles(root: Path, keep: tuple[Path, Path]) -> None:
 
 
 @contextmanager
-def checkpoint_candidate(user_id: str) -> Iterator[Callable[[], dict[str, str]]]:
+def checkpoint_candidate(
+    user_id: str,
+) -> Iterator[tuple[TrainingInputs, Callable[[], dict[str, str]]]]:
     """Stage train and export privately, then flip one durable pointer.
 
     asyncio.to_thread copies the task context into both training workers.
@@ -297,6 +300,7 @@ def checkpoint_candidate(user_id: str) -> Iterator[Callable[[], dict[str, str]]]
     root = _root(user_id)
     root.mkdir(parents=True, exist_ok=True)
     previous = _active(root)
+    inputs = TrainingInputs(user_id)
     generation = uuid.uuid4().hex
     target = root / (_BUNDLE + generation)
     with TemporaryDirectory(dir=root, prefix=".candidate-") as temp:
@@ -309,6 +313,7 @@ def checkpoint_candidate(user_id: str) -> Iterator[Callable[[], dict[str, str]]]
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if _active(root) != previous:
                     raise RuntimeError("Another rebuild already published a checkpoint")
+                inputs.verify(user_id)
                 source.rename(target)
                 os.fsync(fd)
                 atomic_write_text(root / CURRENT, generation)
@@ -328,7 +333,7 @@ def checkpoint_candidate(user_id: str) -> Iterator[Callable[[], dict[str, str]]]
 
         token = _pinned.set((root, source))
         try:
-            yield publish
+            yield inputs, publish
         finally:
             _pinned.reset(token)
 

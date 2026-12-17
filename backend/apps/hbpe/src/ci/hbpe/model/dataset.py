@@ -24,6 +24,7 @@ from typing import Literal
 import psycopg2.extras
 
 from ci.hbpe.database import get_conn
+from ci.hbpe.model.training_inputs import ELIGIBLE_DAY, TrainingInputsChanged
 
 Split = Literal["train", "val", "test"]
 
@@ -140,32 +141,36 @@ class TokenStreamDataset:
 # ── DB helpers ────────────────────────────────────────────────────────────────
 
 
+_DATES_SQL = f"""
+    SELECT DISTINCT date::text
+    FROM hbpe.token_stream AS ts
+    WHERE user_id = %s AND {ELIGIBLE_DAY}
+    ORDER BY date
+"""
+_DAY_SQL = f"""
+    SELECT level, token_id, soft_prob, bucket_idx
+    FROM hbpe.token_stream AS ts
+    WHERE user_id = %s AND date = %s AND {ELIGIBLE_DAY}
+    ORDER BY seq_order, id
+"""
+
+
 def _fetch_dates(user_id: str) -> list[str]:
-    """Return all dates in hbpe.token_stream for the user, sorted ascending."""
-    sql = """
-        SELECT DISTINCT date::text
-        FROM hbpe.token_stream
-        WHERE user_id = %s
-        ORDER BY date
-    """
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, (user_id,))
-            return [row[0] for row in cur.fetchall()]
+    """Return the owner's serialized dates with no pending rewrite."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(_DATES_SQL, (user_id,))
+        return [row[0] for row in cur.fetchall()]
 
 
 def _fetch_day(user_id: str, date: str) -> list[dict]:
-    """Return the full token sequence for one day, ordered by seq_order."""
-    sql = """
-        SELECT level, token_id, soft_prob, bucket_idx
-        FROM hbpe.token_stream
-        WHERE user_id = %s AND date = %s
-        ORDER BY seq_order
-    """
+    """Recheck eligibility at read time, even for previously pinned dates."""
     with get_conn() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(sql, (user_id, date))
-            return [dict(r) for r in cur.fetchall()]
+            cur.execute(_DAY_SQL, (user_id, date))
+            rows = [dict(r) for r in cur.fetchall()]
+    if not rows:
+        raise TrainingInputsChanged("Selected day missing or pending rewrite")
+    return rows
 
 
 def split_metadata(

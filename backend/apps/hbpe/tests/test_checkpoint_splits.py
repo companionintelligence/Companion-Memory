@@ -74,7 +74,14 @@ async def test_bootstrap_keeps_candidate_dates_after_more_history_arrives(
 
     monkeypatch.setattr(trainer, "train_l0_mae", save)
     monkeypatch.setattr(trainer, "train_hmt_joint", save)
-    await bootstrap.train_hmt_model("u")
+    from ci.hbpe.model import training_inputs
+
+    monkeypatch.setattr(
+        training_inputs, "_versions", lambda _, days: dict.fromkeys(days, b"v1")
+    )
+    inputs = training_inputs.TrainingInputs("u")
+    await bootstrap.train_hmt_model("u", inputs)
+    inputs.verify("u")
     assert stages == [expected, expected]
 
     observed[:] = _days(120)

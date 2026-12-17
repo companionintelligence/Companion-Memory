@@ -197,6 +197,7 @@ def drain(
     today: date,
     cap: int,
     serializer: DaySerializer,
+    zero_writes: set[date] | None = None,
 ) -> dict[str, str | int]:
     """
     Re-serialize the queued days the night's pass did not reach, then consume
@@ -210,6 +211,9 @@ def drain(
       * no token rows, which includes every day after ``today``: settled. There
         is nothing stale to correct. Writing the day would serialize it for the
         first time, outside the budget, and only the day list decides that.
+      * token rows after a pass that returned zero (``zero_writes``): failed.
+        The read was incomplete. Retry next run, leaving the drain budget
+        available for days the pass has not already attempted.
       * token rows, within ``cap``: re-serialized, and consumed once the rewrite
         has landed.
       * token rows, beyond ``cap``: deferred, still queued.
@@ -228,11 +232,12 @@ def drain(
         return _stats(0, serialized, rows, 0, 0, failed)
 
     unvisited = [d for d in queued if d not in visited and d <= today]
-    work = sorted(_held_days(user_id, unvisited), reverse=True)
+    held = _held_days(user_id, unvisited)
+    work = sorted(held - (zero_writes or set()), reverse=True)
+    failed = len(held) - len(work)
     batch = work[: max(cap, 0)]
     deferred = len(work) - len(batch)
 
-    held = set(work)
     done = {d: queued_at for d, queued_at in queued.items() if d not in held}
     settled = len(done)
 
@@ -258,7 +263,7 @@ def drain(
         rows += n
 
     _consume(user_id, done)
-    if batch or deferred:
+    if batch or deferred or failed:
         log.info(
             "Re-serialize queue for user=%s: %d rewritten, %d failed, %d deferred, "
             "%d settled without a visit",

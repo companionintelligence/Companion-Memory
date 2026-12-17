@@ -42,6 +42,7 @@ from ci.hbpe.model.train_io import (
     resolve_device,
     seed_everything,
 )
+from ci.hbpe.model.training_inputs import TrainingInputs, TrainingInputsChanged
 from ci.hbpe.model.vocab import (
     EOD_IDX,
     PAD_IDX,
@@ -76,6 +77,17 @@ def fine_tune_nightly(
 
 
 def _fine_tune(user_id: str, date: datetime.date, device: str | None) -> dict:
+    inputs = TrainingInputs(user_id)
+    try:
+        inputs.pin(user_id, [date.isoformat()])
+    except TrainingInputsChanged:
+        return {
+            "date": str(date),
+            "n_days": 0,
+            "saved": False,
+            "skipped": True,
+            "reason": "missing_or_pending_day",
+        }
     device = resolve_device(device)
     # Same user, same day, same data gives the same adapter.
     seed_everything(date.toordinal())
@@ -117,17 +129,7 @@ def _fine_tune(user_id: str, date: datetime.date, device: str | None) -> dict:
         log.info("No prior adapter found, starting from zero delta")
 
     # ── Dataset: single day ────────────────────────────────────────────────────
-    ds = TokenStreamDataset(user_id, [date])
-    if len(ds) == 0:
-        log.warning("No token data for %s on %s — skipping fine-tune", user_id, date)
-        return {
-            "date": str(date),
-            "n_days": 0,
-            "n_l0_tokens": 0,
-            "n_l1_tokens": 0,
-            "loss": None,
-            "adapter_path": str(adapter_path),
-        }
+    ds = TokenStreamDataset(user_id, [date.isoformat()])
 
     # ── Optimiser — only adapter params ───────────────────────────────────────
     adapter_params = [p for p in model.parameters() if p.requires_grad]
@@ -202,6 +204,7 @@ def _fine_tune(user_id: str, date: datetime.date, device: str | None) -> dict:
     model.eval()
     saved = False
     if n_steps > 0 and is_finite(mean_loss) and math.isfinite(total_loss):
+        inputs.verify(user_id)
         archive_previous(adapter_path)
         save_adapter(model, adapter_path, meta=meta)
         saved = True

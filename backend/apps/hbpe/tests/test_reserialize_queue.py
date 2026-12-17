@@ -605,6 +605,7 @@ def test_serialize_runs_unchanged_while_the_table_is_missing(monkeypatch):
     assert [day for day, _ in serializer.calls] == sorted(content)
     assert result["rows"] == 3 * 7
     assert result["reserialize_queue"] == {"status": "unavailable"}
+    assert result["rollup"]["reason"] == "eligibility_unavailable"
 
 
 def test_a_failing_drain_never_fails_the_serialize_step(monkeypatch, qdb):
@@ -640,3 +641,42 @@ def test_an_emptied_corpus_still_consumes_its_queue(monkeypatch, qdb):
     assert result["reason"] == "no_events"
     assert serializer.calls == []
     assert qdb.queued() == []
+
+
+@pytest.mark.parametrize("yielded", [0, 7])
+def test_incomplete_budget_read_cannot_unblock_preexisting_stale_tokens(
+    monkeypatch, qdb, yielded
+):
+    qdb.token_days[USER] = {TODAY}
+    rq.enqueue(USER, [TODAY])
+    serializer = _Serializer(qdb, incomplete=[TODAY], yields={TODAY: yielded})
+    result = _serialize(monkeypatch, qdb, serializer, content=[TODAY])
+    assert serializer.partial == []
+    assert result["rows"] == 0
+    assert result["reserialize_queue"]["failed"] == 1
+    assert qdb.queued() == [TODAY]
+    assert qdb.token_days[USER] == {TODAY}
+    # A later complete read sees the deleted event disappear.
+    clean = _Serializer(qdb, yields={TODAY: 0})
+    result = _serialize(monkeypatch, qdb, clean, content=[], purge=[TODAY])
+    assert result["reserialize_queue"]["settled"] == 1
+    assert qdb.queued() == []
+    assert qdb.token_days[USER] == set()
+
+
+def test_incomplete_pass_does_not_starve_older_queued_days(monkeypatch, qdb):
+    # A full 91-day pass is inconclusive. The additional 91-day allowance
+    # must still reach the other 40 held days in this 5,411-day queue.
+    queued = _days_back(TODAY, 5411)
+    content = queued[:91]
+    qdb.token_days[USER] = set(queued[:131])
+    rq.enqueue(USER, queued)
+    serializer = _Serializer(qdb, incomplete=content)
+    result = _serialize(monkeypatch, qdb, serializer, content=content)
+    drain = result["reserialize_queue"]
+    assert drain["serialized"] == 40
+    assert drain["failed"] == 91
+    assert drain["settled"] == 5280
+    assert drain["deferred"] == 0
+    assert qdb.queued() == sorted(content)
+    assert sorted(serializer.calls) == sorted((day, True) for day in queued[:131])
