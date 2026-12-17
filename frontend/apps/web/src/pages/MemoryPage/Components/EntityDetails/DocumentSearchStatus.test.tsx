@@ -112,6 +112,8 @@ describe('DocumentSearchStatus', () => {
     ['processing', null, 'Extracting text'],
     ['failed', 'memory_limit', 'memory limit'],
     ['failed', 'worker_exit', 'converter stopped'],
+    ['failed', 'unsupported_type', 'save a copy as DOCX'],
+    ['failed', 'conversion_failed', 'Check that the original opens'],
     ['failed', 'encoding', 'UTF-8'],
     ['failed', 'encrypted', 'protected document'],
     ['failed', 'read_failed', 'could not read the original'],

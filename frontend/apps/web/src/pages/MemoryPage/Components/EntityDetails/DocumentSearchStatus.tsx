@@ -66,7 +66,9 @@ function failureNote(reason: string | null | undefined): string {
     case 'size_limit':
       return 'The document exceeds a conversion limit. Try a smaller copy.';
     case 'unsupported_type':
-      return 'This file type does not support text extraction.';
+      return 'Memory cannot read this format. For older Word documents, save a copy as DOCX and import the copy.';
+    case 'conversion_failed':
+      return 'Memory could not convert this document. Check that the original opens, then try importing a copy as DOCX or plain text.';
     case 'no_original':
       return 'The original file is unavailable for text extraction.';
     case 'read_failed':
