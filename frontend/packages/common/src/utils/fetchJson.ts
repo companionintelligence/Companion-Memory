@@ -395,6 +395,20 @@ interface SentRequest {
 }
 
 async function sendOnce(input: RequestInfo, init: RequestInit, timeout?: number): Promise<SentRequest> {
+  // CapacitorHttp's POST bridge drops both redirect and signal. A 307/308 could
+  // then forward a private scan to a different host. Capacitor saves the original
+  // WebView fetch before patching it. Never retry a blocked request via the bridge.
+  if (init.redirect === 'error' && isNativePlatform()) {
+    const webFetch = (window as Window & { CapacitorWebFetch?: typeof fetch }).CapacitorWebFetch;
+    if (typeof webFetch !== 'function') {
+      throw new Error('This app cannot block redirects. Update the app before trying again.');
+    }
+
+    const response = await webFetch.call(window, input, init);
+
+    return { response, finalUrl: undefined };
+  }
+
   const cap = typeof input === 'string' ? capacitorHttp() : undefined;
 
   if (!cap?.request || typeof input !== 'string' || isBinaryBody(init.body)) {

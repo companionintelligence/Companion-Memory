@@ -7,6 +7,8 @@ import react from '@vitejs/plugin-react-swc';
 import { defaultAllowedOrigins, defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+import { scanAssets } from './scanAssets';
+
 function getAllowedHosts(): string[] {
   // `.ts.net` permits Tailscale MagicDNS hostnames (e.g. <machine>.<tailnet>.ts.net)
   // so the dev server is reachable over the tailnet, alongside the local proxy host.
@@ -99,6 +101,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     brandTokens(),
+    scanAssets(),
     !disablePwa &&
       VitePWA({
         registerType: 'autoUpdate',
@@ -141,6 +144,7 @@ export default defineConfig({
           importScripts: ['/push-events.js'],
           // Pre-caches all matching assets. Default 2 MiB rejects the main
           // bundle once it crossed that line (~2.11 MB at last production build).
+          globIgnores: ['assets/scan-ocr/**'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
 

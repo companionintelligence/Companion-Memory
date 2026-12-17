@@ -79,6 +79,7 @@ ADR-0004 lives one level up as [`architecture/adr-pipeline-ledger.md`](architect
 
 ## Setup
 
+- [Uncloud and organize](setup/uncloud-and-organize.md) walks through scanning a receipt, searching its contents and testing recovery.
 - [setup/companion-memory.md](setup/companion-memory.md) — the current first-run,
   inference-backend, Hub-managed, API-key, and troubleshooting guide for Companion Memory
 - [self-service-memory.md](self-service-memory.md) — what a person can do without an
