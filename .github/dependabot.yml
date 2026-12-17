@@ -293,6 +293,10 @@ updates:
     directory: "/backend/apps/hbpe"
     schedule:
       interval: "weekly"
+    ignore:
+      # Change the CUDA toolkit and PyTorch wheel index together. Keep patch updates enabled.
+      - dependency-name: "nvidia/cuda"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-patch:
         update-types:
