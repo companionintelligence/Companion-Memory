@@ -3,6 +3,7 @@ import { extname } from 'node:path';
 import { Injectable } from '@nestjs/common';
 
 import { LoggerService } from '@ci/common/logging';
+import { parserFailure } from '@ci/common/sidecar/parserFailure';
 import { parserAuthHeaders } from '@ci/common/sidecar/sidecarAuth';
 import config from '@ci/configuration';
 
@@ -92,8 +93,11 @@ export class MarkItDownExtractor implements DocumentExtractor {
     });
 
     if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      const message = `Parser service returned ${response.status}: ${body}`;
+      const reason = parserFailure(response.status, response.headers.get('X-Parser-Reason'));
+      const message = `Parser service returned ${response.status} (${reason})`;
+
+      // Error bodies can contain document text or a converter exception.
+      await response.body?.cancel().catch(() => undefined);
 
       throw DOCUMENT_REFUSED_STATUSES.has(response.status)
         ? new UnparseableDocumentError(message)
@@ -102,7 +106,7 @@ export class MarkItDownExtractor implements DocumentExtractor {
 
     this.logger.log('Parsed document via MarkItDown', {
       mimeType: input.mimeType,
-      filename: input.filename,
+      bytes: input.fileBytes.byteLength,
     });
 
     return response.json() as Promise<ParsedDocument>;

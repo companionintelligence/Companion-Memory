@@ -17,7 +17,8 @@ import tempfile
 import uuid
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -32,7 +33,10 @@ from .parser_worker import (
     archive_problem,
 )
 
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.0.1"
+# Optional machine-readable outcome. Existing clients keep the same response
+# schemas and HTTP statuses, including a successful parse with zero sections.
+_REASON_HEADER = "X-Parser-Reason"
 
 app = FastAPI(
     title="CI Parser Service",
@@ -63,6 +67,7 @@ class _BodyTooLarge(HTTPException):
         super().__init__(
             status_code=413,
             detail=f"Upload exceeds the parser's {MAX_UPLOAD_BYTES} byte limit",
+            headers={_REASON_HEADER: "upload_limit"},
         )
 
 
@@ -130,7 +135,10 @@ class LimitRequestBody:
 
 
 def _too_large_response() -> JSONResponse:
-    return JSONResponse(status_code=413, content={"detail": _BodyTooLarge().detail})
+    error = _BodyTooLarge()
+    return JSONResponse(
+        status_code=413, content={"detail": error.detail}, headers=error.headers
+    )
 
 
 # Added after the auth middleware, so it is the outer one: an oversized body is
@@ -178,8 +186,28 @@ def health() -> dict[str, str]:
     return {"status": "ok", "version": PARSER_VERSION}
 
 
+@app.exception_handler(RequestValidationError)
+async def _invalid_upload(
+    _request: Request, _error: RequestValidationError
+) -> JSONResponse:
+    # Preserve FastAPI's validation-error envelope without its raw input.
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [
+                {
+                    "loc": ["body"],
+                    "type": "value_error",
+                    "msg": "Expected an uploaded file and its MIME type",
+                }
+            ]
+        },
+    )
+
+
 @app.post("/parse", response_model=ParsedDocument)
 async def parse_file(
+    response: Response,
     file: UploadFile = File(...),
     mime_type: str = Form(...),
 ) -> ParsedDocument:
@@ -188,11 +216,14 @@ async def parse_file(
 
     Accepts any supported document format and extracts text via MarkItDown.
     The response sections preserve heading hierarchy from the source document.
+    X-Parser-Reason reports no_text for a successful extraction with no
+    indexable section body. A blank PDF is not proof that a scan needs OCR.
     """
     if mime_type not in SUPPORTED_MIME_TYPES:
         raise HTTPException(
             status_code=415,
-            detail=f"Unsupported MIME type: {mime_type}. Supported: {sorted(SUPPORTED_MIME_TYPES)}",
+            detail="Unsupported document type",
+            headers={_REASON_HEADER: "unsupported_type"},
         )
 
     if file.size is not None and file.size > MAX_UPLOAD_BYTES:
@@ -213,26 +244,31 @@ async def parse_file(
 
         if problem:
             raise HTTPException(
-                status_code=413, detail=f"Refusing to extract: {problem}"
+                status_code=413,
+                detail="Refusing to extract an unreadable or oversized archive",
+                headers={_REASON_HEADER: "archive_limit"},
             )
 
         try:
             markdown_text = await _worker.convert(tmp_path)
         except ConversionTimeout as exc:
             raise HTTPException(
-                status_code=504, detail=f"Extraction timed out: {exc}"
+                status_code=504,
+                detail="Extraction timed out",
+                headers={_REASON_HEADER: "timeout"},
             ) from exc
         except ConversionFailed as exc:
             raise HTTPException(
-                status_code=422, detail=f"Extraction failed: {exc}"
+                status_code=422,
+                detail=f"Extraction failed: {exc.issue.value}",
+                headers={_REASON_HEADER: exc.issue.name.lower()},
             ) from exc
 
-        if not markdown_text.strip():
-            warnings.append("Extractor produced no text content")
-
-        sections = await asyncio.to_thread(
-            _split_into_sections, markdown_text, warnings
+        sections, has_text = await asyncio.to_thread(
+            _extract_sections, markdown_text, warnings
         )
+        if not has_text:
+            response.headers[_REASON_HEADER] = "no_text"
         title = _extract_title(sections)
 
         return ParsedDocument(
@@ -251,6 +287,16 @@ def _copy_upload(upload: UploadFile, path: str) -> None:
         shutil.copyfileobj(upload.file, target, 1024 * 1024)
 
 
+def _extract_sections(markdown: str, warnings: list[str]) -> tuple[list[Section], bool]:
+    sections = _split_into_sections(markdown, warnings)
+    # The API splits section bodies, ignores heading-only sections and
+    # replaces embedded NULs with spaces before trimming. Keep this scan
+    # off the event loop, even if the entire upload consists of separators.
+    return sections, any(
+        re.search(r"[^\s\x00\ufeff]", section.text) for section in sections
+    )
+
+
 def _split_into_sections(markdown: str, warnings: list[str]) -> list[Section]:
     """
     Split markdown text into sections based on heading boundaries.
@@ -259,6 +305,7 @@ def _split_into_sections(markdown: str, warnings: list[str]) -> list[Section]:
     heading is grouped under an implicit root section.
     """
     if not markdown.strip():
+        warnings.append("Extractor produced no text content")
         return []
 
     heading_pattern = re.compile(r"^(#{1,3})\s+(.+)$", re.MULTILINE)

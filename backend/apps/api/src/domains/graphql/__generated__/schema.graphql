@@ -1394,6 +1394,16 @@ type FileEdge implements Edge {
   node: FileType!
 }
 
+type FileTextCoverageType {
+  chunks: Int!
+  embedded: Int!
+  mobileIndexed: Int!
+  reason: String
+  status: String!
+  textIndexed: Int!
+  withoutTerms: Int!
+}
+
 type FileType implements Node & Taggable {
   contentType: String!
   createdAt: DateTime!
@@ -1411,6 +1421,7 @@ type FileType implements Node & Taggable {
   size: Float
   sourceUrl: String
   tags: [EntityTagType!]!
+  textCoverage: FileTextCoverageType
   title: String
   updatedAt: DateTime!
 }
@@ -1665,6 +1676,7 @@ enum ItemCondition {
 
 type ItemConnection implements Connection {
   edges: [ItemEdge!]!
+  matchingCount: Int
   pageInfo: PageInfo!
   totalCount: Int!
 }

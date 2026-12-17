@@ -25,11 +25,13 @@ so importing this module in the API process costs nothing.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import multiprocessing
 import os
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from multiprocessing.connection import Connection
 from typing import Any
 
@@ -64,8 +66,8 @@ def archive_problem(
     try:
         with zipfile.ZipFile(path) as archive:
             members = archive.infolist()
-    except (zipfile.BadZipFile, OSError, ValueError) as exc:
-        return f"unreadable archive: {exc}"
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return "unreadable archive"
 
     if len(members) > max_members:
         return f"archive has {len(members)} members (limit {max_members})"
@@ -89,8 +91,50 @@ class ConversionTimeout(Exception):
     """The document did not finish converting in time; the child was killed."""
 
 
+class ConversionIssue(StrEnum):
+    """Only these fixed details can pass from a failed converter to the API."""
+
+    MEMORY_LIMIT = "the document needs more memory than the parser allows"
+    WORKER_EXIT = (
+        "the parser process exited while converting (out of memory or crashed)"
+    )
+    ENCRYPTED = "the PDF is encrypted or restricts text extraction"
+    ENCODING = "the document text could not be decoded"
+    CONVERSION_FAILED = "the document could not be converted"
+
+
 class ConversionFailed(Exception):
     """MarkItDown raised, ran out of memory, or the child died."""
+
+    def __init__(self, issue: str) -> None:
+        self.issue = (
+            issue
+            if isinstance(issue, ConversionIssue)
+            else ConversionIssue.CONVERSION_FAILED
+        )
+        super().__init__(self.issue.value)
+
+
+def _is_utf8_text(path: str) -> bool:
+    """A 4 KiB ASCII sample can miss later UTF-8 characters in a table or note."""
+    if not path.endswith((".csv", ".md", ".txt")):
+        return False
+
+    # Keep the check inside the limited child. Do not replace invalid bytes,
+    # guess a legacy encoding or override detection for NUL-padded formats.
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    non_ascii = False
+    try:
+        with open(path, "rb") as file:
+            while block := file.read(64 * 1024):
+                if b"\x00" in block:
+                    return False
+                non_ascii = non_ascii or not block.isascii()
+                decoder.decode(block)
+            decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return False
+    return non_ascii
 
 
 def _new_markitdown() -> Any:
@@ -142,7 +186,8 @@ def serve(conn: Connection, memory_bytes: int) -> None:
     for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[key] = "1"
 
-    from markitdown import FileConversionException
+    from markitdown import FileConversionException, StreamInfo
+    from pdfminer.pdfdocument import PDFEncryptionError
 
     markitdown = _new_markitdown()
 
@@ -153,31 +198,42 @@ def serve(conn: Connection, memory_bytes: int) -> None:
             return
 
         try:
-            text = markitdown.convert(path).text_content or ""
+            hint = StreamInfo(charset="utf-8-sig") if _is_utf8_text(path) else None
+            text = markitdown.convert(path, stream_info=hint).text_content or ""
+        except MemoryError:
+            conn.send(("fatal", ConversionIssue.MEMORY_LIMIT))
+            return
         except Exception as exc:
             # MarkItDown catches converter errors and attaches the individual
             # exceptions to the failed attempts. A wrapped OOM must retire
             # the worker just like a direct one. Never parse error messages:
             # they may include text from the document.
-            if isinstance(exc, MemoryError) or (
-                isinstance(exc, FileConversionException)
-                and any(
-                    attempt.exc_info is not None
-                    and isinstance(attempt.exc_info[1], MemoryError)
+            # Hold classes only. Keeping the exceptions in this long-lived
+            # frame retains tracebacks and buffers into the next conversion.
+            failures = (
+                [
+                    type(attempt.exc_info[1])
                     for attempt in exc.attempts or ()
-                )
-            ):
-                conn.send(
-                    ("fatal", "the document needs more memory than the parser allows")
-                )
+                    if attempt.exc_info
+                ]
+                if isinstance(exc, FileConversionException)
+                else [type(exc)]
+            )
+            if any(issubclass(error, MemoryError) for error in failures):
+                conn.send(("fatal", ConversionIssue.MEMORY_LIMIT))
                 return
 
-            # This string crosses the process boundary and can end up in
-            # logs and parse_error. Preserve the class, never the input.
-            conn.send(("error", type(exc).__name__))
+            if any(issubclass(error, PDFEncryptionError) for error in failures):
+                issue = ConversionIssue.ENCRYPTED
+            elif any(issubclass(error, UnicodeError) for error in failures):
+                issue = ConversionIssue.ENCODING
+            else:
+                issue = ConversionIssue.CONVERSION_FAILED
+            conn.send(("error", issue))
             continue
 
         conn.send(("ok", text))
+        del text
 
 
 @dataclass
@@ -242,6 +298,7 @@ class ConversionWorker:
 
             if status == "fatal":
                 await asyncio.to_thread(self._stop)
+                raise ConversionFailed(ConversionIssue.MEMORY_LIMIT)
 
             if status != "ok":
                 raise ConversionFailed(payload)
@@ -258,9 +315,7 @@ class ConversionWorker:
             reply: tuple[str, str] = await asyncio.to_thread(child.conn.recv)
         except (EOFError, OSError):
             await asyncio.to_thread(self._stop)
-            raise ConversionFailed(
-                "the parser process exited while converting (out of memory or crashed)"
-            ) from None
+            raise ConversionFailed(ConversionIssue.WORKER_EXIT) from None
 
         return reply
 

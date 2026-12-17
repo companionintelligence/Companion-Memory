@@ -208,7 +208,7 @@ export class ItemResolver {
    * is the whole point of this query no longer calling `findAll`, which loaded
    * the entire table and sliced it in memory.
    *
-   * `query`, `condition`, `hasIdentifier` and any `sort` other than `NEWEST`
+   * `query`, `condition`, `hasIdentifier` and sorts other than `NEWEST` or `RECENTLY_SEEN`
    * are things the keyset cannot serve. They are applied to a bounded WINDOW of
    * it ({@link MAX_REFINE_SCAN} rows) rather than to the table, and the
    * connection says so: when the walk stops early `hasNextPage` stays true and
@@ -260,10 +260,13 @@ export class ItemResolver {
     const needle = trimmedQuery !== undefined && trimmedQuery !== '' ? trimmedQuery : undefined;
     const order = sort ?? ItemSortOrder.NEWEST;
     const refined =
-      needle != null || condition != null || hasIdentifier != null || order !== ItemSortOrder.NEWEST;
+      needle != null ||
+      condition != null ||
+      hasIdentifier != null ||
+      (order !== ItemSortOrder.NEWEST && order !== ItemSortOrder.RECENTLY_SEEN);
 
     if (!refined) {
-      return this.keysetPage(serviceContext, filter, pagination);
+      return this.keysetPage(serviceContext, filter, pagination, order === ItemSortOrder.RECENTLY_SEEN);
     }
 
     return this.refinedPage(serviceContext, filter, pagination, {
@@ -279,11 +282,13 @@ export class ItemResolver {
     serviceContext: UserServiceContext,
     filter: FindItemsFilter,
     pagination: PaginationArgs,
+    recent: boolean,
   ): Promise<ItemConnection> {
-    const after = decodeItemCursor(pagination.after);
+    const after = decodeItemCursor(pagination.after, recent);
 
     const page = await this.itemService.findPage(serviceContext, filter, {
       limit: pagination.first ?? undefined,
+      ...(recent ? { recentlySeen: true, afterLastSeenAt: after?.lastSeenAt ?? null } : {}),
       afterCreatedAt: after?.createdAt ?? null,
       afterId: after?.id ?? null,
     });
@@ -302,9 +307,9 @@ export class ItemResolver {
         startCursor: edges[0]?.cursor ?? null,
         endCursor: edges[edges.length - 1]?.cursor ?? null,
       },
-      // No COUNT is issued — see the note on the query. This is what the page
-      // knows, not what the library holds.
-      totalCount: edges.length,
+      // Preserve the historical page count for Newest, which does no COUNT.
+      matchingCount: page.matchingCount ?? null,
+      totalCount: page.matchingCount ?? edges.length,
     };
   }
 

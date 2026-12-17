@@ -29,9 +29,9 @@ function originalImage() {
     description: null,
     externalId: null,
     url: '/companion/original-key?X-Amz-Signature=sig',
-    parseStatus: null,
-    parseError: null,
-    parsedAt: null,
+    parseStatus: null as string | null,
+    parseError: null as string | null,
+    parsedAt: null as Date | null,
     createdAt: new Date('2026-10-02T16:24:49.000Z'),
     updatedAt: new Date('2026-10-02T16:24:49.000Z'),
   };
@@ -39,18 +39,64 @@ function originalImage() {
 
 function makeResolver(found: ReturnType<typeof originalImage> | null) {
   const findById = jest.fn().mockResolvedValue(found);
+  const coverage = { load: jest.fn() };
   const resolver = new FileResolver(
     { findById } as never,
     { load: jest.fn() } as never,
     { load: jest.fn() } as never,
     { load: jest.fn() } as never,
     { load: jest.fn() } as never,
+    coverage as never,
   );
 
-  return { resolver, findById };
+  return { resolver, findById, coverage };
 }
 
 describe('FileResolver.file', () => {
+  it('does not expose legacy error bodies through the file field', async () => {
+    const { resolver } = makeResolver({
+      ...originalImage(),
+      parseStatus: 'failed',
+      parsedAt: new Date(1000),
+      parseError: 'Parser service returned 422: UnicodeDecodeError: private text',
+    });
+    const file = await resolver.file(context, GlobalUID.encode('file', ORIGINAL_ID));
+
+    if (!file) {
+      throw new Error('Missing file fixture');
+    }
+
+    expect(file).toMatchObject({ parseError: null, parseStatus: null, parsedAt: null });
+    expect(resolver.parseError(context, file)).toBe('encoding');
+    expect(resolver.parseStatus(context, file)).toBe('failed');
+    expect(resolver.parsedAt(context, file)).toEqual(new Date(1000));
+
+    for (const userId of ['other', undefined]) {
+      const visitor = { ...context, userId };
+      expect(resolver.parseError(visitor, file)).toBeNull();
+      expect(resolver.parseStatus(visitor, file)).toBeNull();
+      expect(resolver.parsedAt(visitor, file)).toBeNull();
+    }
+  });
+
+  it('keeps coverage out of shared reads and resolves it only in the original owner context', async () => {
+    const { resolver, coverage } = makeResolver(originalImage());
+    const file = await resolver.file(context, GlobalUID.encode('file', ORIGINAL_ID));
+
+    if (!file) {
+      throw new Error('Missing file fixture');
+    }
+
+    await expect(resolver.textCoverage({ ...context, userId: undefined }, file)).resolves.toBeNull();
+    await expect(resolver.textCoverage({ ...context, userId: 'another-owner' }, file)).resolves.toBeNull();
+    expect(coverage.load).not.toHaveBeenCalled();
+    await resolver.textCoverage(context, file);
+    expect(coverage.load).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: context.userId }),
+      ORIGINAL_ID,
+    );
+  });
+
   it('resolves an ORIGINAL image by its global id, with the raw uuid reaching the service', async () => {
     const { resolver, findById } = makeResolver(originalImage());
 

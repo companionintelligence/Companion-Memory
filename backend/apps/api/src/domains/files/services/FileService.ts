@@ -39,6 +39,12 @@ import { type FileKind, fileKindsPredicate } from '../fileKinds';
 import { FileVariant, type CreateFileDto, type UpdateFileDto, type UploadFileDto } from '../types';
 
 import { downloadResponseOverrides } from './downloadResponse';
+import {
+  FILE_TEXT_COVERAGE_SQL,
+  toFileTextCoverage,
+  type FileTextCoverage,
+  type FileTextCoverageRow,
+} from './fileTextCoverage';
 
 /** A uuid's shape, any version: what `ci.events.event_id` holds. */
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -657,6 +663,19 @@ export class FileService implements OnModuleInit {
       totalCount,
       hasNextPage,
     };
+  }
+
+  async findTextCoverage(context: UserServiceContext, ids: readonly string[]): Promise<FileTextCoverage[]> {
+    if (!context.userId || ids.length === 0) {
+      return [];
+    }
+
+    const rows: FileTextCoverageRow[] = await this.fileRepository.manager.query(FILE_TEXT_COVERAGE_SQL, [
+      context.userId,
+      ids,
+    ]);
+
+    return rows.map(toFileTextCoverage);
   }
 
   async findById(context: ServiceContext, id: string): Promise<SignedFile | null> {

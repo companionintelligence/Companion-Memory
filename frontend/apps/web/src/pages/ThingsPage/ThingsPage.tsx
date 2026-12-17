@@ -62,6 +62,7 @@ export const GET_THINGS = gql(`
       after: $after
     ) {
       totalCount
+      matchingCount
       pageInfo {
         hasNextPage
         endCursor
@@ -588,7 +589,9 @@ function RemoteThingsPage() {
   const more = view?.items.pageInfo.hasNextPage ?? false;
   // A truncated window keeps hasNextPage true even after its last match.
   // Another fetch would rescan the same window and return no new rows.
-  const windowExhausted = refined && more && things.length >= (view?.items.totalCount ?? 0);
+  const matchingCount = view?.items.matchingCount;
+  const windowExhausted =
+    matchingCount == null && refined && more && things.length >= (view?.items.totalCount ?? 0);
   const loaded = things.length.toLocaleString();
 
   const duplicates = duplicatesData?.itemDuplicates;
@@ -606,12 +609,12 @@ function RemoteThingsPage() {
           }
 
           const prevEdges = prev.items?.edges ?? [];
-          const seen = new Set(prevEdges.map((edge) => edge.cursor));
+          const seen = new Set(prevEdges.map((edge) => edge.node.id));
 
           return {
             items: {
               ...fetchMoreResult.items,
-              edges: [...prevEdges, ...fetchMoreResult.items.edges.filter((edge) => !seen.has(edge.cursor))],
+              edges: [...prevEdges, ...fetchMoreResult.items.edges.filter((edge) => !seen.has(edge.node.id))],
             },
           };
         },
@@ -628,9 +631,13 @@ function RemoteThingsPage() {
     fetchNextPage,
   });
 
+  const progress =
+    matchingCount != null && matchingCount >= things.length
+      ? `${loaded} of ${matchingCount.toLocaleString()}`
+      : loaded;
   const statusLabel = windowExhausted
     ? `${loaded} loaded · Only recent things were checked. To browse older things, sort by Newest and clear search, condition and code filters.`
-    : `${loaded} loaded${pagination.loadingMore ? ' · loading…' : more ? '' : ' · end'}`;
+    : `${progress} loaded${pagination.loadingMore ? ' · loading…' : more ? '' : ' · end'}`;
 
   const markFilterChanged = useCallback(() => {
     pagination.reset();

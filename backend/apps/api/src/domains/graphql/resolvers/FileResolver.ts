@@ -4,16 +4,19 @@ import { Args, ID, Mutation, Parent, Query, ResolveField, Resolver } from '@nest
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
 import { HISTORY_SCOPE, READ_CAPABILITY, RequireCapability, RequireScopes } from '@ci/common/decorators';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
+import { storedFailureReason } from '@ci/common/sidecar/parserFailure';
 import { FileService } from '@ci/domains/files';
 
 import { GraphqlPrivacy } from '../decorators/GraphqlPrivacy';
 import { FileItemsLoader } from '../loaders/FileItemsLoader';
+import { FileTextCoverageLoader } from '../loaders/FileTextCoverageLoader';
 import { PlaybackLoader } from '../loaders/PlaybackLoader';
 import { PreviewLoader } from '../loaders/PreviewLoader';
 import { TagLoader } from '../loaders/TagLoader';
 import { EntityTagType } from '../types/EntityTagType';
 import { FileConnection } from '../types/FileConnection';
 import { FileEdge } from '../types/FileEdge';
+import { FileTextCoverageType } from '../types/FileTextCoverageType';
 import { FileType } from '../types/FileType';
 import { GlobalUID } from '../types/GlobalUID';
 import { ItemConnection } from '../types/ItemConnection';
@@ -33,6 +36,7 @@ export class FileResolver {
     private readonly tagLoader: TagLoader,
     private readonly previewLoader: PreviewLoader,
     private readonly playbackLoader: PlaybackLoader,
+    private readonly textCoverageLoader: FileTextCoverageLoader,
   ) {}
 
   /** Largest page one request may sign; also the page when `first` is absent. */
@@ -147,6 +151,41 @@ export class FileResolver {
     });
 
     return entity ? FileType.toType(entity) : null;
+  }
+
+  private ownedFile(context: RequestContext, parent: FileType) {
+    return context.userId && context.userId === parent.__source?.userId ? parent.__source : null;
+  }
+
+  @ResolveField(() => String, { nullable: true })
+  parseStatus(@Context() context: RequestContext, @Parent() parent: FileType): string | null {
+    return this.ownedFile(context, parent)?.parseStatus ?? null;
+  }
+
+  @ResolveField(() => String, { nullable: true })
+  parseError(@Context() context: RequestContext, @Parent() parent: FileType): string | null {
+    const error = this.ownedFile(context, parent)?.parseError;
+
+    return error ? storedFailureReason(error) : null;
+  }
+
+  @ResolveField(() => Date, { nullable: true })
+  parsedAt(@Context() context: RequestContext, @Parent() parent: FileType): Date | null {
+    return this.ownedFile(context, parent)?.parsedAt ?? null;
+  }
+
+  /** Owner diagnostics are never inherited from a shared file's owner scope. */
+  @ResolveField(() => FileTextCoverageType, { nullable: true, complexity: 5 })
+  async textCoverage(
+    @Context() context: RequestContext,
+    @Parent() parent: FileType,
+  ): Promise<FileTextCoverageType | null> {
+    const file = this.ownedFile(context, parent);
+    if (!context.userId || !file) {
+      return null;
+    }
+
+    return this.textCoverageLoader.load(toServiceContext(context), file.id);
   }
 
   @ResolveField(() => String, { nullable: true })

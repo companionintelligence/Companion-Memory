@@ -9,6 +9,7 @@ import { createDateTimeFormatter } from '@/lib/dateTimeFormat';
 import { enterNativeShell, NATIVE_MEMORY_ORIGIN } from '@/test/nativeShell';
 import { renderWithProviders } from '@/test/renderWithProviders';
 
+import { GET_FILE_TEXT_COVERAGE } from './DocumentSearchStatus';
 import { EntityDrawerHostProvider } from './drawerHost';
 import { FileDetails } from './FileDetails';
 
@@ -25,6 +26,27 @@ vi.mock('@/components/EntityRelationshipCards/EntityRelationshipCards', async (i
 
 const FILE_UUID = '01a04136-0ced-7697-99d9-000000000001';
 const FILE_GLOBAL_ID = btoa(`file:${FILE_UUID}`);
+const coverageMock = {
+  request: { query: GET_FILE_TEXT_COVERAGE, variables: { id: FILE_GLOBAL_ID } },
+  result: {
+    data: {
+      file: {
+        __typename: 'FileType',
+        id: FILE_GLOBAL_ID,
+        textCoverage: {
+          __typename: 'FileTextCoverageType',
+          status: 'completed',
+          reason: 'no_text',
+          chunks: 0,
+          textIndexed: 0,
+          withoutTerms: 0,
+          embedded: 0,
+          mobileIndexed: 0,
+        },
+      },
+    },
+  },
+};
 const host = { setActiveEntity: vi.fn(), refetch: vi.fn() };
 
 function makeEntity(overrides: Record<string, unknown> = {}) {
@@ -57,6 +79,7 @@ describe('FileDetails', () => {
           <FileDetails entity={makeEntity() as never} />
         </Sheet>
       </EntityDrawerHostProvider>,
+      { mocks: [coverageMock] },
     );
 
     const href = '/static/companion/invoice-key?X-Amz-Signature=sig';
@@ -68,6 +91,7 @@ describe('FileDetails', () => {
     const download = screen.getByRole('link', { name: 'Download' });
     expect(download).toHaveAttribute('href', href);
     expect(download).toHaveAttribute('download', 'invoice448421297.pdf');
+    expect(await screen.findByText(/No readable text/)).toBeVisible();
   });
 
   // `createdAt` is the moment Memory stored the row. For an imported file that is
@@ -87,6 +111,7 @@ describe('FileDetails', () => {
             </Sheet>
           </EntityDrawerHostProvider>
         </DateTimeFormatOverride>,
+        { mocks: [coverageMock] },
       );
     }
 
@@ -157,6 +182,7 @@ describe('FileDetails', () => {
       expect(rest).toHaveLength(0);
       expect(download).toHaveAttribute('href', original);
       expect(download).toHaveAttribute('target', '_blank');
+      expect(screen.queryByRole('region', { name: 'Document search' })).toBeNull();
     });
   });
 });

@@ -19,6 +19,7 @@ from ci.summary.parser import LimitRequestBody, app
 from ci.summary.parser_worker import (
     MAX_COMPRESSION_RATIO,
     ConversionFailed,
+    ConversionIssue,
     ConversionTimeout,
     ConversionWorker,
     _new_markitdown,
@@ -131,8 +132,11 @@ def test_a_child_that_dies_mid_conversion_is_replaced() -> None:
     worker = ConversionWorker(target=_parser_fakes.echo)
     try:
         first = asyncio.run(worker.convert("/tmp/a.pdf", seconds=30))
-        with pytest.raises(ConversionFailed, match="exited while converting"):
+        with pytest.raises(
+            ConversionFailed, match="exited while converting"
+        ) as failure:
             asyncio.run(worker.convert("/tmp/crash.pdf", seconds=30))
+        assert failure.value.issue is ConversionIssue.WORKER_EXIT
         second = asyncio.run(worker.convert("/tmp/b.pdf", seconds=30))
         assert first.split(" in ")[1] != second.split(" in ")[1]  # a different process
     finally:
@@ -161,8 +165,9 @@ def test_a_cancelled_conversion_never_answers_the_next_document() -> None:
 def test_a_conversion_that_runs_out_of_memory_fails_that_document_only() -> None:
     worker = ConversionWorker(target=_parser_fakes.echo)
     try:
-        with pytest.raises(ConversionFailed, match="more memory"):
+        with pytest.raises(ConversionFailed, match="more memory") as failure:
             asyncio.run(worker.convert("/tmp/memory.pdf", seconds=30))
+        assert failure.value.issue is ConversionIssue.MEMORY_LIMIT
         assert asyncio.run(worker.convert("/tmp/c.pdf", seconds=30)).startswith(
             "converted /tmp/c.pdf"
         )
@@ -181,6 +186,26 @@ def _pdf_bytes(text: str) -> bytes:
         b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
+    return _assemble_pdf(objects)
+
+
+def _image_only_pdf() -> bytes:
+    """A page containing a single grayscale image and no text layer."""
+    stream = b"q 72 0 0 72 0 0 cm /Im1 Do Q"
+    return _assemble_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R"
+            b" /Resources << /XObject << /Im1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+            b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8"
+            b" /ColorSpace /DeviceGray /Length 1 >>\nstream\n\x88\nendstream",
+        ]
+    )
+
+
+def _assemble_pdf(objects: list[bytes]) -> bytes:
     out = io.BytesIO()
     out.write(b"%PDF-1.4\n")
     offsets = []
@@ -289,6 +314,7 @@ def test_a_declared_length_over_the_limit_is_refused_before_the_body_is_read() -
         "/upload", files={"file": ("big.bin", b"x" * 5_000)}
     )
     assert response.status_code == 413
+    assert response.headers["X-Parser-Reason"] == "upload_limit"
     assert reached == []
 
 
@@ -343,6 +369,7 @@ def test_a_chunked_body_is_cut_off_at_the_limit(http_middleware: bool) -> None:
     # Behind a BaseHTTPMiddleware the app itself answers 400; still a 413 here.
     assert response.status_code == 413
     assert "byte limit" in response.json()["detail"]
+    assert response.headers["X-Parser-Reason"] == "upload_limit"
     assert reached == []
 
 
@@ -374,6 +401,7 @@ def test_parse_refuses_an_upload_over_the_size_limit_without_converting(
         data={"mime_type": "application/pdf"},
     )
     assert response.status_code == 413
+    assert response.headers["X-Parser-Reason"] == "upload_limit"
 
 
 def test_parse_refuses_a_decompression_bomb(
@@ -393,17 +421,26 @@ def test_parse_refuses_a_decompression_bomb(
     )
     assert response.status_code == 413
     assert "Refusing to extract" in response.json()["detail"]
+    assert response.headers["X-Parser-Reason"] == "archive_limit"
 
 
 @pytest.mark.parametrize(
-    ("error", "status"),
+    ("error", "status", "reason"),
     [
-        (ConversionTimeout("conversion took longer than 120s"), 504),
-        (ConversionFailed("boom"), 422),
+        (ConversionTimeout("private input"), 504, "timeout"),
+        (ConversionFailed("private input"), 422, "conversion_failed"),
+        (ConversionFailed(ConversionIssue.MEMORY_LIMIT), 422, "memory_limit"),
+        (ConversionFailed(ConversionIssue.WORKER_EXIT), 422, "worker_exit"),
+        (ConversionFailed(ConversionIssue.ENCODING), 422, "encoding"),
+        (ConversionFailed(ConversionIssue.ENCRYPTED), 422, "encrypted"),
     ],
 )
 def test_parse_reports_a_timeout_and_a_failed_conversion(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, error: Exception, status: int
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    status: int,
+    reason: str,
 ) -> None:
     async def failing(_path: str) -> str:
         raise error
@@ -416,6 +453,91 @@ def test_parse_reports_a_timeout_and_a_failed_conversion(
         data={"mime_type": DOCX},
     )
     assert response.status_code == status
+    assert response.headers["X-Parser-Reason"] == reason
+    assert "private input" not in response.text
+
+
+def test_unknown_mime_type_is_not_reflected_in_refusal(client: TestClient) -> None:
+    response = client.post(
+        "/parse",
+        headers=AUTH,
+        files={"file": ("doc.bin", b"foo", "application/octet-stream")},
+        data={"mime_type": "private input" * 1000},
+    )
+    assert response.status_code == 415
+    assert "private input" not in response.text
+    assert len(response.content) < 512
+    assert response.headers["X-Parser-Reason"] == "unsupported_type"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"file": "private input" * 500, "mime_type": "text/plain"}, {}],
+    ids=["string-instead-of-upload", "missing-fields"],
+)
+def test_form_validation_does_not_echo_the_submission(
+    client: TestClient, data: dict[str, str]
+) -> None:
+    response = client.post("/parse", headers=AUTH, data=data)
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], list)
+    assert response.json()["detail"][0]["loc"] == ["body"]
+    assert "private input" not in response.text
+    assert len(response.content) < 512
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [(_image_only_pdf(), False), (_pdf_bytes("Quarterly report"), True)],
+    ids=["image-only", "text"],
+)
+def test_a_pdf_without_text_is_distinct_from_text_and_refusal(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, data: bytes, expected: bool
+) -> None:
+    # Run the actual PDF converter with fixtures here. Darwin cannot set
+    # the worker's address-space limit in a spawned test process.
+    converter = _new_markitdown()
+
+    async def convert(path: str) -> str:
+        return converter.convert(path).text_content
+
+    monkeypatch.setattr(parser_module._worker, "convert", convert)
+    response = client.post(
+        "/parse",
+        headers=AUTH,
+        files={"file": ("doc.pdf", data, "application/pdf")},
+        data={"mime_type": "application/pdf"},
+    )
+    assert response.status_code == 200
+    doc = response.json()
+    assert (
+        doc["parser"]["version"] == client.get("/health").json()["version"] == "1.0.1"
+    )
+    if expected:
+        assert "X-Parser-Reason" not in response.headers
+        assert "Quarterly report" in doc["sections"][0]["text"]
+    else:
+        assert response.headers["X-Parser-Reason"] == "no_text"
+        assert doc["sections"] == []
+        assert doc["warnings"] == ["Extractor produced no text content"]
+
+
+@pytest.mark.parametrize("markdown", ["# Heading", "\0\n\n\0", "# Heading\n\n\ufeff"])
+def test_no_text_uses_only_chunkable_section_bodies(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, markdown: str
+) -> None:
+    async def convert(_path: str) -> str:
+        return markdown
+
+    monkeypatch.setattr(parser_module._worker, "convert", convert)
+    response = client.post(
+        "/parse",
+        headers=AUTH,
+        files={"file": ("note.md", markdown.encode(), "text/markdown")},
+        data={"mime_type": "text/markdown"},
+    )
+    assert response.status_code == 200
+    assert response.headers["X-Parser-Reason"] == "no_text"
 
 
 @pytest.mark.skipif(
