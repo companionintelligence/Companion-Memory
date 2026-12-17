@@ -265,6 +265,72 @@ describeWithDb(`ConnectionService account boundaries (${availability.target})`, 
     ]);
   });
 
+  it('clears a transport warning on a newer fetch without advancing the stored sync time', async () => {
+    const id = await connect(owner, signal, 'fetch-recovered');
+    await runner.query(`UPDATE ci.connections SET active_endpoints = '["Drive"]' WHERE id = $1`, [id]);
+    const synced = new Date('2026-01-01T10:00:00Z');
+    const failed = new Date('2026-01-01T11:00:00Z');
+    await runner.query(
+      `INSERT INTO ci_etl.connection_sync_jobs
+         (user_id, connection_id, endpoint_name, type, status, completed_at, fetched_by_executor, last_transformed, error)
+       VALUES
+         ($1, $2, 'Drive', 'historical', 'success', $3, true, $3, NULL),
+         ($1, $2, 'Drive', 'historical', 'failed', $3, false, NULL, '{"error":"terminated"}'),
+         ($1, $2, 'Drive', 'historical', 'failed', $4, false, NULL, '{"error":"fetch failed"}'),
+         ($1, $2, 'Drive', 'historical', 'success', $5, true, NULL, '{"transformDeferred":true}')`,
+      [owner, id, synced, failed, new Date('2026-01-01T12:00:00Z')],
+    );
+
+    expect(await service.coverage({ userId: owner })).toMatchObject([
+      {
+        failedEndpoints: [],
+        syncing: true,
+        deferred: 1,
+        lastFailureAt: failed.toISOString(),
+        lastSyncedAt: synced.toISOString(),
+      },
+    ]);
+  });
+
+  it('keeps unresolved errors when later pending fetches cannot prove recovery', async () => {
+    const id = await connect(owner, signal, 'pending');
+    await runner.query(
+      `UPDATE ci.connections SET active_endpoints = '["Drive","Files","Mail","Posts","Contacts"]' WHERE id = $1`,
+      [id],
+    );
+    await runner.query(
+      `INSERT INTO ci_etl.connection_sync_jobs
+         (user_id, connection_id, endpoint_name, type, status, completed_at, fetched_by_executor, last_transformed, error)
+       VALUES
+         ($1, $2, 'Drive', 'historical', 'failed', $3, false, NULL, '{"error":"HTTP 403"}'),
+         ($1, $2, 'Drive', 'historical', 'failed', $4, false, NULL, '{"error":"fetch failed"}'),
+         ($1, $2, 'Drive', 'historical', 'success', $5, true, NULL, NULL),
+         ($1, $2, 'Files', 'historical', 'success', $3, true, $3, '{"transformError":"failed"}'),
+         ($1, $2, 'Files', 'historical', 'success', $5, true, NULL, NULL),
+         ($1, $2, 'Mail', 'historical', 'failed', $4, false, NULL, '{"error":"fetch failed"}'),
+         ($1, $2, 'Mail', 'incremental', 'success', $5, true, NULL, NULL),
+         ($1, $2, 'Posts', 'historical', 'failed', $4, false, NULL, '{"error":"fetch failed"}'),
+         ($1, $2, 'Posts', 'historical', 'success', $5, false, NULL, NULL),
+         ($1, $2, 'Contacts', 'historical', 'failed', $4, false, NULL, '{"error":"fetch failed"}'),
+         ($1, $2, 'Contacts', 'historical', 'success', $4, true, NULL, NULL)`,
+      [
+        owner,
+        id,
+        new Date('2026-01-01T10:00:00Z'),
+        new Date('2026-01-01T11:00:00Z'),
+        new Date('2026-01-01T12:00:00Z'),
+      ],
+    );
+
+    expect(await service.coverage({ userId: owner })).toMatchObject([
+      {
+        failedEndpoints: ['Contacts', 'Drive', 'Files', 'Mail', 'Posts'],
+        syncing: true,
+        lastSyncedAt: null,
+      },
+    ]);
+  });
+
   it('retains only explicit pauses and resumes only the owner’s same authorized grant', async () => {
     const id = await connect(owner, other, 'account');
     await connect(owner, other, 'abandoned', false);

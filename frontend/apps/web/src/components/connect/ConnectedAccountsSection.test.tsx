@@ -108,6 +108,22 @@ describe('account coverage', () => {
     expect(screen.queryByText('Messages')).toBeNull();
   });
 
+  it('explains deferred processing separately from a failed import or a completed sync', async () => {
+    mock.accounts = [account('work', 'work@example.org')];
+    mock.fetch.mockResolvedValueOnce({
+      accounts: [{ ...stats, failedEndpoints: [], imports: null, deferred: 2 }],
+    });
+    show();
+    const work = await screen.findByRole('button', { name: /Records for Google work@example.org, 1,301/ });
+    expect(work.closest('li')).toHaveTextContent('Sync delayed');
+    fireEvent.click(work);
+    expect(screen.getByText(/2 fetched batches are waiting for processing/)).toHaveTextContent(
+      'Memory retries automatically.',
+    );
+    expect(screen.queryByText(/Sync failed for/)).toBeNull();
+    expect(screen.queryByText(/resume sync/i)).toBeNull();
+  });
+
   it('flags an import failure on a syncing account without counting runs as records', async () => {
     mock.accounts = [account('work', 'work@example.org')];
     mock.fetch.mockResolvedValueOnce({
@@ -217,7 +233,10 @@ describe('retained sync controls', () => {
     });
     expect(records.closest('li')).toHaveTextContent('Paused');
     fireEvent.click(records);
-    expect(screen.getByText(/1 batch is waiting to retry/)).toBeInTheDocument();
+    expect(screen.getByText(/1 fetched batch is waiting for processing/)).toHaveTextContent(
+      'Processing will wait until you resume sync.',
+    );
+    expect(screen.queryByText(/Memory retries automatically/)).toBeNull();
     expect(screen.queryByRole('link', { name: /Manage Dropbox/ })).toBeNull();
     const resume = screen.getByRole('button', { name: 'Resume sync for Dropbox saved@example.org' });
     fireEvent.click(resume);
