@@ -2447,23 +2447,23 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/core@npm:^9.1.1":
-  version: 9.1.1
-  resolution: "@capacitor/core@npm:9.1.1"
+"@capacitor/core@npm:^8.6.2":
+  version: 8.6.2
+  resolution: "@capacitor/core@npm:8.6.2"
   dependencies:
     tslib: "npm:^2.1.0"
-  checksum: 10c0/2fed625d1f7e0fe6c045f5e188b6275b453442846aeb0c6c8b1f9f0be3ff516a9ed2d546215f2f15f0b78d2b3b8869af33425f00ebc3973db68887bc930402a1
+  checksum: 10c0/df8dfd522779c14de557c219a52920515c5da585219e38c474f964bdc1c9b8790c18e3ee161a430734395c73b553a50f2526470f780becb1812e54a836904b93
   languageName: node
   linkType: hard
 
-"@capacitor/filesystem@npm:9.0.0":
-  version: 9.0.0
-  resolution: "@capacitor/filesystem@npm:9.0.0"
+"@capacitor/filesystem@npm:8.1.5":
+  version: 8.1.5
+  resolution: "@capacitor/filesystem@npm:8.1.5"
   dependencies:
     "@capacitor/synapse": "npm:^1.0.4"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/c12f42a997069b4a3db2864e6e2957746db1035bf0d3f211589514ac04aeb8082e174c3b011ab77d4764cf68cbbbf30c6306946d1c46afd0c04ed882be4ad312
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/27853ac5bdc32d5d1b15e75b6b4adafc299d9f7999be2fc3a736f520d199b3b5716ebcf9ea329ded4616b1da60b31c85713eff8ea534caa833f693688d366954
   languageName: node
   linkType: hard
 
@@ -2601,10 +2601,10 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-app-lock@workspace:frontend/packages/capacitor-app-lock"
   dependencies:
-    "@capacitor/core": "npm:^9.1.1"
+    "@capacitor/core": "npm:^8.6.2"
     typescript: "npm:^5.8.3"
   peerDependencies:
-    "@capacitor/core": ^9.1.1
+    "@capacitor/core": ^8.6.2
   languageName: unknown
   linkType: soft
 
@@ -2612,10 +2612,10 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-local-hub@workspace:frontend/packages/capacitor-local-hub"
   dependencies:
-    "@capacitor/core": "npm:^9.1.1"
+    "@capacitor/core": "npm:^8.6.2"
     typescript: "npm:^5.8.3"
   peerDependencies:
-    "@capacitor/core": ^9.1.1
+    "@capacitor/core": ^8.6.2
   languageName: unknown
   linkType: soft
 
@@ -2623,10 +2623,10 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-local-llm@workspace:frontend/packages/capacitor-local-llm"
   dependencies:
-    "@capacitor/core": "npm:^9.1.1"
+    "@capacitor/core": "npm:^8.6.2"
     typescript: "npm:^5.8.3"
   peerDependencies:
-    "@capacitor/core": ^9.1.1
+    "@capacitor/core": ^8.6.2
   languageName: unknown
   linkType: soft
 
@@ -2634,10 +2634,10 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-speech@workspace:frontend/packages/capacitor-speech"
   dependencies:
-    "@capacitor/core": "npm:^9.1.1"
+    "@capacitor/core": "npm:^8.6.2"
     typescript: "npm:^5.8.3"
   peerDependencies:
-    "@capacitor/core": ^9.1.1
+    "@capacitor/core": ^8.6.2
   languageName: unknown
   linkType: soft
 
@@ -2759,8 +2759,8 @@ __metadata:
   dependencies:
     "@apollo/client": "npm:^4.3.9"
     "@capacitor-community/sqlite": "npm:^8.1.1"
-    "@capacitor/core": "npm:^9.1.1"
-    "@capacitor/filesystem": "npm:9.0.0"
+    "@capacitor/core": "npm:^8.6.2"
+    "@capacitor/filesystem": "npm:8.1.5"
     "@ci/capture": "workspace:*"
     "@ci/common": "workspace:*"
     "@ci/editor": "workspace:*"

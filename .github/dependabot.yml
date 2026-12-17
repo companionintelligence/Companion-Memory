@@ -90,6 +90,11 @@ updates:
         versions: [">=2.0.0"]
       - dependency-name: "@powersync/attachments"
         versions: [">=3.0.0"]
+      # Capacitor 9 needs Android 8 and iOS 16, and neither phone project has been moved to it:
+      # #3743 and #3744 raised the packages alone and no phone build worked afterwards. Stay on 8
+      # until that move is made on purpose.
+      - dependency-name: "@capacitor/*"
+        versions: [">=9.0.0"]
     groups:
       minor-patch:
         update-types:
@@ -120,6 +125,13 @@ updates:
       # (frontend/apps/web/src/api/powersync/nativeCore.node.test.ts checks it).
       - dependency-name: "@powersync/capacitor"
         versions: [">=0.8.0"]
+      # Capacitor 9 needs Android 8 and iOS 16, and neither phone project has been moved to it:
+      # #3743 and #3744 raised the packages alone and no phone build worked afterwards. Stay on 8
+      # until that move is made on purpose. capacitor-secure-storage-plugin 0.15 needs Capacitor 9.
+      - dependency-name: "@capacitor/*"
+        versions: [">=9.0.0"]
+      - dependency-name: "capacitor-secure-storage-plugin"
+        versions: [">=0.15.0"]
     groups:
       minor-patch:
         update-types:
@@ -149,6 +161,13 @@ updates:
       # (frontend/apps/web/src/api/powersync/nativeCore.node.test.ts checks it).
       - dependency-name: "@powersync/capacitor"
         versions: [">=0.8.0"]
+      # Capacitor 9 needs Android 8 and iOS 16, and neither phone project has been moved to it:
+      # #3743 and #3744 raised the packages alone and no phone build worked afterwards. Stay on 8
+      # until that move is made on purpose. capacitor-secure-storage-plugin 0.15 needs Capacitor 9.
+      - dependency-name: "@capacitor/*"
+        versions: [">=9.0.0"]
+      - dependency-name: "capacitor-secure-storage-plugin"
+        versions: [">=0.15.0"]
     groups:
       minor-patch:
         update-types:
