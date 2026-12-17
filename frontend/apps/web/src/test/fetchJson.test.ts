@@ -322,6 +322,79 @@ describe('fetchJson — native CapacitorHttp responses with no body', () => {
   });
 });
 
+describe('fetchJson — uploads that must not follow redirects', () => {
+  const path = '/api/files/upload';
+  const origin = 'https://memory.example.com';
+  const request = vi.fn();
+  const patchedFetch = vi.fn();
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', patchedFetch.mockReset());
+    vi.stubGlobal('Capacitor', {
+      isNativePlatform: () => true,
+      Plugins: { CapacitorHttp: { request: request.mockReset() } },
+    });
+    setApiKey('device-token');
+    setApiBaseUrl(origin);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setApiKey(null);
+    setApiBaseUrl('');
+  });
+
+  it('uses the saved WebView fetch with multipart data, authentication and cancellation intact', async () => {
+    const receipt = [{ id: 'scan' }];
+    const webFetch = vi.fn(async () => new Response(JSON.stringify(receipt)));
+    vi.stubGlobal('CapacitorWebFetch', webFetch);
+    const body = new FormData();
+    body.append('files', new File(['%PDF-1.4'], 'sample.pdf', { type: 'application/pdf' }));
+    body.append('memoryCapture', 'true');
+    body.append('skipDescription', 'true');
+    const { signal } = new AbortController();
+    const headers = { Authorization: 'Bearer session' };
+
+    const result = await fetchJson(path, { method: 'POST', body, headers, signal, redirect: 'error' });
+
+    expect(result).toEqual(receipt);
+    expect(webFetch).toHaveBeenCalledTimes(1);
+    expect(webFetch).toHaveBeenCalledWith(
+      origin + path,
+      expect.objectContaining({
+        method: 'POST',
+        headers: { ...headers, 'x-api-key': 'device-token' },
+        body,
+        signal,
+        redirect: 'error',
+      }),
+    );
+    expect(patchedFetch).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('fails closed if the original WebView fetch is missing', async () => {
+    vi.stubGlobal('CapacitorWebFetch', undefined);
+    await expect(
+      fetchJson(path, { method: 'POST', body: new FormData(), redirect: 'error' }),
+    ).rejects.toThrow(/block redirects/);
+    expect(patchedFetch).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('never retries a blocked redirect, failed preflight or network error over native HTTP', async () => {
+    const failure = new TypeError('Load failed');
+    const webFetch = vi.fn().mockRejectedValue(failure);
+    vi.stubGlobal('CapacitorWebFetch', webFetch);
+    await expect(fetchJson(path, { method: 'POST', body: new FormData(), redirect: 'error' })).rejects.toBe(
+      failure,
+    );
+    expect(webFetch).toHaveBeenCalledTimes(1);
+    expect(patchedFetch).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
 describe('streamingFetch', () => {
   beforeEach(() => {
     setApiBaseUrl('');

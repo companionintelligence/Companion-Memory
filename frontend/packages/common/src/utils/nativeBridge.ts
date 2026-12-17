@@ -276,7 +276,17 @@ interface SystemBarsPlugin {
   setBackgroundColor(options: { color: string }): Promise<void>;
 }
 
+interface DocumentScannerPlugin {
+  isAvailable(): Promise<{ available: boolean }>;
+  scan(): Promise<
+    | { cancelled: true }
+    | { id: string; webPath: string; bytes: number; pageCount: number; recognizedPages: number }
+  >;
+  releaseScan(options: { id: string }): Promise<void>;
+}
+
 interface CapacitorPlugins {
+  DocumentScanner?: DocumentScannerPlugin;
   SecureStoragePlugin?: SecureStoragePlugin;
   SystemBars?: SystemBarsPlugin;
   LocalHub?: LocalHubPlugin;
@@ -1731,6 +1741,98 @@ function fileFromDataUrl(dataUrl: string, name: string, fallbackType: string): F
     return new File([bytes], name, { type: mime });
   } catch {
     return null;
+  }
+}
+
+/** Only the installed iOS bundle may present VisionKit or read a protected handoff. */
+function documentScanner(): DocumentScannerPlugin | undefined {
+  if (
+    !isIosPlatform() ||
+    window.location?.protocol !== 'capacitor:' ||
+    window.location.host !== 'localhost' ||
+    window.top !== window
+  ) {
+    return undefined;
+  }
+
+  return plugins()?.DocumentScanner;
+}
+
+/** No permission prompt. Older shells and devices without VisionKit use the ordinary file picker. */
+export async function canScanNativeDocument(): Promise<boolean> {
+  try {
+    const scanner = documentScanner();
+
+    return Boolean(scanner && (await scanner.isAvailable()).available === true);
+  } catch {
+    return false;
+  }
+}
+
+export interface NativeDocumentScan {
+  file: File;
+  pageCount: number;
+  /** A page with some text can still contain mistakes. Zero is a valid image-only scan. */
+  recognizedPages: number;
+}
+
+/**
+ * Return a local PDF for review, or null when the user dismissed the camera.
+ * Keep both the document and appliance credentials off the network until the user imports it.
+ */
+export async function scanNativeDocument(): Promise<NativeDocumentScan | null> {
+  const scanner = documentScanner();
+
+  if (!scanner) {
+    throw new Error('Document scanning is unavailable here.');
+  }
+
+  const result = await scanner.scan();
+
+  if ('cancelled' in result) {
+    return null;
+  }
+
+  const { id, webPath, bytes, pageCount, recognizedPages } = result;
+
+  try {
+    if (
+      !documentScanner() ||
+      !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id) ||
+      !webPath.startsWith('capacitor://localhost/_capacitor_file_/') ||
+      !webPath.endsWith(`/MemoryDocumentScans/${id}.pdf`) ||
+      /[?#%\\]|\/\.\.?\//.test(webPath) ||
+      !Number.isSafeInteger(bytes) ||
+      bytes <= 0 ||
+      bytes > 16 * 1024 * 1024 ||
+      !Number.isInteger(pageCount) ||
+      pageCount < 1 ||
+      pageCount > 12 ||
+      !Number.isInteger(recognizedPages) ||
+      recognizedPages < 0 ||
+      recognizedPages > pageCount
+    ) {
+      throw new Error('Invalid document scan.');
+    }
+
+    const response = await fetch(webPath, { cache: 'no-store', credentials: 'omit', redirect: 'error' });
+
+    if (!response.ok || response.redirected) {
+      throw new Error('Could not read the scanned document.');
+    }
+
+    const pdf = await response.blob();
+
+    if (pdf.size !== bytes || (await pdf.slice(0, 5).text()) !== '%PDF-') {
+      throw new Error('The scan was incomplete. Please scan again.');
+    }
+
+    const file = new File([pdf], `Scan-${Date.now()}.pdf`, { type: 'application/pdf' });
+
+    return { file, pageCount, recognizedPages };
+  } finally {
+    // A native expiry and a startup sweep also cover an interrupted app or an old bridge.
+    await scanner.releaseScan({ id }).catch(noop);
   }
 }
 
