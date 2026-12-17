@@ -123,9 +123,26 @@ describe('EmbeddingGenerationService', () => {
   });
 
   describe('resolveTarget (where a batch goes)', () => {
+    it('reports existing routes without a probe and discards a stale choice after an endpoint change', async () => {
+      const driver = { baseUrl: 'https://engine.test/v1', served: ['nomic-embed-text'] };
+      const endpoint = makeEndpoint({ driver });
+      const service = makeService(endpoint);
+
+      expect(service.peekDestination()).toEqual({ source: 'unresolved', url: null });
+      expect(endpoint.listModels).not.toHaveBeenCalled();
+
+      await service.resolveTarget();
+      expect(service.peekDestination()).toEqual({ source: 'chat', url: driver.baseUrl });
+      driver.baseUrl = 'https://next.test/v1';
+      expect(service.peekDestination()).toEqual({ source: 'unresolved', url: null });
+      expect(endpoint.listModels).toHaveBeenCalledTimes(1);
+      expect(embedMock).not.toHaveBeenCalled();
+    });
+
     it('embeds on the Ollama host, natively, when chat runs on Ollama', async () => {
       const service = makeService(makeEndpoint({ ollamaHost: 'http://gpu-box:11434' }));
 
+      expect(service.peekDestination()).toEqual({ source: 'ollama', url: 'http://gpu-box:11434' });
       await expect(service.resolveTarget()).resolves.toEqual({
         dialect: 'ollama',
         host: 'http://gpu-box:11434',
@@ -194,6 +211,7 @@ describe('EmbeddingGenerationService', () => {
         host: 'http://ollama.test:11434',
         model: 'nomic-embed-text',
       });
+      expect(service.peekDestination()).toEqual({ source: 'ollama', url: 'http://ollama.test:11434' });
     });
 
     it('does not memoise a failed listing: a backend that was slow to start is asked again on the next batch', async () => {
@@ -206,6 +224,7 @@ describe('EmbeddingGenerationService', () => {
       await expect(service.resolveTarget()).resolves.toMatchObject({ dialect: 'ollama' });
 
       expect(endpoint.listModels).toHaveBeenCalledTimes(2);
+      expect(service.peekDestination()).toEqual({ source: 'unresolved', url: null });
     });
 
     it('re-resolves when the chat endpoint changes', async () => {
@@ -281,6 +300,7 @@ describe('EmbeddingGenerationService', () => {
       const Service = loadPinned('http://lemonade.test:13305/api/v1');
       const service = pinnedService(Service);
 
+      expect(service.peekDestination()).toEqual({ source: 'pinned', url: 'http://lemonade.test:13305/api' });
       await expect(service.resolveTarget()).resolves.toEqual({
         dialect: 'ollama',
         host: 'http://lemonade.test:13305/api',
