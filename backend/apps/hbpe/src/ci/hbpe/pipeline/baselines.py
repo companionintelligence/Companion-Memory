@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 
 from ci.hbpe.buckets import BUCKETS_PER_DAY
+from ci.hbpe.model.training_inputs import ELIGIBLE_DAY
 from ci.hbpe.pipeline.hmm import LAPLACE, N_DAYPARTS, daypart_of, laplace_transitions
 from ci.hbpe.pipeline.scoring import FIRST_ISSUES_SQL, ScoreResult, score_predictions
 from ci.hbpe.pipeline.serve import MODEL_B0, MODEL_B1, MODEL_B2
@@ -122,18 +123,20 @@ def b2_day_emissions(
     return out
 
 
+_OCCUPANCY_SQL = f"""
+    SELECT ts.date, ts.bucket_idx, ts.token_id
+    FROM hbpe.token_stream ts
+    WHERE ts.user_id = %s AND ts.level = 'L0' AND {ELIGIBLE_DAY}
+    ORDER BY ts.date, ts.bucket_idx
+"""
+
+
 def fetch_occupancy_rows(user_id: str) -> list[dict]:
     from ci.hbpe.database import get_conn
 
-    sql = """
-        SELECT date, bucket_idx, token_id
-        FROM hbpe.token_stream
-        WHERE user_id = %s AND level = 'L0'
-        ORDER BY date, bucket_idx
-    """
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, (user_id,))
+            cur.execute(_OCCUPANCY_SQL, (user_id,))
             cols = [d[0] for d in cur.description]
             rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
     for row in rows:
@@ -148,7 +151,9 @@ def fetch_actual_rows(
     from ci.hbpe.database import get_conn
 
     sql = f"""
-        SELECT horizon_start, bucket_index, actual_l0, actual_l1
+        SELECT horizon_start, bucket_index,
+               CASE WHEN actual_eligible THEN actual_l0 END AS actual_l0,
+               CASE WHEN actual_eligible THEN actual_l1 END AS actual_l1
         FROM ({FIRST_ISSUES_SQL}) AS issued
     """
     with get_conn() as conn:

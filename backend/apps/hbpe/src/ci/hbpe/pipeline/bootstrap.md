@@ -195,7 +195,9 @@ migration) is the queue that reaches those days:
 |---|---|
 | **Producer** | `EventIngester`. A `ci_events` notification for a day **before today** is upserted, keyed `(user_id, date)`; a repeat bumps `queued_at`. Today is still rewritten on the spot. A future day holds no tokens. The poll path never enqueues: it reports HBPE's own writes, so it would re-arm every day the drain rewrites. The other two channels feed nothing the serializer reads. |
 | **Consumer** | `serialize_token_stream`, after its pass and before the rollups. |
-| **Budget** | `RESERIALIZE_DAY_CAP` (91) rewrites a night, newest first, on top of the content budget and tier C. |
+| **Budget** | `RESERIALIZE_DAY_CAP` (91) rewrites a night in addition to the content budget and tier C. Above the limit, 82 attempts go to recent dates and nine to the longest waiting changes. Older dates break ties. A repeat notification restarts the wait. Persistent errors can still occupy reserved attempts. |
+
+The drain reports `consumed` from the number of queue rows actually removed. A successful rewrite can leave a newer notification in place. Count that rewrite in `serialized`, and exclude the newer notification from `consumed`. The `settled` count covers entries that needed no extra visit, including dates already reached by the main pass.
 
 What the drain does with each queued day:
 

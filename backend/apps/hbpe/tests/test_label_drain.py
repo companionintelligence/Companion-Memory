@@ -1329,6 +1329,7 @@ _EMPTY_QUEUE = {
     "serialized": 0,
     "rows": 0,
     "settled": 0,
+    "consumed": 0,
     "deferred": 0,
     "failed": 0,
 }

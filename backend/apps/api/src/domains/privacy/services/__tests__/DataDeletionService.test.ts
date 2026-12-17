@@ -22,6 +22,7 @@ interface Row {
   user?: string;
   connection?: string;
   graphConnection?: string;
+  graphKind?: 'entity' | 'relationship';
   /** Primary key, for rows the ci.record_sources ledger references. */
   id?: string;
   /** Ledger rows only: which record this arrival evidences. */
@@ -115,10 +116,28 @@ function makeDataSource(initial: Record<string, Row[]>) {
       const conn = params[1] as string;
       const match = /FROM "ci"\."(\w+)"/.exec(sql);
       const key = `ci.${match?.[1]}`;
-      const before = store[key]?.length ?? 0;
-      store[key] = (store[key] ?? []).filter((r) => !(r.user === owner && r.graphConnection === conn));
+      const after = params[2] as string | null;
+      const limit = Number(/LIMIT (\d+)/.exec(sql)?.[1] ?? 1000);
+      const page = (store[key] ?? [])
+        .filter((r) => r.user === owner && r.graphConnection === conn && (after == null || r.id! > after))
+        .sort((a, b) => a.id!.localeCompare(b.id!))
+        .slice(0, limit);
+      const removed = new Set(page);
+      store[key] = (store[key] ?? []).filter((row) => !removed.has(row));
 
-      return [[], before - (store[key]?.length ?? 0)];
+      // SQL does not promise RETURNING order.
+      return [page.reverse().map(({ id }) => ({ id })), page.length];
+    }
+
+    if (sql.startsWith('DELETE FROM ci.graph_deltas WHERE owner_user_id = $1')) {
+      const key = 'ci.graph_deltas';
+      const before = store[key]?.length ?? 0;
+      const ids = new Set(params[2] as string[]);
+      store[key] = (store[key] ?? []).filter(
+        (row) => row.user !== value || row.graphKind !== params[1] || !ids.has(row.id!),
+      );
+
+      return [[], before - store[key].length];
     }
 
     // Generic DELETE FROM "schema"."table" WHERE "col" = $1
@@ -519,8 +538,8 @@ describe('DataDeletionService.disconnectConnection', () => {
           { user: 'user-1' },
         ],
         'ci.events': [{ user: 'user-1', connection: 'conn-1' }, { user: 'user-1' }],
-        'ci.entities': [{ user: 'user-1', graphConnection: 'conn-1' }],
-        'ci.relationships': [{ user: 'user-1', graphConnection: 'conn-1' }],
+        'ci.entities': [{ id: 'node', user: 'user-1', graphConnection: 'conn-1' }],
+        'ci.relationships': [{ id: 'edge', user: 'user-1', graphConnection: 'conn-1' }],
       },
     });
 
@@ -549,6 +568,41 @@ describe('DataDeletionService.disconnectConnection', () => {
     expect(savedAudits).toHaveLength(1);
     expect(savedAudits[0]).toMatchObject({ scope: 'connection', connectionId: 'conn-1', tokenRevoked: true });
     expect(result.totalDeleted).toBeGreaterThan(0);
+  });
+
+  it('purges history in bounded batches by owner, graph kind and actually deleted id', async () => {
+    const nodes = Array.from({ length: 1001 }, (_, i) => ({
+      id: String(i).padStart(4, '0'),
+      user: 'user-1',
+      graphConnection: 'conn-1',
+    }));
+    const keep: Row[] = [
+      { user: 'user-2', graphKind: 'entity', id: '0000' },
+      { user: 'user-1', graphKind: 'relationship', id: '0000' },
+      { user: 'user-1', graphKind: 'entity', id: 'other' },
+    ];
+    const { service, store, savedAudits, query } = makeService({
+      connections: [{ id: 'conn-1', userId: 'user-1', providerId: null }],
+      store: {
+        'ci.connections': [{ user: 'user-1', connection: 'conn-1' }],
+        'ci.entities': [...nodes, { id: 'other', user: 'user-1', graphConnection: 'conn-2' }],
+        'ci.relationships': [{ id: 'edge', user: 'user-1', graphConnection: 'conn-1' }],
+        'ci.graph_deltas': [
+          ...nodes.map(({ id, user }) => ({ id, user, graphKind: 'entity' as const })),
+          { user: 'user-1', graphKind: 'relationship', id: 'edge' },
+          ...keep,
+        ],
+      },
+    });
+
+    const result = await service.disconnectConnection({ userId: 'user-1' }, 'conn-1');
+
+    expect(store['ci.graph_deltas']).toEqual(keep);
+    expect(result.deletedCounts['ci.graph_deltas']).toBe(1002);
+    expect(result.totalDeleted).toBe(2005);
+    expect(savedAudits[0]).toMatchObject({ deletedCounts: result.deletedCounts, totalDeleted: 2005 });
+    const deletes = query.mock.calls.filter(([sql]) => sql.startsWith('DELETE FROM "ci"."entities"'));
+    expect(deletes.map(([, params]) => params?.[2])).toEqual([null, '0999']);
   });
 
   it('is owner-scoped: another user’s connection id 404s and deletes nothing', async () => {

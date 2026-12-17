@@ -15,6 +15,11 @@ import { ContentIcon } from '@/components/icons';
 import { PageContent } from '@/components/layout';
 import { gql } from '@/graphql';
 import { namedChatContext } from '@/lib/agentChat';
+import { DocumentFileActions } from '@/pages/MemoryPage/Components/EntityDetails/DocumentFileActions';
+import {
+  DocumentSearchStatus,
+  isStoredDocument,
+} from '@/pages/MemoryPage/Components/EntityDetails/DocumentSearchStatus';
 import {
   EntityMedia,
   resolveStaticUrl,
@@ -66,10 +71,9 @@ const UPDATE_CONTENT_FIELDS = gql(`
 export function ContentPage() {
   const { id } = useParams<{ id: string }>();
 
+  const contentId = GlobalUID.encode('content', id!);
   const { data, loading, error, refetch } = useQuery(GET_CONTENT, {
-    variables: {
-      id: GlobalUID.encode('content', id!),
-    },
+    variables: { id: contentId },
   });
 
   const [updateContentFields] = useMutation(UPDATE_CONTENT_FIELDS);
@@ -100,6 +104,10 @@ export function ContentPage() {
   } else if (contentItem == null) {
     content = <EmptyState icon={<ContentIcon size={48} colorized={false} />} message="Content not found" />;
   } else {
+    const documentHref =
+      contentItem.id === contentId && isStoredDocument(contentItem)
+        ? resolveStaticUrl(contentItem.mediaUrl)
+        : null;
     content = (
       <PageContent>
         <div className="flex items-center justify-between gap-2">
@@ -165,6 +173,12 @@ export function ContentPage() {
               )}
             </EntityFieldsCard>
 
+            {documentHref && (
+              <>
+                <DocumentFileActions href={documentHref} />
+                <DocumentSearchStatus key={contentId} contentId={contentId} />
+              </>
+            )}
             <EntityGraph entityId={id!} />
           </div>
           <EntityTagsDescriptionCard

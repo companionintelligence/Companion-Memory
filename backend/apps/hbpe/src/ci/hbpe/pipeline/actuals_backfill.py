@@ -1,13 +1,12 @@
 """
 Actuals backfill — Phase 5a (T5.1).
 
-Every ``/histogram`` response logs 48 forecast buckets to ``hbpe.prediction_log``
-with ``actual_l0/l1/l2`` left NULL.  Once a forecast's day has elapsed, the day's
-observed behavior has been serialized into ``hbpe.token_stream`` by the nightly
-label + serialize pipeline, so the *actual* label for each 30-min bucket is now
-known.  This module joins elapsed-window prediction rows to the observed token
-stream and backfills the ``actual_*`` columns, enabling retrospective accuracy
-measurement and the LoRA fine-tune signal.
+Every ``/histogram`` response logs 96 forecast buckets to ``hbpe.prediction_log``
+with ``actual_l0/l1/l2`` left NULL.  The nightly job joins each elapsed day's
+15-minute predictions to eligible observed tokens. It revises mutable
+``actual_*`` outcomes while preserving the issued forecast and its probabilities.
+A queued day may still contain stale tokens and remains unscorable until
+the queue drains.
 
 Join semantics
 --------------
@@ -34,6 +33,7 @@ from __future__ import annotations
 import logging
 
 from ci.hbpe.database import get_conn
+from ci.hbpe.model.training_inputs import ELIGIBLE_DAY
 
 log = logging.getLogger(__name__)
 
@@ -42,70 +42,62 @@ log = logging.getLogger(__name__)
 # permanently un-backfillable — the user had no token_stream coverage that day).
 DEFAULT_LOOKBACK_DAYS = 14
 
-# One statement does the whole backfill.  A lateral join picks the dominant
-# token per level for each predicted bucket; ``IS DISTINCT FROM`` keeps the
-# UPDATE idempotent (no write when the value is already correct) and lets us
-# report how many rows actually changed.
-_BACKFILL_SQL = """
-    WITH elapsed AS (
-        SELECT id, predicted_at, horizon_start, bucket_index
-        FROM hbpe.prediction_log
-        WHERE user_id = %(user_id)s
-          AND (horizon_start AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          AND (horizon_start AT TIME ZONE 'UTC')::date
-              >= (NOW() AT TIME ZONE 'UTC')::date - %(lookback)s::int
-          AND (actual_l0 IS NULL OR actual_l1 IS NULL OR actual_l2 IS NULL)
+# The outer prediction log uses alias p. Preserve elapsed slots for coverage
+# while withholding outcomes on days whose source is being corrected.
+ACTUAL_DAY_ELIGIBLE = """
+    NOT EXISTS (
+        SELECT 1 FROM hbpe.reserialize_days q
+        WHERE q.user_id = p.user_id
+          AND q.date = (p.horizon_start AT TIME ZONE 'UTC')::date
+    )
+"""
+
+# Pick one winner per level per observed slot, not three index scans per
+# forecast refresh. Revisit even fully populated outcomes after a rewrite.
+# The absence of a token is not evidence of a confirmed source deletion.
+_BACKFILL_SQL = f"""
+    WITH dominant AS (
+        SELECT DISTINCT ON (ts.date, ts.bucket_idx, ts.level)
+               ts.date, ts.bucket_idx, ts.level, ts.token_id
+        FROM hbpe.token_stream ts
+        WHERE ts.user_id = %(user_id)s
+          AND ts.date < (NOW() AT TIME ZONE 'UTC')::date
+          AND ts.date >= (NOW() AT TIME ZONE 'UTC')::date - %(lookback)s::int
+          AND ts.level IN ('L0', 'L1', 'L2')
+          AND {ELIGIBLE_DAY}
+        ORDER BY ts.date, ts.bucket_idx, ts.level, ts.soft_prob[1] DESC NULLS LAST,
+                 ts.seq_order, ts.token_id
     ),
     observed AS (
-        SELECT
-            e.id,
-            e.predicted_at,
-            (SELECT ts.token_id FROM hbpe.token_stream ts
-              WHERE ts.user_id = %(user_id)s
-                AND ts.date = (e.horizon_start AT TIME ZONE 'UTC')::date
-                AND ts.bucket_idx = e.bucket_index
-                AND ts.level = 'L0'
-              ORDER BY ts.soft_prob[1] DESC NULLS LAST, ts.seq_order
-              LIMIT 1) AS actual_l0,
-            (SELECT ts.token_id FROM hbpe.token_stream ts
-              WHERE ts.user_id = %(user_id)s
-                AND ts.date = (e.horizon_start AT TIME ZONE 'UTC')::date
-                AND ts.bucket_idx = e.bucket_index
-                AND ts.level = 'L1'
-              ORDER BY ts.soft_prob[1] DESC NULLS LAST, ts.seq_order
-              LIMIT 1) AS actual_l1,
-            (SELECT ts.token_id FROM hbpe.token_stream ts
-              WHERE ts.user_id = %(user_id)s
-                AND ts.date = (e.horizon_start AT TIME ZONE 'UTC')::date
-                AND ts.bucket_idx = e.bucket_index
-                AND ts.level = 'L2'
-              ORDER BY ts.soft_prob[1] DESC NULLS LAST, ts.seq_order
-              LIMIT 1) AS actual_l2
-        FROM elapsed e
+        SELECT date, bucket_idx,
+               MAX(token_id) FILTER (WHERE level = 'L0') AS actual_l0,
+               MAX(token_id) FILTER (WHERE level = 'L1') AS actual_l1,
+               MAX(token_id) FILTER (WHERE level = 'L2') AS actual_l2
+        FROM dominant
+        GROUP BY date, bucket_idx
     )
     UPDATE hbpe.prediction_log p
     SET actual_l0 = o.actual_l0,
         actual_l1 = o.actual_l1,
         actual_l2 = o.actual_l2
     FROM observed o
-    WHERE p.id = o.id
-      AND p.predicted_at = o.predicted_at
-      AND o.actual_l0 IS NOT NULL          -- only write buckets we actually observed
-      AND (p.actual_l0 IS DISTINCT FROM o.actual_l0
-        OR p.actual_l1 IS DISTINCT FROM o.actual_l1
-        OR p.actual_l2 IS DISTINCT FROM o.actual_l2)
+    WHERE p.user_id = %(user_id)s
+      AND (p.horizon_start AT TIME ZONE 'UTC')::date = o.date
+      AND p.bucket_index = o.bucket_idx
+      AND o.actual_l0 IS NOT NULL
+      AND (p.actual_l0, p.actual_l1, p.actual_l2)
+          IS DISTINCT FROM (o.actual_l0, o.actual_l1, o.actual_l2)
 """
 
-# Coverage over the elapsed window: how many elapsed buckets now have an
-# actual_l0, out of all elapsed buckets.  Feeds the §6 ≥95% success metric.
-_COVERAGE_SQL = """
-    SELECT
-        COUNT(*)                                        AS elapsed,
-        COUNT(*) FILTER (WHERE actual_l0 IS NOT NULL)   AS filled
-    FROM hbpe.prediction_log
-    WHERE user_id = %(user_id)s
-      AND (horizon_start AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-      AND (horizon_start AT TIME ZONE 'UTC')::date
+_COVERAGE_SQL = f"""
+    SELECT COUNT(*) AS elapsed,
+           COUNT(*) FILTER (
+               WHERE p.actual_l0 IS NOT NULL AND {ACTUAL_DAY_ELIGIBLE}
+           ) AS filled
+    FROM hbpe.prediction_log p
+    WHERE p.user_id = %(user_id)s
+      AND (p.horizon_start AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+      AND (p.horizon_start AT TIME ZONE 'UTC')::date
           >= (NOW() AT TIME ZONE 'UTC')::date - %(lookback)s::int
 """
 
@@ -129,7 +121,7 @@ def backfill_prediction_actuals(
     Returns:
         ``{"user_id", "updated", "elapsed", "filled", "coverage"}`` where
         ``coverage`` is ``filled / elapsed`` (0.0 when no elapsed buckets), the
-        number tracked against the §6 ≥0.95 success metric.
+        eligible fraction tracked against the §6 ≥0.95 success metric.
     """
     with get_conn() as conn:
         with conn.cursor() as cur:

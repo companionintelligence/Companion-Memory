@@ -1,3 +1,4 @@
+import type { MockedResponse } from '@apollo/client/testing';
 import { Sheet } from '@ci/shadcn';
 import { screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,10 @@ import { createDateTimeFormatter } from '@/lib/dateTimeFormat';
 import { renderWithProviders } from '@/test/renderWithProviders';
 
 import { ContentDetails } from './ContentDetails';
+import { GET_CONTENT_DOCUMENT } from './DocumentSearchStatus';
 import { EntityDrawerHostProvider } from './drawerHost';
+
+vi.mock('@/hooks/useSessionAuth', () => ({ useSessionAuth: () => ({ ready: true }) }));
 
 vi.mock('@/components/ChatWithAgent', () => ({
   ChatWithAgentMenu: () => null,
@@ -56,17 +60,35 @@ function makeEntity(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function renderDrawer(overrides: Record<string, unknown> = {}) {
+const contentRequest = { query: GET_CONTENT_DOCUMENT, variables: { id: CONTENT_GLOBAL_ID } };
+
+function renderDrawer(
+  overrides: Record<string, unknown> = {},
+  mocks: MockedResponse[] = [{ request: contentRequest, result: { data: { content: null } } }],
+) {
   return renderWithProviders(
     <EntityDrawerHostProvider value={host}>
       <Sheet open>
         <ContentDetails entity={makeEntity(overrides) as never} />
       </Sheet>
     </EntityDrawerHostProvider>,
+    { mocks },
   );
 }
 
 describe('ContentDetails stored files', () => {
+  it.each(['image/png', 'video/mp4', 'audio/mpeg'])(
+    'does not look up search status for %s',
+    async (mimetype) => {
+      const queried = vi.fn(() => true);
+      renderDrawer({ mimetype, mediaUrl: '/companion/key' }, [
+        { request: { query: GET_CONTENT_DOCUMENT, variables: queried }, result: { data: { content: null } } },
+      ]);
+      await screen.findByRole('heading', { name: 'invoice448421297.pdf' });
+      expect(queried).not.toHaveBeenCalled();
+    },
+  );
+
   it('opens a stored PDF in a new tab and shows filename, size and source', async () => {
     renderDrawer({
       mediaUrl: '/companion/invoice-key?X-Amz-Signature=sig',

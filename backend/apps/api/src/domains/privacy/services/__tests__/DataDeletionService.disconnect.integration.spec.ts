@@ -226,6 +226,72 @@ describeWithDb(`Connection evidence and ownership (${availability.target})`, () 
     ).toEqual([{ owner_user_id: other }]);
   });
 
+  it('removes prior snapshots only for connection-marked graph subjects actually deleted', async () => {
+    const removed = await node('Person', owner, first);
+    const kept = await node('Concept', owner, second);
+    const canonical = await node('Content', owner, first);
+    const foreign = await node('Person', other, first);
+    const edge = randomUUID();
+    const keptEdge = randomUUID();
+    await runner.query(
+      `INSERT INTO ci.relationships
+         (relationship_id, from_entity_id, to_entity_id, relationship_type, owner_user_id, properties)
+       VALUES ($1, $3, $4, 'KNOWS', $5, jsonb_build_object('connection_id', $6::text)),
+              ($2, $4, $3, 'KNOWS', $5, jsonb_build_object('connection_id', $7::text))`,
+      [edge, keptEdge, kept, canonical, owner, first, second],
+    );
+    // Current installations use GraphDeltaWriter. Seed its history explicitly,
+    // including a different owner's row for the very same subject id.
+    await runner.query(
+      `INSERT INTO ci.graph_deltas
+         (node_type, entity_id, relationship_id, owner_user_id, change_type, changed_fields)
+       SELECT kind, subject, rel, account, change, '{"properties":{"old":{"fixture":"prior"}}}'::jsonb
+         FROM (VALUES
+           ('entity', $1::uuid, NULL::uuid, $3::uuid, 'created'),
+           ('entity', $1, NULL, $3, 'updated'),
+           ('relationship', NULL, $2::uuid, $3, 'created'),
+           ('relationship', NULL, $2, $3, 'updated'),
+           ('entity', $1, NULL, $4::uuid, 'created'),
+           ('entity', $5::uuid, NULL, $3, 'created'),
+           ('entity', $6::uuid, NULL, $3, 'created'),
+           ('relationship', NULL, $7::uuid, $3, 'created')
+         ) AS history(kind, subject, rel, account, change)`,
+      [removed, edge, owner, other, kept, canonical, keptEdge],
+    );
+
+    const result = await disconnect();
+
+    expect(result.deletedCounts['ci.entities']).toBe(1);
+    expect(result.deletedCounts['ci.relationships']).toBe(1);
+    expect(result.deletedCounts['ci.graph_deltas']).toBeGreaterThanOrEqual(4);
+    expect(
+      await runner.query(
+        'SELECT delta_id FROM ci.graph_deltas WHERE owner_user_id = $1 AND (entity_id = $2 OR relationship_id = $3)',
+        [owner, removed, edge],
+      ),
+    ).toEqual([]);
+    expect(
+      await runner.query(
+        `SELECT count(*)::int AS n FROM ci.graph_deltas
+          WHERE changed_fields->'properties'->'old'->>'fixture' = 'prior'
+            AND ((owner_user_id = $1 AND entity_id = $2)
+              OR (owner_user_id = $3 AND (entity_id IN ($4, $5) OR relationship_id = $6)))`,
+        [other, removed, owner, kept, canonical, keptEdge],
+      ),
+    ).toEqual([{ n: 4 }]);
+    expect(
+      await runner.query('SELECT entity_id FROM ci.entities WHERE entity_id = ANY($1::uuid[])', [
+        [removed, kept, canonical, foreign],
+      ]),
+    ).toHaveLength(3);
+    expect(
+      await runner.query('SELECT relationship_id FROM ci.relationships WHERE relationship_id IN ($1, $2)', [
+        edge,
+        keptEdge,
+      ]),
+    ).toEqual([{ relationship_id: keptEdge }]);
+  });
+
   it('visits late pages once, even when earlier rows were unlinked instead of deleted', async () => {
     await runner.query(
       `WITH nodes AS (
@@ -526,11 +592,23 @@ describeWithDb(`Connection evidence and ownership (${availability.target})`, () 
   it('rolls back all database work, including the queue, when the audit cannot be saved', async () => {
     const id = await event('2023-03-06T13:00Z');
     await arrive(id, first, 'events');
+    const marked = await node('Person', owner, first);
+    const [{ delta_id: delta }] = await runner.query(
+      `INSERT INTO ci.graph_deltas (node_type, entity_id, owner_user_id, change_type)
+       VALUES ('entity', $1, $2, 'created') RETURNING delta_id`,
+      [marked, owner],
+    );
     jest.spyOn(audit, 'create').mockImplementationOnce(() => {
       throw new Error('audit failure');
     });
 
     await expect(disconnect()).rejects.toThrow('audit failure');
+    expect(await runner.query('SELECT delta_id FROM ci.graph_deltas WHERE delta_id = $1', [delta])).toEqual([
+      { delta_id: delta },
+    ]);
+    expect(
+      await runner.query('SELECT entity_id FROM ci.entities WHERE entity_id = $1', [marked]),
+    ).toHaveLength(1);
     expect(await runner.query('SELECT id FROM ci.connections WHERE id = $1', [first])).toHaveLength(1);
     expect(await runner.query('SELECT event_id FROM ci.events WHERE event_id = $1', [id])).toHaveLength(1);
     expect(await runner.query('SELECT entity_id FROM ci.entities WHERE entity_id = $1', [id])).toHaveLength(

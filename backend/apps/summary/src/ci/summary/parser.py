@@ -28,14 +28,15 @@ from ci.sidecar.auth import install_sidecar_auth
 from .parser_worker import (
     MAX_UPLOAD_BYTES,
     ConversionFailed,
+    ConversionIssue,
     ConversionTimeout,
     ConversionWorker,
     archive_problem,
 )
 
 PARSER_VERSION = "1.0.1"
-# Optional machine-readable outcome. Existing clients keep the same response
-# schemas and HTTP statuses, including a successful parse with zero sections.
+# A format rejected during sniffing uses the same 415 as a rejected MIME hint.
+# A successful parse with zero sections remains distinct from a refusal.
 _REASON_HEADER = "X-Parser-Reason"
 
 app = FastAPI(
@@ -259,7 +260,9 @@ async def parse_file(
             ) from exc
         except ConversionFailed as exc:
             raise HTTPException(
-                status_code=422,
+                status_code=415
+                if exc.issue is ConversionIssue.UNSUPPORTED_TYPE
+                else 422,
                 detail=f"Extraction failed: {exc.issue.value}",
                 headers={_REASON_HEADER: exc.issue.name.lower()},
             ) from exc

@@ -432,6 +432,7 @@ def test_parse_refuses_a_decompression_bomb(
         (ConversionFailed(ConversionIssue.MEMORY_LIMIT), 422, "memory_limit"),
         (ConversionFailed(ConversionIssue.WORKER_EXIT), 422, "worker_exit"),
         (ConversionFailed(ConversionIssue.ENCODING), 422, "encoding"),
+        (ConversionFailed(ConversionIssue.UNSUPPORTED_TYPE), 415, "unsupported_type"),
         (ConversionFailed(ConversionIssue.ENCRYPTED), 422, "encrypted"),
     ],
 )
@@ -550,6 +551,21 @@ def test_no_text_uses_only_chunkable_section_bodies(
     ),
 )
 def test_parse_converts_a_real_docx_in_the_child(client: TestClient) -> None:
+    # An advertised .doc suffix cannot turn an unsupported archive into
+    # a document. A subsequent valid document must still convert.
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr("notes.txt", "private document")
+    refused = client.post(
+        "/parse",
+        headers=AUTH,
+        files={"file": ("private.doc", bundle.getvalue(), "application/msword")},
+        data={"mime_type": "application/msword"},
+    )
+    assert refused.status_code == 415
+    assert refused.headers["X-Parser-Reason"] == "unsupported_type"
+    assert "private" not in refused.text
+
     response = client.post(
         "/parse",
         headers=AUTH,

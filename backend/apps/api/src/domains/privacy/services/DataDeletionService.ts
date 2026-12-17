@@ -239,20 +239,7 @@ export class DataDeletionService implements AccountGrantRevoker {
         ]),
       );
 
-      // A graph marker alone must never cascade into a surviving canonical
-      // record. These entity types are removed by primary key above.
-      for (const table of ['relationships', 'entities']) {
-        countDeleted(
-          deletedCounts,
-          `ci.${table}`,
-          await manager.query(
-            `DELETE FROM "ci"."${table}"
-            WHERE owner_user_id = $1 AND properties->>'connection_id' = $2
-            ${table === 'entities' ? "AND entity_type NOT IN ('Communication', 'Content', 'Event', 'File')" : ''}`,
-            [userId, connectionId],
-          ),
-        );
-      }
+      await this.purgeConnectionGraph(manager, userId, connectionId, deletedCounts);
 
       countDeleted(
         deletedCounts,
@@ -1320,6 +1307,63 @@ export class DataDeletionService implements AccountGrantRevoker {
     }
   }
 
+  /**
+   * Graph-only rows carry a connection marker rather than a ledger entry.
+   * Never follow that marker into a canonical record: only the final-source
+   * checks above can remove a Communication, Content, Event or File.
+   */
+  private async purgeConnectionGraph(
+    manager: EntityManager,
+    userId: string,
+    connectionId: string,
+    counts: Record<string, number>,
+  ): Promise<void> {
+    for (const [table, pk, kind] of [
+      ['relationships', 'relationship_id', 'relationship'],
+      ['entities', 'entity_id', 'entity'],
+    ] as const) {
+      let after: string | null = null;
+
+      for (;;) {
+        const removed: [Array<{ id: string }>, number] = await manager.query(
+          `DELETE FROM "ci"."${table}"
+            WHERE owner_user_id = $1 AND "${pk}" IN (
+              SELECT "${pk}" FROM "ci"."${table}"
+               WHERE owner_user_id = $1 AND properties->>'connection_id' = $2
+                 ${table === 'entities' ? "AND entity_type NOT IN ('Communication', 'Content', 'Event', 'File')" : ''}
+                 AND ($3::uuid IS NULL OR "${pk}" > $3)
+               ORDER BY "${pk}" LIMIT ${DISCONNECT_BATCH} FOR UPDATE
+            )
+            RETURNING "${pk}" AS id`,
+          [userId, connectionId, after],
+        );
+        const ids = removed[0].map((row) => row.id);
+        if (!ids.length) {
+          break;
+        }
+
+        countDeleted(counts, `ci.${table}`, removed);
+        // GraphDeltaWriter history outlives its subjects. A separate statement
+        // also sees any tombstones produced by a legacy AFTER DELETE trigger.
+        countDeleted(
+          counts,
+          'ci.graph_deltas',
+          await manager.query(
+            `DELETE FROM ci.graph_deltas WHERE owner_user_id = $1
+              AND node_type = $2 AND "${pk}" = ANY($3::uuid[])`,
+            [userId, kind, ids],
+          ),
+        );
+        if (ids.length < DISCONNECT_BATCH) {
+          break;
+        }
+
+        // RETURNING is unordered. Canonical UUID text sorts in UUID byte order.
+        after = ids.sort()[ids.length - 1];
+      }
+    }
+  }
+
   /** The detail FK does not remove the graph node, its edges or their change history. */
   private async deleteOwnedGraph(
     manager: EntityManager,
@@ -1347,7 +1391,7 @@ export class DataDeletionService implements AccountGrantRevoker {
         [ids, userId, kind],
       ),
     );
-    // The delete triggers themselves can write old titles to the delta log.
+    // Historical deltas can retain old titles even after their subjects are gone.
     countDeleted(
       counts,
       'ci.graph_deltas',

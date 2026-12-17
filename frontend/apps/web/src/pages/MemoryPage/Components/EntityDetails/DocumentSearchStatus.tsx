@@ -1,7 +1,33 @@
 import { useQuery } from '@apollo/client/react';
+import { GlobalUID } from '@ci/common';
 import { Button } from '@ci/shadcn';
 
 import { gql } from '@/graphql';
+import { useSessionAuth } from '@/hooks/useSessionAuth';
+
+import { useReadOnly } from './readOnly';
+
+// Content.externalId can also be a provider ID. ContentResolver returns a
+// mediaUrl only if it resolved that exact ID to an original file. Ask for
+// both together on open, without adding provider IDs to the grid or shares.
+export const GET_CONTENT_DOCUMENT = gql(`
+  query GetContentDocument($id: ID!) {
+    content(id: $id) {
+      id
+      externalId
+      mediaUrl
+      mimetype
+    }
+  }
+`);
+
+const FILE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isStoredDocument(content: { mediaUrl?: string | null; mimetype?: string | null }) {
+  const type = content.mimetype?.trim();
+
+  return Boolean(content.mediaUrl && type && !/^(image|video|audio)\//i.test(type));
+}
 
 // Fetch only for an open document. The list, previews and shared cards need
 // neither per-file index counts nor any parser diagnostics.
@@ -40,7 +66,9 @@ function failureNote(reason: string | null | undefined): string {
     case 'size_limit':
       return 'The document exceeds a conversion limit. Try a smaller copy.';
     case 'unsupported_type':
-      return 'This file type does not support text extraction.';
+      return 'Memory cannot read this format. For older Word documents, save a copy as DOCX and import the copy.';
+    case 'conversion_failed':
+      return 'Memory could not convert this document. Check that the original opens, then try importing a copy as DOCX or plain text.';
     case 'no_original':
       return 'The original file is unavailable for text extraction.';
     case 'read_failed':
@@ -56,13 +84,44 @@ function failureNote(reason: string | null | undefined): string {
   }
 }
 
-export function DocumentSearchStatus({ id }: { id: string }) {
-  const { data, loading, error, refetch } = useQuery(GET_FILE_TEXT_COVERAGE, {
-    variables: { id },
+type Props = { id: string } | { contentId: string };
+
+export function DocumentSearchStatus(props: Props) {
+  const readOnly = useReadOnly();
+  const { ready } = useSessionAuth();
+
+  return ready && !readOnly ? <OwnerSearchStatus {...props} /> : null;
+}
+
+function OwnerSearchStatus(props: Props) {
+  const contentId = 'contentId' in props ? props.contentId : null;
+  const link = useQuery(GET_CONTENT_DOCUMENT, {
+    variables: { id: contentId ?? '' },
+    skip: !contentId,
     fetchPolicy: 'no-cache',
     notifyOnNetworkStatusChange: true,
   });
-  const coverage = data?.file?.id === id ? data.file.textCoverage : null;
+
+  const content = link.data?.content;
+  let id = 'id' in props ? props.id : null;
+  if (
+    contentId &&
+    content?.id === contentId &&
+    isStoredDocument(content) &&
+    content.externalId &&
+    FILE_UUID.test(content.externalId)
+  ) {
+    id = GlobalUID.encode('file', content.externalId);
+  }
+
+  const file = useQuery(GET_FILE_TEXT_COVERAGE, {
+    variables: { id: id ?? '' },
+    skip: !id,
+    fetchPolicy: 'no-cache',
+    notifyOnNetworkStatusChange: true,
+  });
+  const { loading, error, refetch } = id ? file : link;
+  const coverage = id && file.data?.file?.id === id ? file.data.file.textCoverage : null;
   if (!loading && !error && !coverage) {
     return null;
   }

@@ -13,7 +13,7 @@ import psycopg2
 import pytest
 
 from ci.hbpe.buckets import BUCKETS_PER_DAY
-from ci.hbpe.pipeline import forecast_receipts, histogram_api, scoring
+from ci.hbpe.pipeline import actuals_backfill, forecast_receipts, histogram_api, scoring
 from ci.hbpe.pipeline.forecast_receipts import PRIOR_POLICY
 
 UTC = datetime.UTC
@@ -116,10 +116,14 @@ def db(monkeypatch):
                     l0_probs jsonb NOT NULL, l1_probs jsonb, l2_probs jsonb,
                     actual_l0 text, actual_l1 text, actual_l2 text
                 );
+                CREATE TEMP TABLE reserialize_days (
+                    user_id uuid, date date, PRIMARY KEY(user_id, date)
+                );
                 CREATE TEMP TABLE l1_clusters (user_id uuid, cluster_id uuid, label text);
             """)
         conn.commit()
         for module, keys in (
+            (actuals_backfill, ("_BACKFILL_SQL", "_COVERAGE_SQL")),
             (histogram_api, ("_INSERT_LOG_SQL", "_INSERT_LEGACY_SQL")),
             (forecast_receipts, ("_RECEIPT_COLUMNS_SQL",)),
             (scoring, ("_FETCH_ROWS_SQL", "_FETCH_LEGACY_ROWS_SQL", "_COVERAGE_SQL")),
@@ -129,6 +133,9 @@ def db(monkeypatch):
                     module, key, getattr(module, key).replace("hbpe.", "pg_temp.")
                 )
 
+        monkeypatch.setattr(
+            actuals_backfill, "get_conn", lambda: contextlib.nullcontext(conn)
+        )
         monkeypatch.setattr(histogram_api, "get_conn", lambda: conn)
         monkeypatch.setattr(histogram_api, "_pipeline_progress", lambda uid: None)
         yield conn
@@ -273,3 +280,72 @@ def test_migrated_log_accepts_old_writers_and_keeps_unknown_choice(db):
     assert scored.l0_top1_acc == 1.0
     assert scored.issued_decision["n"] == 0
     assert scored.issued_decision["accuracy"] is None
+
+
+def test_queued_days_are_withheld_until_observed_corrections(db):
+    """Late labels can change, but the issued decision and probability cannot."""
+    _migrate(db, up=True)
+    owner, other = str(uuid.uuid4()), str(uuid.uuid4())
+    with db.cursor() as cur:
+        cur.execute("""
+            CREATE TEMP TABLE token_stream (
+                user_id uuid, date date, bucket_idx smallint, seq_order smallint,
+                level text, token_id text, soft_prob real[]
+            );
+            SELECT date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+        """)
+        today = cur.fetchone()[0].astimezone(UTC)
+        target = today - DAY
+        cur.executemany(
+            """INSERT INTO prediction_log
+                     (user_id, predicted_at, horizon_start, bucket_index, model_version,
+                      l0_probs, forecast_id, predicted_l0, decision_policy,
+                      actual_l0, actual_l1, actual_l2)
+               VALUES (%s, %s, %s, %s, 'logit', '{"WORK":1}', gen_random_uuid(),
+                       'WORK', 'argmax-v1', %s, %s, %s)""",
+            [
+                (owner, target - DAY, target, 0, "SLEEP", "old1", "old2"),
+                (owner, target - DAY / 2, target, 0, None, None, None),
+                (other, target - DAY, target, 0, None, None, None),
+                (owner, target - DAY, target, 1, None, None, None),
+                (owner, target, today, 0, None, None, None),
+                (owner, target - 2 * DAY, target - DAY, 0, None, None, None),
+            ],
+        )
+        cur.executemany(
+            """INSERT INTO token_stream VALUES (%s,%s,%s,%s,%s,%s,ARRAY[%s])""",
+            [
+                (owner, target.date(), 0, 0, "L0", "LEISURE", 0.3),
+                (owner, target.date(), 0, 1, "L0", "WORK", 0.8),
+                (owner, target.date(), 0, 2, "L0", "SLEEP", 0.8),
+                (owner, target.date(), 0, 3, "L1", "fresh1", 0.9),
+                (owner, target.date(), 1, 4, "L1", "unobserved", 0.9),
+                (other, target.date(), 0, 0, "L0", "SLEEP", 1.0),
+                (owner, today.date(), 0, 0, "L0", "WORK", 1.0),
+                (owner, (target - DAY).date(), 0, 0, "L0", "WORK", 1.0),
+            ],
+        )
+        cur.execute(
+            "INSERT INTO reserialize_days VALUES (%s,%s)", (owner, target.date())
+        )
+        cur.execute("""SELECT id, predicted_at, forecast_id, predicted_l0, decision_policy,
+                              l0_probs FROM prediction_log ORDER BY id""")
+        receipt = cur.fetchall()
+        result = actuals_backfill.backfill_prediction_actuals(owner, 1)
+        assert (result["updated"], result["elapsed"], result["filled"]) == (0, 3, 0)
+        assert scoring._fetch_coverage(db, owner, target, today, "logit") == (2, 0)
+        assert not scoring._fetch_scored_rows(db, owner, target, today, "logit")
+        cur.execute("SELECT actual_l0 FROM prediction_log WHERE actual_l0 IS NOT NULL")
+        assert cur.fetchall() == [("SLEEP",)]
+        cur.execute("UPDATE reserialize_days SET user_id=%s", (other,))
+        result = actuals_backfill.backfill_prediction_actuals(owner, 1)
+        assert (result["updated"], result["elapsed"], result["filled"]) == (2, 3, 2)
+        assert actuals_backfill.backfill_prediction_actuals(owner, 1)["updated"] == 0
+        cur.execute("""SELECT actual_l0, actual_l1, actual_l2 FROM prediction_log
+                       WHERE actual_l0 IS NOT NULL OR actual_l1 IS NOT NULL
+                             OR actual_l2 IS NOT NULL""")
+        assert cur.fetchall() == [("WORK", "fresh1", None)] * 2
+        assert scoring._fetch_coverage(db, owner, target, today, "logit") == (2, 1)
+        cur.execute("""SELECT id, predicted_at, forecast_id, predicted_l0, decision_policy,
+                              l0_probs FROM prediction_log ORDER BY id""")
+        assert cur.fetchall() == receipt

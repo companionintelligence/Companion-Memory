@@ -100,6 +100,7 @@ class ConversionIssue(StrEnum):
     )
     ENCRYPTED = "the PDF is encrypted or restricts text extraction"
     ENCODING = "the document text could not be decoded"
+    UNSUPPORTED_TYPE = "the converter does not recognize this format"
     CONVERSION_FAILED = "the document could not be converted"
 
 
@@ -186,7 +187,11 @@ def serve(conn: Connection, memory_bytes: int) -> None:
     for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[key] = "1"
 
-    from markitdown import FileConversionException, StreamInfo
+    from markitdown import (
+        FileConversionException,
+        StreamInfo,
+        UnsupportedFormatException,
+    )
     from pdfminer.pdfdocument import PDFEncryptionError
 
     markitdown = _new_markitdown()
@@ -203,6 +208,11 @@ def serve(conn: Connection, memory_bytes: int) -> None:
         except MemoryError:
             conn.send(("fatal", ConversionIssue.MEMORY_LIMIT))
             return
+        except UnsupportedFormatException:
+            # Accepting a MIME hint does not guarantee that a converter
+            # recognizes the stored bytes. Never echo the path or exception.
+            conn.send(("error", ConversionIssue.UNSUPPORTED_TYPE))
+            continue
         except Exception as exc:
             # MarkItDown catches converter errors and attaches the individual
             # exceptions to the failed attempts. A wrapped OOM must retire
