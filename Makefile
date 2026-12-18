@@ -717,6 +717,13 @@ docs-check: ## Verify normative markdown links and CI workflow references
 	@node scripts/docs-check.mjs
 	@printf "$(GREEN)✓$(RESET) Documentation integrity verified.\n\n"
 
+# Quint is not a dependency of any workspace, so `make install` never brings it. CI's
+# spec-check.yml installs it itself; this does the same here, at the versions and checksums
+# that workflow pins (the script reads them out of it).
+.PHONY: install-quint
+install-quint: ## Install Quint for the spec checks, at the version spec-check.yml pins
+	@scripts/spec/install-quint.sh
+
 .PHONY: pr-gate
 pr-gate: ## Run the fast local PR gate (docs-check, depcheck ratchet, typecheck, changed unit tests)
 	@printf "$(call task_icon,pr-gate,🚦) Running fast PR gate...\n\n"
