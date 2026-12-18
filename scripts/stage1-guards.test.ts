@@ -83,8 +83,8 @@ test('docs-check catches broken markdown links and non-existent workflow referen
   assert.deepEqual(gatedProblems, []);
 });
 
-test('only the free spec check may trigger itself, and only on standard runners', () => {
-  assert.deepEqual([...FREE_SELF_TRIGGERED_WORKFLOWS], ['spec-check.yml']);
+test('only free critical checks may trigger themselves, and only on standard runners', () => {
+  assert.deepEqual([...FREE_SELF_TRIGGERED_WORKFLOWS], ['spec-check.yml', 'critical-capture.yml']);
   const root = mkdtempSync(join(tmpdir(), 'gated-workflows-'));
   try {
     const dir = join(root, '.github/workflows');
@@ -106,6 +106,7 @@ test('only the free spec check may trigger itself, and only on standard runners'
     const selfTriggered = '  workflow_dispatch:\n  pull_request:\n  push:\n    branches: ["main"]';
 
     writeFileSync(join(dir, 'spec-check.yml'), workflow(selfTriggered, 'ubuntu-24.04'));
+    writeFileSync(join(dir, 'critical-capture.yml'), workflow('  pull_request:\n  schedule:\n    - cron: "17 4 * * *"', 'ubuntu-24.04'));
     writeFileSync(join(dir, 'manual.yml'), workflow('  workflow_dispatch:', 'macos-15'));
     assert.deepEqual(checkGatedWorkflowsInvariant(root), []);
 
