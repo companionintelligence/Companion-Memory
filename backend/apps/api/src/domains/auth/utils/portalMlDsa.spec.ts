@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
+
 import type { JSONWebKeySet, JWK } from 'jose';
 
 import { mlDsaFromSeed } from '@ci/domains/identikey/crypto/mlDsa';
@@ -5,6 +8,11 @@ import { mlDsaFromSeed } from '@ci/domains/identikey/crypto/mlDsa';
 import { PORTAL_ML_DSA_ALG, type PortalKeySource, verifyPortalMlDsaJwt } from './portalMlDsa';
 
 const ISSUER = 'https://hub.test';
+
+/** A token made by Portal's own signer; its `source` says how. */
+const portalVector = JSON.parse(
+  readFileSync(resolvePath(__dirname, 'testdata/portal-ml-dsa-65-token.json'), 'utf8'),
+) as { kid: string; token: string };
 const OPTIONS = { issuer: ISSUER, audience: ['ci-server'] };
 
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -84,6 +92,14 @@ describe('verifyPortalMlDsaJwt', () => {
         audience: ['urn:ci:device:sh-1'],
       }),
     ).resolves.toMatchObject({ sub: 'portal-sub-1' });
+  });
+
+  it('verifies a token made by Portal’s own signer (testdata/portal-ml-dsa-65-token.json)', async () => {
+    const keys = source([keySet(jwk(portalKey, { kid: portalVector.kid }))]);
+
+    await expect(
+      verifyPortalMlDsaJwt(portalVector.token, keys, { issuer: ISSUER, audience: ['ci-server'] }),
+    ).resolves.toMatchObject({ sub: 'portal-sub-1', ci_appliance_binding: 2 });
   });
 
   describe('the signature', () => {
