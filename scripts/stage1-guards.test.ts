@@ -106,7 +106,10 @@ test('only free critical checks may trigger themselves, and only on standard run
     const selfTriggered = '  workflow_dispatch:\n  pull_request:\n  push:\n    branches: ["main"]';
 
     writeFileSync(join(dir, 'spec-check.yml'), workflow(selfTriggered, 'ubuntu-24.04'));
-    writeFileSync(join(dir, 'critical-capture.yml'), workflow('  pull_request:\n  schedule:\n    - cron: "17 4 * * *"', 'ubuntu-24.04'));
+    writeFileSync(
+      join(dir, 'critical-capture.yml'),
+      workflow('  pull_request:\n  schedule:\n    - cron: "17 4 * * *"', 'ubuntu-24.04'),
+    );
     writeFileSync(join(dir, 'manual.yml'), workflow('  workflow_dispatch:', 'macos-15'));
     assert.deepEqual(checkGatedWorkflowsInvariant(root), []);
 
