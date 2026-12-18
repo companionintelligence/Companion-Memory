@@ -9,6 +9,7 @@ import config from '@ci/configuration';
 
 import { PortalRegistrationEntity } from '../entities/PortalRegistrationEntity';
 import { applianceAudienceFor, isSelfHostedDeviceId } from '../utils/applianceAudience';
+import { PORTAL_ACCEPTED_TOKEN_ALGS } from '../utils/portalMlDsa';
 import {
   defaultMemoryName,
   parseSelfHostedAddress,
@@ -40,6 +41,12 @@ export interface PortalRegistration {
   /** The Portal it was added to. */
   portalUrl: string;
   createdAt: Date;
+  /**
+   * False when the Portal holds fewer signatures for this Memory than it now accepts: it was added
+   * before it accepted ML-DSA-65, or by a Portal that kept none. Adding it again tells the Portal, which
+   * then signs the tokens addressed to it with ML-DSA-65.
+   */
+  tokenAlgsCurrent: boolean;
 }
 
 export interface PortalRegistrationStatus {
@@ -166,6 +173,9 @@ export class PortalRegistrationService {
     redirect.searchParams.set('url', address.origin);
     redirect.searchParams.set('name', input.name?.trim() || defaultMemoryName(address));
     redirect.searchParams.set('state', state);
+    // What this Memory checks on a Portal token, so Portal may sign the tokens addressed to it with
+    // ML-DSA-65. Portal answers with what it kept (`complete`).
+    redirect.searchParams.set('token_algs', PORTAL_ACCEPTED_TOKEN_ALGS.join(','));
 
     return { redirectUrl: redirect.toString() };
   }
@@ -174,8 +184,15 @@ export class PortalRegistrationService {
    * Take the Portal's answer. The state is spent by whatever answer comes with it, and it alone
    * says which user and address the registration is for.
    */
-  async complete(answer: { state?: string; deviceId?: string; error?: string }): Promise<RegistrationResult> {
+  async complete(answer: {
+    state?: string;
+    deviceId?: string;
+    error?: string;
+    /** The signatures the Portal kept for this Memory, comma-separated; absent from an older Portal. */
+    tokenAlgs?: string;
+  }): Promise<RegistrationResult> {
     const { state, deviceId, error } = answer;
+    const tokenAlgs = parseTokenAlgs(answer.tokenAlgs);
 
     if (!state) {
       return 'expired';
@@ -216,13 +233,14 @@ export class PortalRegistrationService {
         [userId, deviceId, url],
       );
       await manager.query(
-        `INSERT INTO ci.portal_registrations (user_id, device_id, url, portal_origin)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO ci.portal_registrations (user_id, device_id, url, portal_origin, token_algs)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (user_id, url)
          DO UPDATE SET device_id = EXCLUDED.device_id,
                        portal_origin = EXCLUDED.portal_origin,
+                       token_algs = EXCLUDED.token_algs,
                        created_at = now()`,
-        [userId, deviceId, url, portalOrigin],
+        [userId, deviceId, url, portalOrigin, tokenAlgs],
       );
       await manager.query(
         `DELETE FROM ci.portal_registrations
@@ -266,6 +284,7 @@ export class PortalRegistrationService {
         scope: scopeOfOrigin(row.url),
         portalUrl: row.portal_origin,
         createdAt: row.created_at,
+        tokenAlgsCurrent: PORTAL_ACCEPTED_TOKEN_ALGS.every((alg) => row.token_algs?.includes(alg) ?? false),
       })),
     };
   }
@@ -288,6 +307,19 @@ export class PortalRegistrationService {
       .getRepository(PortalRegistrationEntity)
       .existsBy({ user_id: userId, device_id: In(deviceIds) });
   }
+}
+
+/** Most names a callback may give, and the longest: more is not a Portal's answer. */
+const MAX_TOKEN_ALGS = 8;
+const TOKEN_ALG_NAME = /^[A-Za-z0-9-]{1,32}$/;
+
+/** The callback's `token_algs`: its names, or null when it gives none that fit. */
+function parseTokenAlgs(value: string | undefined): string[] | null {
+  const names = [...new Set((value ?? '').split(',').map((name) => name.trim()))].filter((name) =>
+    TOKEN_ALG_NAME.test(name),
+  );
+
+  return names.length > 0 ? names.slice(0, MAX_TOKEN_ALGS) : null;
 }
 
 function hashState(state: string): string {

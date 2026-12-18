@@ -88,6 +88,14 @@ describe('HealthController', () => {
       expect(res.body.minClientVersion).toBe(1);
     });
 
+    // A Hub reads this and reports it to Portal for the Memory it runs, so the tokens Portal addresses
+    // here can be signed with ML-DSA-65.
+    it('lists the signatures it checks on a Portal token', async () => {
+      const res = await request(app.getHttpServer()).get('/health');
+
+      expect(res.body.portalTokenAlgs).toEqual(['EdDSA', 'ML-DSA-65']);
+    });
+
     it('responds to repeated calls (liveness probe semantics)', async () => {
       // Sequential, not Promise.all: parallel supertest requests each spin up a
       // fresh ephemeral listener on the same un-listened server and race to bind,
@@ -126,6 +134,7 @@ describe('HealthController', () => {
         portalAuthEnabled: expect.any(Boolean),
         apiVersion: 1,
         minClientVersion: 1,
+        portalTokenAlgs: ['EdDSA', 'ML-DSA-65'],
       });
       expect(dataSource.query).not.toHaveBeenCalled();
     });

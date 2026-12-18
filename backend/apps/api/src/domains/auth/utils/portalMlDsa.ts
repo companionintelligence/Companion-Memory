@@ -22,6 +22,14 @@ import { verifyMlDsa } from '@ci/domains/identikey/crypto/mlDsa';
 /** The JWS `alg` (RFC 9964) and FIPS 204 parameter set Portal's post-quantum tokens use. */
 export const PORTAL_ML_DSA_ALG = 'ML-DSA-65';
 
+/**
+ * The signatures Portal signs with that this Memory checks: Ed25519, and ML-DSA-65. Listed in
+ * `GET /api/health` (`portalTokenAlgs`), which a Hub reads and reports at its check-in for the Memory
+ * it runs, and sent with "Add to my Companion account", so Portal may sign the tokens addressed to
+ * this Memory with ML-DSA-65.
+ */
+export const PORTAL_ACCEPTED_TOKEN_ALGS: readonly string[] = ['EdDSA', PORTAL_ML_DSA_ALG];
+
 /** The part of jose's remote key set this reads: the cached key set, and a way to refresh it. */
 export interface PortalKeySource {
   jwks(): JSONWebKeySet | undefined;

@@ -10,6 +10,7 @@ import { FeatureService } from '@ci/common/feature';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { parserAuthHeaders, sidecarAuthHeaders } from '@ci/common/sidecar/sidecarAuth';
 import config from '@ci/configuration';
+import { PORTAL_ACCEPTED_TOKEN_ALGS } from '@ci/domains/auth/utils/portalMlDsa';
 import { DEAD_LETTER_QUEUE, JOB_OWNER_SQL } from '@ci/domains/events';
 import { FileService } from '@ci/domains/files';
 import { OllamaService } from '@ci/domains/llm';
@@ -172,6 +173,11 @@ export class HealthController {
       // `/api/health`: the number is a floor, not a second API to keep alive.
       apiVersion: API_VERSION,
       minClientVersion: MIN_CLIENT_VERSION,
+      // The signatures this server checks on a Portal token. A Hub reports them to Portal for the
+      // Memory it runs, so the tokens Portal addresses to it can be signed with ML-DSA-65, the
+      // post-quantum one (domains/auth/utils/portalMlDsa.ts). A server that does not list them
+      // accepts Ed25519 alone.
+      portalTokenAlgs: PORTAL_ACCEPTED_TOKEN_ALGS,
     };
   }
 

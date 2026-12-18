@@ -115,6 +115,7 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
     expect(redirect.origin + redirect.pathname).toBe('https://portal.example.test/self-hosted/add');
     expect(redirect.searchParams.get('url')).toBe('https://memory.example.com');
     expect(redirect.searchParams.get('name')).toBe('memory.example.com');
+    expect(redirect.searchParams.get('token_algs')).toBe('EdDSA,ML-DSA-65');
     expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
 
     const [pending] = await pendingFor(alice);
@@ -272,8 +273,48 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
           scope: 'this-computer',
           portalUrl: 'https://portal.example.test',
           createdAt: expect.any(Date),
+          tokenAlgsCurrent: false,
         },
       ],
+    });
+  });
+
+  describe('the signatures the Portal holds for this Memory', () => {
+    const currentOf = async (userId: string) => (await service.status(userId)).registrations[0]?.tokenAlgsCurrent;
+
+    it('are current once the Portal says it kept every one this Memory checks', async () => {
+      await service.complete({ state: await startFor(alice), deviceId: deviceId(), tokenAlgs: 'EdDSA,ML-DSA-65' });
+
+      await expect(currentOf(alice)).resolves.toBe(true);
+    });
+
+    it('are not, from a Portal that kept fewer or said nothing, until the Memory is added again', async () => {
+      const id = deviceId();
+
+      await service.complete({ state: await startFor(alice), deviceId: id, tokenAlgs: 'EdDSA' });
+      await expect(currentOf(alice)).resolves.toBe(false);
+
+      await service.complete({ state: await startFor(alice), deviceId: id });
+      await expect(currentOf(alice)).resolves.toBe(false);
+
+      await service.complete({ state: await startFor(alice), deviceId: id, tokenAlgs: 'ML-DSA-65,EdDSA' });
+      await expect(currentOf(alice)).resolves.toBe(true);
+    });
+
+    it('keeps only names that look like signatures', async () => {
+      const id = deviceId();
+
+      await service.complete({
+        state: await startFor(alice),
+        deviceId: id,
+        tokenAlgs: ' EdDSA ,EdDSA,bad name,ML-DSA-65,' + 'x'.repeat(33),
+      });
+
+      const [row] = await dataSource.query<{ token_algs: string[] }[]>(
+        'SELECT token_algs FROM ci.portal_registrations WHERE user_id = $1',
+        [alice],
+      );
+      expect(row?.token_algs).toEqual(['EdDSA', 'ML-DSA-65']);
     });
   });
 
