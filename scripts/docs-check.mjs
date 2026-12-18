@@ -138,7 +138,7 @@ export function checkWorkflowReferences(
  * one may trigger itself only while every job runs on such a runner. The owner
  * chose this on 2026-12-05: automatic triggers only where they are free.
  */
-export const FREE_SELF_TRIGGERED_WORKFLOWS = new Set(['spec-check.yml']);
+export const FREE_SELF_TRIGGERED_WORKFLOWS = new Set(['spec-check.yml', 'critical-capture.yml']);
 
 /** Standard GitHub-hosted Linux runner labels: free for public repositories. */
 const STANDARD_RUNNER = /^ubuntu-(latest|\d{2}\.04)$/;

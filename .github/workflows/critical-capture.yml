@@ -1,0 +1,56 @@
+name: Critical capture recovery
+
+on:
+  pull_request:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: critical-capture-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  capture-recovery:
+    name: Capture recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        id: install
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          corepack enable
+          yarn install --immutable --mode=skip-build
+      - name: Exercise foreground outbox recovery
+        id: outbox
+        run: yarn workspace @ci/fe-web test src/test/outbox.test.ts src/test/outboxReconnect.test.tsx src/test/outboxRedrain.test.tsx src/test/noteOutbox.test.ts
+      - name: Exercise real Postgres replay and ownership
+        id: database
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: make test-db WORKERS=1 NO_RETRY=1 ARGS='src/domains/ingest/controllers/__tests__/BulkIngestController.refusedLinks.integration.spec.ts'
+      - name: Record capture evidence
+        if: always()
+        env:
+          OUTBOX: ${{ steps.outbox.outcome }}
+          DATABASE: ${{ steps.database.outcome }}
+        run: |
+          {
+            printf '### Critical capture recovery\n\n'
+            printf 'Commit %s\n\n' "$GITHUB_SHA"
+            printf 'Foreground queue (simulated sidecar): %s\n' "${OUTBOX:-skipped}"
+            printf 'Disposable PostgreSQL (real ingest and deduplication): %s\n' "${DATABASE:-skipped}"
+            printf 'Physical capture devices: skipped (CI)\n'
+          } >> "$GITHUB_STEP_SUMMARY"

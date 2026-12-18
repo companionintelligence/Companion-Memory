@@ -212,11 +212,10 @@ itself.
 - `mobile-release.yml`: `gh workflow run mobile-release.yml --ref <tag> -f dry_run=false -f platform=ios` (or `android` / `both`). `dry_run` defaults `true` on a bare dispatch: it builds and uploads nothing, and signs only with `-f sign=true`.
 - `desktop-release.yml`: `gh workflow run desktop-release.yml --ref <tag> -f dry_run=false`. `dry_run` defaults `true`: it builds all three platforms and publishes nothing, and signs only with `-f sign=true`.
 
-**This repo now has seventeen workflow files. Sixteen are
-`workflow_dispatch`-only; `spec-check.yml` also runs on pull requests and on
-pushes to `main`.** That one costs nothing: the repository is public, and the job
-runs on a standard GitHub-hosted runner, which GitHub does not bill for public
-repositories. Re-derive this rather than trusting this sentence — it is two
+**The automatic checks are `spec-check.yml` on PRs and pushes to `main` and
+`critical-capture.yml` on PRs and nightly.** Both use standard GitHub-hosted
+Linux runners in this public repository. Other workflows run on demand.
+Re-derive the inventory with these two
 commands and no clone of CI-Local-CICD:
 
 ```bash
@@ -230,8 +229,8 @@ The `awk` reads trigger keys inside each file's `on:` block only, so
 `# >>> ci-local:gated` marker blocks don't count themselves in — which is
 correct, all three really are dispatch-only now (`ci-local restore --repo
 CI-Server` puts a gated workflow's original trigger back, reading it out of
-that same marker comment). If the `awk` prints anything besides
-`.github/workflows/spec-check.yml`, this section is stale.
+that same marker comment). The automatic check list is enforced by
+`scripts/docs-check.mjs`.
 
 **`main`'s branch protection no longer requires any status check.** It used to
 require the six `pr-gate.yml` job names (`Lint root`, `Lint backend`, `Lint
