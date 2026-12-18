@@ -57,6 +57,12 @@ export const PORTAL_JWKS_COOLDOWN_MS = 30_000;
 export const PORTAL_VERIFY_TIMEOUT_MS = 5_000;
 
 /**
+ * The Portal's Companion Scan device clients (CI-Portal `oidcClients.ts` `SCAN_DEVICE_CLIENTS`). Their
+ * tokens stay Ed25519 whatever a self-hosted Memory reports, because a Scan server may check them.
+ */
+const SCAN_DEVICE_CLIENTS: readonly string[] = ['companion-unity-scan'];
+
+/**
  * JWS algorithms a JWKS can hold a key for — the asymmetric ones. Deliberately
  * the whole family rather than just the EdDSA the Portal signs with today, so a
  * key-type rotation on the Portal is not silently turned into a 401 here.
@@ -540,6 +546,10 @@ export class PortalTokenService implements PortalTokenVerifier {
       return null;
     }
 
+    if (await this.refusedForItsSignature(token, payload, address)) {
+      return null;
+    }
+
     // Decided before anyone is looked up: a token that may do nothing here resolves no account.
     const authority = this.authorityFor(address, payload);
     if (!authority) {
@@ -555,6 +565,51 @@ export class PortalTokenService implements PortalTokenVerifier {
     const user = await this.provisionUser(payload, address.selfHostedIds);
 
     return user ? { user, ...authority } : null;
+  }
+
+  /**
+   * Whether a verified token is refused for its signature (Companion Hub's ADR 004, decision 4).
+   * Accepting ML-DSA-65 beside Ed25519 protects nothing on its own: someone who can forge Ed25519 sends
+   * an Ed25519 token. So once the Portal has said it signs a self-hosted registration's tokens with
+   * ML-DSA-65 (its callback's `token_alg`, {@link PortalRegistrationService.complete}):
+   *
+   * - an Ed25519 token addressed to that registration is refused, except Companion Scan's, which the
+   *   Portal keeps on Ed25519 because a Scan server may check it instead;
+   * - a token without the Portal's addressing stamp is refused, since only a Portal from before
+   *   addressing made one, and it would otherwise stand in for the first.
+   *
+   * A Memory a Hub installed has no registrations: the Hub's gateway, which every request passes first,
+   * applies the same rule for it.
+   */
+  private async refusedForItsSignature(token: string, payload: JWTPayload, address: TokenAddress): Promise<boolean> {
+    const alg = this.portalAlgOf(token);
+
+    if (alg === PORTAL_ML_DSA_ALG) {
+      return false;
+    }
+
+    if (
+      address.selfHostedIds.length > 0 &&
+      !SCAN_DEVICE_CLIENTS.includes(address.client) &&
+      (await this.registrations.requiresMlDsa(address.selfHostedIds))
+    ) {
+      this.logger.warn(
+        'Portal token refused: Ed25519 for a Memory the Portal signs ML-DSA-65 for. To accept it again, remove this Memory from your Companion account here and add it again',
+        { client: address.client, alg },
+      );
+
+      return true;
+    }
+
+    if (!mintedByAddressingPortal(payload) && (await this.registrations.requiresMlDsaAnywhere())) {
+      this.logger.warn('Portal token refused: no addressing stamp, which no current Portal leaves off', {
+        client: address.client,
+      });
+
+      return true;
+    }
+
+    return false;
   }
 
   /**

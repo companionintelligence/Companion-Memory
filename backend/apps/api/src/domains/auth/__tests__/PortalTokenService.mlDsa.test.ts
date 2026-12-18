@@ -91,7 +91,7 @@ describe('PortalTokenService — ML-DSA-65 Portal tokens', () => {
       { findById: jest.fn() } as never,
       { findUserId: jest.fn(), bind: jest.fn(), listForUser: jest.fn() } as never,
       logger as never,
-      { isRegistered: jest.fn(), isRegisteredBy: jest.fn() } as never,
+      { isRegistered: jest.fn(), isRegisteredBy: jest.fn(), requiresMlDsa: jest.fn(), requiresMlDsaAnywhere: jest.fn() } as never,
     );
   });
 

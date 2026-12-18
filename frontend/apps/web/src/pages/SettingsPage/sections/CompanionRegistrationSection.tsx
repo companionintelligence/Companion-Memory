@@ -40,7 +40,16 @@ export interface CompanionRegistration {
    * Portal still signs its tokens the older way. Adding it again fixes that. Absent from an older server.
    */
   tokenAlgsCurrent?: boolean;
+  /**
+   * True once the Portal signs this Memory's tokens with the post-quantum signature only, and the older
+   * one is refused. Absent from an older server.
+   */
+  postQuantumOnly?: boolean;
 }
+
+/** What a registration that takes only post-quantum sign-ins says under its address. */
+export const POST_QUANTUM_ONLY_HINT =
+  'Takes only post-quantum sign-ins. If your apps stop signing in here, remove it and add it again.';
 
 /** What a registration that needs adding again says under its address. */
 export const ADD_AGAIN_HINT =
@@ -377,7 +386,9 @@ export function CompanionRegistrationSection() {
                     ) : null
                   }
                   hint={
-                    registration.tokenAlgsCurrent === false
+                    registration.postQuantumOnly
+                      ? `Added ${new Date(registration.createdAt).toLocaleDateString()}. ${POST_QUANTUM_ONLY_HINT}`
+                      : registration.tokenAlgsCurrent === false
                       ? `Added ${new Date(registration.createdAt).toLocaleDateString()}. ${
                           addresses.includes(registration.url)
                             ? ADD_AGAIN_HINT

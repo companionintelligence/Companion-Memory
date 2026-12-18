@@ -9,7 +9,7 @@ import config from '@ci/configuration';
 
 import { PortalRegistrationEntity } from '../entities/PortalRegistrationEntity';
 import { applianceAudienceFor, isSelfHostedDeviceId } from '../utils/applianceAudience';
-import { PORTAL_ACCEPTED_TOKEN_ALGS } from '../utils/portalMlDsa';
+import { PORTAL_ACCEPTED_TOKEN_ALGS, PORTAL_ML_DSA_ALG } from '../utils/portalMlDsa';
 import {
   defaultMemoryName,
   parseSelfHostedAddress,
@@ -47,6 +47,11 @@ export interface PortalRegistration {
    * then signs the tokens addressed to it with ML-DSA-65.
    */
   tokenAlgsCurrent: boolean;
+  /**
+   * True once the Portal said it signs this Memory's tokens with ML-DSA-65: an Ed25519 token addressed
+   * to it is refused from then on (ADR 004, decision 4). Removing it is the way back.
+   */
+  postQuantumOnly: boolean;
 }
 
 export interface PortalRegistrationStatus {
@@ -190,9 +195,13 @@ export class PortalRegistrationService {
     error?: string;
     /** The signatures the Portal kept for this Memory, comma-separated; absent from an older Portal. */
     tokenAlgs?: string;
+    /** `ML-DSA-65` when the Portal signs this Memory's tokens with it from now on; absent otherwise. */
+    tokenAlg?: string;
   }): Promise<RegistrationResult> {
     const { state, deviceId, error } = answer;
     const tokenAlgs = parseTokenAlgs(answer.tokenAlgs);
+    // Only ML-DSA-65 starts a requirement: it is the one signature beside Ed25519 this Memory checks.
+    const mlDsaRequired = answer.tokenAlg === PORTAL_ML_DSA_ALG;
 
     if (!state) {
       return 'expired';
@@ -233,14 +242,16 @@ export class PortalRegistrationService {
         [userId, deviceId, url],
       );
       await manager.query(
-        `INSERT INTO ci.portal_registrations (user_id, device_id, url, portal_origin, token_algs)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO ci.portal_registrations (user_id, device_id, url, portal_origin, token_algs, ml_dsa_required)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (user_id, url)
          DO UPDATE SET device_id = EXCLUDED.device_id,
                        portal_origin = EXCLUDED.portal_origin,
                        token_algs = EXCLUDED.token_algs,
+                       -- Only ever set: a later answer without it must not bring Ed25519 back.
+                       ml_dsa_required = ci.portal_registrations.ml_dsa_required OR EXCLUDED.ml_dsa_required,
                        created_at = now()`,
-        [userId, deviceId, url, portalOrigin, tokenAlgs],
+        [userId, deviceId, url, portalOrigin, tokenAlgs, mlDsaRequired],
       );
       await manager.query(
         `DELETE FROM ci.portal_registrations
@@ -285,6 +296,7 @@ export class PortalRegistrationService {
         portalUrl: row.portal_origin,
         createdAt: row.created_at,
         tokenAlgsCurrent: PORTAL_ACCEPTED_TOKEN_ALGS.every((alg) => row.token_algs?.includes(alg) ?? false),
+        postQuantumOnly: row.ml_dsa_required,
       })),
     };
   }
@@ -299,6 +311,21 @@ export class PortalRegistrationService {
   /** Whether any account here added one of these ids. Asked before the token's user is known. */
   async isRegistered(deviceIds: string[]): Promise<boolean> {
     return this.dataSource.getRepository(PortalRegistrationEntity).existsBy({ device_id: In(deviceIds) });
+  }
+
+  /**
+   * Whether the Portal said it signs tokens addressed to one of these ids with ML-DSA-65, so an Ed25519
+   * one must be refused.
+   */
+  async requiresMlDsa(deviceIds: string[]): Promise<boolean> {
+    return this.dataSource
+      .getRepository(PortalRegistrationEntity)
+      .existsBy({ device_id: In(deviceIds), ml_dsa_required: true });
+  }
+
+  /** Whether any registration here requires ML-DSA-65: then a token without Portal's stamp is refused too. */
+  async requiresMlDsaAnywhere(): Promise<boolean> {
+    return this.dataSource.getRepository(PortalRegistrationEntity).existsBy({ ml_dsa_required: true });
   }
 
   /** Whether `userId` added one of these ids. */

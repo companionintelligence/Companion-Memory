@@ -96,6 +96,7 @@ export class PortalRegistrationController {
     @Query('device_id') deviceId: unknown,
     @Query('error') error: unknown,
     @Query('token_algs') tokenAlgs: unknown,
+    @Query('token_alg') tokenAlg: unknown,
     @Res() res: Response,
   ): Promise<void> {
     const result = await this.registrations.complete({
@@ -103,6 +104,7 @@ export class PortalRegistrationController {
       deviceId: single(deviceId),
       error: single(error),
       tokenAlgs: single(tokenAlgs),
+      tokenAlg: single(tokenAlg),
     });
 
     res.redirect(`${SETTINGS_PAGE}?registration=${result}`);

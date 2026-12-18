@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ADD_AGAIN_HINT,
+  POST_QUANTUM_ONLY_HINT,
   CompanionRegistrationSection,
   type CompanionRegistrationStatus,
 } from './CompanionRegistrationSection';
@@ -223,6 +224,13 @@ describe('Settings > Companion account', () => {
 
       expect(await screen.findByText(/Open this page at http:\/\/127\.0\.0\.1:8642 to do it\./)).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /again/ })).not.toBeInTheDocument();
+    });
+
+    it('says when one takes only post-quantum sign-ins, and how to undo it', async () => {
+      answer(status({ registrations: [{ ...REGISTERED, tokenAlgsCurrent: true, postQuantumOnly: true }] }));
+      renderSection();
+
+      expect(await screen.findByText(new RegExp(POST_QUANTUM_ONLY_HINT))).toBeInTheDocument();
     });
 
     it('says nothing for one that is current, or from a server that does not tell', async () => {

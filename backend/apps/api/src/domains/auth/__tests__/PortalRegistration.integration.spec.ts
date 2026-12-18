@@ -274,6 +274,7 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
           portalUrl: 'https://portal.example.test',
           createdAt: expect.any(Date),
           tokenAlgsCurrent: false,
+          postQuantumOnly: false,
         },
       ],
     });
@@ -299,6 +300,40 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
 
       await service.complete({ state: await startFor(alice), deviceId: id, tokenAlgs: 'ML-DSA-65,EdDSA' });
       await expect(currentOf(alice)).resolves.toBe(true);
+    });
+
+    it('requires ML-DSA-65 once the Portal says it signs with it, and keeps requiring it when added again', async () => {
+      const id = deviceId();
+      const required = async () => (await service.status(alice)).registrations[0]?.postQuantumOnly;
+
+      await service.complete({ state: await startFor(alice), deviceId: id, tokenAlgs: 'EdDSA,ML-DSA-65' });
+      await expect(required()).resolves.toBe(false);
+      await expect(service.requiresMlDsa([id])).resolves.toBe(false);
+      await expect(service.requiresMlDsaAnywhere()).resolves.toBe(false);
+
+      await service.complete({
+        state: await startFor(alice),
+        deviceId: id,
+        tokenAlgs: 'EdDSA,ML-DSA-65',
+        tokenAlg: 'ML-DSA-65',
+      });
+      await expect(required()).resolves.toBe(true);
+      await expect(service.requiresMlDsa([id])).resolves.toBe(true);
+      await expect(service.requiresMlDsa([deviceId()])).resolves.toBe(false);
+      await expect(service.requiresMlDsaAnywhere()).resolves.toBe(true);
+
+      // A later answer without it does not bring Ed25519 back.
+      await service.complete({ state: await startFor(alice), deviceId: id, tokenAlgs: 'EdDSA' });
+      await expect(required()).resolves.toBe(true);
+    });
+
+    it('takes no other name as the one the Portal signs with', async () => {
+      const id = deviceId();
+
+      await service.complete({ state: await startFor(alice), deviceId: id, tokenAlg: 'EdDSA' });
+      await service.complete({ state: await startFor(alice), deviceId: id, tokenAlg: 'ML-DSA-87' });
+
+      await expect(service.requiresMlDsa([id])).resolves.toBe(false);
     });
 
     it('keeps only names that look like signatures', async () => {
