@@ -140,6 +140,57 @@ describe('HealthController', () => {
     });
   });
 
+  // Atlas and Companion Scan Quest read portalTokenAlgs from the browser, on origins no operator
+  // listed (Companion Hub ADR 004, decision 6). Built with the same CORS options as main.ts.
+  describe('cross-site reads', () => {
+    let corsApp: INestApplication;
+
+    beforeEach(async () => {
+      const moduleRef = await Test.createTestingModule({ imports: [HealthTestModule] })
+        .overrideGuard(JwtOrApiKeyAuthGuard)
+        .useValue({ canActivate: () => true })
+        .compile();
+
+      corsApp = moduleRef.createNestApplication();
+      corsApp.enableCors({
+        origin: ['capacitor://localhost', 'ionic://localhost', 'http://localhost', 'https://localhost'],
+        credentials: true,
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key'],
+        exposedHeaders: ['X-Thread-Id'],
+        methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+      });
+      await corsApp.init();
+    });
+
+    afterEach(async () => {
+      await corsApp.close();
+    });
+
+    it('lets any page read GET /health, without credentials', async () => {
+      const res = await request(corsApp.getHttpServer()).get('/health').set('Origin', 'https://atlas.ci.computer');
+
+      expect(res.status).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBe('*');
+      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+      expect(res.body.portalTokenAlgs).toEqual(['EdDSA', 'ML-DSA-65']);
+    });
+
+    it('keeps the credentialed answer for an origin the list allows', async () => {
+      const res = await request(corsApp.getHttpServer()).get('/health').set('Origin', 'capacitor://localhost');
+
+      expect(res.headers['access-control-allow-origin']).toBe('capacitor://localhost');
+      expect(res.headers['access-control-allow-credentials']).toBe('true');
+    });
+
+    it('does not open /health/detailed or /health/operations', async () => {
+      for (const path of ['/health/detailed', '/health/operations']) {
+        const res = await request(corsApp.getHttpServer()).get(path).set('Origin', 'https://atlas.ci.computer');
+
+        expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      }
+    });
+  });
+
   describe('GET /health/detailed', () => {
     it('reports every dependency ok when they all answer', async () => {
       const res = await request(app.getHttpServer()).get('/health/detailed');

@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 
-import { Controller, Get, HttpCode, Optional, UseGuards } from '@nestjs/common';
+import { Controller, Get, HttpCode, Optional, Res, UseGuards } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import type { Response } from 'express';
 import { DataSource } from 'typeorm';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
@@ -158,7 +159,21 @@ export class HealthController {
 
   @Get()
   @HttpCode(200)
-  check() {
+  check(@Res({ passthrough: true }) res?: Response) {
+    // Any web page may read this answer. Atlas and Companion Scan Quest read `portalTokenAlgs` from
+    // the browser to decide whether to ask Portal for an ML-DSA-65 token (Companion Hub ADR 004,
+    // decision 6), and they run on origins an operator has not listed. The route needs no sign-in
+    // and says nothing about anyone, and anything could already request it; CORS only decides
+    // whether a page may read the reply. Only this route: `/health/detailed` and
+    // `/health/operations` keep the narrow list in main.ts. An origin that list allows has already
+    // been answered with its own origin and credentials, so that answer is left as it is. The CORS
+    // middleware sends `Access-Control-Allow-Credentials: true` to every origin, and a browser
+    // refuses to read a `*` answer that carries it, so it goes when `*` is set.
+    if (res && !res.getHeader('Access-Control-Allow-Origin')) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.removeHeader('Access-Control-Allow-Credentials');
+    }
+
     return {
       status: 'ok',
       // Whether this server accepts CI-Portal OIDC tokens. Capture clients
