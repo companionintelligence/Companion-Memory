@@ -23,6 +23,7 @@ import {
   selfHostedDeviceIdOf,
   thisApplianceAudience,
 } from '../utils/applianceAudience';
+import { PORTAL_ML_DSA_ALG, verifyPortalMlDsaJwt } from '../utils/portalMlDsa';
 import {
   parseAllowedServiceClients as parseClientIds,
   resolveServiceAccount,
@@ -56,11 +57,22 @@ export const PORTAL_JWKS_COOLDOWN_MS = 30_000;
 export const PORTAL_VERIFY_TIMEOUT_MS = 5_000;
 
 /**
+ * The Portal's Companion Scan device clients (CI-Portal `oidcClients.ts` `SCAN_DEVICE_CLIENTS`). Their
+ * tokens stay Ed25519 whatever a self-hosted Memory reports, because a Scan server may check them.
+ */
+const SCAN_DEVICE_CLIENTS: readonly string[] = ['companion-unity-scan'];
+
+/**
  * JWS algorithms a JWKS can hold a key for — the asymmetric ones. Deliberately
  * the whole family rather than just the EdDSA the Portal signs with today, so a
  * key-type rotation on the Portal is not silently turned into a 401 here.
+ *
+ * ML-DSA-65 is the post-quantum signature Portal adds beside Ed25519 (Companion
+ * Hub's docs/adr/004-post-quantum-login-tokens.md). It is checked by
+ * `verifyPortalMlDsaJwt`, not by jose (see portalMlDsa.ts).
  */
 const PORTAL_JWS_ALGS: ReadonlySet<string> = new Set([
+  PORTAL_ML_DSA_ALG,
   'EdDSA',
   'ES256',
   'ES384',
@@ -386,8 +398,8 @@ export class PortalTokenService implements PortalTokenVerifier {
   }
 
   /**
-   * Whether `token` could possibly be a Portal token — decided from its
-   * protected header alone, before any network I/O.
+   * The token's `alg` if `token` could possibly be a Portal token, else null —
+   * decided from its protected header alone, before any network I/O.
    *
    * A JWKS holds public keys, so only an asymmetric alg can ever verify against
    * it. The web app's own session JWT is HS256 and reaches this service on every
@@ -397,18 +409,18 @@ export class PortalTokenService implements PortalTokenVerifier {
    * Portal token": `jwtVerify` rejects it before fetching anything, so the
    * outcome is unchanged, just reached without building the JWKS first.
    *
-   * This only ever NARROWS what reaches `jwtVerify`; it never accepts anything
-   * `jwtVerify` would not.
+   * This only ever NARROWS what reaches verification; it never accepts anything
+   * `jwtVerify` (or, for ML-DSA-65, `verifyPortalMlDsaJwt`) would not.
    */
-  private mayBePortalToken(token: string): boolean {
+  private portalAlgOf(token: string): string | null {
     try {
       const { alg } = decodeProtectedHeader(token);
 
-      return typeof alg === 'string' && PORTAL_JWS_ALGS.has(alg);
+      return typeof alg === 'string' && PORTAL_JWS_ALGS.has(alg) ? alg : null;
     } catch (error) {
       this.logRejection(error);
 
-      return false;
+      return null;
     }
   }
 
@@ -436,11 +448,14 @@ export class PortalTokenService implements PortalTokenVerifier {
    * of a hung request.
    */
   private async verifyPortalJwt(token: string, audience: string[]): Promise<JWTPayload | null> {
-    if (!this.mayBePortalToken(token)) {
+    const alg = this.portalAlgOf(token);
+
+    if (alg === null) {
       return null;
     }
 
     const jwks = this.getJwks();
+    const options = { issuer: config.auth.portal.issuer, audience };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new PortalVerifyTimeoutError()), PORTAL_VERIFY_TIMEOUT_MS);
@@ -449,12 +464,14 @@ export class PortalTokenService implements PortalTokenVerifier {
     try {
       // The verification keeps running in the background if the deadline wins;
       // `race` has already subscribed to it, so a late rejection is not unhandled.
-      const { payload } = await Promise.race([
-        jwtVerify(token, jwks, { issuer: config.auth.portal.issuer, audience }),
-        deadline,
-      ]);
+      // An ML-DSA-65 token is checked by `verifyPortalMlDsaJwt` (see portalMlDsa.ts), against the
+      // same cached key set; every other alg by jose.
+      const verification =
+        alg === PORTAL_ML_DSA_ALG
+          ? verifyPortalMlDsaJwt(token, jwks, options)
+          : jwtVerify(token, jwks, options).then(({ payload }) => payload);
 
-      return payload;
+      return await Promise.race([verification, deadline]);
     } catch (error) {
       const code = (error as { code?: string })?.code;
       const hitDeadline = error instanceof PortalVerifyTimeoutError;
@@ -529,6 +546,10 @@ export class PortalTokenService implements PortalTokenVerifier {
       return null;
     }
 
+    if (await this.refusedForItsSignature(token, payload, address)) {
+      return null;
+    }
+
     // Decided before anyone is looked up: a token that may do nothing here resolves no account.
     const authority = this.authorityFor(address, payload);
     if (!authority) {
@@ -544,6 +565,51 @@ export class PortalTokenService implements PortalTokenVerifier {
     const user = await this.provisionUser(payload, address.selfHostedIds);
 
     return user ? { user, ...authority } : null;
+  }
+
+  /**
+   * Whether a verified token is refused for its signature (Companion Hub's ADR 004, decision 4).
+   * Accepting ML-DSA-65 beside Ed25519 protects nothing on its own: someone who can forge Ed25519 sends
+   * an Ed25519 token. So once the Portal has said it signs a self-hosted registration's tokens with
+   * ML-DSA-65 (its callback's `token_alg`, {@link PortalRegistrationService.complete}):
+   *
+   * - an Ed25519 token addressed to that registration is refused, except Companion Scan's, which the
+   *   Portal keeps on Ed25519 because a Scan server may check it instead;
+   * - a token without the Portal's addressing stamp is refused, since only a Portal from before
+   *   addressing made one, and it would otherwise stand in for the first.
+   *
+   * A Memory a Hub installed has no registrations: the Hub's gateway, which every request passes first,
+   * applies the same rule for it.
+   */
+  private async refusedForItsSignature(token: string, payload: JWTPayload, address: TokenAddress): Promise<boolean> {
+    const alg = this.portalAlgOf(token);
+
+    if (alg === PORTAL_ML_DSA_ALG) {
+      return false;
+    }
+
+    if (
+      address.selfHostedIds.length > 0 &&
+      !SCAN_DEVICE_CLIENTS.includes(address.client) &&
+      (await this.registrations.requiresMlDsa(address.selfHostedIds))
+    ) {
+      this.logger.warn(
+        'Portal token refused: Ed25519 for a Memory the Portal signs ML-DSA-65 for. To accept it again, remove this Memory from your Companion account here and add it again',
+        { client: address.client, alg },
+      );
+
+      return true;
+    }
+
+    if (!mintedByAddressingPortal(payload) && (await this.registrations.requiresMlDsaAnywhere())) {
+      this.logger.warn('Portal token refused: no addressing stamp, which no current Portal leaves off', {
+        client: address.client,
+      });
+
+      return true;
+    }
+
+    return false;
   }
 
   /**

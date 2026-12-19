@@ -35,7 +35,25 @@ export interface CompanionRegistration {
   scope: 'network' | 'this-computer';
   portalUrl: string;
   createdAt: string;
+  /**
+   * False when the Portal holds fewer sign-in signatures for this Memory than it now accepts, so the
+   * Portal still signs its tokens the older way. Adding it again fixes that. Absent from an older server.
+   */
+  tokenAlgsCurrent?: boolean;
+  /**
+   * True once the Portal signs this Memory's tokens with the post-quantum signature only, and the older
+   * one is refused. Absent from an older server.
+   */
+  postQuantumOnly?: boolean;
 }
+
+/** What a registration that takes only post-quantum sign-ins says under its address. */
+export const POST_QUANTUM_ONLY_HINT =
+  'Takes only post-quantum sign-ins. If your apps stop signing in here, remove it and add it again.';
+
+/** What a registration that needs adding again says under its address. */
+export const ADD_AGAIN_HINT =
+  'Add it again so your Companion account signs your apps in here with the newer, post-quantum signature.';
 
 type Outcome = { tone: 'success' | 'error' | 'muted'; text: string };
 
@@ -203,13 +221,16 @@ export function CompanionRegistrationSection() {
   const addresses = status?.allowedUrls ?? [];
   const address = chosenAddress && addresses.includes(chosenAddress) ? chosenAddress : addresses[0];
 
-  const add = async (event: FormEvent) => {
+  const add = (event: FormEvent) => {
     event.preventDefault();
 
-    if (!address) {
-      return;
+    if (address) {
+      void startAdding(address);
     }
+  };
 
+  /** Off to the Portal to add `url`, or to add it again: the server takes only `addresses`. */
+  const startAdding = async (url: string) => {
     setBusy(true);
     setOutcome(null);
     setRemoved(null);
@@ -221,7 +242,7 @@ export function CompanionRegistrationSection() {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
-        body: JSON.stringify({ url: address }),
+        body: JSON.stringify({ url }),
       });
 
       if (!result?.redirectUrl) {
@@ -364,18 +385,41 @@ export function CompanionRegistrationSection() {
                       <Badge variant="secondary">This computer</Badge>
                     ) : null
                   }
-                  hint={`Added ${new Date(registration.createdAt).toLocaleDateString()}`}
+                  hint={
+                    registration.postQuantumOnly
+                      ? `Added ${new Date(registration.createdAt).toLocaleDateString()}. ${POST_QUANTUM_ONLY_HINT}`
+                      : registration.tokenAlgsCurrent === false
+                      ? `Added ${new Date(registration.createdAt).toLocaleDateString()}. ${
+                          addresses.includes(registration.url)
+                            ? ADD_AGAIN_HINT
+                            : `${ADD_AGAIN_HINT} Open this page at ${registration.url} to do it.`
+                        }`
+                      : `Added ${new Date(registration.createdAt).toLocaleDateString()}`
+                  }
                   control={
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void remove(registration)}
-                      aria-label={`Remove ${registration.url}`}
-                    >
-                      Remove
-                    </Button>
+                    <div className="flex gap-2">
+                      {registration.tokenAlgsCurrent === false && addresses.includes(registration.url) ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void startAdding(registration.url)}
+                          aria-label={`Add ${registration.url} again`}
+                        >
+                          Add again
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void remove(registration)}
+                        aria-label={`Remove ${registration.url}`}
+                      >
+                        Remove
+                      </Button>
+                    </div>
                   }
                 />
               ))}

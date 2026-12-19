@@ -3,6 +3,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  ADD_AGAIN_HINT,
+  POST_QUANTUM_ONLY_HINT,
   CompanionRegistrationSection,
   type CompanionRegistrationStatus,
 } from './CompanionRegistrationSection';
@@ -193,6 +195,56 @@ describe('Settings > Companion account', () => {
 
     expect(await screen.findByText('Use a host name instead of an IP address.')).toBeInTheDocument();
     expect(h.openLinkOutsideApp).not.toHaveBeenCalled();
+  });
+
+  describe('a Memory the Portal still signs the older way for', () => {
+    it('offers to add it again, at its own address', async () => {
+      answer(
+        status({
+          allowedUrls: ['https://memory.example.com'],
+          registrations: [{ ...REGISTERED, url: 'https://memory.example.com', tokenAlgsCurrent: false }],
+        }),
+      );
+      renderSection();
+
+      const again = await screen.findByRole('button', { name: 'Add https://memory.example.com again' });
+
+      expect(screen.getByText(new RegExp(ADD_AGAIN_HINT))).toBeInTheDocument();
+      fireEvent.click(again);
+
+      await waitFor(() =>
+        expect(h.openLinkOutsideApp).toHaveBeenCalledWith('https://hub.ci.computer/self-hosted/add?state=s'),
+      );
+      expect(sentUrl()).toBe('https://memory.example.com');
+    });
+
+    it('says where to do it when this page is not at that address', async () => {
+      answer(status({ registrations: [{ ...REGISTERED, tokenAlgsCurrent: false }] }));
+      renderSection();
+
+      expect(await screen.findByText(/Open this page at http:\/\/127\.0\.0\.1:8642 to do it\./)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /again/ })).not.toBeInTheDocument();
+    });
+
+    it('says when one takes only post-quantum sign-ins, and how to undo it', async () => {
+      answer(status({ registrations: [{ ...REGISTERED, tokenAlgsCurrent: true, postQuantumOnly: true }] }));
+      renderSection();
+
+      expect(await screen.findByText(new RegExp(POST_QUANTUM_ONLY_HINT))).toBeInTheDocument();
+    });
+
+    it('says nothing for one that is current, or from a server that does not tell', async () => {
+      for (const registration of [{ ...REGISTERED, tokenAlgsCurrent: true }, REGISTERED]) {
+        answer(status({ allowedUrls: [REGISTERED.url], registrations: [registration] }));
+
+        const { unmount } = renderSection();
+
+        expect(await screen.findByText(REGISTERED.url, { selector: 'span' })).toBeInTheDocument();
+        expect(screen.queryByText(new RegExp(ADD_AGAIN_HINT))).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /again/ })).not.toBeInTheDocument();
+        unmount();
+      }
+    });
   });
 
   it('lists what was added and removes one, saying to remove it in the Portal too', async () => {

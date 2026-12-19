@@ -240,7 +240,19 @@ describe('/portal-registration', () => {
         state: 's1',
         deviceId: DEVICE_ID,
         error: undefined,
+        tokenAlgs: undefined,
+        tokenAlg: undefined,
       });
+    });
+
+    it('hands over the signatures the Portal kept, and the one it signs with', async () => {
+      await request(app.getHttpServer())
+        .get(`/portal-registration/callback?state=s1&device_id=${DEVICE_ID}&token_algs=EdDSA%2CML-DSA-65&token_alg=ML-DSA-65`)
+        .expect(302);
+
+      expect(registrations.complete).toHaveBeenCalledWith(
+        expect.objectContaining({ tokenAlgs: 'EdDSA,ML-DSA-65', tokenAlg: 'ML-DSA-65' }),
+      );
     });
 
     it('reads a parameter given twice as not given', async () => {
@@ -255,6 +267,8 @@ describe('/portal-registration', () => {
         state: undefined,
         deviceId: undefined,
         error: 'cancelled',
+        tokenAlgs: undefined,
+        tokenAlg: undefined,
       });
     });
   });

@@ -39,6 +39,19 @@ jest.mock('jose', () => ({
   createRemoteJWKSet: jest.fn(),
 }));
 
+// An ML-DSA-65 token goes through the same mocked jwtVerify, so a case can say what it carries.
+jest.mock('../utils/portalMlDsa', () => ({
+  __esModule: true,
+  ...jest.requireActual('../utils/portalMlDsa'),
+  verifyPortalMlDsaJwt: async (...args: unknown[]) => {
+    const { jwtVerify: verify } = jest.requireMock('jose') as {
+      jwtVerify: (...a: unknown[]) => Promise<{ payload: unknown }>;
+    };
+
+    return (await verify(...args)).payload;
+  },
+}));
+
 import { readFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 
@@ -74,7 +87,12 @@ describe('PortalTokenService', () => {
   };
   let federatedIdentityService: { findUserId: jest.Mock; bind: jest.Mock; listForUser: jest.Mock };
   let logger: { setContext: jest.Mock; debug: jest.Mock; warn: jest.Mock };
-  let registrations: { isRegistered: jest.Mock; isRegisteredBy: jest.Mock };
+  let registrations: {
+    isRegistered: jest.Mock;
+    isRegisteredBy: jest.Mock;
+    requiresMlDsa: jest.Mock;
+    requiresMlDsaAnywhere: jest.Mock;
+  };
   let service: PortalTokenService;
 
   beforeEach(() => {
@@ -102,6 +120,9 @@ describe('PortalTokenService', () => {
     registrations = {
       isRegistered: jest.fn().mockResolvedValue(false),
       isRegisteredBy: jest.fn().mockResolvedValue(false),
+      // Nothing requires ML-DSA-65 unless a case says so.
+      requiresMlDsa: jest.fn().mockResolvedValue(false),
+      requiresMlDsaAnywhere: jest.fn().mockResolvedValue(false),
     };
     service = new PortalTokenService(
       userService as never,
@@ -617,6 +638,46 @@ describe('PortalTokenService', () => {
 
         expect(await service.verifyAndProvision(TOKEN)).toEqual(FULL);
         expect(registrations.isRegisteredBy).toHaveBeenCalledWith('u-owner', [DEVICE_ID]);
+      });
+
+      describe('once the Portal signs its tokens with ML-DSA-65 (ADR 004, decision 4)', () => {
+        beforeEach(() => {
+          addedBy('u-owner');
+          registrations.requiresMlDsa.mockImplementation(async (ids: string[]) => ids.includes(DEVICE_ID));
+          registrations.requiresMlDsaAnywhere.mockResolvedValue(true);
+        });
+
+        it('refuses an Ed25519 token addressed to it, and says how to undo that', async () => {
+          signedInAs(addressed());
+
+          expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+          expect(registrations.requiresMlDsa).toHaveBeenCalledWith([DEVICE_ID]);
+          expect(logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('add it again'),
+            expect.objectContaining({ client: 'ci-server', alg: 'EdDSA' }),
+          );
+        });
+
+        it('takes the same token signed ML-DSA-65', async () => {
+          signedInAs(addressed());
+
+          expect(await service.verifyAndProvision(fakeJwt('ML-DSA-65'))).toEqual(FULL);
+        });
+
+        it("still takes Companion Scan's Ed25519 token, which the Portal keeps on Ed25519", async () => {
+          portalConfig.audience = 'ci-server,companion-unity-scan';
+          portalConfig.deviceReadClients = 'companion-unity-scan';
+          signedInAs(addressed('companion-unity-scan'));
+
+          expect(await service.verifyAndProvision(TOKEN)).not.toBeNull();
+        });
+
+        it('refuses a token without the addressing stamp', async () => {
+          signedInAs({ aud: 'ci-server', azp: 'ci-server' });
+
+          expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+          expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('no addressing stamp'), expect.anything());
+        });
       });
 
       it('refuses an id nobody here added, without looking anyone up', async () => {
