@@ -98,6 +98,64 @@ class LocalHubServerRoutingTest {
     }
 
     @Test
+    fun locationFixes_areCountedAgainstTheirOwnCap_andPendingRowsByKind() {
+        val outbox = FakeOutbox(maxItems = 7, warnAt = 3, maxPositions = 50, warnPositionsAt = 11)
+        outbox.countsResult = OutboxCounts(
+            pending = 41,
+            needsAttention = 1,
+            total = 42,
+            positions = 40,
+            pendingByKind = mapOf("positions" to 39, "note" to 2),
+        )
+
+        val body = JSONObject(serve(request(Method.GET, "/api/outbox"), outbox).text())
+
+        assertEquals(2, body.getJSONObject("capacity").getInt("used"))
+        val positions = body.getJSONObject("positionCapacity")
+        assertEquals(50, positions.getInt("max"))
+        assertEquals(40, positions.getInt("used"))
+        assertEquals(11, positions.getInt("warnAt"))
+        val byKind = body.getJSONObject("counts").getJSONObject("pendingByKind")
+        assertEquals(39, byKind.getInt("positions"))
+        assertEquals(2, byKind.getInt("note"))
+    }
+
+    @Test
+    fun paging_isPassedToTheStore_andNonsenseIsRejectedBeforeQuerying() {
+        val outbox = FakeOutbox()
+
+        serve(request(Method.GET, "/api/outbox"), outbox)
+        serve(
+            request(Method.GET, "/api/outbox", parameters = mapOf("limit" to listOf("500"), "after" to listOf("42"))),
+            outbox,
+        )
+        assertEquals(listOf<Pair<Int?, Long>>(null to 0L, 500 to 42L), outbox.listPages)
+
+        for (bad in listOf("limit" to "0", "limit" to "x", "after" to "-1", "after" to "x")) {
+            val response = serve(
+                request(Method.GET, "/api/outbox", parameters = mapOf(bad.first to listOf(bad.second))),
+                outbox,
+            )
+            assertEquals("$bad", 400, response.code())
+        }
+        assertEquals(2, outbox.listPages.size)
+    }
+
+    @Test
+    fun anUploadedBatch_isDeletedInOneCall_andMalformedIdsTouchNothing() {
+        val outbox = FakeOutbox()
+
+        val response = serve(request(Method.POST, "/api/outbox/delete", body = "{\"ids\":[\"a\",\"b\"]}"), outbox)
+
+        assertEquals(200, response.code())
+        assertEquals(2, JSONObject(response.text()).getInt("deleted"))
+        for (bad in listOf("{}", "{\"ids\":[]}", "{\"ids\":[\"a\",7]}", "{\"ids\":[\"\"]}")) {
+            assertEquals(bad, 400, serve(request(Method.POST, "/api/outbox/delete", body = bad), outbox).code())
+        }
+        assertEquals(listOf(listOf("a", "b")), outbox.deletedBatches)
+    }
+
+    @Test
     fun aFullOutbox_is507_andTheDetailNamesTheStoresOwnCap() {
         val outbox = FakeOutbox(maxItems = 7, warnAt = 3)
         outbox.nextEnqueueOutcome = EnqueueOutcome.AtCapacity

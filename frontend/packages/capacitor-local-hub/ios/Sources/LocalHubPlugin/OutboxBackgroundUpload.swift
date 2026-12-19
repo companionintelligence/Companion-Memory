@@ -44,8 +44,8 @@ final class URLSessionUploadTransport: UploadTransport {
         // `apiAuth.ts`: the phone authenticates with the long-lived key.
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         do {
-            let (_, response) = try await session.data(for: request)
-            return UploadResponse(status: (response as? HTTPURLResponse)?.statusCode, error: nil)
+            let (body, response) = try await session.data(for: request)
+            return UploadResponse(status: (response as? HTTPURLResponse)?.statusCode, error: nil, body: body)
         } catch {
             return UploadResponse(status: nil, error: error.localizedDescription)
         }

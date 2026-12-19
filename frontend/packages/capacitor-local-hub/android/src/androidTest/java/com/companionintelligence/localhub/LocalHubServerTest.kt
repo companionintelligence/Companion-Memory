@@ -254,6 +254,10 @@ class LocalHubServerTest {
         assertEquals(OutboxStore.MAX_ITEMS, capacity.getInt("max"))
         assertEquals(1, capacity.getInt("used"))
         assertEquals(OutboxStore.MAX_ITEMS * 8 / 10, capacity.getInt("warnAt"))
+
+        val positionCapacity = listJson.getJSONObject("positionCapacity")
+        assertEquals(OutboxStore.MAX_POSITIONS, positionCapacity.getInt("max"))
+        assertEquals(0, positionCapacity.getInt("used"))
     }
 
     @Test
@@ -581,6 +585,29 @@ class LocalHubServerTest {
         // Draining one slot makes room again, and the replacement gets a fresh seq.
         assertEquals(204, delete(srv, token, "/api/outbox/${acceptedIds[0]}").code)
         assertEquals(201, post(srv, token, "/api/outbox", enqueueBody(idempotencyKey = "cap-after-drain")).code)
+    }
+
+    /** A long trip's fixes fill their own share only: a note still has room, and the other way round. */
+    @Test
+    fun locationFixesAndEverythingElse_fillSeparateCaps() {
+        val token = "position-cap-token"
+        val srv = startServer(token, maxItems = 1, maxPositions = 2)
+        fun enqueue(kind: String, key: String) =
+            post(srv, token, "/api/outbox", enqueueBody(kind = kind, idempotencyKey = key)).code
+
+        assertEquals(201, enqueue("positions", "p1"))
+        assertEquals(201, enqueue("positions", "p2"))
+        assertEquals(507, enqueue("positions", "p3"))
+        assertEquals(201, enqueue("note", "n1"))
+        assertEquals(507, enqueue("note", "n2"))
+
+        val firstPage = get(srv, token, "/api/outbox?limit=2").json().getJSONArray("items")
+        assertEquals(2, firstPage.length())
+        val after = firstPage.getJSONObject(1).getLong("seq")
+        val rest = get(srv, token, "/api/outbox?limit=2&after=$after").json()
+        assertEquals(1, rest.getJSONArray("items").length())
+        assertEquals("note", rest.getJSONArray("items").getJSONObject(0).getString("kind"))
+        assertEquals(2, rest.getJSONObject("counts").getJSONObject("pendingByKind").getInt("positions"))
     }
 
     // ------------------------------------------------------------------ outbox: auth
@@ -983,12 +1010,14 @@ class LocalHubServerTest {
          * The migration tests pass their own throwaway name.
          */
         legacyPlaintextDatabaseName: String? = null,
+        maxPositions: Int = OutboxStore.MAX_POSITIONS,
     ): LocalHubServer {
         val store = OutboxStore(
             context,
             TEST_DATABASE_NAME,
             maxItems,
             legacyPlaintextDatabaseName,
+            maxPositions = maxPositions,
         ).also { openedStores.add(it) }
         return LocalHubServer(token, store).also {
             startedServers.add(it)

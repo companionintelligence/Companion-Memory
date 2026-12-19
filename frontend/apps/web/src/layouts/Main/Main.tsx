@@ -11,6 +11,7 @@ import { DesktopUpdateReminder } from '@/components/DesktopUpdate/DesktopUpdateR
 import { GettingStartedBanner } from '@/components/GettingStarted/GettingStartedBanner';
 import { MemoryContractStrip } from '@/components/MemoryContractStrip/MemoryContractStrip';
 import { MemorySignInEndedBanner } from '@/components/MemorySignInEnded/MemorySignInEndedBanner';
+import { OutboxCapacityBanner } from '@/components/OutboxCapacity/OutboxCapacityBanner';
 import { useBackground } from '@/components/ThemePicker';
 import { UnsyncedImportsBanner } from '@/components/UnsyncedImports/UnsyncedImportsBanner';
 import { useCurrentUser } from '@/hooks';
@@ -53,6 +54,7 @@ export function Main() {
               page passes through this layout, which makes it the one place the
               page-load check reaches "across all pages". */}
           <MemorySignInEndedBanner />
+          <OutboxCapacityBanner />
           <DesktopAppClosedBanner />
           <GettingStartedBanner />
           <UnsyncedImportsBanner suppressed={gettingStartedActive} />
@@ -127,6 +129,7 @@ export function Main() {
           <MemoryContractStrip />
           {/* Same notices as the phone's, in the same slot: above the page, in flow. */}
           <MemorySignInEndedBanner />
+          <OutboxCapacityBanner />
           <DesktopAppClosedBanner />
           <GettingStartedBanner />
           <UnsyncedImportsBanner suppressed={gettingStartedActive} />

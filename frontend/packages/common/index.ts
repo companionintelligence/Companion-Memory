@@ -260,6 +260,7 @@ export {
   outboxOwnerStamp,
   recordOutboxAttempt,
   removeOutboxItem,
+  removeOutboxItems,
   retryOutboxItem,
 } from './src/utils/outbox';
 export type {
@@ -271,6 +272,7 @@ export type {
   OutboxFailureReason,
   OutboxItem,
   OutboxListing,
+  OutboxPage,
   OutboxResult,
   OutboxStatus,
   OutboxStatusFilter,

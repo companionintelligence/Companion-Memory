@@ -13,6 +13,9 @@ import {
   type OutboxItem,
 } from '@ci/common/src/utils/outbox';
 import {
+  DRAIN_PAGE_SIZE,
+  MAX_REFUSED_IN_A_ROW,
+  POSITION_BATCH_SIZE,
   clearOutboxAfterSignOut,
   countUnsentBeforeSignOut,
   drainOutboxBeforeSignOut,
@@ -121,7 +124,10 @@ function item(overrides: Partial<OutboxItem> & Pick<OutboxItem, 'id' | 'seq'>): 
  * behaviors the contract cares about: FIFO by `seq`, idempotent enqueue, MAX_ATTEMPTS
  * escalation to `needs_attention`, and rows only ever leaving on an explicit delete.
  */
-function fakeSidecar(seed: OutboxItem[] = [], options: { max?: number; reassign?: boolean } = {}) {
+function fakeSidecar(
+  seed: OutboxItem[] = [],
+  options: { max?: number; reassign?: boolean; paging?: boolean; batchDelete?: boolean } = {},
+) {
   const max = options.max ?? 5000;
   const store = new Map(seed.map((entry) => [entry.id, { ...entry }]));
   const byKey = new Map<string, string>();
@@ -139,18 +145,25 @@ function fakeSidecar(seed: OutboxItem[] = [], options: { max?: number; reassign?
     const verb = segments[3];
 
     if (call.method === 'GET' && !id) {
-      const status = new URLSearchParams(query ?? '').get('status');
+      const params = new URLSearchParams(query ?? '');
+      const status = params.get('status');
       const all = listOf('all');
+      const paging = options.paging !== false;
+      const after = paging ? Number(params.get('after') ?? 0) : 0;
+      const limit = paging ? Number(params.get('limit') ?? Infinity) : Infinity;
 
       return jsonResponse(200, {
         // List responses deliberately omit payloads, exactly as the sidecar does.
-        items: listOf(status).map((entry) => {
-          const summary = { ...entry };
+        items: listOf(status)
+          .filter((entry) => entry.seq > after)
+          .slice(0, limit)
+          .map((entry) => {
+            const summary = { ...entry };
 
-          delete summary.payload;
+            delete summary.payload;
 
-          return summary;
-        }),
+            return summary;
+          }),
         counts: {
           pending: all.filter((entry) => entry.status === 'pending').length,
           needsAttention: all.filter((entry) => entry.status === 'needs_attention').length,
@@ -226,6 +239,12 @@ function fakeSidecar(seed: OutboxItem[] = [], options: { max?: number; reassign?
       }
 
       return jsonResponse(200, { updated });
+    }
+
+    if (call.method === 'POST' && id === 'delete' && !verb && options.batchDelete !== false) {
+      const { ids } = call.body as { ids: string[] };
+
+      return jsonResponse(200, { deleted: ids.filter((each) => store.delete(each)).length });
     }
 
     const target = id ? store.get(id) : undefined;
@@ -663,6 +682,191 @@ describe('flushOutbox — draining', () => {
     expect(store.size).toBe(0);
   });
 
+  it.each([
+    ['reads a queue longer than one page', true, DRAIN_PAGE_SIZE + 1],
+    ['sends each row once from a phone app that predates paging', false, DRAIN_PAGE_SIZE],
+    ['and from one holding more than a page', false, DRAIN_PAGE_SIZE + 1],
+  ])('%s, past rows that stay queued', async (_name, paging, mine) => {
+    setNativeWindow();
+    // Another account's rows fill the front of the queue and never leave it.
+    const theirs = paging ? DRAIN_PAGE_SIZE : 0;
+    const seed = Array.from({ length: theirs + mine }, (_, index) =>
+      item({ id: `r${index}`, seq: index + 1, owner: index < theirs ? 'someone else' : null }),
+    );
+    const { handler, store } = fakeSidecar(seed, { paging });
+    const calls = installFetch(route(handler, applianceAccepts));
+
+    const summary = await flushOutbox();
+
+    expect(summary).toMatchObject({ succeeded: mine, skipped: theirs, failed: 0 });
+    expect(store.size).toBe(theirs);
+    expect(calls.filter((call) => call.url === '/api/position')).toHaveLength(mine);
+  });
+
+  describe('location fixes go out in batches', () => {
+    const fixes = (count: number) =>
+      Array.from({ length: count }, (_, n) =>
+        item({ id: `f${n}`, seq: n + 1, kind: 'positions', payload: { records: [{ n }] } }),
+      );
+    const sentBatches = (calls: RecordedCall[]) =>
+      calls
+        .filter((call) => call.url === '/api/v1/positions')
+        .map((call) => (call.body as { records: { n: number }[] }).records.map((record) => record.n));
+    /** Answers as the appliance does: 201, with what it refused listed by index. */
+    const refusing =
+      (refuse: (n: number) => boolean): Handler =>
+      (call) => {
+        const records = (call.body as { records?: { n: number }[] } | undefined)?.records ?? [];
+
+        return jsonResponse(201, {
+          ingested: 0,
+          duplicate: 0,
+          rejected: records.flatMap(({ n }, index) => (refuse(n) ? [{ index, reason: 'no' }] : [])),
+        });
+      };
+
+    it.each([true, false])('in order, and off the queue together (batch delete: %s)', async (batchDelete) => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(POSITION_BATCH_SIZE + 2), { batchDelete });
+      const calls = installFetch(
+        route(
+          handler,
+          refusing(() => false),
+        ),
+      );
+
+      const summary = await flushOutbox();
+
+      expect(summary).toMatchObject({ succeeded: POSITION_BATCH_SIZE + 2, failed: 0 });
+      expect(sentBatches(calls).map((batch) => batch.length)).toEqual([POSITION_BATCH_SIZE, 2]);
+      expect(sentBatches(calls).flat()).toEqual(fixes(POSITION_BATCH_SIZE + 2).map((_, n) => n));
+      expect(store.size).toBe(0);
+    });
+
+    it('keeps a fix refused inside a 201, alone or in a batch', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(4));
+      const calls = installFetch(
+        route(
+          handler,
+          refusing((n) => n === 2),
+        ),
+      );
+
+      expect(await flushOutbox()).toMatchObject({ succeeded: 3, failed: 1 });
+      expect(sentBatches(calls)).toEqual([[0, 1, 2, 3], [2]]);
+      expect([...store.values()]).toMatchObject([{ id: 'f2', status: 'pending', attempts: 1 }]);
+    });
+
+    it('parks only the invalid fix when it fails the whole batch', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(3));
+      installFetch(
+        route(handler, (call) =>
+          JSON.stringify(call.body ?? null).includes('"n":1')
+            ? jsonResponse(400, { message: 'Validation failed' })
+            : refusing(() => false)(call),
+        ),
+      );
+
+      expect(await flushOutbox()).toMatchObject({ succeeded: 2, failed: 1 });
+      expect([...store.values()]).toMatchObject([{ id: 'f1', status: 'needs_attention' }]);
+    });
+
+    it('leaves the rest for later when everything is refused', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(POSITION_BATCH_SIZE * 2));
+      const calls = installFetch(
+        route(
+          handler,
+          refusing(() => true),
+        ),
+      );
+
+      await flushOutbox();
+
+      expect(store.size).toBe(POSITION_BATCH_SIZE * 2);
+      expect(sentBatches(calls)).toHaveLength(1 + MAX_REFUSED_IN_A_ROW);
+      expect([...store.values()].filter((row) => row.attempts > 0)).toHaveLength(MAX_REFUSED_IN_A_ROW);
+    });
+
+    it('spends no attempts on an unreachable appliance, and does not try every batch against it', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(POSITION_BATCH_SIZE * 3));
+      const calls = installFetch(route(handler, () => jsonResponse(503, {})));
+
+      await flushOutbox();
+
+      expect(sentBatches(calls)).toHaveLength(1);
+      expect([...store.values()].every((row) => row.attempts === 0 && row.status === 'pending')).toBe(true);
+    });
+
+    it('sends no batch when the drain aborts while its fixes are read', async () => {
+      setNativeWindow();
+      const controller = new AbortController();
+      const { handler, store } = fakeSidecar(fixes(3));
+      const calls = installFetch(
+        route(
+          (call) => {
+            if (call.method === 'GET' && call.path === '/api/outbox/f2') {
+              controller.abort();
+            }
+
+            return handler(call);
+          },
+          refusing(() => false),
+        ),
+      );
+
+      expect(await flushOutbox({ signal: controller.signal })).toMatchObject({
+        aborted: true,
+        attempted: 0,
+        failed: 0,
+      });
+      expect(sentBatches(calls)).toHaveLength(0);
+      expect([...store.values()].every((row) => row.attempts === 0 && row.status === 'pending')).toBe(true);
+      expect(store.size).toBe(3);
+    });
+
+    it('stops the row-at-a-time retry of a refused batch when the drain aborts', async () => {
+      setNativeWindow();
+      const controller = new AbortController();
+      const { handler, store } = fakeSidecar(fixes(3));
+      let readsOfF1 = 0;
+      const calls = installFetch(
+        route(
+          (call) => {
+            // The batch reads f1 once; the second read is its own retry.
+            if (call.method === 'GET' && call.path === '/api/outbox/f1' && ++readsOfF1 === 2) {
+              controller.abort();
+            }
+
+            return handler(call);
+          },
+          refusing((n) => n >= 1),
+        ),
+      );
+
+      const summary = await flushOutbox({ signal: controller.signal });
+
+      expect(summary).toMatchObject({ aborted: true, succeeded: 1, failed: 0 });
+      // The batch, and no single-row retry after the abort.
+      expect(sentBatches(calls)).toEqual([[0, 1, 2]]);
+      expect(store.get('f1')).toMatchObject({ status: 'pending', attempts: 0 });
+      expect(store.get('f2')).toMatchObject({ status: 'pending', attempts: 0 });
+    });
+
+    it('keeps every fix when a refusal names none of them', async () => {
+      setNativeWindow();
+      const { handler, store } = fakeSidecar(fixes(2));
+      installFetch(route(handler, () => jsonResponse(201, { rejected: [{ index: 9, reason: 'unclear' }] })));
+
+      await flushOutbox();
+
+      expect(store.size).toBe(2);
+    });
+  });
+
   it('serializes: a second call joins the drain in flight instead of double-flushing', async () => {
     setNativeWindow();
     const { handler } = fakeSidecar([item({ id: 'a', seq: 1 }), item({ id: 'b', seq: 2 })]);
@@ -674,7 +878,7 @@ describe('flushOutbox — draining', () => {
     expect(first.attempted).toBe(2);
 
     // One drain means exactly one list request and one onward POST per item.
-    expect(calls.filter((call) => call.path === '/api/outbox?status=pending')).toHaveLength(1);
+    expect(calls.filter((call) => call.path.startsWith('/api/outbox?status=pending'))).toHaveLength(1);
     expect(calls.filter((call) => call.url === '/api/position')).toHaveLength(2);
   });
 
@@ -785,7 +989,7 @@ describe('flushOutbox — draining', () => {
     const first = await flushOutbox();
 
     expect(await joined!).toBe(first);
-    expect(calls.filter((call) => call.path === '/api/outbox?status=pending')).toHaveLength(1);
+    expect(calls.filter((call) => call.path.startsWith('/api/outbox?status=pending'))).toHaveLength(1);
   });
 
   it('reports unavailable on web without attempting anything', async () => {

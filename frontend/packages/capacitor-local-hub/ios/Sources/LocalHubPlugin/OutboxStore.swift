@@ -29,6 +29,10 @@ struct OutboxCounts {
     let pending: Int
     let needsAttention: Int
     let total: Int
+    /// Location fixes held, whatever their status; they have a cap of their own.
+    let positions: Int
+    /// The pending rows by `kind`, so a queue-depth read needs none of the rows themselves.
+    let pendingByKind: [String: Int]
 }
 
 /// Result of an enqueue attempt. `.duplicate` is what makes the enqueue endpoint idempotent:
@@ -37,7 +41,8 @@ struct OutboxCounts {
 enum EnqueueOutcome {
     case created(OutboxItem)
     case duplicate(OutboxItem)
-    /// The queue is at `maxItems`; the caller must surface this, never drop the capture.
+    /// The item's share of the queue is full (`maxPositions` for location fixes, `maxItems` for
+    /// everything else); the caller must surface this, never drop the capture silently.
     case atCapacity
 }
 
@@ -78,7 +83,8 @@ enum OutboxStoreError: LocalizedError {
 ///   rows, so after a successful flush drained the tail a new item could be handed a seq
 ///   *lower* than one already issued and silently jump the queue. Ordering never consults
 ///   the wall clock -- `capturedAt` is client time and can move backwards.
-/// - Capacity is a hard cap (`maxItems`) that rejects, never evicts.
+/// - Capacity is a hard cap that rejects, never evicts: `maxPositions` for location fixes, which
+///   a long trip records by the thousand, and `maxItems` shared by everything else.
 ///
 /// **Encrypted at rest with SQLCipher (AES-256).** The key is 32 bytes of `SecRandomCopyBytes`
 /// held in the Keychain with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, applied as a
@@ -104,10 +110,13 @@ enum OutboxStoreError: LocalizedError {
 final class OutboxStore {
     static let databaseFileName = "ci-local-hub-outbox.sqlite3"
 
-    /// Production hard cap. Enqueue answers HTTP 507 at this many rows -- it never evicts an
+    /// Production hard cap on everything but location fixes. Enqueue answers HTTP 507 at this many rows -- it never evicts an
     /// older capture to make room, because the older capture is also user data nobody agreed
     /// to lose.
     static let defaultMaxItems = 5000
+
+    /// Production hard cap on location fixes; `MAX_POSITIONS` on Android, which says why.
+    static let defaultMaxPositions = 100_000
 
     /// Failed attempts tolerated before an item stops retrying and becomes user-visible.
     static let maxAttempts = 5
@@ -116,9 +125,13 @@ final class OutboxStore {
     static let statusNeedsAttention = "needs_attention"
 
     let maxItems: Int
+    let maxPositions: Int
 
     /// 80% of `maxItems`; reported to callers so queue pressure is visible before the wall.
     var warnAt: Int { maxItems * 8 / 10 }
+
+    /// 80% of `maxPositions`.
+    var warnPositionsAt: Int { maxPositions * 8 / 10 }
 
     private let queue = DispatchQueue(label: "com.companionintelligence.localhub.outbox")
     private var database: OpaquePointer?
@@ -172,8 +185,13 @@ final class OutboxStore {
         return store
     }
 
-    init(databaseURL: URL, maxItems: Int = OutboxStore.defaultMaxItems) throws {
+    init(
+        databaseURL: URL,
+        maxItems: Int = OutboxStore.defaultMaxItems,
+        maxPositions: Int = OutboxStore.defaultMaxPositions
+    ) throws {
         self.maxItems = maxItems
+        self.maxPositions = maxPositions
 
         // Resolved before the file is opened, so a missing or unreadable key means no database
         // gets created at all -- there is no unencrypted fallback anywhere below this line.
@@ -277,6 +295,9 @@ final class OutboxStore {
         // The flusher's hot query is "oldest pending item(s) first"; this index serves both
         // that and the status-filtered list without a sort step.
         try execute("CREATE INDEX IF NOT EXISTS outbox_status_seq ON outbox (status, seq);")
+        // Covers the per-kind counts: every enqueue takes one, and without the index each would
+        // read and decrypt the whole table.
+        try execute("CREATE INDEX IF NOT EXISTS outbox_kind_status ON outbox (kind, status);")
         // A table created before `owner` existed keeps its rows and gains the column, NULL on
         // every existing row, which the flusher reads as "queued before stamping existed".
         if try !hasColumn("owner") {
@@ -299,7 +320,7 @@ final class OutboxStore {
     // MARK: - Public API
 
     /// Commits one item and returns it, or reports `.duplicate` for a replayed
-    /// `idempotencyKey` / `.atCapacity` when the queue is full.
+    /// `idempotencyKey` / `.atCapacity` when the kind's share is full.
     ///
     /// `capturedAt` is stored verbatim: it is the *client's* capture time and must never be
     /// replaced with server/device-receive time, or the timeline the user sees would shift
@@ -324,7 +345,10 @@ final class OutboxStore {
                     return .duplicate(existing)
                 }
 
-                if try count(status: nil) >= maxItems {
+                let isPosition = kind == PositionRecordJson.outboxKind
+                let positions = try countPositions()
+                let held = isPosition ? positions : try count(status: nil) - positions
+                if held >= (isPosition ? maxPositions : maxItems) {
                     return .atCapacity
                 }
 
@@ -363,13 +387,19 @@ final class OutboxStore {
     }
 
     /// Oldest-first (FIFO) list. A `status` of `nil` means every status. Payloads omitted.
-    func list(status: String?) throws -> [OutboxItem] {
+    /// `afterSeq` and `limit` page through it: pass the last `seq` seen to get the next page.
+    func list(status: String?, limit: Int?, afterSeq: Int64) throws -> [OutboxItem] {
         try queue.sync { () -> [OutboxItem] in
-            var sql = "SELECT \(Self.listColumns) FROM outbox"
+            // Both are integers, so they are safe to inline.
+            var sql = "SELECT \(Self.listColumns) FROM outbox WHERE seq > \(afterSeq)"
             if status != nil {
-                sql += " WHERE status = ?"
+                sql += " AND status = ?"
             }
-            sql += " ORDER BY seq ASC;"
+            sql += " ORDER BY seq ASC"
+            if let limit = limit {
+                sql += " LIMIT \(limit)"
+            }
+            sql += ";"
 
             let statement = try prepare(sql)
             defer { sqlite3_finalize(statement) }
@@ -389,6 +419,23 @@ final class OutboxStore {
     func item(id: String) throws -> OutboxItem? {
         try queue.sync { () -> OutboxItem? in
             try firstItem(where: "id = ?", argument: id, includePayload: true)
+        }
+    }
+
+    /// Removes these items in one commit: an uploaded batch. Returns how many were still there.
+    func deleteMany(ids: [String]) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        return try queue.sync { () -> Int in
+            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+            let statement = try prepare("DELETE FROM outbox WHERE id IN (\(placeholders));")
+            defer { sqlite3_finalize(statement) }
+            for (offset, id) in ids.enumerated() {
+                bindText(statement, Int32(offset + 1), id)
+            }
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw OutboxStoreError.sqlFailed(lastErrorMessage())
+            }
+            return Int(sqlite3_changes(database))
         }
     }
 
@@ -504,7 +551,13 @@ final class OutboxStore {
             let needsAttention = try count(status: Self.statusNeedsAttention)
             // Counted rather than summed so a row in some future status can't make total lie.
             let total = try count(status: nil)
-            return OutboxCounts(pending: pending, needsAttention: needsAttention, total: total)
+            return OutboxCounts(
+                pending: pending,
+                needsAttention: needsAttention,
+                total: total,
+                positions: try countPositions(),
+                pendingByKind: try countPendingByKind()
+            )
         }
     }
 
@@ -546,6 +599,32 @@ final class OutboxStore {
             throw OutboxStoreError.sqlFailed(lastErrorMessage())
         }
         return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    /// Location fixes held, whatever their status.
+    private func countPositions() throws -> Int {
+        let statement = try prepare("SELECT COUNT(*) FROM outbox WHERE kind = ?;")
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, PositionRecordJson.outboxKind)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw OutboxStoreError.sqlFailed(lastErrorMessage())
+        }
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    private func countPendingByKind() throws -> [String: Int] {
+        // The unary + keeps SQLite off the (status, seq) index, which would fetch every row for
+        // its kind; the (kind, status) one answers this without touching the table.
+        let statement = try prepare("SELECT kind, COUNT(*) FROM outbox WHERE +status = ? GROUP BY kind;")
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, Self.statusPending)
+        var counts: [String: Int] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let kind = text(statement, 0) {
+                counts[kind] = Int(sqlite3_column_int64(statement, 1))
+            }
+        }
+        return counts
     }
 
     private func firstItem(where clause: String, argument: String, includePayload: Bool) throws -> OutboxItem? {

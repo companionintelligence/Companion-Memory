@@ -14,6 +14,7 @@ import { setApiBaseUrl } from '@ci/common/src/utils/apiBase';
 // vitest hoists every `vi.mock` above the imports, so the mocks below are in
 // place before this module loads.
 import {
+  DRAIN_PROGRESS_INTERVAL_MS,
   OUTBOX_REDRAIN_INTERVAL_MS,
   OutboxQueueProvider,
   useOutboxQueue,
@@ -107,8 +108,8 @@ beforeEach(() => {
   setApiKey('device-key');
   setApiBaseUrl('http://appliance.test');
   h.items.clear();
-  h.items.set('a', { id: 'a', seq: 1, kind: 'positions', status: 'pending', attempts: 0, owner: null });
-  h.items.set('b', { id: 'b', seq: 2, kind: 'positions', status: 'pending', attempts: 0, owner: null });
+  h.items.set('a', { id: 'a', seq: 1, kind: 'event', status: 'pending', attempts: 0, owner: null });
+  h.items.set('b', { id: 'b', seq: 2, kind: 'event', status: 'pending', attempts: 0, owner: null });
   h.fetchJson.mockReset();
   h.recordOutboxAttempt.mockClear();
 });
@@ -125,7 +126,7 @@ describe('outbox re-drain tick', () => {
     // then accepts everything.
     let aRefusals = 2;
     h.fetchJson.mockImplementation(async (path: string, init?: { body?: string }) => {
-      if (path.includes('/positions') && init?.body != null) {
+      if (path.includes('/events') && init?.body != null) {
         // The item being sent is the one whose payload is on the wire; the mock sidecar
         // hands every item the same payload, so tell them apart by order: a goes first.
         if (aRefusals > 0 && h.items.has('a') && h.getOutboxItem.mock.lastCall?.[0] === 'a') {
@@ -166,6 +167,34 @@ describe('outbox re-drain tick', () => {
 
     expect(h.items.size).toBe(0);
     expect(screen.getByTestId('pending')).toHaveTextContent('0');
+  });
+
+  it('counts the queue down while a drain is still running', async () => {
+    h.items.set('c', { id: 'c', seq: 3, kind: 'event', status: 'pending', attempts: 0, owner: null });
+    // Each send takes a full progress interval, as a long queue over a slow tunnel does.
+    h.fetchJson.mockImplementation(async (path: string) => {
+      if (path.includes('/events')) {
+        await new Promise((resolve) => setTimeout(resolve, DRAIN_PROGRESS_INTERVAL_MS));
+      }
+
+      return {};
+    });
+
+    render(
+      <OutboxQueueProvider args={[]}>
+        <Pending />
+      </OutboxQueueProvider>,
+    );
+    await settle();
+    expect(screen.getByTestId('pending')).toHaveTextContent('3');
+
+    for (const left of ['2', '1', '0']) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(DRAIN_PROGRESS_INTERVAL_MS);
+      });
+      await settle();
+      expect(screen.getByTestId('pending')).toHaveTextContent(left);
+    }
   });
 
   it('does not tick once nothing is pending', async () => {

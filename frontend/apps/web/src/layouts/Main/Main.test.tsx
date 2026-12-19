@@ -40,6 +40,7 @@ vi.mock('@/components/GettingStarted/GettingStartedBanner', () => ({ GettingStar
 vi.mock('@/components/MemorySignInEnded/MemorySignInEndedBanner', () => ({
   MemorySignInEndedBanner: () => null,
 }));
+vi.mock('@/components/OutboxCapacity/OutboxCapacityBanner', () => ({ OutboxCapacityBanner: () => null }));
 vi.mock('@/components/AnimatedBackground', () => ({ AnimatedBackground: () => null }));
 vi.mock('@/components/AppErrorBoundary', () => ({
   AppErrorBoundary: ({ children }: { children: ReactNode }) => children,

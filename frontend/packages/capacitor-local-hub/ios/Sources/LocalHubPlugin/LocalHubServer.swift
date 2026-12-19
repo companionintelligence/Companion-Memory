@@ -53,9 +53,13 @@ final class LocalHubServer {
     private static let attemptSegment = "attempt"
     private static let retrySegment = "retry"
     private static let ownerSegment = "owner"
+    private static let deleteSegment = "delete"
+    private static let maxDeleteIds = 500
     /// More earlier stamps than one phone could plausibly have held is a malformed request.
     private static let maxReassignFrom = 64
     private static let statusQueryKey = "status"
+    private static let limitQueryKey = "limit"
+    private static let afterQueryKey = "after"
     private static let statusFilterAll = "all"
     private static let authHeaderName = "Authorization"
     private static let bearerPrefix = "Bearer "
@@ -336,6 +340,8 @@ final class LocalHubServer {
                 return Self.jsonResponse(["deleted": deleted], statusCode: 200)
             case ("POST", 1) where segments[0] == Self.ownerSegment:
                 return try handleReassignOwner(request, store: store)
+            case ("POST", 1) where segments[0] == Self.deleteSegment:
+                return try handleDeleteMany(request, store: store)
             case ("GET", 1):
                 return try handleGetOne(id: segments[0], store: store)
             case ("DELETE", 1):
@@ -418,7 +424,8 @@ final class LocalHubServer {
             return Self.jsonResponse(
                 [
                     "error": "outbox_full",
-                    "detail": "The outbox is at its \(store.maxItems)-item cap. "
+                    "detail": "The outbox is at its "
+                        + "\(kind == PositionRecordJson.outboxKind ? store.maxPositions : store.maxItems)-item cap. "
                         + "Nothing was dropped; flush or discard existing items before capturing more."
                 ],
                 statusCode: 507
@@ -441,10 +448,27 @@ final class LocalHubServer {
             )
         }
 
+        // Paging for the flusher: a trip can leave far more rows than one response should carry.
+        var limit: Int?
+        if let raw = request.query?[Self.limitQueryKey] {
+            guard let value = Int(raw), value > 0 else {
+                return Self.badRequest("\"limit\" must be a positive integer.")
+            }
+            limit = value
+        }
+        var after: Int64 = 0
+        if let raw = request.query?[Self.afterQueryKey] {
+            guard let value = Int64(raw), value >= 0 else {
+                return Self.badRequest("\"after\" must be a seq, zero or more.")
+            }
+            after = value
+        }
+
         // Oldest-first: the list doubles as the flusher's work queue, so its order IS the
         // replay order. Payloads are omitted here -- they can be large (media, long notes)
         // and a queue-depth poll should not have to stream all of them.
-        let items = try store.list(status: filter).map { Self.itemDictionary($0, includePayload: false) }
+        let items = try store.list(status: filter, limit: limit, afterSeq: after)
+            .map { Self.itemDictionary($0, includePayload: false) }
         let counts = try store.counts()
 
         return Self.jsonResponse(
@@ -453,12 +477,18 @@ final class LocalHubServer {
                 "counts": [
                     "pending": counts.pending,
                     "needsAttention": counts.needsAttention,
-                    "total": counts.total
-                ],
+                    "total": counts.total,
+                    "pendingByKind": counts.pendingByKind
+                ] as [String: Any],
                 "capacity": [
                     "max": store.maxItems,
-                    "used": counts.total,
+                    "used": counts.total - counts.positions,
                     "warnAt": store.warnAt
+                ],
+                "positionCapacity": [
+                    "max": store.maxPositions,
+                    "used": counts.positions,
+                    "warnAt": store.warnPositionsAt
                 ]
             ],
             statusCode: 200
@@ -496,6 +526,18 @@ final class LocalHubServer {
         }
         let updated = try store.reassignOwner(from: from, to: to)
         return Self.jsonResponse(["updated": updated], statusCode: 200)
+    }
+
+    /// `POST /api/outbox/delete` `{"ids": [...]}`: drop an uploaded batch in one commit.
+    private func handleDeleteMany(_ request: GCDWebServerRequest, store: OutboxStore) throws -> GCDWebServerResponse {
+        guard let raw = Self.jsonBody(request)?["ids"] as? [Any], !raw.isEmpty, raw.count <= Self.maxDeleteIds else {
+            return Self.badRequest("\"ids\" must be 1 to \(Self.maxDeleteIds) non-empty strings.")
+        }
+        let ids = raw.compactMap { Self.nonEmptyString($0) }
+        guard ids.count == raw.count else {
+            return Self.badRequest("\"ids\" must hold only non-empty strings.")
+        }
+        return Self.jsonResponse(["deleted": try store.deleteMany(ids: ids)], statusCode: 200)
     }
 
     private func handleAttempt(
