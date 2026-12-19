@@ -143,8 +143,8 @@ test('the jobs that only decide learn whether each secret is set, never its valu
 
   for (const [jobName, stepName] of [
     ['signing', 'Check the macOS and Windows signing secrets'],
-    ['update-manifest', 'Check the production signing key'],
-    ['update-manifest', 'Check the dev signing key'],
+    ['update-manifest', 'Check the production signing keys'],
+    ['update-manifest', 'Check the dev signing keys'],
     ['update-feed', 'Check the upload secrets'],
   ]) {
     for (const [key, value] of Object.entries(step(jobName ?? '', stepName ?? '').env ?? {})) {

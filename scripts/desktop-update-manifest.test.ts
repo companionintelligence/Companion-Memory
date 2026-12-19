@@ -1,9 +1,15 @@
 /**
  * Memory Desktop's update manifest: built from the release artifacts with the server images it
- * runs, signed by a key the app pins and uploaded as it was signed, under memory/ only. The app
+ * runs, signed by two keys the app pins (Ed25519 and SLH-DSA) and uploaded as it was signed, under
+ * memory/ only. The app
  * refuses anything else (frontend/apps/desktop/src-tauri/src/update_signature.rs), so a slip in any
  * of these leaves every desktop on its release. Copied from Companion Hub's
  * scripts/__tests__/desktop-update-manifest.test.ts and changed where Memory differs.
+ *
+ * Making an SLH-DSA signature needs Node 26 or newer, and this suite runs on Node 22 (ci.yml's
+ * test-root). The signer's tests that make one are in scripts/release/sign-desktop-manifest.test.mjs,
+ * which ci.yml's test-update-signing job runs on Node 26. Here, on older Node, a test checks that the
+ * signer refuses to run.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -19,14 +25,22 @@ import {
   serverImages,
   uniqueImages,
 } from './release/desktop-server-images.mjs';
-import { listedKeys, publicKeyHex, signManifest } from './release/sign-desktop-manifest.mjs';
+import {
+  ALGORITHMS,
+  canSignSlhDsa,
+  listedKeys,
+  publicKeyHex,
+  signManifest,
+} from './release/sign-desktop-manifest.mjs';
 
 const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const BUILD = path.join(repoRoot, 'scripts/release/build-desktop-manifest.mjs');
 const SIGN = path.join(repoRoot, 'scripts/release/sign-desktop-manifest.mjs');
 const UPLOAD = path.join(repoRoot, 'scripts/release/upload-desktop-r2.sh');
 const KEYS_FILE = path.join(repoRoot, 'frontend/apps/desktop/src-tauri/src/update_signature.rs');
-const PREFIX = 'companion-memory desktop update manifest v1\n';
+const VECTOR_MANIFEST = '{"version":"2026.11.26","platforms":{}}';
+const slhDsa = canSignSlhDsa();
+
 const BASE = 'https://dl-dev.ci.computer/memory';
 
 /** An Ed25519 key from a 32-byte seed, as the Rust tests make theirs. */
@@ -37,25 +51,6 @@ function seededKey(seedByte: number) {
   ]);
 
   return crypto.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
-}
-
-function pem(key: crypto.KeyObject) {
-  return key.export({ format: 'pem', type: 'pkcs8' }).toString();
-}
-
-function verify(manifest: Buffer, signatureHex: string, publicHex: string, prefix = PREFIX) {
-  const publicKey = crypto.createPublicKey({
-    key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(publicHex, 'hex')]),
-    format: 'der',
-    type: 'spki',
-  });
-
-  return crypto.verify(
-    null,
-    Buffer.concat([Buffer.from(prefix), manifest]),
-    publicKey,
-    Buffer.from(signatureHex, 'hex'),
-  );
 }
 
 const SERVER = {
@@ -123,20 +118,30 @@ function buildOk(baseUrl = BASE, version = '2026.11.26') {
   return manifest;
 }
 
-/** update_signature.rs with `key` as the only production key. */
-function keysFileListing(publicHex: string) {
+/** update_signature.rs with `ed25519` and `slhDsaKey` as the only production keys. */
+function keysFileListing(ed25519: string, slhDsaKey: string) {
   const file = path.join(dir, 'update_signature.rs');
   fs.writeFileSync(
     file,
-    `pub(crate) const PRODUCTION_UPDATE_KEYS: &[&str] = &[\n    "${publicHex}",\n];\npub(crate) const DEV_UPDATE_KEYS: &[&str] = &[];\n`,
+    `pub(crate) const PRODUCTION_UPDATE_KEYS: &[&str] = &[\n    "${ed25519}",\n];\npub(crate) const DEV_UPDATE_KEYS: &[&str] = &[];\n` +
+      `pub(crate) const PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] = &["${slhDsaKey}"];\npub(crate) const DEV_UPDATE_KEYS_SLH_DSA: &[&str] = &[];\n`,
   );
 
   return file;
 }
 
-function sign(manifest: string, environment: string, keysFile: string, key: string | undefined) {
-  return spawnSync('node', [SIGN, manifest, environment, keysFile], {
-    env: { ...process.env, MEMORY_DESKTOP_UPDATE_SIGNING_KEY: key ?? '' },
+function sign(
+  manifest: string,
+  environment: string,
+  keysFile: string,
+  keys: { ed25519?: string; slhDsa?: string },
+) {
+  return spawnSync(process.execPath, [SIGN, manifest, environment, keysFile], {
+    env: {
+      ...process.env,
+      MEMORY_DESKTOP_UPDATE_SIGNING_KEY: keys.ed25519 ?? '',
+      MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: keys.slhDsa ?? '',
+    },
     encoding: 'utf8',
   });
 }
@@ -319,101 +324,53 @@ describe('desktop-server-images.mjs', () => {
   });
 });
 
-describe('sign-desktop-manifest.mjs', () => {
-  test('signs with a key update_signature.rs lists, as the app verifies it', () => {
-    writeFullRelease();
-    const manifest = buildOk();
-    const key = seededKey(1);
-    const publicHex = publicKeyHex(key);
-
-    const result = sign(manifest, 'production', keysFileListing(publicHex), pem(key));
-
-    assert.equal(result.status, 0, result.stderr);
-    const signature = fs.readFileSync(`${manifest}.sig`, 'utf8');
-    assert.match(signature, /^[0-9a-f]{128}\n$/);
-    assert.equal(verify(fs.readFileSync(manifest), signature.trim(), publicHex), true);
-    // Never a Companion Hub signature.
-    assert.equal(
-      verify(
-        fs.readFileSync(manifest),
-        signature.trim(),
-        publicHex,
-        'companion-hub desktop update manifest v1\n',
-      ),
-      false,
-    );
-  });
-
-  test("refuses a key the environment's list lacks, so a release never ships a manifest its own app refuses", () => {
-    writeFullRelease();
-    const manifest = buildOk();
-    const listed = seededKey(1);
-    const keysFile = keysFileListing(publicKeyHex(listed));
-
-    for (const [environment, key] of [
-      ['production', seededKey(2)],
-      ['dev', listed],
-    ] as const) {
-      const result = sign(manifest, environment, keysFile, pem(key));
+describe('sign-desktop-manifest.mjs on this Node', () => {
+  if (!slhDsa) {
+    test('refuses to sign on a Node that cannot make SLH-DSA signatures', () => {
+      writeFullRelease();
+      const result = sign(buildOk(), 'production', keysFileListing('a'.repeat(64), 'b'.repeat(64)), {});
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /is not in/);
-    }
+      assert.match(result.stderr, /Sign with Node 26 or newer/);
+    });
+  }
+});
 
-    assert.equal(fs.existsSync(`${manifest}.sig`), false);
-  });
-
-  test('refuses to run without a key, or with a key that is not Ed25519, naming the secret', () => {
-    writeFullRelease();
-    const manifest = buildOk();
-    const keysFile = keysFileListing(publicKeyHex(seededKey(1)));
-
-    assert.match(
-      sign(manifest, 'production', keysFile, undefined).stderr,
-      /MEMORY_DESKTOP_UPDATE_SIGNING_KEY secret is not set/,
-    );
-    assert.match(
-      sign(manifest, 'dev', keysFile, undefined).stderr,
-      /MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV secret is not set/,
-    );
-    const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    const ec = sign(
-      manifest,
-      'production',
-      keysFile,
-      privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
-    );
-    assert.equal(ec.status, 1);
-    assert.match(ec.stderr, /must be Ed25519/);
-  });
-
-  test('makes the signature the Rust tests check (update_signature.rs, matches_the_release_workflow_signer)', () => {
+describe('sign-desktop-manifest.mjs key lists and the Ed25519 vector', () => {
+  test('makes the Ed25519 signature the Rust tests check (update_signature.rs, matches_the_release_workflow_signer)', () => {
     const key = seededKey(7);
     assert.equal(publicKeyHex(key), 'ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c');
     assert.equal(
-      signManifest(Buffer.from('{"version":"2026.11.26","platforms":{}}'), key),
+      signManifest(Buffer.from(VECTOR_MANIFEST), key),
       '7da47b88e043aa48f1022245b8cda70123ea2f81c487a16bd6adf160cf228dd47edd52e5b0604e0e7cebe154c8ef99cc0c6127af20dfb0ae52f6ada47d636802',
     );
   });
 
-  test('reads both key lists from the real update_signature.rs and they differ', () => {
+  test('reads all four key lists from the real update_signature.rs, one key in each, and production and dev differ', () => {
     const source = fs.readFileSync(KEYS_FILE, 'utf8');
-    const production = listedKeys(source, 'PRODUCTION_UPDATE_KEYS');
-    const dev = listedKeys(source, 'DEV_UPDATE_KEYS');
-    assert.equal(production.length, 1);
-    assert.equal(dev.length, 1);
-    assert.notDeepEqual(production, dev);
+    for (const { lists } of ALGORITHMS) {
+      const production = listedKeys(source, lists.production);
+      const dev = listedKeys(source, lists.dev);
+      assert.equal(production.length, 1, lists.production);
+      assert.equal(dev.length, 1, lists.dev);
+      assert.notDeepEqual(production, dev);
+    }
+
     assert.match(
       source,
       /SIGNED_MESSAGE_PREFIX: &\[u8\] = b"companion-memory desktop update manifest v1\\n";/,
     );
+    assert.match(source, /b"companion-memory desktop update manifest slh-dsa-sha2-128s v1\\n";/);
   });
 
-  test('reads a list rustfmt has wrapped onto several lines, or with several keys', () => {
+  test('reads a list rustfmt has wrapped onto several lines, or with several keys, and not a longer name', () => {
     const [a, b] = ['a'.repeat(64), 'B'.repeat(64)];
     const wrapped = `pub(crate) const PRODUCTION_UPDATE_KEYS: &[&str] =\n    &["${a}"];\n`;
     assert.deepEqual(listedKeys(wrapped, 'PRODUCTION_UPDATE_KEYS'), [a]);
     const several = `pub(crate) const DEV_UPDATE_KEYS: &[&str] = &[\n    "${a}",\n    "${b}",\n];\n`;
     assert.deepEqual(listedKeys(several, 'DEV_UPDATE_KEYS'), [a, b.toLowerCase()]);
+    // PRODUCTION_UPDATE_KEYS must not read the SLH-DSA list that starts with the same name.
+    const onlySlhDsa = `pub(crate) const PRODUCTION_UPDATE_KEYS_SLH_DSA: &[&str] = &["${a}"];\n`;
+    assert.throws(() => listedKeys(onlySlhDsa, 'PRODUCTION_UPDATE_KEYS'), /not found/);
   });
 });
 
@@ -502,11 +459,12 @@ echo '{}'
     writeFullRelease();
     const manifest = buildOk(baseUrl);
     fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
 
     return manifest;
   }
 
-  test('writes under memory/ only: installers, then the signature, the manifest and latest.json last', () => {
+  test('writes under memory/ only: installers, then the signatures, the manifest and latest.json last', () => {
     signedRelease();
 
     const { result, paths } = upload();
@@ -526,10 +484,11 @@ echo '{}'
       paths.includes('dl-dev/memory/v2026.11.26/windows/x64/Companion.Memory_2026.11.26_x64-setup.exe'),
     );
     const signatureAt = paths.indexOf('dl-dev/memory/v2026.11.26/manifest.json.sig');
+    const slhDsaAt = paths.indexOf('dl-dev/memory/v2026.11.26/manifest.json.slh-dsa.sig');
     const manifestAt = paths.indexOf('dl-dev/memory/v2026.11.26/manifest.json');
-    assert.ok(signatureAt > -1 && manifestAt > signatureAt);
+    assert.ok(signatureAt > -1 && slhDsaAt > -1 && manifestAt > Math.max(signatureAt, slhDsaAt));
     // Every installer before the manifest.
-    assert.equal(signatureAt, paths.length - 3);
+    assert.equal(signatureAt, paths.length - 4);
     assert.equal(paths.at(-1), 'dl-dev/memory/latest.json');
   });
 
@@ -543,6 +502,12 @@ echo '{}'
     assert.deepEqual(unsigned.paths, []);
 
     fs.writeFileSync(path.join(dir, 'manifest.json.sig'), `${'ab'.repeat(64)}\n`);
+    const ed25519Only = upload();
+    assert.equal(ed25519Only.result.status, 1);
+    assert.match(ed25519Only.result.stdout + ed25519Only.result.stderr, /need both signatures/);
+    assert.deepEqual(ed25519Only.paths, []);
+
+    fs.writeFileSync(path.join(dir, 'manifest.json.slh-dsa.sig'), `${'ab'.repeat(7856)}\n`);
     writeArtifact('release-linux/deb/Companion Memory_2026.11.26_amd64.deb', 'different bytes');
     const mismatched = upload();
     assert.equal(mismatched.result.status, 1);
@@ -580,6 +545,7 @@ echo '{}'
     writeArtifact('release-linux/deb/Companion Memory_2026.11.26_amd64.deb', 'deb bytes');
     const manifest = buildOk('https://dl.ci.computer/memory');
     fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
 
     const linuxOnly = upload({ R2_BUCKET: 'dl-prod', DOWNLOAD_BASE_URL: 'https://dl.ci.computer/memory' });
     assert.equal(linuxOnly.result.status, 0, linuxOnly.result.stderr);
@@ -589,7 +555,9 @@ echo '{}'
     // The dev feed moves with whatever the run built.
     fs.rmSync(path.join(dir, 'artifacts'), { recursive: true });
     writeArtifact('release-linux/deb/Companion Memory_2026.11.26_amd64.deb', 'deb bytes');
-    fs.writeFileSync(`${buildOk()}.sig`, `${'ab'.repeat(64)}\n`);
+    const devManifest = buildOk();
+    fs.writeFileSync(`${devManifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${devManifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
     assert.equal(upload().paths.at(-1), 'dl-dev/memory/latest.json');
   });
 
@@ -606,7 +574,9 @@ echo '{}'
 
   test('moves the feed to a re-cut of the live version', () => {
     writeFullRelease();
-    fs.writeFileSync(`${buildOk(BASE, '2026.11.26.1')}.sig`, `${'ab'.repeat(64)}\n`);
+    const manifest = buildOk(BASE, '2026.11.26.1');
+    fs.writeFileSync(`${manifest}.sig`, `${'ab'.repeat(64)}\n`);
+    fs.writeFileSync(`${manifest}.slh-dsa.sig`, `${'ab'.repeat(7856)}\n`);
 
     const { result, paths } = upload({ RELEASE_VERSION: '2026.11.26.1' }, { liveVersion: '2026.11.26' });
 

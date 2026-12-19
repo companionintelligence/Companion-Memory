@@ -540,6 +540,34 @@ jobs:
             exit 1
           fi
 
+  # Memory Desktop's update manifest is signed with SLH-DSA as well as Ed25519, and Node 22 cannot
+  # make SLH-DSA signatures, so the signer's tests that make one are in a file of their own, run
+  # here on Node 26, the version desktop-release.yml's update-manifest job signs with. It is plain
+  # JavaScript using Node's built-ins only, run without Yarn: under Yarn PnP and tsx, Node 26 fails
+  # every test file on a PnP error. CI_REQUIRE_SLH_DSA fails it if this Node cannot sign, and a
+  # skip fails the step as it does above.
+  test-update-signing:
+    name: Run update signing tests (Node 26)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: node:26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Run the update signing tests
+        timeout-minutes: 5
+        shell: bash
+        env:
+          CI_REQUIRE_SLH_DSA: '1'
+        run: |
+          node --test --test-reporter=tap scripts/release/sign-desktop-manifest.test.mjs | tee "$RUNNER_TEMP/update-signing.tap"
+          if ! grep -qx '# skipped 0' "$RUNNER_TEMP/update-signing.tap"; then
+            echo "::error::Update signing tests skipped, or the output had no '# skipped 0' line."
+            exit 1
+          fi
+
   typecheck:
     name: Type check ${{ matrix.name }}
     needs: install

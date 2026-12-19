@@ -78,8 +78,11 @@
 # Companion-Hub's are, so a run only ever reaches its own feed's key and bucket. When one is
 # missing, the `update-manifest` / `update-feed` jobs skip with a warning and the GitHub Release
 # goes out as before:
-#   production-update-signing  MEMORY_DESKTOP_UPDATE_SIGNING_KEY      Ed25519 private key (PKCS#8 PEM)
-#   dev-update-signing         MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV  the same for update_feed=dev
+#   production-update-signing  MEMORY_DESKTOP_UPDATE_SIGNING_KEY              Ed25519 private key (PKCS#8 PEM)
+#                              MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA      SLH-DSA-SHA2-128s private key (PKCS#8 PEM)
+#   dev-update-signing         MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV          the Ed25519 one for update_feed=dev
+#                              MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV  the SLH-DSA one for update_feed=dev
+#   The app needs a manifest signed with both (Companion Hub's docs/adr/003-post-quantum-update-signing.md).
 #   production                 CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-prod only
 #   dev                        CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-dev only
 #
@@ -446,6 +449,27 @@ jobs:
           case "$feed" in production|dev) ;; *) echo "::error::update_feed must be production or dev, not $feed"; exit 1 ;; esac
           echo "update_feed=$feed" >> "$GITHUB_OUTPUT"
           echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # The app installs updates only from a manifest signed by keys it pins (update_signature.rs),
+      # one of each kind. A build with an empty list for its feed could never update again, so fail
+      # here, before the platform builds.
+      - name: Require update signing keys in the app
+        env:
+          FEED: ${{ steps.stamp.outputs.update_feed }}
+        run: |
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            import { listedKeys } from './scripts/release/sign-desktop-manifest.mjs';
+            const lists = process.argv[1] === 'production'
+              ? ['PRODUCTION_UPDATE_KEYS', 'PRODUCTION_UPDATE_KEYS_SLH_DSA']
+              : ['DEV_UPDATE_KEYS', 'DEV_UPDATE_KEYS_SLH_DSA'];
+            const source = fs.readFileSync('frontend/apps/desktop/src-tauri/src/update_signature.rs', 'utf8');
+            const empty = lists.filter((list) => listedKeys(source, list).length === 0);
+            if (empty.length > 0) {
+              console.error('::error::' + empty.join(' and ') + ' in update_signature.rs ' + (empty.length > 1 ? 'are' : 'is') + ' empty: this build would refuse every update. See frontend/apps/desktop/SELF-UPDATE.md.');
+              process.exit(1);
+            }
+          " "$FEED"
 
       # THE SERVER IMAGE TAG IS RESOLVED HERE, ONCE, AND ONLY HERE.
       #
@@ -1388,20 +1412,29 @@ jobs:
       macos_artifact: ${{ needs.macos.outputs.release_artifact }}
       windows_artifact: ${{ needs.windows-sign.outputs.release_artifact }}
     steps:
-      # One step per feed, so a run only ever asks about its own feed's key. Neither receives it.
-      - name: Check the production signing key
+      # One step per feed, so a run only ever asks about its own feed's keys. Neither receives them.
+      # The feed needs both: the app refuses a manifest with one signature.
+      - name: Check the production signing keys
         if: needs.version.outputs.update_feed == 'production'
         id: production_key
         env:
           HAS_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY != '' }}
-        run: echo "ready=${HAS_KEY}" >> "$GITHUB_OUTPUT"
+          HAS_SLH_DSA_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA != '' }}
+        run: |
+          ready=false
+          if [ "${HAS_KEY}" = "true" ] && [ "${HAS_SLH_DSA_KEY}" = "true" ]; then ready=true; fi
+          echo "ready=${ready}" >> "$GITHUB_OUTPUT"
 
-      - name: Check the dev signing key
+      - name: Check the dev signing keys
         if: needs.version.outputs.update_feed == 'dev'
         id: dev_key
         env:
           HAS_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV != '' }}
-        run: echo "ready=${HAS_KEY}" >> "$GITHUB_OUTPUT"
+          HAS_SLH_DSA_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV != '' }}
+        run: |
+          ready=false
+          if [ "${HAS_KEY}" = "true" ] && [ "${HAS_SLH_DSA_KEY}" = "true" ]; then ready=true; fi
+          echo "ready=${ready}" >> "$GITHUB_OUTPUT"
 
       - name: Decide
         id: key
@@ -1414,14 +1447,14 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          secret=MEMORY_DESKTOP_UPDATE_SIGNING_KEY
-          if [ "${FEED}" = "dev" ]; then secret=MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV; fi
+          secret="MEMORY_DESKTOP_UPDATE_SIGNING_KEY and MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA"
+          if [ "${FEED}" = "dev" ]; then secret="MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV and MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV"; fi
           echo "ready=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::${secret} is not set on the ${FEED}-update-signing Environment, so this release is not on the ${FEED} update feed. Installed Memory Desktops won't offer it; the GitHub Release is unaffected. See frontend/apps/desktop/SELF-UPDATE.md."
+          echo "::warning::${secret} are not both set on the ${FEED}-update-signing Environment, so this release is not on the ${FEED} update feed. Installed Memory Desktops won't offer it; the GitHub Release is unaffected. See frontend/apps/desktop/SELF-UPDATE.md."
           {
             echo "## Update feed skipped"
             echo
-            echo "\`${secret}\` is not set on the \`${FEED}-update-signing\` Environment, so Memory Desktop ${VERSION} is not on the ${FEED} update feed."
+            echo "${secret} are not both set on the \`${FEED}-update-signing\` Environment, so Memory Desktop ${VERSION} is not on the ${FEED} update feed."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Tags: sync-compose-resources.cjs takes the compose files from the
@@ -1437,7 +1470,8 @@ jobs:
         if: steps.key.outputs.ready == 'true'
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          # The first Node that makes SLH-DSA signatures (sign-desktop-manifest.mjs).
+          node-version: '26'
 
       # The same compose files and tag the installers bundle, so the image list
       # is what the new version's `docker compose up` pulls. The empty-string
@@ -1498,12 +1532,14 @@ jobs:
         if: steps.key.outputs.ready == 'true' && needs.version.outputs.update_feed == 'production'
         env:
           MEMORY_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY }}
+          MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA }}
         run: node scripts/release/sign-desktop-manifest.mjs update-manifest/manifest.json production
 
       - name: Sign the manifest (dev)
         if: steps.key.outputs.ready == 'true' && needs.version.outputs.update_feed == 'dev'
         env:
           MEMORY_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV }}
+          MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV }}
         run: node scripts/release/sign-desktop-manifest.mjs update-manifest/manifest.json dev
 
       - name: Keep the signed manifest for the upload
