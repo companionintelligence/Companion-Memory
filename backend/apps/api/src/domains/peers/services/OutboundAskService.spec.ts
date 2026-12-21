@@ -52,9 +52,8 @@ function makeService(
     peerClient?: PeerAskClient;
     /** The caller's `UserEntity.role`; `admin` is the account that claimed the box. */
     role?: string;
-    /** This box's signer, for the token-less path; absent means no signing key. */
-    signatureService?: unknown;
-    /** Per-person keys (`PeerIdentityService`); absent means the box-key rule applies. */
+    /** The signature service; the outbound path no longer reads it (the box key does not sign asks). */
+    /** Per-person key sets (`PeerIdentityService`); absent means a token is required. */
     identityService?: unknown;
     /** The caller's `UserEntity.name`. */
     name?: string;
@@ -138,7 +137,6 @@ function makeService(
     repositoryWithManager as never,
     logger as never,
     userService as never,
-    overrides.signatureService as never,
     overrides.identityService as never,
   );
 
@@ -219,44 +217,30 @@ describe('OutboundAskService.send', () => {
   });
 
   /**
-   * ═══ TWO ACCOUNTS ON ONE BOX ═══
+   * ═══ NO TOKEN NEEDS A KEY SET ═══
    *
-   * Without a Portal token the ask is authenticated by the box's signing key
-   * alone and carries the box's `peers.handle`, so the peer reads it as the
-   * box's own identity. Only the administrator may send that; every other
-   * account on the box asks with its own Portal token.
+   * Without a Portal token the ask is authenticated by the sender's own key set
+   * (`PeerIdentityService`). The box key no longer signs asks (ADR 005), so a
+   * service built without per-person keys refuses a token-less ask from every
+   * account, the administrator's included, before anything is recorded.
    */
-  it('refuses a token-less ask from an account other than the box administrator, before anything is recorded', async () => {
-    const { service, askService, correlationService, client, userService } = makeService({
-      role: 'user',
-      signatureService: { hasSigningKey: true },
-    });
+  it.each(['admin', 'user'])(
+    'refuses a token-less ask from %s when there is no per-person key set, before anything is recorded',
+    async (role) => {
+      const { service, askService, correlationService, client } = makeService({ role });
 
-    const attempt = service.send(CTX as never, DTO, '');
+      const attempt = service.send(CTX as never, DTO, '');
 
-    await expect(attempt).rejects.toBeInstanceOf(BadRequestException);
-    await expect(attempt).rejects.toThrow(/peer access token is required/);
-    expect(userService.findById).toHaveBeenCalledWith(CTX, CTX.userId);
-    expect(askService.create).not.toHaveBeenCalled();
-    expect(correlationService.record).not.toHaveBeenCalled();
-    expect(client.send).not.toHaveBeenCalled();
-  });
-
-  it('lets the box administrator send a token-less ask, signed with the box key', async () => {
-    const { service, client } = makeService({ role: 'admin', signatureService: { hasSigningKey: true } });
-
-    await service.send(CTX as never, DTO, '');
-
-    expect(client.send).toHaveBeenCalledWith(
-      link(),
-      expect.objectContaining({ prompt: DTO.prompt }),
-      '',
-      undefined,
-    );
-  });
+      await expect(attempt).rejects.toBeInstanceOf(BadRequestException);
+      await expect(attempt).rejects.toThrow(/peer access token is required/);
+      expect(askService.create).not.toHaveBeenCalled();
+      expect(correlationService.record).not.toHaveBeenCalled();
+      expect(client.send).not.toHaveBeenCalled();
+    },
+  );
 
   it('still sends an ask that carries the account’s own Portal token', async () => {
-    const { service, client } = makeService({ role: 'user', signatureService: { hasSigningKey: true } });
+    const { service, client } = makeService({ role: 'user' });
 
     await service.send(CTX as never, DTO, 'portal-token');
 
@@ -268,49 +252,61 @@ describe('OutboundAskService.send', () => {
    * `keri` in any case, as no token (`PeerAskController.authenticate`), so a
    * token it reads that way is a token-less ask and is held to the same rule.
    */
-  it.each(['keri', 'KERI', ' keri ', 'keri x', 'Keri\t x'])(
-    'treats %j as no token: refused for an account other than the administrator, before anything is recorded',
+  it.each(['keri', 'KERI', ' keri ', 'keri x', 'Keri\t x', 'KERI anything'])(
+    'treats %j as no token: refused without a per-person key set, before anything is recorded',
     async (token) => {
-      const { service, askService, correlationService, client, userService } = makeService({
-        role: 'user',
-        signatureService: { hasSigningKey: true },
-      });
+      const { service, askService, correlationService, client } = makeService({ role: 'admin' });
 
       const attempt = service.send(CTX as never, DTO, token);
 
       await expect(attempt).rejects.toBeInstanceOf(BadRequestException);
       await expect(attempt).rejects.toThrow(/peer access token is required/);
-      expect(userService.findById).toHaveBeenCalledWith(CTX, CTX.userId);
       expect(askService.create).not.toHaveBeenCalled();
       expect(correlationService.record).not.toHaveBeenCalled();
       expect(client.send).not.toHaveBeenCalled();
     },
   );
 
-  it('sends a token the peer reads as none as no token, when the administrator sends it', async () => {
-    const { service, client } = makeService({ role: 'admin', signatureService: { hasSigningKey: true } });
-
-    await service.send(CTX as never, DTO, 'KERI anything');
-
-    expect(client.send).toHaveBeenCalledWith(link(), expect.anything(), '', undefined);
-  });
-
-  it('refuses a token the peer reads as none on a box with no signing key', async () => {
-    const { service, askService, client } = makeService({ role: 'admin' });
-
-    await expect(service.send(CTX as never, DTO, 'keri')).rejects.toThrow(
-      /peer access token or signing key is required/,
-    );
-    expect(askService.create).not.toHaveBeenCalled();
-    expect(client.send).not.toHaveBeenCalled();
-  });
-
   it('still passes on a token that merely begins with the letters keri, which the peer reads as a token', async () => {
-    const { service, client } = makeService({ role: 'user', signatureService: { hasSigningKey: true } });
+    const { service, client } = makeService({ role: 'user' });
 
     await service.send(CTX as never, DTO, 'keri.token');
 
     expect(client.send).toHaveBeenCalledWith(link(), expect.anything(), 'keri.token', undefined);
+  });
+
+  /**
+   * ═══ LINKS FROM BEFORE KEY SETS SEND NOTHING (ADR 005) ═══
+   *
+   * The peer refuses every request over a link that pins an Ed25519 key alone,
+   * so this box refuses to send one, saying to link again, before recording it.
+   */
+  it.each([
+    [
+      'a did:key link',
+      { peerIssuer: 'did:key', peerSubject: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK' },
+    ],
+    ['a did:keri link', { peerIssuer: 'did:keri', peerSubject: 'did:keri:Dabc' }],
+    [
+      'a Portal link recording an Ed25519 key',
+      {
+        peerIssuer: 'https://hub.ci.computer',
+        peerSubject: 'sub-1',
+        peerKeyJwk: { kty: 'OKP', crv: 'Ed25519', x: 'x' },
+      },
+    ],
+  ])('refuses to send over %s, naming re-linking, before anything is recorded', async (_label, binding) => {
+    const { service, askService, correlationService, client } = makeService({
+      link: link(binding as never),
+    });
+
+    const attempt = service.send(CTX as never, DTO, 'portal-token');
+
+    await expect(attempt).rejects.toBeInstanceOf(BadRequestException);
+    await expect(attempt).rejects.toThrow(/Link with them again using a new invite code/);
+    expect(askService.create).not.toHaveBeenCalled();
+    expect(correlationService.record).not.toHaveBeenCalled();
+    expect(client.send).not.toHaveBeenCalled();
   });
 
   it('audits an answered reply without claiming WE disclosed anything', async () => {
@@ -473,56 +469,43 @@ describe('OutboundAskService.pollForAnswer', () => {
     expect(result.response.status).toBe('delivered');
   });
 
-  it('lets only the box administrator collect without a Portal token', async () => {
-    const member = makeService({ role: 'user', signatureService: { hasSigningKey: true } });
-
-    await expect(member.service.pollForAnswer(CTX as never, 'ask-1', '')).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
-    expect(member.client.poll).not.toHaveBeenCalled();
-
-    const owner = makeService({ role: 'admin', signatureService: { hasSigningKey: true } });
-
-    await owner.service.pollForAnswer(CTX as never, 'ask-1', '');
-
-    expect(owner.client.poll).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'link-1' }),
-      'corr-1',
-      '',
-      undefined,
-    );
-  });
-
-  it.each(['keri', 'KERI', 'keri x'])(
-    'treats %j as no token when collecting, as the send does',
+  it.each(['', 'keri', 'KERI', 'keri x'])(
+    'needs a token to collect with %j when there is no per-person key set, the administrator too',
     async (token) => {
-      const member = makeService({ role: 'user', signatureService: { hasSigningKey: true } });
+      for (const role of ['user', 'admin']) {
+        const { service, client } = makeService({ role });
 
-      await expect(member.service.pollForAnswer(CTX as never, 'ask-1', token)).rejects.toThrow(
-        /peer access token is required/,
-      );
-      expect(member.client.poll).not.toHaveBeenCalled();
-
-      const owner = makeService({ role: 'admin', signatureService: { hasSigningKey: true } });
-
-      await owner.service.pollForAnswer(CTX as never, 'ask-1', token);
-
-      expect(owner.client.poll).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'link-1' }),
-        'corr-1',
-        '',
-        undefined,
-      );
+        await expect(service.pollForAnswer(CTX as never, 'ask-1', token)).rejects.toThrow(
+          /peer access token is required/,
+        );
+        expect(client.poll).not.toHaveBeenCalled();
+      }
     },
   );
+
+  it('collects nothing over a link that pins an Ed25519 key alone', async () => {
+    const { service, client } = makeService({
+      link: link({
+        peerIssuer: 'did:key',
+        peerSubject: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
+      } as never),
+    });
+
+    const result = await service.pollForAnswer(CTX as never, 'ask-1', 'token');
+
+    expect(client.poll).not.toHaveBeenCalled();
+    expect(result.response.status).toBe('delivered');
+  });
 });
 
 describe('OutboundAskService — every person signs as themselves', () => {
-  const SIGNER = { key: {} as never, keyid: 'did:key:z6MkSender' };
+  const SIGNER = { keyid: `ck1:${'S'.repeat(43)}` } as never;
 
   function identityService() {
     return {
-      identityFor: jest.fn().mockResolvedValue({ userId: CTX.userId, didKey: SIGNER.keyid, signer: SIGNER }),
+      identityFor: jest
+        .fn()
+        .mockResolvedValue({ userId: CTX.userId, keyId: `ck1:${'S'.repeat(43)}`, signer: SIGNER }),
     };
   }
 
@@ -622,10 +605,14 @@ describe('OutboundAskService.collectOpenAnswers', () => {
 });
 
 describe('OutboundAskService — naming the person asked', () => {
-  it('names the recipient by the did:key the link records', async () => {
-    const theirs = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
+  it('names the recipient by the key set the link records', async () => {
+    const theirs = `ck1:${'T'.repeat(43)}`;
     const { service, client } = makeService({
-      link: link({ peerIssuer: 'did:key', peerSubject: theirs } as never),
+      link: link({
+        peerIssuer: 'ck1',
+        peerSubject: theirs,
+        peerKeySet: { ed25519: 'e', mlDsa65: 'm' },
+      } as never),
     });
 
     await service.send(CTX, DTO, 'portal-token');

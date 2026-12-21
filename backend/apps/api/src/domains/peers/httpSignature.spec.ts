@@ -1,23 +1,28 @@
-import { generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { generateKeyPairSync, sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 
+import { base58btcEncode, didKeyIdFor } from './didKeyId';
 import {
   BODY_COMPONENT,
-  PEER_SIGNATURE_ALG,
   SignatureFormatError,
   buildSignatureBase,
   contentDigest,
   coversRequiredComponents,
   formatSignatureParams,
   jwkThumbprint,
-  parseSignatureHeaders,
+  parseKeySetSignature,
   publicKeyFromJwk,
-  signSignatureBase,
   verifyContentDigest,
-  verifySignatureBase,
   type SignatureParams,
 } from './httpSignature';
+import {
+  type PeerKeySetSigner,
+  generateKeySet,
+  signWithKeySet,
+  signerFromSeeds,
+  verifyWithKeySet,
+} from './keySet';
 
-function keypair(): { privateKey: KeyObject; publicKey: KeyObject; jwk: Record<string, unknown> } {
+function keypair() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 
   return { privateKey, publicKey, jwk: publicKey.export({ format: 'jwk' }) as Record<string, unknown> };
@@ -25,38 +30,57 @@ function keypair(): { privateKey: KeyObject; publicKey: KeyObject; jwk: Record<s
 
 const BODY = JSON.stringify({ askId: 'abc12345', prompt: 'do you know David Miller' });
 const TARGET = 'https://peer.example/agent/v1/ask';
+const KEY_SET = signerFromSeeds(generateKeySet().seeds)!;
 
 function params(overrides: Partial<SignatureParams> = {}): SignatureParams {
   return {
     components: ['@method', '@target-uri', BODY_COMPONENT],
     created: 1_800_000_000,
     expires: 1_800_000_060,
-    keyid: 'a'.repeat(43),
-    alg: PEER_SIGNATURE_ALG,
+    keyid: KEY_SET.keyid,
+    alg: 'ed25519',
     nonce: 'n'.repeat(22),
     ...overrides,
   };
 }
 
-/** Produce the header pair a well-behaved peer would send. */
-function sign(privateKey: KeyObject, overrides: Partial<SignatureParams> = {}, body = BODY) {
-  const p = params(overrides);
-  const rawParams = formatSignatureParams(p);
-  const digest = contentDigest(body);
-  const base = buildSignatureBase({
-    components: p.components,
-    method: 'POST',
-    targetUri: TARGET,
-    contentDigestHeader: digest,
-    rawParams,
-  });
-  const signature = signSignatureBase(base, privateKey);
+/** The base one member of a request signs. */
+function baseFor(rawParams: string, request: { method?: string; targetUri?: string; body?: string } = {}) {
+  const p = params();
+
+  return Buffer.from(
+    buildSignatureBase({
+      components: p.components,
+      method: request.method ?? 'POST',
+      targetUri: request.targetUri ?? TARGET,
+      contentDigestHeader: contentDigest(request.body ?? BODY),
+      rawParams,
+    }),
+    'utf8',
+  );
+}
+
+/** The header pair a well-behaved peer sends: sig-ed and sig-pq over the same request. */
+function sign(signer: PeerKeySetSigner = KEY_SET, overrides: Partial<SignatureParams> = {}) {
+  const ed = formatSignatureParams(params({ keyid: signer.keyid, ...overrides, alg: 'ed25519' }));
+  const pq = formatSignatureParams(params({ keyid: signer.keyid, ...overrides, alg: 'ml-dsa-65' }));
+  const bases = { ed25519: baseFor(ed), mlDsa65: baseFor(pq) };
+  const signatures = signWithKeySet(bases, signer);
 
   return {
-    signatureInput: `ci=${rawParams}`,
-    signature: `ci=:${signature.toString('base64')}:`,
-    digest,
-    base,
+    signatureInput: `sig-ed=${ed}, sig-pq=${pq}`,
+    signature: `sig-ed=:${signatures.ed25519.toString('base64')}:, sig-pq=:${signatures.mlDsa65.toString('base64')}:`,
+    ed,
+    pq,
+    bases,
+  };
+}
+
+/** A two-member input whose params are `raw` for both, with placeholder signatures. */
+function pairInput(raw: (alg: string) => string) {
+  return {
+    input: `sig-ed=${raw('ed25519')}, sig-pq=${raw('ml-dsa-65')}`,
+    sig: 'sig-ed=:AAAA:, sig-pq=:AAAA:',
   };
 }
 
@@ -86,96 +110,188 @@ describe('contentDigest / verifyContentDigest', () => {
   });
 });
 
-describe('parseSignatureHeaders', () => {
-  const { privateKey } = keypair();
-
+describe('parseKeySetSignature', () => {
   it('parses a well-formed pair', () => {
-    const { signatureInput, signature } = sign(privateKey);
-    const parsed = parseSignatureHeaders(signatureInput, signature);
+    const { signatureInput, signature } = sign();
+    const parsed = parseKeySetSignature(signatureInput, signature);
 
-    expect(parsed.label).toBe('ci');
     expect(parsed.params.components).toEqual(['@method', '@target-uri', 'content-digest']);
-    expect(parsed.params.alg).toBe('ed25519');
+    expect(parsed.params.keyid).toBe(KEY_SET.keyid);
     expect(parsed.params.created).toBe(1_800_000_000);
     expect(parsed.params.expires).toBe(1_800_000_060);
+    expect(parsed.ed25519.label).toBe('sig-ed');
+    expect(parsed.ed25519.params.alg).toBe('ed25519');
+    expect(parsed.mlDsa65.label).toBe('sig-pq');
+    expect(parsed.mlDsa65.params.alg).toBe('ml-dsa-65');
   });
 
-  it('preserves the raw parameter string byte for byte', () => {
-    const { signatureInput } = sign(privateKey);
-    const parsed = parseSignatureHeaders(signatureInput, 'ci=:AAAA:');
+  it("preserves each member's raw parameter string byte for byte", () => {
+    const { signatureInput, signature, ed, pq } = sign();
+    const parsed = parseKeySetSignature(signatureInput, signature);
 
     // Re-serializing instead of preserving would break every honest signature
     // whose parameter order differs from ours.
-    expect(signatureInput).toBe(`ci=${parsed.rawParams}`);
+    expect(parsed.ed25519.rawParams).toBe(ed);
+    expect(parsed.mlDsa65.rawParams).toBe(pq);
+  });
+
+  it('accepts the members in either order', () => {
+    const { ed, pq, signature } = sign();
+    const [edSig, pqSig] = signature.split(', ');
+
+    expect(() => parseKeySetSignature(`sig-pq=${pq}, sig-ed=${ed}`, `${pqSig}, ${edSig}`)).not.toThrow();
   });
 
   it.each([
     ['missing both', undefined, undefined],
-    ['missing Signature', 'ci=("@method");created=1;expires=2', undefined],
-    ['unparseable input', 'not-a-signature-input', 'ci=:AAAA:'],
+    ['missing Signature', 'sig-ed=("@method");created=1;expires=2', undefined],
+    ['unparseable input', 'not-a-signature-input', 'sig-ed=:AAAA:'],
     [
       'unquoted components',
-      'ci=(@method);created=1;expires=2;keyid="x";alg="ed25519";nonce="n"',
-      'ci=:AAAA:',
+      'sig-ed=(@method);created=1;expires=2;keyid="x";alg="ed25519";nonce="n"',
+      'sig-ed=:AAAA:',
     ],
   ])('rejects %s', (_name, input, sig) => {
-    expect(() => parseSignatureHeaders(input, sig)).toThrow(SignatureFormatError);
+    expect(() => parseKeySetSignature(input, sig)).toThrow(SignatureFormatError);
   });
 
-  it('rejects a Signature whose label does not match Signature-Input', () => {
-    const { signatureInput, signature } = sign(privateKey);
+  it('refuses a request with only sig-ed, or only sig-pq', () => {
+    const { ed, pq, signature } = sign();
+    const [edSig, pqSig] = signature.split(', ');
 
-    expect(() => parseSignatureHeaders(signatureInput, signature.replace(/^ci=/, 'other='))).toThrow(
-      /label mismatch/,
+    expect(() => parseKeySetSignature(`sig-ed=${ed}`, edSig)).toThrow(/both sig-ed and sig-pq/);
+    expect(() => parseKeySetSignature(`sig-pq=${pq}`, pqSig)).toThrow(/both sig-ed and sig-pq/);
+  });
+
+  it('refuses a Signature member with no matching Signature-Input member, and the reverse', () => {
+    const { signatureInput, signature, ed } = sign();
+    const [edSig] = signature.split(', ');
+
+    expect(() => parseKeySetSignature(signatureInput, edSig)).toThrow(SignatureFormatError);
+    expect(() => parseKeySetSignature(`sig-ed=${ed}`, signature)).toThrow(SignatureFormatError);
+  });
+
+  it('refuses a third member beside the two', () => {
+    const { signatureInput, signature, ed } = sign();
+
+    expect(() =>
+      parseKeySetSignature(`${signatureInput}, extra=${ed}`, `${signature}, extra=:AAAA:`),
+    ).toThrow(/unexpected signature label/);
+  });
+
+  it('refuses the single `ci` label used before key sets', () => {
+    const { ed, signature } = sign();
+    const edSig = signature.split(', ')[0].replace(/^sig-ed=/, 'ci=');
+
+    expect(() => parseKeySetSignature(`ci=${ed}`, edSig)).toThrow(/unexpected signature label/);
+  });
+
+  it('refuses a repeated label', () => {
+    const { ed, signature } = sign();
+    const [edSig] = signature.split(', ');
+
+    expect(() => parseKeySetSignature(`sig-ed=${ed}, sig-ed=${ed}`, `${edSig}, ${edSig}`)).toThrow(
+      /duplicate label/,
     );
   });
 
-  it('rejects an algorithm other than ed25519', () => {
-    const p = params({ alg: 'rsa-pss-sha512' });
+  it("refuses a label carrying the other label's algorithm", () => {
+    const { input, sig } = pairInput((alg) =>
+      formatSignatureParams(params({ alg: alg === 'ed25519' ? 'ml-dsa-65' : 'ed25519' })),
+    );
 
-    expect(() => parseSignatureHeaders(`ci=${formatSignatureParams(p)}`, 'ci=:AAAA:')).toThrow(
-      /unsupported alg/,
+    expect(() => parseKeySetSignature(input, sig)).toThrow(/must carry alg/);
+  });
+
+  it('refuses an algorithm other than ed25519 and ml-dsa-65', () => {
+    const { input, sig } = pairInput((alg) =>
+      formatSignatureParams(params({ alg: alg === 'ed25519' ? 'rsa-pss-sha512' : alg })),
+    );
+
+    expect(() => parseKeySetSignature(input, sig)).toThrow(/must carry alg/);
+  });
+
+  it.each([
+    ['nonce', { nonce: 'z'.repeat(22) }],
+    ['created', { created: 1_799_999_999 }],
+    ['expires', { expires: 1_800_000_059 }],
+    ['keyid', { keyid: signerFromSeeds(generateKeySet().seeds)!.keyid }],
+    ['components', { components: ['@method', '@target-uri'] }],
+  ])('refuses members whose %s differ', (_name, change) => {
+    const ed = formatSignatureParams(params({ alg: 'ed25519' }));
+    const pq = formatSignatureParams(params({ ...change, alg: 'ml-dsa-65' }));
+
+    expect(() => parseKeySetSignature(`sig-ed=${ed}, sig-pq=${pq}`, 'sig-ed=:AAAA:, sig-pq=:AAAA:')).toThrow(
+      /parameters differ/,
     );
   });
 
   it('requires a nonce — the validity window alone is not a replay defence', () => {
-    const raw = formatSignatureParams(params()).replace(/;nonce="[^"]*"/, '');
+    const { input, sig } = pairInput((alg) =>
+      formatSignatureParams(params({ alg })).replace(/;nonce="[^"]*"/, ''),
+    );
 
-    expect(() => parseSignatureHeaders(`ci=${raw}`, 'ci=:AAAA:')).toThrow(/nonce/);
+    expect(() => parseKeySetSignature(input, sig)).toThrow(/nonce/);
   });
 
   it('rejects a window that ends before it starts', () => {
-    const p = params({ created: 1_800_000_060, expires: 1_800_000_000 });
-
-    expect(() => parseSignatureHeaders(`ci=${formatSignatureParams(p)}`, 'ci=:AAAA:')).toThrow(
-      /expires must be after created/,
+    const { input, sig } = pairInput((alg) =>
+      formatSignatureParams(params({ alg, created: 1_800_000_060, expires: 1_800_000_000 })),
     );
+
+    expect(() => parseKeySetSignature(input, sig)).toThrow(/expires must be after created/);
   });
 
   it('rejects a duplicated covered component', () => {
-    const raw =
-      '("@method" "@method");created=1;expires=2;keyid="' +
-      'a'.repeat(43) +
-      '";alg="ed25519";nonce="' +
-      'n'.repeat(22) +
-      '"';
+    const { input, sig } = pairInput((alg) =>
+      formatSignatureParams(params({ alg, components: ['@method', '@method'] })),
+    );
 
-    expect(() => parseSignatureHeaders(`ci=${raw}`, 'ci=:AAAA:')).toThrow(/duplicate covered component/);
+    expect(() => parseKeySetSignature(input, sig)).toThrow(/duplicate covered component/);
   });
 
   it('rejects an unrecognized parameter rather than skipping it', () => {
-    const raw = `${formatSignatureParams(params())};tag="whatever"`;
-
     // Anchored parsing: a parameter we do not understand is a refusal. A
     // permissive parser here accepts signatures that cover less than they look
     // like they cover.
-    expect(() => parseSignatureHeaders(`ci=${raw}`, 'ci=:AAAA:')).toThrow(SignatureFormatError);
+    const { input, sig } = pairInput((alg) => `${formatSignatureParams(params({ alg }))};tag="whatever"`);
+
+    expect(() => parseKeySetSignature(input, sig)).toThrow(SignatureFormatError);
   });
 
   it('rejects a duplicated parameter', () => {
-    const raw = `${formatSignatureParams(params())};created=999`;
+    const { input, sig } = pairInput((alg) => `${formatSignatureParams(params({ alg }))};created=999`);
 
-    expect(() => parseSignatureHeaders(`ci=${raw}`, 'ci=:AAAA:')).toThrow(SignatureFormatError);
+    expect(() => parseKeySetSignature(input, sig)).toThrow(SignatureFormatError);
+  });
+});
+
+/**
+ * Only a key set's `ck1:` id names a signer now. Every keyid that names an Ed25519 key alone, which
+ * this profile accepted before key sets (a JWK thumbprint, `did:key`, `did:keri:D<x>`), is refused by
+ * the parser, as are the DID forms it never accepted.
+ */
+describe('parseKeySetSignature — keyids other than ck1:', () => {
+  const did = didKeyIdFor(keypair().jwk) as string;
+
+  it.each([
+    ['a did:key', () => did],
+    ['a did:keri:D<x>', () => `did:keri:D${keypair().jwk.x as string}`],
+    ['a JWK thumbprint', () => jwkThumbprint(keypair().jwk)],
+    ['a DID URL with the key as fragment', () => `${did}#${did.slice('did:key:'.length)}`],
+    ['an X25519 did:key', () => 'did:key:z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc'],
+    [
+      'a did:key nobody can hold (the identity point)',
+      () =>
+        `did:key:z${base58btcEncode(Buffer.concat([Buffer.from([0xed, 0x01]), Buffer.from('01'.padEnd(64, '0'), 'hex')]))}`,
+    ],
+    ['did:web', () => 'did:web:local.pub'],
+    ['a ck1: id that is too short', () => KEY_SET.keyid.slice(0, -1)],
+    ['a ck1: id in upper case', () => KEY_SET.keyid.replace('ck1:', 'CK1:')],
+  ])('refuses %s as a keyid', (_name, make) => {
+    const { input, sig } = pairInput((alg) => formatSignatureParams(params({ alg, keyid: make() })));
+
+    expect(() => parseKeySetSignature(input, sig)).toThrow(/bad keyid/);
   });
 });
 
@@ -237,62 +353,75 @@ describe('coversRequiredComponents', () => {
 });
 
 describe('end-to-end sign and verify', () => {
-  it('verifies a signature the same key produced', () => {
-    const { privateKey, publicKey } = keypair();
-    const { base, signature } = sign(privateKey);
-    const parsed = parseSignatureHeaders(`ci=${formatSignatureParams(params())}`, signature);
+  it('verifies both signatures the same key set produced', () => {
+    const { signatureInput, signature, bases } = sign();
+    const parsed = parseKeySetSignature(signatureInput, signature);
 
-    expect(verifySignatureBase(base, parsed.signature, publicKey)).toBe(true);
+    expect(
+      verifyWithKeySet(
+        bases,
+        { ed25519: parsed.ed25519.signature, mlDsa65: parsed.mlDsa65.signature },
+        KEY_SET.publicKeys,
+      ),
+    ).toBe(true);
   });
 
-  it('refuses a signature from a DIFFERENT key', () => {
-    const alice = keypair();
-    const mallory = keypair();
-    const { base, signature } = sign(mallory.privateKey);
-    const parsed = parseSignatureHeaders(`ci=${formatSignatureParams(params())}`, signature);
+  it('refuses signatures from a DIFFERENT key set', () => {
+    const mallory = signerFromSeeds(generateKeySet().seeds)!;
+    const { signatureInput, signature, bases } = sign(mallory);
+    const parsed = parseKeySetSignature(signatureInput, signature);
 
-    expect(verifySignatureBase(base, parsed.signature, alice.publicKey)).toBe(false);
+    expect(
+      verifyWithKeySet(
+        bases,
+        { ed25519: parsed.ed25519.signature, mlDsa65: parsed.mlDsa65.signature },
+        KEY_SET.publicKeys,
+      ),
+    ).toBe(false);
   });
 
   it('refuses when the BODY was rewritten in flight', () => {
-    const { privateKey, publicKey } = keypair();
-    const { signature } = sign(privateKey);
-    const parsed = parseSignatureHeaders(`ci=${formatSignatureParams(params())}`, signature);
+    const { signatureInput, signature, ed, pq } = sign();
+    const parsed = parseKeySetSignature(signatureInput, signature);
+    const other = JSON.stringify({ askId: 'abc12345', prompt: 'something else' });
 
-    // A proxy swaps the question. The digest line changes, so the base changes.
-    const tampered = buildSignatureBase({
-      components: params().components,
-      method: 'POST',
-      targetUri: TARGET,
-      contentDigestHeader: contentDigest(JSON.stringify({ askId: 'abc12345', prompt: 'something else' })),
-      rawParams: formatSignatureParams(params()),
-    });
-
-    expect(verifySignatureBase(tampered, parsed.signature, publicKey)).toBe(false);
+    // A proxy swaps the question. The digest line changes, so both bases change.
+    expect(
+      verifyWithKeySet(
+        { ed25519: baseFor(ed, { body: other }), mlDsa65: baseFor(pq, { body: other }) },
+        { ed25519: parsed.ed25519.signature, mlDsa65: parsed.mlDsa65.signature },
+        KEY_SET.publicKeys,
+      ),
+    ).toBe(false);
   });
 
-  it('refuses when the same signature is replayed onto a different ROUTE', () => {
-    const { privateKey, publicKey } = keypair();
-    const { signature } = sign(privateKey);
-    const parsed = parseSignatureHeaders(`ci=${formatSignatureParams(params())}`, signature);
+  it('refuses when the same signatures are replayed onto a different ROUTE', () => {
+    const { signatureInput, signature, ed, pq } = sign();
+    const parsed = parseKeySetSignature(signatureInput, signature);
+    const route = { method: 'GET', targetUri: 'https://peer.example/agent/v1/ask/abc12345' };
 
     // The collect route is a different authorization from the ask route, and
     // `@method`/`@target-uri` are what keep them from sharing one signature.
-    const otherRoute = buildSignatureBase({
-      components: params().components,
-      method: 'GET',
-      targetUri: 'https://peer.example/agent/v1/ask/abc12345',
-      contentDigestHeader: contentDigest(BODY),
-      rawParams: formatSignatureParams(params()),
-    });
-
-    expect(verifySignatureBase(otherRoute, parsed.signature, publicKey)).toBe(false);
+    expect(
+      verifyWithKeySet(
+        { ed25519: baseFor(ed, route), mlDsa65: baseFor(pq, route) },
+        { ed25519: parsed.ed25519.signature, mlDsa65: parsed.mlDsa65.signature },
+        KEY_SET.publicKeys,
+      ),
+    ).toBe(false);
   });
 
-  it('returns false rather than throwing on a garbage signature', () => {
-    const { publicKey } = keypair();
+  it("refuses each signature over the other member's base, whose alg differs", () => {
+    const { signatureInput, signature, bases } = sign();
+    const parsed = parseKeySetSignature(signatureInput, signature);
 
-    expect(verifySignatureBase('base', Buffer.from('not a signature'), publicKey)).toBe(false);
+    expect(
+      verifyWithKeySet(
+        { ed25519: bases.mlDsa65, mlDsa65: bases.ed25519 },
+        { ed25519: parsed.ed25519.signature, mlDsa65: parsed.mlDsa65.signature },
+        KEY_SET.publicKeys,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -330,7 +459,9 @@ describe('publicKeyFromJwk', () => {
     const base = 'anything';
 
     expect(key).not.toBeNull();
-    expect(verifySignatureBase(base, signSignatureBase(base, privateKey), key as KeyObject)).toBe(true);
+    expect(cryptoVerify(null, Buffer.from(base), key!, cryptoSign(null, Buffer.from(base), privateKey))).toBe(
+      true,
+    );
   });
 
   it('REFUSES a JWK carrying a private component', () => {

@@ -217,7 +217,7 @@ function AcceptInvite({ onLinked }: Props) {
           value={code}
           rows={3}
           className="font-mono text-xs"
-          placeholder="cmi1.…"
+          placeholder="cmi2.…"
           disabled={accepting.loading}
           onChange={(event) => setCode(event.target.value)}
         />

@@ -4,10 +4,11 @@
 > Feature flag: **`ask`** — **on** by default since 2026-08-17 (commit `793e618c0`), so the
 > local ask/grant GraphQL surface is live out of the box. The *inbound peer* route stays
 > dark for Portal-token asks for a separate reason: it also requires `peers.audience`, and 503s
-> until an operator binds one. A signed ask from a linked `did:key` or `did:keri:D<x>` carries
-> no token and needs no audience (see [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx)):
-> it is served once `ask` is on, `peers.memoryEndpoint` is set and the owner has linked that
-> key, and is a `401` without the link. Tracking: [Companion-Memory #1711](https://github.com/companionintelligence/Companion-Memory/issues/1711) → epic #1712.
+> until an operator binds one. A signed ask from a linked key set (`ck1:`) carries no token and
+> needs no audience (see [Linking by invite](#linking-by-invite)): it is served once `ask` is on,
+> `peers.memoryEndpoint` is set and the owner has linked that key set, and is a `401` without the
+> link. Since key sets, an ask under a `did:key` or `did:keri:D<x>` keyid is refused, and so is
+> every request without both signatures. Tracking: [Companion-Memory #1711](https://github.com/companionintelligence/Companion-Memory/issues/1711) → epic #1712.
 
 > **Which tree this describes.** This copy describes `main` (fcb0e9d4); the peer code is the same in Companion Memory v2026.11.26. The tagged releases, v2026.11.19 and v2026.11.26 among them, carry older copies of this file. The invite, per-person key, safety code, key-rotation, unlink, answer-collection and recipient changes (Companion-Memory #3583 and #3586) are in v2026.11.26 and later; v2026.11.19 does not contain them. A date such as "since 2026-11-19" or "Δ 2026-11-19" in this file is the date a change was written, not the date of the v2026.11.19 release. What v2026.11.19 has: asks signed with the box key (`peers.signingKeyJwk`) or a Portal token, links made by hand (the **Link someone new** form), a signed target rebuilt from the full `peers.memoryEndpoint` (Companion-Memory#3542), `did:key` and `did:keri:D<x>` keyids, the Local.Pub lookup and the Trust Tasks door.
 
@@ -41,46 +42,55 @@ Today nothing calls the directory, and Companion Memory publishes nothing to it.
 
 ## Linking by invite
 
-**From v2026.11.26.** The supported way for two people to link their Companions. It needs no Portal, no directory and no token: each person has their own signing key, the two boxes check each other's keys, and both links are made by key.
+**From v2026.11.26; key sets from the release after 2026-12-21** (migration `20261221222845_peer_key_sets.sql`; ADR 005 in CI-Hub, `docs/adr/005-post-quantum-identity-keys.md`). The supported way for two people to link their Companions. It needs no Portal, no directory and no token: each person has their own key set, the two boxes check each other's keys, and both links are made by key set.
 
-### Each person has their own key
+> **Upgrading from an earlier release is a clean break.** The migration retires every person's Ed25519 key and drops its private half, and withdraws every invite still waiting, because its code names a `did:key`. Links made under a `did:key` or `did:keri:D<x>`, and links that record a single Ed25519 key (`peer_key_jwk`), stay so their owner can see and end them, but nothing is answered or sent over them: an ask over one is refused with a `401` on the receiving side, and the sending side refuses to send. `PeerLinkType.needsRelink` marks them, and the **People I'm linked to** tab tells the owner to link that person again with a new invite code. A `cmi1.` invite code is refused with a message asking for a new one. On 2026-12-21 no such link existed outside development, which is why nothing is migrated.
 
-`ci.peer_identity_keys` holds one live Ed25519 key per user, made the first time they need one (`PeerIdentityService`; a partial unique index keeps it to one under a race), the private half encrypted with `AUTH_FIELD_ENCRYPTION_KEY`. Its `did:key` is that person's identity to other boxes. Every outbound ask and collect is signed with the **sender's** key ([Message signatures](#message-signatures)), so anyone on the box can link and ask as themselves, and the other box knows which person asked. From v2026.11.26 the box key, `peers.signingKeyJwk`, is no longer used for asks; it still signs Trust Task responses. (v2026.11.19 signs asks with the box key when one is configured.)
+### Each person has their own key set
 
-Upgrading to v2026.11.26 adds `ci.peer_identity_keys` and `ci.peer_invites` (migrations `20261119181248` and `20261119183221`). Back up `AUTH_FIELD_ENCRYPTION_KEY` with the database: the stored private keys cannot be read without it.
+`ci.peer_identity_keys` holds one live **key set** per user: one Ed25519 key and one ML-DSA-65 key (RFC 9964, through `@noble/post-quantum`), made the first time they need one (`PeerIdentityService`; a partial unique index keeps it to one under a race). The two 32-byte seeds are stored together in `private_seeds`, encrypted with `AUTH_FIELD_ENCRYPTION_KEY`. Everything a key set signs carries a signature from each key, and every check requires both (`keySet.ts`).
+
+A key set is named by a hash, not by its keys: `ck1:` and the unpadded base64url SHA-256 of, in order, `ed25519`, the raw 32-byte Ed25519 public key, `ml-dsa-65` and the raw 1,952-byte ML-DSA-65 public key, each preceded by its length as a 4-byte big-endian integer. A `did:key` for an ML-DSA key would be about 2.7 kB, too long for an invite code; the hash is 47 characters. Because the id does not spell out the keys, a box learns them from the identity proof and pins them on the link (`peer_links.peer_key_set`) only after they hash to the id it was given.
+
+Every outbound ask and collect is signed with the **sender's** key set ([Message signatures](#message-signatures)), so anyone on the box can link and ask as themselves, and the other box knows which person asked. The box key, `peers.signingKeyJwk`, is not used for asks; it is Ed25519 alone, and it still signs Trust Task responses only.
+
+Back up `AUTH_FIELD_ENCRYPTION_KEY` with the database: the stored seeds cannot be read without it.
 
 ### The exchange
 
 ```
 A (inviter)                                     B (accepts)
-createPeerInvite → code {A's address, A's did:key, secret, A's name}
+createPeerInvite → code {A's address, A's ck1: id, secret, A's name}
                        ── handed over by the people ──▶  acceptPeerInvite(code)
-                                                  GET <A>/identity/<A's did:key>?challenge=…
-                                                  (A's address holds A's key, right now)
-  ◀── POST <A>/invites/accept {secret, B's did:key, B's address, B's name}, signed by B's key
-verify the signature against B's did:key
+                                                  GET <A>/identity/<A's ck1: id>?challenge=…
+                                                  (A's two public keys, hashing to A's id,
+                                                   both signing at A's address, right now)
+  ◀── POST <A>/invites/accept {secret, B's ck1: id, B's keys, B's address, B's name},
+      signed by both of B's keys
+check B's keys hash to the signature's keyid, and both signatures verify
 check the secret names a live invite (before dialing anything)
-GET <B>/identity/<B's did:key>?challenge=…
-claim the invite once; link B by did:key at stranger
-  ── {A's did:key, A's name} ──────────────────▶  link A by did:key at stranger
+GET <B>/identity/<B's ck1: id>?challenge=…
+claim the invite once; link B's key set at stranger
+  ── {A's ck1: id, A's name} ──────────────────▶  link A's key set at stranger
 ```
 
-- **The code** (`inviteCode.ts`) is `cmi1.` + base64url JSON. It is a capability: whoever holds it can link to the inviter once, at `stranger`, for 24 hours. Only a SHA-256 of the secret is stored (`ci.peer_invites`), so the code is shown once and cannot be read back. An owner may have 20 waiting; any can be withdrawn. A failed link on the inviting side gives the invite back.
-- **The identity proof** (`GET /agent/v1/identity/<did:key>?challenge=<nonce>`, `identityProof.ts`) is signed by that key over the key, the box's published `peers.memoryEndpoint` and the caller's challenge. It shows the key is held at that address now, and that the address is the box's own, so nobody can pair someone else's address with their key. An unknown or retired `did:key` is a `404`, which tells the caller only whether a key it already holds the name of lives here.
+- **The code** (`inviteCode.ts`) is `cmi2.` + base64url JSON, about 300 characters, well under the 2,000 accepted. It is a capability: whoever holds it can link to the inviter once, at `stranger`, for 24 hours. Only a SHA-256 of the secret is stored (`ci.peer_invites`), so the code is shown once and cannot be read back. An owner may have 20 waiting; any can be withdrawn. A failed link on the inviting side gives the invite back.
+- **The identity proof** (`GET /agent/v1/identity/<ck1:id>?challenge=<nonce>`, `identityProof.ts`, version 2) carries the two public keys and a signature from each over the id, the box's published `peers.memoryEndpoint` and the caller's challenge. A caller accepts it only if the keys hash to the id it asked about and both signatures verify. It shows the key set is held at that address now, and that the address is the box's own, so nobody can pair someone else's address with their keys. An unknown or retired id is a `404`, which tells the caller only whether a key set it already holds the name of lives here.
+- **The signed POSTs** to `/invites/accept`, `/key-rotation` and `/unlink` carry the sender's public keys in the body (`keys`, or `oldKeys` for a rotation), because the receiver may have no link yet to read them from. They count only if they hash to the signature's `keyid`.
 - **Handles** are made from the name and never reuse one the owner had before, ended links included.
 - **Portal is never involved**, so it never learns who is linked to whom.
 
 ### Checking the link: safety codes
 
-An invite proves a box holds a key, not that the code came from who it seemed to. Each `did:key` link carries `safetyCode` on `PeerLinkType` (`safetyCode.ts`): twelve digits from SHA-256 over both `did:key`s, sorted, so each side computes the same number from its own link, and a swapped code gives different ones. The UI shows it after accepting and on every such link, and tells the owner to compare it on a call or in person.
+An invite proves a box holds a key set, not that the code came from who it seemed to. Each key-set link carries `safetyCode` on `PeerLinkType` (`safetyCode.ts`): twelve digits from SHA-256 over both `ck1:` ids, sorted, so each side computes the same number from its own link, and a swapped code gives different ones. The UI shows it after accepting and on every such link, and tells the owner to compare it on a call or in person.
 
 ### New keys, and ending a link
 
-- `rotatePeerKey` retires the caller's key and makes a new one, then posts `POST /agent/v1/key-rotation` to everyone they are linked to by key. The request is signed by the **old** key (the one the other side's link names) and carries a proof signed by the **new** one; the receiver moves only the named recipient's link, keeping its tier, name and grants. `resendPeerKeyRotation` re-sends, signed by the key retired last, for anyone unreachable the first time. Waiting invites stop working.
-- `revokePeerLink` ends the link here, then, for a `did:key` link, posts `POST /agent/v1/unlink` (signed, naming the recipient) so the other box ends its link too; `peerNotified` on the payload says whether it was heard (the web page does not show it).
+- `rotatePeerKey` retires the caller's key set and makes a new one, then posts `POST /agent/v1/key-rotation` to everyone they are linked to by key set. The request is signed by the **old** key set (the one the other side's link names) and carries the new public keys and a proof signed by **both** new keys; the receiver checks the new keys hash to the new id and moves only the named recipient's link to the new id and keys, keeping its tier, name and grants. `resendPeerKeyRotation` re-sends, signed by the key set retired last, for anyone unreachable the first time. Waiting invites stop working. This is how a link moves to new keys, or to new algorithms, without linking again.
+- `revokePeerLink` ends the link here, then, for a key-set link, posts `POST /agent/v1/unlink` (signed, naming the recipient) so the other box ends its link too; `peerNotified` on the payload says whether it was heard (the web page does not show it).
 - Both answer the same whether or not a link matched.
-- An arriving unlink notice ends the receiving box's link with no prompt to its owner. Ending a link does not remove its grants; adding the person again later ends the old link's grants. Rotation moves `did:key` links only: it does not cover `did:keri:D<x>` links and cannot help with a lost key.
-- Invites need `peers.memoryEndpoint` set to an `https` address (the default is empty) and the `ask` flag on. Links made by invite are `did:key` links, and the Trust Tasks door admits only `did:keri` links (`TrustTasksService.ts`), so a person linked by invite reaches this box through the HTTP-signed ask route only.
+- An arriving unlink notice ends the receiving box's link with no prompt to its owner. Ending a link does not remove its grants; adding the person again later ends the old link's grants. Rotation cannot help with a lost key set.
+- Invites need `peers.memoryEndpoint` set to an `https` address (the default is empty) and the `ask` flag on. Links made by invite are key-set (`ck1`) links, and the Trust Tasks door admits only `did:keri` links (`TrustTasksService.ts`), so a person linked by invite reaches this box through the HTTP-signed ask route only.
 
 All four exchange routes share the ask surface's gates (`ask` on, `peers.memoryEndpoint` published), have their own rate-limit bucket (20 a minute per named identity), and dial only through `peerEgressFetch`.
 
@@ -720,13 +730,17 @@ The bearer token answers "who is asking". It cannot answer "is this the request 
 
 **None of the three applies by default from v2026.11.26.** `peers.requireHttpSignature` ships `true` there, so every peer request must carry a valid signature. With it turned off, a request with no signature headers is served on the token alone unless the sender's link records a key, and all three apply to it.
 
-UMA-for-agents makes retiring bearer RPTs its recommendation #4 for exactly this. Both peer routes now accept an RFC 9421 signature:
+UMA-for-agents makes retiring bearer RPTs its recommendation #4 for exactly this. Both peer routes accept RFC 9421 signatures. Since key sets (ADR 005), a request carries **two**, one from each key of the sender's key set, over the same components, window, keyid and nonce, and both must verify (`httpSignature.ts`, `PeerSignatureService.ts`):
 
 ```
 Content-Digest: sha-256=:<base64>:
-Signature-Input: ci=("@method" "@target-uri" "content-digest");created=…;expires=…;keyid="<thumbprint>";alg="ed25519";nonce="…"
-Signature: ci=:<base64>:
+Signature-Input: sig-ed=("@method" "@target-uri" "content-digest");created=…;expires=…;keyid="ck1:<hash>";alg="ed25519";nonce="…", sig-pq=("@method" "@target-uri" "content-digest");created=…;expires=…;keyid="ck1:<hash>";alg="ml-dsa-65";nonce="…"
+Signature: sig-ed=:<base64>:, sig-pq=:<base64>:
 ```
+
+A request with one of the two, a third member, two members whose parameters differ other than `alg`, or the single `ci=` signature this profile used before key sets, is refused. The `keyid` must be a `ck1:` id, and the receiver verifies against the key set the matching link records. RFC 9421 has no registered ML-DSA algorithm; its `alg` parameter is free-form. The ML-DSA-65 signature is 3,309 bytes, so the `Signature` header is about 4.5 kB.
+
+> **What the rest of this section says about single Ed25519 signatures, recorded keys (`peer_key_jwk`) and `did:key` / `did:keri:D<x>` keyids describes releases before key sets.** Those links now answer nothing (see [Linking by invite](#linking-by-invite)), and a request signed that way is refused.
 
 The profile is deliberately narrow — `ed25519` only, exactly five parameters, exactly one label — and `httpSignature.ts` **rejects** anything outside it rather than skipping past it. A permissive parser here accepts signatures that cover less than they appear to.
 
@@ -770,6 +784,8 @@ node -e "const j=JSON.parse(process.argv[1]);console.log(require('node:crypto').
 A signed request's one-time value (its nonce) is spent when the signature checks out, before the rate limit and the body checks, so a request refused after that point has to be signed again. Both columns are set together, and an owner can hold only one live link per key. Until the receiver has done this, every signed ask the sender makes to it is refused: `401`, or `503` if the receiver has no `peers.memoryEndpoint`. So do not set `peers.signingKeyJwk` on a v2026.11.19 box that asks Portal-linked peers until each of them has recorded the key. On such a box leave `kid` unset too while any of them runs a release from before Companion-Memory#3542 (v2026.11.11 and earlier; v2026.11.19 and later have it): such a peer refuses a `did:key` or `did:keri:D<x>` keyid even with the key recorded (see [Keyids that name themselves](#keyids-that-name-themselves-didkey-and-didkeridx)). On a Companion Memory installed from Companion Hub, do not set the key at all yet ([Where peers can reach this box](#where-peers-can-reach-this-box)).
 
 ### Keyids that name themselves: `did:key` and `did:keri:D<x>`
+
+> **Before key sets only.** Since migration `20261221222845_peer_key_sets.sql` a signed peer request under either keyid is refused, no new link may be made under either issuer, and existing ones answer nothing. This section is kept for operators of earlier releases. The forms are still parsed for Trust Tasks (`did:keri`) and Local.Pub lookups, which ADR 005 keeps off until they have a post-quantum form.
 
 A `keyid` may be an identifier that **is** the key, so a signature verifies with no Portal token, no log and no network. Two forms are accepted (`peers/selfCertifyingKeyId.ts`); each belongs to a link under its own issuer whose subject is the keyid itself.
 

@@ -4,6 +4,7 @@ import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 
 import { newIdentityChallenge, verifyIdentityProof } from '../identityProof';
+import type { PeerPublicKeySet } from '../keySet';
 import { publishedBase } from '../peerRequest';
 import { EgressBlockedError, peerEgressFetch } from '../urlPolicy';
 
@@ -35,31 +36,33 @@ export class PeerExchangeClient {
   }
 
   /**
-   * Check that the box at `endpoint` holds the key `didKey` names, right now.
+   * Check that the box at `endpoint` holds the key set `keyId` names, right now,
+   * and return its public keys, which hash to `keyId`.
    * `ok` only for a proof signed by that key, over that endpoint, answering a
    * challenge minted here for this call.
    */
-  async verifyIdentity(endpoint: string, didKey: string): Promise<ExchangeResult<void>> {
+  async verifyIdentity(endpoint: string, keyId: string): Promise<ExchangeResult<PeerPublicKeySet>> {
     const base = publishedBase(endpoint);
     if (base == null) {
       return { ok: false, reason: 'not-permitted' };
     }
 
     const challenge = newIdentityChallenge();
-    const url = `${base}/identity/${encodeURIComponent(didKey)}?challenge=${challenge}`;
+    const url = `${base}/identity/${encodeURIComponent(keyId)}?challenge=${challenge}`;
     const response = await this.request(url, { method: 'GET' });
 
     if (!response.ok) {
       return response;
     }
 
-    if (!verifyIdentityProof(response.value, { didKey, endpoint: base, challenge })) {
+    const keys = verifyIdentityProof(response.value, { keyId, endpoint: base, challenge });
+    if (keys == null) {
       this.logger.warn(`identity proof from ${base} did not verify`);
 
       return { ok: false, reason: 'bad-proof' };
     }
 
-    return { ok: true, value: undefined };
+    return { ok: true, value: keys };
   }
 
   /**
@@ -88,7 +91,7 @@ export class PeerExchangeClient {
     return this.request(url, {
       method: 'POST',
       body: raw,
-      headers: { authorization: 'Bearer keri', 'content-type': 'application/json', ...(signature ?? {}) },
+      headers: { authorization: 'Bearer keri', 'content-type': 'application/json', ...signature },
     });
   }
 

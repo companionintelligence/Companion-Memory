@@ -129,9 +129,9 @@ export class PeerInviteResolver {
 
     // With its safety code: right after linking is when the two people are most
     // likely to compare it.
-    const ownerDidKey =
-      (await this.identityService?.existingDidKeyFor(toServiceContext(context).userId)) ?? null;
+    const ownerKeyId =
+      (await this.identityService?.existingKeyIdFor(toServiceContext(context).userId)) ?? null;
 
-    return { success: true, peerLink: PeerLinkType.toType(link, ownerDidKey) };
+    return { success: true, peerLink: PeerLinkType.toType(link, ownerKeyId) };
   }
 }

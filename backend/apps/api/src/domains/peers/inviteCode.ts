@@ -2,20 +2,26 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { stripInvisible } from '@ci/common/stripInvisible';
 
-import { isDidKeyId } from './didKeyId';
+import { isKeySetId } from './keySet';
 import { publishedBase } from './peerRequest';
 
 /**
  * The code one person hands another to link their Companions.
  *
- * `cmi1.` followed by base64url JSON: the inviter's `/agent/v1` address (`e`),
- * their `did:key` (`k`), a one-time secret (`s`) and the name they chose to be
- * shown by (`n`). It is a capability: whoever holds it can link to the inviter
+ * `cmi2.` followed by base64url JSON: the inviter's `/agent/v1` address (`e`),
+ * their key set's `ck1:` id (`k`), a one-time secret (`s`) and the name they
+ * chose to be shown by (`n`). The keys themselves are not in the code: the
+ * accepting box fetches them in the inviter's identity proof and pins them only
+ * if they hash to `k` (`identityProof.ts`), which keeps the code short.
+ *
+ * `cmi1.` codes carried a `did:key` and are no longer accepted
+ * ({@link isRetiredInviteCode}). It is a capability: whoever holds it can link to the inviter
  * once, at the lowest trust tier, until it expires. So it is shared the way a
  * door code is, directly, and the confirmation words (`safetyCode.ts`) are how
  * the two people check afterwards that nobody swapped it on the way.
  */
-const PREFIX = 'cmi1.';
+const PREFIX = 'cmi2.';
+const RETIRED_PREFIX = 'cmi1.';
 
 /** Longest code accepted. A real one is about 300 characters. */
 const MAX_CODE_LENGTH = 2_000;
@@ -26,7 +32,7 @@ export const MAX_INVITE_NAME_LENGTH = 80;
 
 export interface InviteCode {
   endpoint: string;
-  didKey: string;
+  keyId: string;
   secret: string;
   name: string;
 }
@@ -56,7 +62,7 @@ export function cleanPersonName(value: unknown): string | null {
 }
 
 export function encodeInviteCode(code: InviteCode): string {
-  const json = JSON.stringify({ e: code.endpoint, k: code.didKey, s: code.secret, n: code.name });
+  const json = JSON.stringify({ e: code.endpoint, k: code.keyId, s: code.secret, n: code.name });
 
   return `${PREFIX}${Buffer.from(json, 'utf8').toString('base64url')}`;
 }
@@ -66,6 +72,11 @@ export function encodeInviteCode(code: InviteCode): string {
  * field is checked here, so nothing downstream sees an address that is not an
  * https base, a key that is not a did:key, or a name with hidden characters.
  */
+/** Whether `raw` is an invite code from before key sets, which named a `did:key`. */
+export function isRetiredInviteCode(raw: string): boolean {
+  return raw.replace(/\s+/g, '').startsWith(RETIRED_PREFIX);
+}
+
 export function parseInviteCode(raw: string): InviteCode | null {
   const text = raw.replace(/\s+/g, '');
   if (!text.startsWith(PREFIX) || text.length > MAX_CODE_LENGTH) {
@@ -95,15 +106,14 @@ export function parseInviteCode(raw: string): InviteCode | null {
   if (
     endpoint == null ||
     !endpoint.startsWith('https://') ||
-    typeof k !== 'string' ||
-    !isDidKeyId(k) ||
+    !isKeySetId(k) ||
     !isInviteSecret(s) ||
     name == null
   ) {
     return null;
   }
 
-  return { endpoint, didKey: k, secret: s, name };
+  return { endpoint, keyId: k, secret: s, name };
 }
 
 /**

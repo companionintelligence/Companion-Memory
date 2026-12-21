@@ -18,7 +18,8 @@ import { type RawBodyRequest, transportHasBody } from '@ci/common/middleware/Bod
 import config from '@ci/configuration';
 import type { AskChannelProvenance } from '@ci/domains/asks';
 
-import { SignatureFormatError, parseSignatureHeaders } from '../httpSignature';
+import { SignatureFormatError, parseKeySetSignature } from '../httpSignature';
+import { isKeySetId } from '../keySet';
 import {
   claimedKeyId,
   extractBearer,
@@ -28,11 +29,7 @@ import {
   signedTargetUri,
 } from '../peerRequest';
 import { PEER_ASK_ID_PATTERN, peerAskBodySchema, type PeerAskResponse } from '../protocol';
-import {
-  isSelfCertifyingIssuer,
-  selfCertifyingIssuerOf,
-  selfCertifyingPublicJwk,
-} from '../selfCertifyingKeyId';
+import { KEY_SET_ISSUER, isKeySetLink, pinsEd25519Alone } from '../selfCertifyingKeyId';
 import { PeerAskService } from '../services/PeerAskService';
 import { PeerLinkService } from '../services/PeerLinkService';
 import { PeerRateLimitService } from '../services/PeerRateLimitService';
@@ -172,16 +169,17 @@ export class PeerAskController {
 
     const token = extractBearer(authorization);
     if (!token || token.toLowerCase() === 'keri') {
-      // A SOVEREIGN peer: no Portal token, only a signature whose keyid is a
-      // self-certifying `did:keri:D<x>` (see `sovereignKeyId.ts`) or `did:key:z6Mk…`
-      // (see `didKeyId.ts`). This returns the CLAIMED identity and proves nothing
-      // yet: `assertSignature` must then find a link the owner made for exactly
-      // that identifier, under its own issuer, and verify the signature, and every
-      // caller runs it before using the identity.
+      // A peer linked BY KEY: no Portal token, only a signature whose keyid is
+      // a key set's `ck1:` id (see `keySet.ts`). This returns the CLAIMED
+      // identity and proves nothing yet: `assertSignature` must then find a link
+      // the owner made for exactly that key set, and verify both signatures
+      // against the keys it records, and every caller runs it before using the
+      // identity. A `did:key` or `did:keri:D<x>` keyid names an Ed25519 key
+      // alone and is no longer accepted (ADR 005); the parser refuses it, so it
+      // reads as no identity at all.
       const keyid = request ? claimedKeyId(request) : null;
-      const selfCertifying = keyid != null ? selfCertifyingIssuerOf(keyid) : null;
-      if (keyid != null && selfCertifying != null) {
-        return { issuer: selfCertifying, subject: keyid };
+      if (keyid != null && isKeySetId(keyid)) {
+        return { issuer: KEY_SET_ISSUER, subject: keyid };
       }
 
       throw new UnauthorizedException('Missing bearer token');
@@ -270,7 +268,7 @@ export class PeerAskController {
     // box-wide switch is still off for the peers that do not.
     if (!this.signatureService.required && !hasSignatureHeaders) {
       const links = await this.peerLinkService.findActiveByPeerIdentity(identity.issuer, identity.subject);
-      if (!links.some((candidate) => candidate.peerKeyJwk != null)) {
+      if (!links.some((candidate) => candidate.peerKeyJwk != null || candidate.peerKeySet != null)) {
         return null;
       }
 
@@ -304,7 +302,7 @@ export class PeerAskController {
     let keyid: string;
     let coveredComponents: string[];
     try {
-      const { params } = parseSignatureHeaders(
+      const { params } = parseKeySetSignature(
         header(request, 'signature-input'),
         header(request, 'signature'),
       );
@@ -319,32 +317,25 @@ export class PeerAskController {
       throw new UnauthorizedException(SIGNATURE_REFUSED);
     }
 
-    const links = await this.peerLinkService.findActiveByKeyThumbprint(keyid);
+    const links = await this.peerLinkService.findActiveByKeySetId(keyid);
 
-    // THE KEY AND THE TOKEN MUST AGREE ABOUT WHO THIS IS. Accepting any link
-    // that merely holds the key would let peer A's signature authorize a
+    // THE KEY AND THE IDENTITY MUST AGREE ABOUT WHO THIS IS. Accepting any link
+    // that merely holds the key set would let peer A's signature authorize a
     // request carrying peer B's token — two halves of two different identities
-    // combining into one that neither party holds. A sovereign peer has no
-    // token, so its identity is `did:keri` or `did:key` + the identifier it signed
-    // with, and the same exact match applies: only a link under that issuer naming
-    // that very identifier (the full `did:…:` form `PeerAskService` resolves it
-    // by) answers. A link the owner made for a Portal identity never answers a
-    // bare signature, and a `did:key` link never answers a `did:keri` one.
-    const sovereign = isSelfCertifyingIssuer(identity.issuer);
+    // combining into one that neither party holds. A peer linked by key has no
+    // token, so its identity is `ck1` + the id it signed with, and only a link
+    // under that issuer naming that very id answers. A link the owner made for
+    // a Portal identity never answers a bare signature.
     const link = links.find(
       (candidate) => candidate.peerIssuer === identity.issuer && candidate.peerSubject === identity.subject,
     );
 
-    // The key the link records always wins: an AID whose link holds a different
-    // key is refused, never verified against the key the AID spells out. Only a
-    // sovereign link with no key recorded falls back to that spelled-out key,
-    // which is the whole point of a self-certifying identifier — and only for
-    // the documented `did:keri:D<x>` and `did:key:z6Mk…` forms, never a CESR
-    // prefix, an `E` AID, or a DID whose key can rotate.
-    const peerKeyJwk = link?.peerKeyJwk ?? (sovereign && link ? selfCertifyingPublicJwk(keyid) : null);
-
-    if (link == null || peerKeyJwk == null) {
-      this.logger.warn(`peer ask refused: no link binds key ${keyid} to ${identity.issuer}`);
+    // Verified against the keys the LINK records, which hashed to its subject
+    // when it was made. A link that pins an Ed25519 key alone (`did:key`,
+    // `did:keri`, a recorded JWK) predates key sets and answers nothing: its
+    // owner links the person again with a new invite code (ADR 005).
+    if (link == null || !isKeySetLink(link) || pinsEd25519Alone(link)) {
+      this.logger.warn(`peer ask refused: no key-set link binds ${keyid} to ${identity.issuer}`);
       throw new UnauthorizedException(SIGNATURE_REFUSED);
     }
 
@@ -358,7 +349,7 @@ export class PeerAskController {
       // parser happened to keep its bytes; see `transportHasBody`.
       transportHasBody: transportHasBody(request.headers),
       rawBody: request.rawBody,
-      peerPublicJwk: peerKeyJwk,
+      peerKeySet: link.peerKeySet,
     });
 
     if (!verification.ok) {

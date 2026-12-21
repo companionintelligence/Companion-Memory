@@ -79,9 +79,9 @@ export class PeerLinkResolver {
     @Optional() private readonly noticeService?: PeerNoticeService,
   ) {}
 
-  /** The caller's own did:key, for the safety codes on their links. Makes no key. */
-  private async ownerDidKey(context: RequestContext): Promise<string | null> {
-    return (await this.identityService?.existingDidKeyFor(toServiceContext(context).userId)) ?? null;
+  /** The caller's own key set id (`ck1:`), for the safety codes on their links. Makes no key. */
+  private async ownerKeyId(context: RequestContext): Promise<string | null> {
+    return (await this.identityService?.existingKeyIdFor(toServiceContext(context).userId)) ?? null;
   }
 
   private async enabled(): Promise<boolean> {
@@ -104,9 +104,9 @@ export class PeerLinkResolver {
 
     const links = await this.peerLinkService.findAll(toServiceContext(context));
 
-    const ownerDidKey = await this.ownerDidKey(context);
+    const ownerKeyId = await this.ownerKeyId(context);
 
-    return links.map((link) => PeerLinkType.toType(link, ownerDidKey));
+    return links.map((link) => PeerLinkType.toType(link, ownerKeyId));
   }
 
   @Query(() => PeerLinkType, { nullable: true })
@@ -123,7 +123,7 @@ export class PeerLinkResolver {
       GlobalUID.parse('peer-link', gid),
     );
 
-    return link ? PeerLinkType.toType(link, await this.ownerDidKey(context)) : null;
+    return link ? PeerLinkType.toType(link, await this.ownerKeyId(context)) : null;
   }
 
   @Mutation(() => PeerLinkPayload)
@@ -159,7 +159,7 @@ export class PeerLinkResolver {
       status: 'active',
     });
 
-    return { success: true, peerLink: PeerLinkType.toType(link, await this.ownerDidKey(context)) };
+    return { success: true, peerLink: PeerLinkType.toType(link, await this.ownerKeyId(context)) };
   }
 
   /**
@@ -213,7 +213,7 @@ export class PeerLinkResolver {
       peerSubject: input.peerSubject ?? existing.peerSubject,
     });
 
-    return { success: true, peerLink: PeerLinkType.toType(link, await this.ownerDidKey(context)) };
+    return { success: true, peerLink: PeerLinkType.toType(link, await this.ownerKeyId(context)) };
   }
 
   /**
@@ -247,7 +247,7 @@ export class PeerLinkResolver {
     // Already ended. `revoke` ends the handle's current link, which for a peer
     // added back since is the NEW one, not the link this id names.
     if (existing.revokedAt != null) {
-      return { success: true, peerLink: PeerLinkType.toType(existing, await this.ownerDidKey(context)) };
+      return { success: true, peerLink: PeerLinkType.toType(existing, await this.ownerKeyId(context)) };
     }
 
     const link = await this.peerLinkService.revoke(serviceContext, existing.peerHandle);
@@ -259,7 +259,7 @@ export class PeerLinkResolver {
 
     return {
       success: true,
-      peerLink: PeerLinkType.toType(link, await this.ownerDidKey(context)),
+      peerLink: PeerLinkType.toType(link, await this.ownerKeyId(context)),
       peerNotified,
     };
   }

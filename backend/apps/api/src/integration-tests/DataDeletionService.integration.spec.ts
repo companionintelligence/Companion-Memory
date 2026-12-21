@@ -544,9 +544,9 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
       const reader = await addUser('Reader');
       const searchId = randomUUID();
       const token = randomBytes(16).toString('hex');
-      const issuer = 'https://portal.example.test';
-      const subject = `peer-${randomUUID()}`;
-      const thumbprint = randomBytes(32).toString('base64url');
+      // A link by key set (ADR 005): its subject is the key set's ck1: id, and it records the keys.
+      const issuer = 'ck1';
+      const subject = `ck1:${randomBytes(32).toString('base64url')}`;
 
       await query(
         `INSERT INTO ci.saved_searches (id, user_id, name, entity_types, is_public, share_token)
@@ -560,9 +560,9 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
       );
       await query(
         `INSERT INTO ci.peer_links
-           (owner_user_id, peer_handle, memory_endpoint, peer_issuer, peer_subject, peer_key_jwk, peer_key_thumbprint)
-         VALUES ($1, 'friend', 'https://friend.example.test', $2, $3, '{"kty":"OKP"}', $4)`,
-        [owner, issuer, subject, thumbprint],
+           (owner_user_id, peer_handle, memory_endpoint, peer_issuer, peer_subject, peer_key_set)
+         VALUES ($1, 'friend', 'https://friend.example.test', $2, $3, '{"ed25519":"x","mlDsa65":"y"}')`,
+        [owner, issuer, subject],
       );
 
       const searches = new SavedSearchService(dataSource.getRepository(SavedSearchEntity), {} as never);
@@ -575,7 +575,7 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
       const reachable = async () => ({
         shareLink: (await searches.findByShareToken(token)) != null,
         peerByIdentity: (await links.findActiveByPeerIdentity(issuer, subject)).length,
-        peerByKey: (await links.findActiveByKeyThumbprint(thumbprint)).length,
+        peerByKey: (await links.findActiveByKeySetId(subject)).length,
         liveGrants: await count('ci.ask_grants', 'owner_user_id = $1 AND revoked_at IS NULL', [owner]),
       });
 

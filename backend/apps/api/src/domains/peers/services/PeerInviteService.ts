@@ -9,7 +9,6 @@ import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 import { UserService } from '@ci/domains/user';
 
-import { isDidKeyId } from '../didKeyId';
 import { type PeerInviteStatus, PeerInviteEntity, inviteStatus } from '../entities/PeerInviteEntity';
 import { type PeerLink } from '../entities/PeerLinkEntity';
 import {
@@ -18,12 +17,14 @@ import {
   handleFromName,
   hashInviteSecret,
   isInviteSecret,
+  isRetiredInviteCode,
   newInviteSecret,
   parseInviteCode,
   uniqueHandle,
 } from '../inviteCode';
+import { type PeerPublicKeySet, isKeySetId, readPublicKeySet } from '../keySet';
 import { publishedBase } from '../peerRequest';
-import { DID_KEY_ISSUER } from '../selfCertifyingKeyId';
+import { KEY_SET_ISSUER } from '../selfCertifyingKeyId';
 
 import { PeerExchangeClient } from './PeerExchangeClient';
 import { PeerIdentityService } from './PeerIdentityService';
@@ -40,17 +41,27 @@ export const INVITE_ACCEPT_PATH = '/invites/accept';
 
 /** What the accepting box sends, signed by the accepting person's key. */
 const acceptBodySchema = z.object({
-  v: z.literal(1),
+  v: z.literal(2),
   secret: z.string().refine(isInviteSecret),
-  didKey: z.string().refine(isDidKeyId),
+  keyId: z.string().refine(isKeySetId),
+  keys: z.unknown().transform((value, ctx) => {
+    const keys = readPublicKeySet(value);
+    if (keys == null) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'not a key set' });
+
+      return z.NEVER;
+    }
+
+    return keys;
+  }),
   endpoint: z.string().max(500),
   name: z.string().max(200),
 });
 
 /** What the inviting box answers. Untrusted on the accepting side; checked there. */
 export interface InviteAcceptance {
-  v: 1;
-  didKey: string;
+  v: 2;
+  keyId: string;
   name: string;
 }
 
@@ -75,16 +86,23 @@ const NO_SUCH_INVITE = 'This invite has expired, was already used, or was withdr
  * ═══ THE FLOW ═══
  *
  *   A (inviter)                                   B (accepts)
- *   create → code {A's address, A's did:key,
+ *   create → code {A's address, A's ck1: id,
  *                  secret, A's name}  ── handed to B by the people ──▶ paste
- *                                                 verify A's address holds A's key
- *   ◀──────── POST /invites/accept {secret, B's did:key, B's address, B's name},
- *             signed by B's key ─────────────────
- *   check the signature is B's key
+ *                                                 fetch A's identity proof: A's
+ *                                                 keys, hashing to A's id, both
+ *                                                 signing at A's address
+ *   ◀──────── POST /invites/accept {secret, B's ck1: id, B's keys,
+ *             B's address, B's name}, signed by both of B's keys ──
+ *   check B's keys hash to the signature's keyid,
+ *     and both signatures verify under them
  *   check the secret names a live invite
- *   verify B's address holds B's key
- *   claim the invite (once), link B by key
- *   ──────── {A's did:key, A's name} ───────────▶ link A by key
+ *   fetch B's identity proof at B's address
+ *   claim the invite (once), link B's key set
+ *   ──────── {A's ck1: id, A's name} ───────────▶ link A's key set
+ *
+ * Each box pins the other's two public keys from the identity proof, never
+ * from the code (which carries only the hash) or from the other's say-so. The
+ * key set and the ADR it comes from are in `keySet.ts`.
  *
  * Both links are at `stranger`, the narrowest tier; each owner raises theirs by
  * choice. Neither box ever learns a key it did not check against the address
@@ -128,7 +146,8 @@ export class PeerInviteService {
       id: uuidv7(),
       ownerUserId: context.userId,
       secretHash: hashInviteSecret(secret),
-      inviterDidKey: identity.didKey,
+      inviterKeyId: identity.keyId,
+      inviterDidKey: null,
       inviterName: name,
       label: cleanPersonName(options.label),
       createdAt: now,
@@ -141,7 +160,7 @@ export class PeerInviteService {
 
     return {
       invite: toView(saved, now),
-      code: encodeInviteCode({ endpoint, didKey: identity.didKey, secret, name }),
+      code: encodeInviteCode({ endpoint, keyId: identity.keyId, secret, name }),
     };
   }
 
@@ -180,6 +199,12 @@ export class PeerInviteService {
     rawCode: string,
     options: { displayName?: string | null; myName?: string | null } = {},
   ): Promise<PeerLink> {
+    if (isRetiredInviteCode(rawCode)) {
+      throw new BadRequestException(
+        'This invite code is from an older version of Companion Memory. Ask them for a new one.',
+      );
+    }
+
     const code = parseInviteCode(rawCode);
     if (code == null) {
       throw new BadRequestException('That is not an invite code');
@@ -188,12 +213,12 @@ export class PeerInviteService {
     const myEndpoint = this.ownEndpoint();
     const me = await this.identityService.identityFor(context.userId);
 
-    if (code.didKey === me.didKey) {
+    if (code.keyId === me.keyId) {
       throw new BadRequestException('This is your own invite');
     }
 
     if (
-      (await this.peerLinkService.findActiveByIssuerSubject(context.userId, DID_KEY_ISSUER, code.didKey)) !=
+      (await this.peerLinkService.findActiveByIssuerSubject(context.userId, KEY_SET_ISSUER, code.keyId)) !=
       null
     ) {
       throw new ConflictException('You are already linked to them');
@@ -201,7 +226,7 @@ export class PeerInviteService {
 
     // Before anything is sent: their address must hold the key the code names.
     // Otherwise a code edited on the way could point this box at someone else.
-    const proof = await this.exchangeClient.verifyIdentity(code.endpoint, code.didKey);
+    const proof = await this.exchangeClient.verifyIdentity(code.endpoint, code.keyId);
     if (!proof.ok) {
       this.logger.warn(`invite refused: their Companion did not prove its key (${proof.reason})`);
       throw new BadRequestException(
@@ -213,7 +238,7 @@ export class PeerInviteService {
     const reply = await this.exchangeClient.postSigned(
       code.endpoint,
       INVITE_ACCEPT_PATH,
-      { v: 1, secret: code.secret, didKey: me.didKey, endpoint: myEndpoint, name: myName },
+      { v: 2, secret: code.secret, keyId: me.keyId, keys: me.publicKeys, endpoint: myEndpoint, name: myName },
       me.signer,
     );
 
@@ -224,22 +249,28 @@ export class PeerInviteService {
     }
 
     const acceptance = reply.value as Partial<InviteAcceptance> | null;
-    if (acceptance?.v !== 1 || acceptance.didKey !== code.didKey) {
+    if (acceptance?.v !== 2 || acceptance.keyId !== code.keyId) {
       throw new BadRequestException('Their Companion answered with a different key than the invite named');
     }
 
     const name = cleanPersonName(options.displayName) ?? cleanPersonName(acceptance.name) ?? code.name;
 
-    return this.linkByKey(context.userId, { didKey: code.didKey, endpoint: code.endpoint, name });
+    return this.linkByKey(context.userId, {
+      keyId: code.keyId,
+      keys: proof.value,
+      endpoint: code.endpoint,
+      name,
+    });
   }
 
   /**
    * INVITING SIDE: the other person's box presents an invite's secret, in a
-   * request the controller has already verified was signed by `senderDidKey`.
+   * request the controller has already verified was signed by the key set
+   * `senderKeyId`.
    */
-  async receive(senderDidKey: string, body: unknown, now: Date = new Date()): Promise<InviteAcceptance> {
+  async receive(senderKeyId: string, body: unknown, now: Date = new Date()): Promise<InviteAcceptance> {
     const parsed = acceptBodySchema.safeParse(body);
-    if (!parsed.success || parsed.data.didKey !== senderDidKey) {
+    if (!parsed.success || parsed.data.keyId !== senderKeyId) {
       throw new BadRequestException('Malformed invite acceptance');
     }
 
@@ -258,13 +289,14 @@ export class PeerInviteService {
     if (
       invite == null ||
       inviteStatus(invite, now) !== 'pending' ||
-      invite.inviterDidKey === senderDidKey ||
-      (await this.identityService.existingDidKeyFor(invite.ownerUserId)) !== invite.inviterDidKey
+      invite.inviterKeyId == null ||
+      invite.inviterKeyId === senderKeyId ||
+      (await this.identityService.existingKeyIdFor(invite.ownerUserId)) !== invite.inviterKeyId
     ) {
       throw new NotFoundException(NO_SUCH_INVITE);
     }
 
-    const proof = await this.exchangeClient.verifyIdentity(endpoint, senderDidKey);
+    const proof = await this.exchangeClient.verifyIdentity(endpoint, senderKeyId);
     if (!proof.ok) {
       this.logger.warn(
         `invite acceptance refused: the accepting Companion did not prove its key (${proof.reason})`,
@@ -285,7 +317,12 @@ export class PeerInviteService {
 
     let link: PeerLink;
     try {
-      link = await this.linkByKey(invite.ownerUserId, { didKey: senderDidKey, endpoint, name });
+      link = await this.linkByKey(invite.ownerUserId, {
+        keyId: senderKeyId,
+        keys: proof.value,
+        endpoint,
+        name,
+      });
     } catch (error) {
       // Give the invite back: nothing was linked, so it has not been used.
       await this.repository.update({ id: invite.id }, { usedAt: null });
@@ -295,23 +332,23 @@ export class PeerInviteService {
     await this.repository.update({ id: invite.id }, { usedLinkId: link.id });
     this.logger.log(`invite accepted: linked ${link.peerHandle} by key`);
 
-    return { v: 1, didKey: invite.inviterDidKey, name: invite.inviterName };
+    return { v: 2, keyId: invite.inviterKeyId, name: invite.inviterName };
   }
 
   /**
-   * The owner's live link to `didKey`, made now at `stranger` if there is
+   * The owner's live link to the key set `keyId`, made now at `stranger` if there is
    * none. The handle is made from the name and is one this owner has never
    * used, ended links included: reusing an ended link's handle would read as
    * adding that person back.
    */
   private async linkByKey(
     ownerUserId: string,
-    peer: { didKey: string; endpoint: string; name: string },
+    peer: { keyId: string; keys: PeerPublicKeySet; endpoint: string; name: string },
   ): Promise<PeerLink> {
     const existing = await this.peerLinkService.findActiveByIssuerSubject(
       ownerUserId,
-      DID_KEY_ISSUER,
-      peer.didKey,
+      KEY_SET_ISSUER,
+      peer.keyId,
     );
     if (existing != null) {
       return existing;
@@ -324,8 +361,9 @@ export class PeerInviteService {
       peerHandle: uniqueHandle(handleFromName(peer.name), taken),
       memoryEndpoint: peer.endpoint,
       displayName: peer.name,
-      peerIssuer: DID_KEY_ISSUER,
-      peerSubject: peer.didKey,
+      peerIssuer: KEY_SET_ISSUER,
+      peerSubject: peer.keyId,
+      peerKeySet: peer.keys,
       trustTier: 'stranger',
       status: 'active',
     });

@@ -2,6 +2,8 @@ import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } fro
 
 import type { TrustTier } from '@ci/domains/asks';
 
+import type { PeerPublicKeySet } from '../keySet';
+
 /**
  * The trust tiers a PEER link may carry — every {@link TrustTier} except
  * `household`.
@@ -113,6 +115,14 @@ export class PeerLinkEntity {
   @Column({ type: 'text', name: 'peer_key_thumbprint', nullable: true })
   peerKeyThumbprint!: string | null;
 
+  /**
+   * The key set a `ck1` link names (`peerSubject` is its `ck1:` id): the two public keys, which hash
+   * to that id. Set when the link is made or moved to a new key set, from an identity proof or a
+   * rotation notice that both keys signed. Null for every other kind of link.
+   */
+  @Column({ type: 'jsonb', name: 'peer_key_set', nullable: true })
+  peerKeySet!: PeerPublicKeySet | null;
+
   /** The person in the owner's memory graph this peer corresponds to. */
   @Column({ type: 'uuid', name: 'person_entity_id', nullable: true })
   personEntityId!: string | null;
@@ -143,6 +153,7 @@ export class PeerLinkEntity {
       peerSubject: entity.peerSubject,
       peerKeyJwk: entity.peerKeyJwk,
       peerKeyThumbprint: entity.peerKeyThumbprint,
+      peerKeySet: entity.peerKeySet,
       personEntityId: entity.personEntityId,
       trustTier: entity.trustTier,
       status: entity.status,
