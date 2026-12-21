@@ -2535,7 +2535,7 @@ __metadata:
     commander: "npm:^15.1.0"
     config: "npm:^4.4.2"
     cookie-parser: "npm:^1.4.7"
-    cron: "npm:4.4.2"
+    cron: "npm:5.0.0"
     csv-parse: "npm:^7.0.2"
     dataloader: "npm:^2.2.3"
     dbmate: "npm:^2.39.0"
@@ -12133,7 +12133,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/luxon@npm:~3.7.0":
+"@types/luxon@npm:~3.7.0, @types/luxon@npm:~3.7.6":
   version: 3.7.6
   resolution: "@types/luxon@npm:3.7.6"
   checksum: 10c0/135c55910d8f4fb615cbfaa93b173e57e3eed9731da683005acdb84dba5ece5dbbf56cc82330015ccf5247a6e84fefbb2e2ebe255c957636f604f79efacb4214
@@ -15316,13 +15316,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"cron@npm:4.4.2":
-  version: 4.4.2
-  resolution: "cron@npm:4.4.2"
+"cron@npm:5.0.0":
+  version: 5.0.0
+  resolution: "cron@npm:5.0.0"
   dependencies:
-    "@types/luxon": "npm:~3.7.0"
-    luxon: "npm:~3.7.0"
-  checksum: 10c0/a526b1cfcaaa32c2ed8ad515fa8ef49f43abcbbea877358cba1a6eec4ad5ac21e893bae65401a7c841e7285f2252fd92d73f6871878df2b77fa106ad300a3fd5
+    "@types/luxon": "npm:~3.7.6"
+    luxon: "npm:~3.7.2"
+  checksum: 10c0/2fcb3c25bf511759990c554ec7cfac375709edc04c9f87ca142e8d29deec12fe6fa3ce6f70c7d34271945263e2c3d245253c023ab5e29af1e5ed8f69940d2405
   languageName: node
   linkType: hard
 
@@ -20892,7 +20892,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"luxon@npm:^3.7.2, luxon@npm:~3.7.0":
+"luxon@npm:^3.7.2, luxon@npm:~3.7.0, luxon@npm:~3.7.2":
   version: 3.7.2
   resolution: "luxon@npm:3.7.2"
   checksum: 10c0/ed8f0f637826c08c343a29dd478b00628be93bba6f068417b1d8896b61cb61c6deacbe1df1e057dbd9298334044afa150f9aaabbeb3181418ac8520acfdc2ae2

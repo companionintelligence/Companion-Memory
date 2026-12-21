@@ -67,7 +67,7 @@
     "commander": "^15.1.0",
     "config": "^4.4.2",
     "cookie-parser": "^1.4.7",
-    "cron": "4.4.2",
+    "cron": "5.0.0",
     "csv-parse": "^7.0.2",
     "dataloader": "^2.2.3",
     "dbmate": "^2.39.0",
