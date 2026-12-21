@@ -290,7 +290,9 @@ sequenceDiagram
 > week (about $300). `enrich.position_reverse` now runs from the nightly schedule
 > only, and only names places the owner stayed at. `finish` still accepts
 > `reverse_position` and ignores it (`stagesForFinish` in `ingest/owedStages.ts`).
-> The cost: a new place gets its address overnight, not within minutes. An
+> The cost: a new place gets its address overnight, not within minutes, and only
+> once older fixes are done: the sweep takes the oldest first, so after a large
+> import new places can wait for months. An
 > administrator can still start the leg with `POST /api/maintenance/orchestrate`.
 
 ## 5. Schema and contracts

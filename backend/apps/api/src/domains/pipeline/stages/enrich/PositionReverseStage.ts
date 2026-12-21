@@ -275,7 +275,10 @@ const MAX_PROVIDER_CONCURRENCY = 4;
 
 /**
  * What counts as a stay: fixes in at least {@link STAY_MIN_MINUTES} different
- * minutes, in the same ~11 m cell, within {@link STAY_WINDOW} either side.
+ * minutes, in the same ~11 m cell, within {@link STAY_WINDOW} either side of one
+ * of them. A fix belongs to the stay if it is that one or within the same window
+ * of it, so the last fix of a stay counts as well as the middle one: when the
+ * earlier fixes were judged before the rest arrived, it is what names the cell.
  *
  * Minutes rather than fixes, because a phone recording once a second leaves
  * eight fixes in a cell it walks across. Around ONE moment rather than over all
@@ -289,8 +292,12 @@ const MAX_PROVIDER_CONCURRENCY = 4;
 export const STAY_MIN_MINUTES = 5;
 const STAY_WINDOW = '1 hour';
 
-/** Half a cell in degrees: how far a fix may be from a cell's centre and still be in it. */
-const HALF_CELL_DEGREES = 0.00005;
+/**
+ * Half a cell in degrees: how far a fix may be from a cell's centre and still be
+ * in it. The 0.1 mm on top is for float rounding: without it a coordinate stored
+ * as 1.32355 falls outside the cell it rounds into.
+ */
+const HALF_CELL_DEGREES = 0.00005 + 1e-9;
 
 /** One distinct ~11 m square in a slice, with the fixes that fall in it. */
 interface Cell {
@@ -621,16 +628,24 @@ export class PositionReverseStage implements Stage {
          FROM unnest($2::text[], $3::timestamptz[], $4::float8[], $5::float8[])
               AS f(cell_key, fix_time, lat, lng)
         CROSS JOIN LATERAL (
-              SELECT count(DISTINCT date_trunc('minute', n.time)) AS minutes
+              SELECT array_agg(DISTINCT date_trunc('second', n.time)) AS times
                 FROM ci.position n
                WHERE n.user_id = $1::uuid
-                 AND n.time >= f.fix_time - $6::interval
-                 AND n.time <= f.fix_time + $6::interval
+                 AND n.time >= f.fix_time - 2 * $6::interval
+                 AND n.time <= f.fix_time + 2 * $6::interval
                  AND n.location IS NOT NULL
                  AND abs(ST_Y(n.location::geometry) - f.lat) <= $7::float8
                  AND abs(ST_X(n.location::geometry) - f.lng) <= $7::float8
               ) near
-        WHERE near.minutes >= $8::int`,
+        WHERE EXISTS (
+              SELECT 1
+                FROM unnest(near.times) AS c(at)
+               WHERE c.at BETWEEN date_trunc('second', f.fix_time) - $6::interval
+                              AND date_trunc('second', f.fix_time) + $6::interval
+                 AND (SELECT count(DISTINCT date_trunc('minute', t.at))
+                        FROM unnest(near.times) AS t(at)
+                       WHERE t.at BETWEEN c.at - $6::interval AND c.at + $6::interval) >= $8::int
+              )`,
       [
         userId,
         fixes.map((fix) => fix.key),

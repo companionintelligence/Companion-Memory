@@ -108,6 +108,41 @@ describeWithDatabase(`enrich.position_reverse pays for stays (${availability.tar
     expect(await run([ids[2]!])).toEqual({ calls: 1, outcomes: ['done'] });
   });
 
+  it('names a sparse stay whose last fix arrives after the others were judged', async () => {
+    const early: string[] = [];
+
+    for (let n = 0; n < 4; n += 1) {
+      early.push(await fix(START + n * 30 * MINUTE));
+    }
+
+    expect(await run(early)).toEqual({ calls: 0, outcomes: Array(4).fill('skipped') });
+
+    const late = await fix(START + 120 * MINUTE);
+
+    expect(await run([late])).toEqual({ calls: 1, outcomes: ['done'] });
+  });
+
+  it('counts a fix on the edge between two cells in the cell it rounds into', async () => {
+    const edge = { lat: 1.32355, lng: 1.34375 };
+    const ids: string[] = [];
+
+    for (let n = 0; n < 5; n += 1) {
+      ids.push(await fix(START + n * 10 * MINUTE, edge));
+    }
+
+    expect((await run(ids)).outcomes).toEqual(Array(5).fill('done'));
+  });
+
+  it('does not add up five minutes spread over more than one window', async () => {
+    const ids: string[] = [];
+
+    for (let n = 0; n < 6; n += 1) {
+      ids.push(await fix(START + n * 45 * MINUTE));
+    }
+
+    expect(await run(ids)).toEqual({ calls: 0, outcomes: Array(6).fill('skipped') });
+  });
+
   it('skips a walk across the cell, however often the phone recorded', async () => {
     const ids: string[] = [];
 

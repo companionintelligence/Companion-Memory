@@ -439,7 +439,7 @@ describe('stageDueness', () => {
       const now = at(3);
 
       const decision = stageDueness({
-        stageId: STAGE_IDS.ENRICH_POSITION_REVERSE,
+        stageId: STAGE_IDS.ENRICH_GEOCODE,
         lastStartedAt: ago(now, 19 * HOURS),
         windowOpen: OPEN,
         hasOverdueRetry: true,
@@ -452,6 +452,25 @@ describe('stageDueness', () => {
       // `overdue` is documented as bypassing it.
       expect(decision.overdue).toBe(false);
       expect(decision.eligibleAt).toBeNull();
+    });
+
+    it('does not jump the interval for a metered stage that runs daily', () => {
+      // A retry sweep takes the full cap, so one failed lookup would buy
+      // another 20,000 fixes' worth every 15 minutes until the window shut.
+      const now = at(3);
+
+      for (const stageId of DAILY_METERED) {
+        const decision = stageDueness({
+          stageId: stageId as (typeof STAGE_IDS)['ENRICH_UNFURL'],
+          lastStartedAt: ago(now, 1 * HOURS),
+          windowOpen: OPEN,
+          hasOverdueRetry: true,
+          now,
+        });
+
+        expect(decision.due).toBe(false);
+        expect(decision.reason).toBe('too_soon');
+      }
     });
 
     it('still waits for a shut window, even with a due retry', () => {

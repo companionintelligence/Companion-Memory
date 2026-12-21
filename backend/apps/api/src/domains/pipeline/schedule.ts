@@ -808,8 +808,12 @@ export const STAGE_SCHEDULES: Record<StageId, StageSchedule> = {
    * passing through without asking the provider, and most of a history is that:
    * on a real one, 2.4M undecided fixes hold 8,710 cells worth a lookup. At the
    * 2,000 a week this had before the stage could tell the two apart, that
-   * history would take over twenty years. At 20,000 a day it takes four months,
-   * at about 75 paid lookups a day.
+   * history would take over twenty years. At 20,000 a night it takes four months,
+   * at about 75 paid lookups a night. The oldest fixes go first, so until then
+   * a new place waits its turn.
+   *
+   * The cap is per person and per night. It holds for the night because a failed
+   * lookup waits for the next one: see `capIsDaily` in {@link stageDueness}.
    *
    * That is an estimate from one history, not a bound: a run could in theory
    * meet a new stay with nearly every fix. What bounds the bill is Portal, which
@@ -1159,7 +1163,12 @@ export function stageDueness(input: {
       return decide(true, 'due_before_next_window', false, null);
     }
 
-    if (!hasOverdueRetry) {
+    // A retry sweep takes the full `perRunCap` and fills up with fresh rows. For
+    // a metered stage that runs daily, that would make the cap a cap per retry
+    // rather than per night, so its retries wait for the next night's sweep.
+    const capIsDaily = schedule.cost === 'metered' && schedule.minInterval <= 1 * DAYS;
+
+    if (!hasOverdueRetry || capIsDaily) {
       return decide(false, 'too_soon', false, eligibleAt);
     }
 
