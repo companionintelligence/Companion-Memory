@@ -2,16 +2,16 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
-import { type UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { CalendarEventService } from '@ci/domains/memory';
+import config from '@ci/configuration';
 
 import { toWebPushSubscription } from '../entities/PushSubscriptionEntity';
+import { signReminderNotice } from '../reminderNotice';
 import type { ReminderSource } from '../reminderStatus';
 import { TERMINAL_BLOCK_STATUSES, TERMINAL_TASK_STATUSES } from '../reminderStatus';
 
+
 import { PushSubscriptionService } from './PushSubscriptionService';
-import { TaskService } from './TaskService';
 import { reminderPushTag, WebPushService, type ReminderPushPayload } from './WebPushService';
 
 export interface ClaimedReminder {
@@ -215,8 +215,6 @@ export class ReminderDispatchService {
   constructor(
     @InjectDataSource()
     private readonly dataSource: DataSource,
-    private readonly taskService: TaskService,
-    private readonly calendarEventService: CalendarEventService,
     private readonly pushSubscriptions: PushSubscriptionService,
     private readonly webPush: WebPushService,
     private readonly logger: LoggerService,
@@ -278,8 +276,7 @@ export class ReminderDispatchService {
 
   /** True when at least one push provider accepted the notification. */
   private async deliver(userId: string, reminder: ClaimedReminder): Promise<boolean> {
-    const context = { userId } as UserServiceContext;
-    const payload = await this.contentFor(context, reminder);
+    const payload = pushPayloadFor(userId, reminder.id);
     const subscriptions = await this.pushSubscriptions.listForUser(userId);
     let accepted = false;
 
@@ -301,22 +298,17 @@ export class ReminderDispatchService {
 
     return accepted;
   }
+}
 
-  private async contentFor(
-    context: UserServiceContext,
-    reminder: ClaimedReminder,
-  ): Promise<ReminderPushPayload> {
-    const tag = reminderPushTag(reminder.id);
-
-    if (reminder.taskId) {
-      const task = await this.taskService.findById(context, reminder.taskId);
-
-      return { title: 'Task reminder', body: task?.title || 'A task is due', url: '/plan', tag };
-    }
-
-    // reminder.blockId is guaranteed set here by the exactly-one-target CHECK.
-    const block = await this.calendarEventService.findById(context, reminder.blockId as string);
-
-    return { title: 'Upcoming block', body: block?.title || 'A block is starting', url: '/plan', tag };
-  }
+/**
+ * The push for one reminder: its id and a notice, never its text (ADR 005 decision 5). Web Push
+ * encrypts with P-256 only, so the service worker fetches the text over the app's own connection.
+ */
+export function pushPayloadFor(userId: string, reminderId: string): ReminderPushPayload {
+  return {
+    v: 2,
+    reminderId,
+    notice: signReminderNotice(config.auth.jwt.authTokenSecret, reminderId, userId),
+    tag: reminderPushTag(reminderId),
+  };
 }

@@ -48,7 +48,7 @@ function makeLogger(): LoggerService {
 }
 
 const SUBSCRIPTION = { endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } };
-const PAYLOAD = { title: 'Task reminder', body: 'A task is due', url: '/', tag: 'reminder:1' };
+const PAYLOAD = { v: 2 as const, reminderId: '1', notice: 'body.mac', tag: 'reminder:1' };
 
 describe('WebPushService', () => {
   beforeEach(() => {
