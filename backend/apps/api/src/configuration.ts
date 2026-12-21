@@ -187,6 +187,14 @@ export const ConfigSchema = z.object({
        */
       captureClients: z.string().default(''),
       /**
+       * Comma-separated capture clients (each also in `captureClients`) whose Ed25519 Portal tokens
+       * are refused: only an ML-DSA-65 one is taken from them (Companion Hub's
+       * docs/adr/004-post-quantum-login-tokens.md, decision 6). Empty by default. A client belongs here
+       * only once the version of it that asks for ML-DSA-65 has shipped and most installs have it:
+       * every older version is cut off until it updates. Setting it empty is the way back.
+       */
+      mlDsaCaptureClients: z.string().default(''),
+      /**
        * Comma-separated client ids that are Companion's apps for headsets, glasses and phones
        * (companion-unity: Compass, Scan, Avatar; Companion-Compass-iOS: Compass Native). They sign in
        * with the Portal's device grant, and the person picks the Memory each one may read. A token of
