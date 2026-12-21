@@ -189,9 +189,9 @@ export const ConfigSchema = z.object({
       /**
        * Comma-separated capture clients (each also in `captureClients`) whose Ed25519 Portal tokens
        * are refused: only an ML-DSA-65 one is taken from them (Companion Hub's
-       * docs/adr/004-post-quantum-login-tokens.md, decision 6). Empty by default. A client belongs here
-       * only once the version of it that asks for ML-DSA-65 has shipped and most installs have it:
-       * every older version is cut off until it updates. Setting it empty is the way back.
+       * docs/adr/004-post-quantum-login-tokens.md, decision 6). The shipped config lists every
+       * capture client, so this is a requirement, not a rollout. Setting it empty takes Ed25519 again:
+       * for a Portal that signs no ML-DSA-65 (one without its key), or a test setup.
        */
       mlDsaCaptureClients: z.string().default(''),
       /**

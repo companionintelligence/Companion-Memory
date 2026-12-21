@@ -1029,6 +1029,15 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
     expect(portal.captureClients.split(',').filter((client) => deviceRead.includes(client))).toEqual([]);
   });
 
+  it('requires ML-DSA-65 of every capture client it ships (ADR 004, decision 6)', () => {
+    const raw = readFileSync(resolvePath(__dirname, '../../../../config/default.json'), 'utf8');
+    const { portal } = (
+      JSON.parse(raw) as { auth: { portal: { captureClients: string; mlDsaCaptureClients: string } } }
+    ).auth;
+
+    expect(portal.mlDsaCaptureClients.split(',').sort()).toEqual(portal.captureClients.split(',').sort());
+  });
+
   it('accepts every first-party client that CI-Portal can issue tokens for', () => {
     // Read rather than import: the api workspace's tsconfig has no
     // resolveJsonModule, so a JSON import passes jest (swc) but fails typecheck.
