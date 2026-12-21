@@ -5,6 +5,7 @@ const portalConfig = {
   jwksUri: 'https://hub.test/api/auth/jwks',
   audience: 'ci-server,ci-import-tools,ci-even',
   captureClients: 'ci-import-tools,ci-even',
+  mlDsaCaptureClients: '',
   deviceReadClients: '',
   serviceClients: '',
   applianceAudience: 'urn:ci:device:this-box',
@@ -406,6 +407,70 @@ describe('PortalTokenService', () => {
       expect(await service.verifyAndProvision(TOKEN)).toEqual(FULL);
     });
 
+    describe('capture clients that must sign ML-DSA-65 (auth.portal.mlDsaCaptureClients, ADR 004 decision 6)', () => {
+      const evenToken = { aud: 'ci-even', azp: 'ci-even', ci_appliance_binding: 2 };
+
+      beforeEach(() => {
+        portalConfig.mlDsaCaptureClients = 'ci-even';
+      });
+
+      it('refuses an Ed25519 token from a listed capture client, and says how to undo that', async () => {
+        signedInAs(evenToken);
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+        expect(federatedIdentityService.findUserId).not.toHaveBeenCalled();
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('PORTAL_OIDC_ML_DSA_CAPTURE_CLIENTS'),
+          expect.objectContaining({ client: 'ci-even', alg: 'EdDSA' }),
+        );
+      });
+
+      it('refuses it when it is addressed to this appliance, too', async () => {
+        signedInAs({ ...evenToken, aud: ['ci-even', 'urn:ci:device:this-box'] });
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+      });
+
+      it('takes the same client’s ML-DSA-65 token, at capture scope', async () => {
+        signedInAs(evenToken);
+
+        expect(await service.verifyAndProvision(fakeJwt('ML-DSA-65'))).toEqual(CAPTURE);
+      });
+
+      it('still takes Ed25519 from a capture client that is not listed', async () => {
+        signedInAs({ aud: 'ci-import-tools', azp: 'ci-import-tools', ci_appliance_binding: 2 });
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(CAPTURE);
+      });
+
+      it('ignores a listed client that is not a capture client', async () => {
+        portalConfig.mlDsaCaptureClients = 'ci-even,ci-server';
+        signedInAs({
+          aud: ['ci-server', 'urn:ci:device:this-box'],
+          azp: 'ci-server',
+          ci_appliance_binding: 1,
+        });
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(FULL);
+      });
+
+      it('logs a refused client at most once a minute', async () => {
+        signedInAs(evenToken);
+
+        await service.verifyAndProvision(TOKEN);
+        await service.verifyAndProvision(TOKEN);
+
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+      });
+
+      it('takes Ed25519 again once the list is empty', async () => {
+        portalConfig.mlDsaCaptureClients = '';
+        signedInAs(evenToken);
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(CAPTURE);
+      });
+    });
+
     describe('Companion for Mentra, the phone app: capture only', () => {
       beforeEach(() => {
         portalConfig.audience = 'ci-server,ci-import-tools,ci-even,ci-mentra';
@@ -676,7 +741,10 @@ describe('PortalTokenService', () => {
           signedInAs({ aud: 'ci-server', azp: 'ci-server' });
 
           expect(await service.verifyAndProvision(TOKEN)).toBeNull();
-          expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('no addressing stamp'), expect.anything());
+          expect(logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('no addressing stamp'),
+            expect.anything(),
+          );
         });
       });
 
@@ -959,6 +1027,15 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
       ].sort(),
     );
     expect(portal.captureClients.split(',').filter((client) => deviceRead.includes(client))).toEqual([]);
+  });
+
+  it('requires ML-DSA-65 of every capture client it ships (ADR 004, decision 6)', () => {
+    const raw = readFileSync(resolvePath(__dirname, '../../../../config/default.json'), 'utf8');
+    const { portal } = (
+      JSON.parse(raw) as { auth: { portal: { captureClients: string; mlDsaCaptureClients: string } } }
+    ).auth;
+
+    expect(portal.mlDsaCaptureClients.split(',').sort()).toEqual(portal.captureClients.split(',').sort());
   });
 
   it('accepts every first-party client that CI-Portal can issue tokens for', () => {

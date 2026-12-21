@@ -92,6 +92,7 @@
       "serviceClients": "",
       "applianceAudience": "",
       "captureClients": "ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta,ci-mentra",
+      "mlDsaCaptureClients": "ci-browser-extension,ci-even,ci-applet,companion-atlas,ci-meta,ci-mentra",
       "deviceReadClients": "companion-unity-compass,companion-unity-scan,companion-unity-avatar,companion-ios-compass,companion-atlas-history"
     },
     "hubForwardAuth": {
