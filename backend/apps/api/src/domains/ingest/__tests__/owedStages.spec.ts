@@ -1,4 +1,6 @@
-import { COALESCE_STAGES, INGEST_KIND_STAGES, stagesForDestination } from '../owedStages';
+import { ORCHESTRATE_STAGES } from '@ci/domains/maintenance';
+
+import { COALESCE_STAGES, INGEST_KIND_STAGES, stagesForDestination, stagesForFinish } from '../owedStages';
 
 describe('owedStages', () => {
   it('never owes extract_graph for GPS or things', () => {
@@ -7,8 +9,17 @@ describe('owedStages', () => {
     expect(COALESCE_STAGES).not.toContain('extract_graph');
   });
 
-  it('positions owe reverse_position rather than event reverse_geocode', () => {
-    expect(INGEST_KIND_STAGES.position).toEqual(['reverse_position', 'estimate_locations', 'search_index']);
+  it('never starts the billed GPS naming leg from an upload', () => {
+    // One batch per upload, outside the schedule's cap, was 65,502 paid lookups in a week.
+    expect(INGEST_KIND_STAGES.position).toEqual(['estimate_locations', 'search_index']);
+    expect(COALESCE_STAGES).not.toContain('reverse_position');
+  });
+
+  it('drops the GPS naming leg from a finish, whether named or implied', () => {
+    // What the phones already in use send.
+    expect(stagesForFinish(['reverse_position', 'estimate_locations'])).toEqual(['estimate_locations']);
+    expect(stagesForFinish(['reverse_position'])).toEqual([]);
+    expect(stagesForFinish()).toEqual(ORCHESTRATE_STAGES.filter((stage) => stage !== 'reverse_position'));
   });
 
   it('maps capture destinations onto the kind table', () => {
@@ -29,12 +40,12 @@ describe('owedStages', () => {
     expect(new Set(COALESCE_STAGES)).toEqual(union);
   });
 
-  it('shares GPS reverse+estimate with the device outbox; search_index is server-only', () => {
-    // Device POSITION_FINISH_STAGES in outboxFlush.ts is this prefix. Search
-    // indexing of named GPS is the coalesce / finish search_index leg so a
-    // phone drain does not wait on embeddings before ack.
-    const DEVICE_POSITION_FINISH_STAGES = ['reverse_position', 'estimate_locations'];
-    expect(INGEST_KIND_STAGES.position.slice(0, 2)).toEqual(DEVICE_POSITION_FINISH_STAGES);
+  it('shares the GPS estimate with the device outbox; search_index is server-only', () => {
+    // Device POSITION_FINISH_STAGES in outboxFlush.ts, as the server runs it.
+    // Search indexing of named GPS is the coalesce / finish search_index leg so
+    // a phone drain does not wait on embeddings before ack.
+    const DEVICE_POSITION_FINISH_STAGES = stagesForFinish(['reverse_position', 'estimate_locations']);
+    expect(INGEST_KIND_STAGES.position.slice(0, 1)).toEqual(DEVICE_POSITION_FINISH_STAGES);
     expect(INGEST_KIND_STAGES.position).toContain('search_index');
   });
 });

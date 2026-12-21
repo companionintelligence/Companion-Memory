@@ -1,7 +1,10 @@
+import { GeocodeService } from '@ci/domains/geocode';
+
 import { PipelineStateService } from '../../services/PipelineStateService';
 import type { StageResult } from '../../types';
 import {
   buildAddressPatch,
+  cellKey,
   ENRICH_POSITION_REVERSE_STAGE_ID,
   POSITION_ADDRESS_RULE_GENERATION,
   POSITION_REVERSE_VERSION,
@@ -147,12 +150,36 @@ interface StageHarness {
  * slice load from `rows` and records the write; the geocode service resolves
  * everything to Mountain View unless a test says otherwise.
  */
-function makeStage(rows: PositionRow[] = [], opts: { writeError?: Error } = {}): StageHarness {
+function makeStage(
+  rows: PositionRow[] = [],
+  opts: {
+    writeError?: Error;
+    /** Points already in `ci.geocode_cache`. None by default. */
+    cached?: Array<{ lat: number; lng: number }>;
+    /** Cells holding a stay. Every cell asked about, by default. */
+    stayedAt?: Array<{ lat: number; lng: number }>;
+  } = {},
+): StageHarness {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
 
   const query = jest.fn(async (raw: string, params?: unknown[]) => {
     const sql = raw.replace(/\s+/g, ' ').trim();
     statements.push({ sql, params: params ?? [] });
+
+    if (sql.includes('ci.geocode_cache')) {
+      const [hashes] = (params ?? []) as [string[]];
+
+      return (opts.cached ?? [])
+        .map((point) => ({ query_hash: GeocodeService.hashReverseQuery(point.lat, point.lng) }))
+        .filter((row) => hashes.includes(row.query_hash));
+    }
+
+    if (sql.includes('CROSS JOIN LATERAL')) {
+      const keys = [...new Set((params as [string, string[]])[1])];
+      const stayed = opts.stayedAt?.map((point) => cellKey(point.lat, point.lng)) ?? keys;
+
+      return keys.filter((key) => stayed.includes(key)).map((key) => ({ cell_key: key }));
+    }
 
     if (/^select/i.test(sql)) {
       const [ids, userId] = (params ?? []) as [string[], string];
@@ -663,6 +690,28 @@ describe('PositionReverseStage.run — every id gets exactly one answer', () => 
     await h.stage.run(ctx, [positionId(1), positionId(2)]);
 
     expect(h.reverseGeocode).toHaveBeenCalledTimes(2);
+  });
+
+  it('never asks the provider about a cell nobody stayed in', async () => {
+    const h = makeStage([positionRow(1, MOUNTAIN_VIEW), positionRow(2, OPEN_OCEAN)], {
+      stayedAt: [MOUNTAIN_VIEW],
+    });
+
+    const results = await h.stage.run(ctx, [positionId(1), positionId(2)]);
+
+    expect(h.reverseGeocode).toHaveBeenCalledTimes(1);
+    expect(results.get(positionId(1))?.outcome).toBe('done');
+    expect(results.get(positionId(2))).toEqual({ outcome: 'skipped', reason: 'passing_through' });
+  });
+
+  it('names a fix passing through a cell that is already cached, because that is free', async () => {
+    const h = makeStage([positionRow(1)], { cached: [MOUNTAIN_VIEW], stayedAt: [] });
+
+    const results = await h.stage.run(ctx, [positionId(1)]);
+
+    expect(results.get(positionId(1))?.outcome).toBe('done');
+    // And it does not go looking for a stay it does not need.
+    expect(h.statements.some((statement) => statement.sql.includes('CROSS JOIN LATERAL'))).toBe(false);
   });
 
   it('answers for an id whose row is gone rather than staying silent', async () => {

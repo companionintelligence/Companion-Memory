@@ -105,6 +105,15 @@ describe('STAGE_SCHEDULES completeness', () => {
  * Cost: one source of truth
  * ===================================================================== */
 
+/**
+ * Metered stages that run daily: both read far more rows than they ask a
+ * provider about, so a weekly cadence would take years over a large corpus.
+ */
+const DAILY_METERED: ReadonlySet<string> = new Set([
+  STAGE_IDS.ENRICH_UNFURL,
+  STAGE_IDS.ENRICH_POSITION_REVERSE,
+]);
+
 describe('metered stages', () => {
   it('derives "metered" from the declared cost and nothing else', () => {
     expect(isMeteredStage(STAGE_IDS.ENRICH_GEOCODE)).toBe(true);
@@ -153,25 +162,18 @@ describe('metered stages', () => {
       expect(schedule.window).toBe('enrichment');
       expect(schedule.perRunCap).toBeGreaterThan(0);
       // Weekly at least. The user asked for geocoding at a slower cadence, and
-      // "slower" is the number this line pins. `enrich.unfurl` is the one
-      // exception — daily, so a large existing corpus backfills over days
-      // rather than months at the same per-run cap.
-      const minFloor = stageId === STAGE_IDS.ENRICH_UNFURL ? 24 * 60 * 60 : 7 * 24 * 60 * 60;
+      // "slower" is the number this line pins. DAILY_METERED are the exceptions.
+      const minFloor = DAILY_METERED.has(stageId) ? 24 * 60 * 60 : 7 * 24 * 60 * 60;
       expect(schedule.minInterval).toBeGreaterThanOrEqual(minFloor);
     }
   });
 
-  it('runs enrich.unfurl daily, not weekly like the other metered stages', () => {
+  it('runs the two stages that mostly skip daily, and the other metered stages weekly', () => {
     // A personal library backlog (tens of thousands of Spotify/YouTube keys)
-    // reaches full coverage in days at the per-run cap instead of months.
-    expect(stageSchedule(STAGE_IDS.ENRICH_UNFURL).minInterval).toBe(24 * 60 * 60);
-
+    // reaches full coverage in days at the per-run cap instead of months, and a
+    // GPS history (millions of fixes) in months instead of decades.
     for (const stageId of meteredStageIds()) {
-      if (stageId === STAGE_IDS.ENRICH_UNFURL) {
-        continue;
-      }
-
-      expect(stageSchedule(stageId).minInterval).toBe(7 * 24 * 60 * 60);
+      expect(stageSchedule(stageId).minInterval).toBe((DAILY_METERED.has(stageId) ? 1 : 7) * 24 * 60 * 60);
     }
   });
 
@@ -296,19 +298,15 @@ describe('the declared cadences', () => {
     const weekly = STAGE_ID_LIST.filter((stageId) => stageSchedule(stageId).minInterval === 7 * 24 * 60 * 60);
 
     expect(hourly.length + nightly.length + weekly.length).toBe(STAGE_ID_LIST.length);
-    // `enrich.unfurl` shares the nightly bucket's interval (daily) without
-    // sharing the edge legs' cost profile — it is the one metered stage NOT
-    // weekly, backfilling a large corpus faster than a weekly cadence would.
-    expect(weekly).toEqual(meteredStageIds().filter((id) => id !== STAGE_IDS.ENRICH_UNFURL));
-    expect(nightly).toContain(STAGE_IDS.ENRICH_UNFURL);
+    // DAILY_METERED share the nightly bucket's interval, not its cost profile.
+    expect(weekly).toEqual(meteredStageIds().filter((id) => !DAILY_METERED.has(id)));
+    expect(nightly).toEqual(expect.arrayContaining([...DAILY_METERED]));
   });
 
   it('caps the reverse geocoder, because the cap matters more than the interval', () => {
-    // `ci.position` is empty today only because a debug push used the legacy
-    // GraphQL lane; a real /v1 import fills it from 66,579 Google Fit records
-    // plus GPX and location history. Weekly with no cap is one week in which all
-    // of them hit a paid provider at once.
-    expect(stagePerRunCap(STAGE_IDS.ENRICH_POSITION_REVERSE)).toBe(2_000);
+    // The cap counts fixes read, and the stage skips most of them as passing
+    // through without asking the provider.
+    expect(stagePerRunCap(STAGE_IDS.ENRICH_POSITION_REVERSE)).toBe(20_000);
     expect(stagePerRunCap(STAGE_IDS.ENRICH_GEOCODE)).toBe(1_000);
   });
 
@@ -673,11 +671,7 @@ describe('stageDueness', () => {
       const now = at(3);
       const sevenDaysAgo = new Date(at(14).getTime() - 7 * DAYS);
 
-      for (const stageId of [
-        STAGE_IDS.ENRICH_GEOCODE,
-        STAGE_IDS.ENRICH_EVENT_REVERSE,
-        STAGE_IDS.ENRICH_POSITION_REVERSE,
-      ]) {
+      for (const stageId of [STAGE_IDS.ENRICH_GEOCODE, STAGE_IDS.ENRICH_EVENT_REVERSE]) {
         const decision = stageDueness({
           stageId,
           lastStartedAt: sevenDaysAgo,
@@ -698,11 +692,7 @@ describe('stageDueness', () => {
       // opening, so the nightly consumers it feeds wait for it.
       const now = at(1);
 
-      for (const stageId of [
-        STAGE_IDS.ENRICH_GEOCODE,
-        STAGE_IDS.ENRICH_EVENT_REVERSE,
-        STAGE_IDS.ENRICH_POSITION_REVERSE,
-      ]) {
+      for (const stageId of [STAGE_IDS.ENRICH_GEOCODE, STAGE_IDS.ENRICH_EVENT_REVERSE]) {
         const decision = stageDueness({
           stageId,
           lastStartedAt: new Date(at(1, 5).getTime() - 7 * DAYS),
@@ -840,7 +830,7 @@ describe('stageDueness', () => {
 
       expect(decision.due).toBe(true);
       expect(decision.overdue).toBe(true);
-      expect(decision.perRunCap).toBe(2_000);
+      expect(decision.perRunCap).toBe(20_000);
     });
   });
 
@@ -876,7 +866,7 @@ describe('stageDueness', () => {
       });
 
       expect(decision.due).toBe(true);
-      expect(decision.perRunCap).toBe(2_000);
+      expect(decision.perRunCap).toBe(20_000);
     });
   });
 

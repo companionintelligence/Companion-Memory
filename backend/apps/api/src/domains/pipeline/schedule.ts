@@ -106,13 +106,12 @@ const DAYS = 24 * HOURS;
  *    `promote.observation`, and `enrich.estimate_location`). None of it is
  *    user-visible within a day and none of it costs money, so it goes where it
  *    disturbs nobody.
- *  - **WEEKLY, windowed, CAPPED** (`enrich.position_reverse`, `enrich.geocode`,
- *    `enrich.event_reverse`) **and `enrich.unfurl`, which is windowed and capped
- *    but DAILY** (`minInterval` is one day; see its entry below). Together these
- *    four are everything that egresses to a metered provider. This list is
- *    prose and {@link meteredStageIds} is the executable form;
+ *  - **WEEKLY, windowed, CAPPED** (`enrich.geocode`, `enrich.event_reverse`)
+ *    **and `enrich.unfurl` and `enrich.position_reverse`, which are windowed and
+ *    capped but DAILY** (see their entries below). Together these four are
+ *    everything that egresses to a metered provider. This list is prose and {@link meteredStageIds} is the executable form;
  *    `schedule.spec.ts` asserts every metered stage is in the enrichment window,
- *    capped, and run no more often than weekly (daily for `enrich.unfurl`).
+ *    capped, and run no more often than weekly (daily for those two).
  *
  * ── Batch affinity: why nightly beats continuous for the linkers ───────────
  *
@@ -334,8 +333,8 @@ export const STAGE_SCHEDULES: Record<StageId, StageSchedule> = {
    * Every key is a request to someone else's server, so this is metered even
    * though nobody bills for it: provider oEmbed endpoints and Wikimedia both
    * rate-limit, and a full-corpus first pass (tens of thousands of YouTube and
-   * Spotify keys) is hours of polite 2/s traffic. Every OTHER metered stage
-   * stays weekly; this one runs daily so a large existing corpus (a personal
+   * Spotify keys) is hours of polite 2/s traffic. The event
+   * geocoders stay weekly; this one runs daily so a large existing corpus (a personal
    * library is tens of thousands of plays) backfills over days rather than
    * months at the same per-run cap — 7x the weekly throughput, still metered,
    * still `perRunCap`-bounded per run. The per-run cap is sized to what 2/s
@@ -543,7 +542,7 @@ export const STAGE_SCHEDULES: Record<StageId, StageSchedule> = {
    *
    * NO `perRunCap`, deliberately, and it is worth being explicit because the
    * producer over this same table has one. `enrich.position_reverse` is capped
-   * because every row it touches is a BILLED provider call; this stage's cost
+   * because the rows it touches can be BILLED provider calls; this stage's cost
    * is a Postgres round trip per DISTINCT venue in a slice, and the candidate
    * set is only the NAMED fixes (2,815 of 65,115 on the legacy corpus). What
    * bounds a sweep here is `MAX_SLICES_PER_SWEEP`, the same thing that bounds
@@ -802,39 +801,31 @@ export const STAGE_SCHEDULES: Record<StageId, StageSchedule> = {
   },
 
   /**
-   * WEEKLY, WINDOWED, CAPPED — and the cap is the part that matters.
+   * DAILY, WINDOWED, CAPPED. Names the places in `ci.position` the owner stayed
+   * at, one billed lookup per ~11 m cell.
    *
-   * Reverse-geocodes `ci.position` fixes into the seven address columns nothing
-   * has ever written. `ci.position` is EMPTY today, and that fact is misleading
-   * in the most expensive possible direction: it is empty only because a debug
-   * push used the legacy GraphQL lane. A real `/v1` import fills it from 66,579
-   * Google Fit records plus GPX and location history, and THAT is where reverse
-   * geocoding becomes a real bill — not the 95 forward lookups next door.
+   * The cap counts FIXES READ, not lookups. The stage skips a fix that was only
+   * passing through without asking the provider, and most of a history is that:
+   * on a real one, 2.4M undecided fixes hold 8,710 cells worth a lookup. At the
+   * 2,000 a week this had before the stage could tell the two apart, that
+   * history would take over twenty years. At 20,000 a day it takes four months,
+   * at about 75 paid lookups a day.
    *
-   * So the interval is the smaller half of this policy. Weekly with no cap is
-   * not a slow bill, it is one night a week on which 66,000 fixes hit a paid
-   * provider at once, and the week it happens is the week the corpus lands. The
-   * cap makes the worst case a known quantity:
+   * That is an estimate from one history, not a bound: a run could in theory
+   * meet a new stay with nearly every fix. What bounds the bill is Portal, which
+   * refuses an appliance past its daily budget of paid lookups. An appliance
+   * using its own Google key has only this cap.
    *
-   *   2,000 ids = 10 slices at `DEFAULT_SLICE_SIZE` = 2 sweep hops. At 2,000 a
-   *   week the 66,579-row backlog drains over roughly eight months, which reads
-   *   as slow until two things are added: `GeocodeService` is CACHE-AWARE and
-   *   consecutive GPS fixes collapse onto the same `ci.geocode_cache` rows, so
-   *   the number of BILLED lookups is far below the number of ids; and nothing
-   *   downstream is waiting on it.
-   *
-   * This number is the dial. It is the one line to raise once a provider's real
-   * per-lookup price is known, and raising it is a one-integer diff with this
-   * paragraph attached — which is exactly what it could not be while "metered"
-   * existed only in prose.
+   * This is the ONLY automatic way in. Uploads used to start the stage too, once
+   * per upload and outside this cap; see `ingest/owedStages.ts`.
    */
   [STAGE_IDS.ENRICH_POSITION_REVERSE]: {
     trigger: 'scheduled',
     cost: 'metered',
     window: 'enrichment',
-    minInterval: 7 * DAYS,
+    minInterval: 1 * DAYS,
     maxStaleness: 30 * DAYS,
-    perRunCap: 2_000,
+    perRunCap: 20_000,
   },
 };
 
