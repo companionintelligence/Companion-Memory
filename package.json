@@ -92,7 +92,7 @@
   "devDependencies": {
     "@companionintelligence/config": "^1.0.0",
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "@types/pg": "^8",
     "@yarnpkg/sdks": "^3.3.2",
