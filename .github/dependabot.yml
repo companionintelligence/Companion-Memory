@@ -79,6 +79,15 @@ updates:
         versions: [">=6.0.0"]
       - dependency-name: "@graphql-codegen/fragment-matcher"
         versions: [">=7.0.0"]
+      # Apollo Server 6 needs graphql 17 (held above), and @nestjs/apollo 14.2.2,
+      # the newest on 2026-12-21, accepts only @apollo/server 5 and
+      # @as-integrations/express5 1.x. #3970 took both anyway, and `make graphql`
+      # and ComplexityPlugin.test.ts failed on main. Lift these with the graphql
+      # rules above, once @nestjs/apollo supports Apollo Server 6.
+      - dependency-name: "@apollo/server"
+        versions: [">=6.0.0"]
+      - dependency-name: "@as-integrations/express5"
+        versions: [">=2.0.0"]
       # 0.6 and 0.7 need Capacitor 8 on the web app. 0.8+ also need @powersync/web
       # 2.x. frontend/apps/web/src/api/powersync/nativeDatabase.ts carries a copy of
       # 0.5.3's init(), so that upgrade has to be done on purpose, with that copy
