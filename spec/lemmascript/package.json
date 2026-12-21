@@ -8,6 +8,6 @@
     "check": "node check.mjs"
   },
   "devDependencies": {
-    "lemmascript": "0.6.14"
+    "lemmascript": "0.6.24"
   }
 }
