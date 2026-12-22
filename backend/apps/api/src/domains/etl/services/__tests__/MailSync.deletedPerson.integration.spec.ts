@@ -273,12 +273,7 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
       logger(),
       attachments as never,
     );
-    outlook = new OutlookMailTransformService(
-      communications,
-      promote,
-      logger(),
-      attachments as never,
-    );
+    outlook = new OutlookMailTransformService(communications, promote, logger(), attachments as never);
   });
 
   beforeEach(async () => {
