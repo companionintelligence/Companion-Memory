@@ -7,8 +7,9 @@
  * `docs/architecture/planning-roadmap.md` for the object model, the six
  * `ci.events` guardrails, and the milestone plan.
  *
- * The surface is GraphQL only (`domains/graphql/resolvers/TaskResolver.ts`),
- * gated by `planning.enabled`. There are no planning REST controllers.
+ * The surface is GraphQL (`domains/graphql/resolvers/TaskResolver.ts`), gated by
+ * `planning.enabled`. The one REST route is `ReminderNoticeController`, where the PWA's
+ * service worker fetches a reminder's text after a push that carries none (ADR 005).
  *
  * Automation jobs (`planning.todo_scan` etc.) fan out from PlanningJobsCron
  * onto the `planning` pg-boss queue and appear on the operator Jobs page.
@@ -27,6 +28,7 @@ import { PersonalizationModule } from '@ci/domains/personalization';
 import { SearchNextModule } from '@ci/domains/search-next';
 import { UserEntity, UserModule } from '@ci/domains/user';
 
+import { ReminderNoticeController } from './controllers/ReminderNoticeController';
 import { PlanningJobsCron } from './cron/PlanningJobsCron';
 import {
   PLANNING_PREFS_DEFAULTS,
@@ -53,6 +55,7 @@ import { PlanningTimeService } from './services/PlanningTimeService';
 import { ProposedTaskReconcileService } from './services/ProposedTaskReconcileService';
 import { PushSubscriptionService } from './services/PushSubscriptionService';
 import { ReminderDispatchService } from './services/ReminderDispatchService';
+import { ReminderNoticeService } from './services/ReminderNoticeService';
 import { ReminderService } from './services/ReminderService';
 import { EventNowService, TodoProcessService, VerifyDoneService } from './services/TodoProcessService';
 import { TodoScanService } from './services/TodoScanService';
@@ -89,6 +92,7 @@ import { TaskModule, TaskService } from './task.module';
     PersonalizationModule,
     TaskModule,
   ],
+  controllers: [ReminderNoticeController],
   providers: [
     PlanningPrefsService,
     PlanningTimeService,
@@ -103,6 +107,7 @@ import { TaskModule, TaskService } from './task.module';
     PushSubscriptionService,
     WebPushService,
     ReminderDispatchService,
+    ReminderNoticeService,
     PlanningJobsCron,
     PlanningJobsListener,
   ],

@@ -1,11 +1,11 @@
 import type { DataSource } from 'typeorm';
 
 import type { LoggerService } from '@ci/common/logging';
-import type { CalendarEventService } from '@ci/domains/memory';
+import config from '@ci/configuration';
 
+import { verifyReminderNotice } from '../../reminderNotice';
 import type { PushSubscriptionService } from '../PushSubscriptionService';
 import { ReminderDispatchService } from '../ReminderDispatchService';
-import type { TaskService } from '../TaskService';
 import type { SendResult, WebPushService } from '../WebPushService';
 
 /**
@@ -29,8 +29,6 @@ interface Harness {
   dataSource: { query: jest.Mock };
   webPush: { sendPush: jest.Mock };
   pushSubscriptions: { listForUser: jest.Mock; remove: jest.Mock };
-  taskService: { findById: jest.Mock };
-  calendarEventService: { findById: jest.Mock };
 }
 
 function makeHarness(): Harness {
@@ -38,8 +36,6 @@ function makeHarness(): Harness {
   // UPDATE ... RETURNING — see `claimDueReminders`'s own comment. The mock
   // must match that shape, not a bare rows array.
   const dataSource = { query: jest.fn(async () => [[], 0]) };
-  const taskService = { findById: jest.fn(async () => ({ title: 'Call the dentist' })) };
-  const calendarEventService = { findById: jest.fn(async () => ({ title: 'Standup' })) };
   const pushSubscriptions = {
     listForUser: jest.fn(async () => [
       { id: 'sub-1', endpoint: 'https://push.example/1', p256dh: 'p', auth: 'a' },
@@ -50,21 +46,19 @@ function makeHarness(): Harness {
 
   const service = new ReminderDispatchService(
     dataSource as unknown as DataSource,
-    taskService as unknown as TaskService,
-    calendarEventService as unknown as CalendarEventService,
     pushSubscriptions as unknown as PushSubscriptionService,
     webPush as unknown as WebPushService,
     makeLogger(),
   );
 
-  return { service, dataSource, webPush, pushSubscriptions, taskService, calendarEventService };
+  return { service, dataSource, webPush, pushSubscriptions };
 }
 
 const USER_ID = '00000000-0000-0000-0000-0000000000aa';
 
 describe('ReminderDispatchService', () => {
-  it('sends push to every subscription for a claimed task-targeted reminder', async () => {
-    const { service, dataSource, webPush, taskService } = makeHarness();
+  it('sends every subscription the reminder id and a notice, and no reminder text', async () => {
+    const { service, dataSource, webPush } = makeHarness();
 
     dataSource.query.mockResolvedValueOnce([
       [{ id: 'rem-1', taskId: 'task-1', blockId: null, source: 'manual', fireAt: new Date(), attempts: 1 }],
@@ -74,16 +68,19 @@ describe('ReminderDispatchService', () => {
     const result = await service.fireDueRemindersForUser(USER_ID);
 
     expect(result).toEqual({ fired: 1 });
-    expect(taskService.findById).toHaveBeenCalledWith({ userId: USER_ID }, 'task-1');
     expect(webPush.sendPush).toHaveBeenCalledTimes(1);
-    expect(webPush.sendPush).toHaveBeenCalledWith(
-      { endpoint: 'https://push.example/1', keys: { p256dh: 'p', auth: 'a' } },
-      { title: 'Task reminder', body: 'Call the dentist', url: '/plan', tag: 'reminder:rem-1' },
-    );
+
+    const [subscription, payload] = webPush.sendPush.mock.calls[0] as [unknown, Record<string, unknown>];
+
+    expect(subscription).toEqual({ endpoint: 'https://push.example/1', keys: { p256dh: 'p', auth: 'a' } });
+    // ADR 005 decision 5: Web Push is P-256 only, so the push names the reminder and nothing it says.
+    expect(Object.keys(payload).sort()).toEqual(['notice', 'reminderId', 'tag', 'v']);
+    expect(payload).toMatchObject({ v: 2, reminderId: 'rem-1', tag: 'reminder:rem-1' });
+    expect(verifyReminderNotice(config.auth.jwt.authTokenSecret, payload.notice, 'rem-1')).toBe(USER_ID);
   });
 
-  it('composes block content from the linked event, not the task branch', async () => {
-    const { service, dataSource, webPush, calendarEventService, taskService } = makeHarness();
+  it('sends a block reminder the same way, without reading the block', async () => {
+    const { service, dataSource, webPush } = makeHarness();
 
     dataSource.query.mockResolvedValueOnce([
       [{ id: 'rem-2', taskId: null, blockId: 'event-1', source: 'manual', fireAt: new Date(), attempts: 1 }],
@@ -92,37 +89,9 @@ describe('ReminderDispatchService', () => {
 
     await service.fireDueRemindersForUser(USER_ID);
 
-    expect(calendarEventService.findById).toHaveBeenCalledWith({ userId: USER_ID }, 'event-1');
-    expect(taskService.findById).not.toHaveBeenCalled();
     expect(webPush.sendPush).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ title: 'Upcoming block', body: 'Standup' }),
-    );
-  });
-
-  it('falls back to generic copy when the linked task/block has no title', async () => {
-    const { service, dataSource, webPush, taskService } = makeHarness();
-
-    taskService.findById.mockResolvedValueOnce(null);
-    dataSource.query.mockResolvedValueOnce([
-      [
-        {
-          id: 'rem-3',
-          taskId: 'task-missing',
-          blockId: null,
-          source: 'manual',
-          fireAt: new Date(),
-          attempts: 1,
-        },
-      ],
-      1,
-    ]);
-
-    await service.fireDueRemindersForUser(USER_ID);
-
-    expect(webPush.sendPush).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ body: 'A task is due' }),
+      expect.objectContaining({ v: 2, reminderId: 'rem-2', tag: 'reminder:rem-2' }),
     );
   });
 
