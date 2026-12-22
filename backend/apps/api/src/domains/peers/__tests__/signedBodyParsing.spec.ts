@@ -1,4 +1,3 @@
-import { generateKeyPairSync } from 'node:crypto';
 import { Readable } from 'node:stream';
 
 import { UnsupportedMediaTypeException } from '@nestjs/common';
@@ -13,6 +12,7 @@ import {
 } from '@ci/common/middleware/BodyParserMiddleware';
 import { InMemoryConsumptionStore } from '@ci/domains/consumption';
 
+import { type PeerPublicKeySet, generateKeySet, signerFromSeeds } from '../keySet';
 import { PeerSignatureService } from '../services/PeerSignatureService';
 
 const peersConfig: Record<string, unknown> = {};
@@ -74,19 +74,14 @@ function parse(req: RawBodyRequest): Promise<void> {
 }
 
 function signedPeer() {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  peersConfig.signingKeyJwk = JSON.stringify(privateKey.export({ format: 'jwk' }));
+  const keySet = signerFromSeeds(generateKeySet().seeds)!;
   const signer = new PeerSignatureService(new InMemoryConsumptionStore(), logger() as never);
-  const headers = signer.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY }) as Record<
-    string,
-    string
-  >;
-  delete peersConfig.signingKeyJwk;
+  const headers = signer.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY }, keySet);
 
-  return { headers, publicJwk: publicKey.export({ format: 'jwk' }) };
+  return { headers, publicKeys: keySet.publicKeys };
 }
 
-async function verify(req: RawBodyRequest, publicJwk: unknown) {
+async function verify(req: RawBodyRequest, publicKeys: PeerPublicKeySet) {
   const verifier = new PeerSignatureService(new InMemoryConsumptionStore(), logger() as never);
 
   return verifier.verifyInbound({
@@ -97,7 +92,7 @@ async function verify(req: RawBodyRequest, publicJwk: unknown) {
     contentDigestHeader: req.headers['content-digest'] as string,
     transportHasBody: transportHasBody(req.headers),
     rawBody: req.rawBody,
-    peerPublicJwk: publicJwk,
+    peerKeySet: publicKeys,
   });
 }
 
@@ -112,7 +107,7 @@ describe('a signed peer body through the real body parser', () => {
 
       expect(req.rawBody).toBe(BODY);
       expect(req.body).toEqual(JSON.parse(BODY));
-      expect(await verify(req, peer.publicJwk)).toEqual({ ok: true, keyThumbprint: expect.any(String) });
+      expect(await verify(req, peer.publicKeys)).toEqual({ ok: true, keyThumbprint: expect.any(String) });
     },
   );
 

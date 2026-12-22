@@ -7,7 +7,6 @@ import { type UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { GrantService } from '@ci/domains/asks';
 
-import { didKeyIdFor, isDidKeyId } from '../didKeyId';
 import {
   isPeerTrustTier,
   type PeerLink,
@@ -15,14 +14,13 @@ import {
   type PeerLinkStatus,
   type PeerTrustTier,
 } from '../entities/PeerLinkEntity';
-import { jwkThumbprint } from '../httpSignature';
+import { type PeerPublicKeySet, isKeySetId, keySetId } from '../keySet';
 import {
-  DID_KEY_ISSUER,
-  SOVEREIGN_ISSUER,
+  KEY_SET_ISSUER,
+  isKeySetIssuer,
+  isSelfCertifyingIssuer,
   selfCertifyingIssuerOf,
-  selfCertifyingPublicJwk,
 } from '../selfCertifyingKeyId';
-import { sovereignKeyIdFor } from '../sovereignKeyId';
 
 export interface CreatePeerLinkDto {
   peerHandle: string;
@@ -30,6 +28,11 @@ export interface CreatePeerLinkDto {
   displayName?: string | null;
   peerIssuer?: string | null;
   peerSubject?: string | null;
+  /**
+   * The keys a `ck1` link names, from an identity proof or rotation notice both keys signed. Only
+   * service code sets this; it hashes to `peerSubject` or the write is refused.
+   */
+  peerKeySet?: PeerPublicKeySet | null;
   personEntityId?: string | null;
   trustTier?: PeerTrustTier;
   status?: PeerLinkStatus;
@@ -164,24 +167,22 @@ export class PeerLinkService {
    * The pair `PeerAskService.resolveLink` matches an inbound ask on. Setting it
    * is the gesture that decides WHICH REMOTE IDENTITY MAY ACT AS THIS PEER, and
    * therefore which `trustTier` ceiling a stranger's token inherits — so it is
-   * the most consequential thing this method writes. Five guards; the first
-   * is inherited, the next three are checks in front of the write (the second
-   * and third only when the write CHANGES the binding, see `changesBinding`),
-   * and the last is the database's:
+   * the most consequential thing this method writes. Four guards; the first
+   * is inherited, the next two are checks in front of the write (the second
+   * only when the write CHANGES the binding, see `changesBinding`), and the
+   * last is the database's:
    *
    *   1. **Owner scoping**, inherited rather than added: the read below and the
    *      row it creates are both keyed on `context.userId`, so a caller can
    *      only ever bind THEIR OWN link. `PeerLinkResolver.updatePeerLink` adds
    *      the matching refusal for an id it cannot read.
-   *   2. **A self-certifying subject is bound under its own issuer, and a
-   *      `did:key` link names a VALID `did:key`** (canonical, not a weak key,
-   *      a point on the curve): otherwise the link is inert while looking bound.
+   *   2. **A link by key is a key-set link, with its keys**: a `ck1` subject is
+   *      bound under `ck1` with the keys that hash to it, and no new link names
+   *      an Ed25519 key alone (`did:key`, `did:keri`; ADR 005). Otherwise the
+   *      link is inert while looking bound.
    *   3. **Both or neither, never blank** — a half-set pair is inert while
    *      looking bound.
-   *   4. **One live link per KEY across its two spellings** (`did:keri:D<x>`
-   *      and `did:key`): a read followed by a write, so two racing writes can
-   *      both pass it. Said so where it is made.
-   *   5. **One LIVE link per (owner, identity)**, enforced by a partial unique
+   *   4. **One LIVE link per (owner, identity)**, enforced by a partial unique
    *      index because a read-then-write check races.
    *
    * `undefined` means "the caller said nothing", and is the only value that
@@ -271,78 +272,51 @@ export class PeerLinkService {
       record.peerIssuer !== (existing?.peerIssuer ?? null) ||
       record.peerSubject !== (existing?.peerSubject ?? null);
 
-    // A `did:key` link is answered by exactly the identifier it names, so a subject that is not one
-    // canonical Ed25519 `did:key` (one that is the weak or off-curve, a mistyped character) could never
-    // match an inbound ask: inert while looking bound, the same failure as half a pair. Refused by name
-    // rather than stored.
-    if (changesBinding && record.peerIssuer === DID_KEY_ISSUER && !isDidKeyId(record.peerSubject ?? '')) {
+    // ═══ KEY-SET LINKS, AND NO NEW ED25519-ONLY ONES ═══
+    //
+    // A link by key is made for a key set (`ck1:`, see `keySet.ts`), and only with the keys: an inbound
+    // ask is verified against the keys the link records, so a `ck1` subject without them, or with keys
+    // that do not hash to it, could never match anything. Those keys come from an identity proof or a
+    // rotation notice both keys signed (`PeerInviteService`, `PeerNoticeService`), never from GraphQL,
+    // which is why a `ck1` binding typed in by hand is refused.
+    //
+    // A `did:key` or `did:keri:D<x>` names an Ed25519 key alone. ADR 005 stopped using such links, so
+    // none is made or re-bound any more. One that exists can still be renamed, re-tiered or ended,
+    // because an edit that leaves the binding alone is not judged here.
+    const declaredIssuer = record.peerSubject == null ? null : selfCertifyingIssuerOf(record.peerSubject);
+    if (changesBinding && (isSelfCertifyingIssuer(record.peerIssuer) || declaredIssuer != null)) {
       throw new BadRequestException(
-        'peerSubject must be a canonical Ed25519 did:key (did:key:z6Mk…) when peerIssuer is did:key',
+        'Links by an Ed25519 key alone (did:key, did:keri) are no longer made. Link with an invite code instead.',
       );
     }
 
-    // The same failure from the other side: a subject that IS a self-certifying identifier, bound under
-    // some other DID-looking issuer (`DID:KEY`, `did:key:`, `did:keri` for a did:key subject), is answered
-    // by nothing, because an inbound ask is matched on exactly the issuer that identifier belongs to. An
-    // http(s) issuer is a Portal identity, whose subject is whatever Portal says, and is left alone.
-    const declaredIssuer = record.peerSubject == null ? null : selfCertifyingIssuerOf(record.peerSubject);
-    if (
-      changesBinding &&
-      declaredIssuer != null &&
-      record.peerIssuer !== declaredIssuer &&
-      !/^https?:\/\//i.test(record.peerIssuer ?? '')
-    ) {
+    if (changesBinding && isKeySetIssuer(record.peerIssuer)) {
+      if (!isKeySetId(record.peerSubject) || keySetId(data.peerKeySet) !== record.peerSubject) {
+        throw new BadRequestException(
+          'A ck1 link is made with an invite code, which brings the keys it names.',
+        );
+      }
+    } else if (changesBinding && isKeySetId(record.peerSubject)) {
       throw new BadRequestException(
-        `peerSubject is a self-certifying identifier and must be bound under peerIssuer ${declaredIssuer}`,
+        `peerSubject is a key set id and must be bound under peerIssuer ${KEY_SET_ISSUER}`,
       );
     }
+
+    if (data.peerKeySet != null && !isKeySetIssuer(record.peerIssuer)) {
+      throw new BadRequestException('Only a ck1 link records a key set');
+    }
+
+    // The keys go with the binding: new keys for a new binding, the stored ones for an edit.
+    record.peerKeySet = changesBinding
+      ? isKeySetIssuer(record.peerIssuer)
+        ? (data.peerKeySet ?? null)
+        : null
+      : (existing?.peerKeySet ?? null);
 
     if (touchesIdentity && (record.peerIssuer == null) !== (record.peerSubject == null)) {
       throw new BadRequestException(
         'peerIssuer and peerSubject must be set together — one alone can never match an inbound ask',
       );
-    }
-
-    // ═══ ONE KEY, ONE LIVE LINK — ACROSS ITS SPELLINGS ═══
-    //
-    // `did:keri:D<x>` and `did:key:z6Mk…` are two spellings of ONE Ed25519 key, under two issuers, so
-    // the unique (owner, issuer, subject) index does not see them as the same identity. Left alone, an
-    // owner could hold both live at different tiers, the SIGNER would choose which one answers by the
-    // keyid it signs under, and revoking one would not cut the key off. The check is on the row about
-    // to be written (the merged one) and only when the write changes the binding.
-    //
-    // WHAT THIS DOES NOT DO: it is a read followed by a write, with nothing in the database behind it
-    // (the unique indexes see two spellings as two identities), so two writes racing from two tabs or
-    // devices can both pass it. The owner can still edit or revoke each link, because an edit that
-    // leaves the binding alone is not checked. The race is a known residual, not a guarantee.
-    if (
-      changesBinding &&
-      record.revokedAt == null &&
-      record.peerIssuer != null &&
-      record.peerSubject != null &&
-      selfCertifyingIssuerOf(record.peerSubject) === record.peerIssuer
-    ) {
-      // ONE lookup of the one pair that could clash: the same key under the other issuer's spelling. An
-      // ended link cannot clash (it answers nothing), and the link being written is not its own twin.
-      const twin = twinSpelling(record.peerIssuer, record.peerSubject);
-      const clash =
-        twin == null
-          ? null
-          : await this.repository.findOne({
-              where: {
-                ownerUserId: context.userId,
-                peerIssuer: twin.issuer,
-                peerSubject: twin.subject,
-                revokedAt: IsNull(),
-              },
-            });
-
-      if (clash != null && clash.id !== record.id) {
-        throw new ConflictException(
-          'Another live peer link already names that key under a different spelling (did:keri and did:key spell the ' +
-            'same Ed25519 key) — revoke it first, or re-bind that link instead',
-        );
-      }
     }
 
     let revokedGrants = 0;
@@ -445,6 +419,7 @@ export class PeerLinkService {
         displayName: record.displayName,
         peerIssuer: record.peerIssuer,
         peerSubject: record.peerSubject,
+        peerKeySet: record.peerKeySet as never,
         personEntityId: record.personEntityId,
         trustTier: record.trustTier,
         // Never `revoked_at`, and `status` only for a re-add of a live link: an
@@ -536,64 +511,18 @@ export class PeerLinkService {
   }
 
   /**
-   * All ACTIVE links across this box holding a given signing key.
-   *
-   * The KEY-FIRST half of inbound routing, and it returns a list for the same
-   * reason {@link findActiveByPeerIdentity} does: two members of a household may
-   * each have linked the same peer, and the caller must disambiguate rather than
-   * answering as an arbitrary one.
-   *
-   * A link matches on any of three clauses:
-   *
-   *   1. it records the key whose thumbprint is the keyid;
-   *   2. for a self-certifying keyid (`did:keri:D<x>` or `did:key`), it names
-   *      that keyid as its identity, under the issuer that goes with it;
-   *   3. for a self-certifying keyid, it records the key the keyid spells out,
-   *      found by that key's thumbprint.
-   *
-   * Note what this deliberately does NOT consult: the OIDC issuer or subject.
-   * A signature proves possession of the key; whether the peer also presented a
-   * Portal token that says who operates it is a separate, additive fact. Mixing
-   * the two here would put the issuer back in the identity path, which is the
-   * coupling the key is meant to remove.
+   * Live links that name the key set `keyId` (`ck1:`), across every owner on this box. Those are the
+   * only links a signed peer request can answer through: a signature is by a key set, and a link that
+   * pins an Ed25519 key alone (`did:key`, `did:keri`, a recorded JWK) is no longer used (ADR 005).
+   * `PeerAskController`'s issuer/subject match still decides which of them answers.
    */
-  async findActiveByKeyThumbprint(thumbprint: string): Promise<PeerLink[]> {
-    if (!thumbprint) {
+  async findActiveByKeySetId(keyId: string): Promise<PeerLink[]> {
+    if (!isKeySetId(keyId)) {
       return [];
     }
 
-    const whereConditions: Array<Record<string, unknown>> = [
-      { peerKeyThumbprint: thumbprint, status: 'active', revokedAt: IsNull() },
-    ];
-
-    // A self-certifying keyid IS the peer's identifier, so the link that names it is found by its
-    // identity, whether or not it records the key (see `sovereignKeyId.ts`, `didKeyId.ts`).
-    const selfCertifying = selfCertifyingIssuerOf(thumbprint);
-    if (selfCertifying != null) {
-      whereConditions.push({
-        peerIssuer: selfCertifying,
-        peerSubject: thumbprint,
-        status: 'active',
-        revokedAt: IsNull(),
-      });
-
-      // A link that RECORDS the key this keyid spells is found too, by that key's thumbprint, so a box
-      // signing under its own `did:key` or `did:keri:D<x>` can be checked against the Portal link its
-      // peer recorded the key on. `PeerAskController`'s issuer/subject match still decides which link
-      // answers, so a token-less request, whose identity is `did:key` or `did:keri`, never matches a
-      // Portal link.
-      const spelled = selfCertifyingPublicJwk(thumbprint);
-      if (spelled != null) {
-        whereConditions.push({
-          peerKeyThumbprint: jwkThumbprint(spelled),
-          status: 'active',
-          revokedAt: IsNull(),
-        });
-      }
-    }
-
     const rows = await this.repository.find({
-      where: whereConditions,
+      where: { peerIssuer: KEY_SET_ISSUER, peerSubject: keyId, status: 'active', revokedAt: IsNull() },
     });
 
     return rows.map(PeerLinkEntity.toEgressType);
@@ -613,22 +542,4 @@ export class PeerLinkService {
 
     return PeerLinkEntity.toEgressType(await this.repository.save(row));
   }
-}
-
-/**
- * The other spelling of the key a self-certifying link names: the same key as `did:keri:D<x>` for a
- * `did:key` link and as `did:key:z6Mk…` for a `did:keri` one, with the issuer that goes with it. Null
- * when the subject is not a key this codec can spell both ways (a weak or off-curve key has no `did:key`).
- */
-function twinSpelling(issuer: string, subject: string): { issuer: string; subject: string } | null {
-  const jwk = selfCertifyingPublicJwk(subject);
-  if (jwk == null) {
-    return null;
-  }
-
-  const twinSubject = issuer === DID_KEY_ISSUER ? sovereignKeyIdFor(jwk) : didKeyIdFor(jwk);
-
-  return twinSubject == null
-    ? null
-    : { issuer: issuer === DID_KEY_ISSUER ? SOVEREIGN_ISSUER : DID_KEY_ISSUER, subject: twinSubject };
 }

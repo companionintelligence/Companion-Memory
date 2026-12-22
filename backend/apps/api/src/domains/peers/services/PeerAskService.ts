@@ -388,7 +388,7 @@ export class PeerAskService {
     return links[0];
   }
 
-  /** The links in `links` owned by the person whose live `did:key` is `recipient`. */
+  /** The links in `links` owned by the person whose live key set (`ck1:`) is `recipient`. */
   private async linksOfRecipient(links: PeerLink[], recipient: string): Promise<PeerLink[]> {
     if (links.length === 0) {
       return links;
@@ -397,7 +397,7 @@ export class PeerAskService {
     // Through the manager, for the reason given on `correlations`.
     const key = await this.eventRepository.manager
       .getRepository(PeerIdentityKeyEntity)
-      .findOne({ where: { didKey: recipient, status: 'active' } });
+      .findOne({ where: { keyId: recipient, status: 'active' } });
 
     return key == null ? [] : links.filter((link) => link.ownerUserId === key.userId);
   }

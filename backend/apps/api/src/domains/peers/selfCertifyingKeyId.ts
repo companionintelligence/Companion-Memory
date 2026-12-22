@@ -1,5 +1,8 @@
 import { wellFormedDidKeyJwk } from './didKeyId';
+import { KEY_SET_ISSUER, isKeySetId } from './keySet';
 import { isSovereignKeyId, sovereignPublicJwk } from './sovereignKeyId';
+
+export { KEY_SET_ISSUER } from './keySet';
 
 /**
  * Every `keyid` form in which the IDENTIFIER IS THE KEY, so that a signature can be checked
@@ -52,4 +55,46 @@ export function selfCertifyingIssuerOf(keyid: string): SelfCertifyingIssuer | nu
 /** The Ed25519 public JWK a self-certifying keyid spells out, or null for anything else. */
 export function selfCertifyingPublicJwk(keyid: string): Record<string, unknown> | null {
   return sovereignPublicJwk(keyid) ?? wellFormedDidKeyJwk(keyid);
+}
+
+/**
+ * ═══ KEY SETS, AND THE LINKS THAT PREDATE THEM ═══
+ *
+ * Since ADR 005 a person's peer identity is a key set (`keySet.ts`), named `ck1:<hash>`. A `ck1:` id
+ * is not self-certifying in the sense above: it names two keys by their hash and spells neither out.
+ * A link made for one records the keys themselves (`PeerLinkEntity.peerKeySet`), checked against the
+ * hash when it is written, and a signature is verified against those.
+ *
+ * The two forms above, and a link that records a single Ed25519 JWK, pin an Ed25519 key alone. Those
+ * links are kept, so the owner can see them and end them, but they answer nothing and send nothing:
+ * the owner links the person again with a new invite code (ADR 005, decision 4).
+ */
+
+/** Whether `issuer` is the issuer of a key-set link. */
+export function isKeySetIssuer(issuer: unknown): issuer is typeof KEY_SET_ISSUER {
+  return issuer === KEY_SET_ISSUER;
+}
+
+/** Whether a link names its peer by a key set, with the keys recorded. */
+export function isKeySetLink(link: {
+  peerIssuer: string | null;
+  peerSubject: string | null;
+  peerKeySet?: unknown;
+}): boolean {
+  return isKeySetIssuer(link.peerIssuer) && isKeySetId(link.peerSubject) && link.peerKeySet != null;
+}
+
+/**
+ * Whether a link pins an Ed25519 key alone: a `did:key` or `did:keri:D<x>` link, or one that records
+ * an Ed25519 JWK. Such a link was made before key sets and is no longer used; the owner links the
+ * person again.
+ */
+export function pinsEd25519Alone(link: {
+  peerIssuer: string | null;
+  peerSubject: string | null;
+  peerKeyJwk?: unknown;
+}): boolean {
+  return (
+    isSelfCertifyingIssuer(link.peerIssuer) || (link.peerKeyJwk != null && !isKeySetIssuer(link.peerIssuer))
+  );
 }

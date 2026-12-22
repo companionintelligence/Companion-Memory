@@ -84,12 +84,14 @@ function build(
 }
 
 describe('PeerLinkResolver — safety codes', () => {
-  const MINE = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
-  const THEIRS = 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH';
+  const MINE = `ck1:${'M'.repeat(43)}`;
+  const THEIRS = `ck1:${'T'.repeat(43)}`;
+  const KEYS = { ed25519: 'ed-public', mlDsa65: 'ml-dsa-public' };
+  const OLD_DID_KEY = 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH';
 
-  function withKeys(link: PeerLink, ownerDidKey: string | null) {
+  function withKeys(link: PeerLink, ownerKeyId: string | null) {
     const service = { findAll: jest.fn().mockResolvedValue([link]) };
-    const identityService = { existingDidKeyFor: jest.fn().mockResolvedValue(ownerDidKey) };
+    const identityService = { existingKeyIdFor: jest.fn().mockResolvedValue(ownerKeyId) };
     const resolver = new PeerLinkResolver(
       service as never,
       { load: jest.fn() } as never,
@@ -100,27 +102,44 @@ describe('PeerLinkResolver — safety codes', () => {
     return { resolver, identityService };
   }
 
-  it('gives a did:key link the code both sides compute, without exposing either key', async () => {
-    const { resolver } = withKeys(makeLink({ peerIssuer: 'did:key', peerSubject: THEIRS }), MINE);
+  it('gives a key-set link the code both sides compute, without exposing either id or key', async () => {
+    const { resolver } = withKeys(
+      makeLink({ peerIssuer: 'ck1', peerSubject: THEIRS, peerKeySet: KEYS }),
+      MINE,
+    );
 
     const [projected] = await resolver.myPeerLinks({ userId: OWNER } as never);
 
     expect(projected.safetyCode).toBe(safetyCodeFor(THEIRS, MINE));
     expect(projected.linkedByKey).toBe(true);
-    expect(JSON.stringify(projected)).not.toContain('did:key');
+    expect(projected.needsRelink).toBe(false);
+    expect(JSON.stringify(projected)).not.toContain(THEIRS);
+    expect(JSON.stringify(projected)).not.toContain('ml-dsa-public');
   });
 
-  it('gives none to a Portal link, or before the owner has a key', async () => {
+  it('gives none to a Portal link, or before the owner has a key set', async () => {
     expect(
       (await withKeys(makeLink(), MINE).resolver.myPeerLinks({ userId: OWNER } as never))[0].safetyCode,
     ).toBeNull();
     expect(
       (
-        await withKeys(makeLink({ peerIssuer: 'did:key', peerSubject: THEIRS }), null).resolver.myPeerLinks({
+        await withKeys(
+          makeLink({ peerIssuer: 'ck1', peerSubject: THEIRS, peerKeySet: KEYS }),
+          null,
+        ).resolver.myPeerLinks({
           userId: OWNER,
         } as never)
       )[0].safetyCode,
     ).toBeNull();
+  });
+
+  it('marks a link from before key sets as needing to be made again, with no safety code', async () => {
+    const [projected] = await withKeys(
+      makeLink({ peerIssuer: 'did:key', peerSubject: OLD_DID_KEY }),
+      MINE,
+    ).resolver.myPeerLinks({ userId: OWNER } as never);
+
+    expect(projected).toMatchObject({ needsRelink: true, linkedByKey: false, safetyCode: null });
   });
 });
 

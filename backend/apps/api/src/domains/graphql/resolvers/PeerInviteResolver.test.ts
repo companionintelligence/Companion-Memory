@@ -1,4 +1,8 @@
+import { generateKeySet } from '../../peers/keySet';
+
 import { PeerInviteResolver } from './PeerInviteResolver';
+
+const ALICE = generateKeySet();
 
 const CTX = { req: { user: { id: 'user-1' } } } as never;
 
@@ -27,7 +31,7 @@ function make(
   },
 ) {
   const inviteService = {
-    create: jest.fn().mockResolvedValue({ invite: VIEW, code: 'cmi1.abc' }),
+    create: jest.fn().mockResolvedValue({ invite: VIEW, code: 'cmi2.abc' }),
     list: jest.fn().mockResolvedValue([VIEW]),
     revoke: jest.fn().mockResolvedValue({ ...VIEW, status: 'revoked' }),
     accept: jest.fn().mockResolvedValue({
@@ -38,8 +42,9 @@ function make(
       personEntityId: null,
       trustTier: 'stranger',
       status: 'active',
-      peerIssuer: 'did:key',
-      peerSubject: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK',
+      peerIssuer: 'ck1',
+      peerSubject: ALICE.keyId,
+      peerKeySet: ALICE.publicKeys,
       createdAt: new Date(),
       updatedAt: new Date(),
       revokedAt: null,
@@ -67,7 +72,7 @@ describe('PeerInviteResolver', () => {
 
     expect(payload).toMatchObject({
       success: true,
-      code: 'cmi1.abc',
+      code: 'cmi2.abc',
       invite: { inviterName: 'Alice', status: 'pending' },
     });
     expect(inviteService.create).toHaveBeenCalledWith({ userId: 'user-1' }, { name: 'Al', label: 'for Sam' });
@@ -78,16 +83,17 @@ describe('PeerInviteResolver', () => {
 
     const [listed] = await resolver.myPeerInvites(CTX);
 
-    expect(JSON.stringify(listed)).not.toContain('cmi1');
+    expect(JSON.stringify(listed)).not.toContain('cmi2');
   });
 
   it('returns the new link as linked by key, without its identifier', async () => {
     const { resolver } = make();
 
-    const payload = await resolver.acceptPeerInvite(CTX, { code: 'cmi1.abc' });
+    const payload = await resolver.acceptPeerInvite(CTX, { code: 'cmi2.abc' });
 
-    expect(payload.peerLink).toMatchObject({ peerHandle: 'alice', linkedByKey: true });
-    expect(JSON.stringify(payload)).not.toContain('did:key');
+    expect(payload.peerLink).toMatchObject({ peerHandle: 'alice', linkedByKey: true, needsRelink: false });
+    expect(JSON.stringify(payload)).not.toContain(ALICE.keyId);
+    expect(JSON.stringify(payload)).not.toContain(ALICE.publicKeys.ed25519);
   });
 
   it('does nothing while the ask feature is off', async () => {

@@ -97,6 +97,7 @@ function peerRow(overrides: Record<string, unknown> = {}) {
     revokedAt: null,
     createdAt: '2026-08-01T00:00:00.000Z',
     linkedByKey: false,
+    needsRelink: false,
     safetyCode: null,
     ...overrides,
   };
@@ -1808,6 +1809,28 @@ describe('AsksPage', () => {
     expect(screen.queryByRole('button', { name: 'Add peer' })).toBeNull();
   });
 
+  it('says a link from before the new keys must be made again, and only on that link', async () => {
+    renderPage([
+      ...repeated(inboxOk([])),
+      ...repeated(outboxOk),
+      ...repeated(grantsOk([])),
+      ...repeated(
+        peersOk([
+          peerRow({ id: 'old', peerHandle: 'ada', displayName: 'Ada', needsRelink: true }),
+          peerRow({ id: 'new', peerHandle: 'bo', displayName: 'Bo', linkedByKey: true }),
+        ]),
+      ),
+      ...repeated(historyOk([])),
+    ]);
+
+    await screen.findByText(/No one is waiting on you/i);
+    openTab('People I’m linked to');
+
+    const notices = await screen.findAllByText(/made before Companion Memory.s new keys/);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toHaveTextContent('link with Ada again using a new invite code');
+  });
+
   it('does not let a failed revoke leave the link looking ended', async () => {
     renderPage([
       ...repeated(inboxOk([])),
@@ -1906,7 +1929,7 @@ describe('AsksPage', () => {
       {
         request: {
           query: ACCEPT_PEER_INVITE,
-          variables: { input: { code: 'cmi1.xyz', displayName: undefined } },
+          variables: { input: { code: 'cmi2.xyz', displayName: undefined } },
         },
         result: {
           data: {
@@ -1931,7 +1954,7 @@ describe('AsksPage', () => {
     await screen.findByText(/No one is waiting on you/i);
     openTab('People I’m linked to');
 
-    fireEvent.change(await screen.findByPlaceholderText('cmi1.…'), { target: { value: 'cmi1.xyz' } });
+    fireEvent.change(await screen.findByPlaceholderText('cmi2.…'), { target: { value: 'cmi2.xyz' } });
     fireEvent.click(screen.getByRole('button', { name: 'Link' }));
 
     await waitFor(() => expect(peerReads).toHaveBeenCalledTimes(2));

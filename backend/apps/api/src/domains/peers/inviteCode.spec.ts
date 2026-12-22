@@ -6,24 +6,27 @@ import {
   encodeInviteCode,
   handleFromName,
   hashInviteSecret,
+  isRetiredInviteCode,
   newInviteSecret,
   parseInviteCode,
   uniqueHandle,
 } from './inviteCode';
+import { generateKeySet } from './keySet';
 
+const keyId = generateKeySet().keyId;
 const didKey = didKeyIdFor(
   generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }) as Record<string, unknown>,
 ) as string;
 
 const CODE = {
   endpoint: 'https://alice.example.com/api/agent/v1',
-  didKey,
+  keyId,
   secret: newInviteSecret(),
   name: 'Alice',
 };
 
-function codeOf(fields: Record<string, unknown>): string {
-  return `cmi1.${Buffer.from(JSON.stringify(fields)).toString('base64url')}`;
+function codeOf(fields: Record<string, unknown>, prefix = 'cmi2.'): string {
+  return `${prefix}${Buffer.from(JSON.stringify(fields)).toString('base64url')}`;
 }
 
 describe('invite codes', () => {
@@ -37,25 +40,41 @@ describe('invite codes', () => {
     expect(parseInviteCode(`  ${code.slice(0, 40)}\n${code.slice(40)} `)).toEqual(CODE);
   });
 
+  it('starts with cmi2. and stays well under the 2,000-character limit', () => {
+    const code = encodeInviteCode({ ...CODE, name: 'x'.repeat(80) });
+
+    expect(code.startsWith('cmi2.')).toBe(true);
+    expect(code.length).toBeLessThan(400);
+  });
+
   it.each([
-    ['another prefix', `cmi2.${encodeInviteCode(CODE).slice(5)}`],
-    ['not base64url', 'cmi1.!!!'],
-    ['not JSON', `cmi1.${Buffer.from('nope').toString('base64url')}`],
+    ['another prefix', `cmi3.${encodeInviteCode(CODE).slice(5)}`],
+    ['not base64url', 'cmi2.!!!'],
+    ['not JSON', `cmi2.${Buffer.from('nope').toString('base64url')}`],
+    ['an http address', codeOf({ e: 'http://alice.example.com/agent/v1', k: keyId, s: CODE.secret, n: 'A' })],
+    ['no address', codeOf({ k: keyId, s: CODE.secret, n: 'A' })],
     [
-      'an http address',
-      codeOf({ e: 'http://alice.example.com/agent/v1', k: didKey, s: CODE.secret, n: 'A' }),
+      'a key that is not a key set id',
+      codeOf({ e: CODE.endpoint, k: 'did:web:alice', s: CODE.secret, n: 'A' }),
     ],
-    ['no address', codeOf({ k: didKey, s: CODE.secret, n: 'A' })],
-    ['a key that is not a did:key', codeOf({ e: CODE.endpoint, k: 'did:web:alice', s: CODE.secret, n: 'A' })],
-    ['a short secret', codeOf({ e: CODE.endpoint, k: didKey, s: 'abc', n: 'A' })],
-    ['a name of hidden characters only', codeOf({ e: CODE.endpoint, k: didKey, s: CODE.secret, n: '​‍' })],
-    ['an enormous code', `cmi1.${'a'.repeat(3000)}`],
+    ['a did:key in place of a key set id', codeOf({ e: CODE.endpoint, k: didKey, s: CODE.secret, n: 'A' })],
+    ['a short secret', codeOf({ e: CODE.endpoint, k: keyId, s: 'abc', n: 'A' })],
+    ['a name of hidden characters only', codeOf({ e: CODE.endpoint, k: keyId, s: CODE.secret, n: '​‍' })],
+    ['an enormous code', `cmi2.${'a'.repeat(3000)}`],
   ])('refuses %s', (_label, raw) => {
     expect(parseInviteCode(raw)).toBeNull();
   });
 
+  it('refuses a code from before key sets, and says it is one', () => {
+    const old = codeOf({ e: CODE.endpoint, k: didKey, s: CODE.secret, n: 'A' }, 'cmi1.');
+
+    expect(parseInviteCode(old)).toBeNull();
+    expect(isRetiredInviteCode(` ${old}`)).toBe(true);
+    expect(isRetiredInviteCode(encodeInviteCode(CODE))).toBe(false);
+  });
+
   it('strips hidden characters from the name rather than showing them', () => {
-    const parsed = parseInviteCode(codeOf({ e: CODE.endpoint, k: didKey, s: CODE.secret, n: 'Al​ice‮' }));
+    const parsed = parseInviteCode(codeOf({ e: CODE.endpoint, k: keyId, s: CODE.secret, n: 'Al​ice‮' }));
 
     expect(parsed?.name).toBe('Alice');
   });

@@ -46,7 +46,7 @@ describe('PeerInvites', () => {
             createPeerInvite: {
               __typename: 'CreatePeerInvitePayload',
               success: true,
-              code: 'cmi1.abc',
+              code: 'cmi2.abc',
               invite: invite(),
             },
           },
@@ -57,7 +57,7 @@ describe('PeerInvites', () => {
     fireEvent.change(screen.getByLabelText(/Who it is for/), { target: { value: 'for Sam' } });
     fireEvent.click(screen.getByRole('button', { name: 'Make an invite' }));
 
-    expect(await screen.findByDisplayValue('cmi1.abc')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('cmi2.abc')).toBeInTheDocument();
     expect(screen.getByText(/only time it is shown/)).toBeInTheDocument();
   });
 
@@ -75,7 +75,7 @@ describe('PeerInvites', () => {
       {
         request: {
           query: ACCEPT_PEER_INVITE,
-          variables: { input: { code: 'cmi1.xyz', displayName: undefined } },
+          variables: { input: { code: 'cmi2.xyz', displayName: undefined } },
         },
         result: {
           data: {
@@ -97,7 +97,7 @@ describe('PeerInvites', () => {
       },
     ]);
 
-    fireEvent.change(screen.getByPlaceholderText('cmi1.…'), { target: { value: '  cmi1.xyz  ' } });
+    fireEvent.change(screen.getByPlaceholderText('cmi2.…'), { target: { value: '  cmi2.xyz  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Link' }));
 
     expect(await screen.findByText(/Linked with Alice, as Stranger/)).toBeInTheDocument();
@@ -112,13 +112,13 @@ describe('PeerInvites', () => {
       {
         request: {
           query: ACCEPT_PEER_INVITE,
-          variables: { input: { code: 'cmi1.used', displayName: undefined } },
+          variables: { input: { code: 'cmi2.used', displayName: undefined } },
         },
         result: { errors: [new GraphQLError('This invite has expired, was already used, or was withdrawn')] },
       },
     ]);
 
-    fireEvent.change(screen.getByPlaceholderText('cmi1.…'), { target: { value: 'cmi1.used' } });
+    fireEvent.change(screen.getByPlaceholderText('cmi2.…'), { target: { value: 'cmi2.used' } });
     fireEvent.click(screen.getByRole('button', { name: 'Link' }));
 
     expect(await screen.findByText(/already used, or was withdrawn/)).toBeInTheDocument();
