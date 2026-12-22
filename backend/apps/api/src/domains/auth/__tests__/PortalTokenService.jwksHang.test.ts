@@ -133,7 +133,13 @@ describe('PortalTokenService — a wedged JWKS fetch must not hang bearer auth',
       userService as never,
       federatedIdentityService as never,
       logger as never,
-      { isRegistered: jest.fn(), isRegisteredBy: jest.fn(), requiresMlDsa: jest.fn(), requiresMlDsaAnywhere: jest.fn() } as never,
+      {
+        isRegistered: jest.fn(),
+        isRegisteredBy: jest.fn(),
+        requiresMlDsa: jest.fn(),
+        requiresMlDsaAnywhere: jest.fn(),
+      } as never,
+      { mlDsaRequired: jest.fn().mockResolvedValue(false) } as never,
     );
   });
 

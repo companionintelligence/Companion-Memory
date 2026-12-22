@@ -20,6 +20,7 @@ import { CsrfGuard } from '../guards/CsrfGuard';
 import { AuthService } from '../services/AuthService';
 import { ConnectService } from '../services/ConnectService';
 import { CsrfService, CsrfValidationError } from '../services/CsrfService';
+import { HubPortalTokenRequirementService } from '../services/HubPortalTokenRequirementService';
 
 const SESSION_COOKIE = config.auth.cookies.sessionTokenName;
 const RETURN_URL = 'https://hub.example.com/apps/urn:app:x/memory-connect/callback';
@@ -34,6 +35,8 @@ const mockConnectService = {
   buildReturnUrl: jest.fn(),
   buildDenyUrl: jest.fn(),
 };
+
+const mockTokenRequirement = { set: jest.fn() };
 
 const mockAuthService = {
   resolveCsrfScope: jest.fn().mockReturnValue(null),
@@ -72,6 +75,7 @@ const mockLogger = {
     { provide: CsrfService, useValue: mockCsrfService },
     { provide: AuthService, useValue: mockAuthService },
     { provide: LoggerService, useValue: mockLogger },
+    { provide: HubPortalTokenRequirementService, useValue: mockTokenRequirement },
     // BodyParserMiddleware reads the protocol switches for /pws and /didcomm.
     FeatureService,
   ],
@@ -490,6 +494,35 @@ describe('ConnectController', () => {
 
       expect(mockConnectService.revokeByApp).toHaveBeenCalledWith('urn:app:x');
       expect(res.body).toEqual({ revoked: 1 });
+    });
+  });
+
+  describe('POST /connect/portal-token-requirement', () => {
+    const post = (body: object) =>
+      request(app.getHttpServer()).post('/connect/portal-token-requirement').send(body);
+
+    it.each([true, false])('keeps what the Hub says (%s)', async (mlDsaRequired) => {
+      const res = await post({ mlDsaRequired });
+
+      expect(res.status).toBe(201);
+      expect(res.body).toEqual({ mlDsaRequired });
+      expect(mockTokenRequirement.set).toHaveBeenCalledWith(mlDsaRequired);
+    });
+
+    it('400s, and changes nothing, on anything but a boolean', async () => {
+      mockTokenRequirement.set.mockClear();
+
+      for (const body of [{}, { mlDsaRequired: 'false' }, { mlDsaRequired: null }]) {
+        expect((await post(body)).status).toBe(400);
+      }
+
+      expect(mockTokenRequirement.set).not.toHaveBeenCalled();
+    });
+
+    it('takes only a request the Hub signed', () => {
+      expect(
+        Reflect.getMetadata('__guards__', ConnectController.prototype.setPortalTokenRequirement),
+      ).toEqual([ConnectRequestAuthGuard]);
     });
   });
 

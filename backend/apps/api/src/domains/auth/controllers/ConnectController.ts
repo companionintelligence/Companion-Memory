@@ -24,6 +24,7 @@ import { ConnectRequestAuthGuard } from '../guards/ConnectRequestAuthGuard';
 import { AuthService } from '../services/AuthService';
 import { ConnectService, scopesForApp } from '../services/ConnectService';
 import { CsrfService } from '../services/CsrfService';
+import { HubPortalTokenRequirementService } from '../services/HubPortalTokenRequirementService';
 import { ensureCsrfCookie } from '../utils/authCookies';
 import {
   renderConnectConsentPage,
@@ -64,6 +65,10 @@ const revokeSchema = z.object({
 
 const rotateSchema = z.object({
   app: z.string().min(1),
+});
+
+const portalTokenRequirementSchema = z.object({
+  mlDsaRequired: z.boolean(),
 });
 
 /**
@@ -113,6 +118,7 @@ type ApproveDto = z.infer<typeof approveSchema>;
 type ExchangeDto = z.infer<typeof exchangeSchema>;
 type RevokeDto = z.infer<typeof revokeSchema>;
 type RotateDto = z.infer<typeof rotateSchema>;
+type PortalTokenRequirementDto = z.infer<typeof portalTokenRequirementSchema>;
 
 /**
  * App-connect endpoints. CI-Hub brokers connecting an agent app (OpenClaw /
@@ -124,6 +130,10 @@ type RotateDto = z.infer<typeof rotateSchema>;
  *   POST /api/connect/revoke   → CI-Hub revokes the app's key (S2S)
  *   POST /api/connect/rotate   → CI-Hub rotates the app's key before expiry (S2S)
  *
+ * And, over the same signed channel, what CI-Hub knows that this Memory cannot learn itself:
+ *
+ *   POST /api/connect/portal-token-requirement → whether Ed25519 Portal tokens are refused (S2S)
+ *
  * The browser-facing routes run on this origin so the session cookie is in
  * scope; the raw key only ever leaves via the forward-auth-protected exchange.
  */
@@ -134,6 +144,7 @@ export class ConnectController {
     private readonly csrfService: CsrfService,
     private readonly authService: AuthService,
     private readonly logger: LoggerService,
+    private readonly tokenRequirement: HubPortalTokenRequirementService,
   ) {
     this.logger.setContext(ConnectController.name);
   }
@@ -416,5 +427,21 @@ export class ConnectController {
     }
 
     return result;
+  }
+
+  /**
+   * CI-Hub says, at each of its check-ins with the Portal, whether the tokens the Portal addresses to
+   * this appliance are signed ML-DSA-65, after which Ed25519 ones are refused here
+   * (`PortalTokenService.refusedForItsSignature`). Authenticated by CI-Hub's signed, replay-resistant
+   * request signature: whoever can call this can turn the refusal off.
+   */
+  @UseGuards(ConnectRequestAuthGuard)
+  @Post('portal-token-requirement')
+  async setPortalTokenRequirement(
+    @Body(new ValidationPipe(portalTokenRequirementSchema)) body: PortalTokenRequirementDto,
+  ) {
+    await this.tokenRequirement.set(body.mlDsaRequired);
+
+    return { mlDsaRequired: body.mlDsaRequired };
   }
 }
