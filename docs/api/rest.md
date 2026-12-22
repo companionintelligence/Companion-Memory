@@ -25,7 +25,7 @@ Grounded in source; every route cites `file:line`.
   `/api/maintenance/orchestrate`); a runbook that says `/api/api/…` 404s.
 
 - **Object-store media is NOT served by a Nest controller.** File downloads/thumbnails are presigned MinIO URLs the frontend fetches via a separate same-origin `/static/*` proxy (Vite `proxy['/static']`, target `:9000`, rewrites `^/static`→`''`, forces the signing `Host`; `vite.config.ts:170-180`). `FilesController` has **no** `download`/`thumbnail` route — only `upload` and `PATCH :id`.
-- **CORS is enabled, narrowly** (`main.ts:53-60`): the native Capacitor webview origins (`capacitor://localhost`, `ionic://localhost`, `http(s)://localhost`) plus whatever `CORS_ALLOWED_ORIGINS` adds. The web app is same-origin and needs none of it.
+- **CORS is enabled, narrowly** (`main.ts:47-53`): the webview origins of installed apps (`common/http/nativeAppOrigins.ts`: `capacitor://localhost`, `ionic://localhost`, `http(s)://localhost`, `tauri://localhost`, `http://tauri.localhost`) plus whatever `CORS_ALLOWED_ORIGINS` adds. The web app is same-origin and needs none of it.
 
 ### Body-size limits (`common/middleware/BodyParserMiddleware.ts`)
 
@@ -41,7 +41,7 @@ Grounded in source; every route cites `file:line`.
 
 > The middleware has a **second** explicit NDJSON bypass keyed on `PORTABILITY_IMPORT_PATH = '/api/account/import/stream'` (`BodyParserMiddleware.ts:36,79`), matched against `req.originalUrl`. It is **dead**: there is no `setGlobalPrefix`, so `AccountDataController` (`@Controller('account')` + `@Post('import/stream')`) mounts at `/account/import/stream`, and the edge proxy strips `/api` before forwarding (`infrastructure/gateway/nginx.conf:132`). Every request that actually reaches the handler therefore arrives as `/account/import/stream` and misses the check; the only URL that would match it routes to nothing and 404s. Behaviour is unaffected — the express `json()`/`urlencoded()` parsers below skip `application/x-ndjson` anyway, so the stream still reaches the handler unconsumed — but the bypass at `:85-87` fires only for `/v1/*`.
 
-`FilesController` `upload`, `POST /v1/files` and `POST /import/uploads` bypass this (multipart via Multer, own per-file caps — see Files section). `server.requestTimeout` is set to `0` (`main.ts:83`) so a multi-hour upload is not killed by Node's 300 s total-request-lifetime default.
+`FilesController` `upload`, `POST /v1/files` and `POST /import/uploads` bypass this (multipart via Multer, own per-file caps — see Files section). `server.requestTimeout` is set to `0` (`main.ts:78`) so a multi-hour upload is not killed by Node's 300 s total-request-lifetime default.
 
 ### Auth guards (`common/guards/`, `domains/auth/guards/`)
 

@@ -4,6 +4,7 @@ import { getDataSourceToken } from '@nestjs/typeorm';
 import request from 'supertest';
 
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
+import { NATIVE_APP_ORIGINS } from '@ci/common/http/nativeAppOrigins';
 import { OllamaService } from '@ci/domains/llm';
 
 import { HealthController } from '../HealthController';
@@ -153,7 +154,7 @@ describe('HealthController', () => {
 
       corsApp = moduleRef.createNestApplication();
       corsApp.enableCors({
-        origin: ['capacitor://localhost', 'ionic://localhost', 'http://localhost', 'https://localhost'],
+        origin: NATIVE_APP_ORIGINS,
         credentials: true,
         allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key'],
         exposedHeaders: ['X-Thread-Id'],
@@ -181,6 +182,33 @@ describe('HealthController', () => {
       expect(res.headers['access-control-allow-origin']).toBe('capacitor://localhost');
       expect(res.headers['access-control-allow-credentials']).toBe('true');
     });
+
+    // The other routes: an installed app's webview may only use them if its preflight is answered.
+    it.each(['capacitor://localhost', 'https://localhost', 'tauri://localhost', 'http://tauri.localhost'])(
+      'answers the preflight of an installed app at %s',
+      async (origin) => {
+        const res = await request(corsApp.getHttpServer())
+          .options('/health/detailed')
+          .set('Origin', origin)
+          .set('Access-Control-Request-Method', 'GET')
+          .set('Access-Control-Request-Headers', 'authorization');
+
+        expect(res.headers['access-control-allow-origin']).toBe(origin);
+        expect(res.headers['access-control-allow-headers']).toContain('Authorization');
+      },
+    );
+
+    it.each(['tauri://example.com', 'http://tauri.localhost.example.com', 'http://other.localhost', 'null'])(
+      'refuses the preflight of a page at %s',
+      async (origin) => {
+        const res = await request(corsApp.getHttpServer())
+          .options('/health/detailed')
+          .set('Origin', origin)
+          .set('Access-Control-Request-Method', 'GET');
+
+        expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      },
+    );
 
     it('does not open /health/detailed or /health/operations', async () => {
       for (const path of ['/health/detailed', '/health/operations']) {

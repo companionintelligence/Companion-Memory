@@ -12,11 +12,11 @@ A single NestJS 11 process listening on `config.host:config.port` (default `0.0.
 
 Bootstrap (`main.ts`) is deliberately thin. It has two entry points selected by `processRole()`: `bootstrapWorker()` builds the same module graph as an **application context with no HTTP server** (the queue/cron worker), and `bootstrapWeb()` is the API server described here.
 
-- `bodyParser: false` — Nest's built-in parser is disabled (`main.ts:33`); body parsing is delegated to `BodyParserMiddleware` so per-route size limits apply (see [§4.1](#41-request-body-limits)).
-- `cookieParser()` is installed globally (`main.ts:39`) so `req.cookies` is populated for the session/CSRF/OIDC flows.
-- `app.enableCors({...})` (`main.ts:53-60`) — a **narrow** allowlist for the native webview origins, not a wildcard. See [§3](#3-cors).
-- `express.set('trust proxy', 1)` (`main.ts:62`) — required so `req.secure`, `req.ip`, and `X-Forwarded-*` reflect the fronting proxy (Hub Traefik / Portal Cloudflare tunnel), which drives the `secure` cookie flag and the OIDC callback origin. `express.disable('x-powered-by')` follows on `:63`.
-- `server.requestTimeout = 0` (`main.ts:83`) — Node's default 300 s *total* request lifetime killed multi-gigabyte `POST /import/uploads` parts with a 408. `headersTimeout` is deliberately left at its default (it is the half that defends against slow-header attacks).
+- `bodyParser: false` — Nest's built-in parser is disabled (`main.ts:35`); body parsing is delegated to `BodyParserMiddleware` so per-route size limits apply (see [§4.1](#41-request-body-limits)).
+- `cookieParser()` is installed globally (`main.ts:41`) so `req.cookies` is populated for the session/CSRF/OIDC flows.
+- `app.enableCors({...})` (`main.ts:47-53`) — a **narrow** allowlist for the native webview origins, not a wildcard. See [§3](#3-cors).
+- `express.set('trust proxy', 1)` (`main.ts:57`) — required so `req.secure`, `req.ip`, and `X-Forwarded-*` reflect the fronting proxy (Hub Traefik / Portal Cloudflare tunnel), which drives the `secure` cookie flag and the OIDC callback origin. `express.disable('x-powered-by')` follows on `:58`.
+- `server.requestTimeout = 0` (`main.ts:78`) — Node's default 300 s *total* request lifetime killed multi-gigabyte `POST /import/uploads` parts with a 408. `headersTimeout` is deliberately left at its default (it is the half that defends against slow-header attacks).
 
 **There is no server-side global prefix.** `setGlobalPrefix` is never called. Controllers mount at their bare decorator paths — it is `POST /authenticate`, not `/api/authenticate`. The `/api` segment browsers use is stripped by the frontend proxy before the request reaches Nest (`frontend/apps/web/vite.config.ts:149-157`, `rewrite: p => p.replace(/^\/api/, '')`).
 
@@ -290,18 +290,27 @@ User scoping flows through an **AsyncLocalStorage** request context (`ContextSer
 
 ## 3. CORS
 
-**CORS is configured, but as a narrow allowlist — never a wildcard** (`main.ts:53-60`):
+**CORS is configured, but as a narrow allowlist — never a wildcard** (`main.ts:47-53`):
 
 ```ts
 app.enableCors({
-  origin: [...nativeAppOrigins, ...config.cors.allowedOrigins],
+  origin: [...NATIVE_APP_ORIGINS, ...config.cors.allowedOrigins],
   credentials: true,
   allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key'],
   methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
 });
 ```
 
-The web app still talks to the API **same-origin**, issuing relative `/api/*` requests that the fronting proxy forwards after stripping `/api` — none of those are cross-origin and none need CORS. The allowlist exists for the **native Capacitor shells**, whose webviews serve from a different origin: `capacitor://localhost` (iOS) and `http(s)://localhost` / `ionic://localhost` (Android). Operators extend it with the comma-separated `CORS_ALLOWED_ORIGINS` env var (`config.cors.allowedOrigins`, empty by default).
+The web app still talks to the API **same-origin**, issuing relative `/api/*` requests that the fronting proxy forwards after stripping `/api` — none of those are cross-origin and none need CORS. The allowlist exists for **installed apps**, whose webviews serve from an origin of their own (`common/http/nativeAppOrigins.ts`):
+
+| Origin | App |
+|---|---|
+| `capacitor://localhost`, `ionic://localhost` | Capacitor on iOS |
+| `http://localhost`, `https://localhost` | Capacitor on Android |
+| `tauri://localhost` | Tauri on macOS and Linux (the Companion Atlas desktop app) |
+| `http://tauri.localhost` | Tauri on Windows (the Companion Atlas desktop app) |
+
+An entry is not a sign-in. Every app built with the same toolkit has the same origin, and its webview does not share the browser's cookies, so the app must send an `Authorization` or `x-api-key` of its own. Operators extend the list with the comma-separated `CORS_ALLOWED_ORIGINS` env var (`config.cors.allowedOrigins`, empty by default).
 
 > **Operational consequence:** exposing the API on some *other* origin than the SPA (e.g. hitting `:3030` directly from a browser app elsewhere) still fails preflight unless that origin is added to `CORS_ALLOWED_ORIGINS`. Programmatic clients (curl, importer, native code paths) are unaffected — they authenticate with `x-api-key`/Bearer and aren't subject to same-origin policy.
 
@@ -311,7 +320,7 @@ The web app still talks to the API **same-origin**, issuing relative `/api/*` re
 
 ### 4.1 Request body limits
 
-Nest's parser is off (`main.ts:33`); `BodyParserMiddleware` (on `*`) picks a size limit:
+Nest's parser is off (`main.ts:35`); `BodyParserMiddleware` (on `*`) picks a size limit:
 
 | Route | Limit | Why |
 |---|---|---|
