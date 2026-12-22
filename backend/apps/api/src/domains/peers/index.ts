@@ -147,6 +147,6 @@ export {
   isSelfCertifyingIssuer,
   pinsEd25519Alone,
 } from './selfCertifyingKeyId';
-export { isKeySetId, keySetId } from './keySet';
+export { generateKeySet, isKeySetId, keySetId } from './keySet';
 export type { PeerPublicKeySet } from './keySet';
 export { safetyCodeFor } from './safetyCode';

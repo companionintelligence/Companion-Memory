@@ -1,12 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
 import { v7 as uuid7 } from 'uuid';
 
 import { toServiceContext, type UserServiceContext, type ServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { ConnectionEntity } from '@ci/domains/connections';
-import { EventService } from '@ci/domains/events';
 import { type CreateRelationshipDto, NodeService, RelationshipService } from '@ci/domains/graph';
 import { type CreateCommunicationDto, Person, PersonService } from '@ci/domains/memory';
 import { UserService } from '@ci/domains/user';
@@ -75,9 +71,6 @@ function linkedOnlyTo<M extends PersonLinks>(message: M, present: ReadonlySet<st
 @Injectable()
 export class PromoteService {
   constructor(
-    @InjectRepository(ConnectionEntity)
-    private readonly connectionRepository: Repository<ConnectionEntity>,
-    private readonly eventService: EventService,
     private readonly personService: PersonService,
     private readonly userService: UserService,
     private readonly nodeService: NodeService,

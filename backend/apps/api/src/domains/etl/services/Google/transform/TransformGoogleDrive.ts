@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { LoggerService } from '@ci/common/logging';
-import { type Connection, ConnectionService } from '@ci/domains/connections';
+import { type Connection } from '@ci/domains/connections';
 import { FileService } from '@ci/domains/files';
 import {
   canonicalSystem,
@@ -39,7 +39,6 @@ export class GoogleDriveTransformService {
   constructor(
     private readonly contentService: ContentService,
     private readonly fileService: FileService,
-    private readonly connectionService: ConnectionService,
     private readonly cloudFileIngestService: CloudFileIngestService,
     private readonly cloudFolderIngestService: CloudFolderIngestService,
     private readonly logger: LoggerService,

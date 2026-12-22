@@ -89,7 +89,6 @@ function makeConnections(ownApp: boolean, stored: Partial<typeof CONNECTION> = {
     { getClientByProviderId: jest.fn(() => google) } as never,
     cloudOAuthProxyService as never,
     connectionService as never,
-    {} as never,
     { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() } as never,
   );
 

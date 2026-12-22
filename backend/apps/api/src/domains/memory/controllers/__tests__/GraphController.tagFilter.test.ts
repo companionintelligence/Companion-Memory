@@ -69,7 +69,6 @@ describe('GraphController — explorer filters (graph parity)', () => {
     };
 
     const controller = new GraphController(
-      {} as never, // graphEvents
       graphQuery as never,
       {} as never, // graphUtility
       {} as never, // userContext

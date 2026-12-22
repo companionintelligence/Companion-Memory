@@ -167,7 +167,9 @@ describe('HealthController', () => {
     });
 
     it('lets any page read GET /health, without credentials', async () => {
-      const res = await request(corsApp.getHttpServer()).get('/health').set('Origin', 'https://atlas.ci.computer');
+      const res = await request(corsApp.getHttpServer())
+        .get('/health')
+        .set('Origin', 'https://atlas.ci.computer');
 
       expect(res.status).toBe(200);
       expect(res.headers['access-control-allow-origin']).toBe('*');
@@ -176,7 +178,9 @@ describe('HealthController', () => {
     });
 
     it('keeps the credentialed answer for an origin the list allows', async () => {
-      const res = await request(corsApp.getHttpServer()).get('/health').set('Origin', 'capacitor://localhost');
+      const res = await request(corsApp.getHttpServer())
+        .get('/health')
+        .set('Origin', 'capacitor://localhost');
 
       expect(res.headers['access-control-allow-origin']).toBe('capacitor://localhost');
       expect(res.headers['access-control-allow-credentials']).toBe('true');
@@ -184,7 +188,9 @@ describe('HealthController', () => {
 
     it('does not open /health/detailed or /health/operations', async () => {
       for (const path of ['/health/detailed', '/health/operations']) {
-        const res = await request(corsApp.getHttpServer()).get(path).set('Origin', 'https://atlas.ci.computer');
+        const res = await request(corsApp.getHttpServer())
+          .get(path)
+          .set('Origin', 'https://atlas.ci.computer');
 
         expect(res.headers['access-control-allow-origin']).toBeUndefined();
       }

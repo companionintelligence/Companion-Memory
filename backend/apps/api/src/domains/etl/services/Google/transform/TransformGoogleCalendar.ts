@@ -4,7 +4,7 @@ import { v7 as uuidv7 } from 'uuid';
 
 import type { UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { type Connection, ConnectionService } from '@ci/domains/connections';
+import { type Connection } from '@ci/domains/connections';
 import { GeocodeService, isUriLocation } from '@ci/domains/geocode';
 import {
   CalendarEventService,
@@ -136,7 +136,6 @@ function stubUid(stub: CalendarEvent): string | undefined {
 export class GoogleCalendarTransformService {
   constructor(
     private readonly eventService: CalendarEventService,
-    private readonly connectionService: ConnectionService,
     private readonly promoteService: PromoteService,
     private readonly geocodeService: GeocodeService,
     private readonly logger: LoggerService,

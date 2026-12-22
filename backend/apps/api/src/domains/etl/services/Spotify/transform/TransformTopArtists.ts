@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type Connection } from '@ci/domains/connections';
-import { ContentService, GraphUtilityService } from '@ci/domains/memory';
+import { GraphUtilityService } from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
 import { PromoteService } from '../../PromoteService';
@@ -13,7 +13,6 @@ import type { SpotifyArtist } from './types';
 @Injectable()
 export class SpotifyTopArtistsTransformService {
   constructor(
-    private readonly contentService: ContentService,
     private readonly graphUtilityService: GraphUtilityService,
     private readonly promoteService: PromoteService,
     private readonly logger: LoggerService,

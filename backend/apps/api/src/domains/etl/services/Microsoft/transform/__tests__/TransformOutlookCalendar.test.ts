@@ -17,7 +17,6 @@ function makeService() {
 
   return new OutlookCalendarTransformService(
     {} as never, // MemoryEventService — unused by transformToEventDto
-    {} as never, // ConnectionService — unused by transformToEventDto
     {} as never, // PromoteService — unused by transformToEventDto
     logger as never,
   );
@@ -139,7 +138,6 @@ function makeIngestService() {
 
   const service = new OutlookCalendarTransformService(
     eventService as never,
-    {} as never, // ConnectionService — unused by the transform
     promoteService as never,
     logger as never,
   );

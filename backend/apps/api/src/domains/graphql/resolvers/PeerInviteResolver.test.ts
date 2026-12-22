@@ -1,4 +1,4 @@
-import { generateKeySet } from '../../peers/keySet';
+import { generateKeySet } from '@ci/domains/peers';
 
 import { PeerInviteResolver } from './PeerInviteResolver';
 

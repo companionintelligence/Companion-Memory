@@ -244,8 +244,6 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
       { notifyCommunications: jest.fn(async () => undefined) } as unknown as HbpeNotifyService,
     );
     promote = new PromoteService(
-      {} as never, // the connection repository: nothing on this path reads it
-      events,
       people,
       { findById: async () => ({ id: ownerId, email: ownerEmail }) } as unknown as UserService,
       { findNodeByUserId: async () => ({ entityId: selfId }) } as unknown as NodeService,
@@ -270,7 +268,6 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
 
     gmail = new GmailTransformService(
       communications,
-      {} as never, // ConnectionService: the transform never calls it
       promote,
       { tagEntities: jest.fn(async () => undefined) } as never,
       logger(),
@@ -278,7 +275,6 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
     );
     outlook = new OutlookMailTransformService(
       communications,
-      {} as never,
       promote,
       logger(),
       attachments as never,

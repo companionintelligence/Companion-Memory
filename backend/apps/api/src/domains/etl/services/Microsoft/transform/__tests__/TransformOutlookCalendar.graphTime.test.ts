@@ -31,7 +31,6 @@ function makeIngestService() {
 
   const service = new OutlookCalendarTransformService(
     eventService as never,
-    {} as never, // ConnectionService — unused by the transform
     promoteService as never,
     logger as never,
   );

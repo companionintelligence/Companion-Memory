@@ -1817,18 +1817,6 @@ export class PushStage implements ImportStageRunner {
   }
 
   /**
-   * The server entity ids a staged item's edges point at, by relation.
-   *
-   * Joined through `entity_mappings`, so an edge whose entity was skipped or
-   * failed simply contributes nothing — the record still pushes, with the
-   * participants that did resolve. The same goes for an entity that resolved
-   * and has since been deleted (see {@link participantsForMany}).
-   */
-  private async participantsFor(stagedItemId: string): Promise<Map<string, string[]>> {
-    return (await this.participantsForMany([stagedItemId])).get(stagedItemId) ?? new Map();
-  }
-
-  /**
    * WHERE each receipt in a batch happened, as a `ci.entities` Location id.
    *
    * `ci.receipts.place_entity_id` was populated by NO import path — the column

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
 
 import { LoggerService } from '@ci/common/logging';
-import { type Connection, ConnectionService } from '@ci/domains/connections';
+import { type Connection } from '@ci/domains/connections';
 import { headersFromOutlookMessage, liveMailDropReason, mailIncludeBulkEnabled } from '@ci/domains/import';
 import {
   CommunicationService,
@@ -126,7 +126,6 @@ interface PreparedMessage {
 export class OutlookMailTransformService {
   constructor(
     private readonly communicationService: CommunicationService,
-    private readonly connectionService: ConnectionService,
     private readonly promoteService: PromoteService,
     private readonly logger: LoggerService,
     private readonly mailAttachments: MailAttachmentService,

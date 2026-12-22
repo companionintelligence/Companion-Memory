@@ -26,7 +26,7 @@ jest.mock('@ci/configuration', () => {
 
 import { exportJWK, generateKeyPair, type JWK, SignJWT } from 'jose';
 
-import { mlDsaFromSeed } from '@ci/domains/identikey/crypto/mlDsa';
+import { mlDsaFromSeed } from '@ci/domains/identikey';
 
 import { PortalTokenService } from '../services/PortalTokenService';
 
