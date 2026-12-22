@@ -37,6 +37,10 @@ services:
       # For a Memory added by hand in the Portal, which shows the value to set
       # (Settings > Companion account needs nothing here). Empty is unset.
       PORTAL_APPLIANCE_AUDIENCE: ${PORTAL_APPLIANCE_AUDIENCE:-}
+      # Who answers place lookups. Empty is the default, the Portal. Set the
+      # same on the worker below, which runs the lookups for imported records.
+      GEOCODING_PROVIDER: ${GEOCODING_PROVIDER:-}
+      GEOCODING_PHOTON_BASE_URL: ${GEOCODING_PHOTON_BASE_URL:-}
       ENABLE_HBPE: ${ENABLE_HBPE:-true}
       # Off /var/tmp deliberately, and load-bearing: scratch must share the
       # inbox's filesystem for the rename above, and living on the mount means
@@ -166,6 +170,8 @@ services:
     environment:
       CI_ROLE: worker
       CI_IMPORT_SCRATCH_DIR: ${CI_IMPORT_SCRATCH_DIR:-/var/lib/ci-import/scratch}
+      GEOCODING_PROVIDER: ${GEOCODING_PROVIDER:-}
+      GEOCODING_PHOTON_BASE_URL: ${GEOCODING_PHOTON_BASE_URL:-}
       # The same inference env as the api above: the worker runs the embed
       # and utility-model jobs, so it must see the same backend, embedder and
       # window, or it embeds on a host the api was steered away from.

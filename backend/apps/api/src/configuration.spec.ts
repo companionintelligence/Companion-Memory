@@ -100,6 +100,9 @@ describe('isGeocodingConfigured', () => {
     const portal = { provider: 'photon', portalBaseUrl: 'https://hub.ci.computer' };
 
     expect(isGeocodingConfigured({ geocoding: { ...portal, photonBaseUrl: '' }, ciPortal })).toBe(false);
+    expect(isGeocodingConfigured({ geocoding: { ...portal, photonBaseUrl: 'photon:2322' }, ciPortal })).toBe(
+      false,
+    );
     expect(
       isGeocodingConfigured({ geocoding: { ...portal, photonBaseUrl: 'http://photon:2322' }, ciPortal }),
     ).toBe(true);

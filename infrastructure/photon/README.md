@@ -13,45 +13,49 @@ Portal cannot use it as set up here: it runs on Cloudflare and cannot reach a pr
 | Planet | 64 GB | about 95 GB |
 | North America | 16 GB | not measured |
 
-Download sizes are from 2026-12-15 and grow by about 10% a year. An update holds the old database, the
-new one and the download at once, so give the planet at least 270 GB, on an SSD. Photon recommends 64 GB
+Download sizes are from 2026-12-15 and grow by about 10% a year. An update holds the running
+database, the new one and the download at once, so give the planet at least 300 GB, on an SSD. Photon recommends 64 GB
 of memory for the planet under load. The defaults here (4 GB heap, 12 GB container limit) are a starting
 point for a few lookups a minute; raise `PHOTON_HEAP` and `PHOTON_MEMORY` if answers are slow.
 
 **Use the planet unless you are sure.** A regional server answers "nothing here" for everywhere else, and
-Memory remembers that answer for good.
+gives points just across its border the nearest town inside it. Memory remembers both for good.
 
 ## Set up
 
 On the server, with Docker and `lbzip2` installed, in this folder:
 
 ```bash
+sudo install -d -o "$(id -u)" -g "$(id -g)" /srv/photon
 cat > .env <<ENV
 PHOTON_DATA_DIR=/srv/photon
-PHOTON_BIND=127.0.0.1
+PHOTON_BIND=<this machine's private network address>
 PHOTON_UID=$(id -u)
 PHOTON_GID=$(id -g)
 ENV
 ./update-data.sh
 ```
 
-Photon has no login, and what it is asked is personal. Set `PHOTON_BIND` to the machine's private network
-address (Tailscale, for example) so other appliances can reach it. Never publish it to the internet.
+Photon has no login, and what it is asked is personal. Use a private address
+for `PHOTON_BIND` (Tailscale's, for example), and never publish it to the internet. `127.0.0.1` works only
+for an API that runs directly on this machine: one in a container cannot reach it, even here.
 
-On each appliance:
+In each appliance's `.env`:
 
 ```bash
 GEOCODING_PROVIDER=photon
 GEOCODING_PHOTON_BASE_URL=http://<PHOTON_BIND>:2322
 ```
 
-Restart the API. To go back, set `GEOCODING_PROVIDER=portal`. Answers already stored are kept either way,
+Then run its `docker compose ... up -d` again, which recreates the API and the worker with the new
+settings; a plain restart does not. To go back, set `GEOCODING_PROVIDER=portal`. Answers already stored are kept either way,
 and the Settings → Privacy → Place lookups switch still applies.
 
 ## Update the map
 
 New databases come out weekly. `./update-data.sh` fetches the newest, checks it, and switches over with a
-short restart. If the new one does not start, it puts the old one back.
+short restart. If the new one does not start, it puts the old one back. Run it again after changing `.env`
+or the `Dockerfile` too: with no newer database it only applies those.
 
 ## How answers differ from Google's
 

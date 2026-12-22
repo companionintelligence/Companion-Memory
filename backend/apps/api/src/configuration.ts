@@ -1890,10 +1890,15 @@ export function isGeocodingConfigured(
     case 'google':
       return Boolean(cfg.geocoding.apiKey);
     case 'photon':
-      return Boolean(cfg.geocoding.photonBaseUrl);
+      return isHttpUrl(cfg.geocoding.photonBaseUrl);
     default:
       return Boolean(cfg.geocoding.portalBaseUrl) && Boolean(cfg.ciPortal.apiKey);
   }
+}
+
+/** "host:2322" is an easy slip, and fetch refuses it on every lookup. */
+function isHttpUrl(value: string | undefined): boolean {
+  return /^https?:\/\//i.test(value ?? '') && URL.canParse(value ?? '');
 }
 
 // Warn (don't throw) on a geocoding misconfiguration: the server must still
@@ -1906,10 +1911,10 @@ if (parsed.geocoding.provider === 'google' && !parsed.geocoding.apiKey) {
   );
 }
 
-if (parsed.geocoding.provider === 'photon' && !parsed.geocoding.photonBaseUrl) {
+if (parsed.geocoding.provider === 'photon' && !isHttpUrl(parsed.geocoding.photonBaseUrl)) {
   console.warn(
-    '[configuration] geocoding.provider is "photon" but no server is configured ' +
-      '(GEOCODING_PHOTON_BASE_URL). Geocode backfills will report a transient failure until one is set.',
+    '[configuration] geocoding.provider is "photon" but GEOCODING_PHOTON_BASE_URL is not an address ' +
+      'like http://host:2322. Geocode backfills will report a transient failure until one is set.',
   );
 }
 

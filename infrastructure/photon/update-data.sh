@@ -5,8 +5,9 @@
 #   ./update-data.sh north-america/usa           one region (see README.md first)
 #
 # The old database keeps serving until the new one is unpacked, and is kept as
-# `previous`, so this needs room for two databases plus the download. If the new
-# one does not come up healthy, the old one is put back.
+# `previous` until the next update, so this needs room for two databases plus the
+# download. If the new one does not come up healthy, the old one is put back.
+# Run it again to apply a changed .env or Dockerfile.
 set -eu
 cd "$(dirname "$0")"
 
@@ -42,10 +43,38 @@ want=$(curl -fsSL "$url.md5" | cut -d' ' -f1)
 [ -n "$want" ] || { echo "No checksum at $url.md5" >&2; exit 1; }
 
 release=$data/releases/$want
-if [ "$(readlink "$data/current" 2>/dev/null || true)" = "releases/$want" ]; then
+point() { ln -sfn "$2" "$data/$1"; }
+
+# Docker restarts Photon if its first start is too slow, so one exit is no verdict:
+# wait for the health check rather than for `up --wait`, which gives up at once.
+start() {
+  docker compose up -d --build "$@" || return 1
+  id=$(docker compose ps -aq photon)
+  tries=${PHOTON_START_TRIES:-60}
+  while [ "$tries" -gt 0 ]; do
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null)" != healthy ] || return 0
+    tries=$((tries - 1))
+    sleep 5
+  done
+  return 1
+}
+
+old=$(readlink "$data/current" 2>/dev/null || true)
+if [ "$old" = "releases/$want" ]; then
+  start || { echo "Photon has the newest database but is not healthy. See: docker compose logs" >&2; exit 1; }
   echo "Already on the newest database."
   exit 0
 fi
+
+# The running database is the way back, so the one before it can go first, along
+# with whatever an interrupted update left.
+rm -f "$data/previous"
+for file in "$data"/*.tar.bz2; do
+  [ "$file" = "$data/$want.tar.bz2" ] || rm -f "$file"
+done
+for dir in "$data"/releases/*; do
+  case $dir in "$release" | "$data/$old") ;; *) rm -rf "$dir" ;; esac
+done
 
 if [ ! -d "$release" ]; then
   # Named by checksum, so a resumed download never continues a different file.
@@ -57,7 +86,6 @@ if [ ! -d "$release" ]; then
     exit 1
   fi
 
-  rm -rf "$release.partial"
   mkdir "$release.partial"
   "$unpack" -dc "$archive" | tar -x -C "$release.partial" -f -
   [ -d "$release.partial/photon_data" ] || { echo "The archive holds no photon_data." >&2; exit 1; }
@@ -65,25 +93,22 @@ if [ ! -d "$release" ]; then
   rm -f "$archive"
 fi
 
-point() { ln -sfn "$2" "$data/$1"; }
-start() { docker compose up -d --build --force-recreate --wait --wait-timeout 300; }
-
-old=$(readlink "$data/current" 2>/dev/null || true)
+# Until the new database has proved itself, any way out of here puts the old one back.
+back_out() {
+  if [ -n "$old" ]; then point current "$old"; else rm -f "$data/current"; fi
+  rm -rf "$lock"
+}
+trap back_out EXIT
 point current "releases/$want"
-if ! start; then
+if ! start --force-recreate; then
   echo "The new database did not start." >&2
   if [ -n "$old" ]; then
     point current "$old"
-    start && echo "Back on the old one." >&2
+    start --force-recreate && echo "Back on the old one." >&2
   fi
   exit 1
 fi
+trap 'rm -rf "$lock"' EXIT
 
 [ -z "$old" ] || point previous "$old"
-for dir in "$data"/releases/*; do
-  case "releases/$(basename "$dir")" in
-    "$(readlink "$data/current")" | "$(readlink "$data/previous" 2>/dev/null || true)") ;;
-    *) rm -rf "$dir" ;;
-  esac
-done
 echo "Photon is serving $region ($want)."

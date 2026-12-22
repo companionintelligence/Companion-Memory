@@ -116,6 +116,43 @@ describe('PhotonGeocodeProvider', () => {
       expect(requestedUrl(1).searchParams.get('lang')).toBe('default');
     });
 
+    it('fetches the English names when only the local search found the place', async () => {
+      const cafe = { osm_type: 'N', osm_id: 7, type: 'house', name: 'Café Glück', countrycode: 'DE' };
+      const query = 'Café Glück, München';
+      answer(STATION);
+      answer(feature({ ...cafe, city: 'München', country: 'Deutschland' }, 11.57, 48.13));
+      answer(feature({ ...cafe, city: 'Munich', country: 'Germany' }, 11.57, 48.13));
+
+      expect(component(await provider().geocode(query), 'locality')).toBe('Munich');
+
+      // Without them, no name that would file it under a second Germany.
+      answer(STATION);
+      answer(feature({ ...cafe, city: 'München', country: 'Deutschland' }, 11.57, 48.13));
+      answer();
+      const result = await provider().geocode(query);
+
+      expect(result).toMatchObject({ status: 'OK', placeId: 'osm:N:7' });
+      expect(result.components).toEqual({ address_components: [] });
+    });
+
+    it('answers with the street when only a neighbour is known', async () => {
+      answer(STATION);
+
+      const result = await provider().geocode('99 Place de la Gare, Luxembourg');
+
+      expect(result).toMatchObject({
+        locationType: 'APPROXIMATE',
+        normalizedAddress: 'Place de la Gare, Luxembourg',
+      });
+      expect(result.placeId).toBeUndefined();
+      expect(component(result, 'street_number')).toBeUndefined();
+    });
+
+    it('settles a text too long to be an address without asking', async () => {
+      expect((await provider().geocode('a '.repeat(400))).status).toBe('INVALID_REQUEST');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('reports ZERO_RESULTS rather than a guess that does not fit', async () => {
       answer(STATION);
       answer(STATION);
@@ -157,6 +194,25 @@ describe('PhotonGeocodeProvider', () => {
       expect(result.placeId).toBeUndefined();
       expect(component(result, 'route')).toBeUndefined();
       expect(component(result, 'locality')).toBe('Luxembourg');
+    });
+
+    it.each([
+      ['a park the point is in', { osm_key: 'leisure', type: 'other', name: 'Park' }, 'osm:W:9'],
+      [
+        'a road whose outline holds the point',
+        { osm_key: 'highway', type: 'street', name: 'Road' },
+        undefined,
+      ],
+      [
+        'a river whose outline holds the point',
+        { osm_key: 'waterway', type: 'other', name: 'River' },
+        undefined,
+      ],
+    ])('judges %s', async (_what, properties, placeId) => {
+      const extent = [6, 50, 7, 49];
+      answer(feature({ osm_type: 'W', osm_id: 9, city: 'Town', extent, ...properties }, 6.5, 49.5));
+
+      expect((await provider().reverseGeocode(49.6, 6.5)).placeId).toBe(placeId);
     });
 
     it('reports ZERO_RESULTS where there is nothing', async () => {

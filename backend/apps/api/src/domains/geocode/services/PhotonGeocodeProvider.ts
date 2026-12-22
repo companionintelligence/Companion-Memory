@@ -3,11 +3,14 @@ import { Injectable } from '@nestjs/common';
 import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 
-import { matchPlace, type PhotonMatch, type PhotonProperties } from '../util/photonMatching';
+import { AREA_TYPES, matchPlace, type PhotonMatch, type PhotonProperties } from '../util/photonMatching';
 
 import type { GeocodeBounds, GeocodeProvider, GeocodeProviderResult } from './GeocodeProvider';
 
 const REQUEST_TIMEOUT_MS = 10_000;
+
+/** Longer text is prose, not an address, and Photon refuses very long requests. */
+const MAX_QUERY_LENGTH = 500;
 
 /** Search hits to judge. The right one is not always first. */
 const SEARCH_LIMIT = 10;
@@ -23,6 +26,18 @@ const REVERSE_RADIUS_KM = 10;
  * address it is at.
  */
 const ADDRESS_RANGE_M = 150;
+
+/** What fills its outline. A road's or a river's holds land that is nowhere near it. */
+const FILLED_KEYS = new Set([
+  'amenity',
+  'building',
+  'landuse',
+  'leisure',
+  'office',
+  'place',
+  'shop',
+  'tourism',
+]);
 
 /** Countries that write "12 High Street" rather than "Hauptstraße 12". */
 const NUMBER_FIRST = new Set(['US', 'CA', 'GB', 'IE', 'AU', 'NZ', 'ZA', 'IN', 'FR', 'LU', 'MC']);
@@ -47,9 +62,10 @@ type PhotonResponse = { ok: true; places: PhotonPlace[] } | { ok: false; error: 
  *
  * Two differences from Google shape this class. Photon always offers its nearest
  * guess, so forward hits are checked by {@link matchPlace}. And a server loaded
- * with one region answers "nothing here" for the rest of the world, which
- * GeocodeService records as a permanent ZERO_RESULTS: load the planet database
- * unless every place the appliance will see is inside the region.
+ * with one region answers "nothing here" for the rest of the world, and the nearest
+ * town inside for a point just across its border. GeocodeService keeps both for
+ * good: load the planet database unless every place the appliance will see is well
+ * inside the region.
  */
 @Injectable()
 export class PhotonGeocodeProvider implements GeocodeProvider {
@@ -60,6 +76,10 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
   }
 
   async geocode(address: string): Promise<GeocodeProviderResult> {
+    if (address.length > MAX_QUERY_LENGTH) {
+      return { status: 'INVALID_REQUEST', errorMessage: 'Query is too long' };
+    }
+
     const found = await this.search(address, LANGUAGE);
     if (!found.ok) {
       return found.error;
@@ -76,9 +96,14 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       }
 
       const match = PhotonGeocodeProvider.best(address, local.places);
-      const id = match && osmId(match.place.properties);
-      const english = id ? found.places.find((place) => osmId(place.properties) === id) : undefined;
-      best = match && { ...match, place: english ?? match.place };
+      if (match) {
+        const english = await this.inEnglish(match.place, found.places);
+        if (!english.ok) {
+          return english.error;
+        }
+
+        best = { ...match, place: english.places[0] };
+      }
     }
 
     if (!best) {
@@ -86,17 +111,18 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
     }
 
     const { place, match } = best;
+    const properties = match.streetOnly ? streetOf(place.properties) : place.properties;
 
     return {
       status: 'OK',
       lat: place.lat,
       lng: place.lng,
-      normalizedAddress: formatAddress(place.properties, { withName: true }),
-      placeId: osmId(place.properties),
+      normalizedAddress: formatAddress(properties, { withName: true }),
+      placeId: osmId(properties),
       locationType: match.locationType,
       partialMatch: match.partial,
-      components: { address_components: toAddressComponents(place.properties) },
-      bounds: toBounds(place.properties.extent),
+      components: { address_components: toAddressComponents(properties) },
+      bounds: toBounds(properties.extent),
     };
   }
 
@@ -119,7 +145,7 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
 
     const isAtAddress =
       distanceMeters(lat, lng, place) <= ADDRESS_RANGE_M ||
-      isInside(lat, lng, toBounds(place.properties.extent));
+      (isFilled(place.properties) && isInside(lat, lng, toBounds(place.properties.extent)));
     const properties = isAtAddress ? place.properties : areaOnly(place.properties);
     const normalizedAddress = formatAddress(properties, { withName: false });
     if (!normalizedAddress) {
@@ -144,7 +170,34 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
     return this.request('/api', { q: address, limit: String(SEARCH_LIMIT), lang });
   }
 
-  /** The first hit at the exact address, else the first that answers the query at all. */
+  /**
+   * The same place under its English names. PlaceService files towns and countries
+   * by name, so "Deutschland" would become a second Germany.
+   */
+  private async inEnglish(place: PhotonPlace, candidates: PhotonPlace[]): Promise<PhotonResponse> {
+    const id = osmId(place.properties);
+    const find = (places: PhotonPlace[]) => places.find(({ properties }) => osmId(properties) === id);
+    if (!id) {
+      return { ok: true, places: [withoutRegions(place)] };
+    }
+
+    const known = find(candidates);
+    if (known) {
+      return { ok: true, places: [known] };
+    }
+
+    const nearby = await this.request('/reverse', {
+      lat: String(place.lat),
+      lon: String(place.lng),
+      radius: '0.1',
+      limit: '50',
+      lang: LANGUAGE,
+    });
+
+    return nearby.ok ? { ok: true, places: [find(nearby.places) ?? withoutRegions(place)] } : nearby;
+  }
+
+  /** The first hit at the exact address, else the first firm one, else the first of any kind. */
   private static best(
     address: string,
     places: PhotonPlace[],
@@ -155,7 +208,15 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       return match ? [{ place, match }] : [];
     });
 
-    return matches.find(({ match }) => match.locationType === 'ROOFTOP') ?? matches[0] ?? null;
+    return (
+      matches.find(({ match }) => match.locationType === 'ROOFTOP') ??
+      matches.find(
+        ({ match, place }) =>
+          match.locationType === 'GEOMETRIC_CENTER' || AREA_TYPES.has(place.properties.type ?? ''),
+      ) ??
+      matches[0] ??
+      null
+    );
   }
 
   /**
@@ -247,6 +308,24 @@ function levels(place: PhotonProperties) {
     state: own('state') ?? place.state,
     country: own('country') ?? place.country,
   };
+}
+
+/** Drop what belongs to one building, keeping the street it stands on. */
+function streetOf(place: PhotonProperties): PhotonProperties {
+  const { street, locality, district, city, county, state, country, countrycode } = place;
+
+  return { street, locality, district, city, county, state, country, countrycode };
+}
+
+/** Drop the names that would file this place under an untranslated town or country. */
+function withoutRegions(place: PhotonPlace): PhotonPlace {
+  const { country: _country, state: _state, county: _county, city: _city, ...properties } = place.properties;
+
+  return { ...place, properties };
+}
+
+function isFilled({ type, osm_key }: PhotonProperties): boolean {
+  return AREA_TYPES.has(type ?? '') || (type !== 'street' && FILLED_KEYS.has(osm_key ?? ''));
 }
 
 /** Keep only what is true of the whole neighbourhood around a place. */
