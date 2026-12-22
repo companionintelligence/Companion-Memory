@@ -1,8 +1,9 @@
 /**
- * Provider abstraction for geocoding, in both directions. Two implementations
+ * Provider abstraction for geocoding, in both directions. Three implementations
  * exist: {@link PortalGeocodeProvider} (the default — egress goes through
  * CI-Portal, which holds the provider key and fronts a cache shared by every
- * appliance) and {@link GoogleGeocodeProvider} (a direct-key fallback). Keeping
+ * appliance), {@link GoogleGeocodeProvider} (a direct-key fallback) and
+ * {@link PhotonGeocodeProvider} (a server we run ourselves). Keeping
  * the interface lets the cache orchestration in GeocodeService stay
  * provider-agnostic and lets tests stub the network.
  */

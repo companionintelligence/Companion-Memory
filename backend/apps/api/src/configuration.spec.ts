@@ -94,6 +94,16 @@ describe('isGeocodingConfigured', () => {
       }),
     ).toBe(true);
   });
+
+  it('checks only the Photon server address when the provider is photon', () => {
+    const ciPortal = { apiKey: '' };
+    const portal = { provider: 'photon', portalBaseUrl: 'https://hub.ci.computer' };
+
+    expect(isGeocodingConfigured({ geocoding: { ...portal, photonBaseUrl: '' }, ciPortal })).toBe(false);
+    expect(
+      isGeocodingConfigured({ geocoding: { ...portal, photonBaseUrl: 'http://photon:2322' }, ciPortal }),
+    ).toBe(true);
+  });
 });
 
 /**

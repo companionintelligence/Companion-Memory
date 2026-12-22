@@ -34,7 +34,7 @@ export const OUTBOUND_COPY: Record<OutboundKey, { label: string; sends: string }
   place_lookups: {
     label: 'Place lookups',
     sends:
-      'Place names and coordinates go through CI Portal to turn addresses into map positions and back. Without this, places stay unresolved.',
+      'Place names and coordinates go through CI Portal, or to the place server set up by whoever runs this appliance, to turn addresses into map positions and back. Without this, places stay unresolved.',
   },
   link_previews: {
     label: 'Link previews',

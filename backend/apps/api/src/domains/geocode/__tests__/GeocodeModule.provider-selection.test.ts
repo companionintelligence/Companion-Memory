@@ -1,5 +1,6 @@
 import { selectGeocodeProviderClass } from '../index';
 import { GoogleGeocodeProvider } from '../services/GoogleGeocodeProvider';
+import { PhotonGeocodeProvider } from '../services/PhotonGeocodeProvider';
 import { PortalGeocodeProvider } from '../services/PortalGeocodeProvider';
 
 /**
@@ -14,6 +15,10 @@ import { PortalGeocodeProvider } from '../services/PortalGeocodeProvider';
 describe('selectGeocodeProviderClass', () => {
   it('selects GoogleGeocodeProvider when provider is "google"', () => {
     expect(selectGeocodeProviderClass('google')).toBe(GoogleGeocodeProvider);
+  });
+
+  it('selects PhotonGeocodeProvider when provider is "photon"', () => {
+    expect(selectGeocodeProviderClass('photon')).toBe(PhotonGeocodeProvider);
   });
 
   it('selects PortalGeocodeProvider for the "portal" default', () => {

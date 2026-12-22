@@ -13,6 +13,8 @@
  *   across all users.
  * - **GoogleGeocodeProvider**: direct-key fallback for deployments with no
  *   Portal reachability.
+ * - **PhotonGeocodeProvider**: a Photon server we run ourselves, so lookups cost
+ *   nothing and stay on our own machines (infrastructure/photon).
  * - **GeocodeBatchListener**: PGBoss `@OnEvent` worker for
  *   {@link GeocodeBatchRequestEvent}; concurrency-capped backfill that writes
  *   coordinates + confidence back onto events.
@@ -35,20 +37,29 @@ import { GeocodeBatchListener } from './listeners/GeocodeBatchListener';
 import { GEOCODE_PROVIDER } from './services/GeocodeProvider';
 import { GeocodeService } from './services/GeocodeService';
 import { GoogleGeocodeProvider } from './services/GoogleGeocodeProvider';
+import { PhotonGeocodeProvider } from './services/PhotonGeocodeProvider';
 import { PortalGeocodeProvider } from './services/PortalGeocodeProvider';
 
 /**
  * Picks which provider class backs {@link GEOCODE_PROVIDER}. Portal by default:
  * the appliance must not hold a provider key or call Google directly. `google`
- * stays reachable via GEOCODING_PROVIDER for a box that cannot reach Portal.
+ * stays reachable via GEOCODING_PROVIDER for a box that cannot reach Portal, and
+ * `photon` for one that can reach a Photon server of our own.
  * Pulled out to a pure function (rather than inlined in the `providers` array
  * below) so the real DI wiring's selection logic is unit-testable without
  * booting Nest.
  */
 export function selectGeocodeProviderClass(
   provider: string,
-): typeof GoogleGeocodeProvider | typeof PortalGeocodeProvider {
-  return provider === 'google' ? GoogleGeocodeProvider : PortalGeocodeProvider;
+): typeof GoogleGeocodeProvider | typeof PhotonGeocodeProvider | typeof PortalGeocodeProvider {
+  switch (provider) {
+    case 'google':
+      return GoogleGeocodeProvider;
+    case 'photon':
+      return PhotonGeocodeProvider;
+    default:
+      return PortalGeocodeProvider;
+  }
 }
 
 /**
@@ -59,10 +70,11 @@ export function selectGeocodeProviderClass(
   providers: [
     GeocodeService,
     GeocodeBatchListener,
-    // Both are registered so either can be selected without a module rebuild;
-    // only the one bound below is ever asked for a lookup, and constructing the
-    // other costs nothing (both only read config in their constructor).
+    // All are registered so any can be selected without a module rebuild; only
+    // the one bound below is ever asked for a lookup, and constructing the others
+    // costs nothing (they only read config in their constructor).
     GoogleGeocodeProvider,
+    PhotonGeocodeProvider,
     PortalGeocodeProvider,
     {
       provide: GEOCODE_PROVIDER,
