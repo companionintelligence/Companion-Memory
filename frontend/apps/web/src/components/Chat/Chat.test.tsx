@@ -410,10 +410,11 @@ describe('Chat', () => {
 
     it('leaves the box alone on a touch screen, where focus opens the keyboard over the reply', async () => {
       const matchMedia = window.matchMedia;
-      window.matchMedia = ((query: string) => ({
-        ...matchMedia(query),
-        matches: query === '(hover: none) and (pointer: coarse)',
-      })) as typeof window.matchMedia;
+      // Set on the list itself: a spread copy would lose the methods, which live on its prototype.
+      window.matchMedia = (query: string) =>
+        Object.defineProperty(matchMedia(query), 'matches', {
+          value: query === '(hover: none) and (pointer: coarse)',
+        });
 
       try {
         const { rerender } = renderWithProviders(<Chat autoFocus loading />);

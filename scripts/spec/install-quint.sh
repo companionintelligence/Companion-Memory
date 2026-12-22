@@ -42,9 +42,9 @@ evaluator_version="$(env_pin QUINT_EVALUATOR_VERSION)"
 integrity="$(sed -nE 's/^[[:space:]]*pinned "@informalsystems\/quint@\$\{QUINT_VERSION\}" "(sha512-[A-Za-z0-9+\/=]+)".*$/\1/p' "$workflow" | head -n 1)"
 [ -n "$integrity" ] || die "no pinned integrity for @informalsystems/quint in $workflow."
 
-# The sha256 echoed on the line after the evaluator's download URL.
-evaluator_sha256="$(awk '/quint_evaluator-x86_64-unknown-linux-gnu\.tar\.gz/ { found = 1; next }
-  found && match($0, /[0-9a-f]{64}/) { print substr($0, RSTART, RLENGTH); exit }' "$workflow")"
+# The sha256 echoed on the line after the evaluator's download URL. Not awk: Debian 12's mawk has no {64}.
+evaluator_sha256="$(sed -n '/quint_evaluator-x86_64-unknown-linux-gnu\.tar\.gz/,$p' "$workflow" |
+  sed -nE 's/^(.*[^0-9a-f])?([0-9a-f]{64})([^0-9a-f].*)?$/\2/p' | sed -n 1p)"
 [ -n "$evaluator_sha256" ] || die "no pinned sha256 for the Quint evaluator in $workflow."
 
 if [ "${1:-}" = "--print-pins" ]; then

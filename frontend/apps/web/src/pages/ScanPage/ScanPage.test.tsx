@@ -70,6 +70,8 @@ describe('private scan', () => {
     vi.mocked(canScanNativeDocument).mockResolvedValue(true);
     vi.mocked(scanNativeDocument).mockResolvedValue(scan);
     vi.mocked(fetchJson).mockResolvedValue([{ id }]);
+    // Vitest 5.1's own version can't read a jsdom 31.3 Blob, and throws.
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:paper');
   });
   it('keeps pages local until review and a deliberate save, and checks search separately', async () => {
     mount();
