@@ -31,6 +31,7 @@ import {
 } from '../utils/serviceAccountToken';
 
 import { FederatedIdentityService } from './FederatedIdentityService';
+import { HubPortalTokenRequirementService } from './HubPortalTokenRequirementService';
 import { PortalRegistrationService } from './PortalRegistrationService';
 
 /**
@@ -55,12 +56,6 @@ export const PORTAL_JWKS_COOLDOWN_MS = 30_000;
  * every bearer-authenticated route down until the process restarted.
  */
 export const PORTAL_VERIFY_TIMEOUT_MS = 5_000;
-
-/**
- * The Portal's Companion Scan device clients (CI-Portal `oidcClients.ts` `SCAN_DEVICE_CLIENTS`). Their
- * tokens stay Ed25519 whatever a self-hosted Memory reports, because a Scan server may check them.
- */
-const SCAN_DEVICE_CLIENTS: readonly string[] = ['companion-unity-scan'];
 
 /** How often one capture client's refused Ed25519 tokens are logged, at most. */
 const CAPTURE_REFUSAL_LOG_INTERVAL_MS = 60_000;
@@ -122,10 +117,12 @@ const CAPTURE_ADDRESSED_HERE = {
 
 /**
  * A device app's token addressed to this appliance (`auth.portal.deviceReadClients`): Companion
- * Compass, Scan or Avatar on a headset or a phone, signed in through the Portal's device grant for
- * the Memory the person picked. It reads history, places, the location trail and photos, at `read`
- * (the `history` scope, held to `historyScope.ts` in GraphQL), and nothing else: never the
- * credential or admin routes, never a key of its own. Being addressed here never gives it more.
+ * Compass or Avatar on a headset or a phone, signed in through the Portal's device grant for the
+ * Memory the person picked. Not Companion Scan: the Portal keeps its token on Ed25519, for Scan's own
+ * server to check, and no Scan app sends one to a Memory. It reads history, places, the location
+ * trail and photos, at `read` (the `history` scope, held to `historyScope.ts` in GraphQL), and nothing
+ * else: never the credential or admin routes, never a key of its own. Being addressed here never gives
+ * it more.
  */
 const DEVICE_READ_ADDRESSED_HERE = {
   limits: { scopes: [HISTORY_SCOPE], capability: READ_CAPABILITY },
@@ -245,6 +242,7 @@ export class PortalTokenService implements PortalTokenVerifier {
     private readonly federatedIdentityService: FederatedIdentityService,
     private readonly logger: LoggerService,
     private readonly registrations: PortalRegistrationService,
+    private readonly hubRequirement: HubPortalTokenRequirementService,
   ) {
     this.logger.setContext(PortalTokenService.name);
   }
@@ -547,7 +545,9 @@ export class PortalTokenService implements PortalTokenVerifier {
       this.serviceClients,
     );
     if (serviceAccount) {
-      return this.resolveServiceAccountPrincipal(payload, serviceAccount);
+      return (await this.refusedByTheHub(token, payload, serviceAccount.clientId))
+        ? null
+        : this.resolveServiceAccountPrincipal(payload, serviceAccount);
     }
 
     const address = this.addressOf(payload, accepted);
@@ -588,16 +588,16 @@ export class PortalTokenService implements PortalTokenVerifier {
   /**
    * Whether a verified token is refused for its signature (Companion Hub's ADR 004, decision 4).
    * Accepting ML-DSA-65 beside Ed25519 protects nothing on its own: someone who can forge Ed25519 sends
-   * an Ed25519 token. So once the Portal has said it signs a self-hosted registration's tokens with
-   * ML-DSA-65 (its callback's `token_alg`, {@link PortalRegistrationService.complete}):
+   * an Ed25519 token. So once the Portal has said it signs this Memory's tokens with ML-DSA-65:
    *
-   * - an Ed25519 token addressed to that registration is refused, except Companion Scan's, which the
-   *   Portal keeps on Ed25519 because a Scan server may check it instead;
+   * - an Ed25519 token addressed to it is refused, whichever client it names: whoever forged the
+   *   signature wrote that name too;
    * - a token without the Portal's addressing stamp is refused, since only a Portal from before
    *   addressing made one, and it would otherwise stand in for the first.
    *
-   * A Memory a Hub installed has no registrations: the Hub's gateway, which every request passes first,
-   * applies the same rule for it.
+   * The Portal says so in its callback's `token_alg` for a self-hosted registration
+   * ({@link PortalRegistrationService.complete}), and through the Hub for a Memory a Hub installed
+   * ({@link PortalTokenService.refusedByTheHub}).
    */
   private async refusedForItsSignature(
     token: string,
@@ -617,11 +617,11 @@ export class PortalTokenService implements PortalTokenVerifier {
       return true;
     }
 
-    if (
-      address.selfHostedIds.length > 0 &&
-      !SCAN_DEVICE_CLIENTS.includes(address.client) &&
-      (await this.registrations.requiresMlDsa(address.selfHostedIds))
-    ) {
+    if (await this.refusedByTheHub(token, payload, address.client)) {
+      return true;
+    }
+
+    if (address.selfHostedIds.length > 0 && (await this.registrations.requiresMlDsa(address.selfHostedIds))) {
       this.logger.warn(
         'Portal token refused: Ed25519 for a Memory the Portal signs ML-DSA-65 for. To accept it again, remove this Memory from your Companion account here and add it again',
         { client: address.client, alg },
@@ -639,6 +639,33 @@ export class PortalTokenService implements PortalTokenVerifier {
     }
 
     return false;
+  }
+
+  /**
+   * The same rule for a Memory a Hub installed, once the Hub has said the Portal signs its tokens with
+   * ML-DSA-65 ({@link HubPortalTokenRequirementService}). Held here and not left to the Hub's gateway:
+   * the gateway passes the public paths without reading a token, `POST /api/keys` among them, and a LAN
+   * port or a tailnet address of this Memory's own never reaches it.
+   */
+  private async refusedByTheHub(token: string, payload: JWTPayload, client: string): Promise<boolean> {
+    const alg = this.portalAlgOf(token);
+    const ours = thisApplianceAudience();
+    const addressedHere = ours != null && audienceList(payload.aud).includes(ours);
+
+    if (
+      alg === PORTAL_ML_DSA_ALG ||
+      (!addressedHere && mintedByAddressingPortal(payload)) ||
+      !(await this.hubRequirement.mlDsaRequired())
+    ) {
+      return false;
+    }
+
+    this.logger.warn(
+      'Portal token refused: not signed ML-DSA-65, which this Hub says the Portal signs every token addressed here with. PORTAL_ML_DSA_REQUIRED=off on the Hub accepts it again',
+      { client, alg },
+    );
+
+    return true;
   }
 
   /**

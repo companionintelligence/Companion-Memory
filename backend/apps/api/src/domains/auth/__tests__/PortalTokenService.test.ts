@@ -94,6 +94,7 @@ describe('PortalTokenService', () => {
     requiresMlDsa: jest.Mock;
     requiresMlDsaAnywhere: jest.Mock;
   };
+  let hubRequirement: { mlDsaRequired: jest.Mock };
   let service: PortalTokenService;
 
   beforeEach(() => {
@@ -125,11 +126,13 @@ describe('PortalTokenService', () => {
       requiresMlDsa: jest.fn().mockResolvedValue(false),
       requiresMlDsaAnywhere: jest.fn().mockResolvedValue(false),
     };
+    hubRequirement = { mlDsaRequired: jest.fn().mockResolvedValue(false) };
     service = new PortalTokenService(
       userService as never,
       federatedIdentityService as never,
       logger as never,
       registrations as never,
+      hubRequirement as never,
     );
   });
 
@@ -623,6 +626,7 @@ describe('PortalTokenService', () => {
           federatedIdentityService as never,
           logger as never,
           registrations as never,
+          hubRequirement as never,
         );
 
       it('confines an addressed service token to the api-key scopes its scope claim names', async () => {
@@ -674,6 +678,79 @@ describe('PortalTokenService', () => {
         });
 
         expect(await rebuilt().verifyAndProvision(TOKEN)).toBeNull();
+      });
+    });
+
+    // Someone who can forge Ed25519 writes every claim, and the Hub's gateway passes `POST /api/keys`
+    // without reading the token, so this Memory has to refuse it itself.
+    describe('once the Hub says the Portal signs its tokens with ML-DSA-65 (ADR 004, decision 4)', () => {
+      const SCAN = 'companion-unity-scan';
+      const here = (client: string) => ({
+        aud: [client, 'urn:ci:device:this-box'],
+        azp: client,
+        ci_appliance_binding: 2,
+      });
+
+      beforeEach(() => {
+        hubRequirement.mlDsaRequired.mockResolvedValue(true);
+        portalConfig.audience = `ci-server,ci-import-tools,ci-even,companion-unity-compass,${SCAN}`;
+        portalConfig.deviceReadClients = `companion-unity-compass,${SCAN}`;
+      });
+
+      it.each([
+        ['with full authority, which mints a permanent key', here('ci-server')],
+        ['naming a device app that reads history', here('companion-unity-compass')],
+        ['naming Companion Scan, where an operator still lists its client', here(SCAN)],
+        ['naming a capture client', here('ci-even')],
+        ['with no stamp', { aud: ['ci-server', 'urn:ci:device:this-box'], azp: 'ci-server' }],
+        ['with no stamp and no address, as from an older Portal', { aud: 'ci-server' }],
+      ])('refuses an Ed25519 token %s, and looks no one up', async (_label, claims) => {
+        signedInAs(claims);
+
+        expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+        expect(federatedIdentityService.findUserId).not.toHaveBeenCalled();
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('PORTAL_ML_DSA_REQUIRED=off'),
+          expect.objectContaining({ alg: 'EdDSA' }),
+        );
+      });
+
+      it('refuses an Ed25519 service token before it acts for anyone', async () => {
+        portalConfig.serviceClients = 'hbpe-sidecar';
+        userService.findById.mockResolvedValue({ id: 'u-owner', role: 'admin' });
+        const withServices = new PortalTokenService(
+          userService as never,
+          federatedIdentityService as never,
+          logger as never,
+          registrations as never,
+          hubRequirement as never,
+        );
+        mockJwtVerify.mockResolvedValue({
+          payload: { ...here('ci-server'), sub: 'u-owner', azp: 'hbpe-sidecar', scope: 'memory' },
+        });
+
+        expect(await withServices.verifyAndProvision(TOKEN)).toBeNull();
+        expect(userService.findById).not.toHaveBeenCalled();
+        expect(await withServices.verifyAndProvision(fakeJwt('ML-DSA-65'))).not.toBeNull();
+      });
+
+      it('takes the ML-DSA-65 tokens the Portal signs', async () => {
+        signedInAs(here('ci-server'));
+
+        expect(await service.verifyAndProvision(fakeJwt('ML-DSA-65'))).toEqual(FULL);
+      });
+
+      it('leaves an unaddressed capture token to the capture list, which the operator sets', async () => {
+        signedInAs({ aud: 'ci-even', ci_appliance_binding: 2 });
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(CAPTURE);
+      });
+
+      it('takes Ed25519 again once the Hub says so', async () => {
+        hubRequirement.mlDsaRequired.mockResolvedValue(false);
+        signedInAs(here('ci-server'));
+
+        expect(await service.verifyAndProvision(TOKEN)).toEqual(FULL);
       });
     });
 
@@ -729,12 +806,13 @@ describe('PortalTokenService', () => {
           expect(await service.verifyAndProvision(fakeJwt('ML-DSA-65'))).toEqual(FULL);
         });
 
-        it("still takes Companion Scan's Ed25519 token, which the Portal keeps on Ed25519", async () => {
+        it("refuses Companion Scan's Ed25519 token too, even where an operator still lists its client", async () => {
           portalConfig.audience = 'ci-server,companion-unity-scan';
           portalConfig.deviceReadClients = 'companion-unity-scan';
           signedInAs(addressed('companion-unity-scan'));
 
-          expect(await service.verifyAndProvision(TOKEN)).not.toBeNull();
+          expect(await service.verifyAndProvision(TOKEN)).toBeNull();
+          expect(federatedIdentityService.findUserId).not.toHaveBeenCalled();
         });
 
         it('refuses a token without the addressing stamp', async () => {
@@ -847,7 +925,7 @@ describe('PortalTokenService', () => {
     });
 
     /**
-     * Companion Compass, Scan and Avatar on a headset or a phone: signed in through the Portal's
+     * Companion Compass and Avatar on a headset or a phone: signed in through the Portal's
      * device grant, and addressed to the Memory the person picked (CI-Portal deviceAccessToken.ts).
      * They read history and nothing else, whatever the address says.
      */
@@ -1021,7 +1099,6 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
       [
         'companion-unity-avatar',
         'companion-unity-compass',
-        'companion-unity-scan',
         'companion-ios-compass',
         'companion-atlas-history',
       ].sort(),
@@ -1066,13 +1143,12 @@ describe('shipped PORTAL_OIDC_AUDIENCE default', () => {
     // companion-unity apps, and Compass Native for iPhone (Companion-Compass-iOS). Device read
     // clients, so their tokens read history here, and only when addressed to this Memory.
     expect(audiences).toEqual(
-      expect.arrayContaining([
-        'companion-unity-compass',
-        'companion-unity-scan',
-        'companion-unity-avatar',
-        'companion-ios-compass',
-      ]),
+      expect.arrayContaining(['companion-unity-compass', 'companion-unity-avatar', 'companion-ios-compass']),
     );
+
+    // Companion Scan's token is for its own server, and the Portal keeps it on Ed25519 for it. No Scan
+    // app sends one here, so taking it would only give a forged one the person's history.
+    expect(audiences).not.toContain('companion-unity-scan');
 
     expect(new Set(audiences).size).toBe(audiences.length);
     expect(audiences.every((a) => a.length > 0)).toBe(true);

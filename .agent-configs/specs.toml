@@ -291,6 +291,8 @@ covers = [
   "backend/apps/api/src/domains/auth/controllers/ApiKeyController.ts",
   "backend/apps/api/src/domains/auth/services/PortalTokenService.ts",
   "backend/apps/api/src/domains/auth/services/PortalRegistrationService.ts",
+  "backend/apps/api/src/domains/auth/services/HubPortalTokenRequirementService.ts",
+  "backend/apps/api/src/domains/auth/entities/HubPortalTokenRequirementEntity.ts",
   "backend/apps/api/src/domains/auth/controllers/PortalRegistrationController.ts",
   "backend/apps/api/src/domains/auth/entities/PortalRegistration*.ts",
   "backend/apps/api/src/domains/auth/PortalAuthModule.ts",
