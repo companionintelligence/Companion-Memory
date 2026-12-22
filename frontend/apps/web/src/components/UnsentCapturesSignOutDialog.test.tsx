@@ -255,8 +255,11 @@ describe('signing out of the phone app with captures that have not uploaded', ()
     ).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }));
+    // Still up, and saying so, until the sign-out is done.
+    expect(within(dialog).getByRole('button', { name: 'Signing out…' })).toBeDisabled();
 
     await screen.findByText('signed out');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(queue.size).toBe(0);
     expect(cleared(calls)).toBe(true);
     expect(revoked(calls)).toBe(true);
