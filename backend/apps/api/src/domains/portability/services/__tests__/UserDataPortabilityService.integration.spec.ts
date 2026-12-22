@@ -599,7 +599,7 @@ describeWithDatabase(
     // Rows that let someone into the account, or speak for it. Only their own screens make them.
     describe('recovery codes, peer invites and peer signing keys', () => {
       const secret = () => randomBytes(32).toString('base64url');
-      const didKey = () => `did:key:z6Mk${randomBytes(24).toString('hex').replace(/0/g, 'x')}`;
+      const keyId = () => `ck1:${secret()}`;
       const tables = ['ci.account_recovery_codes', 'ci.peer_invites', 'ci.peer_identity_keys'];
 
       // One code still good and one used, a waiting invite, and a live key.
@@ -607,14 +607,14 @@ describeWithDatabase(
       let usedCodeId: string;
       let usedDigest: string;
       let inviteHash: string;
-      let privateJwk: string;
+      let privateSeeds: string;
 
       beforeEach(async () => {
         unusedDigest = secret();
         usedCodeId = randomUUID();
         usedDigest = secret();
         inviteHash = secret();
-        privateJwk = `enc:v1:${secret()}`;
+        privateSeeds = `enc:v1:${secret()}`;
 
         await dataSource.query(
           `INSERT INTO ci.account_recovery_codes (id, user_id, code_digest, consumed_at)
@@ -622,14 +622,14 @@ describeWithDatabase(
           [testUserId, unusedDigest, usedCodeId, usedDigest],
         );
         await dataSource.query(
-          `INSERT INTO ci.peer_invites (owner_user_id, secret_hash, inviter_did_key, inviter_name, expires_at)
+          `INSERT INTO ci.peer_invites (owner_user_id, secret_hash, inviter_key_id, inviter_name, expires_at)
                 VALUES ($1::uuid, $2, $3, 'Jane', now() + interval '1 day')`,
-          [testUserId, inviteHash, didKey()],
+          [testUserId, inviteHash, keyId()],
         );
         await dataSource.query(
-          `INSERT INTO ci.peer_identity_keys (user_id, did_key, public_jwk, private_jwk)
+          `INSERT INTO ci.peer_identity_keys (user_id, key_id, public_keys, private_seeds)
                 VALUES ($1::uuid, $2, '{}', $3)`,
-          [testUserId, didKey(), privateJwk],
+          [testUserId, keyId(), privateSeeds],
         );
       });
 
@@ -644,7 +644,7 @@ describeWithDatabase(
           [testUserId],
         )) as unknown[],
         keys: (await dataSource.query(
-          'SELECT private_jwk, status FROM ci.peer_identity_keys WHERE user_id = $1::uuid',
+          'SELECT private_seeds, status FROM ci.peer_identity_keys WHERE user_id = $1::uuid',
           [testUserId],
         )) as unknown[],
       });
@@ -663,7 +663,7 @@ describeWithDatabase(
         const json = await service.exportArchive({ userId: testUserId } as never);
         const text = `${streamed}\n${JSON.stringify(json)}`;
 
-        for (const absent of [...tables, unusedDigest, usedDigest, inviteHash, privateJwk]) {
+        for (const absent of [...tables, unusedDigest, usedDigest, inviteHash, privateSeeds]) {
           expect(text).not.toContain(absent);
         }
       });
@@ -683,7 +683,7 @@ describeWithDatabase(
               id: randomUUID(),
               owner_user_id: testUserId,
               secret_hash: secret(),
-              inviter_did_key: didKey(),
+              inviter_key_id: keyId(),
               inviter_name: 'Someone else',
               expires_at: '2999-01-01T00:00:00Z',
             },
@@ -692,9 +692,9 @@ describeWithDatabase(
             {
               id: randomUUID(),
               user_id: testUserId,
-              did_key: didKey(),
-              public_jwk: {},
-              private_jwk: `enc:v1:${secret()}`,
+              key_id: keyId(),
+              public_keys: {},
+              private_seeds: `enc:v1:${secret()}`,
               status: 'active',
             },
           ],
