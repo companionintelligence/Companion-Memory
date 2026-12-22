@@ -634,8 +634,10 @@ export interface BulkIngestResponse {
 
 /**
  * Body for POST /v1/ingest/finish — the explicit end-of-bulk-load lifecycle
- * call. Default (empty body): run the FULL enrichment orchestration (all nine
- * legs, canonical order — see MaintenanceOrchestratorService). `stages` narrows
+ * call. Default (empty body): run the FULL enrichment orchestration (every leg
+ * but `reverse_position`, canonical order — see MaintenanceOrchestratorService).
+ * `reverse_position` is accepted and ignored: GPS naming is billed per lookup
+ * and runs on the nightly schedule only (`stagesForFinish`). `stages` narrows
  * it to a subset of the canonical vocabulary. `searchIndexOnly: true` skips the
  * orchestrator entirely and runs just the search-index embed backfill sweep
  * (the cheapest "make my rows searchable" path); `entityTypes` scopes that

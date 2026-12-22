@@ -274,7 +274,7 @@ sequenceDiagram
 | D1 | **Keep `emitCreated: false` on bulk `/v1`.** | Throughput. The ticket already says keep fan-out suppression for the load itself. |
 | D2 | **Server-side coalesce, kind-scoped, same 409 overlap as finish.** | Finish stays optional for clients; it stops being optional for the appliance. |
 | D3 | **Do not unify orchestrator and pipeline in this PR.** | Jobs rebuild. Cloning GPS reverse into `runGeocodeLeg` would double-bill when the pipeline also runs. |
-| D4 | **GPS reverse reuses `PositionReverseStage`**, invoked from the owed-stages runner (finish + coalesce), not only the nightly window. | The stage already has cache, versions, and tests. The bug is *when* it runs, not *how*. |
+| D4 | *(Superseded 2026-12-21, see the note under this table.)* **GPS reverse reuses `PositionReverseStage`**, invoked from the owed-stages runner (finish + coalesce), not only the nightly window. | The stage already has cache, versions, and tests. The bug is *when* it runs, not *how*. |
 | D5 | **`reverse_geocode` on finish keeps meaning events.** Add an explicit owed stage `reverse_position` (or call the pipeline stage id). Fix the outbox comment/list so the client asks for the stage that actually names GPS. | Stop lying in the client contract. |
 | D6 | **Position search indexes a compact address+time string, and skips until reverse has an address.** | Embedding raw lat/lng is noise. Cold-start copy stays "still learning" until names exist. |
 | D7 | **Inventory reverse writes `last_seen_place_entity_id` via `PlaceService.findOrCreateForGeocode`.** No new geography column. Ticket's `location` name was stale. | Edge promote and daily spend already understand that FK. |
@@ -283,6 +283,17 @@ sequenceDiagram
 | D10 | **Flag `ingest.selfHeal` default on.** Cheap locally. Off is the escape hatch if a host is mid-migration. | Same pattern as other derivation flags, but this one should ship **on** — the current default (hope the client remembers) is the bug. |
 
 ---
+
+> **2026-12-21: uploads no longer start GPS reverse.** D4, and the
+> `reverse_position` part of D9, made every upload start a batch of paid lookups
+> outside the schedule's cap. One imported history bought 65,502 lookups in a
+> week (about $300). `enrich.position_reverse` now runs from the nightly schedule
+> only, and only names places the owner stayed at. `finish` still accepts
+> `reverse_position` and ignores it (`stagesForFinish` in `ingest/owedStages.ts`).
+> The cost: a new place gets its address overnight, not within minutes, and only
+> once older fixes are done: the sweep takes the oldest first, so after a large
+> import new places can wait for months. An
+> administrator can still start the leg with `POST /api/maintenance/orchestrate`.
 
 ## 5. Schema and contracts
 
@@ -307,7 +318,7 @@ ALTER (see [thicker-daily-metrics.md](thicker-daily-metrics.md)).
 
 | `/v1` kind | Owed after materialize |
 |---|---|
-| positions | `reverse_position`, `estimate_locations`, `search_index.position` |
+| positions | `estimate_locations`, `search_index.position` (`reverse_position` until 2026-12-21) |
 | events | `geocode`, `reverse_geocode`, `link_events`, `search_index` |
 | communications | `extract_people`, `link_communications`, `search_index` |
 | inventory | `reverse_object`, `search_index` |

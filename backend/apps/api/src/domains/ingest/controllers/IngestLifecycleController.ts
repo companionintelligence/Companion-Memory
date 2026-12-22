@@ -17,6 +17,7 @@ import {
   type SearchIndexBackfillResult,
 } from '@ci/domains/maintenance';
 
+import { stagesForFinish } from '../owedStages';
 import { type IngestStatusSnapshot, IngestStatusService } from '../services/IngestStatusService';
 import { type IngestFinishRequest, ingestFinishSchema } from '../types';
 
@@ -78,10 +79,15 @@ export class IngestLifecycleController {
     }
 
     // Full (or stage-subset) enrichment chain, canonical order — same call
-    // POST /api/maintenance/orchestrate makes. Defaults to ALL stages.
-    return this.maintenanceOrchestratorService.orchestrate(serviceContext.userId, {
-      stages: body.stages,
-    });
+    // POST /api/maintenance/orchestrate makes, minus the GPS naming leg, which
+    // only the nightly schedule or an administrator starts (`stagesForFinish`).
+    const stages = stagesForFinish(body.stages);
+
+    if (stages.length === 0) {
+      return { ok: true, legs: [], totalDurationMs: 0 };
+    }
+
+    return this.maintenanceOrchestratorService.orchestrate(serviceContext.userId, { stages });
   }
 
   @Get('status')
