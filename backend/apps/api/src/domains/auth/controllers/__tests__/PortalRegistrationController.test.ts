@@ -247,7 +247,9 @@ describe('/portal-registration', () => {
 
     it('hands over the signatures the Portal kept, and the one it signs with', async () => {
       await request(app.getHttpServer())
-        .get(`/portal-registration/callback?state=s1&device_id=${DEVICE_ID}&token_algs=EdDSA%2CML-DSA-65&token_alg=ML-DSA-65`)
+        .get(
+          `/portal-registration/callback?state=s1&device_id=${DEVICE_ID}&token_algs=EdDSA%2CML-DSA-65&token_alg=ML-DSA-65`,
+        )
         .expect(302);
 
       expect(registrations.complete).toHaveBeenCalledWith(

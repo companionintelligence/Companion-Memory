@@ -61,19 +61,9 @@ function buildService(
   const relationshipService = {
     createMany: jest.fn(async () => []),
   } as unknown as RelationshipService;
-  const eventService = {} as never;
-  const connectionRepository = {} as never;
   const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
 
-  const service = new PromoteService(
-    connectionRepository,
-    eventService,
-    personService,
-    userService,
-    nodeService,
-    relationshipService,
-    logger,
-  );
+  const service = new PromoteService(personService, userService, nodeService, relationshipService, logger);
 
   return { service, personService, userService, nodeService, relationshipService };
 }

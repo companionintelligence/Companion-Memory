@@ -75,7 +75,6 @@ function build(
 
   const service = new OutlookMailTransformService(
     communicationService as never,
-    {} as never, // ConnectionService — injected but unused by transformOutlookMail
     promoteService as never,
     makeLogger() as never,
     mailAttachments as never,

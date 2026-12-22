@@ -96,7 +96,10 @@ export class MediaLinkRefresher {
       }
 
       this.waiting.set(url, [resolve]);
-      this.timer ??= setTimeout(() => void this.flush(), BATCH_DELAY_MS);
+
+      if (this.timer === null) {
+        this.timer = setTimeout(() => void this.flush(), BATCH_DELAY_MS);
+      }
     });
   }
 

@@ -17,7 +17,6 @@ describe('GraphController.getMemoryStats', () => {
 
     const controller = new GraphController(
       {} as never,
-      {} as never,
       {
         getRelationshipStats: jest.fn(async () => ({
           totalRelationships: 2,

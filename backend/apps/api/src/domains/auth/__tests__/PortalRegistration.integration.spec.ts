@@ -281,10 +281,15 @@ describeWithDatabase('Companion account registration against real PostgreSQL', (
   });
 
   describe('the signatures the Portal holds for this Memory', () => {
-    const currentOf = async (userId: string) => (await service.status(userId)).registrations[0]?.tokenAlgsCurrent;
+    const currentOf = async (userId: string) =>
+      (await service.status(userId)).registrations[0]?.tokenAlgsCurrent;
 
     it('are current once the Portal says it kept every one this Memory checks', async () => {
-      await service.complete({ state: await startFor(alice), deviceId: deviceId(), tokenAlgs: 'EdDSA,ML-DSA-65' });
+      await service.complete({
+        state: await startFor(alice),
+        deviceId: deviceId(),
+        tokenAlgs: 'EdDSA,ML-DSA-65',
+      });
 
       await expect(currentOf(alice)).resolves.toBe(true);
     });

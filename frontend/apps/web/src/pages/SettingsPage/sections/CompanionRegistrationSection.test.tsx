@@ -222,7 +222,9 @@ describe('Settings > Companion account', () => {
       answer(status({ registrations: [{ ...REGISTERED, tokenAlgsCurrent: false }] }));
       renderSection();
 
-      expect(await screen.findByText(/Open this page at http:\/\/127\.0\.0\.1:8642 to do it\./)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/Open this page at http:\/\/127\.0\.0\.1:8642 to do it\./),
+      ).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /again/ })).not.toBeInTheDocument();
     });
 

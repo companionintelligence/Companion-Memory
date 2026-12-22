@@ -235,7 +235,7 @@ export class McpController {
   }
 
   @Cron(CronExpression.EVERY_5_MINUTES, { name: 'McpController.reapStaleSessions' })
-  private reapStaleSessions() {
+  reapStaleSessions() {
     const now = Date.now();
 
     for (const [sessionId, entry] of this.sessions) {

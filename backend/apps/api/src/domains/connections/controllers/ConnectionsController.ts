@@ -27,7 +27,6 @@ import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { LoggerService } from '@ci/common/logging';
 import { ValidationPipe } from '@ci/common/pipes';
 import { BaseOAuth2Client } from '@ci/domains/connections/clients/BaseOAuth2Client';
-import { EventService } from '@ci/domains/events';
 
 import { ClientFactory } from '../clients';
 import type { TokenExchange } from '../clients/types';
@@ -135,7 +134,6 @@ export class ConnectionsController {
     private readonly clientFactory: ClientFactory,
     private readonly cloudOAuthProxyService: CloudOAuthProxyService,
     private readonly connectionService: ConnectionService,
-    private readonly eventService: EventService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(ConnectionsController.name);

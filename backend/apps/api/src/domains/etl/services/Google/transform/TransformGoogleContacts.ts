@@ -3,7 +3,7 @@ import { v7 as uuid7 } from 'uuid';
 
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { type Connection, ConnectionService } from '@ci/domains/connections';
+import { type Connection } from '@ci/domains/connections';
 import { RelationshipService } from '@ci/domains/graph';
 import { PersonService } from '@ci/domains/memory';
 
@@ -62,7 +62,6 @@ interface PropsToCheck {
 export class GoogleContactsTransformService {
   constructor(
     private readonly personService: PersonService,
-    private readonly connectionService: ConnectionService,
     private readonly promoteService: PromoteService,
     private readonly relationshipService: RelationshipService,
     private readonly logger: LoggerService,

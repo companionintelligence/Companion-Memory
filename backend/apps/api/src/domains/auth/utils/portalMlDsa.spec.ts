@@ -3,7 +3,7 @@ import { resolve as resolvePath } from 'node:path';
 
 import type { JSONWebKeySet, JWK } from 'jose';
 
-import { mlDsaFromSeed } from '@ci/domains/identikey/crypto/mlDsa';
+import { mlDsaFromSeed } from '@ci/domains/identikey';
 
 import { PORTAL_ML_DSA_ALG, type PortalKeySource, verifyPortalMlDsaJwt } from './portalMlDsa';
 

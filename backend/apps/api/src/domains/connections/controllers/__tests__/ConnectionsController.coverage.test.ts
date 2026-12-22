@@ -10,13 +10,9 @@ function fixture() {
   const query = jest.fn().mockResolvedValueOnce(undefined);
   const manager = { transaction: (run: (tx: { query: typeof query }) => unknown) => run({ query }) };
   const service = new ConnectionService({ manager } as never);
-  const controller = new ConnectionsController(
-    {} as never,
-    {} as never,
-    service,
-    {} as never,
-    { setContext: jest.fn() } as never,
-  );
+  const controller = new ConnectionsController({} as never, {} as never, service, {
+    setContext: jest.fn(),
+  } as never);
 
   return { controller, query };
 }

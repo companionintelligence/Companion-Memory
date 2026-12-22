@@ -6,7 +6,7 @@ import request from 'supertest';
 import { FeatureService } from '@ci/common/feature';
 import { IdFormatGuard } from '@ci/common/guards';
 import config from '@ci/configuration';
-import { signCompanionLink } from '@ci/domains/auth/utils/companionLink';
+import { signCompanionLink } from '@ci/domains/auth';
 
 import { ReminderNoticeController } from '../controllers/ReminderNoticeController';
 import { REMINDER_NOTICE_TTL_MS, signReminderNotice, verifyReminderNotice } from '../reminderNotice';

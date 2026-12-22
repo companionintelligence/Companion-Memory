@@ -52,7 +52,6 @@ function build() {
   const service = new GoogleDriveTransformService(
     contentService as never,
     fileService as never,
-    {} as never, // ConnectionService — unused by processDriveFile
     cloudFileIngestService as never,
     cloudFolderIngestService as never,
     makeLogger() as never,

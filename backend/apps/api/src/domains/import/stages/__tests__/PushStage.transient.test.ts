@@ -206,7 +206,7 @@ interface Options {
   selfEntityId?: string | null;
   /** graph.ensureSelfEntityForOwner; default provisions nothing (no ci.users row). */
   ensureSelf?: () => Promise<{ id: string; type: string } | null>;
-  /** The staged from/to/cc edges every row carries, as `participantsFor` joins them. */
+  /** The staged from/to/cc edges every row carries, as `participantsForMany` joins them. */
   participants?: Array<{ relation: string; server_entity_id: string }>;
   /** Mapped entity ids whose `ci.entities` row was deleted after the run resolved them. */
   deletedEntities?: string[];

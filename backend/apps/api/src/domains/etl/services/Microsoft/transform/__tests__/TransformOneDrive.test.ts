@@ -14,7 +14,6 @@ function build() {
   const service = new OneDriveTransformService(
     contentService as never,
     fileService as never,
-    {} as never, // ConnectionService — unused by processOneDriveItem
     makeLogger() as never,
   );
 

@@ -389,12 +389,12 @@ export function CompanionRegistrationSection() {
                     registration.postQuantumOnly
                       ? `Added ${new Date(registration.createdAt).toLocaleDateString()}. ${POST_QUANTUM_ONLY_HINT}`
                       : registration.tokenAlgsCurrent === false
-                      ? `Added ${new Date(registration.createdAt).toLocaleDateString()}. ${
-                          addresses.includes(registration.url)
-                            ? ADD_AGAIN_HINT
-                            : `${ADD_AGAIN_HINT} Open this page at ${registration.url} to do it.`
-                        }`
-                      : `Added ${new Date(registration.createdAt).toLocaleDateString()}`
+                        ? `Added ${new Date(registration.createdAt).toLocaleDateString()}. ${
+                            addresses.includes(registration.url)
+                              ? ADD_AGAIN_HINT
+                              : `${ADD_AGAIN_HINT} Open this page at ${registration.url} to do it.`
+                          }`
+                        : `Added ${new Date(registration.createdAt).toLocaleDateString()}`
                   }
                   control={
                     <div className="flex gap-2">

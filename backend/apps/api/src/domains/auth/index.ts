@@ -113,6 +113,7 @@ export class AuthModule {}
 
 export { SignupCodeService };
 export { ApiKeyService };
+export { signCompanionLink } from './utils/companionLink';
 
 // Provenance, for the surfaces that must tell an installed app apart from the
 // owner: the tool gate (which confirms a managed app before anything

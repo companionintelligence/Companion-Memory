@@ -10,7 +10,6 @@ import { signReminderNotice } from '../reminderNotice';
 import type { ReminderSource } from '../reminderStatus';
 import { TERMINAL_BLOCK_STATUSES, TERMINAL_TASK_STATUSES } from '../reminderStatus';
 
-
 import { PushSubscriptionService } from './PushSubscriptionService';
 import { reminderPushTag, WebPushService, type ReminderPushPayload } from './WebPushService';
 

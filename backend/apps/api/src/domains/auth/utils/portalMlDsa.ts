@@ -1,6 +1,6 @@
 import { errors, type JSONWebKeySet, type JWTPayload, type JWTVerifyOptions, UnsecuredJWT } from 'jose';
 
-import { verifyMlDsa } from '@ci/domains/identikey/crypto/mlDsa';
+import { verifyMlDsa } from '@ci/domains/identikey';
 
 /**
  * Verifying a Portal token signed with ML-DSA-65 (RFC 9964), the post-quantum signature Portal adds
