@@ -413,19 +413,21 @@ jobs:
   # no dependency code: it loads the images the build leg saved and runs
   # scripts/publish/publish.sh, which tags and pushes them. It records the
   # digest of every push so the merge job can name exactly these images.
+  #
+  # Both legs run on x64. Nothing here runs an image, so the arm64 images need
+  # no arm64 machine. From ubuntu-24.04-arm, GHCR kept answering "unknown blob":
+  # for v2026.12.22 that leg failed at least 8 pushes, waited 10 minutes between
+  # retries, and got two images through only on the third and last attempt.
+  # The x64 leg took under a minute.
   push:
     name: Push (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: build
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        arch: [amd64, arm64]
     permissions:
       contents: read
       packages: write
@@ -476,8 +478,7 @@ jobs:
           docker system prune -af --volumes || true
           df -h /
 
-      # zstd packs and unpacks the image artifact. The x64 runner image ships
-      # it; ubuntu-24.04-arm does not list it.
+      # zstd unpacks the image artifact. The x64 runner image ships both today.
       - name: Install jq and zstd
         run: |
           missing=()
