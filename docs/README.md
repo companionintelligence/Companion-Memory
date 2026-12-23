@@ -195,7 +195,7 @@ How a personal archive becomes rows in `ci.*`, and how to work on that safely.
   attachments are saved as files, the 25 MiB limit, retries, and what reprocessing does for
   messages imported earlier.
 - [CI.md](CI.md) — **running CI for this repo.** Every workflow but the free
-  `spec-check.yml` is gated to `workflow_dispatch`; this is how to dispatch one and how to
+  `spec-check.yml`, `critical-capture.yml` and `ios-podfile-lock.yml` is gated to `workflow_dispatch`; this is how to dispatch one and how to
   run the same checks locally.
   Generated from `CI-Local-CICD` — do not hand-edit.
 

@@ -82,6 +82,8 @@ yarn sync          # copies web assets + installs native plugin code
 Podfile.lock"), and a lock that lags leaves every sync with a dirty tree. Likewise a Swift file added under
 `ios/App/App` has to be added to the `App` target in `App.xcodeproj` (the Xcode app does it; by hand, use the
 `xcodeproj` gem that ships with CocoaPods). `capacitorPluginContract.test.ts` fails when either drifts.
+Without a Mac, start `ios-podfile-lock.yml` on your branch: it runs `pod install` on GitHub and commits the lock.
+It does this by itself on Dependabot's pull requests.
 
 `yarn build` (= `build:web` + `cap sync`) rebuilds + syncs from this directory.
 Android is a separate package — build it from [`frontend/apps/android`](../android).

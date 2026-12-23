@@ -104,10 +104,11 @@ Makefile's text the same way, and throws if a pin has gone missing.
 `caddy` (admin API live on `:2019`) and `ollama` (on `:11434`) are present — those three
 checks now live in `scripts/xtask/commands/dev.ts`.
 
-**CI is `workflow_dispatch`-only except for two free critical checks.**
+**CI is `workflow_dispatch`-only except for three free workflows.**
 `spec-check.yml` also runs on pull requests and pushes to `main`.
-`critical-capture.yml` runs on pull requests and nightly. The public repository
-uses standard GitHub-hosted Linux runners for these checks, and
+`critical-capture.yml` runs on pull requests and nightly. `ios-podfile-lock.yml`
+runs on Dependabot's iOS pull requests and commits the `Podfile.lock` they leave
+out. The public repository uses standard GitHub-hosted Linux runners for these, and
 `scripts/docs-check.mjs` enforces that restriction. An absent check has no
 verification result. Start a manual run with
 `gh workflow run <file> --ref <branch-or-tag>`.

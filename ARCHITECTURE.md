@@ -484,15 +484,17 @@ gh workflow run <file> --ref <branch-or-tag>
 `--ref` matters: the workflow file is read from that branch, so a workflow that
 only exists on your branch must be dispatched against it.
 
-Of the seventeen workflow files in `.github/workflows/`, sixteen are
+Of the workflow files in `.github/workflows/`, sixteen are
 `workflow_dispatch`-only: `benchmark-unit.yml`, `ci.yml`, `codeql.yml`,
 `consent-path-gate.yml`, `desktop-build.yml`, `desktop-e2e.yml`,
 `desktop-release.yml`, `e2e.yml`, `migration-integrity-check.yml`,
 `mobile-build.yml`, `mobile-release.yml`, `product-safety.yml`, `publish.yml`,
 `release.yml`, `style-canon-lint.yml` and `testflight-distribute.yml`. For
 those, an absent check means nobody dispatched it — not that anything passed.
-`spec-check.yml` also runs on every pull request and on pushes to `main`, free
-because the repository is public ([docs/CI.md](docs/CI.md)).
+`spec-check.yml` also runs on every pull request and on pushes to `main`,
+`critical-capture.yml` on every pull request and nightly, and
+`ios-podfile-lock.yml` on Dependabot's iOS pull requests, all free because the
+repository is public ([docs/CI.md](docs/CI.md)).
 
 Until 2026-09-17, four of them had automatic triggers instead:
 

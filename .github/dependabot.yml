@@ -23,7 +23,8 @@
 #
 # STILL NOT MONITORED, and why:
 #   - frontend/apps/ios/ios/App/Podfile.lock — Dependabot has no CocoaPods
-#     ecosystem. Pod versions have to be reviewed by hand (`pod outdated`).
+#     ecosystem. ios-podfile-lock.yml updates it on the iOS entry's PRs. Pods that
+#     no npm package brings in have to be reviewed by hand (`pod outdated`).
 #   - frontend/apps/android/android/gradle/wrapper/ — Dependabot's gradle
 #     ecosystem updates declared dependencies, not the Gradle wrapper itself.
 #     Bump that with `./gradlew wrapper --gradle-version <x>`.

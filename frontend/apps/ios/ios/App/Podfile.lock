@@ -13,7 +13,7 @@ PODS:
     - SQLCipher
     - ZIPFoundation
   - CapacitorCordova (8.7.1)
-  - CapacitorLocalNotifications (8.3.1):
+  - CapacitorLocalNotifications (8.3.2):
     - Capacitor
   - CapacitorMlkitBarcodeScanning (8.2.2):
     - Capacitor
@@ -175,7 +175,7 @@ SPEC CHECKSUMS:
   CapacitorCamera: 9d907700d47fd278e437aa49fdfdba54fc02ad42
   CapacitorCommunitySqlite: 785553c54e52da62d058238d4571db5692c022c4
   CapacitorCordova: f92923f1220293d3ea658126657856f5b7c84ba2
-  CapacitorLocalNotifications: e0747a329ddde3074d52dc74a003688af90e42be
+  CapacitorLocalNotifications: 9c0f1fc7a2390ddd853d1d3052fe2ae9e6db096b
   CapacitorMlkitBarcodeScanning: 43ac9fce0c369f823f364e3cc0f8012024cf6f6a
   CapacitorPushNotifications: a31b62e18764ab855537dfcdade1e6ecf5aba29f
   CapacitorSecureStoragePlugin: 2906a5fe9d33fdf2cb8dd5313bde457851020c0c
