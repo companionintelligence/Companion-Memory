@@ -8,11 +8,10 @@ import { verifyMlDsa } from '@ci/domains/identikey';
  *
  * ═══ WHY NOT jose's OWN VERIFY ═══
  *
- * jose 6 verifies ML-DSA through WebCrypto, which Node has only from 24.7. The API image runs Node 26,
- * but `.nvmrc`, CI and `make dev` run Node 22, where jose fails with "Unrecognized algorithm name". So
- * a token would verify in production and not in development or in the tests. The signature is checked
- * with `@noble/post-quantum` instead, as identikey's `mlDsa.ts` does for the same reason: it behaves
- * the same on every Node.
+ * jose 6 verifies ML-DSA through WebCrypto, which Node has only from 24.7. When this was written the API
+ * image ran Node 26 and `.nvmrc`, CI and `make dev` ran Node 22, where jose fails with "Unrecognized
+ * algorithm name". Everything runs Node 26 now, so jose's own verify would work; the signature is still
+ * checked with `@noble/post-quantum`, as identikey's `mlDsa.ts` does, which behaves the same on every Node.
  *
  * jose still does the rest. Its remote key set fetches and caches the JWKS, with the same timeout and
  * cooldown as the Ed25519 path, and `UnsecuredJWT.decode` runs the claim checks `jwtVerify` runs

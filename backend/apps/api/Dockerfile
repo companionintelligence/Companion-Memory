@@ -18,7 +18,7 @@ ENV YARN_NODE_LINKER=node-modules
 
 RUN npm install --global corepack@0.36.0 \
     && corepack enable \
-    && corepack prepare yarn@4.9.1 --activate
+    && corepack prepare yarn@4.19.0 --activate
 
 WORKDIR /app
 
@@ -140,7 +140,7 @@ ENV COREPACK_HOME=/usr/local/share/corepack
 
 RUN npm install --global corepack@0.36.0 \
     && corepack enable \
-    && corepack prepare yarn@4.9.1 --activate \
+    && corepack prepare yarn@4.19.0 --activate \
     && chmod -R a+rX "$COREPACK_HOME"
 
 # The folders Memory writes (config/default.json `import`), owned by the user it

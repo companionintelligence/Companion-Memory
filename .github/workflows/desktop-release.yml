@@ -408,7 +408,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # name: what Tauri builds with; tag: the Release's tag; windows_version:
       # the MSI version when `name` doesn't fit one (empty otherwise);
@@ -615,7 +615,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # The Tauri CLI comes from frontend/apps/desktop/yarn.lock, the version
       # someone reviewed, not from whatever `npx @tauri-apps/cli@2` found newest
@@ -625,6 +625,7 @@ jobs:
         working-directory: frontend/apps/desktop
         run: |
           set -euo pipefail
+          npm install --global corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version
@@ -848,7 +849,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # See the macOS job: the CLI comes from the desktop lockfile, and what it builds gets signed.
       - name: Install the locked Tauri CLI
@@ -856,6 +857,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          npm install --global corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version
@@ -1057,13 +1059,14 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # See the macOS job: the CLI comes from the desktop lockfile.
       - name: Install the locked Tauri CLI
         working-directory: frontend/apps/desktop
         run: |
           set -euo pipefail
+          npm install --global corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version

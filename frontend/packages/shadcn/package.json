@@ -10,7 +10,7 @@
   "sideEffects": [
     "**/*.css"
   ],
-  "packageManager": "yarn@4.9.1",
+  "packageManager": "yarn@4.19.0",
   "dependencies": {
     "@companionintelligence/tokens": "^1.0.0",
     "@hookform/resolvers": "^7.0.22",

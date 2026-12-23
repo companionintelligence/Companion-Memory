@@ -142,7 +142,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       - name: Version
         id: version
@@ -456,7 +456,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # Reports, never fails the run: right after a release some places are
       # expected to lag (App Store review, the marketplace bump, the download

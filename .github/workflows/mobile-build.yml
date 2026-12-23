@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: '24'
+  NODE_VERSION: '26'
   # PWA off for the native build — the Workbox service worker fights Capacitor's local
   # asset serving inside the webview.
   VITE_DISABLE_PWA: 'true'
@@ -59,7 +59,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: corepack enable
+      - run: npm install --global corepack@0.36.0 && corepack enable
 
       # Root install (Yarn PnP), then build the web bundle the app ships via webDir.
       - name: Install root dependencies
@@ -196,7 +196,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: corepack enable
+      - run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Install root dependencies
         run: yarn install --immutable

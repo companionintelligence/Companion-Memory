@@ -46,7 +46,7 @@ A green run is **53 assertions passed, 0 failed**, and exits 0.
 
 | | |
 |---|---|
-| Node | exactly `22.15.1` (`.nvmrc`) |
+| Node | exactly `26.15.1` (`.nvmrc`) |
 | Docker | colima, running (`colima start`) — not Docker Desktop |
 | Postgres/MinIO images | `ci/database`, `ci/object-store`, `ci/setup-database`. `make build ENV=local` if absent |
 | Yarn | the version in `package.json` → `packageManager` |

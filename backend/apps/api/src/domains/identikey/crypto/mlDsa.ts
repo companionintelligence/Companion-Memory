@@ -7,10 +7,9 @@ import { ml_dsa44, ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
  *
  * ═══ WHICH IMPLEMENTATION, AND WHY NOT NODE'S ═══
  *
- * `@noble/post-quantum` 0.7. Node's own ML-DSA arrived after the Node 22 this repo's `.nvmrc` and CI
- * use (22.23 throws on `generateKeyPairSync('ml-dsa-65')`), while the API image ships a newer Node;
- * relying on the native one would make behavior depend on which Node ran the code. noble is the same
- * everywhere.
+ * `@noble/post-quantum` 0.7. Node has had its own ML-DSA only since 24.6 (22.23 throws on
+ * `generateKeyPairSync('ml-dsa-65')`), and this was written while `.nvmrc` and CI were on Node 22 and the
+ * API image on 26. noble is the same everywhere.
  *
  * noble 0.5 and later, and the `@noble/hashes` 2 and `@noble/curves` 2 it builds on, are ESM-only. The
  * compiled CommonJS app loads them through Node's `require(esm)` (on by default since Node 22.12), and

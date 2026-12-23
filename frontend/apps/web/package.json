@@ -13,7 +13,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "test:egress": "PLAYWRIGHT_FORCE_ASYNC_LOADER=1 playwright test -c playwright.egress.config.ts",
+    "test:egress": "playwright test -c playwright.egress.config.ts",
     "storybook": "storybook dev -p 6006",
     "storybook:build": "VITE_DISABLE_PWA=true storybook build",
     "graphql:generate": "NODE_OPTIONS=\"$NODE_OPTIONS --conditions=module-sync\" graphql-codegen",
@@ -21,7 +21,7 @@
     "brand:sync": "node scripts/sync-brand.mjs",
     "brand:check": "node scripts/sync-brand.mjs --check"
   },
-  "packageManager": "yarn@4.9.1",
+  "packageManager": "yarn@4.19.0",
   "dependencies": {
     "@apollo/client": "^4.3.12",
     "@capacitor-community/sqlite": "^8.1.1",

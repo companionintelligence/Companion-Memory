@@ -49,13 +49,13 @@ jobs:
       contents: read
       packages: read
     container:
-      image: node:22
+      image: node:26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Cache node modules
         id: cache-modules
@@ -99,7 +99,7 @@ jobs:
     # so 140 keeps five minutes of slack.
     timeout-minutes: 140
     container:
-      image: node:22
+      image: node:26
     services:
       # The appliance's OWN Postgres image, not a stock one: the migrations need
       # TimescaleDB, PostGIS and pgvector together, and
@@ -185,7 +185,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6
@@ -217,9 +217,9 @@ jobs:
       # heard of. Keep the list in step with
       # `infrastructure/setup-database/entrypoint.sh`.
       #
-      # `apt-get` needs no sudo: the node:22 container runs as root.
+      # `apt-get` needs no sudo: the node:26 container runs as root.
       #
-      # `shell: bash` is load-bearing. This job runs in the `node:22` container,
+      # `shell: bash` is load-bearing. This job runs in the `node:26` container,
       # where the default shell for a `run:` block is `sh -e` — that is dash,
       # which has no `set -o pipefail`. Without this line the step died on its
       # very first command with `set: Illegal option -o pipefail` (exit 2)
@@ -394,7 +394,7 @@ jobs:
     # before anyone saw a result.
     timeout-minutes: 50
     container:
-      image: node:22
+      image: node:26
     # This job is BLOCKING, and that is load-bearing rather than tidiness.
     # `publish.yml`'s `verify-ci-passed` gate asks GitHub one question — did the
     # latest `ci.yml` run for this SHA conclude `success` — and a job-level
@@ -412,7 +412,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6
@@ -472,7 +472,7 @@ jobs:
     # cannot hold the run for GitHub's 360-minute default.
     timeout-minutes: 20
     container:
-      image: node:22
+      image: node:26
       # The runner keeps a job container alive with `tail -f /dev/null` as
       # PID 1, which never reaps orphans. Four group-kill tests in
       # scripts/xtask/lib/exec.test.ts wait for a killed grandchild to be gone,
@@ -484,7 +484,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6
@@ -540,12 +540,11 @@ jobs:
             exit 1
           fi
 
-  # Memory Desktop's update manifest is signed with SLH-DSA as well as Ed25519, and Node 22 cannot
-  # make SLH-DSA signatures, so the signer's tests that make one are in a file of their own, run
-  # here on Node 26, the version desktop-release.yml's update-manifest job signs with. It is plain
-  # JavaScript using Node's built-ins only, run without Yarn: under Yarn PnP and tsx, Node 26 fails
-  # every test file on a PnP error. CI_REQUIRE_SLH_DSA fails it if this Node cannot sign, and a
-  # skip fails the step as it does above.
+  # Memory Desktop's update manifest is signed with SLH-DSA as well as Ed25519. The signer's tests
+  # that make an SLH-DSA signature are in a file of their own, plain JavaScript run without Yarn on
+  # Node 26, the version desktop-release.yml's update-manifest job signs with. They were split out
+  # while the root tests ran on Node 22, which cannot make one. CI_REQUIRE_SLH_DSA fails it if this
+  # Node cannot sign, and a skip fails the step as it does above.
   test-update-signing:
     name: Run update signing tests (Node 26)
     runs-on: ubuntu-latest
@@ -573,7 +572,7 @@ jobs:
     needs: install
     runs-on: ubuntu-latest
     container:
-      image: node:22
+      image: node:26
     strategy:
       fail-fast: false
       matrix:
@@ -625,7 +624,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6
@@ -650,7 +649,7 @@ jobs:
     needs: install
     runs-on: ubuntu-latest
     container:
-      image: node:22
+      image: node:26
     strategy:
       fail-fast: false
       matrix:
@@ -678,7 +677,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6
@@ -740,13 +739,13 @@ jobs:
     needs: install
     runs-on: ubuntu-latest
     container:
-      image: node:22
+      image: node:26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6
@@ -771,13 +770,13 @@ jobs:
     needs: install
     runs-on: ubuntu-latest
     container:
-      image: node:22
+      image: node:26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6

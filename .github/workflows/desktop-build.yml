@@ -125,7 +125,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # The same locked Tauri CLI desktop-release.yml builds with, so the
       # green run that release gate looks for was produced by the same CLI
@@ -135,6 +135,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          npm install --global corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version

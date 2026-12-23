@@ -278,7 +278,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NODE_VERSION: '24'
+  NODE_VERSION: '26'
   VITE_DISABLE_PWA: 'true'
   # Phone cloud-connect talks to production Portal, not the internal Hub appliance host.
   VITE_CI_CLOUD_URL: 'https://hub.ci.computer'
@@ -433,7 +433,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: corepack enable
+      - run: npm install --global corepack@0.36.0 && corepack enable
 
       # The archive embeds the Safari extension, built from the public CI-Browser-Extension
       # at the immutable commit frontend/apps/ios/safari-extension.env pins.
@@ -844,7 +844,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: corepack enable
+      - run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Install root dependencies
         run: yarn install --immutable

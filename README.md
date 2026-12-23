@@ -291,6 +291,15 @@ node --version
 
 Note that `nvm` uses the `.nvmrc` file to define the version of NodeJS to use.
 
+##### Corepack
+
+Yarn comes through [Corepack](https://github.com/nodejs/corepack), which Node 25 and later no longer include. `make init` installs it if it is missing. To do it yourself, once for each NodeJS version:
+
+```sh
+npm install --global corepack
+corepack enable
+```
+
 #### uv (Python)
 
 The HBPE and Summary sidecars are Python, managed as a [uv](https://docs.astral.sh/uv/)
