@@ -635,6 +635,13 @@ jobs:
           DIGESTS_DIR: ${{ runner.temp }}/digests
         run: scripts/publish/merge-manifests.sh
 
+      # publish.sh sends Portal's admin key with portal-post.mjs, which insists on a quantum-safe
+      # key exchange. The runner's own Node may not have one.
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+
       - name: Register with CI-Portal (ingest → publish)
         env:
           SKIP_IMAGE_PUSH: 'true'
