@@ -79,9 +79,18 @@ fi
 # Allow insecure TLS only for local development
 if [[ "$REGISTRY" == *".localhost" || "$REGISTRY" == "localhost"* ]]; then
   CURL_OPTS="-sk"
+  PORTAL_POST_FLAG="--insecure"
 else
   CURL_OPTS="-s"
+  PORTAL_POST_FLAG=""
 fi
+
+# portal_post <path> <content type> <file, or - for stdin>: the response body, then the status on
+# its own line. Everything that carries the admin key goes through here; see portal-post.mjs.
+portal_post() {
+  PORTAL_ADMIN_KEY="${ADMIN_KEY}" node "${SCRIPT_DIR}/portal-post.mjs" \
+    "${PORTAL_API}$1" "$2" "$3" ${PORTAL_POST_FLAG:+"${PORTAL_POST_FLAG}"}
+}
 
 # Version: git tag (exact match) → fallback to a dev tag naming the commit.
 #
@@ -573,12 +582,9 @@ main() {
   if [[ "$PORTAL_ENABLED" == "true" ]]; then
     log "=== Step 2: Upload bundle → pending ==="
 
-    # Non-fatal: a connection error (curl exits non-zero) or non-200 must not
-    # abort the run — we degrade to image-only publish.
-    RESULT=$(curl $CURL_OPTS -w '\n%{http_code}' -X POST "${PORTAL_API}/store/ingest" \
-      -H "x-admin-key: ${ADMIN_KEY}" \
-      -H "Content-Type: application/octet-stream" \
-      --data-binary "@${BUNDLE}" 2>/dev/null) || RESULT=""
+    # Non-fatal: a connection error (non-zero exit) or non-200 must not abort
+    # the run — we degrade to image-only publish.
+    RESULT=$(portal_post /store/ingest application/octet-stream "${BUNDLE}") || RESULT=""
 
     HTTP_CODE=$(echo "$RESULT" | tail -1)
     BODY=$(echo "$RESULT" | sed '$d')
@@ -684,11 +690,8 @@ main() {
   if [[ "$PORTAL_ENABLED" == "true" ]]; then
     log "=== Step 4: Publish → published ==="
 
-    RESULT=$(curl $CURL_OPTS -w '\n%{http_code}' -X POST \
-      "${PORTAL_API}/store/publish/${SLUG}" \
-      -H "x-admin-key: ${ADMIN_KEY}" \
-      -H "Content-Type: application/json" \
-      -d '{"channels":["prod"]}' 2>/dev/null) || RESULT=""
+    RESULT=$(printf '%s' '{"channels":["prod"]}' \
+      | portal_post "/store/publish/${SLUG}" application/json -) || RESULT=""
 
     HTTP_CODE=$(echo "$RESULT" | tail -1)
     BODY=$(echo "$RESULT" | sed '$d')
