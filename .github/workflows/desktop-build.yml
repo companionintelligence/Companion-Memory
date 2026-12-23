@@ -135,7 +135,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install --global corepack@0.36.0
+          # --force: GitHub's Windows machines come with a `yarn` where npm puts Corepack's,
+          # and npm won't replace a file it didn't install.
+          npm install --global --force corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version
