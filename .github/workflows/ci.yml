@@ -75,29 +75,24 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   test:
-    name: Run backend tests
+    name: Run backend tests (${{ matrix.shard }}/8)
     needs: install
     runs-on: ubuntu-latest
-    # Headroom for checkout + install + the test step's own ceiling below. The
-    # meaningful limit is on the step, not here: a JOB timeout cancels the whole
-    # job, which is reported as `cancelled` (and rendered as "fail" by
-    # `gh pr checks`) with no indication of which step ran out of time, and it
-    # skips every remaining step, so nothing can report on the way out. A STEP
-    # timeout fails that step and lets the job finish normally.
-    #
-    # Raised from 15 when the Postgres service below landed: the job now also
-    # pays for a client install, the role/extension bootstrap and ~300
-    # migrations, and the suite itself grew by the 57 DB-backed files that used
-    # to skip. The suite now runs the 22 scratch-database suites too. That
-    # prefix is measured, not guessed — 1m53s on run
-    # 34409425373 (container init 53s, checkout 6s, corepack 1s, cache restore
-    # 21s, install 16s, bootstrap + migrations the rest).
-    #
-    # The API test step now has a 120-minute ceiling to accommodate those
-    # scratch suites replaying migrations into their own databases. The four
-    # step ceilings below sum to 133; plus the measured 2-minute prefix is 135,
-    # so 140 keeps five minutes of slack.
-    timeout-minutes: 140
+    # Headroom for checkout, install, the database setup and the step ceiling
+    # below. The meaningful limit is on the step, not here: a JOB timeout cancels
+    # the whole job, which is reported as `cancelled` with no indication of which
+    # step ran out of time, and it skips every remaining step. A STEP timeout
+    # fails that step and lets the job finish normally.
+    timeout-minutes: 50
+    # Eight machines, each with its own Postgres. The suite is about 1,580 files
+    # that must run one at a time (see the test step), an hour on one machine.
+    # Changing the count means changing it here, in the test step's --shard and in
+    # `test-coverage-floor` below; scripts/ci-test-shards.test.ts checks they agree.
+    strategy:
+      # One run shows every failure, not just the first machine's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     container:
       image: node:26
     services:
@@ -273,126 +268,161 @@ jobs:
         timeout-minutes: 3
         run: yarn workspace @ci/be-api pgboss:ensure
 
-      # Several times the measured cost: ~400 files in about 2.5 minutes in a
-      # two-core container, so a few minutes on a runner whose cores are slower.
-      # The ceiling was ten while every DB-backed suite skipped, then twenty once
-      # the 57 of them actually connected. Twenty was still not enough, and the
-      # sentence that used to sit here — "anything approaching that means the
-      # suite has stopped making progress rather than merely got slower" — was
-      # disproven by the run that forced this change: it was killed at exactly
-      # 20:00 having completed 455 of 894 test files with ZERO failures. Steady
-      # progress, simply unfinished.
+      # The one coverage floor this repo has is on the planning domain (jest.config.mjs).
+      # Jest checks a floor at the end of each run, and each of these runs only an
+      # eighth of the tests, so the check is switched off here. `test-coverage-floor`
+      # below adds the eight up and makes it. Coverage is collected for that domain
+      # alone, because nothing reads the rest.
       #
-      # Forty-five is sized off that measurement rather than guessed: the same
-      # rate extrapolates the whole suite (with `--coverage`, which this step
-      # keeps) to ~39 minutes, so this is ~15% headroom.
-      #
-      # Sixty, because forty-five ran out the same way. The suite grew to 1,199
-      # files, and green runs between 2026-09-16 and 2026-10-08 took 25 to 41
-      # minutes. Both attempts of run 37785202514 were killed at exactly 45:00
-      # with ZERO failures, having completed 1,026 and then 1,098 of 1,179 files
-      # that run (the other 20 skip). No gap between finished files exceeded 28
-      # seconds, so nothing hung: those runners were slow. Their rates
-      # extrapolate the whole suite to ~52 and ~48 minutes, and sixty clears
-      # the slower one by ~15%.
-      #
-      # Why a bigger ceiling and not shards, the way `pr-gate.yml` (deleted
-      # 2026-09-17) used to shard the frontend suite four ways:
-      # `coverageThreshold` in jest.config.mjs is scoped to
-      # `./src/domains/planning/` and jest evaluates thresholds per
-      # invocation, so a sharded `--coverage` run measures a fraction of the
-      # planning suite against a floor calibrated on all of it and fails. The
-      # ways out — dropping `--coverage` here and re-deriving the ratchet from a
-      # narrower test set, or merging per-shard coverage — either weaken the one
-      # floor this repo has or add machinery. Sharding also measured MORE
-      # expensive, not less: ~50 runner-minutes across four legs each re-paying
-      # the ~1m53s setup, against ~41 for one job simply allowed to finish. It
-      # buys wall clock (~17 min vs ~44), which is worth revisiting the day this
-      # workflow runs on anything more frequent than a manual dispatch.
-      #
-      # What used to sit here was a `--detectOpenHandles --runInBand` step meant
-      # to diagnose the hang on failure. It never once ran — the job timeout
-      # cancelled the job before any `if: failure()` step could start — and it
-      # could not have helped if it had: both of those flags force jest to run
-      # in the main process, which is precisely the configuration that hangs.
-      # See the note in backend/apps/api/jest.config.mjs.
-      #
-      # `--coverage` is load-bearing, not a report nobody reads. The scoped
-      # ratchet in jest.config.mjs (`./src/domains/planning/`: statements 88 /
-      # branches 76 / functions 76 / lines 90) is only evaluated when coverage
-      # is collected, so without the flag the one floor this repo has was
-      # enforced in NO workflow — a threshold that cannot fail is the same
-      # false comfort as no threshold. The frontend lane below has always run
-      # with it. This is the right job for it: the floor is set just under what
-      # planning reaches with no database, and the env block above gives the
-      # DB-backed planning suites a real connection, so the number measured
-      # here is at or above the one the floor was calibrated against.
-      # Before the API suite, because it is ~0.5s against ~3 minutes and covers
-      # the rules everything else stands on. `@ci/tool-core` holds the 75 cases
-      # for the capability check, the dispatch tiers, the confirmation gate and
-      # the registry that applies them — they used to live in
-      # `src/domains/tools` and run inside the step below, and this workflow
-      # names workspaces one at a time, so extracting the package without this
-      # line would have quietly stopped running them. `publish.yml` gates a
-      # release on this workflow, which is what makes "quietly" expensive.
-      #
-      # Not a `foreach`: that would also re-run @ci/be-api's suite here without
-      # coverage and pick up @ci/fe-web's, which has its own job.
+      # 30 minutes is several times what an eighth of the suite takes, so reaching
+      # it means the run has stopped making progress.
+      - name: Run backend API tests
+        timeout-minutes: 30
+        # DB-backed integration specs share this job's disposable database. Keep
+        # suites serial so TimescaleDB chunk creation cannot deadlock with a
+        # parallel suite deleting its test user. Scratch suites create separate
+        # disposable databases on the same service and are covered here too.
+        run: >-
+          yarn workspace @ci/be-api test --maxWorkers=1 --shard=${{ matrix.shard }}/8
+          --coverage --coverageReporters=json --coverageThreshold='{}'
+          --collectCoverageFrom='<rootDir>/src/domains/planning/**/*.ts'
+
+      - name: Save the planning coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: be-coverage-${{ matrix.shard }}
+          path: backend/apps/api/coverage/coverage-final.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # The planning floor, over all eight backend jobs' coverage. A failure here with
+  # those green means the tests pass but cover less of the planning domain.
+  test-coverage-floor:
+    name: Check backend coverage floor
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: node:26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Enable Corepack
+        run: npm install --global corepack@0.36.0 && corepack enable
+
+      - name: Restore node modules
+        uses: actions/cache@v6
+        with:
+          path: |
+            **/node_modules
+            .yarn/cache
+          key: ${{ runner.os }}-modules-${{ hashFiles('**/yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-modules-
+
+      - name: Install dependencies
+        run: yarn install --immutable
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download the planning coverage
+        uses: actions/download-artifact@v8
+        with:
+          pattern: be-coverage-*
+          path: be-coverage
+
+      - name: Check the floor in jest.config.mjs
+        run: yarn workspace @ci/be-api node bin/check-coverage-floor.js "$PWD/be-coverage" 8
+
+  # Two backend workspaces with suites of their own and no need of a database.
+  # `make test` loops over every workspace, but this file names each one, so a new
+  # workspace has to be added by hand or its tests run nowhere before a release.
+  # Not a `foreach`: that would run the API and web suites again.
+  test-packages:
+    name: Run tool-core and CLI tests
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: node:26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Enable Corepack
+        run: npm install --global corepack@0.36.0 && corepack enable
+
+      - name: Restore node modules
+        uses: actions/cache@v6
+        with:
+          path: |
+            **/node_modules
+            .yarn/cache
+          key: ${{ runner.os }}-modules-${{ hashFiles('**/yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-modules-
+
+      - name: Install dependencies
+        run: yarn install --immutable
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # The capability check, the dispatch tiers, the confirmation gate and the
+      # registry that applies them.
       - name: Run tool-core tests
         timeout-minutes: 5
         run: yarn workspace @ci/tool-core test
 
-      - name: Run backend API tests
-        timeout-minutes: 120
-        # DB-backed integration specs share this disposable database. Keep
-        # suites serial so TimescaleDB chunk creation cannot deadlock with a
-        # parallel suite deleting its test user. Scratch suites create separate
-        # disposable databases on the same service and are covered here too.
-        run: yarn workspace @ci/be-api test --coverage --maxWorkers=1
-
-      # @ci/cli's 200 tests across 33 files, which until now ran in NO workflow.
-      # PR #2632 moved the CLI out of `domains/import/cli` into its own
-      # workspace and reasoned that CI needed no new lanes because `make test`
-      # and (at the time) `pr-gate.yml`'s `packages` typecheck lane both loop
-      # over every workspace declaring the script. That was true of those two
-      # and false of this file: the job above names its workspaces one at a
-      # time, and `pr-gate.yml` — since deleted — had no backend test lane at
-      # all, so `grep -rn "@ci/cli" .github/workflows/`
-      # returned nothing. It matters here specifically because `publish.yml`
-      # gates a release on THIS workflow (`ci.yml` is `required` in its
-      # `GATED_WORKFLOWS` block), so the suite was absent from the one place a
-      # release actually reads.
-      #
-      # A named workspace rather than `yarn workspaces foreach --all run test`,
-      # for the same reason the step above names one: `--all` would re-run
-      # @ci/be-api's jest suite a second time WITHOUT `--coverage` — silently
-      # dropping the planning ratchet that the flag above exists to enforce —
-      # and re-run the whole @ci/fe-web vitest suite that `test-frontend` below
-      # already owns. `foreach` also has no `--no-bail` here, so it would stop
-      # at the first failing workspace and hide the rest.
-      #
-      # Five minutes is generous by two orders of magnitude: the suite is pure
-      # unit tests (the clients take an injected `fetch`, the commands an
-      # injected context, the waits an injected clock) and runs in ~1.2s
-      # locally. The ceiling is there to catch a hang, not to bound normal work.
-      # It needs none of the Postgres service, bootstrap or migrations above —
-      # it sits in this job because this is the job the release gate reads, and
-      # last so that a CLI failure cannot mask the larger suite's result.
       - name: Run CLI tests
+        if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: yarn workspace @ci/cli test
 
+  # mobile-release.yml starts with these two installs, and refuses a lockfile that
+  # does not match. The phone apps have lockfiles of their own that the root
+  # install never reads, so v2026.12.22 found that out after the server images
+  # were published.
+  phone-installs:
+    name: Check the phone apps install
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: node:26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Enable Corepack
+        run: npm install --global corepack@0.36.0 && corepack enable
+
+      - name: Install the iOS app's packages
+        working-directory: frontend/apps/ios
+        run: yarn install --immutable --mode=skip-build
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install the Android app's packages
+        if: ${{ !cancelled() }}
+        working-directory: frontend/apps/android
+        run: yarn install --immutable --mode=skip-build
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   test-frontend:
-    name: Run frontend tests
+    name: Run frontend tests (${{ matrix.shard }}/4)
     needs: install
     runs-on: ubuntu-latest
-    # Headroom over the step ceiling below, the same job-vs-step split the
-    # backend `test` job above explains at length. This job had NO ceiling of
-    # either kind while it was `continue-on-error` and therefore harmless; now
-    # that it is blocking and `publish.yml` gates on this workflow, a hung suite
-    # would sit on GitHub's 360-minute default and hold a release for six hours
-    # before anyone saw a result.
-    timeout-minutes: 50
+    # Headroom over the step ceiling below, as in the backend `test` job above.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     container:
       image: node:26
     # This job is BLOCKING, and that is load-bearing rather than tidiness.
@@ -429,37 +459,71 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # 40 minutes, and the number is measured rather than guessed. `pr-gate.yml`
-      # ran this suite unsharded on a hosted runner once (run 34180056712,
-      # 2026-09-08) and its 20-minute ceiling killed it mid-run — not a test
-      # failure, just a suite that does not fit a 2-core runner in one job.
-      # Constrained locally to two workers to approximate that runner it is 355s
-      # wall / 14m28s CPU, dominated by `collect` (311s of module transform and
-      # load) rather than by the 79s the assertions cost.
-      #
-      # This copy is SLOWER than the one that died, because `--coverage` adds v8
-      # instrumentation and the html/lcov reporters over the widened include set
-      # (src plus every frontend/packages/*/src). It is not sharded, unlike the
-      # gate copy: this workflow is dispatch-only so wall clock is cheap here,
-      # and a single job keeps one coverage report instead of needing a merge
-      # step. The ceiling is a hang detector, not a performance budget.
-      #
-      # Getting this wrong is expensive now: `publish.yml`'s release gate reads
-      # whether THIS workflow concluded success, so a timeout here blocks
-      # releases. Failing the STEP rather than the job leaves `Upload coverage
-      # report` below alive to say what it got.
+      # 20 minutes is a hang detector: a quarter of the suite takes about five.
+      # Failing the STEP rather than the job leaves the upload below alive to say
+      # what it got.
       - name: Run frontend unit/component tests
-        timeout-minutes: 40
-        run: yarn workspace @ci/fe-web test --coverage
+        timeout-minutes: 20
+        run: yarn workspace @ci/fe-web test --coverage --shard=${{ matrix.shard }}/4 --reporter=default --reporter=blob
+
+      - name: Save this part of the coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fe-report-${{ matrix.shard }}
+          path: frontend/apps/web/.vitest/blob
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # One coverage report from the four parts. It has no floor, so it is only a report.
+  frontend-coverage:
+    name: Frontend coverage report
+    needs: test-frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: node:26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Enable Corepack
+        run: npm install --global corepack@0.36.0 && corepack enable
+
+      - name: Restore node modules
+        uses: actions/cache@v6
+        with:
+          path: |
+            **/node_modules
+            .yarn/cache
+          key: ${{ runner.os }}-modules-${{ hashFiles('**/yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-modules-
+
+      - name: Install dependencies
+        run: yarn install --immutable
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download the parts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: fe-report-*
+          merge-multiple: true
+          path: frontend/apps/web/.vitest/blob
+
+      - name: Merge them
+        run: yarn workspace @ci/fe-web test --merge-reports --coverage
 
       - name: Upload coverage report
-        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: fe-coverage
           path: frontend/apps/web/coverage
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   # The root `yarn test`: the node:test suites under scripts/ (xtask, the
   # release and publish scripts, the dev stack helpers). No other lane runs
