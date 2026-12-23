@@ -417,12 +417,13 @@ jobs:
       server_images_run: ${{ github.run_id }}
 
   # Only when both calls succeeded, giving the iOS build to the TestFlight testers
-  # included: the tag tells the next run the phones are current. After a partial
+  # included, and both apps were uploaded: a skipped upload doesn't fail its call. The
+  # tag tells the next run the phones are current. After a partial
   # failure, "Re-run failed jobs" finishes what failed and then writes the tag.
   phone-tag:
     name: Record the phone release
     needs: [plan, phones-ios, phones-android]
-    if: needs.phones-ios.outputs.ios_ran == 'true' || needs.phones-android.outputs.android_ran == 'true'
+    if: needs.phones-ios.outputs.ios_ran == 'true' && needs.phones-android.outputs.android_ran == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
