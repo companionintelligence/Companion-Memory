@@ -52,15 +52,16 @@ It depends on the web app only as a build artifact (`webDir`), never as an npm i
   `capacitor://localhost`, `http(s)://localhost`, plus the `X-API-Key` header);
   operators can extend it with `CORS_ALLOWED_ORIGINS`.
 
-## Supported devices — iPhone only
+## Supported devices — iPhone and iPad
 
-`TARGETED_DEVICE_FAMILY = 1` in every configuration of `App.xcodeproj` (the App,
-SafariWebExtension and CompanionWidgets targets, Debug and Release), and no `~ipad` keys
-in `Info.plist`. On iPad the app runs in Apple's iPhone-compatibility mode, so no iPad
-screenshots are needed. The 3-tier `compact`/`medium`/`expanded` layout classification in
-`@ci/common` (`useDeviceLayout`) and `@ci/fe-web` (`useDeviceBreakpoint`) stays in the code.
-Going universal again means restoring `"1,2"` and the `~ipad` orientations, adding a tablet
-layout tier, and shipping iPad screenshots; see `DELIVERY.md` §1a.
+`TARGETED_DEVICE_FAMILY = "1,2"` in the App, SafariWebExtension and CompanionWidgets targets,
+Debug and Release, with `UISupportedInterfaceOrientations~ipad` in `Info.plist` (all four
+orientations).
+
+**Don't make it iPhone-only again.** The App Store version supports iPad, and Apple refuses an
+update that drops a device (error 90101, at the "Validate with App Store Connect" step). That
+stopped the iOS builds of 2026.12.18 and 2026.12.22. `nativeAppConfig.node.test.ts` checks both
+settings. What iPad users get today, and what is missing: `DELIVERY.md` §1a.
 
 ## First-time setup
 
