@@ -170,11 +170,11 @@ gh workflow run mobile-release.yml --ref main -f platform=ios
 # Rehearsal: sign, export and validate with App Store Connect. Uploads nothing.
 gh workflow run mobile-release.yml --ref main -f platform=ios -f sign=true
 
-# The real thing: tag the commit, then dispatch on the tag.
+# The real thing: tag the commit, then dispatch on the tag. It also gives the testers the build.
 git tag -a ios-v2026.12.1 -m "iOS 2026.12.1" && git push origin ios-v2026.12.1
 gh workflow run mobile-release.yml --ref ios-v2026.12.1 -f platform=ios -f dry_run=false
 
-# Then give the testers the build (release.yml does this itself).
+# Only if giving it to the testers failed and re-running that job didn't help:
 gh workflow run testflight-distribute.yml -f build_number=<build number from the run summary>
 ```
 

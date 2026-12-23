@@ -1,7 +1,7 @@
 # One run ships a Memory server release everywhere it goes, in this order:
 #   server images (publish.yml) > GitHub Release > Memory Desktop
 #   (desktop-release.yml) and the phone apps (mobile-release.yml once for iOS
-#   and once for Android, then testflight-distribute.yml) > a check of every
+#   and once for Android; iOS also reaches TestFlight's testers) > a check of every
 #   place the release should be.
 #
 # The desktop and phone apps take the server's version: server 2026.11.17 ships
@@ -401,23 +401,9 @@ jobs:
       version_name: ${{ needs.plan.outputs.app_version }}
       platform: android
 
-  testflight:
-    name: TestFlight testers
-    needs: phones-ios
-    if: needs.phones-ios.outputs.ios_ran == 'true'
-    uses: ./.github/workflows/testflight-distribute.yml
-    permissions:
-      contents: read
-    secrets:
-      APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
-      APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
-      APPSTORE_PRIVATE_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
-    with:
-      build_number: ${{ needs.phones-ios.outputs.build_number }}
-
-  # Only when both stores succeeded: the tag tells the next run the phones are
-  # current. After a partial failure, "Re-run failed jobs" finishes the store that
-  # failed and then writes the tag.
+  # Only when both calls succeeded, giving the iOS build to the TestFlight testers
+  # included: the tag tells the next run the phones are current. After a partial
+  # failure, "Re-run failed jobs" finishes what failed and then writes the tag.
   phone-tag:
     name: Record the phone release
     needs: [plan, phones-ios, phones-android]
@@ -454,7 +440,7 @@ jobs:
 
   check:
     name: Check every platform
-    needs: [plan, publish, github-release, desktop, phones-ios, phones-android, testflight, phone-tag]
+    needs: [plan, publish, github-release, desktop, phones-ios, phones-android, phone-tag]
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.live == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

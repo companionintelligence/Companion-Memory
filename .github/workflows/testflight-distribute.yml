@@ -16,7 +16,9 @@ on:
         required: false
         default: false
         type: boolean
-  # release.yml calls this after mobile-release.yml uploads an iOS build.
+  # mobile-release.yml calls this after it uploads an iOS build. Nothing else should: a second
+  # caller would give the same build out twice. Dispatch it by hand to resend an invitation or to
+  # retry a build whose distribution failed.
   workflow_call:
     inputs:
       build_number:

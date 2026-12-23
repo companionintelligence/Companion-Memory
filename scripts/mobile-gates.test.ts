@@ -46,6 +46,7 @@ interface Job {
   if?: string;
   needs?: string | string[];
   'runs-on'?: string;
+  uses?: string;
   permissions?: Record<string, string>;
   steps?: Step[];
   secrets?: Record<string, string>;
@@ -332,6 +333,23 @@ test('neither iOS job keeps its token in a checkout', () => {
       assert.equal(s.with?.['persist-credentials'], false, `${file}: ${s.name}`);
     }
   }
+});
+
+test('an uploaded iOS build goes to the TestFlight testers once, from mobile-release.yml', () => {
+  const callers = readdirSync(join(ROOT, '.github', 'workflows'))
+    .filter((name) => name.endsWith('.yml'))
+    .flatMap((name) =>
+      Object.values(workflow(name).jobs)
+        .filter((candidate) => candidate.uses?.endsWith('/testflight-distribute.yml'))
+        .map((candidate) => ({ name, candidate })),
+    );
+
+  assert.deepEqual(
+    callers.map(({ name }) => name),
+    [MOBILE],
+  );
+  assert.equal(callers[0]?.candidate.if, "needs.ios.outputs.uploaded == 'true'");
+  assert.deepEqual(callers[0]?.candidate.with, { build_number: '${{ needs.version.outputs.code }}' });
 });
 
 test('no workflow calls the retired altool --upload-app', () => {
@@ -659,7 +677,7 @@ test('the summaries report what the steps did', (t) => {
   });
   assert.equal(ios.status, 0, ios.stderr);
   assert.match(ios.summary, /TestFlight upload: failure/);
-  assert.doesNotMatch(ios.summary, /testflight-distribute/);
+  assert.doesNotMatch(ios.summary, /TestFlight testers/);
 
   const android = runStep(dir, step(MOBILE, 'android', 'Summarize').run ?? '', {
     NAME: '1',
