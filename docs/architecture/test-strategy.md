@@ -238,7 +238,7 @@ Where things stand: `.github/workflows/ci.yml` runs the backend suite as eight j
 its own Postgres, and the frontend suite as four. Jest checks a floor at the end of each run, and
 no job runs the whole suite, so the eight save their planning coverage and **Check backend
 coverage floor** adds it up and applies the floors in `jest.config.mjs`
-(`backend/apps/api/bin/check-coverage-floor.js`). A new floor outside `src/domains/planning/` also
+(`backend/apps/api/scripts/check-coverage-floor.js`). A new floor outside `src/domains/planning/` also
 needs its path in the backend job's `--collectCoverageFrom`; without it that job fails with "no
 coverage was collected". The four frontend parts are merged into one `fe-coverage` artifact, which
 has no floor.

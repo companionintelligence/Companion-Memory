@@ -8,7 +8,7 @@
  * set for all of them. The jobs save their coverage instead, and this adds it up
  * and applies the same floors.
  *
- *   node bin/check-coverage-floor.js <directory> <number of runs>
+ *   node scripts/check-coverage-floor.js <directory> <number of runs>
  *
  * <directory> holds one coverage-final.json per run, at any depth. Fewer files
  * than runs is an error: a missing one would look like lost coverage.

@@ -41,7 +41,9 @@ test('portal-post prints the body and then the status, as publish.sh reads them'
       res.writeHead(req.url === '/refused' ? 422 : 200).end('{"status":"published"}');
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve));
+  // Not 'localhost': in a container without IPv6 this would listen on ::1, and the helper would
+  // only try 127.0.0.1.
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
 
