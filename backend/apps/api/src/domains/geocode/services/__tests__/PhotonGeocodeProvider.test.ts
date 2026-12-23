@@ -1,0 +1,247 @@
+import config from '@ci/configuration';
+
+import type { GeocodeProviderResult } from '../GeocodeProvider';
+import { PhotonGeocodeProvider } from '../PhotonGeocodeProvider';
+
+const feature = (properties: object, lng: number, lat: number) => ({
+  type: 'Feature',
+  properties,
+  geometry: { type: 'Point', coordinates: [lng, lat] },
+});
+
+// Both recorded from Photon 1.3.0 with the Luxembourg database.
+const STATION = feature(
+  {
+    osm_type: 'N', osm_id: 3964570119, osm_key: 'railway', osm_value: 'station', type: 'house',
+    housenumber: '13', name: 'Luxembourg', street: 'Place de la Gare', locality: 'Gare', district: 'Gare',
+    city: 'Luxembourg', county: 'Canton Luxembourg', country: 'Luxembourg', postcode: '1616', countrycode: 'LU',
+  }, // prettier-ignore
+  6.1342493,
+  49.5999681,
+);
+const ESCH = feature(
+  {
+    osm_type: 'R', osm_id: 407419, type: 'city', name: 'Esch-sur-Alzette', county: 'Canton Esch-sur-Alzette',
+    country: 'Luxembourg', countrycode: 'LU', extent: [5.9432146, 49.5186183, 6.0051419, 49.4609063],
+  }, // prettier-ignore
+  5.9850306,
+  49.4959628,
+);
+
+const fetchMock = jest.fn();
+const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const provider = () => new PhotonGeocodeProvider(logger as any);
+
+function answer(...features: object[]) {
+  fetchMock.mockResolvedValueOnce(Response.json({ type: 'FeatureCollection', features }));
+}
+
+function requestedUrl(call = 0): URL {
+  return new URL(fetchMock.mock.calls[call][0] as string);
+}
+
+function component(result: GeocodeProviderResult, type: string): string | undefined {
+  const list = result.components?.address_components as Array<{ long_name: string; types: string[] }>;
+
+  return list.find(({ types }) => types.includes(type))?.long_name;
+}
+
+describe('PhotonGeocodeProvider', () => {
+  const realFetch = global.fetch;
+  const realBaseUrl = config.geocoding.photonBaseUrl;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    fetchMock.mockReset();
+    global.fetch = fetchMock;
+    config.geocoding.photonBaseUrl = 'http://photon.test:2322/';
+  });
+
+  afterAll(() => {
+    global.fetch = realFetch;
+    config.geocoding.photonBaseUrl = realBaseUrl;
+  });
+
+  describe('geocode', () => {
+    it('maps a city onto the shape Google answers in', async () => {
+      answer(ESCH);
+
+      const result = await provider().geocode('Esch-sur-Alzette');
+
+      expect(result).toMatchObject({
+        status: 'OK',
+        lat: 49.4959628,
+        lng: 5.9850306,
+        normalizedAddress: 'Esch-sur-Alzette, Luxembourg',
+        placeId: 'osm:R:407419',
+        locationType: 'APPROXIMATE',
+        partialMatch: false,
+        bounds: { west: 5.9432146, north: 49.5186183, east: 6.0051419, south: 49.4609063 },
+      });
+      expect(component(result, 'locality')).toBe('Esch-sur-Alzette');
+      expect(component(result, 'country')).toBe('Luxembourg');
+      expect(requestedUrl().pathname).toBe('/api');
+      expect(requestedUrl().searchParams.get('q')).toBe('Esch-sur-Alzette');
+    });
+
+    it('prefers the exact address over an earlier, vaguer hit', async () => {
+      const street = feature(
+        {
+          osm_type: 'W',
+          osm_id: 1,
+          type: 'street',
+          name: 'Place de la Gare',
+          city: 'Luxembourg',
+          countrycode: 'LU',
+        },
+        6.1,
+        49.5,
+      );
+      answer(street, STATION);
+
+      const result = await provider().geocode('13 Place de la Gare, Luxembourg');
+
+      expect(result).toMatchObject({ locationType: 'ROOFTOP', placeId: 'osm:N:3964570119' });
+    });
+
+    it('answers a query in the local language with English names', async () => {
+      const munich = { osm_type: 'R', osm_id: 62428, type: 'city', countrycode: 'DE' };
+      answer(feature({ ...munich, name: 'Munich', country: 'Germany' }, 11.57, 48.13));
+      answer(feature({ ...munich, name: 'München', country: 'Deutschland' }, 11.57, 48.13));
+
+      const result = await provider().geocode('München');
+
+      expect(result).toMatchObject({ status: 'OK', normalizedAddress: 'Munich, Germany' });
+      expect(requestedUrl(1).searchParams.get('lang')).toBe('default');
+    });
+
+    it('fetches the English names when only the local search found the place', async () => {
+      const cafe = { osm_type: 'N', osm_id: 7, type: 'house', name: 'Café Glück', countrycode: 'DE' };
+      const query = 'Café Glück, München';
+      answer(STATION);
+      answer(feature({ ...cafe, city: 'München', country: 'Deutschland' }, 11.57, 48.13));
+      answer(feature({ ...cafe, city: 'Munich', country: 'Germany' }, 11.57, 48.13));
+
+      expect(component(await provider().geocode(query), 'locality')).toBe('Munich');
+
+      // Without them, no name that would file it under a second Germany.
+      answer(STATION);
+      answer(feature({ ...cafe, city: 'München', country: 'Deutschland' }, 11.57, 48.13));
+      answer();
+      const result = await provider().geocode(query);
+
+      expect(result).toMatchObject({ status: 'OK', placeId: 'osm:N:7' });
+      expect(result.components).toEqual({ address_components: [] });
+    });
+
+    it('answers with the street when only a neighbour is known', async () => {
+      answer(STATION);
+
+      const result = await provider().geocode('99 Place de la Gare, Luxembourg');
+
+      expect(result).toMatchObject({
+        locationType: 'APPROXIMATE',
+        normalizedAddress: 'Place de la Gare, Luxembourg',
+      });
+      expect(result.placeId).toBeUndefined();
+      expect(component(result, 'street_number')).toBeUndefined();
+    });
+
+    it('settles a text too long to be an address without asking', async () => {
+      expect((await provider().geocode('a '.repeat(400))).status).toBe('INVALID_REQUEST');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('reports ZERO_RESULTS rather than a guess that does not fit', async () => {
+      answer(STATION);
+      answer(STATION);
+
+      expect(await provider().geocode("Mom's house")).toEqual({ status: 'ZERO_RESULTS' });
+    });
+
+    it('stays retryable when the second look fails', async () => {
+      answer(STATION);
+      fetchMock.mockResolvedValueOnce(new Response('', { status: 503 }));
+
+      expect((await provider().geocode('München')).status).toBe('UNKNOWN_ERROR');
+    });
+  });
+
+  describe('reverseGeocode', () => {
+    it('gives the address of a point beside it, without the venue name', async () => {
+      answer(STATION);
+
+      const result = await provider().reverseGeocode(49.6, 6.1342);
+
+      expect(result).toMatchObject({
+        status: 'OK',
+        lat: 49.6,
+        lng: 6.1342,
+        normalizedAddress: '13 Place de la Gare, Luxembourg, 1616, Luxembourg',
+        placeId: 'osm:N:3964570119',
+      });
+      expect(component(result, 'neighborhood')).toBe('Gare');
+      expect(requestedUrl().searchParams.get('lon')).toBe('6.1342');
+    });
+
+    it('gives only the town when the nearest address is far away', async () => {
+      answer(STATION);
+
+      const result = await provider().reverseGeocode(49.61, 6.1342);
+
+      expect(result).toMatchObject({ status: 'OK', normalizedAddress: 'Luxembourg' });
+      expect(result.placeId).toBeUndefined();
+      expect(component(result, 'route')).toBeUndefined();
+      expect(component(result, 'locality')).toBe('Luxembourg');
+    });
+
+    it.each([
+      ['a park the point is in', { osm_key: 'leisure', type: 'other', name: 'Park' }, 'osm:W:9'],
+      [
+        'a road whose outline holds the point',
+        { osm_key: 'highway', type: 'street', name: 'Road' },
+        undefined,
+      ],
+      [
+        'a river whose outline holds the point',
+        { osm_key: 'waterway', type: 'other', name: 'River' },
+        undefined,
+      ],
+    ])('judges %s', async (_what, properties, placeId) => {
+      const extent = [6, 50, 7, 49];
+      answer(feature({ osm_type: 'W', osm_id: 9, city: 'Town', extent, ...properties }, 6.5, 49.5));
+
+      expect((await provider().reverseGeocode(49.6, 6.5)).placeId).toBe(placeId);
+    });
+
+    it('reports ZERO_RESULTS where there is nothing', async () => {
+      answer();
+
+      expect(await provider().reverseGeocode(0, 0)).toEqual({ status: 'ZERO_RESULTS' });
+    });
+  });
+
+  // GeocodeService caches everything but UNKNOWN_ERROR and OVER_QUERY_LIMIT for good.
+  describe('when the server cannot answer', () => {
+    it.each<[string, () => Response]>([
+      ['an error status', () => new Response('', { status: 503 })],
+      ['a body that is not JSON', () => new Response('<html>')],
+      ['another service on the port', () => Response.json({ hello: 'world' })],
+      ['a null body', () => Response.json(null)],
+    ])('stays retryable on %s', async (_what, response) => {
+      fetchMock.mockImplementation(async () => response());
+
+      expect((await provider().geocode('Luxembourg')).status).toBe('UNKNOWN_ERROR');
+      expect((await provider().reverseGeocode(49.6, 6.1)).status).toBe('UNKNOWN_ERROR');
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('Luxembourg');
+    });
+
+    it('stays retryable, and asks nobody, without a server address', async () => {
+      config.geocoding.photonBaseUrl = '';
+
+      expect((await provider().geocode('Luxembourg')).status).toBe('UNKNOWN_ERROR');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+});

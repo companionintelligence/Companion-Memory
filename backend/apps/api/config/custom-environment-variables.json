@@ -461,7 +461,8 @@
       "__format": "json"
     },
     "provider": "GEOCODING_PROVIDER",
-    "portalBaseUrl": "GEOCODING_PORTAL_BASE_URL"
+    "portalBaseUrl": "GEOCODING_PORTAL_BASE_URL",
+    "photonBaseUrl": "GEOCODING_PHOTON_BASE_URL"
   },
   "peers": {
     "directoryUrl": "CI_PEER_DIRECTORY_URL",

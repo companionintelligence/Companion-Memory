@@ -309,7 +309,8 @@
     "batchSize": 200,
     "rateLimitPerSecond": 10,
     "provider": "portal",
-    "portalBaseUrl": "https://hub.ci.computer"
+    "portalBaseUrl": "https://hub.ci.computer",
+    "photonBaseUrl": ""
   },
   "consumption": {
     "store": "postgres"

@@ -25,7 +25,7 @@ are out of scope: the user explicitly connects those and the data flow is the po
 | # | Egress | Trigger | Gate | What is sent |
 |---|---|---|---|---|
 | 1 | **Esri** `server.arcgisonline.com` | Every map render | **None** | Tile coordinates — i.e. which part of the world your memories are in, at what zoom |
-| 2 | **CI-Portal** `hub.ci.computer` (default), or **Google** `maps.googleapis.com` (`GEOCODING_PROVIDER=google`) | Forward/reverse geocode, run by pipeline stages and on demand | Settings → Privacy → **Place lookups** (on by default); provider choice; Portal needs the appliance's device key (`HUB_API_KEY`, empty by default; a Hub paired with Portal supplies it); Google needs `GEOCODING_API_KEY` / `GOOGLE_MAPS_KEY` | Free-text location strings and coordinates **derived from user records** |
+| 2 | **CI-Portal** `hub.ci.computer` (default), or **Google** `maps.googleapis.com` (`GEOCODING_PROVIDER=google`), or your own **Photon** server (`GEOCODING_PROVIDER=photon`, nothing sent to a third party) | Forward/reverse geocode, run by pipeline stages and on demand | Settings → Privacy → **Place lookups** (on by default); provider choice; Portal needs the appliance's device key (`HUB_API_KEY`, empty by default; a Hub paired with Portal supplies it); Google needs `GEOCODING_API_KEY` / `GOOGLE_MAPS_KEY`; Photon needs `GEOCODING_PHOTON_BASE_URL` | Free-text location strings and coordinates **derived from user records** |
 | 3 | **unpkg.com** | Opening `/api/graphiql` | None (route is unauthenticated-by-route, developer-facing) | Nothing user-specific; pulls React + GraphiQL from a CDN |
 | 4 | **TMDB** `api.themoviedb.org` | `media.streamingAvailability` (`GetStreamingAvailabilityTool`) | `TMDB_API_KEY` | Media titles / queries |
 | 5 | **Google Fonts** `fonts.googleapis.com`, `fonts.gstatic.com` (added 2026-11-23) | Every page load of the web app | **None** | The browser's own request for the Manrope stylesheet and font files, so Google sees the visitor's address and browser details. Nothing from your records. |
@@ -87,8 +87,8 @@ The egress itself is unchanged: rendering the map still contacts Esri on every t
 `config.geocoding.provider` (`GEOCODING_PROVIDER`) selects the bound provider, and it defaults to
 **`portal`** (the `geocoding` block of `backend/apps/api/config/default.json`).
 [`selectGeocodeProviderClass`](../../backend/apps/api/src/domains/geocode/index.ts) binds
-`PortalGeocodeProvider` unless the value is exactly `google`. Both classes are registered so either
-can be selected without a module rebuild.
+`PortalGeocodeProvider` unless the value is exactly `google` or `photon`. All three classes are
+registered so any can be selected without a module rebuild.
 
 That closes the *original* finding — which was that
 [`GoogleGeocodeProvider`](../../backend/apps/api/src/domains/geocode/services/GoogleGeocodeProvider.ts)
@@ -127,12 +127,14 @@ Esri as an explicit, labelled fallback for users who want satellite imagery and 
 - **A choice of provider — done.** `GEOCODING_PROVIDER` selects between Portal and Google, and
   Portal is the default, so the appliance no longer needs a Google key at all.
 - **Consent, not config — partly done.** Settings → Privacy → **Place lookups** now states that
-  "Place names and coordinates go through CI Portal", and the user can switch it off. The switch is on
-  by default, and the provider itself (Portal or Google) is still a config value that the page
+  "Place names and coordinates go through CI Portal, or to the place server set up by whoever runs this
+  appliance", and the user can switch it off. The switch is on
+  by default, and the provider itself (Portal, Google or Photon) is still a config value that the page
   does not show. Choosing a default is not the same as obtaining consent.
-- **A local provider — still open.** A Nominatim or Photon provider backed by a local extract would
-  let the appliance resolve addresses without leaving at all. The `GEOCODE_PROVIDER` token and
-  `selectGeocodeProviderClass` already make it a drop-in.
+- **A local provider — available, off by default.** `GEOCODING_PROVIDER=photon` sends lookups to a
+  Photon server you run ([`infrastructure/photon`](../../infrastructure/photon/README.md)), on the
+  appliance or on another machine you control. Portal stays the default because the planet database
+  is too large for most appliances.
 
 Until 2 and the open halves of 3 land, "your records never leave it" is not a claim the product can
 carry, which is why the video no longer makes it. The Privacy settings screen words it as "The few
