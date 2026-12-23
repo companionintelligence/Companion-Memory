@@ -76,7 +76,7 @@ function checkFloor(runs: object[], expected: number) {
       writeFileSync(join(dir, `be-coverage-${i + 1}`, 'coverage-final.json'), JSON.stringify(run));
     });
 
-    return spawnSync('yarn', ['node', 'bin/check-coverage-floor.js', dir, String(expected)], {
+    return spawnSync('yarn', ['node', 'scripts/check-coverage-floor.js', dir, String(expected)], {
       cwd: API,
       encoding: 'utf8',
     });

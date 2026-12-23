@@ -334,7 +334,7 @@ jobs:
           path: be-coverage
 
       - name: Check the floor in jest.config.mjs
-        run: yarn workspace @ci/be-api node bin/check-coverage-floor.js "$PWD/be-coverage" 8
+        run: yarn workspace @ci/be-api node scripts/check-coverage-floor.js "$PWD/be-coverage" 8
 
   # Two backend workspaces with suites of their own and no need of a database.
   # `make test` loops over every workspace, but this file names each one, so a new
@@ -592,9 +592,12 @@ jobs:
       # docs/architecture/test-strategy.md). Output to a pipe is TAP, which
       # ends with a `# skipped <n>` line. `shell: bash` runs with pipefail, so
       # a failing `yarn test` still fails the step through the `tee`.
+      # The check below reads TAP, which stopped being Node's default for a pipe.
       - name: Run root tests
         timeout-minutes: 10
         shell: bash
+        env:
+          ROOT_TEST_REPORTER: tap
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           yarn test | tee "$RUNNER_TEMP/root-tests.tap"

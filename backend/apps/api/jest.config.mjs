@@ -53,7 +53,7 @@ export default {
   // DB-backed planning suites skip unless a database is configured
   // (PLANNING_TEST_DATABASE_URL or the DATABASE_URL fallback).
   //
-  // ci.yml splits the suite over several jobs, so there bin/check-coverage-floor.js
+  // ci.yml splits the suite over several jobs, so there scripts/check-coverage-floor.js
   // applies these to all of the jobs' coverage added together.
   coverageThreshold: {
     './src/domains/planning/': {
