@@ -44,13 +44,13 @@ jobs:
       # npm.pkg.github.com; yarn needs a token that can read them.
       packages: read
     container:
-      image: node:22
+      image: node:26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6

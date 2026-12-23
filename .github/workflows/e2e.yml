@@ -34,7 +34,7 @@ jobs:
   e2e:
     name: Full-stack E2E
     runs-on: ubuntu-latest
-    # Runs on the host runner (not a node:22 container) so Docker + Playwright's
+    # Runs on the host runner (not a node:26 container) so Docker + Playwright's
     # `--with-deps` browser install work.
     #
     # NO `continue-on-error`. It was here, and combined with the incomplete
@@ -118,10 +118,10 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Provide .env (dev defaults)
         run: cp .env.default .env

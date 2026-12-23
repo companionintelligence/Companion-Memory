@@ -604,6 +604,8 @@ health: ## Check the repository for prerequisites
 init: ## Initialize repository after checkout
 	@printf "$(call task_icon,init,🏗️) Initializing repository...\n\n"
 
+	@# Node 25 and later do not come with Corepack.
+	@command -v corepack >/dev/null || npm install --global corepack@0.36.0
 	@corepack enable
 	@corepack prepare yarn@$$(grep '"packageManager"' package.json | cut -d@ -f2 | tr -d '", ') --activate
 	@which asdf >/dev/null && asdf reshim nodejs || printf "\n$(YELLOW)•$(RESET) asdf binary not found, skipping reshim step...\n\n"

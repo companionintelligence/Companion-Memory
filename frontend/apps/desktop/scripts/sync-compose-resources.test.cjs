@@ -23,8 +23,8 @@
 //   node --test 'frontend/apps/desktop/scripts/*.test.cjs'
 //
 // Quote the glob (or name this file explicitly). The bare directory form
-// `node --test frontend/apps/desktop/scripts` does NOT recurse on this repo's
-// pinned Node (22.15.1, see .nvmrc) — it tries to load the directory itself as
+// `node --test frontend/apps/desktop/scripts` does NOT recurse on Node
+// (seen on 22.15.1) — it tries to load the directory itself as
 // a module and reports one failing test, `ERR_TEST_FAILURE` /
 // MODULE_NOT_FOUND, which looks exactly like a broken suite. Verified here.
 

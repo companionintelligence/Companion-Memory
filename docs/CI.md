@@ -273,23 +273,13 @@ point here instead of each carrying their own copy — a count restated in
 five files went stale in four of them once already. Before quoting a number
 from this section, re-derive it.
 
-### Playwright under Yarn PnP
+### Playwright and tsx under Yarn PnP
 
-Since `@playwright/test` 1.63 (#2865), Playwright loads its TypeScript config through a
-synchronous module hook that calls `require()` with a `conditions` option. Yarn PnP does not
-support that option, so on every Node version tried (22.15.1, 22.21.1, 24.22.1) any
-`playwright test` dies before it lists a test:
-
-```
-Error: Some options passed to require() aren't supported by PnP yet (conditions)
-```
-
-`PLAYWRIGHT_FORCE_ASYNC_LOADER=1` switches Playwright to its async loader, which PnP handles. The
-root `package.json` sets it on `e2e`, `e2e:desktop`, `e2e:ui` and `e2e:headed`, so `yarn e2e`
-(which `e2e.yml` runs) and `yarn e2e:desktop` (which `desktop-e2e.yml` runs) work as written.
-Check it without a stack: `yarn e2e --list` should end with `Total: N tests in M files`. Anything
-that calls `yarn playwright test` directly has to set the variable itself. Drop it once a
-Playwright release or a Yarn PnP release supports `conditions`.
+Playwright (since 1.63, #2865) and `tsx` load TypeScript through module hooks that call `require()`
+with a `conditions` option. Yarn 4.9.1's PnP refused it, which stopped every `playwright test` and, on
+Node 26, `tsx` scripts with "Some options passed to require() aren't supported by PnP yet
+(conditions)". Yarn 4.19.0 supports it, so neither needs a workaround. Check Playwright without a
+stack: `yarn e2e --list` should end with `Total: N tests in M files`.
 
 ### Native suites are not in `make test`
 

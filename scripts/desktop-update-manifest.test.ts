@@ -6,10 +6,9 @@
  * of these leaves every desktop on its release. Copied from Companion Hub's
  * scripts/__tests__/desktop-update-manifest.test.ts and changed where Memory differs.
  *
- * Making an SLH-DSA signature needs Node 26 or newer, and this suite runs on Node 22 (ci.yml's
- * test-root). The signer's tests that make one are in scripts/release/sign-desktop-manifest.test.mjs,
- * which ci.yml's test-update-signing job runs on Node 26. Here, on older Node, a test checks that the
- * signer refuses to run.
+ * Making an SLH-DSA signature needs Node 26 or newer. The signer's tests that make one are in
+ * scripts/release/sign-desktop-manifest.test.mjs, which ci.yml's test-update-signing job runs. Here, on
+ * older Node, a test checks that the signer refuses to run.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';

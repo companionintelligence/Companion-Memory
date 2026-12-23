@@ -74,10 +74,10 @@ stage_up() {
 
   command -v docker >/dev/null || die "docker not found — colima is the daemon here: 'colima start --cpu 8 --memory 24'"
   docker info >/dev/null 2>&1 || die "docker daemon unreachable — 'colima start --cpu 8 --memory 24'"
-  command -v yarn >/dev/null || die "yarn not found — 'corepack enable'"
+  command -v yarn >/dev/null || die "yarn not found — 'npm install --global corepack && corepack enable'"
 
-  # `make health` hard-fails on anything but 22.15.1, and ts-node/@swc under PnP
-  # are just as picky. .nvmrc pins it; prepend it if it is installed.
+  # `make health` hard-fails on any version but .nvmrc's, and ts-node/@swc under PnP
+  # are just as picky. Prepend that version if it is installed.
   local want; want="$(tr -d '[:space:]' < "$REPO_ROOT/.nvmrc")"
   if [ "$(node -v)" != "v$want" ]; then
     if [ -x "$HOME/.nvm/versions/node/v$want/bin/node" ]; then

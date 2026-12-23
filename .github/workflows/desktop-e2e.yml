@@ -169,10 +169,10 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       # Only needed for @playwright/test itself — nothing in tests/desktop
       # imports application code. The stack under test is pulled, not built.

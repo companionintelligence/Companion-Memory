@@ -37,7 +37,7 @@
     "docs:capabilities": "yarn run exec -- scripts/build-capability-map-from-typedoc.ts",
     "graphql:generate": "yarn run exec -- scripts/generate-graphql-schema.ts"
   },
-  "packageManager": "yarn@4.9.1",
+  "packageManager": "yarn@4.19.0",
   "dependencies": {
     "@apollo/server": "^5.5.3",
     "@as-integrations/express5": "^1.1.2",
@@ -111,6 +111,7 @@
     "@nestjs/cli": "^12.0.15",
     "@nestjs/schematics": "^12.0.17",
     "@nestjs/testing": "^12.7.0",
+    "@noble/curves": "2.5.0",
     "@swc/core": "^1.16.31",
     "@swc/jest": "^0.2.39",
     "@swc/register": "^0.1.10",

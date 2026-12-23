@@ -4,7 +4,7 @@
 # Layout notes (re-verified against the repo, 2026-09-06 — an earlier revision of
 # this header claimed "ONE root lockfile" for JS, which was false and left three
 # shipping apps unscanned):
-#   - JS/TS is a Yarn Berry (yarn@4.9.1) workspaces monorepo whose ROOT lockfile
+#   - JS/TS is a Yarn Berry (yarn@4.19.0) workspaces monorepo whose ROOT lockfile
 #     (/yarn.lock) covers backend/apps/*, frontend/apps/web and frontend/packages/*.
 #     It is NOT the only one. frontend/apps/{ios,android,desktop} are deliberately
 #     EXCLUDED from the workspaces (root package.json carries "!frontend/apps/ios",
@@ -52,18 +52,18 @@ updates:
       - "frontend/apps/desktop/**"
     ignore:
       # Tailwind 4.3 calls module.registerHooks. Node then passes `conditions` on
-      # every require() and Yarn 4.9.1's PnP refuses it, so the web app can't
-      # build at all. Lift this with a Yarn upgrade or by preloading
-      # scripts/pnp-tsx-compat.cjs for vite.
+      # every require(), which Yarn 4.9.1's PnP refused, so the web app could not
+      # build at all. Yarn 4.19.0 accepts it, so this can probably be lifted; try
+      # the web build with 4.3 first.
       - dependency-name: "tailwindcss"
         versions: [">=4.3.0"]
       - dependency-name: "@tailwindcss/vite"
         versions: [">=4.3.0"]
       # config 5 and web-push 4 are ESM-only. The API is CommonJS under Jest and
-      # ts-node, and Jest cannot require() an ES module before Node 24.9, so on the
-      # pinned Node (.nvmrc) every API suite that loads config fails to start.
-      # 0d6de7ca5 held these back once; with no rule here #3680 brought them
-      # straight back. Lift with a Node 24.9+ pin, or an ESM API build.
+      # ts-node, and every API suite that loads config 5 fails to start under Jest,
+      # on Node 26 too (tried 2026-11-27 on 26.13.1). 0d6de7ca5 held these back
+      # once; with no rule here #3680 brought them straight back. Lift once Jest
+      # can load them, or with an ESM API build.
       - dependency-name: "config"
         versions: [">=5.0.0"]
       - dependency-name: "web-push"
@@ -291,7 +291,7 @@ updates:
   # ── Docker base images ──
   # One entry per directory that contains a Dockerfile; Dependabot's docker
   # ecosystem is directory-scoped, so a missing directory here means those FROM
-  # pins (nginx:1.28.0-bookworm, postgres:18.4-bookworm, node:22.15.1-slim,
+  # pins (nginx:1.28.0-bookworm, postgres:18.4-bookworm, node:26.15.1-slim,
   # python:3.11.12-slim-bookworm, alpine:3.21, …) are never checked at all.
   # backend/apps/hbpe holds three: Dockerfile, Dockerfile.cuda, Dockerfile.rocm.
   - package-ecosystem: "docker"

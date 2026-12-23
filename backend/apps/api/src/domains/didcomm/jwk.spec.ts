@@ -92,7 +92,10 @@ describe('JWK parsing', () => {
     const first = generateKeyPair('X25519').privateJwk;
     const second = generateKeyPair('X25519').privateJwk;
 
-    expect(() => parsePrivateJwk({ ...first, d: second.d })).toThrow(/does not match/);
+    // Node 26 refuses the pair itself; older Node built the key from `d` alone and left it to our check.
+    expect(() => parsePrivateJwk({ ...first, d: second.d })).toThrow(
+      /does not match|not a valid X25519 private key/,
+    );
 
     const ec = generateKeyPair('P-384').privateJwk;
     const other = generateKeyPair('P-384').privateJwk;

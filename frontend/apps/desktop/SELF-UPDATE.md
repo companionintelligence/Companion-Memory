@@ -258,7 +258,7 @@ From the repository root:
 
 ```bash
 (cd frontend/apps/desktop/src-tauri && cargo test)        # updater, signature, images, versions
-yarn node --require ./scripts/pnp-tsx-compat.cjs --import tsx --test scripts/desktop-update-manifest.test.ts
+yarn node --import tsx --test scripts/desktop-update-manifest.test.ts
 # The signer's SLH-DSA tests: Node 26 or newer, without Yarn
 node --test scripts/release/sign-desktop-manifest.test.mjs
 (cd frontend/apps/web && yarn vitest run src/pages/SettingsPage src/components/DesktopUpdate)

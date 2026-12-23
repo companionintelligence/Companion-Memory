@@ -1,8 +1,6 @@
 /**
  * The tests of sign-desktop-manifest.mjs that make an SLH-DSA signature, which needs Node 26 or
- * newer. Plain JavaScript using Node's built-ins only, run with `node --test` and no Yarn: under Yarn
- * PnP, tsx and Node 26 every test file fails on a PnP error ("Some options passed to require()
- * aren't supported by PnP yet (conditions)"), while the root `yarn test` runs Node 22. ci.yml's
+ * newer. Plain JavaScript using Node's built-ins only, run with `node --test` and no Yarn. ci.yml's
  * test-update-signing job runs this file on Node 26 with CI_REQUIRE_SLH_DSA set, which fails it
  * when the Node cannot sign. The rest of the signer's tests are in
  * scripts/desktop-update-manifest.test.ts.

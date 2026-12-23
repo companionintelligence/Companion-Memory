@@ -21,7 +21,7 @@
     "brand:sync": "node scripts/sync-brand.mjs",
     "brand:check": "node scripts/sync-brand.mjs --check"
   },
-  "packageManager": "yarn@4.9.1",
+  "packageManager": "yarn@4.19.0",
   "dependencies": {
     "@apollo/client": "^4.3.11",
     "@capacitor-community/sqlite": "^8.1.1",

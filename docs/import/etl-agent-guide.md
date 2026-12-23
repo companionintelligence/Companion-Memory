@@ -1172,7 +1172,7 @@ variable, where it used to skip as "no database".
 ### 4.4 The commands
 
 ```bash
-export PATH="$HOME/.nvm/versions/node/v22.15.1/bin:$PATH"   # the repo pins 22.15.1 (.nvmrc)
+export PATH="$HOME/.nvm/versions/node/v26.15.1/bin:$PATH"   # the repo pins 26.15.1 (.nvmrc)
 
 yarn workspace @ci/be-api typecheck
 yarn workspace @ci/fe-web typecheck
@@ -1243,7 +1243,7 @@ per-kind stage queues (§1.5) — and it is verifiable in one statement:
 route: the compose services (`database`, `object-store`, `hbpe-service`,
 `summary-service`, `powersync`) plus the three `Procfile` processes — `api`
 (`CI_ROLE=web`), `worker` (`CI_ROLE=worker`) and `web`. It requires `overmind`,
-`caddy` with its admin API reachable on `:2019`, Docker, and Node 22.15.1.
+`caddy` with its admin API reachable on `:2019`, Docker, and Node 26.15.1.
 
 Useful targets: `make dbshell`, `make dburl`, `make url`, `make urls`,
 `make testuser` (creates a local user and prints a fresh API key), `make migrate`.

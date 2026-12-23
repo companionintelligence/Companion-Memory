@@ -4,14 +4,15 @@ import { createPrivateKey, createPublicKey, sign as nodeSign, verify as nodeVeri
  * Ed25519 over raw 32-byte keys and 64-byte signatures, as IdentiKey puts them on the wire.
  *
  * Signing and verifying are `node:crypto`'s; what this file adds is the STRICT VERIFICATION the Rust
- * reference gets from `ed25519-dalek`'s `verify_strict`, which OpenSSL does not do on its own:
+ * reference gets from `ed25519-dalek`'s `verify_strict`, whichever Node runs it. OpenSSL does not do the
+ * small-order checks on its own; Node does them itself from 24.19.0 and 26.5.0 (nodejs/node#64026):
  *
  *   * a SMALL-ORDER public key is refused. With the identity as `A`, the signature (R = B, S = 1)
  *     verifies for EVERY message under the plain equation, so the "identity" that key names is one
- *     anybody can sign for. OpenSSL accepts it; `ed25519.spec.ts` builds the forgery and shows it.
+ *     anybody can sign for. `ed25519.spec.ts` builds the forgery and shows the equation holds for it.
  *   * a SMALL-ORDER `R` is refused, even under an honest key: the signer can pick R = identity and
  *     S = k·a, which satisfies the plain equation. That makes a second valid signature for a message
- *     that `verify_strict` signers never produce. OpenSSL accepts that too (also shown in the spec).
+ *     that `verify_strict` signers never produce (also shown in the spec).
  *   * a signature whose `S` is not reduced (`S >= L`) is refused. OpenSSL 3.x already does this, so
  *     here it is belt and braces; it is the one check the spec cannot isolate.
  *   * a public key whose `y` is not canonical (`y >= p`), or that is not on the curve, is refused. Two

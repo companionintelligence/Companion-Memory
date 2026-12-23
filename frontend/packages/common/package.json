@@ -9,7 +9,7 @@
   "sideEffects": [
     "**/*.css"
   ],
-  "packageManager": "yarn@4.9.1",
+  "packageManager": "yarn@4.19.0",
   "dependencies": {
     "@ci/shadcn": "workspace:*",
     "react": "^19.3.1",
