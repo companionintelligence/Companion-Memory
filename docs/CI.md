@@ -96,6 +96,18 @@ from the release run's summary, which waits for it: its Windows lane signs with
 the `production` Environment's Azure secrets, and a called workflow's jobs did
 not receive them (v2026.11.19 shipped Windows from a second run for that reason).
 
+**Everything builds at once, and the apps go out last.** The images, the desktop
+app and the phone apps start together. Each app's run has a `Wait for the server
+images` job in front of its publishing steps (the desktop Release and update feed,
+the TestFlight and Play uploads). It runs
+`scripts/release/wait-for-server-images.mjs`, which follows this release run and
+passes only once its images are published. If the images fail, those jobs fail and
+no app goes out; "Re-run failed jobs" then builds the images again, keeps the
+finished phone builds and starts a new desktop run. Tests:
+`scripts/wait-for-server-images.test.ts`, `scripts/mobile-gates.test.ts` and
+`scripts/desktop-gates.test.ts`. A direct run of `desktop-release.yml` or
+`mobile-release.yml` has nothing to wait for.
+
 **Tags the run makes.** The first job creates `desktop-v<version>` at the
 tagged commit, and the last phone step creates `mobile-v<version>`. GitHub
 refuses the workflow token a new tag at a commit whose workflow files differ

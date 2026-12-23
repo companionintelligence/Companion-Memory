@@ -169,10 +169,10 @@ name: Mobile Release
 #         value: ${{ jobs.version.outputs.code }}
 #       ios_ran:
 #         description: "'true' when this run uploaded an iOS build to TestFlight"
-#         value: ${{ jobs.ios.outputs.uploaded }}
+#         value: ${{ jobs.ios-upload.outputs.uploaded }}
 #       android_ran:
 #         description: "'true' when this run uploaded an Android bundle to Play's internal track"
-#         value: ${{ jobs.android.outputs.uploaded }}
+#         value: ${{ jobs.android-upload.outputs.uploaded }}
 #
 # # The root install pulls the private @companionintelligence/tokens package from GitHub
 # # Packages; .yarnrc.yml authenticates with ${NODE_AUTH_TOKEN}. Without `packages: read`
@@ -222,6 +222,11 @@ on:
       xcode_version:
         type: string
         default: '26.6'
+      # release.yml's own run id. The builds start at once, and nothing goes to a store before
+      # that run has published its server images.
+      server_images_run:
+        type: string
+        required: false
     # The secrets this workflow reads.
     secrets:
       APPSTORE_ISSUER_ID:
@@ -258,10 +263,10 @@ on:
         value: ${{ jobs.version.outputs.code }}
       ios_ran:
         description: "'true' when this run uploaded an iOS build to TestFlight"
-        value: ${{ jobs.ios.outputs.uploaded }}
+        value: ${{ jobs.ios-upload.outputs.uploaded }}
       android_ran:
         description: "'true' when this run uploaded an Android bundle to Play's internal track"
-        value: ${{ jobs.android.outputs.uploaded }}
+        value: ${{ jobs.android-upload.outputs.uploaded }}
 
 # The root install pulls the private @companionintelligence/tokens package from GitHub
 # Packages; .yarnrc.yml authenticates with ${NODE_AUTH_TOKEN}. Without `packages: read`
@@ -407,7 +412,8 @@ jobs:
     runs-on: ${{ needs.version.outputs.ios_runner }}
     timeout-minutes: 60
     outputs:
-      uploaded: ${{ steps.upload.outputs.done }}
+      # The signed .ipa, for ios-upload; empty when the build is unsigned.
+      ipa_artifact: ${{ steps.ipa.outcome == 'success' && format('companion-ios-ipa-{0}-attempt-{1}', needs.version.outputs.code, github.run_attempt) || '' }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ needs.version.outputs.xcode_version }}.app/Contents/Developer
       NAME: ${{ needs.version.outputs.name }}
@@ -729,6 +735,7 @@ jobs:
       # Stored before any store contact, so a failed validation or upload loses nothing. The
       # name carries the build number and the run attempt: a re-run never mixes up builds.
       - name: Upload .ipa artifact
+        id: ipa
         if: needs.version.outputs.ios_sign == 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -763,23 +770,6 @@ jobs:
           ipas=("$RUNNER_TEMP"/export/*.ipa)
           xcrun altool --validate-app -f "${ipas[0]}" -t ios --apiKey "$KEY_ID" --apiIssuer "$ISSUER"
 
-      - name: Upload to TestFlight
-        id: upload
-        if: needs.version.outputs.ios_upload == 'true'
-        env:
-          ISSUER: ${{ needs.version.outputs.ios_upload == 'true' && secrets.APPSTORE_ISSUER_ID || '' }}
-          KEY_ID: ${{ needs.version.outputs.ios_upload == 'true' && secrets.APPSTORE_KEY_ID || '' }}
-          # The app's App Store Connect ID, as in scripts/release/assign-testflight-build.mjs.
-          APP_APPLE_ID: '6803774762'
-        run: |
-          set -euo pipefail
-          ipas=("$RUNNER_TEMP"/export/*.ipa)
-          xcrun altool --upload-package "${ipas[0]}" -t ios \
-            --apple-id "$APP_APPLE_ID" --bundle-id com.companionintelligence.app \
-            --bundle-version "$CODE" --bundle-short-version-string "$NAME" \
-            --apiKey "$KEY_ID" --apiIssuer "$ISSUER"
-          echo "done=true" >> "$GITHUB_OUTPUT"
-
       - name: Summarize
         if: always()
         env:
@@ -787,7 +777,6 @@ jobs:
           SIGNED: ${{ needs.version.outputs.ios_sign }}
           ARCHIVE: ${{ steps.archive.outcome }}
           VALIDATE: ${{ steps.validate.outcome }}
-          UPLOAD: ${{ steps.upload.outcome }}
         run: |
           signing=unsigned
           if [[ "$SIGNED" == "true" ]]; then signing=signed; fi
@@ -796,10 +785,6 @@ jobs:
             echo "Planned: $PLAN."
             echo "- Archive ($signing): ${ARCHIVE:-not run}"
             echo "- App Store Connect validation: ${VALIDATE:-not run}"
-            echo "- TestFlight upload: ${UPLOAD:-not run}"
-            if [[ "$UPLOAD" == "success" ]]; then
-              echo "- TestFlight testers: the next job, once App Store Connect has processed the build"
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up keychain, keys and profiles
@@ -811,13 +796,106 @@ jobs:
           rm -f "$HOME/Library/MobileDevice/Provisioning Profiles"/companion*.mobileprovision \
             "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/companion*.mobileprovision
 
+  # release.yml starts these builds while its server images are still building. An app must not
+  # reach a store before the server it was built with, so both uploads need this job. If the
+  # images fail it fails, and "Re-run failed jobs" on the release waits again and keeps the builds.
+  server-images:
+    name: Wait for the server images
+    needs: version
+    if: needs.version.outputs.ios_upload == 'true' || needs.version.outputs.android_upload == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout the release scripts
+        if: inputs.server_images_run != ''
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        if: inputs.server_images_run != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # A direct run has no images of its own to wait for.
+      - name: Wait for the release run to publish them
+        if: inputs.server_images_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SERVER_IMAGES_RUN: ${{ inputs.server_images_run }}
+        run: node scripts/release/wait-for-server-images.mjs "${SERVER_IMAGES_RUN}"
+
+  # A job of its own so the build doesn't wait for the server images. It uploads the .ipa the
+  # ios job stored, by its exact name.
+  ios-upload:
+    name: iOS upload
+    needs: [version, ios, server-images]
+    if: needs.version.outputs.ios_upload == 'true' && needs.ios.outputs.ipa_artifact != ''
+    runs-on: ${{ needs.version.outputs.ios_runner }}
+    timeout-minutes: 30
+    permissions: {}
+    outputs:
+      uploaded: ${{ steps.upload.outputs.done }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ needs.version.outputs.xcode_version }}.app/Contents/Developer
+      NAME: ${{ needs.version.outputs.name }}
+      CODE: ${{ needs.version.outputs.code }}
+    steps:
+      - name: Download the signed .ipa
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.ios.outputs.ipa_artifact }}
+          path: ${{ runner.temp }}/export
+
+      - name: Upload to TestFlight
+        id: upload
+        env:
+          ISSUER: ${{ needs.version.outputs.ios_upload == 'true' && secrets.APPSTORE_ISSUER_ID || '' }}
+          KEY_ID: ${{ needs.version.outputs.ios_upload == 'true' && secrets.APPSTORE_KEY_ID || '' }}
+          PRIVATE_KEY: ${{ needs.version.outputs.ios_upload == 'true' && secrets.APPSTORE_PRIVATE_KEY || '' }}
+          # The app's App Store Connect ID, as in scripts/release/assign-testflight-build.mjs.
+          APP_APPLE_ID: '6803774762'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          (umask 077 && printf '%s\n' "$PRIVATE_KEY" > "$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8")
+          unset PRIVATE_KEY
+          ipas=("$RUNNER_TEMP"/export/*.ipa)
+          xcrun altool --upload-package "${ipas[0]}" -t ios \
+            --apple-id "$APP_APPLE_ID" --bundle-id com.companionintelligence.app \
+            --bundle-version "$CODE" --bundle-short-version-string "$NAME" \
+            --apiKey "$KEY_ID" --apiIssuer "$ISSUER"
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize
+        if: always()
+        env:
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          {
+            echo "### iOS $NAME (build $CODE), upload"
+            echo "- TestFlight upload: ${UPLOAD:-not run}"
+            if [[ "$UPLOAD" == "success" ]]; then
+              echo "- TestFlight testers: the next job, once App Store Connect has processed the build"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up the key
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect/private_keys"
+
   # Here and not in release.yml, so a direct run reaches the testers too and a build is never
   # given out twice. A job of its own, off the macOS runner: it mostly waits for App Store Connect.
   # If it fails, "Re-run failed jobs" repeats only this, not the upload.
   testflight:
     name: TestFlight testers
-    needs: [version, ios]
-    if: needs.ios.outputs.uploaded == 'true'
+    needs: [version, ios-upload]
+    if: needs.ios-upload.outputs.uploaded == 'true'
     uses: ./.github/workflows/testflight-distribute.yml
     permissions:
       contents: read
@@ -835,7 +913,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
-      uploaded: ${{ steps.play.outcome == 'success' }}
+      # The bundle signed with the upload key, for android-upload; empty for a throwaway key.
+      aab_artifact: ${{ steps.aab.outcome == 'success' && needs.version.outputs.android_sign == 'true' && format('companion-android-aab-upload-key-{0}-attempt-{1}', needs.version.outputs.code, github.run_attempt) || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -956,34 +1035,13 @@ jobs:
           grep 'PAGE_ALIGNMENT_16K' <<<"$config"
 
       - name: Upload .aab artifact
+        id: aab
         uses: actions/upload-artifact@v7
         with:
           retention-days: 7
           name: companion-android-aab-${{ needs.version.outputs.android_sign == 'true' && 'upload-key' || 'THROWAWAY-SIGNED' }}-${{ needs.version.outputs.code }}-attempt-${{ github.run_attempt }}
           path: frontend/apps/android/android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
-
-      # scripts/release/play-notes/<version>.txt, as the file name the upload action reads.
-      - name: Write the Play release notes
-        if: needs.version.outputs.android_upload == 'true'
-        env:
-          NAME: ${{ needs.version.outputs.name }}
-        run: node scripts/release/play-notes.mjs "$NAME" "$RUNNER_TEMP/play-notes"
-
-      # The internal track only; production is promoted by hand in the Play Console. The action
-      # commits the edit with Play's default changesInReviewBehavior (it has no input for it), so
-      # this upload cancels a change that is in review.
-      - name: Upload to Play (internal track)
-        id: play
-        if: needs.version.outputs.android_upload == 'true'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
-        with:
-          serviceAccountJsonPlainText: ${{ needs.version.outputs.android_upload == 'true' && secrets.PLAY_SERVICE_ACCOUNT_JSON || '' }}
-          packageName: com.ci.memory
-          releaseFiles: frontend/apps/android/android/app/build/outputs/bundle/release/app-release.aab
-          track: internal
-          status: completed
-          whatsNewDirectory: ${{ runner.temp }}/play-notes
 
       - name: Summarize
         if: always()
@@ -993,7 +1051,6 @@ jobs:
           PLAN: ${{ needs.version.outputs.android_note }}
           SIGNED: ${{ needs.version.outputs.android_sign }}
           BUNDLE: ${{ steps.bundle.outcome }}
-          PLAY: ${{ steps.play.outcome }}
         run: |
           signer='a throwaway key, not for Play'
           if [[ "$SIGNED" == "true" ]]; then signer='the upload key'; fi
@@ -1001,9 +1058,69 @@ jobs:
             echo "### Android $NAME (build $CODE)"
             echo "Planned: $PLAN."
             echo "- Bundle, signed with $signer: ${BUNDLE:-not run}"
-            echo "- Play internal track upload: ${PLAY:-not run}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up keystores
         if: always()
         run: rm -f "$RUNNER_TEMP/upload.jks" "$RUNNER_TEMP/throwaway.p12"
+
+  # A job of its own, for the reason given on ios-upload. It sends the bundle the android job
+  # checked and stored, by its exact name, and never sees the upload keystore.
+  android-upload:
+    name: Android upload
+    needs: [version, android, server-images]
+    if: needs.version.outputs.android_upload == 'true' && needs.android.outputs.aab_artifact != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      uploaded: ${{ steps.play.outcome == 'success' }}
+    steps:
+      - name: Checkout the release scripts
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download the signed bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.android.outputs.aab_artifact }}
+          path: ${{ runner.temp }}/bundle
+
+      # scripts/release/play-notes/<version>.txt, as the file name the upload action reads.
+      - name: Write the Play release notes
+        env:
+          NAME: ${{ needs.version.outputs.name }}
+        run: node scripts/release/play-notes.mjs "$NAME" "$RUNNER_TEMP/play-notes"
+
+      # The internal track only; production is promoted by hand in the Play Console. The action
+      # commits the edit with Play's default changesInReviewBehavior (it has no input for it), so
+      # this upload cancels a change that is in review.
+      - name: Upload to Play (internal track)
+        id: play
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ needs.version.outputs.android_upload == 'true' && secrets.PLAY_SERVICE_ACCOUNT_JSON || '' }}
+          packageName: com.ci.memory
+          releaseFiles: ${{ runner.temp }}/bundle/app-release.aab
+          track: internal
+          status: completed
+          whatsNewDirectory: ${{ runner.temp }}/play-notes
+
+      - name: Summarize
+        if: always()
+        env:
+          NAME: ${{ needs.version.outputs.name }}
+          CODE: ${{ needs.version.outputs.code }}
+          PLAY: ${{ steps.play.outcome }}
+        run: |
+          {
+            echo "### Android $NAME (build $CODE), upload"
+            echo "- Play internal track upload: ${PLAY:-not run}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1019,7 +1019,7 @@ test('mobile-release.yml checks the .aab after bundleRelease and before it is up
 
   assert.ok(build >= 0, 'no bundleRelease step');
   assert.ok(index > build, 'the check must come after the bundle is built');
-  assert.ok(uploads.length >= 2, 'expected the artifact upload and the Play upload');
+  assert.equal(uploads.length, 1, 'expected the artifact upload');
   assert.ok(
     uploads.every((at) => at > index),
     'every upload and submission must come after the check',
@@ -1039,9 +1039,16 @@ test('mobile-release.yml checks the .aab after bundleRelease and before it is up
 
   // ...and it reads the file those steps send, not some other one.
   assert.match(target, /\/outputs\/bundle\/release\/app-release\.aab$/);
-  for (const step of steps.filter((step) => /upload-google-play/.test(step.uses ?? ''))) {
-    assert.equal(step.with?.releaseFiles, target);
-  }
+  assert.equal(steps[uploads[0]].with?.path, target.replace('app-release.aab', '*.aab'));
+
+  // Play gets that stored bundle, from a job that needs this one to have passed.
+  const { jobs } = parse(readFileSync(join(ROOT, '.github/workflows/mobile-release.yml'), 'utf8'));
+  assert.ok(jobs['android-upload'].needs.includes('android'));
+  const play = jobs['android-upload'].steps.filter((step: Step) =>
+    /upload-google-play/.test(step.uses ?? ''),
+  );
+  assert.equal(play.length, 1);
+  assert.equal(play[0].with.releaseFiles, '${{ runner.temp }}/bundle/app-release.aab');
 
   const artifact = steps.find((step) => /upload-artifact/.test(step.uses ?? ''));
   assert.equal(dirname(artifact?.with?.path ?? ''), dirname(target));

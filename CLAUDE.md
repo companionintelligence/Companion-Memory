@@ -150,7 +150,8 @@ hand-maintained note in that file.
 GitHub Release, starts Memory Desktop (`desktop-release.yml`, as a run of its own so its
 Windows lane gets the `production` Environment's signing secrets) and the phone apps
 (`mobile-release.yml`, only when something they contain changed), then checks every
-platform with `scripts/release/release-check.mjs`. The desktop and phone apps take the
+platform with `scripts/release/release-check.mjs`. The apps build alongside the images and
+publish nothing until this run's images are out (`scripts/release/wait-for-server-images.mjs`). The desktop and phone apps take the
 server's version number (server 2026.11.17 ships Memory Desktop 2026.11.17). Before
 tagging, the gates `publish.yml`'s `GATED_WORKFLOWS` marks required, plus
 `desktop-build.yml`, must be green at that commit. Steps, version rules and what stays

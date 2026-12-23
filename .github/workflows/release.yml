@@ -35,7 +35,12 @@
 #
 # publish.yml and desktop-release.yml look for those test runs at the tagged
 # commit. The `plan` job checks for them first, so a missing one fails in a
-# minute instead of after the images are out.
+# minute.
+#
+# The images, the desktop app and the phone apps all build at the same time. An
+# app's build publishes nothing until this run's images are out: a job in its own
+# workflow waits for them (scripts/release/wait-for-server-images.mjs). If the
+# images fail, no app goes out.
 #
 # Each called lane gets only the secrets it reads, listed by name; the called
 # workflows declare the same names. Memory Desktop is the exception: it runs as
@@ -121,8 +126,8 @@ jobs:
             exit 1
           fi
 
-      # mobile-release.yml refuses any other value too, but only in phones-ios, after the server
-      # images are published. Refused here, a bad value stops a dry run and a release alike.
+      # mobile-release.yml refuses any other value too, but only in phones-ios, while the images
+      # build. Refused here, a bad value stops a dry run and a release alike.
       - name: Check the Xcode version
         env:
           XCODE_VERSION: ${{ inputs.xcode_version || '26.6' }}
@@ -205,7 +210,7 @@ jobs:
           grep '^reason=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2- >> "$GITHUB_STEP_SUMMARY"
 
       # Play shows these notes to testers now and to everyone once the build is promoted. mobile-release.yml
-      # checks them too, but only after the server images are published.
+      # checks them too, but only once the release has started.
       - name: Check the Play release notes
         if: steps.phones.outputs.build == 'true'
         env:
@@ -225,9 +230,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: bash scripts/release/ensure-tag.sh "desktop-v${VERSION}" "${GITHUB_SHA}"
 
-  # phones-ios needs the requested Xcode on its runner, and runs only after the server images
-  # are published. When the phones are to be built, this looks for it there first, in a dry run
-  # and a release alike. Otherwise its one step is skipped, on an Ubuntu runner.
+  # phones-ios needs the requested Xcode on its runner. When the phones are to be built, this
+  # looks for it there before anything else starts, in a dry run and a release alike. Otherwise
+  # its one step is skipped, on an Ubuntu runner.
   xcode:
     name: Xcode for the iOS app
     needs: plan
@@ -249,7 +254,8 @@ jobs:
           fi
           xcodebuild -version
 
-  # Every later job needs this one, so skipping it in a dry run skips the whole release.
+  # The apps' workflows wait for this job by its name and its last job's name
+  # (scripts/release/wait-for-server-images.mjs).
   publish:
     name: Server images
     needs: [plan, xcode]
@@ -314,12 +320,15 @@ jobs:
   # dispatched run reads them as it always has. This job starts that run on
   # the release tag, links it in the summary and waits for it, so the release
   # still fails when the desktop app does.
+  #
+  # It starts with the images. server_images_run tells that run to publish only
+  # once this run's images are out, and to stop if they won't be.
   desktop:
     name: Desktop app
-    needs: [plan, publish]
-    if: inputs.desktop
+    needs: [plan, xcode]
+    if: inputs.desktop && needs.plan.outputs.live == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 300
     permissions:
       actions: write
       contents: read
@@ -337,6 +346,7 @@ jobs:
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run desktop-release.yml --ref "${TAG}" -f dry_run=false \
             -f version_name="${VERSION}" -f server_image_tag="${VERSION}" \
+            -f server_images_run="${GITHUB_RUN_ID}" \
             -f skip_test_gate="${SKIP_TEST_GATE}" -f bypass_reason="${BYPASS_REASON}"
           run_id=""
           for _ in $(seq 1 30); do
@@ -358,14 +368,16 @@ jobs:
   # iOS and Android are two calls of mobile-release.yml, so one store failing
   # doesn't hold the other back: an iOS build reaches TestFlight testers even when
   # the Play upload fails. "Re-run failed jobs" then retries only the failed store.
+  # Both build alongside the images and upload once those are out.
   phones-ios:
     name: Phone app (iOS)
-    needs: [plan, publish]
-    if: needs.plan.outputs.phones == 'true'
+    needs: [plan, xcode]
+    if: needs.plan.outputs.live == 'true' && needs.plan.outputs.phones == 'true'
     uses: ./.github/workflows/mobile-release.yml
     permissions:
       contents: read
       packages: read
+      actions: read
     secrets:
       APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
       APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
@@ -380,16 +392,18 @@ jobs:
       dry_run: false
       version_name: ${{ needs.plan.outputs.app_version }}
       platform: ios
+      server_images_run: ${{ github.run_id }}
       xcode_version: ${{ inputs.xcode_version }}
 
   phones-android:
     name: Phone app (Android)
-    needs: [plan, publish]
-    if: needs.plan.outputs.phones == 'true'
+    needs: [plan, xcode]
+    if: needs.plan.outputs.live == 'true' && needs.plan.outputs.phones == 'true'
     uses: ./.github/workflows/mobile-release.yml
     permissions:
       contents: read
       packages: read
+      actions: read
     secrets:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -400,6 +414,7 @@ jobs:
       dry_run: false
       version_name: ${{ needs.plan.outputs.app_version }}
       platform: android
+      server_images_run: ${{ github.run_id }}
 
   # Only when both calls succeeded, giving the iOS build to the TestFlight testers
   # included: the tag tells the next run the phones are current. After a partial
