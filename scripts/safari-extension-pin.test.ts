@@ -3,7 +3,7 @@
  * frontend/apps/ios/safari-extension.env is the one place that says which version. It used to be
  * written in three places that could drift. These tests hold the file's shape, that nothing else
  * writes a version, that both iOS lanes build the pinned commit of the public repository, with no
- * deploy key, and that the sync script installs it without running install scripts and drops the
+ * deploy key and outside this checkout, and that the sync script installs it without running install scripts and drops the
  * package token before anything else. The workflows' pin-reading step and the script run here
  * under /bin/bash (3.2 on a Mac).
  */
@@ -36,6 +36,7 @@ interface Step {
   uses?: string;
   run?: string;
   with?: Record<string, unknown>;
+  env?: Record<string, unknown>;
 }
 
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
@@ -117,6 +118,30 @@ test('both iOS lanes check out the pinned commit of the public extension, withou
     const reader = steps.findIndex((s) => s.id === 'safari');
     assert.ok(reader >= 0 && reader < index, `${workflow} reads the pin before it checks out`);
     assert.equal(steps[reader]?.run, pinReader(), `${workflow} reads the pin the same way`);
+  }
+});
+
+// Yarn reads the .yarnrc.yml of every folder above it, and the extension pins its own Yarn. Built
+// inside this checkout, it stopped at a setting that only this repository's newer Yarn knows.
+test('both iOS lanes build the extension outside this checkout', () => {
+  for (const { workflow, steps, step, index } of extensionCheckouts()) {
+    assert.equal(
+      steps[index + 1]?.run,
+      `mv ${String(step.with?.path)} "$RUNNER_TEMP/CI-Browser-Extension"`,
+      workflow,
+    );
+    const users = steps.filter((s) => s.env?.CI_BROWSER_EXTENSION_DIR !== undefined);
+    assert.ok(
+      users.some((s) => s.run?.includes('sync-safari-extension.sh')),
+      workflow,
+    );
+    for (const { name, env } of users) {
+      assert.equal(
+        env?.CI_BROWSER_EXTENSION_DIR,
+        '${{ runner.temp }}/CI-Browser-Extension',
+        `${workflow}: ${name}`,
+      );
+    }
   }
 });
 
