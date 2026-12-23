@@ -302,29 +302,12 @@ jobs:
           # so the token is not left in .git/config for install scripts.
           persist-credentials: false
 
-      - name: Free disk space on runner
+      # The rest of the space comes free while the next steps run.
+      - name: Start freeing disk space
         run: |
-          # GitHub-hosted runners ship with ~14 GB free, which is not enough
-          # for `make production` to build every CI service image. Drop the
-          # large pre-installed toolchains we don't need so the build doesn't
-          # run out of space. (Paths that don't exist on the arm image are
-          # covered by the trailing || true.)
-          echo "Disk space before cleanup:"
-          df -h /
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/local/share/powershell \
-            /usr/local/share/chromium \
-            /usr/local/lib/node_modules \
-            "$AGENT_TOOLSDIRECTORY" || true
+          scripts/publish/free-disk.sh start
           sudo apt-get clean
           docker system prune -af --volumes || true
-          echo "Disk space after cleanup:"
-          df -h /
 
       - name: Resolve VERSION from tag
         run: |
@@ -368,6 +351,9 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+
+      - name: Wait for 25 GB of free disk space
+        run: scripts/publish/free-disk.sh wait 25
 
       - name: Build and smoke-test ${{ matrix.arch }} images
         env:
@@ -461,23 +447,12 @@ jobs:
           echo "VERSION=${version}" >> "$GITHUB_ENV"
 
       # `docker load` needs room for every image uncompressed, about three
-      # times the artifact, on a runner that starts with ~14 GB free. Same
-      # cleanup as the build leg.
-      - name: Free disk space on runner
+      # times the artifact, on a runner that starts with ~14 GB free. It comes
+      # free while the artifact downloads.
+      - name: Start freeing disk space
         run: |
-          df -h /
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/local/share/powershell \
-            /usr/local/share/chromium \
-            /usr/local/lib/node_modules \
-            "$AGENT_TOOLSDIRECTORY" || true
+          scripts/publish/free-disk.sh start
           docker system prune -af --volumes || true
-          df -h /
 
       # zstd unpacks the image artifact. The x64 runner image ships both today.
       - name: Install jq and zstd
@@ -495,6 +470,9 @@ jobs:
         with:
           name: images-${{ matrix.arch }}
           path: ${{ runner.temp }}/images
+
+      - name: Wait for 25 GB of free disk space
+        run: scripts/publish/free-disk.sh wait 25
 
       - name: Load ${{ matrix.arch }} images
         run: |

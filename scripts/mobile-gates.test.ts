@@ -44,6 +44,7 @@ interface Step {
 
 interface Job {
   if?: string;
+  outputs?: Record<string, string>;
   needs?: string | string[];
   'runs-on'?: string;
   uses?: string;
@@ -272,7 +273,7 @@ test('a secret reaches a lane only through an expression gated on the plan', () 
   }
 
   const seen = new Set<string>();
-  for (const lane of ['ios', 'android']) {
+  for (const lane of ['ios', 'ios-upload', 'android', 'android-upload']) {
     for (const s of job(MOBILE, lane).steps ?? []) {
       for (const value of Object.values({ ...s.env, ...s.with }).map(String)) {
         const name = value.match(/secrets\.(\w+)/)?.[1];
@@ -302,26 +303,63 @@ test('dry runs are the default, and the declared secrets match what the plan rea
   assert.deepEqual(Object.keys(on.workflow_call?.secrets ?? {}).sort(), [...SECRET_NAMES].sort());
 });
 
-test('uploads happen only on the plan, after the artifact is stored', () => {
-  const upload = step(MOBILE, 'ios', 'Upload to TestFlight');
-  assert.equal(upload.if, "needs.version.outputs.ios_upload == 'true'");
+test('uploads happen only on the plan, in jobs that wait for the server images', () => {
+  const upload = step(MOBILE, 'ios-upload', 'Upload to TestFlight');
   assert.match(upload.run ?? '', /altool --upload-package /);
-  const play = (job(MOBILE, 'android').steps ?? []).filter((s) =>
+  const play = (job(MOBILE, 'android-upload').steps ?? []).filter((s) =>
     s.uses?.startsWith('r0adkll/upload-google-play@'),
   );
   assert.equal(play.length, 1);
-  assert.equal(play[0]?.if, "needs.version.outputs.android_upload == 'true'");
   assert.equal(play[0]?.with?.track, 'internal');
 
-  for (const lane of ['ios', 'android']) {
+  for (const [lane, output] of [
+    ['ios', 'ipa_artifact'],
+    ['android', 'aab_artifact'],
+  ] as const) {
+    const uploading = job(MOBILE, `${lane}-upload`);
+    assert.deepEqual(uploading.needs, ['version', lane, 'server-images']);
+    // No always() or !cancelled(): a failed build or a failed wait skips the upload.
+    assert.equal(
+      uploading.if,
+      `needs.version.outputs.${lane}_upload == 'true' && needs.${lane}.outputs.${output} != ''`,
+    );
+    const download = uploading.steps?.find((s) => s.uses?.startsWith('actions/download-artifact@'));
+    assert.equal(download?.with?.name, `\${{ needs.${lane}.outputs.${output} }}`);
+
     const steps = job(MOBILE, lane).steps ?? [];
     const artifacts = steps.flatMap((s, i) => (s.uses?.startsWith('actions/upload-artifact@') ? [i] : []));
-    const store = steps.findIndex((s) => /secrets\.(APPSTORE|PLAY)_/.test(JSON.stringify(s)));
-    assert.ok(artifacts.length > 0 && artifacts.every((i) => i < store), lane);
+    assert.ok(artifacts.length > 0);
     for (const i of artifacts) {
       assert.match(String(steps[i]?.with?.name), /-attempt-\$\{\{ github\.run_attempt \}\}$/);
     }
+
+    // The build job stores its artifact before App Store Connect validates it, and sends nothing.
+    const store = steps.findIndex((s) => /secrets\.(APPSTORE|PLAY)_/.test(JSON.stringify(s)));
+    assert.ok(store === -1 || artifacts.every((i) => i < store), lane);
+    assert.doesNotMatch(JSON.stringify(steps), /--upload-package|upload-google-play|secrets\.PLAY_/, lane);
   }
+});
+
+test('the uploads get the artifact the build stored, by the name it stored it under', () => {
+  const stored = (lane: string, id: string) =>
+    job(MOBILE, lane).steps?.find((s) => s.id === id)?.with?.name as string;
+  const name = (outputs: Record<string, string> | undefined, key: string) =>
+    /format\('([^']+)', needs\.version\.outputs\.code, github\.run_attempt\)/.exec(outputs?.[key] ?? '')?.[1];
+  const fill = (text: string) =>
+    text
+      .replace(
+        /\$\{\{ needs\.version\.outputs\.android_sign == 'true' && 'upload-key'[^}]*\}\}/,
+        'upload-key',
+      )
+      .replace('${{ needs.version.outputs.code }}', '{0}')
+      .replace('${{ github.run_attempt }}', '{1}');
+  assert.equal(name(job(MOBILE, 'ios').outputs, 'ipa_artifact'), fill(stored('ios', 'ipa')));
+  assert.equal(name(job(MOBILE, 'android').outputs, 'aab_artifact'), fill(stored('android', 'aab')));
+  // A bundle signed with the throwaway key is never named for the store.
+  assert.match(
+    job(MOBILE, 'android').outputs?.aab_artifact ?? '',
+    /&& needs\.version\.outputs\.android_sign == 'true' && format/,
+  );
 });
 
 test('neither iOS job keeps its token in a checkout', () => {
@@ -348,7 +386,7 @@ test('an uploaded iOS build goes to the TestFlight testers once, from mobile-rel
     callers.map(({ name }) => name),
     [MOBILE],
   );
-  assert.equal(callers[0]?.candidate.if, "needs.ios.outputs.uploaded == 'true'");
+  assert.equal(callers[0]?.candidate.if, "needs.ios-upload.outputs.uploaded == 'true'");
   assert.deepEqual(callers[0]?.candidate.with, { build_number: '${{ needs.version.outputs.code }}' });
 });
 
@@ -366,17 +404,32 @@ test('release.yml is a dry run by default and releases only on dry_run=false', (
   assert.match(String(release.jobs.check?.if), /needs\.plan\.outputs\.live == 'true'/);
   const tagStep = release.jobs.plan?.steps?.find((s) => s.name === 'Create the desktop tag');
   assert.match(String(tagStep?.if), /steps\.mode\.outputs\.live == 'true'/);
-  for (const name of ['github-release', 'desktop', 'phones-ios', 'phones-android']) {
-    assert.ok([release.jobs[name]?.needs].flat().includes('publish'), `${name} needs publish`);
+  assert.deepEqual(release.jobs['github-release']?.needs, ['plan', 'publish']);
+  // The apps build alongside the images, so nothing else keeps a dry run from starting them.
+  for (const name of ['desktop', 'phones-ios', 'phones-android']) {
+    assert.deepEqual(release.jobs[name]?.needs, ['plan', 'xcode'], name);
+    assert.match(
+      String(release.jobs[name]?.if),
+      /(^| && )needs\.plan\.outputs\.live == 'true'( && |$)/,
+      name,
+    );
+    assert.doesNotMatch(String(release.jobs[name]?.if), /\|\|/, name);
   }
 
+  // Each is told which run to wait for: this one.
   const desktop = release.jobs.desktop?.steps?.[0]?.run ?? '';
   assert.match(desktop, /gh workflow run desktop-release\.yml .*-f dry_run=false/);
+  assert.match(
+    desktop,
+    /-f server_image_tag="\$\{VERSION\}" \\\n\s+-f server_images_run="\$\{GITHUB_RUN_ID\}"/,
+  );
 
   const declared = Object.keys(workflow(MOBILE).on.workflow_call?.secrets ?? {});
   for (const name of ['phones-ios', 'phones-android']) {
     const phones = release.jobs[name];
     assert.equal(phones?.with?.dry_run, false);
+    assert.equal(phones?.with?.server_images_run, '${{ github.run_id }}');
+    assert.equal(phones?.permissions?.actions, 'read');
     for (const secret of Object.keys(phones?.secrets ?? {})) {
       assert.ok(
         declared.includes(secret),
@@ -673,11 +726,21 @@ test('the summaries report what the steps did', (t) => {
     SIGNED: 'true',
     ARCHIVE: 'success',
     VALIDATE: 'success',
-    UPLOAD: 'failure',
   });
   assert.equal(ios.status, 0, ios.stderr);
-  assert.match(ios.summary, /TestFlight upload: failure/);
-  assert.doesNotMatch(ios.summary, /TestFlight testers/);
+  assert.match(ios.summary, /App Store Connect validation: success/);
+  for (const [outcome, testers] of [
+    ['failure', false],
+    ['success', true],
+  ] as const) {
+    const sent = runStep(dir, step(MOBILE, 'ios-upload', 'Summarize').run ?? '', {
+      NAME: '2026.11.17',
+      CODE: '480000',
+      UPLOAD: outcome,
+    });
+    assert.match(sent.summary, new RegExp(`TestFlight upload: ${outcome}`));
+    assert.equal(/TestFlight testers/.test(sent.summary), testers);
+  }
 
   const android = runStep(dir, step(MOBILE, 'android', 'Summarize').run ?? '', {
     NAME: '1',
@@ -685,10 +748,14 @@ test('the summaries report what the steps did', (t) => {
     PLAN: 'unsigned build',
     SIGNED: 'false',
     BUNDLE: 'success',
-    PLAY: '',
   });
   assert.match(android.summary, /signed with a throwaway key, not for Play: success/);
-  assert.match(android.summary, /Play internal track upload: not run/);
+  const sent = runStep(dir, step(MOBILE, 'android-upload', 'Summarize').run ?? '', {
+    NAME: '1',
+    CODE: '2',
+    PLAY: '',
+  });
+  assert.match(sent.summary, /Play internal track upload: not run/);
 });
 
 test('mobile-build.yml builds iOS with the Xcode it is asked for, and only 26.x or 27.x', (t) => {

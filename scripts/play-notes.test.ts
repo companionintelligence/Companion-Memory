@@ -120,7 +120,7 @@ test('mobile-release.yml checks the notes before it builds and sends them with t
   const check = steps('mobile-release.yml', 'version').find((s) => s.name === 'Check the Play release notes');
   assert.equal(check?.if, "steps.gates.outputs.android_upload == 'true'");
 
-  const android = steps('mobile-release.yml', 'android');
+  const android = steps('mobile-release.yml', 'android-upload');
   const write = android.findIndex((s) => s.name === 'Write the Play release notes');
   const upload = android.findIndex((s) => s.uses?.startsWith('r0adkll/upload-google-play@'));
   assert.ok(write > -1 && write < upload);

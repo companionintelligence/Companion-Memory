@@ -58,6 +58,11 @@
 # `version` job, by frontend/apps/desktop/scripts/sync-compose-resources.cjs;
 # server_image_tag pins them, and release.yml always sets it.
 #
+# release.yml starts this run while those images are still building. It passes its
+# own run id as server_images_run: the platform builds then take the tag as given,
+# and the `server-images` job waits for that run to publish the images and checks
+# the tag. Nothing is published before that job has passed.
+#
 # ── Required secrets ────────────────────────────────────────────────────
 # macOS (Developer ID signing + notarization — names match what CI-Hub's own
 # desktop-release.yml already uses, for consistency across the org):
@@ -192,6 +197,10 @@ on:
       # (date-shaped release tags like 2026.9.5, or latest).
       server_image_tag:
         description: 'Optional: pin the bundled CI-Server image tag (e.g. 2026.9.5). Leave blank to let sync-compose-resources.cjs resolve a verified, fully-published release.'
+        type: string
+        required: false
+      server_images_run:
+        description: 'Set by release.yml: the id of the release run that is building the server images. Nothing is published before that run has published them. Needs server_image_tag.'
         type: string
         required: false
       # Which update feed this release goes on. Its builds read the same one
@@ -496,11 +505,15 @@ jobs:
       # place: the script treats it as a pin that always wins, and here —
       # docker present — still verifies it against GHCR, so a typo'd pin fails
       # in this one-minute job instead of shipping.
+      #
+      # With server_images_run the images don't exist yet. The script then takes
+      # the pin unchecked, and the `server-images` job checks it later.
       - name: Resolve the CI-Server image tag
         id: image
         working-directory: frontend/apps/desktop
         env:
           CI_SERVER_IMAGE_TAG: ${{ inputs.server_image_tag }}
+          CI_SERVER_IMAGES_PENDING: ${{ inputs.server_images_run != '' && '1' || '' }}
         run: |
           set -euo pipefail
           node scripts/sync-compose-resources.cjs
@@ -678,6 +691,7 @@ jobs:
           node scripts/sync-compose-resources.cjs
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+          CI_SERVER_IMAGES_PENDING: ${{ inputs.server_images_run != '' && '1' || '' }}
 
       - name: Bump version
         working-directory: frontend/apps/desktop/src-tauri
@@ -885,6 +899,7 @@ jobs:
           node scripts/sync-compose-resources.cjs
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+          CI_SERVER_IMAGES_PENDING: ${{ inputs.server_images_run != '' && '1' || '' }}
 
       # Same bump as the macOS job, and it must exist in every platform job:
       # tauri.conf.json/Cargo.toml are checked in at 0.1.0, so without this the
@@ -1102,6 +1117,7 @@ jobs:
           node scripts/sync-compose-resources.cjs
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+          CI_SERVER_IMAGES_PENDING: ${{ inputs.server_images_run != '' && '1' || '' }}
 
       # Same bump as the macOS job. This lane matters most: every release carries
       # these packages, even one that leaves out macOS or Windows for want of
@@ -1183,9 +1199,53 @@ jobs:
             frontend/apps/desktop/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/rpm/*.rpm
           if-no-files-found: error
 
+  # ── The server images the installers pull ─────────────────────────────
+  # An installer whose images don't exist fails at its first launch, so nothing is
+  # published before this job. With server_images_run it first waits for that run
+  # to publish them. Then, as in every run, it checks the tag against GHCR.
+  server-images:
+    name: Wait for the server images
+    needs: [verify-desktop-build-passed, version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Wait for the release run to publish them
+        if: inputs.server_images_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SERVER_IMAGES_RUN: ${{ inputs.server_images_run }}
+        run: node scripts/release/wait-for-server-images.mjs "${SERVER_IMAGES_RUN}"
+
+      - name: Check that every image exists at this tag
+        working-directory: frontend/apps/desktop
+        env:
+          CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CI_SERVER_IMAGE_TAG}" ]; then
+            echo "::error::The version job produced no server_image_tag."
+            exit 1
+          fi
+          node scripts/sync-compose-resources.cjs
+
   release:
     name: Publish GitHub Release
-    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux]
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, server-images]
     # The old gate was `always() && needs.linux.result == 'success'` alone,
     # which published a release even when macOS or Windows genuinely FAILED
     # (compile error, signing failure, notarization rejection). Nothing else
@@ -1211,6 +1271,9 @@ jobs:
     # documented skip_test_gate bypass exited 0 after printing its warning.) So
     # is `live`: only a run dispatched with dry_run=false publishes.
     #
+    # `server-images` for the same reason as `signing`: the installers pull those
+    # images at first launch.
+    #
     # Production feed only. A dev run's installers follow dl-dev and trust only
     # the dev key, so they never go on the public desktop-v<version> Release
     # (see the update_feed input).
@@ -1218,6 +1281,7 @@ jobs:
       !cancelled()
       && needs.verify-desktop-build-passed.result == 'success'
       && needs.verify-desktop-build-passed.outputs.live == 'true'
+      && needs.server-images.result == 'success'
       && needs.signing.result == 'success'
       && needs.linux.result == 'success'
       && (needs.macos.result != 'failure' || needs.signing.outputs.macos != 'true')
@@ -1387,10 +1451,11 @@ jobs:
     name: Build and sign the update manifest
     # Production: once the GitHub Release is out. Dev: there is none (see the
     # release job), so after the same build gate the release job applies.
-    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, release]
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, server-images, release]
     if: >-
       !cancelled()
       && needs.verify-desktop-build-passed.outputs.live == 'true'
+      && needs.server-images.result == 'success'
       && (
         needs.release.result == 'success'
         || (

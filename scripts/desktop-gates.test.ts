@@ -227,9 +227,34 @@ test('a Release and the update feed need dry_run=false, and a signed platform mu
       /\(needs\.macos\.result != 'failure' \|\| needs\.signing\.outputs\.macos != 'true'\)/,
     );
     assert.match(condition, /needs\.windows-sign\.result != 'failure'/);
+    // Under !cancelled() a failed job doesn't stop this one by itself.
+    assert.match(condition, / && needs\.server-images\.result == 'success' && /, name);
   }
 
   assert.match(String(job('update-feed').if), /needs\.update-manifest\.result == 'success'/);
+});
+
+test('the builds take a pin whose images are still building, and server-images checks it', () => {
+  const syncs = allSteps().filter((s) => s.run?.includes('sync-compose-resources.cjs'));
+  const pending = "${{ inputs.server_images_run != '' && '1' || '' }}";
+  assert.deepEqual(
+    syncs.map((s) => [s.job, s.env?.CI_SERVER_IMAGES_PENDING]),
+    [
+      ['version', pending],
+      ['macos', pending],
+      ['windows', pending],
+      ['linux', pending],
+      // These run once the images exist.
+      ['server-images', undefined],
+      ['update-manifest', undefined],
+    ],
+  );
+
+  const steps = job('server-images').steps ?? [];
+  const wait = steps.findIndex((s) => s.run?.includes('wait-for-server-images.mjs'));
+  assert.equal(steps[wait]?.if, "inputs.server_images_run != ''");
+  assert.ok(wait >= 0 && wait < steps.findIndex((s) => s.run?.includes('sync-compose-resources.cjs')));
+  assert.equal(job('server-images').permissions?.actions, 'read');
 });
 
 test('a cancelled run runs neither the release job nor update-manifest', () => {

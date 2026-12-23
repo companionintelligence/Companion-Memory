@@ -40,6 +40,12 @@
 //                                available: a pin to a tag that was never
 //                                published is a hard failure here rather
 //                                than a silent pull failure at first launch.
+//   CI_SERVER_IMAGES_PENDING     Set to 1 by desktop-release.yml's builds when a
+//                                release run is still building the pinned images:
+//                                the pin is taken unchecked. That workflow's
+//                                server-images job runs this script again without
+//                                it, once they exist and before anything is
+//                                published. Refused without a pin.
 //   REQUIRE_PUBLISHED_IMAGE_TAG  Set to 1 to make the dev-<sha> last resort —
 //                                the one outcome that is KNOWN never to have
 //                                been published — a hard failure instead of a
@@ -246,6 +252,21 @@ function degrade(message, io = defaultIo) {
 }
 
 function resolveImageTag(io = defaultIo) {
+  if (io.env.CI_SERVER_IMAGES_PENDING === '1') {
+    if (!io.env.CI_SERVER_IMAGE_TAG) {
+      io.fail(
+        '  ✗ CI_SERVER_IMAGES_PENDING=1 needs CI_SERVER_IMAGE_TAG: only an explicit tag can name ' +
+          'images that do not exist yet.',
+      );
+    }
+
+    console.warn(
+      `  ⚠ The ${io.env.CI_SERVER_IMAGE_TAG} images are still being built, so this tag is taken ` +
+        'unchecked. Check it before publishing this build.',
+    );
+    return io.env.CI_SERVER_IMAGE_TAG;
+  }
+
   // An explicit override always wins (advanced/CI use — e.g. pinning to a
   // specific prior release without checking it out; README.md documents it as
   // the escape hatch for developing off a non-release commit).

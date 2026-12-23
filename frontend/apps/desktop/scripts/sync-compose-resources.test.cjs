@@ -279,6 +279,28 @@ test('an explicit pin is baked in unverified when the overlay is unreadable', ()
   assert.match(out.warn.join('\n'), /UNVERIFIED/);
 });
 
+test('a pin whose images are still being built is taken unchecked, with a warning', () => {
+  const io = makeIo({
+    env: { CI_SERVER_IMAGE_TAG: '2026.9.5', CI_SERVER_IMAGES_PENDING: '1', CI: 'true' },
+    published: [],
+  });
+  const out = run(io);
+  assert.equal(out.tag, '2026.9.5');
+  assert.equal(out.failure, undefined);
+  assert.match(out.warn.join('\n'), /unchecked/);
+});
+
+test('images still being built need an explicit pin', () => {
+  const io = makeIo({
+    env: { CI_SERVER_IMAGES_PENDING: '1' },
+    exactTag: 'v2026.9.5',
+    published: allPublished('2026.9.5'),
+  });
+  const out = run(io);
+  assert.equal(out.tag, undefined);
+  assert.match(out.failure.message, /needs CI_SERVER_IMAGE_TAG/);
+});
+
 // --- the ancestor walk -------------------------------------------------
 
 test('the ancestor walk skips a partially-published release and takes the next one', () => {
