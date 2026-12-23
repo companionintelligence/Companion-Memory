@@ -25,9 +25,9 @@
 # An upload to Play needs its release notes: scripts/release/play-notes/<version>.txt, 500
 # characters at most. Without that file the run stops before it builds. A dry run needs none.
 #
-# Testers: release.yml adds the uploaded build to the TestFlight groups. After a direct run,
-# dispatch testflight-distribute.yml with the build number. App Store review and Play's
-# production track stay manual, in the stores' consoles.
+# Testers: a run that uploads an iOS build then gives it to the TestFlight testers
+# (testflight-distribute.yml), whether release.yml called it or it was dispatched. App Store
+# review and Play's production track stay manual, in the stores' consoles.
 #
 # An Android dry run no longer commits a draft release to Play. Any commit spends the version
 # code, and by default a commit cancels a change that is in review (edits.commit,
@@ -798,8 +798,7 @@ jobs:
             echo "- App Store Connect validation: ${VALIDATE:-not run}"
             echo "- TestFlight upload: ${UPLOAD:-not run}"
             if [[ "$UPLOAD" == "success" ]]; then
-              echo "release.yml adds TestFlight testers. After a direct run:"
-              echo "\`gh workflow run testflight-distribute.yml -f build_number=$CODE\`"
+              echo "- TestFlight testers: the next job, once App Store Connect has processed the build"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -811,6 +810,23 @@ jobs:
           rm -f "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/signing.xcconfig" "$RUNNER_TEMP/ExportOptions.plist"
           rm -f "$HOME/Library/MobileDevice/Provisioning Profiles"/companion*.mobileprovision \
             "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/companion*.mobileprovision
+
+  # Here and not in release.yml, so a direct run reaches the testers too and a build is never
+  # given out twice. A job of its own, off the macOS runner: it mostly waits for App Store Connect.
+  # If it fails, "Re-run failed jobs" repeats only this, not the upload.
+  testflight:
+    name: TestFlight testers
+    needs: [version, ios]
+    if: needs.ios.outputs.uploaded == 'true'
+    uses: ./.github/workflows/testflight-distribute.yml
+    permissions:
+      contents: read
+    secrets:
+      APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+      APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+      APPSTORE_PRIVATE_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
+    with:
+      build_number: ${{ needs.version.outputs.code }}
 
   android:
     name: Android
