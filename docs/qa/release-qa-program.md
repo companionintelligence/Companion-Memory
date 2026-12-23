@@ -180,7 +180,6 @@ yarn playwright install chromium
 yarn e2e --grep-invert @llm
 ```
 
-- **Run Playwright through the `e2e*` scripts, not `yarn playwright test` directly.** Playwright 1.63's synchronous module hook passes `conditions` to `require()`, which Yarn PnP rejects (`Some options passed to require() aren't supported by PnP yet (conditions)`), so the config never loads. The root `e2e`, `e2e:desktop`, `e2e:ui` and `e2e:headed` scripts set `PLAYWRIGHT_FORCE_ASYNC_LOADER=1`, which switches Playwright to its async loader. Anything that calls `playwright test` some other way needs that variable too. See "Playwright under Yarn PnP" in [`docs/CI.md`](../CI.md).
 - **The seed does not need `hbpe-service`** (measured 2026-10-27: exit 0 and 239 rows in `ci.events` with the sidecar stopped), which settles the question in the `hbpe-service` bullet below in favour of `e2e.yml`. Starting it anyway is harmless.
 
 - **`object-store` (Minio, :9000)** — the API exits at boot without it (`ECONNREFUSED`), so Playwright's `webServer` never comes up. **Non-negotiable**, and no longer a difference from CI: `e2e.yml` was fixed on 2026-09-06 to start it and to fail the job outright if `http://localhost:9000/minio/health/live` never answers. This used to read "`e2e.yml` currently starts two [services], which is why it cannot pass"; it starts three.
