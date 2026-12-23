@@ -143,23 +143,75 @@ describe('inspectSchemaIntegrity', () => {
 describe('describeSchemaIntegrity', () => {
   const migrationsDir = resolveMigrationsDir();
 
-  it('names both directions of drift and how to recover', async () => {
-    const onDisk = migrationVersionsOnDisk(migrationsDir);
-    const message = describeSchemaIntegrity(
-      await inspectSchemaIntegrity({
-        // A synthetic version that can never exist on disk. Do NOT use a
-        // plausible-looking timestamp here: this test previously hardcoded
-        // 20260820004455, and the day a real migration was created with that
-        // exact stamp the "ahead of the code" case silently stopped being
-        // ahead of anything and the assertion got null.
-        probe: probeFor(null, [...onDisk, '29991231235959']),
-        migrationsDir,
-      }),
-    );
+  // A synthetic version that can never exist on disk. Do NOT use a
+  // plausible-looking timestamp here: this test previously hardcoded
+  // 20260820004455, and the day a real migration was created with that exact
+  // stamp the "ahead of the code" case silently stopped being ahead of anything
+  // and the assertion got null.
+  const ahead = (onDisk: string[]) => [...onDisk, '29991231235959'];
+  // Ahead and behind at once, as between two branches that each added one.
+  const diverged = (onDisk: string[]) => ahead(onDisk.slice(0, -1));
+  const behind = (onDisk: string[]) => onDisk.slice(0, -1);
 
-    expect(message).toContain('AHEAD of the code');
-    expect(message).toContain('29991231235959');
+  const dataIsIntact =
+    'This build cannot use a database migrated by a newer release. Your data is intact: start that release or a newer one, and do not reset the app or delete the database or its volume.';
+
+  async function describeDrift(applied: (onDisk: string[]) => string[]): Promise<string> {
+    const probe = probeFor(null, applied(migrationVersionsOnDisk(migrationsDir)));
+
+    return describeSchemaIntegrity(await inspectSchemaIntegrity({ probe, migrationsDir })) ?? '';
+  }
+
+  // The line Companion Hub shows for a crashed app: its `reasonFromLogs`
+  // (managed-app-containers.ts) picks the last one that reads like a failure and
+  // cuts it at 200 characters.
+  function hubReason(log: string): string | undefined {
+    const failure =
+      /\b(error|errno|fatal|panic|exception|traceback|denied|not found|no such|failed|cannot|unable|refused|invalid)\b/i;
+
+    return log
+      .split('\n')
+      .map((line) => line.trim())
+      .findLast((line) => failure.test(line));
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  describe.each(['production', 'development'])('with NODE_ENV=%s', (nodeEnv) => {
+    beforeEach(() => {
+      jest.replaceProperty(process.env, 'NODE_ENV', nodeEnv);
+    });
+
+    it.each([
+      ['ahead', ahead],
+      ['ahead and behind', diverged],
+    ])('never advises removing a database that is %s', async (_, applied) => {
+      const message = await describeDrift(applied);
+
+      expect(message).toContain('AHEAD of the code');
+      expect(message).toContain('29991231235959');
+      expect(message).not.toMatch(/down -v|dbdestroy|dbclear|make reset|volume rm|recreate/i);
+      expect(hubReason(message)).toBe(dataIsIntact);
+      expect(dataIsIntact.length).toBeLessThanOrEqual(200);
+    });
+  });
+
+  it('offers to skip the check on an ahead database only outside a release build', async () => {
+    jest.replaceProperty(process.env, 'NODE_ENV', 'development');
+    expect(await describeDrift(ahead)).toContain('CI_SKIP_SCHEMA_CHECK');
+
+    jest.replaceProperty(process.env, 'NODE_ENV', 'production');
+    expect(await describeDrift(ahead)).not.toContain('CI_SKIP_SCHEMA_CHECK');
+  });
+
+  it('still says how to migrate a database that is only behind', async () => {
+    jest.replaceProperty(process.env, 'NODE_ENV', 'production');
+    const message = await describeDrift(behind);
+
     expect(message).toContain('make migrate');
     expect(message).toContain('CI_SKIP_SCHEMA_CHECK');
+    expect(message).not.toContain(dataIsIntact);
   });
 });

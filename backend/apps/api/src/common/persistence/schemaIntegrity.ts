@@ -208,17 +208,25 @@ export function describeSchemaIntegrity(report: SchemaIntegrityReport): string |
   }
 
   // Recovery differs by direction: a behind database is one `make migrate`
-  // away, an ahead one cannot be migrated back at all and has to be recreated.
+  // away, an ahead one cannot be migrated back at all. Its data is fine, so the
+  // advice is to run a build that has these migrations, never to remove anything.
+  //
+  // This sentence has to be what an installed appliance shows. Companion Hub
+  // quotes the last log line that reads like a failure ("cannot" does), cut at
+  // 200 characters (`reasonFromLogs`): keep it on one line, under that length,
+  // with no such line after it.
   if (drift.unknown.length > 0) {
     lines.push(
-      "  A database that is ahead cannot be migrated back — recreate this stack's volume:",
-      '    make dbdestroy && make migrate      # or, to drop the volume outright:',
-      '    docker compose -f docker-compose.yml -f docker-compose.local.yml --profile local down -v',
+      '  This build cannot use a database migrated by a newer release. Your data is intact: start that release or a newer one, and do not reset the app or delete the database or its volume.',
       '',
     );
   }
 
-  lines.push(`  Set ${SKIP_ENV_VAR}=1 to boot anyway.`);
+  // Running an older build on a newer schema is a developer's call, so a release
+  // build (NODE_ENV=production) does not offer it for an ahead database.
+  if (drift.unknown.length === 0 || process.env.NODE_ENV !== 'production') {
+    lines.push(`  Set ${SKIP_ENV_VAR}=1 to boot anyway.`);
+  }
 
   return lines.join('\n');
 }
