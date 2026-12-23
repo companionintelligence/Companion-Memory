@@ -234,20 +234,16 @@ existence of a threshold.
 
 ## 5. CI integration
 
-Where things stand: `.github/workflows/ci.yml` has a **Run backend tests** job
-(`yarn workspace @ci/be-api test`, no `--coverage`) and a **Run frontend tests** job
-(`yarn workspace @ci/fe-web test --coverage`, uploading an `fe-coverage` artifact),
-alongside type-check, lint and a Python job (`ruff`, `mypy`, `uv sync --locked`).
+Where things stand: `.github/workflows/ci.yml` runs the backend suite as eight jobs, each with
+its own Postgres, and the frontend suite as four. Jest checks a floor at the end of each run, and
+no job runs the whole suite, so the eight save their planning coverage and **Check backend
+coverage floor** adds it up and applies the floors in `jest.config.mjs`
+(`backend/apps/api/bin/check-coverage-floor.js`). A new floor outside `src/domains/planning/` also
+needs its path in the backend job's `--collectCoverageFrom`; without it that job fails with "no
+coverage was collected". The four frontend parts are merged into one `fe-coverage` artifact, which
+has no floor.
 
-Two gaps remain, and they compound:
-
-1. The backend job does not pass `--coverage`, so the ratchet in §4 is never evaluated in CI.
-2. The workflow is `workflow_dispatch`-only, so nothing evaluates it on a pull request either.
-
-`CI-Local-CICD` (or a restored `pull_request` trigger) should run the backend suite with
-`--coverage --ci` and fail the build on coverage regression. This is the only enforcement
-that makes the ratchet stick; until then the thresholds bind only for whoever runs the
-suite locally.
+The workflow is `workflow_dispatch`-only, so nothing checks this on a pull request.
 
 The Marketplace install E2E (planning.md G3) lives separately — Playwright + Docker, run against a Hub + Marketplace + fixture-app stack. That is **not** in this Jest config; it lives in `tests/` at the repo root.
 

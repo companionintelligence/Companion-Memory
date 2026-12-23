@@ -52,6 +52,9 @@ export default {
   // database, since TaskService.tenancy.integration.test.ts and the other
   // DB-backed planning suites skip unless a database is configured
   // (PLANNING_TEST_DATABASE_URL or the DATABASE_URL fallback).
+  //
+  // ci.yml splits the suite over several jobs, so there bin/check-coverage-floor.js
+  // applies these to all of the jobs' coverage added together.
   coverageThreshold: {
     './src/domains/planning/': {
       statements: 88,

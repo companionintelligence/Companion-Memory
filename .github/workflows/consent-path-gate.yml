@@ -46,10 +46,10 @@ name: Consent path gate
 # ── Δ 2026-09-10 — ci.yml now has a database; the section above no longer
 #    describes ci.yml's current state, but the conclusion still holds ───────
 #
-# `ci.yml`'s `test` job ("Run backend tests") gained a pinned Postgres service
+# `ci.yml`'s `test` jobs ("Run backend tests") gained a pinned Postgres service
 # and the same ASKS_/PEERS_/SEARCH_NEXT_TEST_DATABASE_URL vars this workflow
 # sets (verified 2026-09-10 by grep against the live file). It runs
-# `yarn workspace @ci/be-api test --coverage` — the full suite, a strict
+# `yarn workspace @ci/be-api test`, split eight ways — the full suite, a strict
 # superset of the consent-critical suites this workflow scopes to. So a
 # DISPATCHED ci.yml run no longer silently skips these tests the way the
 # measurement above (at fe5075a79) showed.

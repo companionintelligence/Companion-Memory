@@ -257,6 +257,7 @@ section below the second `---`; this is what a trigger alone doesn't tell you):
 | Workflow | Note |
 |---|---|
 | `codeql.yml` | Added in [#2261](https://github.com/companionintelligence/CI-Server/pull/2261) as push/PR/cron; that failed every run while the repo was private, because it had no GitHub Code Security (`SARIF` upload 403). Dispatch with `gh workflow run codeql.yml --ref <branch>`. Restore PR/push only after Code Security is enabled. |
+| `ci.yml` | The backend suite runs as eight jobs and the frontend suite as four, because one machine takes over an hour. The planning coverage floor is checked on the eight added together. `Check the phone apps install` runs the installs `mobile-release.yml` starts with, so an out-of-date phone lockfile fails here and not halfway through a release. |
 | `benchmark-unit.yml` | Runs `pytest`, then a pinned `ruff==0.16.1` `check` + `format --check` — the pin matches what the root `uv.lock` resolves, so this lane and `ci.yml`'s `python` lane agree on what a violation is. |
 | `mobile-release.yml` | TestFlight / Play internal lane. `dry_run` defaults `true` (see the dispatch command above): the run builds, stores the artifacts and uploads nothing. `sign=true` also signs, and validates the iOS build with App Store Connect; `dry_run=false` signs and uploads. Without signing secrets it builds an `UNSIGNED` iOS `.xcarchive` and a `THROWAWAY-SIGNED` `.aab`. `xcode_version` picks the Xcode (default 26.6; 27.x runs on the `xcode-27` label); from April 2027 App Store Connect takes only iOS 27 SDK builds. The Android lane checks the built `.aab` with `scripts/check-android-16kb.mjs` (Play's 16 KB page-size rule: ELF `p_align` of at least `0x4000` and RELRO placement in every `arm64-v8a` / `x86_64` library) and checks that its bundle config asks for 16 KB zip alignment, straight after `bundleRelease`, so a failure stops the lane before the artifact upload and before Play sees a version code. Locally: `node scripts/check-android-16kb.mjs <file.aab>`. A direct run doesn't give testers the iOS build: dispatch `testflight-distribute.yml` with its build number (`release.yml` does that itself). Production on Play and App Store review stay manual. |
 | `testflight-distribute.yml` | `mobile-release.yml` calls it after every iOS upload. To retry or resend by hand, dispatch it with an uploaded iOS build number. It waits for App Store Connect to process the build, then adds it to the existing internal TestFlight groups; external groups are left untouched. |
@@ -532,11 +533,8 @@ does. Separately, the reachability probe now tries three times, a fraction of a
 second apart, before believing "nothing is listening": one dropped handshake on a
 loaded machine used to skip a whole suite silently.
 
-`ci.yml`'s backend job does **not** set it yet, deliberately: its
-scratch-database suites (`git grep -l 'scratchDatabaseAvailability()' -- '*.spec.ts'`)
-need `DATABASE_ADMIN_PASSWORD`, which that job leaves
-unset as a cost decision (see the comment in the workflow), and under
-`CI_REQUIRE_DB=1` they would fail rather than skip. Decide that first. Other
+`ci.yml`'s backend jobs set it too, with the admin password the
+scratch-database suites need. Other
 gaps in this area: `consent-path-gate.yml` still carries its own copy of the
 role/extension bootstrap, and none of the workflows runs the no-skip check.
 
