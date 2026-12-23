@@ -312,19 +312,12 @@ test('uploads happen only on the plan, in jobs that wait for the server images',
   assert.equal(play.length, 1);
   assert.equal(play[0]?.with?.track, 'internal');
 
-  for (const [lane, output] of [
-    ['ios', 'ipa_artifact'],
-    ['android', 'aab_artifact'],
-  ] as const) {
+  for (const lane of ['ios', 'android'] as const) {
     const uploading = job(MOBILE, `${lane}-upload`);
     assert.deepEqual(uploading.needs, ['version', lane, 'server-images']);
-    // No always() or !cancelled(): a failed build or a failed wait skips the upload.
-    assert.equal(
-      uploading.if,
-      `needs.version.outputs.${lane}_upload == 'true' && needs.${lane}.outputs.${output} != ''`,
-    );
-    const download = uploading.steps?.find((s) => s.uses?.startsWith('actions/download-artifact@'));
-    assert.equal(download?.with?.name, `\${{ needs.${lane}.outputs.${output} }}`);
+    // No always() or !cancelled(): a failed build or a failed wait skips the upload. No other
+    // condition either: a run that should upload and has no build must fail, not skip.
+    assert.equal(uploading.if, `needs.version.outputs.${lane}_upload == 'true'`);
 
     const steps = job(MOBILE, lane).steps ?? [];
     const artifacts = steps.flatMap((s, i) => (s.uses?.startsWith('actions/upload-artifact@') ? [i] : []));
@@ -341,24 +334,36 @@ test('uploads happen only on the plan, in jobs that wait for the server images',
 });
 
 test('the uploads get the artifact the build stored, by the name it stored it under', () => {
-  const stored = (lane: string, id: string) =>
-    job(MOBILE, lane).steps?.find((s) => s.id === id)?.with?.name as string;
-  const name = (outputs: Record<string, string> | undefined, key: string) =>
-    /format\('([^']+)', needs\.version\.outputs\.code, github\.run_attempt\)/.exec(outputs?.[key] ?? '')?.[1];
-  const fill = (text: string) =>
-    text
-      .replace(
-        /\$\{\{ needs\.version\.outputs\.android_sign == 'true' && 'upload-key'[^}]*\}\}/,
-        'upload-key',
-      )
-      .replace('${{ needs.version.outputs.code }}', '{0}')
-      .replace('${{ github.run_attempt }}', '{1}');
-  assert.equal(name(job(MOBILE, 'ios').outputs, 'ipa_artifact'), fill(stored('ios', 'ipa')));
-  assert.equal(name(job(MOBILE, 'android').outputs, 'aab_artifact'), fill(stored('android', 'aab')));
-  // A bundle signed with the throwaway key is never named for the store.
-  assert.match(
-    job(MOBILE, 'android').outputs?.aab_artifact ?? '',
-    /&& needs\.version\.outputs\.android_sign == 'true' && format/,
+  for (const [lane, id] of [
+    ['ios', 'ipa'],
+    ['android', 'aab'],
+  ] as const) {
+    const stored = String(job(MOBILE, lane).steps?.find((s) => s.id === id)?.with?.name);
+    const download = job(MOBILE, `${lane}-upload`).steps?.find((s) =>
+      s.uses?.startsWith('actions/download-artifact@'),
+    );
+    // A bundle signed with the throwaway key has another name, so it can't reach the store.
+    assert.equal(
+      download?.with?.name,
+      stored
+        .replace(
+          /\$\{\{ needs\.version\.outputs\.android_sign == 'true' && 'upload-key' \|\| 'THROWAWAY-SIGNED' \}\}/,
+          'upload-key',
+        )
+        .replace('${{ github.run_attempt }}', `\${{ needs.${lane}.outputs.${id}_attempt }}`),
+    );
+    // GitHub empties an output that contains a secret's value, and the key alias is "upload". So
+    // the build passes on only a number.
+    assert.deepEqual(job(MOBILE, lane).outputs, {
+      [`${id}_attempt`]: `\${{ steps.${id}.outcome == 'success' && github.run_attempt || '' }}`,
+    });
+  }
+});
+
+test('the phones count as released only when both apps were uploaded', () => {
+  assert.equal(
+    workflow('release.yml').jobs['phone-tag']?.if,
+    "needs.phones-ios.outputs.ios_ran == 'true' && needs.phones-android.outputs.android_ran == 'true'",
   );
 });
 

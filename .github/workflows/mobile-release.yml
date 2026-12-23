@@ -412,8 +412,8 @@ jobs:
     runs-on: ${{ needs.version.outputs.ios_runner }}
     timeout-minutes: 60
     outputs:
-      # The signed .ipa, for ios-upload; empty when the build is unsigned.
-      ipa_artifact: ${{ steps.ipa.outcome == 'success' && format('companion-ios-ipa-{0}-attempt-{1}', needs.version.outputs.code, github.run_attempt) || '' }}
+      # Which attempt stored the signed .ipa, for ios-upload. Not the artifact's name: see android.
+      ipa_attempt: ${{ steps.ipa.outcome == 'success' && github.run_attempt || '' }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ needs.version.outputs.xcode_version }}.app/Contents/Developer
       NAME: ${{ needs.version.outputs.name }}
@@ -841,7 +841,8 @@ jobs:
   ios-upload:
     name: iOS upload
     needs: [version, ios, server-images]
-    if: needs.version.outputs.ios_upload == 'true' && needs.ios.outputs.ipa_artifact != ''
+    # Nothing else decides: without the .ipa the download fails, rather than skipping the job.
+    if: needs.version.outputs.ios_upload == 'true'
     runs-on: ${{ needs.version.outputs.ios_runner }}
     timeout-minutes: 30
     permissions: {}
@@ -855,7 +856,7 @@ jobs:
       - name: Download the signed .ipa
         uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.ios.outputs.ipa_artifact }}
+          name: companion-ios-ipa-${{ needs.version.outputs.code }}-attempt-${{ needs.ios.outputs.ipa_attempt }}
           path: ${{ runner.temp }}/export
 
       - name: Upload to TestFlight
@@ -919,8 +920,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
-      # The bundle signed with the upload key, for android-upload; empty for a throwaway key.
-      aab_artifact: ${{ steps.aab.outcome == 'success' && needs.version.outputs.android_sign == 'true' && format('companion-android-aab-upload-key-{0}-attempt-{1}', needs.version.outputs.code, github.run_attempt) || '' }}
+      # Which attempt stored the bundle, for android-upload. Not the artifact's name: GitHub empties
+      # an output that contains a secret's value, and a key alias can be a plain word such as
+      # "upload". That is how v2026.12.23.1 finished green without sending Android to Play.
+      aab_attempt: ${{ steps.aab.outcome == 'success' && github.run_attempt || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1075,7 +1078,8 @@ jobs:
   android-upload:
     name: Android upload
     needs: [version, android, server-images]
-    if: needs.version.outputs.android_upload == 'true' && needs.android.outputs.aab_artifact != ''
+    # Nothing else decides: without the bundle the download fails, rather than skipping the job.
+    if: needs.version.outputs.android_upload == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1096,7 +1100,7 @@ jobs:
       - name: Download the signed bundle
         uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.android.outputs.aab_artifact }}
+          name: companion-android-aab-upload-key-${{ needs.version.outputs.code }}-attempt-${{ needs.android.outputs.aab_attempt }}
           path: ${{ runner.temp }}/bundle
 
       # scripts/release/play-notes/<version>.txt, as the file name the upload action reads.
