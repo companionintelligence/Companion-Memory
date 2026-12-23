@@ -33,9 +33,9 @@ client SDK integration lives in `frontend/apps/web/src/api/powersync/`.
 ## Hub / Marketplace installs
 
 A Hub install cannot bind-mount this directory, so it runs `companion/powersync`, built
-from the `Dockerfile` here: the upstream image with `powersync.yaml` and
-`sync-rules.yaml` baked into `/config` and `entrypoint.sh` as its entrypoint (the file
-the compose service runs from its mount). It reads setup-secrets' `powersync`
+from the `Dockerfile` here: the upstream image with the current Node.js 24 binary,
+`powersync.yaml` and `sync-rules.yaml` baked into `/config`, and `entrypoint.sh` as its
+entrypoint (the file the compose service runs from its mount). It reads setup-secrets' `powersync`
 projection at `${APP_DATA_DIR}/data/service-secrets/powersync`; setup-database already
 creates the replication role and publication from the same secrets. The api gets
 `POWERSYNC_URL=${APP_BASE_URL}/powersync`, and the gateway image already proxies
