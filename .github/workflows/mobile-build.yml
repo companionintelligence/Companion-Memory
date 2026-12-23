@@ -247,19 +247,25 @@ jobs:
           path: CI-Browser-Extension
           persist-credentials: false
 
+      # Yarn reads the settings of every folder above it. Inside this checkout the extension's
+      # older Yarn finds this repository's .yarnrc.yml and stops at a setting it doesn't know.
+      # actions/checkout can't write outside the workspace, so move it afterwards.
+      - name: Move the extension out of this repository's folder
+        run: mv CI-Browser-Extension "$RUNNER_TEMP/CI-Browser-Extension"
+
       # A simulator .app can't ship, so a source that fails to build only warns here:
       # the .app then carries SAFARI_EXTENSION_MISSING.txt. A version that differs from
       # the pin fails, because then the pin itself is wrong.
       - name: Build the Safari extension from the pinned source
         env:
-          CI_BROWSER_EXTENSION_DIR: ${{ github.workspace }}/CI-Browser-Extension
+          CI_BROWSER_EXTENSION_DIR: ${{ runner.temp }}/CI-Browser-Extension
           EXPECTED_EXTENSION_VERSION: ${{ steps.safari.outputs.version }}
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SAFARI_EXTENSION_KEEP_PATH: '1'
           SAFARI_EXTENSION_OPTIONAL: '1'
         run: |
           set -euo pipefail
-          actual="$(node -p "require('./CI-Browser-Extension/package.json').version")"
+          actual="$(node -p "require('$CI_BROWSER_EXTENSION_DIR/package.json').version")"
           if [[ "$actual" != "$EXPECTED_EXTENSION_VERSION" ]]; then
             echo "::error::Pinned Safari extension source is version $actual; expected $EXPECTED_EXTENSION_VERSION."
             exit 1
