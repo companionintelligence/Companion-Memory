@@ -170,6 +170,24 @@ describe('PhotonGeocodeProvider', () => {
       expect(await provider().geocode('MoMA')).toEqual({ status: 'ZERO_RESULTS' });
     });
 
+    describe('when a region and a city share a name', () => {
+      const brazil = { osm_key: 'place', name: 'São Paulo', country: 'Brazil', countrycode: 'BR' };
+      const state = feature({ ...brazil, type: 'state', osm_value: 'state' }, -48.7, -21.9);
+      const city = { ...brazil, type: 'city', osm_value: 'city', state: 'São Paulo' };
+
+      it.each(['São Paulo, Brazil', 'São Paulo'])('answers "%s" with the city inside the region', async (query) => {
+        answer(state, feature(city, -46.63, -23.55));
+
+        expect(await provider().geocode(query)).toMatchObject({ status: 'OK', lat: -23.55, lng: -46.63 });
+      });
+
+      it('keeps the region when the city is somewhere else', async () => {
+        answer(state, feature({ ...city, state: 'Bahia' }, -40, -12));
+
+        expect(await provider().geocode('São Paulo, Brazil')).toMatchObject({ status: 'OK', lat: -21.9 });
+      });
+    });
+
     it('stays retryable when the second look fails', async () => {
       answer(STATION);
       fetchMock.mockResolvedValueOnce(new Response('', { status: 503 }));
