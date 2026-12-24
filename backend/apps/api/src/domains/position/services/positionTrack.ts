@@ -10,8 +10,6 @@
  * *events* only — 121 of them), and the naive fix — "select them all" — is a
  * 63k-row payload on every pan.
  */
-import { validate as isUuid } from 'uuid';
-
 import { decodeKeysetCursor, encodeKeysetCursor } from '@ci/common/pagination/keysetCursor';
 
 /** A geographic bounding box as [minLon, minLat, maxLon, maxLat] (WGS84 / EPSG:4326). */
@@ -63,8 +61,6 @@ export interface TrackCursor {
   time: Date;
   /** Null means the page was raw (un-bucketed) — see {@link resolveBucketSeconds}. */
   bucketSeconds: number | null;
-  /** The raw fix paged past, since several can share an instant. Absent on a bucketed page. */
-  id?: string;
 }
 
 function clampInt(value: number, min: number, max: number): number {
@@ -127,15 +123,11 @@ export function resolveBucketSeconds(spanMs: number, maxPoints: number): number 
  * construction — and saves the continuation page the `min(time)/max(time)`
  * round trip.
  *
- * Base64 of `<iso>::<bucketSeconds|raw>`, then `::<id>` on a raw page, matching the `time::id` search
+ * Base64 of `<iso>::<bucketSeconds|raw>`, matching the `time::id` search
  * cursors (SearchResolver.encodeSearchCursor).
  */
-export function encodeTrackCursor(time: Date, bucketSeconds: number | null, id?: string): string {
-  const parts = [time.toISOString(), String(bucketSeconds ?? 'raw')];
-
-  return encodeKeysetCursor(bucketSeconds == null && id != null ? [...parts, id] : parts, {
-    separator: '::',
-  });
+export function encodeTrackCursor(time: Date, bucketSeconds: number | null): string {
+  return encodeKeysetCursor([time.toISOString(), String(bucketSeconds ?? 'raw')], { separator: '::' });
 }
 
 /** Inverse of {@link encodeTrackCursor}; undefined for anything undecodable. */
@@ -146,8 +138,7 @@ export function decodeTrackCursor(cursor?: string | null): TrackCursor | undefin
     return undefined;
   }
 
-  const [rawTime, rest] = parts;
-  const [rawBucket, id] = rest.split('::');
+  const [rawTime, rawBucket] = parts;
   const time = new Date(rawTime);
 
   if (isNaN(time.getTime())) {
@@ -160,11 +151,7 @@ export function decodeTrackCursor(cursor?: string | null): TrackCursor | undefin
     return undefined;
   }
 
-  if (id != null && !isUuid(id)) {
-    return undefined;
-  }
-
-  return { time, bucketSeconds, ...(id != null && { id }) };
+  return { time, bucketSeconds };
 }
 
 /** Fold a longitude back into [-180, 180]; leave in-range values exactly as they are. */

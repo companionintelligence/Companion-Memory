@@ -279,9 +279,10 @@ export class GeoJSONFileImporter implements FileImporter {
    * carries 100,000 or more positions.
    *
    * Without per-point times every point would carry the feature's one time,
-   * which would put a whole route at one instant. So the first point that
-   * lands takes the feature's time and each later one is counted as
-   * `position_shared_time` instead of being sent. A line whose
+   * and `ci.position` keeps one fix per user per instant: the store kept the
+   * last point and Sync still counted every one as written. So the first point
+   * that lands takes the feature's time and each later one is counted as
+   * `position_shared_time` instead of being sent to collapse. A line whose
    * per-point times can't be matched to its points (see alignTimes) is treated
    * the same way. A later point with no usable coordinates is still counted as
    * `position_without_fix`, since it never had a fix to lose.

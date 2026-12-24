@@ -707,22 +707,28 @@ appliance the unfiltered query returns one
 | `ci.object_observations` | `object_observations_source_triple_uniq` | yes |
 | `ci.product_models` | `product_models_source_triple_uniq` | yes |
 | `ci.receipts` | `receipts_source_triple_uniq` | yes |
-| **`ci.position`** | `position_source_triple_uniq` | yes, with `time` in the key |
+| **`ci.position`** | `position_source_triple_idx` | **NO — plain btree** |
 
 All of them are partial (`WHERE source_id IS NOT NULL`) and keyed
 `(user_id, source_type, source_system, source_id)`.
 
-**`ci.position` is the exception and it matters.** It is a hypertable, so its unique
-index has to include `time`. `PositionService.create` decides what is already stored
-(`positionIdentity.ts`):
+**`ci.position` is the exception and it matters.** `PositionService.create`
+decides existence by **`(user_id, time)`** — `deduplicateByTime` collapses the
+input batch on the parsed instant, then `findExistingByTimes` skips anything
+already at that instant. Consequences, all verified in
+`PositionService.ts` / `PositionService.bulk.spec.ts`:
 
-- Two fixes with a full triple are the same when the triple and the instant are the same.
-- When either has no triple, they are the same when the instant and the place are the same.
-- The instant alone never decides. Two places at one instant are both kept (before
-  `20261224070000_position_key_by_id.sql` one of them was dropped).
-- A re-import with a corrected `name` or place does **not** update the existing row. The
-  stored row is kept.
-- There is no per-row report of what was new: `PushStage` counts every fix it sent as written.
+- Two different fixes at the same instant from different sources collapse to
+  one, whichever arrives first.
+- A re-import with a corrected `name` does **not** update the existing row; it is
+  skipped by timestamp before the triple is ever consulted.
+- The triple *is* persisted (`toPositionInput` spreads `sourceTriple(rec)`;
+  `PositionEntity.sourceType/sourceSystem/sourceId` exist), so the two comments
+  in `PushStage.ts` (the batch path and the single-row path) saying "positions
+  carry no provenance triple" are **out of date** — still, as of `ead9fb425`
+  (lines 1726-1727 and 1824-1825).
+  The operative fact — no upsert-by-triple, no per-row upsert report — is
+  unchanged.
 
 ### 2.4 `INGEST_REFRESH_COLUMNS`: a re-import does NOT repair your data
 
