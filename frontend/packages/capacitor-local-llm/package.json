@@ -26,7 +26,7 @@
   },
   "devDependencies": {
     "@capacitor/core": "^8.7.1",
-    "typescript": "^7.1.2"
+    "typescript": "^5.8.3"
   },
   "capacitor": {
     "android": {
