@@ -6,6 +6,7 @@ import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 
 import { App } from '@ci/application';
+import { NATIVE_APP_ORIGINS } from '@ci/common/http/nativeAppOrigins';
 import { LoggerService } from '@ci/common/logging';
 import { verifyDatabaseSchema } from '@ci/common/persistence';
 import { processRole } from '@ci/common/roles';
@@ -39,20 +40,12 @@ async function bootstrapWeb(): Promise<void> {
   app.useLogger(logger);
   app.use(cookieParser());
 
-  // The web app is served same-origin behind the proxy, so it needs no CORS. The
-  // native Capacitor app is a different origin (its webview serves from
-  // capacitor://localhost on iOS and http(s)://localhost on Android), so it must
-  // be explicitly allowed. Operators can extend this with CORS_ALLOWED_ORIGINS
+  // The web app is served same-origin behind the proxy, so it needs no CORS. An
+  // installed app's webview has an origin of its own, so it must be explicitly
+  // allowed. Operators can extend this with CORS_ALLOWED_ORIGINS
   // (comma-separated) for additional cross-origin clients.
-  const nativeAppOrigins = [
-    'capacitor://localhost',
-    'ionic://localhost',
-    'http://localhost',
-    'https://localhost',
-  ];
-
   app.enableCors({
-    origin: [...nativeAppOrigins, ...config.cors.allowedOrigins],
+    origin: [...NATIVE_APP_ORIGINS, ...config.cors.allowedOrigins],
     credentials: true,
     allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key'],
     exposedHeaders: ['X-Thread-Id'],
