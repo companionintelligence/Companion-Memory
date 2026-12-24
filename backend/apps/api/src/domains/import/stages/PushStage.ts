@@ -3487,8 +3487,8 @@ export class PushStage implements ImportStageRunner {
         );
 
         if (positions.length > 0) {
-          // PositionService has no upsert-reporting variant: positions carry no
-          // provenance triple, so every call writes.
+          // PositionService has no upsert-reporting variant, so a fix it
+          // already had still counts as written.
           //
           // emitCreated:false, like every other destination on this path: bulk
           // ingest defers indexing to the post-load batch machinery, and the
@@ -3644,8 +3644,8 @@ export class PushStage implements ImportStageRunner {
           return false;
         }
 
-        // PositionService has no upsert-reporting variant: positions carry no
-        // provenance triple, so every call writes.
+        // PositionService has no upsert-reporting variant, so a fix it
+        // already had still counts as written.
         //
         // emitCreated:false, like every other destination on this path: bulk
         // ingest defers indexing to the post-load batch machinery, and the

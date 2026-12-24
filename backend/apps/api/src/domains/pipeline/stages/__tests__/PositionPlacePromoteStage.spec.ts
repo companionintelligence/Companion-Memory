@@ -35,7 +35,7 @@ import {
  *     stage writes; a predicate over it would rebuild the ratchet one table
  *     over.
  *  2. **It writes the column.** One `UPDATE ci.position`, addressed by the
- *     hypertable's real primary key `(time, user_id)` and bounded to the
+ *     hypertable's real primary key `(time, id)` and bounded to the
  *     slice's own time range, or TimescaleDB scans every chunk.
  *  3. **It reads the REVERSE cache key.** The forward `hashQuery` canonicaliser
  *     strips '-', '.' and ',', which collapses all four coordinate quadrants
@@ -361,10 +361,9 @@ describe('PositionPlacePromoteStage.run — it writes ci.position.location_entit
   });
 
   it('addresses the row by the hypertable PRIMARY KEY and bounds the slice by time', async () => {
-    // `ci.position`'s PK is `(time, user_id)`; `id` carries only the index
-    // 20260819000439 adds. Without the `time BETWEEN` bound TimescaleDB cannot
+    // `ci.position`'s PK is `(time, id)`. Without the `time BETWEEN` bound TimescaleDB cannot
     // exclude a single chunk, and the write decompresses far more than it
-    // touches. The `id` equality stays as the correctness check.
+    // touches. The `user_id` equality stays as the correctness check.
     const { stage, dataSource } = makeStage({
       rows: [positionRow(1), positionRow(2, { time: '2019-04-03T09:00:00.000Z' })],
     });

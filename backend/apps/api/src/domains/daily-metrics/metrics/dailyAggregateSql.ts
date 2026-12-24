@@ -112,7 +112,7 @@ SELECT
   (SELECT COALESCE(sum(segs.seg), 0) FROM (
        SELECT ST_Distance(
                 pos.location::geography,
-                lag(pos.location::geography) OVER (ORDER BY pos.time)
+                lag(pos.location::geography) OVER (ORDER BY pos.time, pos.id)
               ) / 1000.0 AS seg
          FROM ci.position pos
          WHERE pos.user_id = $1::uuid AND pos.time >= ($2::date::timestamp AT TIME ZONE $3::text)

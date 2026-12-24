@@ -446,7 +446,7 @@ export class DailyMetricsService {
          AND pos.location IS NOT NULL
          AND pos.time >= ($2::date::timestamp AT TIME ZONE $3::text)
          AND pos.time < (($2::date + 1)::timestamp AT TIME ZONE $3::text)
-       ORDER BY pos.time
+       ORDER BY pos.time, pos.id
       `,
       [userId, date, timezone],
     )) as Array<{ time: Date | string; lat: string | number; lng: string | number }>;

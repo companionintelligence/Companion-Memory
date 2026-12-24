@@ -115,8 +115,7 @@ const CAPTURE_LOG_CHUNK = 1000;
 
 /**
  * Read the provenance triple off a materialized egress row. The memory-domain
- * egress types spell it camelCase, browser-activity snake_case; positions omit
- * it entirely (their rows log without a link).
+ * egress types spell it camelCase, browser-activity snake_case.
  */
 function egressTriple(row: unknown): CaptureTriple {
   const r = row as Record<string, unknown>;
@@ -404,8 +403,7 @@ export class BulkIngestController {
    *      that reason and their captures compensated. The rest are written.
    *   3. LINK — one set-based UPDATE stamps `materialized_id` onto the log
    *      rows, matched by TRIPLE (the services may collapse or reorder, so
-   *      index-zipping is unsafe; every egress type except positions echoes
-   *      its triple — positions log their capture without a link).
+   *      index-zipping is unsafe; every egress type echoes its triple).
    */
   private async captureAndMaterialize<R>(opts: {
     serviceContext: UserServiceContext;
@@ -1378,14 +1376,13 @@ export class BulkIngestController {
       destination: 'position',
       kindOf: () => 'location.fix',
       // The position triple is optional (#1672) — triple-less fixes skip the
-      // log and materialize directly, deduped by the service on (user_id, time).
+      // log and materialize directly, deduped by the service on time and place.
       tripleOf: (r) => ({ sourceType: r.source_type, sourceSystem: r.source_system, sourceId: r.source_id }),
       occurredAtOf: (r) => r.time,
       payloadOf: (r) => r,
       // Same bulk path POST /position uses. emitCreated:false (#1672): no
       // per-row event fan-out on the bulk plane — clients close the loop via
-      // POST /v1/ingest/finish. NOTE: position egress rows carry no triple, so
-      // their captures log without a materialized_id link.
+      // POST /v1/ingest/finish.
       materialize: (recs) => this.positionService.create(serviceContext, recs, { emitCreated: false }),
     });
   }
