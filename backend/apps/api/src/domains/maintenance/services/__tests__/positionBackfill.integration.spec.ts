@@ -106,6 +106,24 @@ describeWithDb(`Position sweep checkpoints (${availability.target})`, () => {
     expect(sent).toEqual([late, first, second, last, newer]);
   });
 
+  it('sends every fix at a shared instant once, across pages and a restart', async () => {
+    const at = '2024-11-02T05:00:00Z';
+    const ids = [];
+    for (const x of [1, 2, 3, 4, 5]) {
+      ids.push(await point(owner, at, x));
+    }
+
+    const sent: string[] = [];
+    const collect = async (rows: Array<{ id: string }>) => {
+      sent.push(...rows.map((row) => row.id));
+    };
+
+    await backfillPositions(db, 2, owner, 3, collect);
+    expect(sent).toHaveLength(3);
+    await backfillPositions(db, 2, owner, undefined, collect);
+    expect(sent).toEqual([...ids].sort());
+  });
+
   it('holds one lease per owner and drops only that owner’s checkpoint on account deletion', async () => {
     const a = await point(owner, '2024-11-02T01:00:00Z', 1);
     const b = await point(other, '2024-11-02T01:00:00Z', 1);

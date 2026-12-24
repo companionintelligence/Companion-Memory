@@ -760,7 +760,7 @@ export class EventReverseStage implements Stage {
    *
    * `ci.events` is an ordinary table with a primary key on `event_id` (unlike
    * `ci.position`, which is a hypertable and forces `PositionReverseStage` to
-   * key its write on `(time, user_id)`), so the id is the whole of the
+   * key its write on `(time, id)`), so the id is the whole of the
    * addressing.
    *
    * `location_name` is assigned unconditionally rather than `COALESCE`-filled:

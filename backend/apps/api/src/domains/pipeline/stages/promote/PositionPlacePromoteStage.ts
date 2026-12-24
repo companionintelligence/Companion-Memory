@@ -231,7 +231,7 @@ export const PROMOTE_PLACE_POSITION_SOURCE: StageSource = {
 interface CandidateRow {
   id: string;
   /**
-   * Half of `ci.position`'s `(time, user_id)` primary key, and the only cheap
+   * Half of `ci.position`'s `(time, id)` primary key, and the only cheap
    * way to address the row for UPDATE — see {@link
    * PositionPlacePromoteStage.writePositionLinks}.
    */
@@ -623,7 +623,7 @@ export class PositionPlacePromoteStage implements Stage {
    * gives about `CalendarEventService`: the columns wanted are a strict subset of a
    * ~30-column row, at 200 rows a slice.
    *
-   * `time` comes back because it is half of `ci.position`'s `(time, user_id)`
+   * `time` comes back because it is half of `ci.position`'s `(time, id)`
    * primary key and the only cheap way to address a row for UPDATE — see
    * {@link writePositionLinks}. lat/lng are projected out of the geography
    * Point with ST_Y/ST_X, exactly as `PositionReverseStage.loadRows` does
@@ -723,8 +723,8 @@ export class PositionPlacePromoteStage implements Stage {
    * finish over a 22-year history, and `ci.position` is the largest table on
    * the appliance.
    *
-   * The row is addressed by its PRIMARY KEY (`time`, `user_id`) rather than by
-   * `id`, plus `id` as a correctness check, and bounded by the slice's own time
+   * The row is addressed by its PRIMARY KEY (`time`, `id`) rather than by `id`
+   * alone, plus `user_id` as a correctness check, and bounded by the slice's own time
    * range. That is not a micro-optimisation: `ci.position` is a hypertable with
    * ~95 monthly chunks, so the `time BETWEEN` bound is what lets TimescaleDB
    * exclude every chunk the slice does not touch. Ids are uuid v7, so a keyset

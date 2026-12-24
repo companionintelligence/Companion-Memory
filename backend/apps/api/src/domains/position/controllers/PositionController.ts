@@ -52,9 +52,8 @@ export class PositionController {
       return await this.positionService.create(serviceContext, input);
     } catch (error) {
       if (this.isUniqueViolation(error)) {
-        // Not the (time, user_id) key any more — a fix for an instant already
-        // stored is kept as it is and returned. What is left to collide on is
-        // the import provenance (source_type, source_system, source_id).
+        // A fix already stored is kept as it is and returned, so only a writer
+        // that does not go through PositionService.create can get here.
         throw new ConflictException('One or more position records already exist for this source');
       }
 

@@ -182,7 +182,7 @@ describeWithDb(`PlaceMergeService — counts, in Postgres (${availability.target
     );
   };
 
-  /** One GPS fix per minute from `start`; PK is (time, user_id), so each needs its own minute. */
+  /** One GPS fix per minute from `start`. */
   const insertFixes = async (
     start: string,
     count: number,

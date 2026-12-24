@@ -21,7 +21,7 @@ function logger(): LoggerService {
 }
 
 function fixRow(isoTime: string, lat = 1, lng = 2) {
-  return { time: isoTime, lat, lng };
+  return { time: isoTime, id: `id-${isoTime}`, lat, lng };
 }
 
 /** Builds `count` rows with distinct, strictly increasing timestamps starting at `startMs`. */
@@ -54,6 +54,7 @@ describe('PlaceClusterService.getPositionWindow keyset pagination', () => {
       to.toISOString(),
       expect.any(Number),
       PAGE_SIZE,
+      'ffffffff-ffff-ffff-ffff-ffffffffffff',
     ]);
   });
 
@@ -84,10 +85,11 @@ describe('PlaceClusterService.getPositionWindow keyset pagination', () => {
     const fixes = await service.getPositionWindow(CONTEXT, from, to);
 
     expect(query).toHaveBeenCalledTimes(2);
-    // Second call's cursor ($2) must be exactly the last row's time from page 1 — the SQL uses
-    // `pos.time > $2` (strict), so re-querying from that exact value is what makes each fetched
-    // row appear exactly once instead of being dropped or duplicated across the page boundary.
+    // Second call's cursor ($2, $6) must be exactly the last row's time and id from page 1 — the
+    // SQL is strict on the pair, so re-querying from it is what makes each fetched row appear
+    // exactly once, even when the next row has the same time.
     expect(query.mock.calls[1][1][1]).toBe(lastOfPage1);
+    expect(query.mock.calls[1][1][5]).toBe(`id-${lastOfPage1}`);
     // All of page 1 plus page 2 come back, nothing silently truncated.
     expect(fixes).toHaveLength(PAGE_SIZE + 1);
   });

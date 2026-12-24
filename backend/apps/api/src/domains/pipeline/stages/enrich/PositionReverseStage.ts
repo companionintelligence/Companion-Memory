@@ -309,7 +309,7 @@ interface Cell {
 /** A slice row: the identity, the chunk key, and the point to reverse. */
 interface CandidateRow {
   id: string;
-  /** Part of `ci.position`'s `(time, user_id)` PK — the only cheap way to UPDATE it. */
+  /** Part of `ci.position`'s `(time, id)` PK — the only cheap way to UPDATE it. */
   time: Date | string;
   lat: number | string;
   lng: number | string;
@@ -749,7 +749,7 @@ export class PositionReverseStage implements Stage {
   /**
    * The slice's fixes, in one statement.
    *
-   * `time` comes back because it is half of `ci.position`'s `(time, user_id)`
+   * `time` comes back because it is half of `ci.position`'s `(time, id)`
    * primary key and the only cheap way to address a row for UPDATE — see
    * {@link writeAddresses}. lat/lng are projected out of the geography Point with
    * ST_Y/ST_X, exactly as `GeocodeBatchListener.selectReverseCandidates` does
@@ -791,8 +791,8 @@ export class PositionReverseStage implements Stage {
    * over a 22-year history, and `ci.position` is an order of magnitude larger
    * than that table.
    *
-   * The row is addressed by its PRIMARY KEY (`time`, `user_id`) rather than by
-   * `id`, plus `id` as a correctness check. That is not a micro-optimisation:
+   * The row is addressed by its PRIMARY KEY (`time`, `id`) rather than by `id`
+   * alone, plus `user_id` as a correctness check. That is not a micro-optimisation:
    * `ci.position` is a hypertable with ~300 monthly chunks and no index on `id`,
    * so keying on `id` alone would scan all of them. The `time BETWEEN` bound
    * spanning only the slice's own fixes is what lets TimescaleDB exclude every

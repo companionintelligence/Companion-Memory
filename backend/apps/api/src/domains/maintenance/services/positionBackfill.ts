@@ -3,8 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DataSource, QueryRunner } from 'typeorm';
 
 /**
- * Page the *raw* position hypertable in primary-key order (time, user_id).
- * Position id is nullable. A keyset on it would strand a page ending in NULL.
+ * Page the *raw* position hypertable in (time, user_id, id) order. One person
+ * can have several fixes at an instant, so the id is what makes a cursor exact.
  * PostgreSQL computes the same wall hour and numeric rounding as the source
  * predicate. Keep every first cell, including those already indexed or skipped.
  * Filtering those before choosing the representative promotes its successor.
@@ -13,14 +13,14 @@ const POSITION_PAGE = `
   WITH page AS MATERIALIZED (
     SELECT p.time, p.user_id, p.id, p.location, p.address
       FROM ci.position p
-     WHERE ($1::timestamptz IS NULL OR (p.time, p.user_id) > ($1::timestamptz, $2::uuid))
+     WHERE ($1::timestamptz IS NULL OR (p.time, p.user_id, p.id) > ($1::timestamptz, $2::uuid, $8::uuid))
        AND ($3::uuid IS NULL OR p.user_id = $3::uuid)
        AND p.time <= $5::timestamptz
-     ORDER BY p.time, p.user_id
+     ORDER BY p.time, p.user_id, p.id
      LIMIT $4
   )
   SELECT s.time::text AS ts, s.user_id::text AS owner, s.id::text AS id,
-         ($6::timestamptz IS NOT NULL AND (s.time, s.user_id) <= ($6::timestamptz, $7::uuid)) AS replayed,
+         ($6::timestamptz IS NOT NULL AND (s.time, s.user_id, s.id) <= ($6::timestamptz, $7::uuid, $9::uuid)) AS replayed,
          floor(extract(epoch FROM s.time) / 86400)::int AS day,
          CASE WHEN u.id IS NOT NULL AND s.location IS NOT NULL AND COALESCE(btrim(s.address), '') <> ''
               THEN ROW(s.user_id,
@@ -33,12 +33,12 @@ const POSITION_PAGE = `
     LEFT JOIN ci.users u ON u.id = s.user_id
     LEFT JOIN ci_search.embeddings e ON e.entity_type = 'position' AND e.entity_id = s.id
     LEFT JOIN ci_search.index_skips k ON k.entity_type = 'position' AND k.entity_id = s.id
-   ORDER BY s.time, s.user_id`;
+   ORDER BY s.time, s.user_id, s.id`;
 
 // Freeze the upper bound across restarts. A busy stream cannot keep this
 // sweep alive forever and starve backdated fixes on the next fresh pass.
 const START_POSITION_SWEEP = `
-  SELECT c.after_time::text AS ts, c.after_owner::text AS owner,
+  SELECT c.after_time::text AS ts, c.after_owner::text AS owner, c.after_id::text AS id,
          (c.after_time - interval '48 hours')::text AS rewind,
          COALESCE(c.through_time, (
              SELECT p.time FROM ci.position p
@@ -50,14 +50,16 @@ const START_POSITION_SWEEP = `
       ON c.scope_owner IS NOT DISTINCT FROM scope.owner`;
 
 const SAVE_POSITION_SWEEP = `
-  INSERT INTO ci_search.position_backfill_checkpoints (scope_owner, after_time, after_owner, through_time)
-  VALUES ($1, $2, $3, $4)
+  INSERT INTO ci_search.position_backfill_checkpoints (scope_owner, after_time, after_owner, through_time, after_id)
+  VALUES ($1, $2, $3, $4, $5)
   ON CONFLICT (scope_owner) DO UPDATE
-    SET after_time = EXCLUDED.after_time, after_owner = EXCLUDED.after_owner, through_time = EXCLUDED.through_time`;
+    SET after_time = EXCLUDED.after_time, after_owner = EXCLUDED.after_owner,
+        through_time = EXCLUDED.through_time, after_id = EXCLUDED.after_id`;
 
 interface SweepStart {
   ts: string | null;
   owner: string | null;
+  id: string | null;
   rewind: string | null;
   through: string | null;
 }
@@ -67,7 +69,7 @@ interface PositionRow {
   owner: string;
   replayed: boolean;
   day: number;
-  id: string | null;
+  id: string;
   cell: string | null;
   missing: boolean;
 }
@@ -134,9 +136,9 @@ export async function backfillPositions(
 
     // Rebuild the cell set in memory from raw rows. Even a 24-hour date-line
     // shift plus a repeated local hour fits in this overlap. PostgreSQL compares
-    // the exact (time, user_id) key so sub-millisecond ties survive a restart.
+    // the exact (time, user_id, id) key so sub-millisecond ties survive a restart.
     const seen = new Map<number, Set<string>>();
-    let cursor = { ts: start.rewind, owner: start.owner };
+    let cursor = { ts: start.rewind, owner: start.owner, id: start.id };
     let remaining = limit ?? Infinity;
     while (remaining > 0) {
       const rows = await boundedQuery<PositionRow>(runner, POSITION_PAGE, [
@@ -147,6 +149,8 @@ export async function backfillPositions(
         start.through,
         start.ts,
         start.owner,
+        cursor.id,
+        start.id,
       ]);
       if (!rows.length) {
         await boundedQuery(
@@ -183,7 +187,7 @@ export async function backfillPositions(
         }
 
         seen.get(day)!.add(cell);
-        if (!replayed && missing && id != null) {
+        if (!replayed && missing) {
           page.push({ id });
           if (page.length === remaining) {
             last = row;
@@ -200,7 +204,7 @@ export async function backfillPositions(
       // A crash between enqueue and checkpoint can repeat a page. It must
       // never skip unsent rows. Replaying context cannot move a cursor back.
       if (!last.replayed) {
-        await boundedQuery(runner, SAVE_POSITION_SWEEP, [scope, last.ts, last.owner, start.through]);
+        await boundedQuery(runner, SAVE_POSITION_SWEEP, [scope, last.ts, last.owner, start.through, last.id]);
       }
 
       cursor = last;

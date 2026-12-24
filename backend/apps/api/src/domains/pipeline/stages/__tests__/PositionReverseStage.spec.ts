@@ -539,7 +539,7 @@ describe('PositionReverseStage.run — every id gets exactly one answer', () => 
     expect(description[0]).toBe('Shoreline West');
   });
 
-  it('addresses the row by its (time, user_id) primary key and bounds the update to the slice', async () => {
+  it('addresses the row by its (time, id) primary key and bounds the update to the slice', async () => {
     // `ci.position` is a hypertable with no index on `id`. Keying the write on
     // the PK, inside a time range covering only the slice's own fixes, is what
     // lets TimescaleDB skip every chunk the slice does not touch.

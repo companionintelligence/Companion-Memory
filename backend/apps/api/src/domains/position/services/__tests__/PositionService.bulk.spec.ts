@@ -6,6 +6,7 @@ import type { DeviceService } from '@ci/domains/devices';
 import type { EventService } from '@ci/domains/events';
 
 import type { PositionEntity } from '../../entities/PositionEntity';
+import { STORED_FIXES_SQL } from '../positionIdentity';
 import { PositionService } from '../PositionService';
 
 const ctx = { userId: '00000000-0000-0000-0000-0000000000aa' } as UserServiceContext;
@@ -14,7 +15,7 @@ function makeService(existing: PositionEntity[] = []) {
   const created: Record<string, unknown>[] = [];
   /** What each INSERT statement was handed, by call. */
   const inserts: PositionEntity[][] = [];
-  /** The rows the (stubbed) database took — none whose instant it already held. */
+  /** The rows the (stubbed) database took. */
   const persisted: PositionEntity[] = [];
   const stored = () => [...existing, ...persisted];
   const insertBuilder = {
@@ -25,40 +26,43 @@ function makeService(existing: PositionEntity[] = []) {
 
       return insertBuilder;
     },
-    returning: () => insertBuilder,
-    getQuery: () => 'INSERT INTO "positions" RETURNING "id"',
-    getParameters: () => ({}),
-    connection: {
-      driver: { escapeQueryWithParameters: (sql: string, params: unknown) => [sql, params] },
-    },
-    queryRunner: {
-      // `ON CONFLICT ("time", "user_id") DO NOTHING RETURNING id`: a row for an
-      // instant already stored is skipped and does not come back.
-      query: async () => {
-        const taken = new Set(stored().map((row) => row.time.getTime()));
-        const rows = inserts[inserts.length - 1].filter((row) => !taken.has(row.time.getTime()));
-
-        persisted.push(...rows);
-
-        return rows.map((row) => ({ id: row.id }));
-      },
+    execute: async () => {
+      persisted.push(...inserts[inserts.length - 1]);
     },
   };
+  const manager = {
+    createQueryBuilder: () => insertBuilder,
+    // The lock, then STORED_FIXES_SQL: what is stored at the instants asked for.
+    query: async (sql: string, [, times]: [string, Date[]]) =>
+      sql === STORED_FIXES_SQL
+        ? stored()
+            .filter((row) => times.some((time) => time.getTime() === row.time.getTime()))
+            .map((row) => ({
+              id: row.id,
+              time: row.time,
+              source_type: row.sourceType ?? null,
+              source_system: row.sourceSystem ?? null,
+              source_id: row.sourceId ?? null,
+              x: row.location?.coordinates[0] ?? null,
+              y: row.location?.coordinates[1] ?? null,
+              reference_entity_id: row.referenceEntityId ?? null,
+              relative_coordinates: row.relativeCoordinates,
+            }))
+        : [],
+    transaction: async (run: (tx: unknown) => Promise<unknown>) => run(manager),
+  };
   const repository = {
+    manager,
     // Pass-through create so the spec can assert exactly what would be persisted.
     create: jest.fn((row: Record<string, unknown>) => {
       created.push(row);
 
       return row;
     }),
-    createQueryBuilder: jest.fn(() => insertBuilder),
-    // The read after the insert: a real `In(times)` lookup over what is stored,
-    // keyed by the instant (not string equality).
-    find: jest.fn(async ({ where }: { where: { time: { _value: Date[] } } }) => {
-      const queriedTimes = new Set(where.time._value.map((t) => t.getTime()));
-
-      return stored().filter((row) => queriedTimes.has(row.time.getTime()));
-    }),
+    // The read after the insert, by id.
+    find: jest.fn(async ({ where }: { where: { id: { _value: string[] } } }) =>
+      stored().filter((row) => where.id._value.includes(row.id)),
+    ),
   } as unknown as Repository<PositionEntity>;
 
   const deviceService = {
@@ -87,6 +91,7 @@ function existingRow(over: Partial<PositionEntity> = {}): PositionEntity {
     id: 'existing-1',
     time: new Date('2026-01-01T00:00:00.000Z'),
     userId: ctx.userId,
+    location: { type: 'Point', coordinates: [-73.9857, 40.7484] },
     ...over,
   } as PositionEntity;
 }
@@ -111,6 +116,19 @@ describe('PositionService bulk-ingest contract (#1672)', () => {
     ]);
 
     expect(created[0]).toMatchObject({
+      sourceType: 'ci-import-tools',
+      sourceSystem: 'google_photos',
+      sourceId: 'IMG_1.jpg',
+    });
+  });
+
+  it('returns the provenance triple, which links a capture to its row', async () => {
+    const { service } = makeService();
+    const triple = { source_type: 'ci-import-tools', source_system: 'google_photos', source_id: 'IMG_1.jpg' };
+
+    const [row] = await service.create(ctx, [fix(triple)]);
+
+    expect(row).toMatchObject({
       sourceType: 'ci-import-tools',
       sourceSystem: 'google_photos',
       sourceId: 'IMG_1.jpg',
@@ -174,8 +192,7 @@ describe('PositionService bulk-ingest contract (#1672)', () => {
 
       const rows = await service.create(ctx, [fix({ time: '2026-01-01T00:00:00.000Z' })]);
 
-      // Offered to the database, which keeps the row it has: nothing new is
-      // stored and nothing new is announced.
+      // Nothing new is stored and nothing new is announced.
       expect(persisted).toHaveLength(0);
       expect(eventService.send).not.toHaveBeenCalled();
       // The existing row is still returned to the caller — re-import is a
@@ -186,7 +203,7 @@ describe('PositionService bulk-ingest contract (#1672)', () => {
 
     it('treats a differently-formatted duplicate of an existing DB row as already present too', async () => {
       // The DB row was written as a bare-Z timestamp; the re-import sends
-      // the same instant with milliseconds. findExistingByTimes has to
+      // the same instant with milliseconds. create has to
       // recognize these as the same fix or the re-import duplicates it.
       const { service, persisted } = makeService([
         existingRow({ id: 'already-there', time: new Date('2026-01-01T00:00:00.000Z') }),
