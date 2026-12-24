@@ -186,11 +186,6 @@ and index; once the space partition is gone the index stays non-unique anyway
 (the `(time, user_id)` PK already collapses same-second fixes, which the
 migration records as the operative limitation).
 
-**[2026-12-24]** `20261224070000_position_key_by_id.sql` removed that limitation. The
-key is `(time, id)`, so two places at one instant are both kept, and the triple has a
-unique index that includes `time`. A fix without a triple has no index to stop a second
-copy; `PositionService.create` matches it on the instant and the place under a per-user lock.
-
 ### ⚠️ `ci.user_snapshots` — right table, wrong configuration
 
 Device capture: `monotonic_ms`, `focus_app`, `fs_event_count`,

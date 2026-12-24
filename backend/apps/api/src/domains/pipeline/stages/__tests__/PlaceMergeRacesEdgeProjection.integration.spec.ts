@@ -154,7 +154,7 @@ describeWithDb(`a place merge racing the edge projection, against Postgres (${av
   let interleave: Interleave = {};
   const userIds: string[] = [];
   const ledgerIds: string[] = [];
-  /** Every fix gets its own minute. */
+  /** `ci.position` is keyed (time, user_id): every fix needs its own minute. */
   let fixMinute = 0;
 
   /**

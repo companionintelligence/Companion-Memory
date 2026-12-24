@@ -782,7 +782,7 @@ export class GeocodeStage implements Stage {
    *
    * `ci.events` is an ordinary table with a primary key on `event_id` (unlike
    * `ci.position`, which is a hypertable and forces `PositionReverseStage` to key
-   * its write on `(time, id)`), so the id is the whole of the addressing.
+   * its write on `(time, user_id)`), so the id is the whole of the addressing.
    *
    * `confidence_score` is ASSIGNED, not `LEAST(...)`-ed as the estimator does.
    * That is deliberate and it is the same argument as overwriting the coordinate:

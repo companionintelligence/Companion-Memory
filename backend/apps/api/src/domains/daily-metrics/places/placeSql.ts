@@ -15,23 +15,21 @@ export function toEwktPoint(lat: number, lng: number): string {
 
 /**
  * One keyset page of usable GPS fixes, oldest first.
- * $1 user_id, $2 and $6 the time and id to start after (several fixes can share
- * a time), $3 inclusive upper time bound,
+ * $1 user_id, $2 exclusive lower time bound, $3 inclusive upper time bound,
  * $4 max accuracy in meters (fixes with a worse reported accuracy smear stay
  * detection and are dropped; NULL accuracy is kept), $5 page size.
  */
 export const POSITION_PAGE_SQL = `
 SELECT pos.time AS time,
-       pos.id AS id,
        ST_Y(pos.location::geometry) AS lat,
        ST_X(pos.location::geometry) AS lng
   FROM ci.position pos
  WHERE pos.user_id = $1
    AND pos.location IS NOT NULL
    AND (pos.accuracy_meters IS NULL OR pos.accuracy_meters <= $4)
-   AND (pos.time, pos.id) > ($2::timestamptz, $6::uuid)
+   AND pos.time > $2
    AND pos.time <= $3
- ORDER BY pos.time ASC, pos.id ASC
+ ORDER BY pos.time ASC
  LIMIT $5
 `;
 
@@ -47,7 +45,7 @@ SELECT pos.time AS time,
  * out silently shortens the window.
  *
  * `oldest_day` comes back as the start of that day minus a microsecond,
- * because POSITION_PAGE_SQL's lower time bound is EXCLUSIVE on the first page and a
+ * because POSITION_PAGE_SQL's lower bound is EXCLUSIVE (`pos.time > $2`) and a
  * fix landing exactly on local midnight would otherwise be dropped.
  *
  * Days are bucketed in UTC. That is a counting device, not a user-facing day

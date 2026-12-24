@@ -7,6 +7,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { SYSTEM_USER, UserServiceContext, type ServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type OwnedLink, refuseForeignLinksByRow } from '@ci/common/persistence';
+import { executeInsertWithRawConflict } from '@ci/common/persistence/insertWithRawConflict';
 import { DeviceService } from '@ci/domains/devices';
 import { EventService } from '@ci/domains/events';
 import {
@@ -25,7 +26,6 @@ import type {
   UpdatePositionDto,
 } from '../types';
 
-import { matchFixes, STORED_FIXES_SQL, type StoredFix } from './positionIdentity';
 import {
   clampMaxPoints,
   clampPageSize,
@@ -34,7 +34,6 @@ import {
   normalizeBbox,
   resolveBucketSeconds,
   type TrackBbox,
-  type TrackCursor,
 } from './positionTrack';
 
 /**
@@ -126,8 +125,6 @@ function positionLinks(rows: readonly CreatePositionDto[]): OwnedLink[] {
 interface TrackRow {
   started_at: Date;
   ended_at: Date;
-  /** Raw rows only. */
-  id?: string;
   latitude: string | number;
   longitude: string | number;
   fix_count: number;
@@ -181,10 +178,6 @@ export class PositionService {
     return { total, byProvider, lastFixAt };
   }
 
-  /**
-   * Store the fixes that are not stored yet, and return every one that was sent,
-   * new or already there. {@link matchFixes} says when two fixes are the same.
-   */
   async create(
     context: UserServiceContext,
     data: CreatePositionDto[],
@@ -203,9 +196,21 @@ export class PositionService {
       'position',
     );
 
+    const uniquePositions = this.deduplicateByTime(data);
+
+    if (uniquePositions.length < data.length) {
+      this.logger.log('Deduplicated positions', {
+        originalCount: data.length,
+        uniqueCount: uniquePositions.length,
+        duplicatesRemoved: data.length - uniquePositions.length,
+      });
+    }
+
     // The device lookup only feeds a warning; one read for the batch's distinct
     // devices, not one per fix.
-    const deviceIds = [...new Set(data.flatMap((item) => (item.device_id ? [item.device_id] : [])))];
+    const deviceIds = [
+      ...new Set(uniquePositions.flatMap((item) => (item.device_id ? [item.device_id] : []))),
+    ];
 
     if (deviceIds.length > 0) {
       const devices = await this.deviceService.findByIds(context, deviceIds);
@@ -217,47 +222,37 @@ export class PositionService {
       });
     }
 
-    const times = data.map((item) => new Date(item.time));
-    const { createdIds, matchedIds } = await this.positionRepository.manager.transaction(async (manager) => {
-      // Only a fix with a provenance triple has a unique index to stop a second
-      // copy, so two calls for one person take turns between the read and the insert.
-      await manager.query(
-        `SELECT pg_advisory_xact_lock(hashtextextended('ci.position.create:' || $1::uuid::text, 0))`,
-        [context.userId],
-      );
+    // createPositionEntity() reads item.heading_degrees (snake_case, the DTO's
+    // own field), not a headingDegrees key -- normalizing onto the wrong key
+    // here was a no-op that let out-of-range headings through to storage
+    // unfiltered. Overwrite the field it actually reads.
+    const entities = uniquePositions.map((item) =>
+      this.createPositionEntity(context, {
+        ...item,
+        heading_degrees: this.normalizeHeading(item.heading_degrees),
+      }),
+    );
 
-      const stored: StoredFix[] = await manager.query(STORED_FIXES_SQL, [context.userId, times]);
-      const { fresh, matchedIds } = matchFixes(data, stored);
-
-      // createPositionEntity() reads item.heading_degrees (snake_case, the DTO's
-      // own field), not a headingDegrees key -- normalizing onto the wrong key
-      // here was a no-op that let out-of-range headings through to storage
-      // unfiltered. Overwrite the field it actually reads.
-      const entities = fresh.map((item) =>
-        this.createPositionEntity(context, {
-          ...item,
-          heading_degrees: this.normalizeHeading(item.heading_degrees),
-        }),
-      );
-
-      if (entities.length > 0) {
-        await manager
-          .createQueryBuilder()
-          .insert()
-          .into(PositionEntity)
-          // The entities carry a GeoJSON `location`; the builder's deep-partial type does not name one.
-          .values(entities as unknown as QueryDeepPartialEntity<PositionEntity>[])
-          .execute();
-      }
-
-      return { createdIds: new Set(entities.map((entity) => entity.id)), matchedIds };
+    // One statement for the batch, and the dedupe is the database's: a fix
+    // already stored for the instant is left as it is (`(time, user_id)` is
+    // the primary key), so two writers racing on the same instant no longer
+    // read "nothing there" together and then collide. Only the rows that went
+    // in come back; the batch is then read once, existing and new together.
+    const inserted = await executeInsertWithRawConflict(
+      this.positionRepository
+        .createQueryBuilder()
+        .insert()
+        .into(PositionEntity)
+        // The entities carry a GeoJSON `location`; the builder's deep-partial type does not name one.
+        .values(entities as unknown as QueryDeepPartialEntity<PositionEntity>[])
+        .returning(['id']),
+      '("time", "user_id") DO NOTHING',
+    );
+    const createdIds = new Set((inserted as Array<{ id: string }>).map((row) => row.id));
+    const stored = await this.positionRepository.find({
+      where: { userId: context.userId, time: In(entities.map((entity) => entity.time)) },
     });
-
-    // `time` is here for the hypertable, which then opens only the chunks it needs.
-    const result = await this.positionRepository.find({
-      where: { userId: context.userId, id: In([...createdIds, ...matchedIds]), time: In(times) },
-    });
-    const createdEntities = result.filter((entity) => createdIds.has(entity.id));
+    const createdEntities = stored.filter((entity) => createdIds.has(entity.id));
 
     // emitCreated:false is the bulk-ingest path (#1672): a GPS-track import is
     // tens of thousands of rows, and a PositionCreatedEvent per row hammers
@@ -272,7 +267,7 @@ export class PositionService {
       }
     }
 
-    const allPositions = result
+    const allPositions = stored
       .sort((a, b) => b.time.getTime() - a.time.getTime())
       .map((entity) => PositionEntity.toEgressType(entity));
 
@@ -591,9 +586,10 @@ export class PositionService {
    *      skips bucketing altogether and returns raw fixes, one row per point —
    *      which is what makes a fully zoomed-in view show every fix it holds.
    *   2. The client must be able to page through EVERYTHING, so paging is
-   *      keyset, not offset. Several fixes can share an instant, so a raw page
-   *      goes on from `(time, id) > cursor`. In bucketed mode the
-   *      cursor is the bucket's MAX(time) alone, which is strictly past every row the
+   *      keyset, not offset: `time > cursor`. `ci.position`'s primary key is
+   *      (time, user_id), so for one user `time` is unique — a single-column
+   *      cursor is exact, no tie-break column needed. In bucketed mode the
+   *      cursor is the bucket's MAX(time), which is strictly past every row the
    *      page consumed and strictly before every row it did not.
    *   3. It has to be fast on a hypertable. Every predicate here is chosen to
    *      land on an existing index: user + time on `position_user_id_time_idx`
@@ -643,7 +639,7 @@ export class PositionService {
           : resolveBucketSeconds(await this.resolveTrackSpanMs(context, options, boxes), maxPoints);
     }
 
-    const where = this.buildTrackWhere(context, options, boxes, cursor);
+    const where = this.buildTrackWhere(context, options, boxes, cursor?.time);
     const params = [...where.params];
     // Appended, not reserved: Postgres rejects a bind that supplies more
     // parameters than the statement mentions, so the raw query and the count —
@@ -657,14 +653,13 @@ export class PositionService {
       bucketSeconds == null
         ? `SELECT p.time AS started_at,
                   p.time AS ended_at,
-                  p.id,
                   1 AS fix_count,
                   ST_Y(p.location::geometry) AS latitude,
                   ST_X(p.location::geometry) AS longitude,
                   p.activity_type
              FROM ci.position p
             WHERE ${where.sql}
-            ORDER BY p.time, p.id
+            ORDER BY p.time
             LIMIT ${limitPlaceholder}`
         : // GROUP BY the alias (Postgres resolves output names in GROUP BY /
           // ORDER BY), and order by the bucket so the page is chronological —
@@ -691,9 +686,9 @@ export class PositionService {
       longitude: Number(row.longitude),
       fixCount: Number(row.fix_count),
       activityType: row.activity_type,
-      // The cursor is the LAST instant this point consumed, and for a raw fix
-      // its id, so resuming after it can neither re-emit nor skip a fix.
-      cursor: encodeTrackCursor(row.ended_at, bucketSeconds, row.id),
+      // The cursor is the LAST instant this point consumed, so resuming at
+      // `time > cursor` can neither re-emit nor skip a fix.
+      cursor: encodeTrackCursor(row.ended_at, bucketSeconds),
     }));
 
     return {
@@ -831,7 +826,7 @@ export class PositionService {
     context: UserServiceContext,
     options: TrackOptions,
     boxes: TrackBbox[],
-    after?: TrackCursor,
+    after?: Date,
   ): { sql: string; params: unknown[] } {
     const params: unknown[] = [context.userId];
     const clauses = [
@@ -852,10 +847,8 @@ export class PositionService {
       clauses.push(`p.time < $${params.length}`);
     }
 
-    if (after?.id != null) {
-      clauses.push(`(p.time, p.id) > ($${params.push(after.time)}, $${params.push(after.id)}::uuid)`);
-    } else if (after) {
-      clauses.push(`p.time > $${params.push(after.time)}`);
+    if (after) {
+      clauses.push(`p.time > $${params.push(after)}`);
     }
 
     if (boxes.length > 0) {
@@ -914,6 +907,19 @@ export class PositionService {
     });
   }
 
+  private deduplicateByTime(positions: CreatePositionDto[]): CreatePositionDto[] {
+    // Key on the parsed instant, not the raw string: two rows for the same
+    // moment written with different timestamp formatting (with/without
+    // milliseconds, `Z` vs `+00:00`, ...) must collapse to one row here, or
+    // both survive into findExistingByTimes and get inserted as duplicates.
+    const seenTimes = new Map<number, CreatePositionDto>();
+    for (const position of positions) {
+      seenTimes.set(new Date(position.time).getTime(), position);
+    }
+
+    return Array.from(seenTimes.values());
+  }
+
   private normalizeHeading(heading?: number): number | undefined {
     if (heading === undefined || heading < 0 || heading > 360) {
       return undefined;
@@ -951,9 +957,6 @@ export class PositionService {
       entity.relativeCoordinates = (row.relative_coordinates as Record<string, unknown>) || {};
       entity.relativeOrientation = (row.relative_orientation as Record<string, unknown>) || {};
       entity.isPrivate = (row.is_private as boolean) ?? false;
-      entity.sourceType = row.source_type as string | null;
-      entity.sourceSystem = row.source_system as string | null;
-      entity.sourceId = row.source_id as string | null;
 
       return PositionEntity.toEgressType(entity);
     });

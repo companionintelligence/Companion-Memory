@@ -223,12 +223,12 @@ describe('SearchIndexBackfillService position pages', () => {
     ts: `2026-01-01 00:00:00.00000${id}+00`,
   });
 
-  it('retains first cells across empty pages, skips and indexed rows', async () => {
+  it('retains first cells across empty pages, missing ids, skips and indexed rows', async () => {
     const { service, sendMany, ds } = makeService({});
     ds.positionRead
       .mockResolvedValueOnce([row('1', 'indexed', false), row('2', 'skipped', false), row('3', null)])
-      .mockResolvedValueOnce([row('4', 'indexed'), row('5', 'skipped'), row('6', 'pending', false)])
-      .mockResolvedValueOnce([row('7', 'pending'), row('8', 'new'), row('9', 'new')]);
+      .mockResolvedValueOnce([row('4', 'indexed'), row('5', 'skipped'), { ...row('6', 'null-id'), id: null }])
+      .mockResolvedValueOnce([row('7', 'null-id'), row('8', 'new'), row('9', 'new')]);
 
     const result = await service.backfill({ entityTypes: ['position'], batchSize: 3, userId: 'owner' });
     expect(result.perType.position).toBe(1);
@@ -242,7 +242,7 @@ describe('SearchIndexBackfillService position pages', () => {
       [row('9', null).ts, 'owner', 'owner', 3],
     ]);
     const sql = ds.positionRead.mock.calls[0][0];
-    expect(sql).toContain('ORDER BY p.time, p.user_id, p.id');
+    expect(sql).toContain('ORDER BY p.time, p.user_id');
     expect(sql).toContain('LIMIT $4');
     expect(sql).not.toContain('SELECT p2.id');
     expect(ds.localQuery).toHaveBeenCalledWith("SET LOCAL statement_timeout = '5s'");
@@ -305,9 +305,9 @@ describe('SearchIndexBackfillService position pages', () => {
     ds.positionRead.mockResolvedValueOnce([first, second, third]);
     const result = await service.backfill({ entityTypes: ['position'], userId: 'owner', limitPerType: 1 });
     expect(result.enqueued).toBe(1);
-    expect(ds.saveCheckpoint).toHaveBeenCalledWith(['owner', first.ts, 'owner', 'bound', first.id]);
+    expect(ds.saveCheckpoint).toHaveBeenCalledWith(['owner', first.ts, 'owner', 'bound']);
     ds.readCheckpoint.mockResolvedValueOnce([
-      { ts: first.ts, owner: 'owner', id: first.id, rewind: 'prior', through: 'bound' },
+      { ts: first.ts, owner: 'owner', rewind: 'prior', through: 'bound' },
     ]);
     ds.positionRead
       .mockResolvedValueOnce([{ ...first, replayed: true }])
@@ -322,14 +322,12 @@ describe('SearchIndexBackfillService position pages', () => {
       'bound',
       first.ts,
       'owner',
-      first.id,
-      first.id,
     ]);
     expect(sendMany).toHaveBeenLastCalledWith(SEARCH_INDEX_QUEUE, [
       { name: PositionCreatedEvent, data: { positionId: second.id } },
     ]);
     expect(ds.saveCheckpoint).toHaveBeenCalledTimes(2);
-    expect(ds.saveCheckpoint).toHaveBeenLastCalledWith(['owner', third.ts, 'owner', 'bound', third.id]);
+    expect(ds.saveCheckpoint).toHaveBeenLastCalledWith(['owner', third.ts, 'owner', 'bound']);
     expect(ds.localQuery).toHaveBeenCalledWith(
       expect.stringContaining('DELETE FROM ci_search.position_backfill_checkpoints'),
       ['owner'],
@@ -348,7 +346,7 @@ describe('SearchIndexBackfillService position pages', () => {
       expect(result.errors?.position).toMatch(/disabled/);
       expect(result.enqueued).toBe(1);
       expect(sendMany).toHaveBeenCalledTimes(1);
-      expect(ds.saveCheckpoint.mock.calls).toEqual([[[null, row('1', 'a').ts, 'owner', 'bound', '1']]]);
+      expect(ds.saveCheckpoint.mock.calls).toEqual([[[null, row('1', 'a').ts, 'owner', 'bound']]]);
     } finally {
       mode.mockRestore();
     }
