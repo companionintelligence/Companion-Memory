@@ -209,15 +209,42 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       return match && (rank === 0 || !match.bareName) ? [{ place, match }] : [];
     });
 
-    return (
+    const best =
       matches.find(({ match }) => match.locationType === 'ROOFTOP') ??
       matches.find(
         ({ match, place }) =>
           match.locationType === 'GEOMETRIC_CENTER' || AREA_TYPES.has(place.properties.type ?? ''),
       ) ??
       matches[0] ??
-      null
+      null;
+
+    return best && (PhotonGeocodeProvider.cityNamedLike(best.place, address, places) ?? best);
+  }
+
+  /**
+   * "São Paulo, Brazil" fits both the city and the state around it, whose middle is
+   * 250 km away. People mean the city, as they do with New York.
+   */
+  private static cityNamedLike(
+    { properties: area }: PhotonPlace,
+    address: string,
+    places: PhotonPlace[],
+  ): { place: PhotonPlace; match: PhotonMatch } | null {
+    if (area.type !== 'state' && area.type !== 'county') {
+      return null;
+    }
+
+    const level = area.type;
+    const place = places.find(
+      ({ properties }) =>
+        properties.type === 'city' &&
+        properties.name === area.name &&
+        properties[level] === area.name &&
+        properties.countrycode === area.countrycode,
     );
+    const match = place && matchPlace(address, place.properties);
+
+    return match ? { place, match } : null;
   }
 
   /**
