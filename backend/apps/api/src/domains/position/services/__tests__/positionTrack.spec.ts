@@ -107,18 +107,6 @@ describe('track cursors', () => {
     expect(decodeTrackCursor(encodeTrackCursor(time, null))).toEqual({ time, bucketSeconds: null });
   });
 
-  it('names the raw fix it stopped at, and takes a cursor from before it did', () => {
-    const time = new Date('2019-04-02T11:22:33.456Z');
-    const id = '019b0000-0000-7000-8000-000000000001';
-
-    expect(decodeTrackCursor(encodeTrackCursor(time, null, id))).toEqual({ time, bucketSeconds: null, id });
-    expect(decodeTrackCursor(Buffer.from(`${time.toISOString()}::raw`).toString('base64'))).toEqual({
-      time,
-      bucketSeconds: null,
-    });
-    expect(decodeTrackCursor(encodeTrackCursor(time, null, 'not-a-uuid'))).toBeUndefined();
-  });
-
   it('carries the bucket so a continuation cannot re-cut the window', () => {
     // The bucket is derived from the window's span on the first page. If a
     // later page re-derived it from a span that had since grown (one more fix

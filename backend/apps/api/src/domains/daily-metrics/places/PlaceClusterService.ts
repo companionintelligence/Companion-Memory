@@ -34,8 +34,6 @@ import type { BuildClustersResult, PlaceClusterSnapshot } from './types';
 /** Fixes with a reported accuracy worse than this smear stays; drop them. */
 const MAX_ACCURACY_M = 100;
 const POSITION_PAGE_SIZE = 10_000;
-/** Sorts after every id, so a page that starts here starts after its whole instant. */
-const LAST_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
 const DEFAULT_WINDOW_DAYS = 90;
 const MS_PER_DAY = 86_400_000;
 
@@ -82,12 +80,11 @@ export class PlaceClusterService {
 
   /**
    * Stream one time window of usable GPS fixes (keyset-paged on the position
-   * hypertable's (time, id) PK, accuracy-filtered), oldest first.
+   * hypertable's time PK, accuracy-filtered), oldest first.
    */
   async getPositionWindow(context: UserServiceContext, from: Date, to: Date): Promise<PositionFix[]> {
     const fixes: PositionFix[] = [];
     let cursor = from;
-    let cursorId = LAST_ID;
 
     for (;;) {
       const rows = (await this.clusterRepository.query(POSITION_PAGE_SQL, [
@@ -96,7 +93,6 @@ export class PlaceClusterService {
         to.toISOString(),
         MAX_ACCURACY_M,
         POSITION_PAGE_SIZE,
-        cursorId,
       ])) as Array<Record<string, unknown>>;
 
       const page = rows.map(parsePositionRow);
@@ -107,7 +103,6 @@ export class PlaceClusterService {
       }
 
       cursor = page[page.length - 1].time;
-      cursorId = String(rows[rows.length - 1].id);
     }
   }
 

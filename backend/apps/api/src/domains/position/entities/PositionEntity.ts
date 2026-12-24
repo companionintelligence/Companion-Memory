@@ -20,15 +20,13 @@ export interface RelativeOrientation {
 
 @Entity({ schema: 'ci', name: 'position' })
 export class PositionEntity {
-  // `id` names the fix. `time` is in the key because TimescaleDB wants the
-  // partitioning column there; several fixes can share one.
+  @Column({ type: 'uuid' })
+  id!: string;
+
   @PrimaryColumn({ type: 'timestamptz' })
   time!: Date;
 
-  @PrimaryColumn({ type: 'uuid' })
-  id!: string;
-
-  @Column({ type: 'uuid', name: 'user_id' })
+  @PrimaryColumn({ type: 'uuid', name: 'user_id' })
   userId!: string;
 
   @Column({ type: 'uuid', nullable: true, name: 'device_id' })
@@ -161,10 +159,6 @@ export class PositionEntity {
       relativeCoordinates: entity.relativeCoordinates,
       relativeOrientation: entity.relativeOrientation,
       isPrivate: entity.isPrivate,
-      // Bulk ingest links each capture to its row by these.
-      sourceType: entity.sourceType ?? undefined,
-      sourceSystem: entity.sourceSystem ?? undefined,
-      sourceId: entity.sourceId ?? undefined,
       user: entity.user ? UserEntity.toEgressType(entity.user) : undefined,
       device: entity.device ? DeviceEntity.toEgressType(entity.device) : undefined,
       locationEntity: entity.locationEntity ?? undefined,
