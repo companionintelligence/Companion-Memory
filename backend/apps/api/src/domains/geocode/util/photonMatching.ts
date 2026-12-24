@@ -18,6 +18,7 @@ export interface PhotonProperties {
   osm_type?: string;
   osm_id?: number;
   osm_key?: string;
+  osm_value?: string;
   /** house | street | locality | district | city | county | state | country | other */
   type?: string;
   name?: string;
@@ -45,7 +46,26 @@ export interface PhotonMatch {
    * street and town answer the query, not its name or number.
    */
   streetOnly: boolean;
+  /** The query is a town's or region's name and nothing else, so only the best hit for it counts. */
+  bareName?: true;
 }
+
+/**
+ * Places large enough to be meant by their name alone. There are hamlets called
+ * Home, Kitchen and Louvre, and shops and estates called nearly anything.
+ */
+const KNOWN_BY_NAME = new Set([
+  'country',
+  'state',
+  'province',
+  'region',
+  'county',
+  'city',
+  'town',
+  'municipality',
+  'borough',
+  'suburb',
+]);
 
 export const AREA_TYPES: ReadonlySet<string> = new Set([
   'locality',
@@ -253,7 +273,9 @@ export function matchPlace(rawQuery: string, place: PhotonProperties): PhotonMat
   const country = place.countrycode?.toUpperCase() ?? '';
   const state = place.state ?? (place.type === 'state' ? place.name : undefined);
   const stateCode = Object.entries(STATE_CODES[country] ?? {}).find(([, name]) => name === state)?.[0];
-  const countryWords = [place.country, country, countryName(country)].flatMap(tokenize);
+  const countryWords = [place.country, country, countryName(country), country === 'GB' ? 'UK' : ''].flatMap(
+    tokenize,
+  );
   const towns = [place.locality, place.district, place.city];
   const known = [
     ...[place.name, stateCode?.toLowerCase(), state, place.county, ...towns].flatMap(tokenize),
@@ -289,8 +311,22 @@ export function matchPlace(rawQuery: string, place: PhotonProperties): PhotonMat
   const partial = unexplained.length > 0;
 
   if (isArea) {
-    return strangers.length === 0 && namesTown(query, place.name)
-      ? { locationType: 'APPROXIMATE', partial, streetOnly: false }
+    if (strangers.length > 0 || !namesTown(query, place.name)) {
+      return null;
+    }
+
+    // Is anything said about where it is, beyond its own name?
+    const own = [...tokenize(place.name), place.type ?? '', 'city'];
+    const isPlaced = query.some(
+      (token) => !PARTICLES.has(token) && !isExplained(token, own) && !unexplained.includes(token),
+    );
+
+    if (isPlaced) {
+      return { locationType: 'APPROXIMATE', partial, streetOnly: false };
+    }
+
+    return place.osm_key === 'place' && KNOWN_BY_NAME.has(place.osm_value ?? '')
+      ? { locationType: 'APPROXIMATE', partial, streetOnly: false, bareName: true }
       : null;
   }
 
@@ -337,9 +373,9 @@ export function matchPlace(rawQuery: string, place: PhotonProperties): PhotonMat
   const located = (streetMatches && locate(street)) || (venueMatches && locate(tokenize(venue)));
 
   if (!located && !(venueMatches && numberMatches)) {
-    // A bare name could be any of many places, so it only counts as a rough fix.
-    // There is a "Rue Principale" in every village, so a bare street is no answer.
-    return venueMatches ? { locationType: 'APPROXIMATE', partial: true, streetOnly: false } : null;
+    // There is a "Rue Principale" in every village and a "Lobby" or "Starbucks" in
+    // every city, and nothing in the response says which one is well known.
+    return null;
   }
 
   const hasOtherPostcode =

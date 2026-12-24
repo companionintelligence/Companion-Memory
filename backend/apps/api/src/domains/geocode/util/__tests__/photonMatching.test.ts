@@ -21,8 +21,6 @@ describe('matchPlace', () => {
     ['Mudam, Luxembourg', museum, 'GEOMETRIC_CENTER'],
     // A building named after its own town.
     ['3 Park Drai Eechelen, Luxembourg', { ...museum, name: 'Luxembourg' }, 'ROOFTOP'],
-    ['Luxembourg', { ...museum, name: 'Luxembourg' }, 'APPROXIMATE'],
-    ['Mudam', museum, 'APPROXIMATE'],
     [
       '9999 Rue de Strasbourg, Luxembourg',
       { ...LUX, type: 'street', name: 'Rue de Strasbourg' },
@@ -37,7 +35,7 @@ describe('matchPlace', () => {
       { type: 'city', name: 'Milano', country: 'Italy', countrycode: 'IT' },
       'APPROXIMATE',
     ],
-    ['München', { type: 'city', name: 'München', country: 'Deutschland', countrycode: 'DE' }, 'APPROXIMATE'],
+    ['München', { osm_key: 'place', osm_value: 'city', type: 'city', name: 'München', country: 'Deutschland', countrycode: 'DE' }, 'APPROXIMATE'],
     [
       '東京都渋谷区',
       { type: 'city', name: '渋谷区', state: '東京都', country: '日本', countrycode: 'JP' },
@@ -79,11 +77,30 @@ describe('matchPlace', () => {
       'Paris Baguette',
       { type: 'city', name: 'Paris', country: 'France', countrycode: 'FR' },
     ],
+    // What a planet database answered. Any of these could be anywhere.
+    ['a venue by name alone', 'Mudam', museum],
+    ['a venue named after its town', 'Luxembourg', { ...museum, name: 'Luxembourg' }],
+    [
+      'a hamlet by name alone',
+      'Home',
+      { ...US, osm_key: 'place', osm_value: 'hamlet', type: 'district', name: 'Home', state: 'Washington' },
+    ],
+    [
+      'a retail park by name alone',
+      'Costco',
+      { ...US, osm_key: 'landuse', osm_value: 'retail', type: 'locality', name: 'Costco', city: 'Tulsa' },
+    ],
     ['a room', 'Conference Room B', { ...LUX, type: 'house', name: 'Conference Center' }],
     ['nothing to compare', '#4', house],
     ['an unnamed place', 'Luxembourg', { type: 'house', housenumber: '1' }],
   ])('rejects %s', (_why, query, place) => {
     expect(matchPlace(query, place)).toBeNull();
+  });
+
+  it('takes a hamlet once the query says where it is', () => {
+    const home = { ...US, osm_key: 'place', osm_value: 'hamlet', type: 'district', name: 'Home' };
+
+    expect(matchPlace('Home, WA', { ...home, state: 'Washington' })?.locationType).toBe('APPROXIMATE');
   });
 
   it('says when part of the query was not found', () => {
@@ -164,6 +181,7 @@ describe('matchPlace', () => {
       ['100 Ocean Dr, Miami Beach, FL 33139', at('100', 'Ocean Drive', { ...US, city: 'Miami Beach', state: 'Florida', postcode: '33139' })],
       // The post office's town is not always the map's.
       ['12 Oak Rd, Smallville, TX 75001', at('12', 'Oak Road', { ...US, city: 'Addison', state: 'Texas', postcode: '75001' })],
+      ['10 Downing St, London, UK', at('10', 'Downing Street', { city: 'London', country: 'United Kingdom', countrycode: 'GB' })],
       ['10 Orchard Road, Singapore', at('10', 'Orchard Road', { country: 'Singapore', countrycode: 'SG' })],
     ])('finds %s', (query, place) => {
       expect(matchPlace(query, place)?.locationType).toBe('ROOFTOP');

@@ -202,10 +202,11 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
     address: string,
     places: PhotonPlace[],
   ): { place: PhotonPlace; match: PhotonMatch } | null {
-    const matches = places.flatMap((place) => {
+    const matches = places.flatMap((place, rank) => {
       const match = matchPlace(address, place.properties);
 
-      return match ? [{ place, match }] : [];
+      // The best hit for "MoMA" is the museum, so the town of Moma is not what was meant.
+      return match && (rank === 0 || !match.bareName) ? [{ place, match }] : [];
     });
 
     return (
