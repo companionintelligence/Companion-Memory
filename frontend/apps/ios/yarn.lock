@@ -25,30 +25,30 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/app@npm:^8.1.2":
-  version: 8.1.2
-  resolution: "@capacitor/app@npm:8.1.2"
+"@capacitor/app@npm:^8.1.3":
+  version: 8.1.3
+  resolution: "@capacitor/app@npm:8.1.3"
   peerDependencies:
     "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/4c92a23b0ce0b4c7272d6c3cd0443ff3102309c07e7e494a86ca00984d14f9bed333f7908ae0bc184a536435b487d8e36850382ff8e60b46e29a614de4e075da
+  checksum: 10c0/6fff0ec099121d914da8f5320e485e307fa010041c488dfdfa77e90220f89431a74388959dd2057d46a326474817c435d813e3c82c744b82944c904a6dd7242d
   languageName: node
   linkType: hard
 
-"@capacitor/browser@npm:^8.0.5":
-  version: 8.0.5
-  resolution: "@capacitor/browser@npm:8.0.5"
+"@capacitor/browser@npm:^8.0.6":
+  version: 8.0.6
+  resolution: "@capacitor/browser@npm:8.0.6"
   peerDependencies:
     "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/c485b0a1d1be2f792dd062874d394d4526f811569a21678fb51c5094ef1a711559e930c49a79975f4f61e919f08081cd0f193a954c6cb1321fc475ef149a76dd
+  checksum: 10c0/306ef689e09e06272c5310ca27a9570cb282c0ef6a86f076d7d98d33b22097838178e979c51a7bc8b57ee5d41a9a407e3205b613951bdcf11e6ba3aef5b9590a
   languageName: node
   linkType: hard
 
-"@capacitor/camera@npm:^8.2.8":
-  version: 8.2.8
-  resolution: "@capacitor/camera@npm:8.2.8"
+"@capacitor/camera@npm:^8.2.9":
+  version: 8.2.9
+  resolution: "@capacitor/camera@npm:8.2.9"
   peerDependencies:
     "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/b7e9bc8b489c0703ce68860e31bbe98b239b50dda261574da94d8ad31569614bc40997fb5f29a060ae4a841fd5933688c40e0875d16779f38767d2e76967ac93
+  checksum: 10c0/051d9e73a18bc4c2b8804a90f9baa30253433c512580163098b954bb92e1fab48e6d85aa50aa1ef7b9f525bb0a36c67f8b94958bd98cbd6a6e877999fef101c8
   languageName: node
   linkType: hard
 
@@ -117,30 +117,30 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/push-notifications@npm:^8.1.3":
-  version: 8.1.3
-  resolution: "@capacitor/push-notifications@npm:8.1.3"
+"@capacitor/push-notifications@npm:^8.1.4":
+  version: 8.1.4
+  resolution: "@capacitor/push-notifications@npm:8.1.4"
   peerDependencies:
     "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/b64d3dffd79d2a8aa5847c293b166489fc094f61956b3beefe53ac62984dda7d1bf7d2c193eba21f9e0267fadcc38778ff3cdab480a5ae1354a202be7a73d889
+  checksum: 10c0/cb2c75e64f93e2b3be67e17c1aaa01d480e4ffffefeb5d6bd13ac7e3b9a82ccc4085f0d8efdcf18fdf20817c9c11cff3820fc875283922f56b5262687d9a6acf
   languageName: node
   linkType: hard
 
-"@capacitor/splash-screen@npm:^8.0.2":
-  version: 8.0.2
-  resolution: "@capacitor/splash-screen@npm:8.0.2"
+"@capacitor/splash-screen@npm:^8.0.3":
+  version: 8.0.3
+  resolution: "@capacitor/splash-screen@npm:8.0.3"
   peerDependencies:
     "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/be89d7841bb826647ddccbc12fc289f93b171cb929769a9fbc8396886abc18b42251f0e73c2fb7d54a5a5d2d4060bceacec14ccfea83459e72fba892d8c19ea2
+  checksum: 10c0/e5d8382d71e86cfa4addce67d6e04f64ac08320a7dcc6fec9f9f4f35760167fa714b05bd687b91f1fddd9bfe95b3a9e7f83c6100f4327a57b5b0df426a12264f
   languageName: node
   linkType: hard
 
-"@capacitor/status-bar@npm:^8.0.4":
-  version: 8.0.4
-  resolution: "@capacitor/status-bar@npm:8.0.4"
+"@capacitor/status-bar@npm:^8.0.5":
+  version: 8.0.5
+  resolution: "@capacitor/status-bar@npm:8.0.5"
   peerDependencies:
     "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/f3c291c00e9898b5876df07d745d8931c107a4b40bee3db66c7b564b2e58fbacebcb4c5b95813f8b64f2acdd5eea413a7072025e49051b374878a85dae4f7d89
+  checksum: 10c0/213714b3bab88d1deec8d3ad109b34cd35075315f598d7a09424ce015f5bf9986b101f9ff3cb1d542da41ed66dea4078c62c8f64a95ec58eb939fa0ff05fa4f1
   languageName: node
   linkType: hard
 
@@ -182,16 +182,16 @@ __metadata:
   dependencies:
     "@capacitor-community/sqlite": "npm:^8.1.1"
     "@capacitor-mlkit/barcode-scanning": "npm:^8.2.2"
-    "@capacitor/app": "npm:^8.1.2"
-    "@capacitor/browser": "npm:^8.0.5"
-    "@capacitor/camera": "npm:^8.2.8"
+    "@capacitor/app": "npm:^8.1.3"
+    "@capacitor/browser": "npm:^8.0.6"
+    "@capacitor/camera": "npm:^8.2.9"
     "@capacitor/cli": "npm:^8.7.1"
     "@capacitor/core": "npm:^8.7.1"
     "@capacitor/ios": "npm:^8.7.1"
     "@capacitor/local-notifications": "npm:^8.3.2"
-    "@capacitor/push-notifications": "npm:^8.1.3"
-    "@capacitor/splash-screen": "npm:^8.0.2"
-    "@capacitor/status-bar": "npm:^8.0.4"
+    "@capacitor/push-notifications": "npm:^8.1.4"
+    "@capacitor/splash-screen": "npm:^8.0.3"
+    "@capacitor/status-bar": "npm:^8.0.5"
     "@ci/capacitor-app-lock": "portal:../../packages/capacitor-app-lock"
     "@ci/capacitor-local-hub": "portal:../../packages/capacitor-local-hub"
     "@ci/capacitor-local-llm": "portal:../../packages/capacitor-local-llm"
