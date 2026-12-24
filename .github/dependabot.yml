@@ -52,6 +52,13 @@ updates:
       - "frontend/apps/ios/**"
       - "frontend/apps/desktop/**"
     ignore:
+      # TypeScript 7 removed `moduleResolution: node` and `baseUrl`, which these
+      # tsconfigs use, and typescript-eslint 8.76 refuses to start on it. #4008, #4009
+      # and #4011 took it with only `Spec check` run on them: the API and web builds
+      # and `yarn lint` then failed on main. Move all three npm entries together, on
+      # purpose, once typescript-eslint supports it.
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
       # Tailwind 4.3 calls module.registerHooks. Node then passes `conditions` on
       # every require(), which Yarn 4.9.1's PnP refused, so the web app could not
       # build at all. Yarn 4.19.0 accepts it, so this can probably be lifted; try
@@ -138,6 +145,9 @@ updates:
     schedule:
       interval: "weekly"
     ignore:
+      # Held with the root entry's TypeScript rule.
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
       # The web bundle runs @powersync/common 1.x (and @powersync/capacitor 0.5.3's
       # JS) on this native plugin, and the core extension the plugin bundles decides
       # the replica's schema. 0.8.1+ bundle core 0.5, which dropped
@@ -179,6 +189,9 @@ updates:
     schedule:
       interval: "weekly"
     ignore:
+      # Held with the root entry's TypeScript rule.
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
       # The web bundle runs @powersync/common 1.x (and @powersync/capacitor 0.5.3's
       # JS) on this native plugin, and the core extension the plugin bundles decides
       # the replica's schema. 0.8.1+ bundle core 0.5, which dropped
