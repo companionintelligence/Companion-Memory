@@ -494,12 +494,9 @@ Two guards back this up:
   with an unrelated-looking missing relation. Set `CI_SKIP_SCHEMA_CHECK=1` to
   boot anyway.
 
-A database that is *ahead* of the branch cannot be migrated back — recreate the
-volume:
-
-```bash
-make dbdestroy && make migrate
-```
+A database that is *ahead* of the branch cannot be migrated back. Its data is
+intact: check out a branch or release that has those migrations. Do not delete
+the database or its volume to get past the message.
 
 ### OAuth in a worktree
 
