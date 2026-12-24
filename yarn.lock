@@ -2499,12 +2499,12 @@ __metadata:
     "@nestjs/schematics": "npm:^12.0.17"
     "@nestjs/testing": "npm:^12.7.3"
     "@nestjs/typeorm": "npm:^12.0.3"
-    "@noble/curves": "npm:2.5.0"
+    "@noble/curves": "npm:2.5.1"
     "@noble/hashes": "npm:2.5.1"
     "@noble/post-quantum": "npm:0.8.0"
     "@opentelemetry/api": "npm:^1.10.0"
     "@sentry/nestjs": "npm:^11.28.0"
-    "@swc/core": "npm:^1.16.31"
+    "@swc/core": "npm:^1.16.32"
     "@swc/jest": "npm:^0.2.39"
     "@swc/register": "npm:^0.1.10"
     "@types/adm-zip": "npm:^0.6.0"
@@ -2536,7 +2536,7 @@ __metadata:
     commander: "npm:^15.1.0"
     config: "npm:^4.4.2"
     cookie-parser: "npm:^1.4.7"
-    cron: "npm:5.0.0"
+    cron: "npm:5.0.1"
     csv-parse: "npm:^7.0.2"
     dataloader: "npm:^2.2.3"
     dbmate: "npm:^2.39.0"
@@ -2561,12 +2561,12 @@ __metadata:
     jest: "npm:^30.0.4"
     jest-util: "npm:^30.0.2"
     jose: "npm:^6.3.1"
-    knip: "npm:^6.56.2"
+    knip: "npm:^6.57.0"
     mime-types: "npm:^3.0.2"
     multer: "npm:^2.5.0"
     nodemon: "npm:^3.1.10"
     ollama: "npm:^0.6.4"
-    openai: "npm:^7.79.0"
+    openai: "npm:^7.80.0"
     oxlint: "npm:^1.98.0"
     p-limit: "npm:^7.1.1"
     parse-duration: "npm:^2.2.0"
@@ -2579,7 +2579,7 @@ __metadata:
     pino: "npm:^10.4.0"
     pino-pretty: "npm:^13.2.0"
     reflect-metadata: "npm:^0.2.2"
-    rimraf: "npm:^6.1.5"
+    rimraf: "npm:^6.1.6"
     rrule: "npm:^2.8.1"
     rxjs: "npm:^7.8.1"
     supertest: "npm:^7.3.2"
@@ -2676,7 +2676,7 @@ __metadata:
     eslint-plugin-import: "patch:eslint-plugin-import@npm%3A2.32.0#~/.yarn/patches/eslint-plugin-import-npm-2.32.0-a1643bce9b.patch"
     globals: "npm:^17.15.0"
     husky: "npm:^9.1.7"
-    lint-staged: "npm:^17.7.0"
+    lint-staged: "npm:^17.7.1"
     oxlint: "npm:^1.98.0"
     prettier: "npm:^3.10.3"
     tsx: "npm:^4.23.16"
@@ -2710,7 +2710,7 @@ __metadata:
   dependencies:
     "@types/node": "npm:^26.6.12"
     commander: "npm:^15.1.0"
-    rimraf: "npm:^6.1.5"
+    rimraf: "npm:^6.1.6"
     tsup: "npm:^9.0.0"
     tsx: "npm:^4.23.16"
     typescript: "npm:^7.1.2"
@@ -2809,7 +2809,7 @@ __metadata:
     buffer: "npm:^6.0.3"
     clsx: "npm:^2.1.1"
     d3-force: "npm:^3.0.1"
-    dompurify: "npm:^3.5.1"
+    dompurify: "npm:^3.5.2"
     embla-carousel-react: "npm:^8.6.0"
     eslint: "npm:^10.17.0"
     eslint-import-resolver-typescript: "npm:^4.4.6"
@@ -2818,11 +2818,11 @@ __metadata:
     globals: "npm:^17.15.0"
     graphql: "npm:^16.12.0"
     html-react-parser: "npm:^6.1.13"
-    i18next: "npm:^27.2.15"
+    i18next: "npm:^27.2.16"
     i18next-browser-languagedetector: "npm:^8.3.2"
     jsdom: "npm:^31.3.0"
     jwt-decode: "npm:^4.0.0"
-    knip: "npm:^6.56.2"
+    knip: "npm:^6.57.0"
     leaflet: "npm:^1.9.4"
     lottie-react: "npm:^3.1.2"
     oxlint: "npm:^1.98.0"
@@ -2831,19 +2831,19 @@ __metadata:
     postcss: "npm:^8.5.35"
     prop-types: "npm:^15.8.1"
     qrcode.react: "npm:^4.2.0"
-    r3f-forcegraph: "npm:^1.2.0"
+    r3f-forcegraph: "npm:^1.2.1"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
     react-dropzone: "npm:^20.2.3"
     react-force-graph-3d: "npm:^1.30.0"
-    react-i18next: "npm:^18.0.3"
+    react-i18next: "npm:^18.0.4"
     react-is: "npm:^19.0.0"
     react-markdown: "npm:^10.1.0"
     react-router-dom: "npm:^7.18.8"
     react-timeago: "npm:^8.3.0"
     recharts: "npm:3.11.3"
     remark-gfm: "npm:^4.0.1"
-    rimraf: "npm:^6.1.5"
+    rimraf: "npm:^6.1.6"
     rxjs: "npm:^7.8.1"
     storybook: "npm:^11.0.7"
     streaming-markdown: "npm:^0.2.15"
@@ -2852,7 +2852,7 @@ __metadata:
     tailwindcss: "npm:~4.2.4"
     tesseract.js: "npm:7.0.0"
     tesseract.js-core: "npm:6.1.2"
-    three: "npm:^0.187.0"
+    three: "npm:^0.188.0"
     tsx: "npm:^4.23.16"
     tw-animate-css: "npm:^1.5.0"
     typescript: "npm:^7.1.2"
@@ -2870,7 +2870,7 @@ __metadata:
   resolution: "@ci/shadcn@workspace:frontend/packages/shadcn"
   dependencies:
     "@companionintelligence/tokens": "npm:^1.0.0"
-    "@hookform/resolvers": "npm:^7.0.22"
+    "@hookform/resolvers": "npm:^7.0.24"
     "@radix-ui/react-accordion": "npm:^1.3.6"
     "@radix-ui/react-alert-dialog": "npm:^1.2.6"
     "@radix-ui/react-aspect-ratio": "npm:^1.2.4"
@@ -2911,7 +2911,7 @@ __metadata:
     react-dom: "npm:^19.3.1"
     react-hook-form: "npm:^7.94.0"
     react-is: "npm:^19.0.0"
-    react-resizable-panels: "npm:^4.27.5"
+    react-resizable-panels: "npm:^4.27.6"
     recharts: "npm:3.11.3"
     sonner: "npm:^2.0.5"
     tailwind-merge: "npm:^3.7.3"
@@ -2938,7 +2938,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/tool-core@workspace:backend/packages/tool-core"
   dependencies:
-    "@swc/core": "npm:^1.16.31"
+    "@swc/core": "npm:^1.16.32"
     "@swc/jest": "npm:^0.2.39"
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^26.6.12"
@@ -2949,7 +2949,7 @@ __metadata:
     globals: "npm:^17.15.0"
     jest: "npm:^30.0.4"
     oxlint: "npm:^1.98.0"
-    rimraf: "npm:^6.1.5"
+    rimraf: "npm:^6.1.6"
     typescript: "npm:^7.1.2"
     typescript-eslint: "npm:^8.76.0"
   languageName: unknown
@@ -4261,9 +4261,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@hookform/resolvers@npm:^7.0.22":
-  version: 7.0.22
-  resolution: "@hookform/resolvers@npm:7.0.22"
+"@hookform/resolvers@npm:^7.0.24":
+  version: 7.0.24
+  resolution: "@hookform/resolvers@npm:7.0.24"
   dependencies:
     "@standard-schema/utils": "npm:^0.3.0"
   peerDependencies:
@@ -4338,7 +4338,7 @@ __metadata:
       optional: true
     zod:
       optional: true
-  checksum: 10c0/bfef000e4ce66366cf3f7d1c5c5f120d14be0c4017e8d479a9908bce1d1d0a999cf170c7a7b5ecf144acf3bf36ae90db9228b900ed7134e3a374883fcbd5f156
+  checksum: 10c0/ad19fb982b8a2e2835d171feb58826c1bc78079ed3c0a8ada0b0a7b1bf20f7f92670b489671dcb358b484c2520d13b34e6687fffebb224d0e0228df1191ce635
   languageName: node
   linkType: hard
 
@@ -6349,6 +6349,15 @@ __metadata:
   dependencies:
     "@noble/hashes": "npm:2.5.0"
   checksum: 10c0/40d4349f301e8bb9c776c7fa2a4fdf585d24c1e06042a0c2ef5f30ce8f93b0b19d80b53f9db44a8aa6a1a6da643d589aabc5785cc640cb090c5d24bacea78d0c
+  languageName: node
+  linkType: hard
+
+"@noble/curves@npm:2.5.1":
+  version: 2.5.1
+  resolution: "@noble/curves@npm:2.5.1"
+  dependencies:
+    "@noble/hashes": "npm:2.5.1"
+  checksum: 10c0/530467f93a2bd72f99fd8188af6b0a32a9d5f65bd40ec55865af1fcb799e0e036b6592bb5821c399392bb7bd0ba1f495d478a8f3848652aba18241625614af74
   languageName: node
   linkType: hard
 
@@ -10483,9 +10492,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-darwin-arm64@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-darwin-arm64@npm:1.16.31"
+"@swc/core-darwin-arm64@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-darwin-arm64@npm:1.16.32"
   conditions: os=darwin & cpu=arm64
   languageName: node
   linkType: hard
@@ -10497,9 +10506,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-darwin-x64@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-darwin-x64@npm:1.16.31"
+"@swc/core-darwin-x64@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-darwin-x64@npm:1.16.32"
   conditions: os=darwin & cpu=x64
   languageName: node
   linkType: hard
@@ -10511,9 +10520,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-linux-arm-gnueabihf@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-linux-arm-gnueabihf@npm:1.16.31"
+"@swc/core-linux-arm-gnueabihf@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-linux-arm-gnueabihf@npm:1.16.32"
   conditions: os=linux & cpu=arm
   languageName: node
   linkType: hard
@@ -10525,9 +10534,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-linux-arm64-gnu@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-linux-arm64-gnu@npm:1.16.31"
+"@swc/core-linux-arm64-gnu@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-linux-arm64-gnu@npm:1.16.32"
   conditions: os=linux & cpu=arm64 & libc=glibc
   languageName: node
   linkType: hard
@@ -10539,9 +10548,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-linux-arm64-musl@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-linux-arm64-musl@npm:1.16.31"
+"@swc/core-linux-arm64-musl@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-linux-arm64-musl@npm:1.16.32"
   conditions: os=linux & cpu=arm64 & libc=musl
   languageName: node
   linkType: hard
@@ -10553,9 +10562,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-linux-ppc64-gnu@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-linux-ppc64-gnu@npm:1.16.31"
+"@swc/core-linux-ppc64-gnu@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-linux-ppc64-gnu@npm:1.16.32"
   conditions: os=linux & cpu=ppc64 & libc=glibc
   languageName: node
   linkType: hard
@@ -10567,9 +10576,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-linux-s390x-gnu@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-linux-s390x-gnu@npm:1.16.31"
+"@swc/core-linux-s390x-gnu@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-linux-s390x-gnu@npm:1.16.32"
   conditions: os=linux & cpu=s390x & libc=glibc
   languageName: node
   linkType: hard
@@ -10581,9 +10590,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-linux-x64-gnu@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-linux-x64-gnu@npm:1.16.31"
+"@swc/core-linux-x64-gnu@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-linux-x64-gnu@npm:1.16.32"
   conditions: os=linux & cpu=x64 & libc=glibc
   languageName: node
   linkType: hard
@@ -10595,9 +10604,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-linux-x64-musl@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-linux-x64-musl@npm:1.16.31"
+"@swc/core-linux-x64-musl@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-linux-x64-musl@npm:1.16.32"
   conditions: os=linux & cpu=x64 & libc=musl
   languageName: node
   linkType: hard
@@ -10609,9 +10618,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-win32-arm64-msvc@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-win32-arm64-msvc@npm:1.16.31"
+"@swc/core-win32-arm64-msvc@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-win32-arm64-msvc@npm:1.16.32"
   conditions: os=win32 & cpu=arm64
   languageName: node
   linkType: hard
@@ -10623,9 +10632,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-win32-ia32-msvc@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-win32-ia32-msvc@npm:1.16.31"
+"@swc/core-win32-ia32-msvc@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-win32-ia32-msvc@npm:1.16.32"
   conditions: os=win32 & cpu=ia32
   languageName: node
   linkType: hard
@@ -10637,9 +10646,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core-win32-x64-msvc@npm:1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core-win32-x64-msvc@npm:1.16.31"
+"@swc/core-win32-x64-msvc@npm:1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core-win32-x64-msvc@npm:1.16.32"
   conditions: os=win32 & cpu=x64
   languageName: node
   linkType: hard
@@ -10696,22 +10705,22 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@swc/core@npm:^1.16.31":
-  version: 1.16.31
-  resolution: "@swc/core@npm:1.16.31"
+"@swc/core@npm:^1.16.32":
+  version: 1.16.32
+  resolution: "@swc/core@npm:1.16.32"
   dependencies:
-    "@swc/core-darwin-arm64": "npm:1.16.31"
-    "@swc/core-darwin-x64": "npm:1.16.31"
-    "@swc/core-linux-arm-gnueabihf": "npm:1.16.31"
-    "@swc/core-linux-arm64-gnu": "npm:1.16.31"
-    "@swc/core-linux-arm64-musl": "npm:1.16.31"
-    "@swc/core-linux-ppc64-gnu": "npm:1.16.31"
-    "@swc/core-linux-s390x-gnu": "npm:1.16.31"
-    "@swc/core-linux-x64-gnu": "npm:1.16.31"
-    "@swc/core-linux-x64-musl": "npm:1.16.31"
-    "@swc/core-win32-arm64-msvc": "npm:1.16.31"
-    "@swc/core-win32-ia32-msvc": "npm:1.16.31"
-    "@swc/core-win32-x64-msvc": "npm:1.16.31"
+    "@swc/core-darwin-arm64": "npm:1.16.32"
+    "@swc/core-darwin-x64": "npm:1.16.32"
+    "@swc/core-linux-arm-gnueabihf": "npm:1.16.32"
+    "@swc/core-linux-arm64-gnu": "npm:1.16.32"
+    "@swc/core-linux-arm64-musl": "npm:1.16.32"
+    "@swc/core-linux-ppc64-gnu": "npm:1.16.32"
+    "@swc/core-linux-s390x-gnu": "npm:1.16.32"
+    "@swc/core-linux-x64-gnu": "npm:1.16.32"
+    "@swc/core-linux-x64-musl": "npm:1.16.32"
+    "@swc/core-win32-arm64-msvc": "npm:1.16.32"
+    "@swc/core-win32-ia32-msvc": "npm:1.16.32"
+    "@swc/core-win32-x64-msvc": "npm:1.16.32"
     "@swc/counter": "npm:^0.1.3"
     "@swc/types": "npm:^0.1.28"
   peerDependencies:
@@ -10744,7 +10753,7 @@ __metadata:
   peerDependenciesMeta:
     "@swc/helpers":
       optional: true
-  checksum: 10c0/612cc26a713a77fd4c427af776ab28ffbfa957fdf4aebbe20b9c6fa1db7174629a29b0b20ce06731e18910e71d2a3dd720eceb501294975458494a0b20fd6383
+  checksum: 10c0/101ae72f2fd8aaf06553dfbe7ab79ed6a6f51a545b030f776ab5fd5e9f68fe4feead63a80db936e12e610b7c0ea1bca42fa0f356af82e7039e25500ae897f7ac
   languageName: node
   linkType: hard
 
@@ -15482,13 +15491,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"cron@npm:5.0.0":
-  version: 5.0.0
-  resolution: "cron@npm:5.0.0"
+"cron@npm:5.0.1":
+  version: 5.0.1
+  resolution: "cron@npm:5.0.1"
   dependencies:
     "@types/luxon": "npm:~3.7.6"
     luxon: "npm:~3.7.2"
-  checksum: 10c0/2fcb3c25bf511759990c554ec7cfac375709edc04c9f87ca142e8d29deec12fe6fa3ce6f70c7d34271945263e2c3d245253c023ab5e29af1e5ed8f69940d2405
+  checksum: 10c0/eca0a4ee12d532c181db8775fc475a7542df17e536566a46d8ba13e48fd23ef32097a453ce2cfeec91b27f527a07ffe9840fcd4f2453ba7f109d6b577eddd532
   languageName: node
   linkType: hard
 
@@ -18050,7 +18059,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"globster@npm:^1.0.1":
+"globster@npm:^1.0.2":
   version: 1.0.2
   resolution: "globster@npm:1.0.2"
   dependencies:
@@ -18603,15 +18612,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"i18next@npm:^27.2.15":
-  version: 27.2.15
-  resolution: "i18next@npm:27.2.15"
+"i18next@npm:^27.2.16":
+  version: 27.2.16
+  resolution: "i18next@npm:27.2.16"
   peerDependencies:
     typescript: ^5 || ^6 || ^7
   peerDependenciesMeta:
     typescript:
       optional: true
-  checksum: 10c0/07ec909db84b1d38efab0e8f7f744c0f128b2d74830dc03bb9670ac4985802451b1c65cefd9dd40b58ddfdb0e1e2fffe39e3049f279a84ac72a34b57a52c5397
+  checksum: 10c0/7028b5cef87ddd8e6c28287706f375a2119d146c3e7a9ab645b0716b89dec29ca82febefdd74e1c163e79b0eec6f99a7e2a3f20b458e4ad3805446080d223c47
   languageName: node
   linkType: hard
 
@@ -20372,13 +20381,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"knip@npm:^6.56.2":
-  version: 6.56.2
-  resolution: "knip@npm:6.56.2"
+"knip@npm:^6.57.0":
+  version: 6.57.0
+  resolution: "knip@npm:6.57.0"
   dependencies:
     formatly: "npm:^0.12.3"
     get-tsconfig: "npm:4.14.7"
-    globster: "npm:^1.0.1"
+    globster: "npm:^1.0.2"
     jiti: "npm:^2.7.0"
     oxc-parser: "npm:^0.162.0"
     oxc-resolver: "npm:11.25.0"
@@ -20390,7 +20399,7 @@ __metadata:
   bin:
     knip: bin/knip.js
     knip-bun: bin/knip-bun.js
-  checksum: 10c0/7d8fc040d8cc6147e7d39e70cbe673303e8c7722c3d644bdcc1945314391855cb26f1eeb5f08c89a9ee531ae1e002b1ba06211fdf94345004619109362668f6b
+  checksum: 10c0/75f0f84351ef70ed08417cf2db56f6c39769657cbd41560deb66892e8870ed89a5c80956afcd42442c4dcc1923aeda6d1c97d9e989a2e172e8884ed69be22545
   languageName: node
   linkType: hard
 
@@ -20706,9 +20715,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"lint-staged@npm:^17.7.0":
-  version: 17.7.0
-  resolution: "lint-staged@npm:17.7.0"
+"lint-staged@npm:^17.7.1":
+  version: 17.7.1
+  resolution: "lint-staged@npm:17.7.1"
   dependencies:
     picomatch: "npm:^4.0.7"
     string-argv: "npm:^0.4.0"
@@ -20719,7 +20728,7 @@ __metadata:
       optional: true
   bin:
     lint-staged: bin/lint-staged.js
-  checksum: 10c0/dec222c7de410e3c5c365e95f2697406368a08184251cee59ba28ac9f0b7d52e35391a3083425f141da8402e85f3d12084cc4e0986a989545b84bc6c2f2c9434
+  checksum: 10c0/a4bfb09642cdd77e2e3938fefc2664a94bb326887b158426fbc00dd5ec482257bd448e838ef5682c294b3aa40af021be90fdaa362df3053d85ef5e5c5944f377
   languageName: node
   linkType: hard
 
@@ -22520,9 +22529,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"openai@npm:^7.79.0":
-  version: 7.79.0
-  resolution: "openai@npm:7.79.0"
+"openai@npm:^7.80.0":
+  version: 7.80.0
+  resolution: "openai@npm:7.80.0"
   peerDependencies:
     "@aws-sdk/credential-provider-node": ">=3.972.0 <4"
     "@smithy/hash-node": ">=4.3.0 <5"
@@ -22546,7 +22555,7 @@ __metadata:
       optional: true
     zod:
       optional: true
-  checksum: 10c0/d7c94be410ae9926d985d2b7cd0a117cd8a118f284886da24f232a0aa46613636ce892d968406bb585bd7d1d8ec17a048b639a14b21be9319c43bc189f60ba9b
+  checksum: 10c0/713455923ed546dd8b07b0d76143ecee4c5491b5aa344e1cb1264820b51e47e2ea00311b7aafbba57487264f7c97b5a913177a3d80adaae1cb322468e9196f78
   languageName: node
   linkType: hard
 
@@ -24159,16 +24168,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"r3f-forcegraph@npm:^1.2.0":
-  version: 1.2.0
-  resolution: "r3f-forcegraph@npm:1.2.0"
+"r3f-forcegraph@npm:^1.2.1":
+  version: 1.2.1
+  resolution: "r3f-forcegraph@npm:1.2.1"
   dependencies:
     jerrypick: "npm:1"
     three-forcegraph: "npm:^1.44"
   peerDependencies:
     react: "*"
     three: ">=0.154"
-  checksum: 10c0/5d04f407e04a8d0805b5fd858c214782a89bca90f582399ea49389a5b8954ec1ae2a52525197e7ac633470b87c14723d193ef427611667a69d5e7211a23594c6
+  checksum: 10c0/3418f965290772b5ae2ac43f4fe55caa341021666d2bd2d46de8377af1a0919ceb748ca3ae6b5d7ef2992759465350da60e333429ccda8a5ad77105dddd61c45
   languageName: node
   linkType: hard
 
@@ -24281,9 +24290,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-i18next@npm:^18.0.3":
-  version: 18.0.3
-  resolution: "react-i18next@npm:18.0.3"
+"react-i18next@npm:^18.0.4":
+  version: 18.0.4
+  resolution: "react-i18next@npm:18.0.4"
   dependencies:
     html-parse-stringify: "npm:^4.0.1"
   peerDependencies:
@@ -24296,7 +24305,7 @@ __metadata:
       optional: true
     typescript:
       optional: true
-  checksum: 10c0/69814ea0554b1aff2ef4fb105e965d9e81cfec069394bd0925004f0efbb746e498eb65988a741f9fff628ab0a9ca0c39969607837ed4370d640a51a84c34ce93
+  checksum: 10c0/e5064b41c3408be46c83844832900646b73bc2230ac09ce282f8f98cf9120f0687f2e37d43de3fbd342b37fea577ac93360281b38e8b952528a580e7f3b491ae
   languageName: node
   linkType: hard
 
@@ -24415,9 +24424,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-resizable-panels@npm:^4.27.5":
-  version: 4.27.5
-  resolution: "react-resizable-panels@npm:4.27.5"
+"react-resizable-panels@npm:^4.27.6":
+  version: 4.27.6
+  resolution: "react-resizable-panels@npm:4.27.6"
   peerDependencies:
     "@types/react": ^18.2.6 || ^19.0.0
     react: ^18.0.0 || ^19.0.0
@@ -24425,7 +24434,7 @@ __metadata:
   peerDependenciesMeta:
     "@types/react":
       optional: true
-  checksum: 10c0/26310239ab499dae7bd4b8e19f5beb9d633d3f6dd2a2f3845d5e4fc81fbee91129425c284429b7c9433f0c6a1ad26e73859b321645ec79b8979cd9c56afdcae2
+  checksum: 10c0/cdaf032674193886d4fb05d82940919d6733d107b5fcabc7b44cf2fc94e865744cc0fee1a84630a156eba39dd2f705434e4137214e9ce30de24eb146bb68f1d8
   languageName: node
   linkType: hard
 
@@ -24960,15 +24969,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"rimraf@npm:^6.1.5":
-  version: 6.1.5
-  resolution: "rimraf@npm:6.1.5"
+"rimraf@npm:^6.1.6":
+  version: 6.1.6
+  resolution: "rimraf@npm:6.1.6"
   dependencies:
-    glob: "npm:^15.0.3"
+    glob: "npm:^15.0.9"
     package-json-from-dist: "npm:^1.0.1"
   bin:
     rimraf: dist/esm/bin.mjs
-  checksum: 10c0/fdc2cc99c629cb195bbc098f920e608394d37663bddca4100a3b3b6e2be4b838b8711a40433d8f0cf3243d0bcbfbc55d5815ef27082535029c71680292afdf3b
+  checksum: 10c0/797b39db45db783bbaa45b6bbe4bb0fdf96d9610da7a4e97472a9f042bd26c2384380f3118cc53c37dd4bb113b28a1a3c1944b6163a95aa8874100b3f91ad4cb
   languageName: node
   linkType: hard
 
@@ -26712,10 +26721,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"three@npm:^0.187.0":
-  version: 0.187.0
-  resolution: "three@npm:0.187.0"
-  checksum: 10c0/5c2cfeacbbf7203c3b34305d439cc5c7e9b1a3c2844528c708b2afa36788d25665fabc562212e09cc3981d5d591a31cb20ed3aa506d7cbf6c1720d21e3ea4f3f
+"three@npm:^0.188.0":
+  version: 0.188.0
+  resolution: "three@npm:0.188.0"
+  checksum: 10c0/a0ef2e7eb06e086d131eb6ba0a4e18f88c4dca6edb2f8a5ffeb599b5905af8ba40a13d0697fba830476adc62347545c5c763369400fc84563710a56f5fffb77a
   languageName: node
   linkType: hard
 
