@@ -21,7 +21,7 @@ const STATION = feature(
 );
 const ESCH = feature(
   {
-    osm_type: 'R', osm_id: 407419, type: 'city', name: 'Esch-sur-Alzette', county: 'Canton Esch-sur-Alzette',
+    osm_type: 'R', osm_id: 407419, osm_key: 'place', osm_value: 'town', type: 'city', name: 'Esch-sur-Alzette', county: 'Canton Esch-sur-Alzette',
     country: 'Luxembourg', countrycode: 'LU', extent: [5.9432146, 49.5186183, 6.0051419, 49.4609063],
   }, // prettier-ignore
   5.9850306,
@@ -106,7 +106,7 @@ describe('PhotonGeocodeProvider', () => {
     });
 
     it('answers a query in the local language with English names', async () => {
-      const munich = { osm_type: 'R', osm_id: 62428, type: 'city', countrycode: 'DE' };
+      const munich = { osm_type: 'R', osm_id: 62428, osm_key: 'place', osm_value: 'city', type: 'city', countrycode: 'DE' };
       answer(feature({ ...munich, name: 'Munich', country: 'Germany' }, 11.57, 48.13));
       answer(feature({ ...munich, name: 'München', country: 'Deutschland' }, 11.57, 48.13));
 
@@ -158,6 +158,16 @@ describe('PhotonGeocodeProvider', () => {
       answer(STATION);
 
       expect(await provider().geocode("Mom's house")).toEqual({ status: 'ZERO_RESULTS' });
+    });
+
+    it('does not take a town for a better hit of the same name', async () => {
+      const town = { osm_type: 'R', osm_id: 1, osm_key: 'place', osm_value: 'town', type: 'city', name: 'Moma' };
+      const museum = { osm_type: 'W', osm_id: 2, type: 'house', name: 'MoMA', city: 'New York' };
+      const hits = [feature(museum, -73.98, 40.76), feature(town, 39.2, -16.7)];
+      answer(...hits);
+      answer(...hits);
+
+      expect(await provider().geocode('MoMA')).toEqual({ status: 'ZERO_RESULTS' });
     });
 
     it('stays retryable when the second look fails', async () => {
