@@ -377,6 +377,11 @@ updates:
     directory: "/infrastructure/database"
     schedule:
       interval: "weekly"
+    ignore:
+      # A new PostgreSQL major cannot open an existing data folder and needs its own
+      # extension packages, so it takes a migration. Keep minor updates enabled.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-patch:
         update-types:
