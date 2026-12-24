@@ -125,6 +125,16 @@ updates:
         versions: [">=9.0.0"]
       - dependency-name: "capacitor-secure-storage-plugin"
         versions: [">=0.15.0"]
+      # TypeScript 7's tsc looks packages up in node_modules only, so it finds none
+      # under Yarn PnP, and `require("typescript")` returns nothing but a version
+      # string, so ts-node and typescript-eslint cannot use it. #4011 took 7.1.2, and
+      # the API could not be built, type-checked or run from source. 6 is held as well:
+      # it needs `ignoreDeprecations` and explicit `types` in the tsconfigs, and two
+      # type errors fixed (tried with 6.0.3), so make that move on purpose.
+      # frontend/apps/{ios,android} are not held. They install a real node_modules, and
+      # Capacitor's CLI reads capacitor.config.ts without the compiler API.
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
     groups:
       minor-patch:
         update-types:
