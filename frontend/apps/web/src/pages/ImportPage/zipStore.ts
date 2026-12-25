@@ -148,7 +148,7 @@ export async function zipFilesStore(
   const zip64At = options?.zip64Threshold ?? ZIP64_FIELD_LIMIT;
   const now = dosTime(new Date());
   const parts: BlobPart[] = [];
-  const centrals: Uint8Array[] = [];
+  const centrals: Uint8Array<ArrayBuffer>[] = [];
   let offset = 0;
   let anyZip64 = false;
 
