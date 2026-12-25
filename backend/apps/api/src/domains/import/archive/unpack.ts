@@ -39,6 +39,7 @@ import {
   stripListedSymlinks,
 } from './containment';
 import { systemExtract, systemExtractAvailable } from './systemExtract';
+import { isTakeoutExport, mergeFolder, takeoutExportOf } from './takeoutParts';
 
 export interface UnpackResult {
   archive: string;
@@ -512,6 +513,28 @@ async function extractArchive(full: string, destDir: string, size: number): Prom
   return { archive: full, files: r.files, method: 'system-unzip' };
 }
 
+/**
+ * Extract a Takeout part into a folder of its own, then merge that into
+ * `target`. Extracted straight into `target`, a file that two parts both have
+ * would be left out or overwritten, depending on the size of the part.
+ */
+async function extractTakeoutPart(full: string, target: string, size: number): Promise<UnpackResult> {
+  // The dot keeps the folder out of every scan while it is being filled.
+  const own = path.join(path.dirname(full), `.${path.basename(full)}.part`);
+
+  // An attempt that was cut off can have left one. The archive is still here,
+  // so everything in it comes again.
+  fs.rmSync(own, { recursive: true, force: true });
+  fs.mkdirSync(own);
+
+  try {
+    return await extractArchive(full, own, size);
+  } finally {
+    // After a failure too: what came out of an archive before the damage is imported.
+    await mergeFolder(own, target);
+  }
+}
+
 // Google Takeout wraps everything in a single `Takeout/` dir. Move its children
 // up into `parent` so per-category importers see them at the level they
 // recognize. Skips names already present (idempotent; never overwrites), and
@@ -579,11 +602,43 @@ function flattenTakeoutWrapper(parent: string, log?: (msg: string) => void): voi
 }
 
 /**
+ * Where the Takeout parts among the zips of a folder go: all parts of an export
+ * into one tree, and each export into a folder of its own when there is more
+ * than one, so that two accounts or two days never mix. Puts `archives` in the
+ * order of their names, so the outcome is the same however they arrived.
+ * Leaves other zips, and a folder without Takeout parts, as they are.
+ */
+function takeoutTargets(dir: string, archives: Array<{ full: string }>): Map<string, string> {
+  const exportOf = new Map<string, string>();
+
+  for (const { full } of archives) {
+    const name = takeoutExportOf(path.basename(full));
+
+    if (name != null) {
+      exportOf.set(full, name);
+    }
+  }
+
+  if (exportOf.size === 0) {
+    return exportOf;
+  }
+
+  archives.sort((a, b) => (a.full < b.full ? -1 : 1));
+
+  // The folders count too. An attempt that was cut off made them, and the zips
+  // it had finished with are gone.
+  const names = new Set([...exportOf.values(), ...fs.readdirSync(dir).filter(isTakeoutExport)]);
+
+  return new Map([...exportOf].map(([full, name]) => [full, names.size > 1 ? path.join(dir, name) : dir]));
+}
+
+/**
  * Recursively unpack every `*.zip` under `dir`. Each archive expands into the
  * folder that contains it, without overwriting existing files; large/ZIP64
  * archives stream via the system `unzip`. After a directory's archives are
  * expanded, a Google `Takeout/` wrapper (if any) is flattened up. An archive
  * already unpacked (its `<name>.zip.unpacked` marker exists) is skipped.
+ * Several parts of a Google Takeout are put together (see {@link takeoutTargets}).
  *
  * Two preflights run before anything extracts:
  *   - readability — every pending archive is checked for a zip signature and an
@@ -731,11 +786,14 @@ export async function unpackArchives(
   const out: UnpackResult[] = [];
   for (const [d, archives] of byDir) {
     let extractedHere = false;
+    const targets = takeoutTargets(d, archives);
     for (const { full, size } of archives) {
       await opts.onProgress?.({ done, total, current: path.basename(full) });
 
       try {
-        const res = await extractArchive(full, d, size);
+        const target = targets.get(full);
+        const res =
+          target == null ? await extractArchive(full, d, size) : await extractTakeoutPart(full, target, size);
         if (opts.deleteArchives) {
           // The staged copy is spent — reclaim it now (not at end-of-run
           // cleanup) so the next archive extracts into the space this one
@@ -761,7 +819,9 @@ export async function unpackArchives(
 
     // Flatten a Takeout/ wrapper produced by this directory's archives.
     if (extractedHere) {
-      flattenTakeoutWrapper(d, log);
+      for (const target of new Set([d, ...targets.values()])) {
+        flattenTakeoutWrapper(target, log);
+      }
     }
   }
 
