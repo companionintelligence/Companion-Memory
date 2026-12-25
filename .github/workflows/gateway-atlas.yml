@@ -57,7 +57,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          sparse-checkout: infrastructure/gateway
+          sparse-checkout: |
+            infrastructure/gateway
+            scripts/publish
+      # As in publish.yml: the publish job uploads the layers as they were saved here.
+      - name: Keep image layers compressed
+        run: scripts/publish/compressed-layers.sh keep
       - name: Build only the gateway configuration and run native smoke tests
         working-directory: infrastructure/gateway
         run: |

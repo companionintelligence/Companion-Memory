@@ -18,7 +18,11 @@ for them to become healthy, then shows the real web UI.
 2. It runs `docker compose --profile production up -d` against those files.
 3. A splash page (`bootstrap/`) polls a Rust-backed health check
    (`gateway`'s `/api/health`, which proxies to `api`'s own health endpoint)
-   every second.
+   every second. It sets no time limit on a start that is still under way: the
+   first one downloads the images and often a local model, which can take hours
+   on a slow connection. After a few minutes it says so. It reports a failure
+   when the app does, or when the start is over and Memory has not answered for
+   about 5 minutes.
 4. Once healthy, the window navigates (`window.location.replace()`) to
    `http://127.0.0.1:8642/` — from that point on it's the real CI-Server web
    app, served by the `gateway` container, on a normal same-origin browser

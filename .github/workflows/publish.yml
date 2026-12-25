@@ -342,6 +342,11 @@ jobs:
             sudo apt-get install -y "${missing[@]}"
           fi
 
+      # ubuntu-24.04-arm's Docker keeps layers unpacked, and the push job would
+      # upload them like that, at three times the size.
+      - name: Keep image layers compressed
+        run: scripts/publish/compressed-layers.sh keep
+
       # `make publish-build` runs `init`, which since the uv adoption ends in
       # `uv sync --all-packages` — without uv on PATH the target dies with
       # `make: uv: No such file or directory` (exit 127) before a single image
@@ -493,6 +498,10 @@ jobs:
           mkdir -p "$(dirname "${DIGEST_FILE}")"
           scripts/publish/publish.sh
           cat "${DIGEST_FILE}"
+
+      # Stops here, before the merge job writes the version's own tag.
+      - name: Check that the pushed ${{ matrix.arch }} layers are compressed
+        run: scripts/publish/compressed-layers.sh check "${RUNNER_TEMP}/digests/${{ matrix.arch }}.txt"
 
       - name: Upload ${{ matrix.arch }} digests
         uses: actions/upload-artifact@v7
