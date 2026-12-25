@@ -3,8 +3,9 @@
  *
  * This page is shown on ci-memory's own origin (so the session cookie is
  * in-scope) after the user has signed in. It explains what access the app is
- * requesting and lets the user Allow (mint a scoped key and return to CI-Hub)
- * or say Not now (bounce back to the originating app's interstitial).
+ * requesting and who else on the Hub will share it, and lets the user Allow
+ * (mint a scoped key and return to CI-Hub) or say Not now (bounce back to the
+ * originating app's interstitial).
  *
  * NO client JavaScript. The page is fronted by the CI-Server nginx gateway,
  * which stamps its own `script-src 'self'` CSP on every response; the browser
@@ -97,6 +98,19 @@ function capabilityLinesForScopes(scopes: string[]): string[] {
 }
 
 /**
+ * Who else the grant reaches. CI-Hub gives an app one key for all the people on the
+ * Hub, so whoever connects it lends their Memory to everyone who can use the app.
+ * A `capture` key reads nothing back: there, what the others add lands in this Memory.
+ */
+function sharingLineForScopes(scopes: string[]): string {
+  const onlyAdds = scopes.length > 0 && scopes.every((scope) => scope === 'capture');
+
+  return onlyAdds
+    ? 'What anyone on your Hub sends to Memory from this app is saved in your Companion Memory.'
+    : 'Everyone who can use this app on your Hub will be able to use what is in your Companion Memory through it.';
+}
+
+/**
  * Static page styles (no request-derived input). Mirrors the agent-app connect
  * interstitials' aesthetic: navy background, elevated card, teal brand-gradient
  * primary pill, with a light-scheme fallback. The Companion Memory logo sits on
@@ -118,6 +132,7 @@ const CONSENT_STYLES = /* css */ `
     .caps{list-style:none;margin:0 0 20px;padding:0;text-align:left;display:flex;flex-direction:column;gap:8px}
     .caps li{position:relative;padding:10px 12px 10px 34px;background:rgba(7,157,153,.08);border:1px solid var(--border);border-radius:8px;color:var(--fg);font-size:13px;line-height:1.4}
     .caps li::before{content:"";position:absolute;left:13px;top:15px;width:9px;height:9px;border-radius:3px;background:var(--brand-grad)}
+    .sharing{color:var(--fg);margin:0 0 14px}
     .disconnect-note{font-size:12px;margin:0 0 24px}
     .signed-in{font-size:12px;color:var(--fg-dim);margin:-8px 0 20px}
     .signed-in strong{color:var(--fg);font-weight:600}
@@ -178,6 +193,7 @@ export function renderConnectConsentPage(params: ConnectConsentParams): string {
     <ul class="caps">
       ${capabilityItems}
     </ul>
+    <p class="sharing">${escapeHtml(sharingLineForScopes(params.scopes))}</p>
     <p class="disconnect-note">You can disconnect it at any time.</p>
     ${signedInEmail ? `<p class="signed-in">Signed in as <strong><!--email_off-->${signedInEmail}<!--/email_off--></strong></p>` : ''}
     <div class="actions">
