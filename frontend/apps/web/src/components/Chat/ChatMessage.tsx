@@ -1,9 +1,13 @@
+import { useMemo } from 'react';
+
 import { AssistantMessage } from './blocks/AssistantMessage';
 import { ThinkBlock } from './blocks/ThinkBlock';
 import { ToolBlock } from './blocks/ToolBlock';
 import { UserMessage } from './blocks/UserMessage';
+import { CrisisHelp } from './CrisisHelp';
 import { GroundingSources } from './GroundingSources';
 import { parseChatContent } from './parser';
+import { mentionsSelfHarm } from './selfHarmPhrases';
 
 interface ToolCallShape {
   function?: { name?: string };
@@ -31,12 +35,19 @@ function persistedToolNames(toolCalls: object[] | null | undefined): string[] {
 }
 
 export function ChatMessage({ role, content, createdAt, source, toolCalls, grounding }: Props) {
+  const needsHelp = useMemo(() => role === 'user' && mentionsSelfHarm(content), [role, content]);
+
   if (role === 'tool') {
     return null;
   }
 
   if (role === 'user') {
-    return <UserMessage content={content} createdAt={createdAt} />;
+    return (
+      <>
+        <UserMessage content={content} createdAt={createdAt} />
+        {needsHelp && <CrisisHelp />}
+      </>
+    );
   }
 
   const segments = parseChatContent(content);

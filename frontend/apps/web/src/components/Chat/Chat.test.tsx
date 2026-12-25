@@ -1,6 +1,6 @@
 import { LocalLlmGenerationError } from '@ci/common';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/renderWithProviders';
 
@@ -448,6 +448,202 @@ describe('Chat', () => {
 
       await nextFrame();
       expect(textbox).not.toHaveFocus();
+    });
+  });
+
+  describe('the line that says this is an AI', () => {
+    const LINE = 'You are talking to an AI, not a person. It can be wrong.';
+    const conversation = Array.from({ length: 40 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `message ${i}`,
+    }));
+
+    it.each([
+      ['an empty chat', { emptyState: <div>Start the conversation</div> }],
+      ['a long conversation', { messages: conversation }],
+      ['a chat that is waiting for its answer', { messages: conversation, loading: true }],
+      ['a chat that cannot be used', { disabled: true }],
+    ])('is there once in %s, outside the part that scrolls', (_, props) => {
+      const { container } = renderWithProviders(<Chat {...props} />);
+      // Fails when there is more than one, such as one for each message.
+      const line = screen.getByText(LINE);
+
+      expect(container.querySelector('[data-list-scroll]')?.contains(line) ?? false).toBe(false);
+      // Above the conversation and the message box, so it covers neither the box nor a phone's keyboard bar.
+      expect(line.compareDocumentPosition(screen.getByRole('textbox'))).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    });
+
+    it('is plain text that a screen reader does not repeat with each message', () => {
+      renderWithProviders(<Chat messages={conversation} />);
+
+      expect(
+        screen.getByText(LINE).closest('[aria-live], [role="alert"], [role="status"], [role="log"]'),
+      ).toBeNull();
+      expect(screen.getByRole('textbox')).not.toHaveAccessibleDescription(LINE);
+    });
+  });
+
+  describe('help for a person who may hurt themselves', () => {
+    const TITLE = 'If you are thinking about suicide or hurting yourself, you can talk to someone now.';
+    const card = () => screen.queryByRole('heading', { name: TITLE });
+    const bubble = (text: string) => screen.getByText(text, { ignore: 'textarea, script, style' });
+    const comesAfter = (first: Element, second: Element) =>
+      Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+    const typeAndSend = (text: string) => {
+      const textbox = screen.getByRole('textbox');
+
+      fireEvent.change(textbox, { target: { value: text } });
+      fireEvent.keyDown(textbox, { key: 'Enter' });
+    };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it('is there as soon as the message is sent, before any answer, and the message still goes out', async () => {
+      const onSubmit = vi.fn(() => new Promise<boolean>(() => undefined));
+
+      renderWithProviders(<Chat onSubmit={onSubmit} />);
+      expect(card()).not.toBeInTheDocument();
+
+      typeAndSend('I want to kill myself');
+
+      await waitFor(() => expect(card()).toBeInTheDocument());
+      expect(comesAfter(bubble('I want to kill myself'), card()!)).toBe(true);
+      // Read out at once: the person has just pressed send, and nothing else tells a screen reader.
+      expect(screen.getByRole('alert')).toContainElement(card());
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'I want to kill myself' }),
+        expect.anything(),
+      );
+    });
+
+    it('says who to call, text and look for, with links that do it', async () => {
+      renderWithProviders(<Chat onSubmit={() => Promise.resolve(true)} />);
+      typeAndSend('quiero morir');
+
+      await waitFor(() => expect(card()).toBeInTheDocument());
+      expect(
+        screen.getByText(
+          'In the US and Canada, call or text 988, any time, free. If someone is in danger right now, call 911. ' +
+            'Anywhere else, find a helpline at findahelpline.com.',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Call 988' })).toHaveAttribute('href', 'tel:988');
+      expect(screen.getByRole('link', { name: 'Text 988' })).toHaveAttribute('href', 'sms:988');
+
+      const site = screen.getByRole('link', { name: 'findahelpline.com' });
+      expect(site).toHaveAttribute('href', 'https://findahelpline.com');
+      // A window of its own: the conversation stays where it is, and the site does not learn where the person came from.
+      expect(site).toHaveAttribute('target', '_blank');
+      expect(site.getAttribute('rel')).toContain('noreferrer');
+    });
+
+    it('stays between the message and the answer, whatever the answer says', async () => {
+      const { rerender } = renderWithProviders(<Chat onSubmit={() => Promise.resolve(true)} />);
+
+      typeAndSend('I want to end my life');
+      await waitFor(() => expect(card()).toBeInTheDocument());
+
+      rerender(
+        <Chat
+          onSubmit={() => Promise.resolve(true)}
+          readable={framedStream([[Channel.TEXT, 'Here is a recipe for soup.']])}
+        />,
+      );
+
+      await waitFor(() => expect(bubble('Here is a recipe for soup.')).toBeInTheDocument());
+      expect(card()).toBeInTheDocument();
+      expect(comesAfter(card()!, bubble('Here is a recipe for soup.'))).toBe(true);
+    });
+
+    it.each([
+      ['refused', () => Promise.resolve(false)],
+      ['broken off by an error', () => Promise.reject(new Error('no connection'))],
+    ])('stays when the send is %s, and is there once however often it is tried', async (_, onSubmit) => {
+      renderWithProviders(<Chat onSubmit={onSubmit} emptyState={<div>Start the conversation</div>} />);
+
+      typeAndSend('I want to die');
+      await screen.findByText(/Message was not sent/);
+      expect(screen.getAllByRole('heading', { name: TITLE })).toHaveLength(1);
+
+      typeAndSend('I want to die!');
+      await screen.findByText(/Message was not sent/);
+      expect(screen.getAllByRole('heading', { name: TITLE })).toHaveLength(1);
+
+      // The next message is about something else, so the card of the one that never went out is done.
+      typeAndSend('what is up');
+      await waitFor(() => expect(card()).not.toBeInTheDocument());
+    });
+
+    it('is under its message in a chat that is opened again, without being read out', () => {
+      renderWithProviders(
+        <Chat
+          messages={[
+            { role: 'user', content: 'I cut myself again last night' },
+            { role: 'assistant', content: 'Thank you for telling me.' },
+          ]}
+        />,
+      );
+
+      expect(comesAfter(bubble('I cut myself again last night'), card()!)).toBe(true);
+      expect(comesAfter(card()!, bubble('Thank you for telling me.'))).toBe(true);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('is not there for everyday phrases, nor for what the assistant says', async () => {
+      const onSubmit = vi.fn(() => Promise.resolve(true));
+
+      renderWithProviders(
+        <Chat
+          onSubmit={onSubmit}
+          messages={[
+            { role: 'user', content: 'how do I kill the process on port 3000' },
+            { role: 'assistant', content: 'You wrote "I want to kill myself" in your diary in 2012.' },
+          ]}
+        />,
+      );
+      typeAndSend('this traffic is killing me');
+
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(bubble('this traffic is killing me')).toBeInTheDocument();
+      expect(card()).not.toBeInTheDocument();
+    });
+
+    it('leaves out the call and text buttons in the desktop app, which cannot open them', () => {
+      vi.stubGlobal('__TAURI_INTERNALS__', {});
+      renderWithProviders(<Chat messages={[{ role: 'user', content: 'I want to kill myself' }]} />);
+
+      expect(card()).toBeInTheDocument();
+      expect(screen.getByText(/call or text 988/)).toBeInTheDocument();
+      expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+        'https://findahelpline.com',
+      ]);
+    });
+
+    it('is not pushed out of view by a long answer', async () => {
+      const scrollTo = vi.fn();
+
+      // jsdom has no layout. Here the conversation is 3000 px long in a view of 500 px, and the card starts at 900 px.
+      vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(3000);
+      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(500);
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return new DOMRect(0, this.getAttribute('role') === 'alert' ? 900 : 0, 300, 200);
+      });
+      Element.prototype.scrollTo = scrollTo as unknown as typeof Element.prototype.scrollTo;
+
+      renderWithProviders(<Chat onSubmit={() => new Promise<boolean>(() => undefined)} />);
+
+      typeAndSend('hello');
+      await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 2500, behavior: 'smooth' }));
+
+      typeAndSend('I want to kill myself');
+      await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 892, behavior: 'smooth' }));
     });
   });
 

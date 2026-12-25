@@ -28,7 +28,9 @@ import { ChatLoader } from './ChatLoader';
 import { ChatMessage } from './ChatMessage';
 import { ConversationExport } from './ConversationExport';
 import type { ExportMessage } from './conversationExportFormat';
+import { CrisisHelp } from './CrisisHelp';
 import { GroundingSources, parseGrounding } from './GroundingSources';
+import { mentionsSelfHarm } from './selfHarmPhrases';
 import { streamingMarkdownRenderer, writeStreamingMarkdown } from './streamingRenderer';
 import { useConditionalAutoscroll } from './useConditionalAutoscroll';
 import { Channel, type Decoded, createStreamProcessor } from './utils';
@@ -95,6 +97,10 @@ export function Chat({
   // Turns sent and answered since the thread was loaded; `messages` holds the ones before.
   const [exportTurns, setExportTurns] = useState<ExportMessage[]>([]);
   const exportAnswerRef = useRef('');
+  // The help card under the message that was sent last, if that message called for it.
+  const helpRef = useRef<HTMLDivElement | null>(null);
+  // The same card once its message was refused and taken back. It stays until the next send.
+  const helpWithoutMessageRef = useRef<ReactNode>(null);
 
   // A reply cut short by a stop or a broken stream still goes into an export, marked incomplete.
   const keepIncompleteAnswer = useCallback(() => {
@@ -134,6 +140,7 @@ export function Chat({
 
   const { onScroll, maybeAutoScroll } = useConditionalAutoscroll(scrollRef, {
     threshold: 10,
+    keepInView: helpRef,
   });
 
   // These refs are used to point to the stream target for text coming from
@@ -184,7 +191,7 @@ export function Chat({
     </Fragment>,
   ]);
 
-  const flushStream = useCallback((node?: ReactNode): ReactNode => {
+  const flushStream = useCallback((...nodes: ReactNode[]): ReactNode => {
     // We need to cut off the flow of streaming text to the current stream blocks.
     // We will be creating new stream blocks below to accept subsequently streamed
     // characters, but if this function has been invoked we are logically at the end
@@ -222,7 +229,7 @@ export function Chat({
       </Fragment>
     );
 
-    setAccumulatedMessages((prev) => (node ? [...prev, node, newStreamNodes] : [...prev, newStreamNodes]));
+    setAccumulatedMessages((prev) => [...prev, ...nodes.filter(Boolean), newStreamNodes]);
 
     return newStreamNodes;
   }, []);
@@ -350,10 +357,23 @@ export function Chat({
       // What this send added to the transcript: the bubble, and the empty reply blocks that were started after it.
       let echoed: ReactNode[] = [];
 
+      // Up with the message and not one of `echoed`, so it is there before any answer and stays when none can come.
+      const help = mentionsSelfHarm(data.message) ? (
+        <CrisisHelp key={uuid7()} announce ref={helpRef} />
+      ) : null;
+      const oldHelp = helpWithoutMessageRef.current;
+
+      helpRef.current = null;
+      helpWithoutMessageRef.current = null;
+
       try {
         const block = <UserMessage key={uuid7()} content={data.message} createdAt={new Date().toJSON()} />;
 
-        echoed = [block, flushStream(block)];
+        if (oldHelp) {
+          setAccumulatedMessages((prev) => prev.filter((node) => node !== oldHelp));
+        }
+
+        echoed = [block, flushStream(block, help)];
         maybeAutoScroll(true);
       } catch (err) {
         console.error('Error inserting user block', err);
@@ -373,6 +393,7 @@ export function Chat({
       // a request that failed on the way back may already have been accepted.
       if (result === false) {
         setSendFailed(true);
+        helpWithoutMessageRef.current = help;
         setExportTurns((turns) => turns.filter((turn) => turn !== exportTurn));
       }
 
@@ -543,15 +564,20 @@ export function Chat({
 
   return (
     <div className="relative flex h-full min-h-0 min-w-0 w-full flex-col">
-      {((messages?.length ?? 0) > 0 || exportTurns.length > 0) && (
-        <div className="flex shrink-0 justify-end px-2">
+      {/* Above the part that scrolls, so it is always in view. Plain text and no live region: a screen reader comes to
+          it once, on the way into the conversation, and does not repeat it with every message. */}
+      <div className="flex min-h-7 shrink-0 items-center justify-between gap-2 px-2">
+        <p className="min-w-0 px-2 text-xs leading-tight text-muted-foreground">
+          You are talking to an AI, not a person. It can be wrong.
+        </p>
+        {((messages?.length ?? 0) > 0 || exportTurns.length > 0) && (
           <ConversationExport
             title={exportTitle}
             messages={[...(messages ?? []), ...exportTurns]}
             disabled={Boolean(loading || streaming)}
           />
-        </div>
-      )}
+        )}
+      </div>
       {children == null && (messages?.length ?? 0) === 0 && accumulatedMessages.length === 1 && (
         // Scrolls on its own, like the starters column inside it: with the keyboard up a phone
         // has less height than an error state with its button, and an overflowing flex item
