@@ -555,8 +555,12 @@ async function extractTakeoutPart(full: string, target: string, size: number): P
   fs.rmSync(own, { recursive: true, force: true });
   fs.mkdirSync(own);
 
+  // What it unpacks to counts as well, as it does for an upload of its own (see
+  // extract.ts): adm-zip holds a whole file in memory, and a mailbox packs well.
+  const bytes = Math.max(size, declaredBytesFor(full, size));
+
   try {
-    return await extractArchive(full, own, size, { exclusiveDest: true });
+    return await extractArchive(full, own, bytes, { exclusiveDest: true });
   } finally {
     // After a failure too: what came out of an archive before the damage is imported.
     await mergeFolder(own, target);
@@ -679,10 +683,10 @@ function takeoutTargets(dir: string, archives: Array<{ full: string }>): Map<str
  *   - disk — the pending archives' declared uncompressed totals are checked
  *     against the free space on `dir`'s filesystem (central-directory reads
  *     only — cheap even for a 136-zip Takeout). With `deleteArchives`, the
- *     archives' own bytes count as reclaimable. Short → InsufficientDiskError
- *     BEFORE the disk fills with half an export. This one still throws: unlike
- *     a bad archive, there is nothing to set aside and retrying without freeing
- *     space cannot help.
+ *     archives' own bytes count as reclaimable, except those of the largest
+ *     Takeout part. Short → InsufficientDiskError BEFORE the disk fills with
+ *     half an export. This one still throws: unlike a bad archive, there is
+ *     nothing to set aside and retrying without freeing space cannot help.
  *
  * A per-archive failure that survives both preflights (a damaged entry found
  * mid-extraction) is still logged and skipped: that archive keeps its bytes and
@@ -792,18 +796,25 @@ export async function unpackArchives(
   if (free !== null) {
     let declared = 0;
     let archiveBytes = 0;
+    let largestPart = 0;
     for (const list of byDir.values()) {
       for (const a of list) {
         declared += declaredBytesFor(a.full, a.size);
         archiveBytes += a.size;
+
+        if (takeoutExportOf(path.basename(a.full)) != null) {
+          largestPart = Math.max(largestPart, a.size);
+        }
       }
     }
 
     // Deleting each zip after its extraction returns those bytes along the way,
     // so they don't count against the budget (conservatively assumes the
     // biggest transient is the finished tree, which holds for multi-archive
-    // exports where no single zip dominates).
-    const needed = (opts.deleteArchives ? declared - archiveBytes : declared) + PREFLIGHT_MARGIN_BYTES;
+    // exports where no single zip dominates). A part of a Takeout export can be
+    // 50 GB and is still there beside what comes out of it, so one does count.
+    const needed =
+      (opts.deleteArchives ? declared - archiveBytes + largestPart : declared) + PREFLIGHT_MARGIN_BYTES;
     if (needed > free) {
       throw new InsufficientDiskError(needed, free, dir);
     }

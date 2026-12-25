@@ -12,7 +12,7 @@ import AdmZip from 'adm-zip';
 
 import { systemExtract } from '../systemExtract';
 import { mergeFolder, sidecarNames, takeoutExportOf } from '../takeoutParts';
-import { unpackArchives, type RejectedArchive } from '../unpack';
+import { InsufficientDiskError, unpackArchives, type RejectedArchive } from '../unpack';
 
 import { buildZip } from './zipFixtures';
 
@@ -309,6 +309,41 @@ describe('unpackArchives with the parts of a Takeout', () => {
       'Google Photos/Photos from 2020/Café.jpg': 'photo b',
       'Google Photos/Photos from 2020/a.jpg': 'photo a',
     });
+  });
+
+  it('leaves a small part that unpacks to more than 1 GB to `unzip`, which needs no memory for it', async () => {
+    const mail = buildZip([{ name: 'Takeout/Mail/All mail.mbox', contents: 'From ' }]);
+
+    // The size of the mail, as the directory of the zip gives it.
+    mail.writeUInt32LE(2_000_000_000, mail.indexOf(Buffer.from('PK\u0001\u0002')) + 24);
+    jest.spyOn(fs, 'statfsSync').mockReturnValue({ bavail: 9e9, bsize: 1 } as fs.StatsFs);
+    jest.mocked(systemExtract).mockImplementationOnce(async (_archive, own) => {
+      fs.writeFileSync(path.join(own, 'All mail.mbox'), 'streamed');
+
+      return { ok: true, tool: 'unzip', detail: '' };
+    });
+
+    expect(await unpacked({ [PART_1]: mail, [PART_2]: { [`${YEAR}/a.jpg`]: 'photo a' } })).toEqual({
+      'All mail.mbox': 'streamed',
+      'Google Photos/Photos from 2020/a.jpg': 'photo a',
+    });
+  });
+
+  it('needs room for a part and for what comes out of it', async () => {
+    const dir = folderWith({
+      [PART_1]: buildZip([{ name: `${YEAR}/a.jpg`, contents: 'x'.repeat(1_000_000) }]),
+    });
+    const free = (bytes: number) =>
+      jest.spyOn(fs, 'statfsSync').mockReturnValue({ bavail: 1024 ** 3 + bytes, bsize: 1 } as fs.StatsFs);
+
+    free(900_000);
+    await expect(unpackArchives(dir, undefined, { deleteArchives: true })).rejects.toThrow(
+      InsufficientDiskError,
+    );
+    expect(fs.readdirSync(dir)).toEqual([PART_1]);
+
+    free(1_100_000);
+    expect(await unpackArchives(dir, undefined, { deleteArchives: true })).toHaveLength(1);
   });
 });
 
