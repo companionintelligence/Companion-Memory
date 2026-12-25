@@ -156,6 +156,20 @@ async function applyTimestampFallback(item: Item, fpath: string, exif: unknown):
 }
 
 /**
+ * An edited copy and a motion clip were taken when their photo was. If its
+ * time is not from a .json, neither is theirs, and they say so as it does.
+ */
+function takeTimeOf(photo: Item, item: Item): void {
+  const source = photo.metadata?.['Timestamp Source'];
+
+  item.timestamp = photo.timestamp;
+
+  if (source != null) {
+    item.metadata = { ...item.metadata, 'Timestamp Source': source };
+  }
+}
+
+/**
  * Resolve a media file's Google Takeout metadata sidecar, covering Takeout's
  * several sidecar-naming quirks:
  *
@@ -709,7 +723,7 @@ class GooglePhotosFileImporter implements FileImporter {
           // when the original was, so it takes the original's time, like the
           // motion clip below. Without it the copy was stored undated.
           const editedItem = mediaItemFromFile(editedCandidate);
-          editedItem.timestamp = item.timestamp;
+          takeTimeOf(item, editedItem);
           graph.edges!.push({ relation: 'edit', to: { item: editedItem } });
         }
 
@@ -720,7 +734,7 @@ class GooglePhotosFileImporter implements FileImporter {
             const motionPath = path.join(albumPath, baseName + mExt);
             if (albumNames.has(baseName + mExt)) {
               const motionItem = mediaItemFromFile(motionPath);
-              motionItem.timestamp = item.timestamp;
+              takeTimeOf(item, motionItem);
               graph.edges!.push({ relation: 'motion_photo', to: { item: motionItem } });
               break;
             }

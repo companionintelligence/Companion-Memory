@@ -80,6 +80,7 @@ import {
   type ReceiptEntityLinks,
 } from '../push/inputs';
 import { claimedCoordinates, legacyKeyClaims, planLegacyKeyMoves } from '../push/legacyKeys';
+import { recognizeSavedPhotos, TIMESTAMP_SOURCE } from '../push/savedPhotos';
 import {
   hasOwnerAddress,
   type IsSelf,
@@ -2507,6 +2508,14 @@ export class PushStage implements ImportStageRunner {
       };
     });
 
+    await this.retrying(context, 'looking for photos another import saved', () =>
+      recognizeSavedPhotos(
+        this.dataSource,
+        context,
+        plans.map((plan) => plan.record),
+      ),
+    );
+
     // One call per DESTINATION for the whole batch, rather than one call per
     // row per destination. Ordering across destinations is preserved from the
     // per-row loop: a row reaching several still reaches them in this order.
@@ -2520,6 +2529,7 @@ export class PushStage implements ImportStageRunner {
       await this.sendGroup(ctx, destination, group, counts, isSelf, selfEntityId, ownerAddressKnown, context);
     }
 
+    await this.completeSavedPhotos(ctx, plans, counts, context);
     await this.linkSharedContent(ctx, plans, context);
 
     return {
@@ -2527,6 +2537,86 @@ export class PushStage implements ImportStageRunner {
       // Routed to content at all — written, deduped or failed — for the unfurl kick.
       contentHandled: plans.filter((plan) => plan.destinations.includes('content')).length,
     };
+  }
+
+  /**
+   * Give the photos another import saved without their .json what it says
+   * (see {@link recognizeSavedPhotos}).
+   *
+   * The time, the title and the place go through the merge that any source's
+   * second delivery takes (`CalendarEventService.create`), so what a person
+   * changed stands. That merge leaves the rest of an event alone. Its people
+   * are added to the ones it has, a description only where it has none, and
+   * its metadata is brought up to date, so that the next import finds the
+   * photo complete and leaves it alone.
+   */
+  private async completeSavedPhotos(
+    ctx: { userId: string; importRunId?: string },
+    plans: RowPlan[],
+    counts: DestinationCounts,
+    context: StageRunContext,
+  ): Promise<void> {
+    const people: Array<{ personId: string; eventId: string }> = [];
+
+    for (const plan of plans) {
+      if (!plan.record.completesSaved || plan.failure != null) {
+        continue;
+      }
+
+      const input = withDepictedPeople(toEventInput(plan.record), plan.participants);
+      const depicted = input.participant_entity_ids ?? [];
+
+      try {
+        await this.retrying(context, `completing photo ${plan.row.id}`, async () => {
+          const [event] = await this.events.create(ctx, input);
+          const metadata: Record<string, unknown> = { ...event.metadata, ...input.metadata };
+
+          delete metadata[TIMESTAMP_SOURCE];
+
+          await this.events.update(ctx, event.id, {
+            metadata,
+            ...(depicted.length > 0
+              ? { participant_entity_ids: [...new Set([...(event.participantEntityIds ?? []), ...depicted])] }
+              : {}),
+            ...(event.description ? {} : { description: input.description }),
+          });
+          people.push(...depicted.map((personId) => ({ personId, eventId: event.id })));
+        });
+      } catch (err) {
+        // Not the photo's fault. The stage fails, and starts here again.
+        if (isOutOfDiskError(err) || isTransientDatabaseError(err)) {
+          throw err;
+        }
+
+        plan.failure = (err as Error).message;
+        continue;
+      }
+
+      counts.events = (counts.events ?? 0) + 1;
+      plan.wrote = true;
+    }
+
+    if (people.length === 0) {
+      return;
+    }
+
+    // The projection reads an event's people once, and has read these events.
+    await this.ingestEdges(
+      ctx,
+      context,
+      people.map(({ personId, eventId }) => ({
+        fromKey: `person:${personId}`,
+        toKey: `event:${eventId}`,
+        fromEntityId: personId,
+        fromEntityType: 'Person',
+        toEntityId: eventId,
+        toEntityType: 'Event',
+        type: 'PARTICIPATED_IN',
+        properties: { derived_from: 'events.participant_entity_ids' },
+      })),
+      `linking ${people.length} people to the photos they are in`,
+      'Linking people to the photos they are in failed',
+    );
   }
 
   /**
