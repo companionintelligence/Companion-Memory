@@ -8,6 +8,7 @@ import {
   formatRate,
   humanizeUnit,
   describeConcurrency,
+  missingDetailsNote,
   queueStateLabel,
   runStatusLabel,
   STAGE_BLURBS,
@@ -108,6 +109,22 @@ describe('runStatusLabel', () => {
   it('passes through a status it does not know rather than blanking it', () => {
     expect(runStatusLabel(saved('something_new'))).toBe('something_new');
     expect(runStatusLabel(uploaded('something_new'))).toBe('something_new');
+  });
+});
+
+describe('missingDetailsNote', () => {
+  it('says how many photos came without details, why that may be, and what to do', () => {
+    expect(missingDetailsNote(1234)).toBe(
+      '1,234 photos and videos came without details such as date, place and people. ' +
+        'A part of the Google export may be missing. Import all its parts together to add them.',
+    );
+    expect(missingDetailsNote(1)).toMatch(/^1 photo or video came without details/);
+  });
+
+  it('says nothing when every photo had them, or an older server does not count', () => {
+    expect(missingDetailsNote(0)).toBeNull();
+    expect(missingDetailsNote(null)).toBeNull();
+    expect(missingDetailsNote(undefined)).toBeNull();
   });
 });
 

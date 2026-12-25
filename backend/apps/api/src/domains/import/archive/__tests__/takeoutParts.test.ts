@@ -196,6 +196,7 @@ describe('unpackArchives with the parts of a Takeout', () => {
         throw new Error('cut off');
       }
     };
+
     await expect(unpackArchives(dir, cutOff, { deleteArchives: true })).rejects.toThrow('cut off');
     expect(fs.existsSync(lastPart)).toBe(false);
     // Its zip was still there, and half a file in the folder it was unpacked in.

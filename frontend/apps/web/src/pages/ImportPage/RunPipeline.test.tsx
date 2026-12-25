@@ -228,6 +228,26 @@ describe('RunPipeline stage detail', () => {
     expect(screen.getByText(/1 record could not be identified/i)).toBeInTheDocument();
   });
 
+  it('says how many Google photos came without their details', () => {
+    const { rerender } = render(
+      <RunPipeline
+        run={runWith({
+          sources: [
+            { dataSource: 'google_photos', written: 40, keeps: { kept_without_sidecar: 11 } },
+            { dataSource: 'google_photos', written: 2, keeps: { kept_without_sidecar: 1 } },
+            { dataSource: 'gmail', written: 7, keeps: {} },
+          ],
+        })}
+      />,
+    );
+
+    expect(screen.getByText(/^12 photos and videos came without details/)).toBeInTheDocument();
+
+    rerender(<RunPipeline run={runWith({ sources: [{ dataSource: 'google_photos', keeps: {} }] })} />);
+
+    expect(screen.queryByText(/without details/)).not.toBeInTheDocument();
+  });
+
   it('does not call an upload imported while it still waits for Sync', () => {
     const upload = {
       ...runWith({}),

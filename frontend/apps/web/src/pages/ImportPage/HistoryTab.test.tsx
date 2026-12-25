@@ -181,6 +181,18 @@ describe('HistoryTab', () => {
     expect(screen.getByText('2 file issues')).toBeInTheDocument();
   });
 
+  it('says how many photos an import brought in without details', async () => {
+    const entries = [
+      { ...FINISHED_RUN, id: 'some', photosWithoutDetails: 12 },
+      { ...FINISHED_RUN, id: 'none', photosWithoutDetails: null },
+    ];
+    listRuns.mockResolvedValueOnce(entries);
+    render(<HistoryTab />, { wrapper: MemoryRouter });
+
+    expect(await screen.findAllByText(/without details/)).toHaveLength(1);
+    expect(screen.getByText('12 photos and videos without details')).toBeInTheDocument();
+  });
+
   it('says whether each earlier import worked', async () => {
     // The card carried a label, a date and its services — so a run that FAILED
     // looked exactly like one that imported, on the surface whose whole job is

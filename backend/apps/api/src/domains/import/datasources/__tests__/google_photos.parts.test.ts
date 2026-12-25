@@ -1,68 +1,25 @@
-/*
- * A Google Photos export that Takeout split into several zips. The made-up
- * export here has the names Takeout really gives: a sidecar cut at 46
- * characters, a second file with a `(1)`, an album that is in every part, and
- * a photo whose sidecar is in another zip.
- */
+/* A Google Photos export that Takeout split into several zips (support/splitTakeout.ts). */
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-
-import AdmZip from 'adm-zip';
 
 import { unpackArchives } from '../../archive/unpack';
 import { allDataSources } from '../registry';
 import type { DirEntry } from '../registry';
 import type { ImportParams } from '../timeline';
 import '../google_photos';
+
 import type { EmittedGraph } from './support/emitted';
-
-const YEAR = 'Takeout/Google Photos/Photos from 2023';
-const ALBUM = 'Takeout/Google Photos/Trip to Rome';
-
-/** A picture nobody can open, with bytes of its own. None of them has a date inside. */
-const picture = (name: string): Buffer => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(name)]);
-
-let minute = 0;
-/** What Takeout writes beside a photo. Each gets a minute of its own. */
-const details = (title: string, person?: string): Buffer =>
-  Buffer.from(
-    JSON.stringify({
-      title,
-      photoTakenTime: { timestamp: String(1_691_600_000 + 60 * minute++) },
-      geoData: { latitude: 41.9, longitude: 12.5, altitude: 20 },
-      ...(person == null ? {} : { people: [{ name: person }] }),
-    }),
-  );
-
-const LONG = 'original_1d4caa6f-16c6-4c3d-901b-9387de10e528_';
-
-/** The export as Takeout splits it: seven photos and videos, in three zips. */
-const PARTS: Record<string, Record<string, Buffer>> = {
-  'takeout-20260406T202814Z-9-001.zip': {
-    [`${YEAR}/PXL_20230809_203449253.jpg`]: picture('pixel'),
-    [`${YEAR}/Screenshot_20231027_123303_Facebook.jpg.supple(1).json`]: details('second screenshot'),
-    [`${YEAR}/VID_0001.mp4.supplemental-metadata.json`]: details('video'),
-    [`${YEAR}/metadata.json`]: Buffer.from('{"title":"Photos from 2023"}'),
-    [`${ALBUM}/IMG_0001.jpg.supplemental-metadata.json`]: details('album photo', 'Made Up Person'),
-  },
-  'takeout-20260406T202814Z-11-001.zip': {
-    [`${YEAR}/PXL_20230809_203449253.jpg.supplemental-metada.json`]: details('pixel', 'Made Up Person'),
-    [`${YEAR}/Screenshot_20231027_123303_Facebook.jpg`]: picture('first screenshot'),
-    [`${YEAR}/Screenshot_20231027_123303_Facebook(1).jpg`]: picture('second screenshot'),
-    [`${YEAR}/${LONG}P.jpg`]: picture('long name'),
-    [`${YEAR}/VID_0001.mp4`]: Buffer.from('not really a video'),
-    [`${YEAR}/metadata.json`]: Buffer.from('{"title":"Photos from 2023"}'),
-    [`${YEAR}/IMG_0002-edited.jpg`]: picture('edited'),
-  },
-  'takeout-20260406T202814Z-11-002.zip': {
-    [`${YEAR}/Screenshot_20231027_123303_Facebook.jpg.supple.json`]: details('first screenshot'),
-    [`${YEAR}/${LONG}.json`]: details('long name'),
-    [`${YEAR}/IMG_0002.jpg`]: picture('second photo'),
-    [`${YEAR}/IMG_0002.jpg.supplemental-metadata.json`]: details('second photo'),
-    [`${ALBUM}/IMG_0001.jpg`]: picture('album photo'),
-  },
-};
+import {
+  details,
+  LONG,
+  PARTS,
+  picture,
+  type TakeoutZips,
+  WHOLE,
+  writeZips,
+  YEAR,
+} from './support/splitTakeout';
 
 const PHOTOS = 7;
 
@@ -70,16 +27,10 @@ describe('google_photos, an export in several parts', () => {
   const dirs: string[] = [];
 
   /** What one run makes of these zips, given in this order: unpack them, then import what that gives. */
-  async function run(zips: Record<string, Record<string, Buffer>>) {
+  async function run(zips: TakeoutZips) {
     const dir = await fs.promises.mkdtemp(path.join(tmpdir(), 'gp-parts-'));
     dirs.push(dir);
-
-    for (const [name, entries] of Object.entries(zips)) {
-      const zip = new AdmZip();
-      Object.entries(entries).forEach(([entry, bytes]) => zip.addFile(entry, bytes));
-      await fs.promises.writeFile(path.join(dir, name), zip.toBuffer());
-    }
-
+    await writeZips(dir, zips);
     await unpackArchives(dir, undefined, { deleteArchives: true });
 
     const emitted: EmittedGraph[] = [];
@@ -114,12 +65,11 @@ describe('google_photos, an export in several parts', () => {
   });
 
   it('imports the parts as if Takeout had made one file, in any order', async () => {
-    const whole = await run({
-      'takeout-20260406T202814Z-001.zip': Object.assign({}, ...Object.values(PARTS)),
-    });
+    const whole = await run(WHOLE);
 
     expect(whole.photos).toHaveLength(PHOTOS);
     expect(whole.kept).toEqual([]);
+
     for (const { file, title, time, place } of whole.photos) {
       expect({ file, title, time, place }).toEqual({
         file,
@@ -128,6 +78,7 @@ describe('google_photos, an export in several parts', () => {
         place: { latitude: 41.9, longitude: 12.5 },
       });
     }
+
     expect(whole.photos.map(({ file, title }) => [file, title])).toEqual([
       ['Photos from 2023/IMG_0002.jpg', 'second photo'],
       ['Photos from 2023/PXL_20230809_203449253.jpg', 'pixel'],

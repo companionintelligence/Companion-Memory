@@ -13,14 +13,12 @@ import {
 } from '@ci/common/media/exif';
 
 import { SIDECAR_NAME_LENGTH, sidecarNames, splitNumber } from '../archive/takeoutParts';
+import { KEPT_WITHOUT_SIDECAR } from '../constants';
 
 import type { FileImporter, Recognition, DirEntry } from './registry';
 import { registerDataSource } from './registry';
 import type { ImportParams, Graph, Item } from './timeline';
 import { mediaItemFromFile, fileTimestamp, timeframeContains } from './timeline';
-
-/** The `keep` reason for a photo or video whose sidecar was not in the import. */
-export const KEPT_WITHOUT_SIDECAR = 'kept_without_sidecar';
 
 interface GooglePhotosOptions {
   includeArchivedMedia?: boolean;

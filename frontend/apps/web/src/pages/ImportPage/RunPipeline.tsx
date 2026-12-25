@@ -4,6 +4,7 @@ import { AlertTriangle, Check, ChevronUp, RefreshCcw, X } from '@ci/shadcn/icons
 import {
   DESTINATION_LABELS,
   compactNumber,
+  missingDetailsNote,
   runStatusLabel,
   serviceLabels,
   stageLabel,
@@ -232,11 +233,21 @@ function StageDetail({
   const elsewhere = count(drops?.represented_elsewhere);
   const unrouted = count(drops?.no_destination);
   const failed = typeof detail.failed === 'number' ? detail.failed : 0;
+  // Counted by the parse for each source it read. Only Google photos have it.
+  const withoutDetails = missingDetailsNote(
+    Array.isArray(detail.sources)
+      ? (detail.sources as Array<{ keeps?: Record<string, unknown> }>).reduce(
+          (total, source) => total + count(source.keeps?.kept_without_sidecar),
+          0,
+        )
+      : 0,
+  );
   // UnpackStage's note that it copied the inbox unit but could not delete it.
   const leftInInbox = isRecord(detail.leftInInbox) ? detail.leftInInbox : null;
 
   if (
     !leftInInbox &&
+    !withoutDetails &&
     !recognized.length &&
     !rejected.length &&
     !destinations &&
@@ -265,6 +276,8 @@ function StageDetail({
           thirty times — and as the importer's id, not its name. Said once each,
           in the catalogue's words. */}
       {recognized.length ? <p>Found: {serviceLabels(recognized, sources).join(', ')}</p> : null}
+
+      {withoutDetails ? <p>{withoutDetails}</p> : null}
 
       {pushed != null && (
         <p className="text-sm font-medium text-foreground">

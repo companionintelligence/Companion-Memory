@@ -258,6 +258,8 @@ export interface ImportRun {
   /** Independent run outcomes on the history list. Absent on older servers. */
   readonly skippedRecords?: number | null;
   readonly fileIssues?: number | null;
+  /** Google photos and videos whose .json was not in the import. Absent on older servers. */
+  readonly photosWithoutDetails?: number | null;
 }
 
 export interface ImportRunDetail extends ImportRun {
