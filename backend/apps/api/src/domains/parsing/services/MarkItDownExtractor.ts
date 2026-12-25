@@ -82,7 +82,10 @@ export class MarkItDownExtractor implements DocumentExtractor {
 
     const form = new FormData();
 
-    form.append('file', new Blob([input.fileBytes], { type: mimeType }), input.filename);
+    // Blob's type refuses shared memory. These bytes are a finished download and never use it.
+    const fileBytes = input.fileBytes as Uint8Array<ArrayBuffer>;
+
+    form.append('file', new Blob([fileBytes], { type: mimeType }), input.filename);
     form.append('mime_type', mimeType);
 
     const response = await fetch(url, {

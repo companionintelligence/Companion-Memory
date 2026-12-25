@@ -193,6 +193,7 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
         sourceId: identity.id,
       };
     };
+
     await service.createMany(owner, [tag('bed'), tag('lamp'), tag('rug'), tag('photo-sighting', 'photo')]);
     expect(await countRows(contentId)).toBe(4);
 
