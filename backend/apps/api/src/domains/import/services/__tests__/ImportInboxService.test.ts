@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import config from '@ci/configuration';
@@ -1724,6 +1724,142 @@ describe('unit chips', () => {
       expect(reddit?.recognized).toEqual([]);
       expect(reddit?.declared).toEqual(['Reddit']);
       expect(loose?.declared).toEqual([]);
+    });
+  });
+});
+
+describe('the parts of one Takeout export in the inbox', () => {
+  const PART_1 = 'takeout-20260406T202814Z-9-001.zip';
+  const PART_2 = 'takeout-20260406T202814Z-11-001.zip';
+  const EXPORT = 'takeout-20260406T202814Z';
+
+  /** Start runs for real folders, and say what was in each when its run started. */
+  const recordingRuns = () => {
+    const started: Array<{ name: string; kind: string; sizeBytes: number; holds: string[] | null }> = [];
+    const startRun = jest.fn(
+      async (
+        _ctx: unknown,
+        { localSource }: { localSource: { path: string; kind: string; sizeBytes: number } },
+      ) => {
+        started.push({
+          name: path.basename(localSource.path),
+          kind: localSource.kind,
+          sizeBytes: localSource.sizeBytes,
+          holds: localSource.kind === 'directory' ? (await readdir(localSource.path)).sort() : null,
+        });
+
+        return { run: { id: `run-${started.length}`, label: path.basename(localSource.path) } };
+      },
+    );
+
+    return { started, startRun };
+  };
+
+  it('become one run, and other archives keep their own', async () => {
+    const inbox = await freshInbox();
+    await writeFile(path.join(inbox, PART_1), 'one');
+    await writeFile(path.join(inbox, PART_2), 'two');
+    await writeFile(path.join(inbox, 'takeout-20260501T090000Z-001.zip'), 'the export of another day');
+    await writeFile(path.join(inbox, 'chatgpt.zip'), 'x');
+    const { started, startRun } = recordingRuns();
+    const { service } = build({ startRun });
+
+    await withInbox(inbox, async () => {
+      const { results } = await service.startBatch(ctx, { source: 'api' });
+
+      expect(started).toEqual([
+        { name: 'chatgpt.zip', kind: 'file', sizeBytes: 1, holds: null },
+        { name: EXPORT, kind: 'directory', sizeBytes: 6, holds: [PART_2, PART_1] },
+        { name: 'takeout-20260501T090000Z-001.zip', kind: 'file', sizeBytes: 25, holds: null },
+      ]);
+      // Every item asked for gets an answer, and both parts name the same run.
+      expect(results).toEqual([
+        { unit: 'chatgpt.zip', runId: 'run-1', label: 'chatgpt.zip' },
+        { unit: PART_2, runId: 'run-2', label: EXPORT },
+        { unit: PART_1, runId: 'run-2', label: EXPORT },
+        {
+          unit: 'takeout-20260501T090000Z-001.zip',
+          runId: 'run-3',
+          label: 'takeout-20260501T090000Z-001.zip',
+        },
+      ]);
+    });
+  });
+
+  it('leaves one part on its own as it always was', async () => {
+    const inbox = await freshInbox();
+    await writeFile(path.join(inbox, PART_1), 'one');
+    await writeFile(path.join(inbox, PART_2), 'two');
+    const { started, startRun } = recordingRuns();
+    const { service } = build({ startRun });
+
+    await withInbox(inbox, async () => {
+      await service.startBatch(ctx, { units: [PART_1], source: 'api' });
+
+      expect(started).toEqual([{ name: PART_1, kind: 'file', sizeBytes: 3, holds: null }]);
+    });
+  });
+
+  it('keeps out of a folder of that name that is not in the batch', async () => {
+    const inbox = await freshInbox();
+    await mkdir(path.join(inbox, EXPORT));
+    await writeFile(path.join(inbox, EXPORT, 'being-imported.zip'), 'x');
+    await writeFile(path.join(inbox, PART_1), 'one');
+    await writeFile(path.join(inbox, PART_2), 'two');
+    const { started, startRun } = recordingRuns();
+    const { service } = build({ startRun });
+
+    await withInbox(inbox, async () => {
+      await service.startBatch(ctx, { units: [PART_1, PART_2], source: 'api' });
+
+      expect(started).toEqual([
+        { name: `${EXPORT} (2)`, kind: 'directory', sizeBytes: 6, holds: [PART_2, PART_1] },
+      ]);
+    });
+  });
+
+  it('go on from the folder an earlier try left, and a try that fails says so for each', async () => {
+    const inbox = await freshInbox();
+    await writeFile(path.join(inbox, PART_1), 'one');
+    await writeFile(path.join(inbox, PART_2), 'two');
+    const failing = build({ startRun: jest.fn().mockRejectedValue(new Error('no room')) });
+    const { started, startRun } = recordingRuns();
+    const { service } = build({ startRun });
+
+    await withInbox(inbox, async () => {
+      expect((await failing.service.startBatch(ctx, { source: 'api' })).results).toEqual([
+        { unit: PART_2, error: 'no room' },
+        { unit: PART_1, error: 'no room' },
+      ]);
+
+      await writeFile(path.join(inbox, 'takeout-20260406T202814Z-11-002.zip'), 'three');
+      await service.startBatch(ctx, { source: 'api' });
+
+      expect(started).toEqual([
+        {
+          name: EXPORT,
+          kind: 'directory',
+          sizeBytes: 11,
+          holds: [PART_2, 'takeout-20260406T202814Z-11-002.zip', PART_1],
+        },
+      ]);
+    });
+  });
+
+  it('count as one import, however many there are', async () => {
+    const inbox = await freshInbox();
+    const parts = Array.from(
+      { length: MAX_INBOX_BATCH_UNITS + 1 },
+      (_, i) => `${EXPORT}-${String(i + 1).padStart(3, '0')}.zip`,
+    );
+    await writeFilesInBatches(parts.map((part) => path.join(inbox, part)));
+    const { started, startRun } = recordingRuns();
+    const { service } = build({ startRun });
+
+    await withInbox(inbox, async () => {
+      await service.startBatch(ctx, { source: 'api' });
+
+      expect(started.map(({ name, holds }) => [name, holds?.length])).toEqual([[EXPORT, parts.length]]);
     });
   });
 });
