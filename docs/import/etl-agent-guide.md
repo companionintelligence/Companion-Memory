@@ -167,6 +167,17 @@ teaches people to re-upload 40GB because one parser met a file it disliked.
 `partial` runs stay eligible for a later `push` (see `PUSH_ELIGIBLE_WHERE` in
 `ImportRunService.ts`); `cancelled` ones do not.
 
+**`completed` does not mean "in memory".** It means that every stage the run was
+asked for is over. A wizard upload is asked for `unpack`, `parse` and `media` only,
+so it ends `completed` (or `partial`) with its rows staged and not in `ci.*`, apart
+from the files and attachments that `media` has already stored. Sync adds the `push`
+stage later, and `'push'` to `requested_stages` with it (`ImportRunService.startPush`).
+So read `requestedStages` beside `status` before you tell anyone that something was
+imported. The web UI does that in `savesToMemory` (`runFormat.ts`): such a run says
+"Read, not in your memory yet" until it has been synced. If the parse staged nothing,
+the run's `dataSources` list is empty, Sync does not offer it, and the web UI says
+"Read, nothing found to save".
+
 ### 1.4 One queue per stage KIND, and what that costs
 
 > **Changed by [#2100](https://github.com/companionintelligence/CI-Server/pull/2100).**

@@ -141,7 +141,9 @@ A card also says when that source was last used — but only what it can prove:
   importer that belongs to exactly one catalog source — thirteen sources share
   four parsers, and marking Apple Calendar "imported" because a Google Calendar
   was is a claim about the wrong service. `partial` counts as imported: it is a
-  terminal success state set whenever a single row failed, which is routine.
+  terminal success state set whenever a single row failed, which is routine. An
+  upload that was read and still waits for Sync does not count: its records are
+  not in memory yet.
 - **How much** a source contributed is deliberately *not* claimed. A run records
   one total for a whole archive, so a per-source figure could only be that total
   misattributed to each service inside it — and then summed again on a bundle

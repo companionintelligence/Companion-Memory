@@ -285,6 +285,55 @@ describe('ExportStep', () => {
     expect(screen.getByText('chatgpt-export.zip')).toBeInTheDocument();
   });
 
+  it('uploads a folder without the file it could not read, and says which one is missing', async () => {
+    vi.mocked(zipFilesStore).mockImplementationOnce(async (_files, _onProgress, options) => {
+      options?.onUnreadable?.('chatgpt-export/locked.db');
+
+      return new File(['zip'], 'chatgpt-export.zip');
+    });
+
+    renderStep();
+
+    fireEvent.click(screen.getByText('drop folder'));
+
+    expect(
+      await screen.findByText(
+        'Could not read chatgpt-export/locked.db, so it was left out. ' +
+          'Check that you can open it, then add it with Choose files or Choose folder.',
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(startRun).toHaveBeenCalledTimes(1));
+    expect(uploadFile.mock.calls[0][0].name).toBe('chatgpt-export.zip');
+    expect(await screen.findByText('File uploaded')).toBeInTheDocument();
+  });
+
+  it('still names the missing file after a failed upload and its retry, until the next drop', async () => {
+    // The retry sends the same zip, and the file is still not in it. "Nothing was
+    // uploaded" took the message away, and the retry ended in "File uploaded".
+    vi.mocked(zipFilesStore).mockImplementationOnce(async (_files, _onProgress, options) => {
+      options?.onUnreadable?.('chatgpt-export/locked.db');
+
+      return new File(['zip'], 'chatgpt-export.zip');
+    });
+    uploadFile.mockRejectedValueOnce(new Error('Upload failed: network error'));
+
+    renderStep();
+
+    fireEvent.click(screen.getByText('drop folder'));
+
+    expect(await screen.findByText('Nothing was uploaded')).toBeInTheDocument();
+    expect(screen.getByText(/Could not read chatgpt-export\/locked\.db/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /retry 1 failed upload/i }));
+
+    expect(await screen.findByText('File uploaded')).toBeInTheDocument();
+    expect(screen.getByText(/Could not read chatgpt-export\/locked\.db/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('drop folder'));
+
+    await waitFor(() => expect(screen.queryByText(/Could not read/)).not.toBeInTheDocument());
+  });
+
   it('packs loose files that are not archives into ONE zip and starts one run, archives still one each', async () => {
     const { onRunsStarted } = renderStep();
 
@@ -310,6 +359,27 @@ describe('ExportStep', () => {
     });
     await waitFor(() => expect(onRunsStarted).toHaveBeenLastCalledWith('spotify', ['run-drop-spotify.zip']));
     expect(screen.getByText('Spotify (3 files).zip')).toBeInTheDocument();
+  });
+
+  it('counts only the files that are in the packed zip', async () => {
+    // The name stays in History, long after the message about the missing file is gone.
+    vi.mocked(zipFilesStore).mockImplementationOnce(async (files, _onProgress, options) => {
+      options?.onUnreadable?.('PXL_002.jpg');
+
+      return new File(['zip'], `${files[0].name}.zip`);
+    });
+
+    renderStep();
+
+    fireEvent.click(screen.getByRole('button', { name: /drop photos/i }));
+
+    await waitFor(() => expect(startRun).toHaveBeenCalledTimes(2));
+
+    expect(uploadFile.mock.calls.map(([file]) => file.name)).toEqual([
+      'Spotify (2 files).zip',
+      'spotify.zip',
+    ]);
+    expect(screen.getByText('Spotify (2 files).zip')).toBeInTheDocument();
   });
 
   it('keeps a slash in the card title out of the packed zip name', async () => {

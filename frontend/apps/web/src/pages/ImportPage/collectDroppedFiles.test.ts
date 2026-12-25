@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { browserDrop, unreadableFileEntry } from './browserDrop.fixture';
 import { collectDroppedFiles } from './collectDroppedFiles';
 
 /**
@@ -124,5 +125,148 @@ describe('collectDroppedFiles', () => {
 
       expect(files.map((file) => file.name)).toEqual(['export.zip']);
     });
+  });
+
+  describe('a drop the browser empties as soon as the handler yields', () => {
+    /** Reads a drop as the page does: the browser closes it before the first wait is over. */
+    async function readDrop(dropped: Parameters<typeof browserDrop>[0]) {
+      const { dataTransfer, close } = browserDrop(dropped);
+      const unreadable = vi.fn<(path: string) => void>();
+      const reading = collectDroppedFiles(dataTransfer, unreadable);
+
+      close();
+
+      return {
+        paths: (await reading).map((file) => file.webkitRelativePath || file.name),
+        unreadable: unreadable.mock.calls.map(([path]) => path),
+      };
+    }
+
+    /** What a folder's reader answers in Chromium: at most 100 entries per call, then an empty batch. */
+    function pagesOf(entries: unknown[]): unknown[][] {
+      const pages: unknown[][] = [];
+
+      for (let at = 0; at < entries.length; at += 100) {
+        pages.push(entries.slice(at, at + 100));
+      }
+
+      return [...pages, []];
+    }
+
+    it('takes every file, not only the first', async () => {
+      const names = ['takeout-001.zip', 'takeout-002.zip', 'takeout-003.zip'];
+
+      const { paths, unreadable } = await readDrop(
+        names.map((name) => ({ entry: fileEntry(name, `/${name}`, 'zip-bytes') })),
+      );
+
+      expect(paths).toEqual(names);
+      expect(unreadable).toEqual([]);
+    });
+
+    it('takes files and folders dropped together, and all of a folder with more than 100 entries', async () => {
+      const photoNames = Array.from({ length: 250 }, (_, index) => `photo-${index}.jpg`);
+      const photos = photoNames.map((name) => fileEntry(name, `/photos/${name}`, 'jpg-bytes'));
+      const chat = fileEntry('chat.txt', '/whatsapp/chat.txt', 'hello');
+
+      const { paths, unreadable } = await readDrop([
+        { entry: fileEntry('first.zip', '/first.zip', 'zip-bytes') },
+        { entry: dirEntry('photos', '/photos', pagesOf(photos)) },
+        { entry: dirEntry('whatsapp', '/whatsapp', pagesOf([chat])) },
+        { entry: fileEntry('last.zip', '/last.zip', 'zip-bytes') },
+      ]);
+
+      expect(paths).toHaveLength(253);
+      expect(paths).toEqual([
+        'first.zip',
+        ...photoNames.map((name) => `photos/${name}`),
+        'whatsapp/chat.txt',
+        'last.zip',
+      ]);
+      expect(unreadable).toEqual([]);
+    });
+
+    it('takes a file that is not on disk along with one that is', async () => {
+      // An attachment dragged out of a mail program has no entry, only a File.
+      const attachment = new File(['pdf-bytes'], 'ticket.pdf', { type: 'application/pdf' });
+
+      const { paths, unreadable } = await readDrop([
+        { entry: fileEntry('export.zip', '/export.zip', 'zip-bytes') },
+        { file: attachment },
+      ]);
+
+      expect(paths).toEqual(['export.zip', 'ticket.pdf']);
+      expect(unreadable).toEqual([]);
+    });
+
+    it('keeps the rest and names what it could not read', async () => {
+      const locked = dirEntry('locked', '/export/locked', []);
+
+      locked.createReader = () => ({
+        readEntries: (_ok: unknown, err?: (error: DOMException) => void) =>
+          err?.(new DOMException('A directory could not be read', 'NotReadableError')),
+      });
+
+      const { paths, unreadable } = await readDrop([
+        { entry: fileEntry('good.zip', '/good.zip', 'zip-bytes') },
+        { entry: unreadableFileEntry('moved.zip', '/moved.zip') },
+        {
+          entry: dirEntry('export', '/export', [
+            [
+              unreadableFileEntry('secret.db', '/export/secret.db'),
+              locked,
+              fileEntry('notes.json', '/export/notes.json', '{}'),
+            ],
+            [],
+          ]),
+        },
+        { entry: fileEntry('also-good.zip', '/also-good.zip', 'zip-bytes') },
+      ]);
+
+      expect(paths).toEqual(['good.zip', 'export/notes.json', 'also-good.zip']);
+      expect(unreadable).toEqual(['moved.zip', 'export/secret.db', 'export/locked']);
+    });
+
+    it('names a file the browser lists but does not hand over', async () => {
+      const { paths, unreadable } = await readDrop([
+        { entry: fileEntry('good.zip', '/good.zip', 'zip-bytes') },
+        { file: new File([], 'gone.mbox') },
+        {},
+      ]);
+
+      expect(paths).toEqual(['good.zip']);
+      expect(unreadable).toEqual(['gone.mbox', 'an item without a name']);
+    });
+
+    it('does not count dragged text that came along with a file', async () => {
+      const { paths, unreadable } = await readDrop([
+        { kind: 'string' },
+        { entry: fileEntry('export.zip', '/export.zip', 'zip-bytes') },
+        { kind: 'string' },
+      ]);
+
+      expect(paths).toEqual(['export.zip']);
+      expect(unreadable).toEqual([]);
+    });
+  });
+
+  it('names a folder it has to leave out when the browser only lists files', async () => {
+    const zip = new File(['zip-bytes'], 'export.zip');
+    const folder = new File([], 'chatgpt-export');
+    const unreadable = vi.fn();
+
+    const files = await collectDroppedFiles({ files: [folder, zip] } as unknown as DataTransfer, unreadable);
+
+    expect(files).toEqual([zip]);
+    expect(unreadable.mock.calls).toEqual([['chatgpt-export']]);
+  });
+
+  it('fails when nothing in the drop could be read', async () => {
+    const { dataTransfer } = browserDrop([
+      { entry: unreadableFileEntry('a.zip', '/a.zip') },
+      { entry: unreadableFileEntry('b.zip', '/b.zip') },
+    ]);
+
+    await expect(collectDroppedFiles(dataTransfer)).rejects.toThrow('could not be read');
   });
 });

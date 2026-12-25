@@ -1,6 +1,6 @@
 import { Check, X } from '@ci/shadcn/icons';
 
-import { runStatusLabel } from '../runFormat';
+import { runStatusLabel, savesToMemory } from '../runFormat';
 import { isRunFinished, useRunsProgress, type ImportRun } from '../useImportApi';
 
 import { LiveRun } from './LiveRun';
@@ -68,11 +68,16 @@ export function LiveRunList({ runIds, services }: LiveRunListProps) {
  * (`unpack [phase=extracting file=cut.zip] cannot unpack …`), so it took the
  * whole row, squeezed the name to nothing and ran off the right edge. With
  * several uploads nobody could tell which one had failed.
+ *
+ * An upload waiting for Sync has no verdict yet. It has saved no records, and
+ * "0 records" beside a check mark read as "nothing was found in it". The line
+ * under the name says where it stands instead.
  */
 function FinishedRow({ run }: { run: ImportRun }) {
   const failed = run.status === 'failed' || run.status === 'cancelled';
+  const waiting = !failed && !savesToMemory(run);
   const name = run.label ?? (run.dataSources.length > 0 ? run.dataSources.join(', ') : run.id);
-  const error = failed ? run.error : null;
+  const note = failed ? run.error : waiting ? runStatusLabel(run) : null;
 
   return (
     <li className="space-y-0.5">
@@ -87,13 +92,15 @@ function FinishedRow({ run }: { run: ImportRun }) {
             {name}
           </span>
         </span>
-        <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-          {failed ? runStatusLabel(run.status) : run.records != null ? `${run.records} records` : 'parsed'}
-          {run.status === 'partial' ? ' · partial' : ''}
-        </span>
+        {!waiting && (
+          <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+            {failed ? runStatusLabel(run) : run.records != null ? `${run.records} records` : 'parsed'}
+            {run.status === 'partial' ? ' · partial' : ''}
+          </span>
+        )}
       </div>
-      {error != null && error.length > 0 && (
-        <p className="pl-5.5 text-xs break-words text-muted-foreground">{error}</p>
+      {note != null && note.length > 0 && (
+        <p className="pl-5.5 text-xs break-words text-muted-foreground">{note}</p>
       )}
     </li>
   );

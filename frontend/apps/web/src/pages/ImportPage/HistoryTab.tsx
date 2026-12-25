@@ -203,8 +203,10 @@ export function HistoryTab() {
           {/* A grid rather than full-width rows: one import's label and date
               need a column, not a screen. The server returns newest first and
               the grid flows by row, so the most recent sits top-left and the
-              oldest bottom-right without any sorting here. */}
-          <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              oldest bottom-right without any sorting here. The one column of
+              a phone is named, because without it a long file name made every
+              card wider than the screen and pushed View off it. */}
+          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {runs
               .filter((entry) => entry.id !== activeRunId)
               .slice(0, showAllRuns ? undefined : 10)
@@ -236,16 +238,18 @@ export function HistoryTab() {
                           is telling you what happened to your archives. The
                           status was on every entry the API returns and simply
                           was not rendered. Only non-success is coloured: a list
-                          where every row shouts is a list you stop reading. */}
+                          where every row shouts is a list you stop reading.
+                          It wraps rather than being cut short: the end of "Read,
+                          not in your memory yet" is the part that matters. */}
                       <p
                         className={cn(
-                          'truncate text-sm',
+                          'text-balance text-sm',
                           entry.status === 'failed' || entry.status === 'cancelled'
                             ? 'text-destructive'
                             : 'text-muted-foreground',
                         )}
                       >
-                        {runStatusLabel(entry.status)}
+                        {runStatusLabel(entry)}
                       </p>
                       <ServiceBadges services={serviceLabels(entry.dataSources, sources)} />
                     </div>

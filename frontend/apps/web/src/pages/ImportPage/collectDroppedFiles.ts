@@ -75,17 +75,26 @@ function readDirectoryEntries(dir: FileSystemDirectoryEntryLike): Promise<FileSy
   return pump();
 }
 
-async function collectEntry(entry: FileSystemEntryLike, into: File[]): Promise<void> {
-  if (entry.isFile) {
-    into.push(await readFile(entry));
+/** Reads one entry. What cannot be read goes to `onError`, and the rest of the walk carries on. */
+async function collectEntry(
+  entry: FileSystemEntryLike,
+  into: File[],
+  onError: (path: string, error: unknown) => void,
+): Promise<void> {
+  let children: FileSystemEntryLike[] = [];
 
-    return;
+  try {
+    if (entry.isFile) {
+      into.push(await readFile(entry));
+    } else {
+      children = await readDirectoryEntries(entry);
+    }
+  } catch (error) {
+    onError(relativeFromFullPath(entry.fullPath), error);
   }
 
-  const children = await readDirectoryEntries(entry);
-
   for (const child of children) {
-    await collectEntry(child, into);
+    await collectEntry(child, into, onError);
   }
 }
 
@@ -100,27 +109,69 @@ function entryOf(item: DataTransferItem): FileSystemEntryLike | null {
   return getter.call(item);
 }
 
-/** Walk a drop. Falls back to `files` when the browser has no directory entries. */
-export async function collectDroppedFiles(dataTransfer: DataTransfer | null): Promise<File[]> {
+/**
+ * Take everything out of a drop. This must not wait for anything: the browser
+ * empties the drop as soon as its event handler yields, and from then on every
+ * item answers null and `files` is empty, without an error.
+ *
+ * Falls back to `files` when the browser has no directory entries.
+ */
+function takeDropped(dataTransfer: DataTransfer): Array<FileSystemEntryLike | File> {
+  const taken = Array.from(dataTransfer.items ?? []).flatMap((item) => {
+    const entry = entryOf(item);
+
+    if (entry) {
+      return entry;
+    }
+
+    // Text and links are not files. Some programs send them along with one.
+    if (item.kind !== 'file') {
+      return [];
+    }
+
+    // An attachment dragged out of a mail program is a File without an entry.
+    return item.getAsFile() ?? new File([], 'an item without a name');
+  });
+
+  return taken.length > 0 ? taken : Array.from(dataTransfer.files ?? []);
+}
+
+/**
+ * Walk a drop. Call it from the drop handler itself, before anything is awaited.
+ *
+ * One item that cannot be read does not cost the others: it is left out and its
+ * path goes to `onUnreadable`, so that the person can be told. Rejects only when
+ * nothing in the drop could be read.
+ */
+export async function collectDroppedFiles(
+  dataTransfer: DataTransfer | null,
+  onUnreadable?: (path: string) => void,
+): Promise<File[]> {
   if (!dataTransfer) {
     return [];
   }
 
   const walked: File[] = [];
+  let failure: unknown;
 
-  for (const item of Array.from(dataTransfer.items ?? [])) {
-    const entry = entryOf(item);
-
-    if (entry) {
-      await collectEntry(entry, walked);
+  for (const dropped of takeDropped(dataTransfer)) {
+    if ('isFile' in dropped) {
+      await collectEntry(dropped, walked, (path, error) => {
+        failure ??= error;
+        onUnreadable?.(path);
+      });
+    } else if (dropped.size > 0 || dropped.type !== '') {
+      walked.push(dropped);
+    } else {
+      // Never send a 0-byte directory placeholder — that is the "Failed to fetch"
+      // path when someone drops a folder on Chromium.
+      onUnreadable?.(dropped.name);
     }
   }
 
-  if (walked.length > 0) {
-    return walked;
+  if (walked.length === 0 && failure != null) {
+    throw failure;
   }
 
-  // Never send a 0-byte directory placeholder — that is the "Failed to fetch"
-  // path when someone drops a folder on Chromium.
-  return Array.from(dataTransfer.files ?? []).filter((file) => file.size > 0 || file.type !== '');
+  return walked;
 }

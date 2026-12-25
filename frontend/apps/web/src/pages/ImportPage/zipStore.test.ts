@@ -138,6 +138,16 @@ function fileAt(path: string, content: string): File {
   return file;
 }
 
+/** A file the browser lists like any other, and cannot read: moved meanwhile, or not this person's to open. */
+function unreadableFileAt(path: string): File {
+  const file = fileAt(path, 'secret');
+  const read = () => Promise.reject(new DOMException('The file could not be read', 'NotReadableError'));
+
+  Object.defineProperty(file, 'stream', { value: () => ({ getReader: () => ({ read }) }) });
+
+  return file;
+}
+
 describe('zipFilesStore', () => {
   it('builds a zip whose local header decodes back to the real name, bytes and CRC', async () => {
     const conversations = fileAt('chatgpt-export/conversations.json', '{"mapping":{}}');
@@ -210,6 +220,39 @@ describe('zipFilesStore', () => {
 
   it('rejects an empty file list instead of producing a hollow archive', async () => {
     await expect(zipFilesStore([])).rejects.toThrow('Nothing to pack');
+  });
+
+  it('leaves out a file it cannot read, names it, and packs the rest', async () => {
+    const unreadable: string[] = [];
+
+    const zip = await zipFilesStore(
+      [
+        unreadableFileAt('export/locked.db'),
+        fileAt('export/a.json', '{"a":1}'),
+        unreadableFileAt('export/private/keys.txt'),
+        fileAt('export/b.json', '{"b":2}'),
+      ],
+      undefined,
+      { onUnreadable: (path) => unreadable.push(path) },
+    );
+    const bytes = await bytesOf(zip);
+    const eocd = readEocd(bytes);
+
+    expect(unreadable).toEqual(['export/locked.db', 'export/private/keys.txt']);
+    expect(zip.name).toBe('export.zip');
+    // The archive is whole without them: both directories and the count agree.
+    expect(readLocalEntries(bytes).map((entry) => entry.name)).toEqual(['export/a.json', 'export/b.json']);
+    expect(readCentralEntries(bytes, eocd).map((entry) => entry.name)).toEqual([
+      'export/a.json',
+      'export/b.json',
+    ]);
+    expect(eocd.totalEntries).toBe(2);
+  });
+
+  it('fails when no file could be read, instead of producing a hollow archive', async () => {
+    await expect(zipFilesStore([unreadableFileAt('export/locked.db')])).rejects.toThrow(
+      'None of its files could be read',
+    );
   });
 
   it('reports progress once per file, in order, ending at the total', async () => {

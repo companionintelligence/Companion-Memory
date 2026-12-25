@@ -31,7 +31,13 @@ vi.mock('./LiveRun', () => ({
 }));
 
 function run(overrides: Partial<ImportRun> & { id: string }): Partial<ImportRun> {
-  return { label: overrides.id, dataSources: [], status: 'completed', ...overrides };
+  return {
+    label: overrides.id,
+    dataSources: [],
+    status: 'completed',
+    requestedStages: ['unpack', 'parse', 'media', 'push'],
+    ...overrides,
+  };
 }
 
 describe('LiveRunList', () => {
@@ -50,6 +56,28 @@ describe('LiveRunList', () => {
 
     // Unfinished: the full card, exactly as before.
     expect(screen.getByText('full card for r-going')).toBeInTheDocument();
+  });
+
+  it('says that an upload waiting for Sync is not in memory yet, not that it holds 0 records', async () => {
+    // The list counts SAVED records, so an upload that was only read has 0 of
+    // them. Beside a check mark that read as "nothing was found in it".
+    const upload = { requestedStages: ['unpack', 'parse', 'media'], records: 0, dataSources: ['spotify'] };
+
+    runsPage.value = [
+      run({ id: 'r-read', ...upload }),
+      run({ id: 'r-gaps', status: 'partial', ...upload }),
+      run({ id: 'r-empty', ...upload, dataSources: [] }),
+    ];
+
+    render(<LiveRunList runIds={['r-read', 'r-gaps', 'r-empty']} />);
+
+    const state = await screen.findByText('Read, not in your memory yet');
+
+    expect(screen.getByText('Not in your memory yet, some items skipped')).toBeInTheDocument();
+    expect(screen.getByText('Read, nothing found to save')).toBeInTheDocument();
+    expect(screen.queryByText(/records/)).not.toBeInTheDocument();
+    // On the name's own line it squeezed the name to a few letters on a phone.
+    expect(screen.getByText('r-read').closest('div')).not.toContainElement(state);
   });
 
   it('renders a failed run loudly, with its error on the line', async () => {
