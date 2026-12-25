@@ -43,13 +43,6 @@ export class SignalContactsTransformService {
     const context = toServiceContext({ userId });
     const { userNode } = await this.promoteService.getUserAndEntity(context, userId);
 
-    // Every sync sends every contact again, the people the owner asked
-    // `memory.forget` to erase included. Asked once for the whole list.
-    const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
-      userId,
-      contacts.flatMap(contactIdentifiers),
-    );
-
     for (const contact of contacts) {
       const contactNumber = contact.number || contact.uuid;
 
@@ -70,11 +63,7 @@ export class SignalContactsTransformService {
         },
       });
 
-      const isForgotten = contactIdentifiers(contact).some(({ kind, valueNormalized }) =>
-        forgotten.has(`${kind}:${valueNormalized}`),
-      );
-
-      if (existingPeople.length === 0 && !isForgotten) {
+      if (existingPeople.length === 0 && !(await this.isForgotten(userId, contact))) {
         await this.personService.create(context, {
           id: uuidv7(),
           name: displayName,
@@ -100,5 +89,20 @@ export class SignalContactsTransformService {
       connectionId: connection.id,
       totalContacts: contacts.length,
     });
+  }
+
+  /**
+   * Whether the owner asked `memory.forget` to erase this contact, whom every sync sends again. The number
+   * and the account are one person's, so either of them tells.
+   *
+   * To be asked after looking for the contact, not before: somebody forgotten in between is not there any more.
+   */
+  private async isForgotten(userId: string, contact: SignalContact): Promise<boolean> {
+    const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
+      userId,
+      contactIdentifiers(contact),
+    );
+
+    return forgotten.size > 0;
   }
 }

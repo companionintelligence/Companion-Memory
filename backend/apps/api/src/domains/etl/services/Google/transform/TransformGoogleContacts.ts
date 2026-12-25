@@ -113,14 +113,6 @@ export class GoogleContactsTransformService {
       const { userNode } = await this.promoteService.getUserAndEntity({ userId }, userId);
       const userEntityId = userNode.entityId;
 
-      // Google sends a contact again whenever it changes, and all of them when
-      // the sync starts over, the people the owner asked `memory.forget` to
-      // erase included. Asked once for the whole list.
-      const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
-        userId,
-        contacts.flatMap(contactIdentifiers),
-      );
-
       await Promise.all(
         contacts.map(
           async (contact) =>
@@ -129,7 +121,6 @@ export class GoogleContactsTransformService {
               connectionId: connection.id,
               userId,
               userEntityId,
-              forgotten,
             }),
         ),
       );
@@ -187,13 +178,11 @@ export class GoogleContactsTransformService {
     userId,
     userEntityId,
     connectionId,
-    forgotten,
   }: {
     contact: GoogleContact;
     userId: string;
     userEntityId: string;
     connectionId: string;
-    forgotten: ReadonlySet<string>;
   }): Promise<void> {
     try {
       // Extract contact details
@@ -242,7 +231,11 @@ export class GoogleContactsTransformService {
 
       let contactEntityId: string;
 
-      if (!existingEntity && isForgottenPerson(contactIdentifiers(contact), forgotten)) {
+      // Google sends a contact again whenever it changes, and all of them when
+      // the sync starts over, the people the owner asked `memory.forget` to
+      // erase included. Asked after the search and not once for the whole list
+      // before it: somebody forgotten in between is not there any more.
+      if (!existingEntity && (await this.isForgotten(userId, contact))) {
         return;
       }
 
@@ -388,5 +381,14 @@ export class GoogleContactsTransformService {
       });
       // Don't throw - continue processing other contacts
     }
+  }
+
+  private async isForgotten(userId: string, contact: GoogleContact): Promise<boolean> {
+    const identifiers = contactIdentifiers(contact);
+
+    return isForgottenPerson(
+      identifiers,
+      await this.entityIdentifierService.findForgottenIdentifiers(userId, identifiers),
+    );
   }
 }

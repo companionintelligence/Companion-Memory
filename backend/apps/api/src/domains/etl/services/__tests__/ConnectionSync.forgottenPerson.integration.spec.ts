@@ -731,6 +731,38 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
     expect(await names()).toEqual(['carol', 'dana']);
   });
 
+  it.each([
+    ['Google Contacts', () => syncGoogleContacts([card('Carol', [CAROL]), card('Alex', [ALEX])])],
+    [
+      'Signal',
+      () =>
+        syncSignal([
+          { name: 'Carol', number: '+12025550143' },
+          { name: 'Alex', number: '+12025550142' },
+        ]),
+    ],
+    [
+      'Steam',
+      () => syncSteam([steamFriend('76561190000000002', 'Carol'), steamFriend('76561190000000001', 'Alex')]),
+    ],
+  ])('leaves out somebody who is forgotten while %s is syncing', async (_service, sync) => {
+    await sync();
+
+    const alex = await theOneNamed('Alex');
+    const search = people.search.bind(people);
+    let forgetting: Promise<unknown> | undefined;
+
+    // The sync has begun, and the forget is through before it looks for anybody.
+    jest.spyOn(people, 'search').mockImplementation(async (...args) => {
+      await (forgetting ??= forget(alex));
+
+      return search(...args);
+    });
+    await sync();
+
+    expect(await names()).toEqual(['Carol']);
+  });
+
   // ── What it costs ─────────────────────────────────────────────────────────
 
   it('asks for the forgotten addresses once for a whole page, and not at all when everyone is known', async () => {
@@ -772,17 +804,27 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
     );
   });
 
-  it('asks once for a whole list of contacts', async () => {
+  it('asks about the contacts who are not there yet, and about nobody when all of them are', async () => {
+    const sync = async () => {
+      await syncGoogleContacts([card('Carol', [CAROL]), card('Dana', [DANA])]);
+      await syncSignal([
+        { name: 'Ed', number: '+12025550145' },
+        { name: 'Flo', number: '+12025550146' },
+      ]);
+      await syncSteam([steamFriend('76561190000000004', 'gus'), steamFriend('76561190000000005', 'hal')]);
+    };
+
     const asked = jest.spyOn(identifiers, 'findForgottenIdentifiers');
 
-    await syncGoogleContacts([card('Carol', [CAROL]), card('Dana', [DANA])]);
-    await syncSignal([
-      { name: 'Ed', number: '+12025550145' },
-      { name: 'Flo', number: '+12025550146' },
-    ]);
-    await syncSteam([steamFriend('76561190000000004', 'gus'), steamFriend('76561190000000005', 'hal')]);
+    await sync();
 
     expect(await names()).toHaveLength(6);
-    expect(asked).toHaveBeenCalledTimes(3);
+    expect(asked).toHaveBeenCalledTimes(6);
+
+    asked.mockClear();
+    await sync();
+
+    expect(await names()).toHaveLength(6);
+    expect(asked).not.toHaveBeenCalled();
   });
 });

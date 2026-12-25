@@ -66,13 +66,6 @@ export class SteamFriendsTransformService {
       let eventsCreatedCount = 0;
       let skippedCount = 0;
 
-      // Every sync sends every friend again, the people the owner asked
-      // `memory.forget` to erase included. Asked once for the whole list.
-      const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
-        userId,
-        friends.flatMap(friendIdentifiers),
-      );
-
       for (const friend of friends) {
         try {
           // Check if person already exists by steam_id in properties
@@ -95,11 +88,15 @@ export class SteamFriendsTransformService {
             continue;
           }
 
-          const isForgotten = friendIdentifiers(friend).some(({ kind, valueNormalized }) =>
-            forgotten.has(`${kind}:${valueNormalized}`),
+          // Every sync sends every friend again, the people the owner asked
+          // `memory.forget` to erase included. Asked after the search, because
+          // somebody forgotten in between is not there any more.
+          const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
+            userId,
+            friendIdentifiers(friend),
           );
 
-          if (isForgotten) {
+          if (forgotten.size > 0) {
             skippedCount++;
             continue;
           }
