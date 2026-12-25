@@ -111,20 +111,31 @@ export class ImportRunStatusTool extends BaseTool<RunStatusInput, unknown> {
 }
 
 /** One or two sentences an assistant can say out loud without misleading anyone. */
-function describeStatus({ status, requestedStages }: Pick<ImportRun, 'status' | 'requestedStages'>): string {
+function describeStatus({
+  status,
+  requestedStages,
+  dataSources,
+}: Pick<ImportRun, 'status' | 'requestedStages' | 'dataSources'>): string {
   // Only the push stage puts records in memory. A wizard upload is not asked
   // for it until the user clicks Sync.
   if (!requestedStages.includes('push')) {
+    // The parse lists only the sources it found something in. Without any, Sync
+    // has nothing to offer.
+    const foundNothing = requestedStages.includes('parse') && dataSources.length === 0;
+
     switch (status) {
       case 'running':
         return 'Reading the files now.';
       case 'completed':
-        return 'The files were read, but they are not in your memory yet. To save them, click Sync on the Import page.';
+        return foundNothing
+          ? 'The files were read, but nothing to save was found in them.'
+          : 'The files were read, but they are not in your memory yet. To save them, click Sync on the Import page.';
       case 'partial':
-        return (
-          'The files were read, but they are not in your memory yet, and some of the archive was skipped. ' +
-          'The stage details say what and why. To save the rest, click Sync on the Import page.'
-        );
+        return foundNothing
+          ? 'The files were read, but nothing to save was found in them, and some of the archive was skipped. ' +
+              'The stage details say what and why.'
+          : 'The files were read, but they are not in your memory yet, and some of the archive was skipped. ' +
+              'The stage details say what and why. To save the rest, click Sync on the Import page.';
     }
   }
 

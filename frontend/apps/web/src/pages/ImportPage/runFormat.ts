@@ -144,8 +144,17 @@ const UNSAVED_STATUS_LABELS: Record<string, string> = {
   partial: 'Not in your memory yet, some items skipped',
 };
 
+/**
+ * The words for such a run when its files held nothing to save, for example an
+ * empty calendar. Sync does not offer it, so "not yet" would never come true.
+ */
+const NOTHING_FOUND_STATUS_LABELS: Record<string, string> = {
+  completed: 'Read, nothing found to save',
+  partial: 'Nothing found to save, some items skipped',
+};
+
 /** As much of a run as saying where it stands takes. */
-type RunState = Pick<ImportRun, 'status' | 'requestedStages'>;
+type RunState = Pick<ImportRun, 'status' | 'requestedStages' | 'dataSources'>;
 
 /**
  * Has anyone asked to save this run into memory?
@@ -157,10 +166,21 @@ export function savesToMemory(run: Pick<ImportRun, 'requestedStages'>): boolean 
   return run.requestedStages.includes('push');
 }
 
-export function runStatusLabel(run: RunState): string {
-  const unsaved = savesToMemory(run) ? undefined : UNSAVED_STATUS_LABELS[run.status];
+/** The parse lists only the sources it found something in. */
+function foundNothing(run: RunState): boolean {
+  return run.requestedStages.includes('parse') && run.dataSources.length === 0;
+}
 
-  return unsaved ?? RUN_STATUS_LABELS[run.status] ?? run.status;
+export function runStatusLabel(run: RunState): string {
+  const labels = savesToMemory(run)
+    ? RUN_STATUS_LABELS
+    : {
+        ...RUN_STATUS_LABELS,
+        ...UNSAVED_STATUS_LABELS,
+        ...(foundNothing(run) ? NOTHING_FOUND_STATUS_LABELS : {}),
+      };
+
+  return labels[run.status] ?? run.status;
 }
 
 /** What each importer is called, as far as labelling a run needs the catalogue. */

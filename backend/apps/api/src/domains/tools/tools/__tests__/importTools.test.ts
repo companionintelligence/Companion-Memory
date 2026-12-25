@@ -121,6 +121,7 @@ describe('ImportRunStatusTool', () => {
       id: 'run-1',
       label: 'Takeout',
       status: 'completed',
+      dataSources: ['google_photos'],
       requestedStages: ['unpack', 'parse', 'media'],
       percent: 100,
       finishedAt: new Date(),
@@ -138,6 +139,28 @@ describe('ImportRunStatusTool', () => {
 
     expect(many.runs[0].summary).toMatch(/not in your memory yet/);
     expect(many.runs[0].summary).toMatch(/some of the archive was skipped/);
+  });
+
+  it('does not send anyone to Sync for an upload that held nothing to save', async () => {
+    // Sync only offers uploads that records were found in, so there is nothing to click.
+    const upload = {
+      id: 'run-1',
+      label: 'Empty calendar',
+      dataSources: [],
+      requestedStages: ['unpack', 'parse', 'media'],
+      percent: 100,
+      finishedAt: new Date(),
+    };
+    const { tool } = makeTool(null, [
+      { ...upload, status: 'completed' },
+      { ...upload, status: 'partial' },
+    ]);
+
+    const { runs } = (await tool.execute(ctx, {})).data as { runs: Array<{ summary: string }> };
+
+    expect(runs[0].summary).toMatch(/nothing to save was found/);
+    expect(runs[1].summary).toMatch(/nothing to save was found.*some of the archive was skipped/);
+    expect(runs.map((run) => run.summary).join(' ')).not.toMatch(/Sync/);
   });
 
   it('reports an uncountable stage total as null, not zero', async () => {

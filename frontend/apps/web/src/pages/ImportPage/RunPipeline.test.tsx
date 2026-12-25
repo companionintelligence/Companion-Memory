@@ -232,6 +232,7 @@ describe('RunPipeline stage detail', () => {
     const upload = {
       ...runWith({}),
       status: 'completed',
+      dataSources: ['spotify'],
       requestedStages: ['unpack', 'parse', 'media'],
       stages: [],
     };

@@ -60,8 +60,16 @@ describe('formatDuration', () => {
 
 describe('runStatusLabel', () => {
   // As the server records them: a wizard upload stops before `push`, and Sync adds it.
-  const saved = (status: string) => ({ status, requestedStages: ['unpack', 'parse', 'media', 'push'] });
-  const uploaded = (status: string) => ({ status, requestedStages: ['unpack', 'parse', 'media'] });
+  const saved = (status: string, dataSources = ['spotify']) => ({
+    status,
+    dataSources,
+    requestedStages: ['unpack', 'parse', 'media', 'push'],
+  });
+  const uploaded = (status: string, dataSources = ['spotify']) => ({
+    status,
+    dataSources,
+    requestedStages: ['unpack', 'parse', 'media'],
+  });
 
   it('calls a partial import what it is: a success with gaps', () => {
     // Labelling this "Failed" is what sends someone back to re-upload a 40GB
@@ -77,6 +85,18 @@ describe('runStatusLabel', () => {
     expect(runStatusLabel(uploaded('running'))).toBe('Reading');
     expect(runStatusLabel(uploaded('completed'))).toBe('Read, not in your memory yet');
     expect(runStatusLabel(uploaded('partial'))).toBe('Not in your memory yet, some items skipped');
+  });
+
+  it('does not send anyone to Sync for an upload that held nothing to save', () => {
+    // Sync does not offer such an upload, so "not yet" would never come true.
+    expect(runStatusLabel(uploaded('completed', []))).toBe('Read, nothing found to save');
+    expect(runStatusLabel(uploaded('partial', []))).toBe('Nothing found to save, some items skipped');
+    // Until its files are read, no upload names a source.
+    expect(runStatusLabel(uploaded('running', []))).toBe('Reading');
+    expect(runStatusLabel({ ...uploaded('completed', []), requestedStages: ['unpack'] })).toBe(
+      'Read, not in your memory yet',
+    );
+    expect(runStatusLabel(saved('completed', []))).toBe('Imported');
   });
 
   it('says the same about an upload that is waiting, failed or cancelled', () => {

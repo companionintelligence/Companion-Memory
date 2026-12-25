@@ -198,7 +198,9 @@ describe('HistoryTab', () => {
   it('does not call an upload imported while it still waits for Sync', async () => {
     // A wizard upload: its files are read, and its records are not in memory
     // until Sync saves them (#2962).
-    listRuns.mockResolvedValueOnce([{ ...FINISHED_RUN, requestedStages: ['unpack', 'parse', 'media'] }]);
+    listRuns.mockResolvedValueOnce([
+      { ...FINISHED_RUN, dataSources: ['amazon'], requestedStages: ['unpack', 'parse', 'media'] },
+    ]);
     render(<HistoryTab />, { wrapper: MemoryRouter });
 
     const state = await screen.findByText('Read, not in your memory yet');

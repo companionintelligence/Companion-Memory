@@ -174,7 +174,9 @@ from the files and attachments that `media` has already stored. Sync adds the `p
 stage later, and `'push'` to `requested_stages` with it (`ImportRunService.startPush`).
 So read `requestedStages` beside `status` before you tell anyone that something was
 imported. The web UI does that in `savesToMemory` (`runFormat.ts`): such a run says
-"Read, not in your memory yet" until it has been synced.
+"Read, not in your memory yet" until it has been synced. If the parse staged nothing,
+the run's `dataSources` list is empty, Sync does not offer it, and the web UI says
+"Read, nothing found to save".
 
 ### 1.4 One queue per stage KIND, and what that costs
 
