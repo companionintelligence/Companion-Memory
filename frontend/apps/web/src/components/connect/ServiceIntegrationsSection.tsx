@@ -608,17 +608,27 @@ export function ServiceIntegrationsSection({
                 </ul>
               </li>
             )}
-            <li>
-              {/* Settings stays closed until setup is finished (RequireOnboarded). */}
-              {variant === 'onboarding'
-                ? 'Generate a client secret. Once setup is done, save it with the client ID in '
-                : 'Generate a client secret. Save it with the client ID in '}
-              <a href="/settings/oauth" className="underline underline-offset-2">
-                Settings → OAuth credentials
-              </a>
-              .
-            </li>
-            <li>Return to Services and select {setupProvider?.name} to connect.</li>
+            {variant === 'onboarding' ? (
+              <>
+                {/* No link: until setup is finished, Settings only leads back to it (RequireOnboarded). */}
+                <li>
+                  Generate a client secret. Once setup is done, save it with the client ID in Settings → OAuth
+                  credentials.
+                </li>
+                <li>Then open Sources → Services and select {setupProvider?.name} to connect.</li>
+              </>
+            ) : (
+              <>
+                <li>
+                  Generate a client secret. Save it with the client ID in{' '}
+                  <a href="/settings/oauth" className="underline underline-offset-2">
+                    Settings → OAuth credentials
+                  </a>
+                  .
+                </li>
+                <li>Return to Services and select {setupProvider?.name} to connect.</li>
+              </>
+            )}
           </ol>
           <Dialog.Footer>
             <Button variant="outline" onClick={() => setSetupProvider(null)}>

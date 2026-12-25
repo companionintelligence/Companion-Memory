@@ -1,5 +1,5 @@
 import { GlobalUID } from '@ci/common';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -363,10 +363,12 @@ describe('which services need your own developer app', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Google/ }));
 
-    // Settings stays closed until setup is finished, so "save it in Settings" cannot be done yet.
-    expect(screen.getByRole('dialog')).toHaveTextContent(
-      /Once setup is done, save it with the client ID in Settings/,
-    );
+    // Settings stays closed until setup is finished, so "save it in Settings" cannot be done yet,
+    // and a link to it would only lead back here.
+    const steps = screen.getByRole('dialog');
+    expect(steps).toHaveTextContent(/Once setup is done, save it with the client ID in Settings/);
+    expect(steps).toHaveTextContent('Then open Sources → Services and select Google to connect.');
+    expect(within(steps).queryByRole('link', { name: /OAuth credentials/ })).not.toBeInTheDocument();
     expect(onSelect).not.toHaveBeenCalled();
   });
 
@@ -380,8 +382,13 @@ describe('which services need your own developer app', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Google/ }));
 
-    expect(screen.getByRole('dialog')).toHaveTextContent(/Save it with the client ID in Settings/);
-    expect(screen.getByRole('dialog')).not.toHaveTextContent(/setup is done/);
+    const steps = screen.getByRole('dialog');
+    expect(steps).toHaveTextContent(/Save it with the client ID in Settings/);
+    expect(steps).not.toHaveTextContent(/setup is done/);
+    expect(within(steps).getByRole('link', { name: /OAuth credentials/ })).toHaveAttribute(
+      'href',
+      '/settings/oauth',
+    );
   });
 });
 
