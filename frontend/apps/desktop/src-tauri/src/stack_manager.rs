@@ -64,6 +64,23 @@ fn fail_progress(progress: &ProgressHandle, message: impl Into<String>) {
     }
 }
 
+/// Takes the outcome of an earlier start off the splash when a new one is asked
+/// for, in the words `start_stack_reporting` uses when it stands down.
+///
+/// The splash takes an `error` as the end of the start, and the model step that
+/// comes before the first `up` reports nothing. So a Retry whose model step was
+/// still downloading was answered at once with the failure it was retrying.
+/// A start under way is neither `ready` nor `failed`, so its progress stays.
+pub fn clear_last_outcome(progress: &ProgressHandle) {
+    let is_over = progress
+        .lock()
+        .map(|guard| guard.phase == "ready" || guard.phase == "failed")
+        .unwrap_or(false);
+    if is_over {
+        set_progress(progress, "starting", "Starting Companion Memory…");
+    }
+}
+
 /// Turn one line of `docker compose up` output into something worth showing.
 ///
 /// Compose narrates itself in a shape that is almost right for a status line
@@ -2380,6 +2397,28 @@ mod tests {
         assert_eq!(start_stack(&paths), Ok(()), "the tray path stands down the same way");
 
         drop(in_flight);
+    }
+
+    /// Retry begins with the model step, which reports nothing and can download
+    /// for a long time. The splash shows an old failure as the new start's own,
+    /// so it has to be gone before that step.
+    #[test]
+    fn a_new_start_takes_the_last_outcome_off_the_splash() {
+        let progress = new_progress();
+
+        fail_progress(&progress, "dial tcp: lookup ghcr.io: no such host");
+        clear_last_outcome(&progress);
+        let after = progress.lock().expect("progress").clone();
+        assert_eq!((after.phase.as_str(), after.error), ("starting", None));
+
+        set_progress(&progress, "ready", "Ready");
+        clear_last_outcome(&progress);
+        assert_eq!(progress.lock().expect("progress").phase, "starting");
+
+        set_progress(&progress, "pulling", "Downloading api…");
+        clear_last_outcome(&progress);
+        let live = progress.lock().expect("progress").clone();
+        assert_eq!(live.detail, "Downloading api…", "a start under way keeps its progress");
     }
 
     /// The one thing a stand-down may change: a failure left by an earlier

@@ -666,6 +666,10 @@ fn start_stack_command(
     let paths = state.0.clone();
     let progress = progress.0.clone();
 
+    // Here rather than in the task below: the splash asks for the progress as
+    // soon as this returns.
+    stack_manager::clear_last_outcome(&progress);
+
     tauri::async_runtime::spawn(async move {
         let _ = tokio::task::spawn_blocking(move || {
             ensure_local_model_then_start_stack(&app, &paths, &progress)
