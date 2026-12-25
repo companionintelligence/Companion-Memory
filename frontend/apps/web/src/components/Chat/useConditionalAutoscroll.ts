@@ -83,6 +83,15 @@ export function useConditionalAutoscroll<T extends HTMLElement>(
     [ref, keepInView],
   );
 
+  /** Straight to the end, for a conversation that has just been opened. Not past the element to keep in view either. */
+  const jumpToEnd = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = ref.current;
+
+      el?.scrollTo({ top: getTargetTop(el, keepInView?.current), behavior: 'instant' });
+    });
+  }, [ref, keepInView]);
+
   useEffect(() => {
     const el = ref.current;
 
@@ -104,6 +113,7 @@ export function useConditionalAutoscroll<T extends HTMLElement>(
   return {
     onScroll,
     maybeAutoScroll,
+    jumpToEnd,
   };
 }
 

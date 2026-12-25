@@ -123,25 +123,21 @@ export function Chat({
   // the user is within 10 pixels of the bottom.
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const setScrollRef = useCallback((el: HTMLDivElement | null) => {
-    scrollRef.current = el;
-
-    if (!el) {
-      return;
-    }
-
-    requestAnimationFrame(() => {
-      el.scrollTo({
-        top: el.scrollHeight,
-        behavior: 'instant',
-      });
-    });
-  }, []);
-
-  const { onScroll, maybeAutoScroll } = useConditionalAutoscroll(scrollRef, {
+  const { onScroll, maybeAutoScroll, jumpToEnd } = useConditionalAutoscroll(scrollRef, {
     threshold: 10,
     keepInView: helpRef,
   });
+
+  const setScrollRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      scrollRef.current = el;
+
+      if (el) {
+        jumpToEnd();
+      }
+    },
+    [jumpToEnd],
+  );
 
   // These refs are used to point to the stream target for text coming from
   // the LLM endpoint.
@@ -529,17 +525,8 @@ export function Chat({
   }, [readable]);
 
   useEffect(() => {
-    const el = scrollRef.current;
-
-    if (el) {
-      requestAnimationFrame(() => {
-        el.scrollTo({
-          top: el.scrollHeight,
-          behavior: 'instant',
-        });
-      });
-    }
-  }, [messages]);
+    jumpToEnd();
+  }, [messages, jumpToEnd]);
 
   useEffect(() => {
     maybeAutoScroll();

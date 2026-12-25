@@ -1,6 +1,6 @@
 import { LocalLlmGenerationError } from '@ci/common';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/renderWithProviders';
 
@@ -626,24 +626,48 @@ describe('Chat', () => {
       ]);
     });
 
-    it('is not pushed out of view by a long answer', async () => {
+    describe('in a conversation longer than the screen', () => {
       const scrollTo = vi.fn();
 
       // jsdom has no layout. Here the conversation is 3000 px long in a view of 500 px, and the card starts at 900 px.
-      vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(3000);
-      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(500);
-      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-        return new DOMRect(0, this.getAttribute('role') === 'alert' ? 900 : 0, 300, 200);
+      beforeEach(() => {
+        scrollTo.mockClear();
+        vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(3000);
+        vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(500);
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+          return new DOMRect(0, this.getAttribute('role') === 'alert' ? 900 : 0, 300, 200);
+        });
+        Element.prototype.scrollTo = scrollTo as unknown as typeof Element.prototype.scrollTo;
       });
-      Element.prototype.scrollTo = scrollTo as unknown as typeof Element.prototype.scrollTo;
 
-      renderWithProviders(<Chat onSubmit={() => new Promise<boolean>(() => undefined)} />);
+      it('is not pushed out of view by a long answer', async () => {
+        renderWithProviders(<Chat onSubmit={() => new Promise<boolean>(() => undefined)} />);
 
-      typeAndSend('hello');
-      await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 2500, behavior: 'smooth' }));
+        typeAndSend('hello');
+        await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 2500, behavior: 'smooth' }));
 
-      typeAndSend('I want to kill myself');
-      await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 892, behavior: 'smooth' }));
+        typeAndSend('I want to kill myself');
+        await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 892, behavior: 'smooth' }));
+      });
+
+      // The first message of a new chat brings up the whole conversation at once, which then jumps to its end.
+      it('is not jumped past when it comes with the first message', async () => {
+        renderWithProviders(<Chat onSubmit={() => new Promise<boolean>(() => undefined)} />);
+
+        typeAndSend('I want to kill myself');
+
+        await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ top: 892, behavior: 'instant' }));
+        await waitFor(() => expect(scrollTo).toHaveBeenLastCalledWith({ top: 892, behavior: 'smooth' }));
+        expect(
+          scrollTo.mock.calls.map(([to]) => (to as ScrollToOptions).top).filter((top) => top !== 892),
+        ).toEqual([]);
+      });
+
+      it('leaves a conversation without it to open at its end', async () => {
+        renderWithProviders(<Chat messages={[{ role: 'user', content: 'What did I plan for Friday?' }]} />);
+
+        await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ top: 2500, behavior: 'instant' }));
+      });
     });
   });
 
