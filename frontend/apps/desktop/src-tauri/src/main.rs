@@ -1195,10 +1195,24 @@ fn open_new_window_outside(app: &tauri::AppHandle, url: &str) {
     let label = redacted_url_log_label(url).to_string();
     let app = app.clone();
     let url = url.to_string();
-    std::thread::spawn(move || match open_in_browser(&app, &url) {
-        Ok(()) => stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window {label}")),
-        Err(e) => stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED new window {label}: {e}")),
+    std::thread::spawn(move || {
+        let opened = open_in_browser(&app, &url);
+        if stays_out_of_the_log(&url) {
+            return;
+        }
+        match opened {
+            Ok(()) => stack_manager::append_desktop_log(&paths, "open-url", &format!("opened new window {label}")),
+            Err(e) => stack_manager::append_desktop_log(&paths, "open-url", &format!("FAILED new window {label}: {e}")),
+        }
     });
+}
+
+/// Whether nothing at all is logged about opening `url`. The help card in Chat links to a finder
+/// for crisis helplines. That somebody opened it must not end up in desktop.log, which the UI
+/// invites them to paste into a bug report.
+fn stays_out_of_the_log(url: &str) -> bool {
+    tauri::Url::parse(url)
+        .is_ok_and(|url| url.domain().is_some_and(|host| host.trim_start_matches("www.") == "findahelpline.com"))
 }
 
 /// Open an arbitrary URL in the system's default browser. The one caller today is
@@ -1419,6 +1433,20 @@ mod tests {
             "http://127.0.0.1:8642/oauth/callback"
         );
         assert_eq!(redacted_url_log_label("http://127.0.0.1:8642/x?a=1#t=2"), "http://127.0.0.1:8642/x");
+    }
+
+    /// The address on Chat's help card (CrisisHelp.tsx), as the webview hands it over. Every
+    /// other link keeps its line, which is how a link that does nothing gets found.
+    #[test]
+    fn opening_the_helpline_finder_never_reaches_the_log() {
+        assert!(stays_out_of_the_log("https://findahelpline.com/"));
+        assert!(stays_out_of_the_log("https://findahelpline.com"));
+        assert!(stays_out_of_the_log("https://www.findahelpline.com/countries/us?lang=es"));
+
+        assert!(!stays_out_of_the_log("https://ci.computer/"));
+        assert!(!stays_out_of_the_log("https://example.com/findahelpline.com"));
+        assert!(!stays_out_of_the_log("https://findahelpline.com.example.com/"));
+        assert!(!stays_out_of_the_log(""));
     }
 
     /// The webview is the untrusted side of this boundary: a compromised page
