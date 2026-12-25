@@ -108,6 +108,16 @@ finished phone builds and starts a new desktop run. Tests:
 `scripts/desktop-gates.test.ts`. A direct run of `desktop-release.yml` or
 `mobile-release.yml` has nothing to wait for.
 
+**Image layers stay compressed.** The arm64 images are built and saved on
+`ubuntu-24.04-arm`, whose Docker keeps image layers unpacked, and pushed by a newer
+Docker, which uploads a loaded layer as it is. So the arm64 images of 2026.12.23
+were 10 GB to download instead of 3 GB. Now `scripts/publish/compressed-layers.sh keep`
+moves Docker to its newer image store before the build, which keeps layers
+compressed. After the push, `compressed-layers.sh check` reads every image back
+from the registry. It stops the release, before the version's own tag is written,
+if a layer of 1 MiB or more is not compressed. Tests:
+`scripts/publish/compressedLayers.test.ts`.
+
 **Tags the run makes.** The first job creates `desktop-v<version>` at the
 tagged commit, and the last phone step creates `mobile-v<version>`. GitHub
 refuses the workflow token a new tag at a commit whose workflow files differ
