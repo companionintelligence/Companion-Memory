@@ -3,6 +3,8 @@ import {
   buildCallbackHostAllowlist,
   isCallbackHostAllowed,
   parseCallbackHostAllowlist,
+  readRequestOrigin,
+  resolveOidcCallbackUrl,
 } from './oidcCallbackUrl';
 
 describe('buildCallbackHostAllowlist', () => {
@@ -12,6 +14,27 @@ describe('buildCallbackHostAllowlist', () => {
     expect(isCallbackHostAllowed('core-2.capybara-ulmer.ts.net', allowlist)).toBe(true);
     expect(isCallbackHostAllowed('localhost', allowlist)).toBe(true);
     expect(isCallbackHostAllowed('attacker.example.net', allowlist)).toBe(false);
+  });
+
+  it("allows this computer's loopback address, which is where CI-Hub links an app on This machine only", () => {
+    const allowlist = buildCallbackHostAllowlist({});
+
+    expect(isCallbackHostAllowed('127.0.0.1', allowlist)).toBe(true);
+    expect(isCallbackHostAllowed('[::1]', allowlist)).toBe(true);
+    // Only the loopback address itself: another machine's address, or a name that starts the same, is still refused.
+    expect(isCallbackHostAllowed('192.168.0.82', allowlist)).toBe(false);
+    expect(isCallbackHostAllowed('127.0.0.1.attacker.example', allowlist)).toBe(false);
+  });
+
+  it("accepts the callback a sign-in started at the Hub's http://127.0.0.1:<port> link builds", () => {
+    // No APP_BASE_URL on This machine only, so the callback comes from the Host the browser sent.
+    const callbackUrl = resolveOidcCallbackUrl(
+      readRequestOrigin({ headers: { host: '127.0.0.1:8642' }, secure: false }),
+      undefined,
+    );
+
+    expect(callbackUrl).toBe('http://127.0.0.1:8642/api/authenticate/oidc/callback');
+    expect(() => assertOidcCallbackHostAllowed(callbackUrl, buildCallbackHostAllowlist({}))).not.toThrow();
   });
 
   it('adds the APP_BASE_URL host and the CI_HUB_ORIGINS hosts that CI-Portal provides', () => {
