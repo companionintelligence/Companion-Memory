@@ -556,6 +556,109 @@ describeWithDb(`PersonService.purge against Postgres (${availability.target})`, 
       expect(await forgotten()).toHaveLength(5);
     });
 
+    describe('somebody who was never in the identifier index', () => {
+      /** A person as a connection sync leaves one: `PersonService.create`, and what identifies them on their row alone. */
+      async function synced(name: string, properties: Record<string, unknown>): Promise<string> {
+        const { id } = await people.create(owner, { name, properties });
+
+        track(id);
+
+        return id;
+      }
+
+      const digests = async (...identifiers: Array<[kind: string, value: string]>) =>
+        (
+          await Promise.all(
+            identifiers.map(async ([kind, value]) => ({
+              kind,
+              digest: await digestOf(ownerId, kind, value),
+            })),
+          )
+        ).sort((a, b) => a.kind.localeCompare(b.kind) || a.digest.localeCompare(b.digest));
+
+      it('is recorded by the address a mail or calendar sync filed on their row', async () => {
+        const doomed = await synced('Dana Quill', { email: 'dana@example.invalid', contact_type: 'email' });
+
+        expect(await people.purge(owner, [doomed])).toEqual({
+          personIds: [doomed],
+          duplicateIds: [],
+          blockedIdentifiers: 1,
+        });
+        expect(await forgotten()).toEqual(await digests(['email', 'dana@example.invalid']));
+      });
+
+      it('is recorded by everything a contact, Signal or Steam sync filed, and by the index as well, each once', async () => {
+        const contact = await synced('Dana Quill', {
+          email: 'Dana@Example.INVALID',
+          phone: '+1 (202) 555-0142',
+          emails: [{ value: 'Dana@Example.INVALID' }, { value: 'dana@work.example.invalid', type: 'work' }],
+          phones: [{ value: '+1 (202) 555-0142', type: 'mobile' }],
+        });
+        const onSignal = await synced('Dana', { signal_number: '+12025550142', signal_uuid: 'AB-12' });
+        const onSteam = await synced('dqwill', { steam_id: '76561190000000001' });
+
+        // An address in both places is one address.
+        for (const address of ['dana@example.invalid', 'dana@old.example.invalid']) {
+          await dataSource.query(
+            `INSERT INTO ci.entity_identifiers (entity_id, owner_user_id, kind, value_normalized)
+             VALUES ($1, $2, 'email', $3)`,
+            [contact, ownerId, address],
+          );
+        }
+
+        const purged = await people.purge(owner, [contact, onSignal, onSteam]);
+
+        expect(purged.blockedIdentifiers).toBe(6);
+        expect(await forgotten()).toEqual(
+          await digests(
+            ['email', 'dana@example.invalid'],
+            ['email', 'dana@old.example.invalid'],
+            ['email', 'dana@work.example.invalid'],
+            ['phone', '2025550142'],
+            ['handle', 'signal:ab-12'],
+            ['handle', 'steam:76561190000000001'],
+          ),
+        );
+      });
+
+      it('is recorded by the address of a duplicate that was merged into them', async () => {
+        const survivor = await synced('Dana Quill', { email: 'dana@example.invalid' });
+        const duplicate = await synced('D. Quill', { email: 'dana@work.example.invalid' });
+
+        await dataSource.query(
+          `UPDATE ci.entities SET merged_into_entity_id = $1, is_active = false WHERE entity_id = $2`,
+          [survivor, duplicate],
+        );
+
+        expect((await people.purge(owner, [survivor])).blockedIdentifiers).toBe(2);
+        expect(await forgotten()).toEqual(
+          await digests(['email', 'dana@example.invalid'], ['email', 'dana@work.example.invalid']),
+        );
+      });
+
+      it('is not recorded by an address or number of the owner, which a friend’s card can carry', async () => {
+        const [{ email: account }] = await dataSource.query('SELECT email FROM ci.users WHERE id = $1', [
+          ownerId,
+        ]);
+        const self = await synced('Ada Moss', {
+          emails: ['ada@work.example.invalid'],
+          phones: ['2025550199'],
+        });
+
+        await dataSource.query('UPDATE ci.users SET entity_id = $1 WHERE id = $2', [self, ownerId]);
+
+        const doomed = await synced('Dana Quill', {
+          email: 'dana@example.invalid',
+          emails: ['dana@example.invalid', 'Ada@Work.example.invalid', account],
+          phones: ['+1 202 555 0199'],
+        });
+
+        // Listed, they would keep the owner's own mail from being linked to the owner.
+        expect((await people.purge(owner, [doomed])).blockedIdentifiers).toBe(1);
+        expect(await forgotten()).toEqual(await digests(['email', 'dana@example.invalid']));
+      });
+    });
+
     it('records nothing, and keeps nothing, when the purge is refused', async () => {
       const doomed = await dana('Dana Quill');
       const doomedBefore = await footprint(doomed);

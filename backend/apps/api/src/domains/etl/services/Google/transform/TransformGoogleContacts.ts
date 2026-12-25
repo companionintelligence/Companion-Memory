@@ -4,8 +4,13 @@ import { v7 as uuid7 } from 'uuid';
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type Connection } from '@ci/domains/connections';
-import { RelationshipService } from '@ci/domains/graph';
-import { PersonService } from '@ci/domains/memory';
+import { EntityIdentifierService, RelationshipService } from '@ci/domains/graph';
+import {
+  isForgottenPerson,
+  type PersonIdentifier,
+  PersonService,
+  statedIdentifiers,
+} from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
 import { PromoteService } from '../../PromoteService';
@@ -58,12 +63,18 @@ interface PropsToCheck {
   phone?: string;
 }
 
+/** What a contact states that belongs to one person, read as `memory.forget` reads it off a person's row. */
+function contactIdentifiers(contact: GoogleContact): PersonIdentifier[] {
+  return statedIdentifiers({ emails: contact.emailAddresses, phones: contact.phoneNumbers });
+}
+
 @Injectable()
 export class GoogleContactsTransformService {
   constructor(
     private readonly personService: PersonService,
     private readonly promoteService: PromoteService,
     private readonly relationshipService: RelationshipService,
+    private readonly entityIdentifierService: EntityIdentifierService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(GoogleContactsTransformService.name);
@@ -220,6 +231,14 @@ export class GoogleContactsTransformService {
 
       let contactEntityId: string;
 
+      // Google sends a contact again whenever it changes, and all of them when
+      // the sync starts over, the people the owner asked `memory.forget` to
+      // erase included. Asked after the search and not once for the whole list
+      // before it: somebody forgotten in between is not there any more.
+      if (!existingEntity && (await this.isForgotten(userId, contact))) {
+        return;
+      }
+
       if (!existingEntity) {
         // Create new contact entity
         contactEntityId = uuid7();
@@ -362,5 +381,14 @@ export class GoogleContactsTransformService {
       });
       // Don't throw - continue processing other contacts
     }
+  }
+
+  private async isForgotten(userId: string, contact: GoogleContact): Promise<boolean> {
+    const identifiers = contactIdentifiers(contact);
+
+    return isForgottenPerson(
+      identifiers,
+      await this.entityIdentifierService.findForgottenIdentifiers(userId, identifiers),
+    );
   }
 }

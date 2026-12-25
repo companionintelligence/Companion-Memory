@@ -1,8 +1,11 @@
+import '../../datasources';
+import { allDataSources } from '../../datasources/registry';
 import type { StagedEntity } from '../../entities/StagedEntityEntity';
 import {
   contactMethodsFor,
   describesSeveralPeople,
   entityTypeFor,
+  isAddressBookEntry,
   isGraphExcluded,
   naturalKeyFor,
   toGraphEntity,
@@ -90,6 +93,17 @@ describe('isGraphExcluded', () => {
     for (const type of ['contact', 'person', 'place', 'music_genre', 'whatever-a-csv-said']) {
       expect(isGraphExcluded(staged({ type }))).toBe(false);
     }
+  });
+});
+
+describe('isAddressBookEntry', () => {
+  it('tells the address books among the registered sources from everything that only mentions people', () => {
+    const addressBooks = allDataSources()
+      .map(({ name }) => name)
+      .filter((dataSource) => isAddressBookEntry(staged({ dataSource })));
+
+    expect(addressBooks).toEqual(['apple_contacts', 'contact_list', 'linkedin', 'telegram', 'vcard']);
+    expect(isAddressBookEntry(staged({ dataSource: null }))).toBe(false);
   });
 });
 

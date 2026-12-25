@@ -7,7 +7,7 @@ import { type UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { computeChunkSize } from '@ci/common/persistence';
 import { executeInsertWithRawConflict } from '@ci/common/persistence/insertWithRawConflict';
-import { GraphDeltaWriter } from '@ci/domains/memory';
+import { GraphDeltaWriter, isForgottenPerson, statedIdentifiers } from '@ci/domains/memory';
 
 import { NodeEntity } from '../entities/NodeEntity';
 import { RelationshipEntity } from '../entities/RelationshipEntity';
@@ -527,6 +527,48 @@ export class GraphIngestService {
     }
 
     return matches;
+  }
+
+  /**
+   * The people among `entities` whom {@link ingest} would create although the
+   * owner asked `memory.forget` to erase them, by key. For a caller whose people
+   * come out of messages or a synced file, which still name them. `ingest` does
+   * not look by itself, because it also takes what the owner adds on purpose.
+   *
+   * Somebody who is there is never among them: not a person whose row the key
+   * resolves to, and not one whose address somebody holds again, as after the
+   * owner added them back.
+   *
+   * One query for everybody, and a few more only when one of them is listed.
+   */
+  async findForgottenPeople(
+    context: UserServiceContext,
+    entities: readonly GraphEntityInputDto[],
+  ): Promise<Set<string>> {
+    const people = entities
+      .filter((entity) => entity.entityType === 'Person')
+      .map((entity) => ({ entity, identifiers: statedIdentifiers(entity.properties) }));
+    const identifiers = people.flatMap((person) => person.identifiers);
+    const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
+      context.userId,
+      identifiers,
+    );
+
+    if (forgotten.size === 0) {
+      return new Set();
+    }
+
+    const held = await this.entityIdentifierService.findEntityIdsByIdentifiers(
+      context.userId,
+      identifiers.filter(({ kind, valueNormalized }) => forgotten.has(`${kind}:${valueNormalized}`)),
+    );
+    const heldByNobody = new Set([...forgotten].filter((identifier) => !held.has(identifier)));
+    const listed = people
+      .filter((person) => isForgottenPerson(person.identifiers, heldByNobody))
+      .map(({ entity }) => entity);
+    const there = new Set((await this.findImportedEntities(context, listed)).map(({ key }) => key));
+
+    return new Set(listed.map(({ key }) => key).filter((key) => !there.has(key)));
   }
 
   /**

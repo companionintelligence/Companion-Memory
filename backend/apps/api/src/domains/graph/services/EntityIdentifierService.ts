@@ -4,6 +4,7 @@ import { In, Repository } from 'typeorm';
 
 import { LoggerService } from '@ci/common/logging';
 import { computeChunkSize, OWNED_TABLES, refuseForeignLinks } from '@ci/common/persistence';
+import type { PersonIdentifier } from '@ci/domains/memory';
 
 import { EntityIdentifierEntity } from '../entities/EntityIdentifierEntity';
 import { type IdentifierKind, normalizeIdentifier } from '../utils/normalizeIdentifier';
@@ -224,14 +225,17 @@ export class EntityIdentifierService {
    * Uses a single `WHERE (kind, value_normalized) IN (...)` row-values
    * predicate scoped to owner_user_id, so N participants cost one round-trip.
    */
-  async findEntityIdsByIdentifiers(ownerUserId: string, keys: IdentifierKey[]): Promise<Map<string, string>> {
+  async findEntityIdsByIdentifiers(
+    ownerUserId: string,
+    keys: ReadonlyArray<IdentifierKey | PersonIdentifier>,
+  ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (keys.length === 0) {
       return out;
     }
 
     // De-dup input keys to keep the IN-list tight.
-    const unique = new Map<string, IdentifierKey>();
+    const unique = new Map<string, IdentifierKey | PersonIdentifier>();
     for (const key of keys) {
       unique.set(`${key.kind}:${key.valueNormalized}`, key);
     }
@@ -266,18 +270,24 @@ export class EntityIdentifierService {
   /**
    * Which of these identifiers belong to a person the owner asked `memory.forget`
    * to erase, in the same `${kind}:${valueNormalized}` spelling
-   * {@link findEntityIdsByIdentifiers} keys by. The paths that mint a stub Person
-   * from a message participant skip every one of them, or the person would be
-   * created again from the mail that still names them.
+   * {@link findEntityIdsByIdentifiers} keys by. The paths that mint a Person from
+   * a message or a meeting participant, the mail and calendar syncs included, skip
+   * every one of them, or the person would be created again from the mail that
+   * still names them. So do the contact syncs, which send everybody again and
+   * again. A `handle` is asked about as well, for the services whose people have
+   * an account and no address.
    *
    * `ci.forgotten_identifiers` holds digests, not addresses, so the key is hashed
    * here by the same database function the purge hashed it with. A display name is
    * never listed (a name is shared by many people), so a `name` key is not even
    * asked about. One round-trip for all of them; an empty input short-circuits.
    */
-  async findForgottenIdentifiers(ownerUserId: string, keys: IdentifierKey[]): Promise<Set<string>> {
+  async findForgottenIdentifiers(
+    ownerUserId: string,
+    keys: ReadonlyArray<IdentifierKey | PersonIdentifier>,
+  ): Promise<Set<string>> {
     const out = new Set<string>();
-    const unique = new Map<string, IdentifierKey>();
+    const unique = new Map<string, IdentifierKey | PersonIdentifier>();
 
     for (const key of keys) {
       if (key.kind !== 'name') {

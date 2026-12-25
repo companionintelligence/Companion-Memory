@@ -4,17 +4,24 @@ import { v7 as uuidv7 } from 'uuid';
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type Connection } from '@ci/domains/connections';
-import { PersonService } from '@ci/domains/memory';
+import { EntityIdentifierService } from '@ci/domains/graph';
+import { type PersonIdentifier, PersonService, statedIdentifiers } from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
 import { PromoteService } from '../../PromoteService';
 import type { SignalContact } from '../sync/signalApi';
+
+/** What a contact states that belongs to one person, read as `memory.forget` reads it off a person's row. */
+function contactIdentifiers(contact: SignalContact): PersonIdentifier[] {
+  return statedIdentifiers({ signal_number: contact.number, signal_uuid: contact.uuid });
+}
 
 @Injectable()
 export class SignalContactsTransformService {
   constructor(
     private readonly personService: PersonService,
     private readonly promoteService: PromoteService,
+    private readonly entityIdentifierService: EntityIdentifierService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(SignalContactsTransformService.name);
@@ -56,7 +63,7 @@ export class SignalContactsTransformService {
         },
       });
 
-      if (existingPeople.length === 0) {
+      if (existingPeople.length === 0 && !(await this.isForgotten(userId, contact))) {
         await this.personService.create(context, {
           id: uuidv7(),
           name: displayName,
@@ -82,5 +89,20 @@ export class SignalContactsTransformService {
       connectionId: connection.id,
       totalContacts: contacts.length,
     });
+  }
+
+  /**
+   * Whether the owner asked `memory.forget` to erase this contact, whom every sync sends again. The number
+   * and the account are one person's, so either of them tells.
+   *
+   * To be asked after looking for the contact, not before: somebody forgotten in between is not there any more.
+   */
+  private async isForgotten(userId: string, contact: SignalContact): Promise<boolean> {
+    const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
+      userId,
+      contactIdentifiers(contact),
+    );
+
+    return forgotten.size > 0;
   }
 }

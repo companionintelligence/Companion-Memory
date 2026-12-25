@@ -3,7 +3,13 @@ import { v7 as uuid7 } from 'uuid';
 
 import { toServiceContext, type UserServiceContext, type ServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { type CreateRelationshipDto, NodeService, RelationshipService } from '@ci/domains/graph';
+import { normalizeEmail } from '@ci/common/normalizeIdentifier';
+import {
+  type CreateRelationshipDto,
+  EntityIdentifierService,
+  NodeService,
+  RelationshipService,
+} from '@ci/domains/graph';
 import { type CreateCommunicationDto, Person, PersonService } from '@ci/domains/memory';
 import { UserService } from '@ci/domains/user';
 
@@ -75,6 +81,7 @@ export class PromoteService {
     private readonly userService: UserService,
     private readonly nodeService: NodeService,
     private readonly relationshipService: RelationshipService,
+    private readonly entityIdentifierService: EntityIdentifierService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(PromoteService.name);
@@ -85,8 +92,11 @@ export class PromoteService {
    * the owner, with a constant number of round trips for the whole page.
    *
    * Returns the Person ids per group, aligned with `groups` and, within a
-   * group, with its `participants` — so a transform can read a message's From
-   * id and To ids straight back out.
+   * group, in the order of its `participants` — so a transform can read a
+   * message's From id and To ids straight back out. A participant the owner
+   * asked `memory.forget` to erase has no id and is left out of the group, so
+   * the message is written with everybody else on it and names that one by
+   * address only.
    *
    * ## Why a page at a time
    *
@@ -100,7 +110,8 @@ export class PromoteService {
    * and minted that contact twice (nothing is unique on an email).
    *
    * This is one owner lookup, one `findByEmails` for the page's distinct
-   * addresses, one `create` per address the appliance has never seen, and one
+   * addresses, one question to the list of forgotten people when some address
+   * is new, one `create` per address the appliance has never seen, and one
    * multi-row relationship insert. The within-page race is gone by
    * construction: an address is resolved once and the result shared.
    */
@@ -131,7 +142,9 @@ export class PromoteService {
 
     const edges: CreateRelationshipDto[] = [];
     const ids = groups.map((group) => {
-      const entities = group.participants.map((participant) => people.get(participant.email.toLowerCase())!);
+      const entities = group.participants.flatMap(
+        (participant) => people.get(participant.email.toLowerCase()) ?? [],
+      );
 
       for (const entity of entities) {
         // The owner is a participant like any other for the id list, but
@@ -270,6 +283,8 @@ export class PromoteService {
    * this method will return the list of entity ids and a filtered list
    * excluding the user's Person entity.
    *
+   * A participant the user asked `memory.forget` to erase is in neither list.
+   *
    * @param context
    * @param participants
    */
@@ -288,7 +303,7 @@ export class PromoteService {
     const { user, userNode } = await this.getUserAndEntity(context, context.userId);
     const people = await this.resolvePeople(context, { connectionId, source, participants, user, userNode });
 
-    const entities = participants.map((participant) => people.get(participant.email.toLowerCase())!);
+    const entities = participants.flatMap((participant) => people.get(participant.email.toLowerCase()) ?? []);
     const relationships = entities.map((entity) => (entity.id === userNode.entityId ? null : entity));
 
     return {
@@ -301,6 +316,10 @@ export class PromoteService {
    * One Person per distinct (lower-cased) address: the owner's own node for
    * their address, an existing Person for an address the appliance has seen,
    * a new one otherwise. The first participant to carry an address names it.
+   *
+   * An address whose person the owner asked `memory.forget` to erase is not in
+   * the answer: the mail and the meetings that name them are still there, and
+   * would bring them back with the next sync.
    */
   private async resolvePeople(
     context: UserServiceContext,
@@ -352,20 +371,63 @@ export class PromoteService {
       }
     }
 
+    const misses = toLookUp.filter((email) => !resolved.has(email));
+    const forgotten = await this.findForgotten(context, misses);
+
     // Misses are created one at a time through create(), not createMany: the
     // single-row path emits PersonCreatedEvent, which is what indexes a new
     // contact for search. They are the rare case — a page of mail is mostly
     // addresses the appliance already knows.
-    for (const email of toLookUp) {
-      if (!resolved.has(email)) {
-        resolved.set(
-          email,
-          await this.createPerson(context, firstSighting.get(email)!, email, connectionId, source),
-        );
+    for (const email of misses) {
+      const person = forgotten.has(email)
+        ? forgotten.get(email)
+        : await this.createPerson(context, firstSighting.get(email)!, email, connectionId, source);
+
+      if (person != null) {
+        resolved.set(email, person);
       }
     }
 
     return resolved;
+  }
+
+  /**
+   * The addresses among `emails` whose person the owner asked `memory.forget`
+   * to erase, each with whoever has the address now: a person the owner has
+   * added again since, or null. Somebody who is there wins over the list, as in
+   * `CommunicationParticipantLinkListener`. `findByEmails` does not see a person
+   * added by hand: their address is in the identifier index and not in
+   * `properties.email`.
+   *
+   * One query for the whole page, and none when it names nobody new. The index
+   * is read only when the page names somebody who was forgotten.
+   */
+  private async findForgotten(
+    context: UserServiceContext,
+    emails: string[],
+  ): Promise<Map<string, Person | null>> {
+    const keyOf = (email: string) => ({
+      kind: 'email' as const,
+      valueNormalized: normalizeEmail(email) ?? email,
+    });
+    const listed = await this.entityIdentifierService.findForgottenIdentifiers(
+      context.userId,
+      emails.map(keyOf),
+    );
+    const forgotten = emails.filter((email) => listed.has(`email:${keyOf(email).valueNormalized}`));
+    const holders = await this.entityIdentifierService.findEntityIdsByIdentifiers(
+      context.userId,
+      forgotten.map(keyOf),
+    );
+    const people = await this.personService.findByIds(context, [...new Set(holders.values())]);
+
+    return new Map(
+      forgotten.map((email) => {
+        const holderId = holders.get(`email:${keyOf(email).valueNormalized}`);
+
+        return [email, people.find((person) => person != null && person.id === holderId) ?? null];
+      }),
+    );
   }
 
   private async createPerson(

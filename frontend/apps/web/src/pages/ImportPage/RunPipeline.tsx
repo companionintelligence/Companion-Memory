@@ -220,8 +220,9 @@ function StageDetail({
   const unresolvedExamples = Array.isArray(unresolved?.examples)
     ? (unresolved.examples as unknown[]).filter((value): value is string => typeof value === 'string')
     : [];
+  const forgottenPeople = count(entities?.forgotten);
   // Whatever is left is the by-design half — an album, a place, a gmail thread.
-  const excludedEntities = Math.max(skippedEntities - unresolvedCount, 0);
+  const excludedEntities = Math.max(skippedEntities - unresolvedCount - forgottenPeople, 0);
   const pushed = stage.kind === 'push' && typeof detail.pushed === 'number' ? detail.pushed : null;
   const skipped = typeof detail.deduped === 'number' ? detail.deduped : 0;
   // PushStage historically grouped all three reasons under `deduped`.
@@ -313,6 +314,7 @@ function StageDetail({
 
       {/* Surfaced rather than swallowed: these are records that did NOT arrive. */}
       {excludedEntities ? <p>{excludedEntities} groups skipped (albums, threads and places)</p> : null}
+      {forgottenPeople ? <p>People you asked Memory to forget were left out.</p> : null}
 
       {/* The reason was always recorded on the staged row and was reachable
           only by hand-writing SQL against ci_import; the run said `partial` and

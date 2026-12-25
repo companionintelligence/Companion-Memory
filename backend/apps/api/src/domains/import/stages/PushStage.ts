@@ -41,6 +41,7 @@ import {
 } from '@ci/domains/memory';
 import { PositionService } from '@ci/domains/position';
 
+import type { ImportRunSource } from '../entities/ImportRunEntity';
 import type { StagedEntity } from '../entities/StagedEntityEntity';
 import type { StagedItem } from '../entities/StagedItemEntity';
 import {
@@ -54,6 +55,7 @@ import {
   type Destination,
 } from '../push/canonical';
 import {
+  isAddressBookEntry,
   isGraphExcluded,
   placeKeyFor,
   toGraphEntity,
@@ -140,6 +142,22 @@ const STAGED_ITEM_COLUMNS = `id, run_id AS "runId", user_id AS "userId", data_so
  * {@link PushStage.unresolvedEntityReport}.
  */
 const UNRESOLVED_ENTITY_REASON = 'no stable name or handle to resolve by';
+
+/**
+ * `staged_entities.push_error` for a person `skipped` because the owner asked
+ * `memory.forget` to erase them. Counted with the exclusions by design and not as
+ * unresolved: the import lost nobody. The run also reports them on their own, as
+ * `entities.forgotten`, so that its page does not call them a skipped group.
+ */
+const FORGOTTEN_PERSON_REASON = 'the owner asked to forget this person';
+
+/**
+ * What a forgotten person's staged row is mapped to: the id of nobody. A record
+ * that names them then reads as one whose person was deleted (see
+ * {@link PushStage.mappedEntitiesStillThere}). The link is left off, and a message
+ * they wrote is not taken for one the owner sent.
+ */
+const NOBODY_ENTITY_ID = '00000000-0000-0000-0000-000000000000';
 
 /**
  * `staged_items.push_error` for a row {@link destinationsFor} routed NOWHERE.
@@ -714,6 +732,7 @@ export class PushStage implements ImportStageRunner {
       unresolved: prior.entities.unresolved + attempt.unresolved,
       failed: prior.entities.failed + attempt.failed,
     };
+    const forgotten = prior.entities.forgotten + attempt.forgotten;
 
     // What was skipped for want of a key, named. Read from the ledger so it
     // covers a resume, and only when there is something to say.
@@ -881,8 +900,13 @@ export class PushStage implements ImportStageRunner {
         // `unresolvedDetail` rides INSIDE `entities` so that the count and the
         // reason for it cannot be read apart, and is absent when there is
         // nothing unresolved — `entities` keeps its four existing keys and
-        // their existing meanings for every other run.
-        entities: { ...entities, ...(unresolvedEntities ? { unresolvedDetail: unresolvedEntities } : {}) },
+        // their existing meanings for every other run. `forgotten` is likewise
+        // there only when somebody was left out, and is a part of `skipped`.
+        entities: {
+          ...entities,
+          ...(forgotten > 0 ? { forgotten } : {}),
+          ...(unresolvedEntities ? { unresolvedDetail: unresolvedEntities } : {}),
+        },
         // Reported whether or not it was ever close to the floor. An import
         // that filled a volume is obvious afterwards; what nobody could see is
         // how much room the last one left, which is the number that says
@@ -1027,8 +1051,8 @@ export class PushStage implements ImportStageRunner {
         // The one entity-skip reason that is a GAP rather than bookkeeping:
         // an entity with neither a handle nor a name will not resolve on a
         // retry either. Everything else skipped here is `isGraphExcluded`
-        // doing its job — an `email_thread` row per gmail thread — and must
-        // not be reported as a loss.
+        // doing its job — an `email_thread` row per gmail thread — or a person
+        // the owner asked to forget, and must not be reported as a loss.
         const slug: DropReason =
           row.reason === UNRESOLVED_ENTITY_REASON ? UNRESOLVED_ENTITY_SLUG : 'entity_excluded';
 
@@ -1378,7 +1402,7 @@ export class PushStage implements ImportStageRunner {
     context: StageRunContext,
     trustMode: TrustMode,
     selfEntityId: string | null,
-  ): Promise<{ resolved: number; skipped: number; unresolved: number; failed: number }> {
+  ): Promise<{ resolved: number; skipped: number; unresolved: number; failed: number; forgotten: number }> {
     // Outcomes and mappings are collected as the pass goes and written as two
     // set-based statements (`flush`), where there used to be two single-row
     // statements per entity — an archive stages five figures of them. Both
@@ -1516,11 +1540,28 @@ export class PushStage implements ImportStageRunner {
       });
       await flush();
 
-      return { resolved, skipped, unresolved, failed: 0 };
+      return { resolved, skipped, unresolved, failed: 0, forgotten: 0 };
     }
 
     await this.moveLegacyKeys(context, inputs, byKey);
     await this.repairTruncatedPhoneKeys(context, inputs, byKey);
+
+    // After the moves, so that somebody who was there under an old key still is.
+    const forgottenKeys = await this.retrying(context, 'looking for people the owner asked to forget', () =>
+      this.forgottenPeople(context, inputs, byKey),
+    );
+    let forgotten = 0;
+
+    for (const key of forgottenKeys) {
+      for (const row of byKey.get(key) ?? []) {
+        map(row.id, NOBODY_ENTITY_ID);
+        mark(row.id, 'skipped', FORGOTTEN_PERSON_REASON);
+        skipped += 1;
+        forgotten += 1;
+      }
+
+      byKey.delete(key);
+    }
 
     // Keys ingest refused for a reason that was about the ENTITY. The rest of
     // what ingest does not echo back — the database being away — is never
@@ -1640,7 +1681,37 @@ export class PushStage implements ImportStageRunner {
       failed,
     });
 
-    return { resolved, skipped, unresolved, failed };
+    return { resolved, skipped, unresolved, failed, forgotten };
+  }
+
+  /**
+   * The people of this run that must not be created again, by key: the owner asked
+   * `memory.forget` to erase them, and a message, a call or a synced file still
+   * names them.
+   *
+   * An address book the owner imports is left as it is. That adds everybody in it
+   * on purpose, the way adding one of them by hand does. An address book that a
+   * connected account sends by itself is not on purpose.
+   */
+  private async forgottenPeople(
+    context: StageRunContext,
+    inputs: GraphEntityInputDto[],
+    byKey: Map<string, StagedEntity[]>,
+  ): Promise<string[]> {
+    const forgotten = await this.graph.findForgottenPeople({ userId: context.userId }, inputs);
+
+    if (forgotten.size === 0) {
+      return [];
+    }
+
+    const [run] = await this.dataSource.query<Array<{ source: ImportRunSource }>>(
+      `SELECT source FROM ci_import.import_runs WHERE id = $1::uuid`,
+      [context.runId],
+    );
+
+    return [...forgotten].filter(
+      (key) => run?.source === 'connections' || !byKey.get(key)?.some(isAddressBookEntry),
+    );
   }
 
   /**
@@ -2016,7 +2087,7 @@ export class PushStage implements ImportStageRunner {
     }
 
     if (leftOut > 0) {
-      this.logger.log('Left out links to people or places deleted after the run resolved them', {
+      this.logger.log('Left out links to people or places that were deleted or forgotten', {
         runId,
         links: leftOut,
       });
@@ -2028,7 +2099,8 @@ export class PushStage implements ImportStageRunner {
   /**
    * The mapped entities that are still rows of their owner, as `owner:entity` keys.
    *
-   * A mapping can outlive the row it names. Deleting a person or place from its page
+   * A forgotten person's mapping names no row ({@link NOBODY_ENTITY_ID}), and any
+   * mapping can outlive the row it names. Deleting a person or place from its page
    * (`PersonService.remove`, `PlaceService.remove`) leaves the run's mapping behind.
    * Only the permanent purge (`purgeGraphEntities`) takes it back. The delete can come
    * while the push runs on or before Retry re-sends the rows an earlier attempt could
@@ -2148,7 +2220,7 @@ export class PushStage implements ImportStageRunner {
    */
   private async settledCounts(runId: string): Promise<{
     items: { pushed: number; deduped: number; failed: number };
-    entities: { resolved: number; skipped: number; unresolved: number; failed: number };
+    entities: { resolved: number; skipped: number; unresolved: number; failed: number; forgotten: number };
   }> {
     const rows = await this.dataSource.query<
       Array<{ kind: string; status: string; reason: string | null; count: string }>
@@ -2170,7 +2242,7 @@ export class PushStage implements ImportStageRunner {
     );
 
     const items = { pushed: 0, deduped: 0, failed: 0 };
-    const entities = { resolved: 0, skipped: 0, unresolved: 0, failed: 0 };
+    const entities = { resolved: 0, skipped: 0, unresolved: 0, failed: 0, forgotten: 0 };
 
     for (const row of rows) {
       const count = Number(row.count);
@@ -2191,6 +2263,8 @@ export class PushStage implements ImportStageRunner {
 
           if (row.reason === UNRESOLVED_ENTITY_REASON) {
             entities.unresolved += count;
+          } else if (row.reason === FORGOTTEN_PERSON_REASON) {
+            entities.forgotten += count;
           }
         } else if (row.status === 'failed') {
           entities.failed += count;

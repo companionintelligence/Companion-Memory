@@ -58,6 +58,7 @@ function stageWith(count: number, ingestMessage: string) {
   };
 
   const graph = {
+    findForgottenPeople: jest.fn(async () => new Set<string>()),
     ingest: jest.fn(async (_ctx: unknown, input: { entities: Array<{ key: string }> }) => ({
       entities: [],
       relationships: [],
