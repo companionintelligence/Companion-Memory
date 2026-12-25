@@ -2,7 +2,7 @@ import { Dirent } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath, rename } from 'node:fs/promises';
 import path from 'node:path';
 
-import { BadRequestException, Injectable, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, type OnModuleInit } from '@nestjs/common';
 
 import type { UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
@@ -772,6 +772,16 @@ export class ImportInboxService implements OnModuleInit {
     folder: string,
     parts: readonly PreparedUnit[],
   ): Promise<{ resolved: string; kind: 'directory' }> {
+    // A run that has claimed a part and still has to fetch it must find it there.
+    const claims = await this.stagedSources.findActiveByPaths(parts.map((part) => part.resolved));
+    const waitedFor = claims.find(({ status }) => status === 'claimed');
+
+    if (waitedFor != null) {
+      throw new ConflictException(
+        `${path.basename(waitedFor.sourcePath)} is already being imported by another run`,
+      );
+    }
+
     let resolved = parts.find(({ kind }) => kind === 'directory')?.resolved;
 
     // A folder of that name that is not in this batch can be another run's.

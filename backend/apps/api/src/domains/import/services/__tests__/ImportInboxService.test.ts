@@ -1846,6 +1846,33 @@ describe('the parts of one Takeout export in the inbox', () => {
     });
   });
 
+  it('stay where they are while another run is about to fetch one of them', async () => {
+    const inbox = await freshInbox();
+    await writeFile(path.join(inbox, PART_1), 'one');
+    await writeFile(path.join(inbox, PART_2), 'two');
+    const { started, startRun } = recordingRuns();
+    const { service } = build({
+      startRun,
+      findActiveByPaths: jest.fn(async (paths: string[]) =>
+        paths
+          .filter((claimed) => path.basename(claimed) === PART_1)
+          .map((sourcePath) => ({ sourcePath, status: 'claimed', runId: 'run-9', userId: ctx.userId })),
+      ),
+    });
+
+    await withInbox(inbox, async () => {
+      const { results } = await service.startBatch(ctx, { units: [PART_1, PART_2], source: 'api' });
+      const error = `${PART_1} is already being imported by another run`;
+
+      expect(results).toEqual([
+        { unit: PART_1, error },
+        { unit: PART_2, error },
+      ]);
+      expect(started).toEqual([]);
+      expect((await readdir(inbox)).sort()).toEqual([PART_2, PART_1]);
+    });
+  });
+
   it('count as one import, however many there are', async () => {
     const inbox = await freshInbox();
     const parts = Array.from(
