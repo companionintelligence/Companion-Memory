@@ -106,7 +106,14 @@ describe('PhotonGeocodeProvider', () => {
     });
 
     it('answers a query in the local language with English names', async () => {
-      const munich = { osm_type: 'R', osm_id: 62428, osm_key: 'place', osm_value: 'city', type: 'city', countrycode: 'DE' };
+      const munich = {
+        osm_type: 'R',
+        osm_id: 62428,
+        osm_key: 'place',
+        osm_value: 'city',
+        type: 'city',
+        countrycode: 'DE',
+      };
       answer(feature({ ...munich, name: 'Munich', country: 'Germany' }, 11.57, 48.13));
       answer(feature({ ...munich, name: 'München', country: 'Deutschland' }, 11.57, 48.13));
 
@@ -161,7 +168,14 @@ describe('PhotonGeocodeProvider', () => {
     });
 
     it('does not take a town for a better hit of the same name', async () => {
-      const town = { osm_type: 'R', osm_id: 1, osm_key: 'place', osm_value: 'town', type: 'city', name: 'Moma' };
+      const town = {
+        osm_type: 'R',
+        osm_id: 1,
+        osm_key: 'place',
+        osm_value: 'town',
+        type: 'city',
+        name: 'Moma',
+      };
       const museum = { osm_type: 'W', osm_id: 2, type: 'house', name: 'MoMA', city: 'New York' };
       const hits = [feature(museum, -73.98, 40.76), feature(town, 39.2, -16.7)];
       answer(...hits);
@@ -175,11 +189,14 @@ describe('PhotonGeocodeProvider', () => {
       const state = feature({ ...brazil, type: 'state', osm_value: 'state' }, -48.7, -21.9);
       const city = { ...brazil, type: 'city', osm_value: 'city', state: 'São Paulo' };
 
-      it.each(['São Paulo, Brazil', 'São Paulo'])('answers "%s" with the city inside the region', async (query) => {
-        answer(state, feature(city, -46.63, -23.55));
+      it.each(['São Paulo, Brazil', 'São Paulo'])(
+        'answers "%s" with the city inside the region',
+        async (query) => {
+          answer(state, feature(city, -46.63, -23.55));
 
-        expect(await provider().geocode(query)).toMatchObject({ status: 'OK', lat: -23.55, lng: -46.63 });
-      });
+          expect(await provider().geocode(query)).toMatchObject({ status: 'OK', lat: -23.55, lng: -46.63 });
+        },
+      );
 
       it('keeps the region when the city is somewhere else', async () => {
         answer(state, feature({ ...city, state: 'Bahia' }, -40, -12));
