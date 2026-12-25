@@ -7,6 +7,8 @@ import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from 'un
 import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 
+import { carriesPlaceToGoogle } from '../placeToGoogle';
+
 /**
  * The one place the appliance fetches a URL that came out of user data.
  *
@@ -21,6 +23,8 @@ import config from '@ci/configuration';
  *    none. Hostnames that are literal IPs go through the same check.
  *  - Redirects are followed by hand (≤ {@link MAX_REDIRECTS}) through the same
  *    agent, so a public host cannot bounce the request into the LAN.
+ *  - Nothing that would tell Google about a place is requested, at the first hop
+ *    or a later one (`placeToGoogle.ts`).
  *  - Hard timeout, hard byte cap, fixed User-Agent, no cookies.
  *
  * The deny list includes 100.64.0.0/10: this appliance is routinely on a
@@ -297,7 +301,8 @@ export class UnfurlFetcher {
         (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
         parsed.username ||
         parsed.password ||
-        isBlockedHostname(parsed.hostname)
+        isBlockedHostname(parsed.hostname) ||
+        carriesPlaceToGoogle(parsed)
       ) {
         return { kind: 'blocked', url };
       }

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import type { UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { UnfurlService } from '@ci/domains/embed';
+import { carriesPlaceToGoogle, UnfurlService } from '@ci/domains/embed';
 import { FileService } from '@ci/domains/files';
 
 import { Loader } from './Loader';
@@ -65,6 +65,11 @@ export class UnfurlLoader extends Loader<UnfurlView | null, string> {
       }
 
       const local = row.posterFileId ? (posterUrlById.get(row.posterFileId) ?? null) : null;
+      // With no local copy the browser requests the provider's URL itself. Withheld: a Google map
+      // image, and any picture stored for a place link before such links were refused.
+      const placeLink = carriesPlaceToGoogle(key.replace(/^og:/, ''));
+      const remote =
+        !placeLink && row.thumbnailUrl && !carriesPlaceToGoogle(row.thumbnailUrl) ? row.thumbnailUrl : null;
 
       return {
         status: row.status,
@@ -75,7 +80,7 @@ export class UnfurlLoader extends Loader<UnfurlView | null, string> {
         siteName: row.siteName,
         description: row.description,
         canonicalUrl: row.canonicalUrl,
-        thumbnailUrl: local ?? row.thumbnailUrl,
+        thumbnailUrl: local ?? remote,
         durationSeconds: row.durationSeconds,
         externalRef: row.externalRef,
         payload: row.payload ?? {},

@@ -29,7 +29,7 @@ are out of scope: the user explicitly connects those and the data flow is the po
 | 3 | **unpkg.com** | Opening `/api/graphiql` | None (route is unauthenticated-by-route, developer-facing) | Nothing user-specific; pulls React + GraphiQL from a CDN |
 | 4 | **TMDB** `api.themoviedb.org` | `media.streamingAvailability` (`GetStreamingAvailabilityTool`) | `TMDB_API_KEY` | Media titles / queries |
 | 5 | **Google Fonts** `fonts.googleapis.com`, `fonts.gstatic.com` (added 2026-11-23) | Every page load of the web app | **None** | The browser's own request for the Manrope stylesheet and font files, so Google sees the visitor's address and browser details. Nothing from your records. |
-| 6 | **Hosts named in your own links** (added 2026-11-23): provider oEmbed endpoints (YouTube, Spotify, Vimeo, SoundCloud, Dailymotion, X), Wikidata and Wikipedia for film and show titles, and, when `UNFURL_OPEN_GRAPH` is on (default), any public web page a link points to | The daily `enrich.unfurl` pipeline stage (scheduled runs stay inside the 01:00 to 06:00 enrichment window) and on-demand sweeps | Settings → Privacy → **Link previews** (on by default); `UNFURL_ENABLED=false` turns it off for the whole appliance | The link URL, with the fixed user agent `CI-Server/1.0 (+https://ci.computer; link preview)`, no cookies. At most 2 requests per second per host by default. |
+| 6 | **Hosts named in your own links** (added 2026-11-23): provider oEmbed endpoints (YouTube, Spotify, Vimeo, SoundCloud, Dailymotion, X), Wikidata and Wikipedia for film and show titles, and, when `UNFURL_OPEN_GRAPH` is on (default), any public web page a link points to, other than the Google links in #6 below | The daily `enrich.unfurl` pipeline stage (scheduled runs stay inside the 01:00 to 06:00 enrichment window) and on-demand sweeps | Settings → Privacy → **Link previews** (on by default); `UNFURL_ENABLED=false` turns it off for the whole appliance | The link URL, with the fixed user agent `CI-Server/1.0 (+https://ci.computer; link preview)`, no cookies. At most 2 requests per second per host by default. Google Maps, Maps short links and Google Search queries are refused, at the first request or after a redirect. |
 | 7 | **Sentry** (added 2026-11-23) | When something crashes; traced requests and recorded web sessions are also sampled | Reports are sent only where a DSN is configured. For the API and web app: the production compose file reads `SENTRY_DSN_API` (empty by default) for the API, and the web build reads `VITE_SENTRY_DSN`; Settings → Privacy → **Crash reports**; `CI_TELEMETRY=off` or `CI_LOCAL_ONLY=true` force it off. The HBPE and summary services read `SENTRY_DSN_HBPE` and `SENTRY_DSN_SUMMARY` (both empty by default); `CI_TELEMETRY=off` or `CI_LOCAL_ONLY=true` turns them off | Error details such as stack traces and the app version. A web build with a DSN also records performance traces and session replays (by default 0.1 of sessions and every session with an error; text masked, media blocked), and the Python services sample traces and profiles at 0.1 with logs and metrics on ([error reporting](../operations/error-reporting.md)). The code is set not to attach IP addresses, cookies or request bodies |
 | 8 | **CI-Portal** (added 2026-11-23) | Connecting Google, Microsoft and similar services starts through Portal | Settings → Privacy → **Sign-in through Portal** | The OAuth connection request. Services already connected keep working when the switch is off; new ones need your own OAuth credentials. |
 | 9 | **Hugging Face** (added 2026-11-23) | First HBPE labeling run when no chat endpoint is configured (`HBPE_LABEL_API_BASE` and `LLM_API_BASE` both empty), unless the file is already cached | Setting a chat endpoint, or `QWEN_GGUF_PATH` to a local file | A download request for the model file `unsloth/Qwen3.5-0.8B-GGUF`; no records are sent |
@@ -82,6 +82,9 @@ styling choice).
 
 The egress itself is unchanged: rendering the map still contacts Esri on every tile.
 
+A Google Maps link stored in your records is a different path from the basemap. Link previews used to
+request such links from Google; see #6 below.
+
 ### #2 — Geocoding: Portal by default, Google by opt-in
 
 `config.geocoding.provider` (`GEOCODING_PROVIDER`) selects the bound provider, and it defaults to
@@ -105,6 +108,34 @@ any disclosure: where the appliance has a Portal device key, geocoding leaves th
 to a first-party service.
 
 Esri sends where you are looking; the geocoder is sent what your records say.
+
+### #6 — Google Maps and Search links in your records (**fixed**)
+
+Link previews used to fetch Google's links like any other, and records are full of ones that name a
+place: a Takeout Maps review or saved place is a `google.com/maps/…` or `maps.google.com/?q=<address>`
+link, a chat location pin is `maps.google.com/?q=<lat>,<lng>` or a `maps.app.goo.gl` short link, and a
+browsing history holds every search. Fetching one for its title sent the place id, the coordinates or the
+search text to Google from the appliance, with nobody clicking anything.
+
+Added 2026-12-25, in no release when written. These are never requested
+([`placeToGoogle.ts`](../../backend/apps/api/src/domains/embed/placeToGoogle.ts)):
+
+- Google Maps, Earth, local and travel pages on every Google country domain, and the Maps API and tile
+  hosts;
+- the short links that stand for a place, such as `maps.app.goo.gl`, `goo.gl/maps`, `g.page`, `g.co/kgs`
+  and `plus.codes`;
+- Google Search links with a query, and Google addresses that pass one of these along (`/url`, a consent
+  or sign-in `continue`).
+
+The check is in `UnfurlFetcher`, before each request, so it also covers a redirect from another site, an
+oEmbed address a page advertises and the copy of a page's preview picture. Without a local copy the
+browser loads that picture itself, so a Google map image is not handed to the browser either, and for a
+preview stored before this nothing more is requested. Every other link is previewed as before, Google
+Docs, Drive, Photos and Play included.
+
+**Still requested:** Google Calendar "add event" links, which can carry a `location`; Google Photos
+searches, which put the search in the path; Waze links; and `share.google` and `search.app` short links,
+whose target is unknown without asking (a redirect from one into the list above is still refused).
 
 ## Recommendation
 
@@ -140,4 +171,4 @@ Until 2 and the open halves of 3 land, "your records never leave it" is not a cl
 carry, which is why the video no longer makes it. The Privacy settings screen words it as "The few
 things that can leave this appliance".
 
-<!-- sources: memory-rel:frontend/apps/web/src/components/Map/Map.tsx:22-28,92-128; memory-rel:frontend/apps/web/index.html:17-19; memory-rel:frontend/apps/web/src/pages/SettingsPage/sections/PrivacySection.tsx:19-45,100-106; memory-rel:backend/apps/api/src/common/outbound/types.ts:14-34; memory-rel:backend/apps/api/src/common/outbound/locks.ts:28-70; memory-rel:backend/apps/api/src/domains/privacy/controllers/OutboundPolicyController.ts:35-55; memory-rel:backend/apps/api/src/domains/pipeline/outboundHolds.ts; memory-rel:backend/apps/api/src/domains/embed/services/UnfurlFetcher.ts:24-40; memory-rel:backend/apps/api/src/domains/embed/resolvers/OEmbedResolver.ts:19-24; memory-rel:backend/apps/api/src/configuration.ts:1535-1560,1824-1833; memory-rel:backend/apps/api/config/default.json (unfurl, geocoding); memory-rel:.env.default (HUB_API_KEY); memory-rel:backend/apps/api/src/instrument.ts; memory-rel:frontend/apps/web/src/lib/telemetry.ts:276-300; memory-rel:docker-compose.production.yml:68; memory-rel:docker-compose.yml:73-76,153-156; memory-rel:backend/apps/hbpe/src/ci/hbpe/api.py:43; memory-rel:backend/apps/summary/src/ci/summary/api.py:28; memory-rel:backend/packages/telemetry/src/ci/telemetry/__init__.py:90-100; memory-rel:backend/apps/api/src/domains/geocode/services/PortalGeocodeProvider.ts:22,31,188-202; memory-rel:backend/apps/hbpe/src/ci/hbpe/config.py:95-126; hub-rel:packages/backend/src/modules/app-lifecycle/device-key-refresh.service.ts:12-19; the Memory files are the same in memory -->
+<!-- sources: memory-rel:frontend/apps/web/src/components/Map/Map.tsx:22-28,92-128; memory-rel:frontend/apps/web/index.html:17-19; memory-rel:frontend/apps/web/src/pages/SettingsPage/sections/PrivacySection.tsx:19-45,100-106; memory-rel:backend/apps/api/src/common/outbound/types.ts:14-34; memory-rel:backend/apps/api/src/common/outbound/locks.ts:28-70; memory-rel:backend/apps/api/src/domains/privacy/controllers/OutboundPolicyController.ts:35-55; memory-rel:backend/apps/api/src/domains/pipeline/outboundHolds.ts; memory-rel:backend/apps/api/src/domains/embed/services/UnfurlFetcher.ts:28-44; memory-rel:backend/apps/api/src/domains/embed/placeToGoogle.ts; memory-rel:backend/apps/api/src/domains/graphql/loaders/UnfurlLoader.ts; memory-rel:backend/apps/api/src/domains/embed/resolvers/OEmbedResolver.ts:19-24; memory-rel:backend/apps/api/src/configuration.ts:1535-1560,1824-1833; memory-rel:backend/apps/api/config/default.json (unfurl, geocoding); memory-rel:.env.default (HUB_API_KEY); memory-rel:backend/apps/api/src/instrument.ts; memory-rel:frontend/apps/web/src/lib/telemetry.ts:276-300; memory-rel:docker-compose.production.yml:68; memory-rel:docker-compose.yml:73-76,153-156; memory-rel:backend/apps/hbpe/src/ci/hbpe/api.py:43; memory-rel:backend/apps/summary/src/ci/summary/api.py:28; memory-rel:backend/packages/telemetry/src/ci/telemetry/__init__.py:90-100; memory-rel:backend/apps/api/src/domains/geocode/services/PortalGeocodeProvider.ts:22,31,188-202; memory-rel:backend/apps/hbpe/src/ci/hbpe/config.py:95-126; hub-rel:packages/backend/src/modules/app-lifecycle/device-key-refresh.service.ts:12-19; the Memory files are the same in memory -->
