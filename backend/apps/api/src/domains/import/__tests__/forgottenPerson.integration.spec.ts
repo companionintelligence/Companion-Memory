@@ -189,6 +189,15 @@ describeWithDatabase(`a forgotten person and the next import (${importDatabase.t
 
   // ── Importing ─────────────────────────────────────────────────────────────
 
+  const push = (runId: string) =>
+    stage.run({
+      userId: harness.userId,
+      runId,
+      stageId: randomUUID(),
+      scratchDir: dir,
+      progress: async () => undefined,
+    } as StageRunContext);
+
   /** One run, from what `fill` stages to `ci.*`. Answers what the push reports. */
   async function importRun(
     dataSource: string,
@@ -204,13 +213,7 @@ describeWithDatabase(`a forgotten person and the next import (${importDatabase.t
     await fill(writer);
     await writer.settled();
 
-    return stage.run({
-      userId: harness.userId,
-      runId,
-      stageId: randomUUID(),
-      scratchDir: dir,
-      progress: async () => undefined,
-    } as StageRunContext);
+    return { runId, ...(await push(runId)) };
   }
 
   const importFile = (
@@ -284,13 +287,13 @@ describeWithDatabase(`a forgotten person and the next import (${importDatabase.t
   // ── Cases ─────────────────────────────────────────────────────────────────
 
   it('leaves a forgotten person off imported mail, and keeps the mail and everybody else on it', async () => {
-    await importMail([
+    const before = await importMail([
       { Subject: 'Before', From: `Alex Doe <${ALEX}>`, To: OWNER, Cc: `Carol Poe <${CAROL}>` },
     ]);
     await forget('Alex Doe');
 
     const carol = await idOf('Carol Poe');
-    const { partial, detail } = await importMail([
+    const { runId, partial, detail } = await importMail([
       {
         Subject: 'From them',
         From: '"A. Doe" <Alex@Home.Example>',
@@ -317,7 +320,13 @@ describeWithDatabase(`a forgotten person and the next import (${importDatabase.t
 
     // Left out on purpose, so the import does not read as one that lost somebody.
     expect(partial).toBe(false);
-    expect(detail).toMatchObject({ entities: { resolved: 3, skipped: 1, unresolved: 0, failed: 0 } });
+
+    const entities = { resolved: 3, skipped: 1, unresolved: 0, failed: 0, forgotten: 1 };
+
+    expect(detail).toMatchObject({ entities });
+    // The same after the push is started over, and nothing about it in an import that left nobody out.
+    expect((await push(runId)).detail).toMatchObject({ entities });
+    expect(before.detail!.entities).not.toHaveProperty('forgotten');
   });
 
   it('leaves a forgotten person out of the texts the iMessage bridge brings, however the number is written', async () => {

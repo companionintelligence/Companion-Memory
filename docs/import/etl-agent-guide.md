@@ -1887,7 +1887,9 @@ the record is in `ci.*`, it just arrived earlier.
 
 `entities.skipped` never made a run partial: it also counts bookkeeping-type
 exclusions (`isGraphExcluded` — an `email_thread` per thread on every ordinary
-gmail import), which is the stage working as designed.
+gmail import), which is the stage working as designed. So are the people the
+owner asked `memory.forget` to erase, who are left out of the import. When there
+are any, `entities.forgotten` counts them on their own as well.
 
 `detail.summary` (§6.2) is the additive part of this JSON, and the only place
 `deduped`'s three constituent outcomes are told apart — already present in the

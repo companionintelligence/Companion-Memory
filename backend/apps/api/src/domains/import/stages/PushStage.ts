@@ -146,7 +146,8 @@ const UNRESOLVED_ENTITY_REASON = 'no stable name or handle to resolve by';
 /**
  * `staged_entities.push_error` for a person `skipped` because the owner asked
  * `memory.forget` to erase them. Counted with the exclusions by design and not as
- * unresolved: the import lost nobody.
+ * unresolved: the import lost nobody. The run also reports them on their own, as
+ * `entities.forgotten`, so that its page does not call them a skipped group.
  */
 const FORGOTTEN_PERSON_REASON = 'the owner asked to forget this person';
 
@@ -731,6 +732,7 @@ export class PushStage implements ImportStageRunner {
       unresolved: prior.entities.unresolved + attempt.unresolved,
       failed: prior.entities.failed + attempt.failed,
     };
+    const forgotten = prior.entities.forgotten + attempt.forgotten;
 
     // What was skipped for want of a key, named. Read from the ledger so it
     // covers a resume, and only when there is something to say.
@@ -898,8 +900,13 @@ export class PushStage implements ImportStageRunner {
         // `unresolvedDetail` rides INSIDE `entities` so that the count and the
         // reason for it cannot be read apart, and is absent when there is
         // nothing unresolved — `entities` keeps its four existing keys and
-        // their existing meanings for every other run.
-        entities: { ...entities, ...(unresolvedEntities ? { unresolvedDetail: unresolvedEntities } : {}) },
+        // their existing meanings for every other run. `forgotten` is likewise
+        // there only when somebody was left out, and is a part of `skipped`.
+        entities: {
+          ...entities,
+          ...(forgotten > 0 ? { forgotten } : {}),
+          ...(unresolvedEntities ? { unresolvedDetail: unresolvedEntities } : {}),
+        },
         // Reported whether or not it was ever close to the floor. An import
         // that filled a volume is obvious afterwards; what nobody could see is
         // how much room the last one left, which is the number that says
@@ -1044,8 +1051,8 @@ export class PushStage implements ImportStageRunner {
         // The one entity-skip reason that is a GAP rather than bookkeeping:
         // an entity with neither a handle nor a name will not resolve on a
         // retry either. Everything else skipped here is `isGraphExcluded`
-        // doing its job — an `email_thread` row per gmail thread — and must
-        // not be reported as a loss.
+        // doing its job — an `email_thread` row per gmail thread — or a person
+        // the owner asked to forget, and must not be reported as a loss.
         const slug: DropReason =
           row.reason === UNRESOLVED_ENTITY_REASON ? UNRESOLVED_ENTITY_SLUG : 'entity_excluded';
 
@@ -1395,7 +1402,7 @@ export class PushStage implements ImportStageRunner {
     context: StageRunContext,
     trustMode: TrustMode,
     selfEntityId: string | null,
-  ): Promise<{ resolved: number; skipped: number; unresolved: number; failed: number }> {
+  ): Promise<{ resolved: number; skipped: number; unresolved: number; failed: number; forgotten: number }> {
     // Outcomes and mappings are collected as the pass goes and written as two
     // set-based statements (`flush`), where there used to be two single-row
     // statements per entity — an archive stages five figures of them. Both
@@ -1533,22 +1540,24 @@ export class PushStage implements ImportStageRunner {
       });
       await flush();
 
-      return { resolved, skipped, unresolved, failed: 0 };
+      return { resolved, skipped, unresolved, failed: 0, forgotten: 0 };
     }
 
     await this.moveLegacyKeys(context, inputs, byKey);
     await this.repairTruncatedPhoneKeys(context, inputs, byKey);
 
     // After the moves, so that somebody who was there under an old key still is.
-    const forgotten = await this.retrying(context, 'looking for people the owner asked to forget', () =>
+    const forgottenKeys = await this.retrying(context, 'looking for people the owner asked to forget', () =>
       this.forgottenPeople(context, inputs, byKey),
     );
+    let forgotten = 0;
 
-    for (const key of forgotten) {
+    for (const key of forgottenKeys) {
       for (const row of byKey.get(key) ?? []) {
         map(row.id, NOBODY_ENTITY_ID);
         mark(row.id, 'skipped', FORGOTTEN_PERSON_REASON);
         skipped += 1;
+        forgotten += 1;
       }
 
       byKey.delete(key);
@@ -1672,7 +1681,7 @@ export class PushStage implements ImportStageRunner {
       failed,
     });
 
-    return { resolved, skipped, unresolved, failed };
+    return { resolved, skipped, unresolved, failed, forgotten };
   }
 
   /**
@@ -2211,7 +2220,7 @@ export class PushStage implements ImportStageRunner {
    */
   private async settledCounts(runId: string): Promise<{
     items: { pushed: number; deduped: number; failed: number };
-    entities: { resolved: number; skipped: number; unresolved: number; failed: number };
+    entities: { resolved: number; skipped: number; unresolved: number; failed: number; forgotten: number };
   }> {
     const rows = await this.dataSource.query<
       Array<{ kind: string; status: string; reason: string | null; count: string }>
@@ -2233,7 +2242,7 @@ export class PushStage implements ImportStageRunner {
     );
 
     const items = { pushed: 0, deduped: 0, failed: 0 };
-    const entities = { resolved: 0, skipped: 0, unresolved: 0, failed: 0 };
+    const entities = { resolved: 0, skipped: 0, unresolved: 0, failed: 0, forgotten: 0 };
 
     for (const row of rows) {
       const count = Number(row.count);
@@ -2254,6 +2263,8 @@ export class PushStage implements ImportStageRunner {
 
           if (row.reason === UNRESOLVED_ENTITY_REASON) {
             entities.unresolved += count;
+          } else if (row.reason === FORGOTTEN_PERSON_REASON) {
+            entities.forgotten += count;
           }
         } else if (row.status === 'failed') {
           entities.failed += count;

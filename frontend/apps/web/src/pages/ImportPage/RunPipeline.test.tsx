@@ -200,6 +200,18 @@ describe('RunPipeline stage detail', () => {
     expect(screen.getByText(/Liam Broza and 4,926 others\.vcf/)).toBeInTheDocument();
   });
 
+  it('does not count a person the owner asked Memory to forget as a group', () => {
+    const entities = { resolved: 3, skipped: 1, unresolved: 0, failed: 0, forgotten: 1 };
+    const { rerender } = render(<RunPipeline run={runWith({ entities })} />);
+
+    expect(screen.getByText('People you asked Memory to forget were left out.')).toBeInTheDocument();
+    expect(screen.queryByText(/groups skipped/i)).not.toBeInTheDocument();
+
+    rerender(<RunPipeline run={runWith({ entities: { ...entities, skipped: 11 } })} />);
+
+    expect(screen.getByText(/10 groups skipped/i)).toBeInTheDocument();
+  });
+
   it('keeps the by-design skips apart from the ones that are a loss', () => {
     // `entities.skipped` counts both: an `email_thread` per gmail thread (by
     // design) and a record with nothing to key on (a gap). Rolled into one
