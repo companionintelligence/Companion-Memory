@@ -354,6 +354,7 @@ function makeStage(rows: StagedItem[], options: Options = {}) {
 
       return (await options.ensureSelf?.()) ?? null;
     }),
+    findForgottenPeople: jest.fn(async () => new Set<string>()),
     ingest: jest.fn(async (_ctx: unknown, input: { entities: Array<{ key: string }> }) => {
       ingestCalls += 1;
       const keys = input.entities.map((entity) => entity.key);

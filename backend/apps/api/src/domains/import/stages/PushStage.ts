@@ -41,6 +41,7 @@ import {
 } from '@ci/domains/memory';
 import { PositionService } from '@ci/domains/position';
 
+import type { ImportRunSource } from '../entities/ImportRunEntity';
 import type { StagedEntity } from '../entities/StagedEntityEntity';
 import type { StagedItem } from '../entities/StagedItemEntity';
 import {
@@ -54,6 +55,7 @@ import {
   type Destination,
 } from '../push/canonical';
 import {
+  isAddressBookEntry,
   isGraphExcluded,
   placeKeyFor,
   toGraphEntity,
@@ -140,6 +142,21 @@ const STAGED_ITEM_COLUMNS = `id, run_id AS "runId", user_id AS "userId", data_so
  * {@link PushStage.unresolvedEntityReport}.
  */
 const UNRESOLVED_ENTITY_REASON = 'no stable name or handle to resolve by';
+
+/**
+ * `staged_entities.push_error` for a person `skipped` because the owner asked
+ * `memory.forget` to erase them. Counted with the exclusions by design and not as
+ * unresolved: the import lost nobody.
+ */
+const FORGOTTEN_PERSON_REASON = 'the owner asked to forget this person';
+
+/**
+ * What a forgotten person's staged row is mapped to: the id of nobody. A record
+ * that names them then reads as one whose person was deleted (see
+ * {@link PushStage.mappedEntitiesStillThere}). The link is left off, and a message
+ * they wrote is not taken for one the owner sent.
+ */
+const NOBODY_ENTITY_ID = '00000000-0000-0000-0000-000000000000';
 
 /**
  * `staged_items.push_error` for a row {@link destinationsFor} routed NOWHERE.
@@ -1522,6 +1539,21 @@ export class PushStage implements ImportStageRunner {
     await this.moveLegacyKeys(context, inputs, byKey);
     await this.repairTruncatedPhoneKeys(context, inputs, byKey);
 
+    // After the moves, so that somebody who was there under an old key still is.
+    const forgotten = await this.retrying(context, 'looking for people the owner asked to forget', () =>
+      this.forgottenPeople(context, inputs, byKey),
+    );
+
+    for (const key of forgotten) {
+      for (const row of byKey.get(key) ?? []) {
+        map(row.id, NOBODY_ENTITY_ID);
+        mark(row.id, 'skipped', FORGOTTEN_PERSON_REASON);
+        skipped += 1;
+      }
+
+      byKey.delete(key);
+    }
+
     // Keys ingest refused for a reason that was about the ENTITY. The rest of
     // what ingest does not echo back — the database being away — is never
     // recorded here: a database that was not ready is waited out and the open
@@ -1641,6 +1673,36 @@ export class PushStage implements ImportStageRunner {
     });
 
     return { resolved, skipped, unresolved, failed };
+  }
+
+  /**
+   * The people of this run that must not be created again, by key: the owner asked
+   * `memory.forget` to erase them, and a message, a call or a synced file still
+   * names them.
+   *
+   * An address book the owner imports is left as it is. That adds everybody in it
+   * on purpose, the way adding one of them by hand does. An address book that a
+   * connected account sends by itself is not on purpose.
+   */
+  private async forgottenPeople(
+    context: StageRunContext,
+    inputs: GraphEntityInputDto[],
+    byKey: Map<string, StagedEntity[]>,
+  ): Promise<string[]> {
+    const forgotten = await this.graph.findForgottenPeople({ userId: context.userId }, inputs);
+
+    if (forgotten.size === 0) {
+      return [];
+    }
+
+    const [run] = await this.dataSource.query<Array<{ source: ImportRunSource }>>(
+      `SELECT source FROM ci_import.import_runs WHERE id = $1::uuid`,
+      [context.runId],
+    );
+
+    return [...forgotten].filter(
+      (key) => run?.source === 'connections' || !byKey.get(key)?.some(isAddressBookEntry),
+    );
   }
 
   /**
@@ -2016,7 +2078,7 @@ export class PushStage implements ImportStageRunner {
     }
 
     if (leftOut > 0) {
-      this.logger.log('Left out links to people or places deleted after the run resolved them', {
+      this.logger.log('Left out links to people or places that were deleted or forgotten', {
         runId,
         links: leftOut,
       });
@@ -2028,7 +2090,8 @@ export class PushStage implements ImportStageRunner {
   /**
    * The mapped entities that are still rows of their owner, as `owner:entity` keys.
    *
-   * A mapping can outlive the row it names. Deleting a person or place from its page
+   * A forgotten person's mapping names no row ({@link NOBODY_ENTITY_ID}), and any
+   * mapping can outlive the row it names. Deleting a person or place from its page
    * (`PersonService.remove`, `PlaceService.remove`) leaves the run's mapping behind.
    * Only the permanent purge (`purgeGraphEntities`) takes it back. The delete can come
    * while the push runs on or before Retry re-sends the rows an earlier attempt could

@@ -1,4 +1,4 @@
-import { statedIdentifiers } from './personIdentifiers';
+import { isForgottenPerson, statedIdentifiers } from './personIdentifiers';
 
 /* Every name, address and number here is invented. The shapes are the ones the syncs write. */
 
@@ -75,5 +75,33 @@ describe('statedIdentifiers', () => {
     expect(statedIdentifiers(null)).toEqual([]);
     expect(statedIdentifiers(undefined)).toEqual([]);
     expect(statedIdentifiers({ email: null, phone: '', emails: [], phones: [null, 7] })).toEqual([]);
+  });
+});
+
+describe('isForgottenPerson', () => {
+  const email = 'ada@quill.example';
+  const mobile = '2025550142';
+  const landline = '2025550100';
+  const forgotten = new Set([`email:${email}`, `phone:${mobile}`, `phone:${landline}`]);
+  const isForgotten = (properties: Record<string, unknown>) =>
+    isForgottenPerson(statedIdentifiers(properties), forgotten);
+
+  it('knows them by any one of their addresses', () => {
+    expect(isForgotten({ email })).toBe(true);
+    expect(isForgotten({ emails: ['ada@new.example', email], phone: '2025550199' })).toBe(true);
+  });
+
+  it('knows them by number only when every number is theirs', () => {
+    expect(isForgotten({ phone: mobile })).toBe(true);
+    expect(isForgotten({ phones: [mobile, landline] })).toBe(true);
+    expect(isForgotten({ phones: ['2025550199', landline] })).toBe(false);
+  });
+
+  it('does not take somebody with another address for them because of a shared number', () => {
+    expect(isForgotten({ email: 'carol@quill.example', phone: landline })).toBe(false);
+  });
+
+  it('does not take somebody for them who states nothing', () => {
+    expect(isForgotten({ names: ['Ada Quill'] })).toBe(false);
   });
 });

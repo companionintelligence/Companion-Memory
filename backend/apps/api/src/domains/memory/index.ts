@@ -616,7 +616,7 @@ export {
 } from './utils/emailIdentity';
 // What tells one person from others, read off their own row: what a forget
 // records, and what a contact sync asks about before it creates anybody.
-export { type PersonIdentifier, statedIdentifiers } from './utils/personIdentifiers';
+export { isForgottenPerson, type PersonIdentifier, statedIdentifiers } from './utils/personIdentifiers';
 // Phone numbers as duplicate evidence. The same arrangement as profile URLs:
 // one adjudicator, read by the duplicate detector and by the auto-merger's
 // live re-check, and the only producer of a 0.95 phone item.

@@ -62,6 +62,28 @@ export function statedIdentifiers(
   return [...stated.values()];
 }
 
+/**
+ * Whether somebody is a person the owner asked `memory.forget` to erase, going by
+ * what they state and by the `${kind}:${valueNormalized}` keys that are `forgotten`.
+ *
+ * Any one of their addresses tells. A number does not on its own: a family shares
+ * a landline and an office its switchboard. So somebody with an address goes by
+ * the address, and somebody without one is the forgotten person only when every
+ * number they state is theirs.
+ */
+export function isForgottenPerson(
+  identifiers: readonly PersonIdentifier[],
+  forgotten: ReadonlySet<string>,
+): boolean {
+  const addresses = identifiers.filter(({ kind }) => kind === 'email');
+  const isListed = ({ kind, valueNormalized }: PersonIdentifier) =>
+    forgotten.has(`${kind}:${valueNormalized}`);
+
+  return addresses.length > 0
+    ? addresses.some(isListed)
+    : identifiers.length > 0 && identifiers.every(isListed);
+}
+
 /** A property as its texts: one value, a list of them, or a list of `{ value, type }` entries as Google Contacts files them. */
 function textsOf(property: unknown): string[] {
   const entries: unknown[] = Array.isArray(property) ? property : [property];

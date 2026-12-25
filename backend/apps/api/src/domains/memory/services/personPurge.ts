@@ -43,16 +43,17 @@ export interface PurgedPeople {
  * Person for the same address, and the person-link stage then re-pointed every
  * old claim at it. The forget undid itself, with the whole history re-attached.
  * `PromoteService` creates a person for every address in a page of mail or a
- * calendar event it does not know, so the next sync did the same.
+ * calendar event it does not know, so the next sync did the same. The contact
+ * syncs and the import push do it for everybody they are handed.
  *
  * So each email address, phone number and handle the person held is recorded in
- * `ci.forgotten_identifiers` first, in this transaction, and all three skip any
+ * `ci.forgotten_identifiers` first, in this transaction, and all of these skip any
  * identifier listed. It is a digest, not the address: the table is a list of the
  * people the user asked the appliance to forget, and must not be a readable one.
- * Display names are not recorded, because a name is shared by many people. A
- * contact card imported again, and a person the language model extracts from
- * text, are not identifier-driven and are not stopped: a source that arrives
- * again can mint the person again.
+ * Display names are not recorded, because a name is shared by many people. An
+ * address book the user imports again, and a person the language model extracts
+ * from text, are not stopped: a source that arrives again can mint the person
+ * again.
  *
  * ── The pointers to them are cleared ───────────────────────────────────────
  *

@@ -225,14 +225,17 @@ export class EntityIdentifierService {
    * Uses a single `WHERE (kind, value_normalized) IN (...)` row-values
    * predicate scoped to owner_user_id, so N participants cost one round-trip.
    */
-  async findEntityIdsByIdentifiers(ownerUserId: string, keys: IdentifierKey[]): Promise<Map<string, string>> {
+  async findEntityIdsByIdentifiers(
+    ownerUserId: string,
+    keys: ReadonlyArray<IdentifierKey | PersonIdentifier>,
+  ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (keys.length === 0) {
       return out;
     }
 
     // De-dup input keys to keep the IN-list tight.
-    const unique = new Map<string, IdentifierKey>();
+    const unique = new Map<string, IdentifierKey | PersonIdentifier>();
     for (const key of keys) {
       unique.set(`${key.kind}:${key.valueNormalized}`, key);
     }

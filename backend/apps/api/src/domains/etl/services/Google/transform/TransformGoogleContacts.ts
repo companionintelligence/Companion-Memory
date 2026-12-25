@@ -5,7 +5,12 @@ import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type Connection } from '@ci/domains/connections';
 import { EntityIdentifierService, RelationshipService } from '@ci/domains/graph';
-import { type PersonIdentifier, PersonService, statedIdentifiers } from '@ci/domains/memory';
+import {
+  isForgottenPerson,
+  type PersonIdentifier,
+  PersonService,
+  statedIdentifiers,
+} from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
 import { PromoteService } from '../../PromoteService';
@@ -61,26 +66,6 @@ interface PropsToCheck {
 /** What a contact states that belongs to one person, read as `memory.forget` reads it off a person's row. */
 function contactIdentifiers(contact: GoogleContact): PersonIdentifier[] {
   return statedIdentifiers({ emails: contact.emailAddresses, phones: contact.phoneNumbers });
-}
-
-/**
- * Whether a contact is somebody the owner asked `memory.forget` to erase, going
- * by what they are listed under in `forgotten`.
- *
- * Any one of their addresses tells. A number does not on its own: a family
- * shares a landline and an office its switchboard. So a contact with an address
- * goes by the address, and one without is the forgotten person only when every
- * number on it is theirs.
- */
-function isForgotten(contact: GoogleContact, forgotten: ReadonlySet<string>): boolean {
-  const identifiers = contactIdentifiers(contact);
-  const addresses = identifiers.filter(({ kind }) => kind === 'email');
-  const isListed = ({ kind, valueNormalized }: PersonIdentifier) =>
-    forgotten.has(`${kind}:${valueNormalized}`);
-
-  return addresses.length > 0
-    ? addresses.some(isListed)
-    : identifiers.length > 0 && identifiers.every(isListed);
 }
 
 @Injectable()
@@ -257,7 +242,7 @@ export class GoogleContactsTransformService {
 
       let contactEntityId: string;
 
-      if (!existingEntity && isForgotten(contact, forgotten)) {
+      if (!existingEntity && isForgottenPerson(contactIdentifiers(contact), forgotten)) {
         return;
       }
 
