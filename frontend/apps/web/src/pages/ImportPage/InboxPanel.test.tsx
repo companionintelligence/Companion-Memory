@@ -101,6 +101,38 @@ describe('InboxPanel', () => {
     expect(screen.getByText('Importing on this appliance')).toBeInTheDocument();
   });
 
+  it('imports the parts of one Takeout export together, whichever of them is clicked', async () => {
+    const part = (path: string, claimed = false) => ({ ...UNITS[1], path, claimed, activeRunId: null });
+
+    scanInbox.mockResolvedValueOnce(
+      scanned({
+        units: [
+          part('google/takeout-20260406T202814Z-9-001.zip'),
+          part('google/takeout-20260406T202814Z-11-002.zip'),
+          { ...part('google/takeout-20260406T202814Z'), kind: 'directory' },
+          part('google/takeout-20260406T202814Z-11-003.zip', true),
+          part('google/takeout-20260406T202815Z-1-001.zip'),
+          part('takeout-20260406T202814Z-9-001.zip'),
+        ],
+      }),
+    );
+    render(<InboxPanel />);
+
+    const [, second] = await screen.findAllByRole('button', { name: 'Import' });
+
+    expect(screen.getAllByText('Imported together with the other parts of this export.')).toHaveLength(3);
+    fireEvent.click(second);
+
+    // Not the part another run has, the part of another export or the one in another folder.
+    await waitFor(() =>
+      expect(importInbox).toHaveBeenCalledWith([
+        'google/takeout-20260406T202814Z-9-001.zip',
+        'google/takeout-20260406T202814Z-11-002.zip',
+        'google/takeout-20260406T202814Z',
+      ]),
+    );
+  });
+
   it('Import all confirms with the consume warning before starting anything', async () => {
     render(<InboxPanel />);
 

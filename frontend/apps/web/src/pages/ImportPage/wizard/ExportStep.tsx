@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { Badge, Button } from '@ci/shadcn';
 
+import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
+
 import { DropZone } from '../DropZone';
-import { groupImportFiles, splitLooseFiles } from '../groupImportFiles';
+import { groupImportFiles, isTakeoutExport, splitLooseFiles, takeoutExportOf } from '../groupImportFiles';
 import { formatBytes } from '../InboxPanel';
 import { leftOutMessage } from '../leftOutMessage';
 import { SourceGuide } from '../SourceGuide';
-import { useImportApi, type InboxScan } from '../useImportApi';
+import { useImportApi, type InboxScan, type StagedDrop } from '../useImportApi';
 import { zipFilesStore } from '../zipStore';
 
 import { LiveRunList } from './LiveRunList';
@@ -28,6 +30,7 @@ import {
  *
  * `uploaded` means the bytes are on the appliance AND the file's unpack+parse
  * run has started — the LiveRun cards below the card carry progress from there.
+ * For a part of a Takeout export the run starts when the last part is there.
  */
 interface UploadItem {
   readonly name: string;
@@ -45,6 +48,31 @@ interface UploadItem {
   /** Free-text progress for non-byte phases, e.g. "packing 132 of 400 files". */
   readonly phase?: string;
 }
+
+/**
+ * The parts of one Takeout export in a drop. Google puts a photo in one part
+ * and its date, place, title and people in another, so the parts go into one
+ * upload, and one run imports them after the last one has arrived.
+ */
+interface ExportParts {
+  readonly folder: string;
+  count: number;
+  /** How many of them have not been sent yet. */
+  toCome: number;
+  failed: boolean;
+  /**
+   * The upload that holds them. More than one only when the server is older than
+   * this app and makes one of every part: each gets a run then, as it used to.
+   */
+  drops?: readonly StagedDrop[];
+}
+
+/**
+ * The exports this tab is sending the parts of. Outside the component, because
+ * the upload loop goes on when the card is closed, and a card opened meanwhile
+ * must not offer to import half of an export.
+ */
+const onTheWire = new Set<string>();
 
 export interface ExportStepProps {
   entries: readonly ExportEntry[];
@@ -64,11 +92,11 @@ export interface ExportStepProps {
  *
  * The card is the authored export instructions with the upload INSIDE them —
  * the steps end at "upload it here", and here is where that is. An upload
- * starts an unpack+parse run immediately (one run per archive uploaded; a
- * folder, or a set of loose files, is packed into one first), so extraction
- * happens while the person works through their other services; the final Sync
- * step only pushes. The live pipeline renders on the card, and its parse counts
- * are the "your drop landed" feedback.
+ * starts an unpack+parse run immediately (one run per archive uploaded, or per
+ * Takeout export; a folder, or a set of loose files, is packed into one first),
+ * so extraction happens while the person works through their other services; the
+ * final Sync step only pushes. The live pipeline renders on the card, and its
+ * parse counts are the "your drop landed" feedback.
  */
 export function ExportStep({
   entries,
@@ -81,6 +109,7 @@ export function ExportStep({
   showNav = true,
 }: ExportStepProps) {
   const api = useImportApi();
+  const fmt = useDateTimeFormat();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Files the packed uploads are missing. Not in `error`, which a retry clears: it sends the same zip again. */
@@ -90,6 +119,24 @@ export function ExportStep({
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
   /** Fetched when a drop parks, so the suggestion can name the actual folder. */
   const [inboxScan, setInboxScan] = useState<InboxScan | null>(null);
+  /** Takeout exports that are on the appliance without a run: a part failed, or the tab was closed too early. */
+  const [waiting, setWaiting] = useState<readonly StagedDrop[]>([]);
+
+  const loadWaiting = useCallback(async () => {
+    const drops = await api.listUploads().catch(() => []);
+
+    setWaiting(
+      drops.filter(
+        ({ originalFilename }) => isTakeoutExport(originalFilename) && !onTheWire.has(originalFilename),
+      ),
+    );
+  }, [api]);
+
+  useEffect(() => {
+    if (api.ready) {
+      void loadWaiting();
+    }
+  }, [api, loadWaiting]);
 
   // While files are on the wire, closing or reloading the tab kills the
   // transfer mid-file — hours of a large export, gone silently. The browser's
@@ -163,6 +210,45 @@ export function ExportStep({
     setUploads((current) => current.map((item, i) => (i === index ? { ...item, ...patch } : item)));
   }
 
+  /** Start the run for a finished upload, and hand it to the host. */
+  async function startImport(drop: StagedDrop) {
+    const run = await api.startRun(drop.dropId, {
+      // `media` belongs with `parse`, not with the deferred push: it reads
+      // the bytes out of the run's scratch tree, and that tree is reclaimed
+      // when the run's last stage finishes. Leaving it to the Sync step
+      // meant every wizard import — the default view of this page — parsed
+      // its photos and then deleted them, producing content rows pointing
+      // at files that were never stored.
+      label: drop.originalFilename ?? shortTitle(guide.title),
+      stages: ['unpack', 'parse', 'media'],
+      // What this card stands for — the run records it, and the picker's
+      // "imported ✓" trusts declaration over stray recognition.
+      declaredSources: entry.importers,
+    });
+
+    // Report incrementally — ONLY the run this upload just started, so the
+    // live pipeline for part 1 renders while part 2 is still on the wire.
+    // The host APPENDS reports; sending the cumulative list here re-added
+    // every earlier run per unit (triangular duplication: file 1's run
+    // rendered once per remaining file).
+    onRunsStarted(entry.key, [run.id]);
+  }
+
+  /** Import the parts of an export that are there, without the ones that are not. */
+  async function importWaiting(drop: StagedDrop) {
+    setBusy(true);
+    setError(null);
+
+    try {
+      await startImport(drop);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+
+    await loadWaiting();
+    setBusy(false);
+  }
+
   async function handleFiles(files: File[]) {
     setBusy(true);
     setError(null);
@@ -174,7 +260,8 @@ export function ExportStep({
     // is what hung the tab on a ChatGPT export. Loose files that are not
     // archives (23 photos picked with Choose files) are packed the same way,
     // so they make one run rather than 23; loose archives stay one unit each
-    // (see splitLooseFiles), with per-file byte progress.
+    // (see splitLooseFiles), with per-file byte progress, and the parts of one
+    // Takeout export share a run.
     interface UploadUnit {
       name: string;
       sizeBytes: number;
@@ -183,6 +270,8 @@ export function ExportStep({
       file: File | undefined;
       /** Loose files packed together: names the zip by how many it holds, not after its first file. */
       looseName?: (count: number) => string;
+      /** The export this unit is a part of, if it is one. */
+      parts?: ExportParts;
     }
 
     const units: UploadUnit[] = groupImportFiles(files).flatMap((batch): UploadUnit[] => {
@@ -220,6 +309,20 @@ export function ExportStep({
       ];
     });
 
+    const exports = new Map<string, ExportParts>();
+
+    for (const unit of units) {
+      const folder = unit.pack == null ? takeoutExportOf(unit.name) : null;
+
+      if (folder != null) {
+        unit.parts = exports.get(folder) ?? { folder, count: 0, toCome: 0, failed: false };
+        unit.parts.count += 1;
+        unit.parts.toCome += 1;
+        exports.set(folder, unit.parts);
+        onTheWire.add(folder);
+      }
+    }
+
     setUploads(
       units.map((unit) => ({
         name: unit.name,
@@ -234,8 +337,9 @@ export function ExportStep({
     // sequential uploads keep progress attributable to one visible row (and
     // the wire undivided). Each finished unit starts its unpack+parse run
     // IMMEDIATELY, so extraction of part 1 overlaps the upload of part 2 —
-    // and a unit that fails costs only itself; the rest keep going.
-    const runIds: string[] = [];
+    // and a unit that fails costs only itself; the rest keep going. Only the
+    // parts of a Takeout export wait for each other.
+    let landed = false;
 
     for (const [index, unit] of units.entries()) {
       let file = unit.file;
@@ -281,6 +385,7 @@ export function ExportStep({
       }
 
       const toSend = file;
+      const { parts } = unit;
 
       patchUpload(index, { status: 'uploading' });
 
@@ -289,38 +394,54 @@ export function ExportStep({
       let lastShownPercent = -1;
 
       try {
-        const drop = await api.uploadFile(toSend, (loadedBytes, totalBytes) => {
-          const percent = Math.floor((loadedBytes / Math.max(totalBytes, 1)) * 100);
+        let into: { folder: string; dropId?: string } | undefined;
 
-          if (percent !== lastShownPercent) {
-            lastShownPercent = percent;
-            patchUpload(index, { loadedBytes });
+        if (parts != null) {
+          parts.toCome -= 1;
+          // Parts from an earlier drop can be there already, waiting for this one.
+          parts.drops ??= (await api.listUploads()).filter(
+            ({ originalFilename }) => originalFilename === parts.folder,
+          );
+
+          if (parts.count > 1 || parts.drops.length > 0) {
+            into = { folder: parts.folder, dropId: parts.drops[0]?.dropId };
           }
-        });
+        }
 
-        const run = await api.startRun(drop.dropId, {
-          // `media` belongs with `parse`, not with the deferred push: it reads
-          // the bytes out of the run's scratch tree, and that tree is reclaimed
-          // when the run's last stage finishes. Leaving it to the Sync step
-          // meant every wizard import — the default view of this page — parsed
-          // its photos and then deleted them, producing content rows pointing
-          // at files that were never stored.
-          label: drop.originalFilename ?? shortTitle(guide.title),
-          stages: ['unpack', 'parse', 'media'],
-          // What this card stands for — the run records it, and the picker's
-          // "imported ✓" trusts declaration over stray recognition.
-          declaredSources: entry.importers,
-        });
+        const drop = await api.uploadFile(
+          toSend,
+          (loadedBytes, totalBytes) => {
+            const percent = Math.floor((loadedBytes / Math.max(totalBytes, 1)) * 100);
 
-        runIds.push(run.id);
+            if (percent !== lastShownPercent) {
+              lastShownPercent = percent;
+              patchUpload(index, { loadedBytes });
+            }
+          },
+          into,
+        );
+
+        let ready: readonly StagedDrop[] = [drop];
+
+        if (parts != null && into != null) {
+          parts.drops = [...(parts.drops ?? []).filter(({ dropId }) => dropId !== drop.dropId), drop];
+          // Without a failed part, photos would lose their details. It can be
+          // retried, or the person decides to import without it.
+          ready = parts.toCome === 0 && !parts.failed ? parts.drops : [];
+          landed = true;
+        }
+
+        for (const each of ready) {
+          await startImport(each);
+        }
+
+        landed = true;
         patchUpload(index, { status: 'uploaded', loadedBytes: toSend.size });
-        // Report incrementally — ONLY the run this unit just started, so the
-        // live pipeline for part 1 renders while part 2 is still on the wire.
-        // The host APPENDS reports; sending the cumulative list here re-added
-        // every earlier run per unit (triangular duplication: file 1's run
-        // rendered once per remaining file).
-        onRunsStarted(entry.key, [run.id]);
       } catch (err: unknown) {
+        if (parts != null) {
+          parts.failed = true;
+        }
+
         patchUpload(index, {
           status: 'failed',
           error: err instanceof Error ? err.message : String(err),
@@ -328,8 +449,16 @@ export function ExportStep({
       }
     }
 
-    if (runIds.length === 0 && files.length > 0) {
+    if (!landed && files.length > 0) {
       setError('Nothing was uploaded');
+    }
+
+    if (exports.size > 0) {
+      for (const folder of exports.keys()) {
+        onTheWire.delete(folder);
+      }
+
+      await loadWaiting();
     }
 
     setBusy(false);
@@ -425,6 +554,19 @@ export function ExportStep({
         )}
 
         {uploads.length > 0 && <UploadList items={uploads} />}
+        {!busy &&
+          waiting.map((drop) => (
+            <div key={drop.dropId} className="space-y-2 rounded-md border border-amber-500/50 p-3 text-sm">
+              <p>
+                Parts of your Google export {drop.originalFilename} are uploaded, but not imported yet. If one
+                is missing, upload it here first, so that they are imported together.
+                {drop.expiresAt == null ? '' : ` They are kept until ${fmt.dateTime(drop.expiresAt)}.`}
+              </p>
+              <Button variant="outline" size="sm" onClick={() => void importWaiting(drop)}>
+                Import what is there
+              </Button>
+            </div>
+          ))}
         {!busy && uploads.some((item) => item.status === 'failed' && item.file != null) && (
           <Button
             variant="outline"
@@ -480,6 +622,7 @@ export function ExportStep({
  * re-dropping.
  */
 function UploadList({ items }: { items: readonly UploadItem[] }) {
+  const exports = items.flatMap((item) => takeoutExportOf(item.name) ?? []);
   const totalBytes = items.reduce((sum, item) => sum + item.sizeBytes, 0);
   const loadedBytes = items.reduce(
     (sum, item) => sum + (item.status === 'uploaded' ? item.sizeBytes : item.loadedBytes),
@@ -517,6 +660,12 @@ function UploadList({ items }: { items: readonly UploadItem[] }) {
         <p className="text-xs text-muted-foreground">
           Keep this tab open until every file has uploaded — closing it or reloading cancels the file
           currently transferring. (Moving around inside the app is fine.)
+        </p>
+      )}
+
+      {!allSettled && new Set(exports).size < exports.length && (
+        <p className="text-xs text-muted-foreground">
+          The parts of a Google export are imported together, after the last one has uploaded.
         </p>
       )}
 
