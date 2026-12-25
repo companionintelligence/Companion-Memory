@@ -38,7 +38,7 @@ import {
   existsNoFollow,
   stripListedSymlinks,
 } from './containment';
-import { systemExtract, systemExtractAvailable } from './systemExtract';
+import { systemExtract, systemExtractAvailable, type SystemExtractOptions } from './systemExtract';
 import { isTakeoutExport, mergeFolder, takeoutExportOf } from './takeoutParts';
 
 export interface UnpackResult {
@@ -411,6 +411,7 @@ function systemUnzipAvailable(): boolean {
 async function runSystemUnzip(
   archive: string,
   destDir: string,
+  options: SystemExtractOptions,
 ): Promise<{ ok: boolean; files: number; detail: string }> {
   // Names BEFORE bytes: every entry is checked for containment against the
   // archive's own central directory, so the guarantee is this module's and not
@@ -423,7 +424,7 @@ async function runSystemUnzip(
     assertEntryInside(destDir, name);
   }
 
-  const r = await systemExtract(archive, destDir);
+  const r = await systemExtract(archive, destDir, options);
   if (!r.ok) {
     return { ok: false, files: 0, detail: r.detail };
   }
@@ -483,7 +484,12 @@ async function extractViaAdmZip(full: string, destDir: string): Promise<UnpackRe
 // subprocess); anything large — or an adm-zip READ failure (ZIP64 / corruption
 // it can't read) — falls through to the streaming system `unzip`. A containment
 // failure (ArchiveEscapeError) is never retried.
-async function extractArchive(full: string, destDir: string, size: number): Promise<UnpackResult> {
+async function extractArchive(
+  full: string,
+  destDir: string,
+  size: number,
+  options: SystemExtractOptions = {},
+): Promise<UnpackResult> {
   const large = size >= LARGE_ZIP_BYTES;
   if (!large) {
     try {
@@ -505,7 +511,7 @@ async function extractArchive(full: string, destDir: string, size: number): Prom
     );
   }
 
-  const r = await runSystemUnzip(full, destDir);
+  const r = await runSystemUnzip(full, destDir, options);
   if (!r.ok) {
     throw new Error(`archive extraction failed (${r.detail})`);
   }
@@ -528,10 +534,11 @@ async function extractTakeoutPart(full: string, target: string, size: number): P
   fs.mkdirSync(own);
 
   try {
-    return await extractArchive(full, own, size);
+    return await extractArchive(full, own, size, { exclusiveDest: true });
   } finally {
     // After a failure too: what came out of an archive before the damage is imported.
     await mergeFolder(own, target);
+    fs.rmSync(own, { recursive: true, force: true });
   }
 }
 

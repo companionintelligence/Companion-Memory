@@ -74,7 +74,7 @@ export interface NameRepairOptions {
    * by set difference there would delete a user's un-extracted archive. Those
    * runs keep the correct name and live with the duplicate. `./extract`, the
    * upload path, extracts into a directory named after the archive and passes
-   * this.
+   * this. So does `./unpack` for a part of a Takeout export.
    */
   sweep?: boolean;
 }

@@ -3,19 +3,50 @@
  * to be the one a single zip would have given, whichever part a file was in and
  * whatever order the parts arrived in.
  */
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import AdmZip from 'adm-zip';
 
+import { systemExtract } from '../systemExtract';
 import { mergeFolder, sidecarNames, takeoutExportOf } from '../takeoutParts';
 import { unpackArchives } from '../unpack';
+
+import { buildZip } from './zipFixtures';
+
+// The real one, except where a test says what it leaves behind.
+jest.mock('../systemExtract', () => {
+  const actual = jest.requireActual<typeof import('../systemExtract')>('../systemExtract');
+
+  return { ...actual, systemExtract: jest.fn(actual.systemExtract) };
+});
 
 const YEAR = 'Takeout/Google Photos/Photos from 2020';
 const PART_1 = 'takeout-20260406T202814Z-9-001.zip';
 const PART_2 = 'takeout-20260406T202814Z-11-001.zip';
 const PART_3 = 'takeout-20260406T202814Z-11-002.zip';
+
+function zipOf(entries: Record<string, string | Buffer>): Buffer {
+  const zip = new AdmZip();
+
+  for (const [entry, contents] of Object.entries(entries)) {
+    zip.addFile(entry, typeof contents === 'string' ? Buffer.from(contents) : contents);
+  }
+
+  return zip.toBuffer();
+}
+
+/** The zip after a bad download: `photo b` in it is not what was put in. */
+function damaged(zip: Buffer): Buffer {
+  return Buffer.from(zip.toString('latin1').replace('photo b', 'phOto b'), 'latin1');
+}
+
+/** A copy of a name with an accent, in the bytes `unzip` on Debian makes of it: not UTF-8. */
+function writeGarbledCopy(dir: string): void {
+  spawnSync('sh', ['-c', `printf x > "$1/$(printf 'Caf+\\254.jpg')"`, 'sh', dir]);
+}
 
 describe('takeoutExportOf', () => {
   it.each([
@@ -70,18 +101,12 @@ describe('unpackArchives with the parts of a Takeout', () => {
   const dirs: string[] = [];
 
   /** A folder with these zips in it, written in the order given. */
-  const folderWith = (zips: Record<string, Record<string, string>>): string => {
+  const folderWith = (zips: Record<string, Record<string, string> | Buffer>): string => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-takeout-parts-'));
     dirs.push(dir);
 
-    for (const [name, entries] of Object.entries(zips)) {
-      const zip = new AdmZip();
-
-      for (const [entry, contents] of Object.entries(entries)) {
-        zip.addFile(entry, Buffer.from(contents));
-      }
-
-      fs.writeFileSync(path.join(dir, name), zip.toBuffer());
+    for (const [name, zip] of Object.entries(zips)) {
+      fs.writeFileSync(path.join(dir, name), Buffer.isBuffer(zip) ? zip : zipOf(zip));
     }
 
     return dir;
@@ -98,7 +123,9 @@ describe('unpackArchives with the parts of a Takeout', () => {
         .map((file) => [path.relative(dir, file), fs.readFileSync(file, 'utf8')]),
     );
 
-  const unpacked = async (zips: Record<string, Record<string, string>>): Promise<Record<string, string>> => {
+  const unpacked = async (
+    zips: Record<string, Record<string, string> | Buffer>,
+  ): Promise<Record<string, string>> => {
     const dir = folderWith(zips);
     await unpackArchives(dir, undefined, { deleteArchives: true });
 
@@ -106,6 +133,9 @@ describe('unpackArchives with the parts of a Takeout', () => {
   };
 
   afterEach(() => {
+    jest.restoreAllMocks();
+    jest.clearAllMocks();
+
     for (const dir of dirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -217,9 +247,54 @@ describe('unpackArchives with the parts of a Takeout', () => {
       }),
     ).toEqual({ 'notes.txt': 'one', 'Google Photos/Photos from 2020/a.jpg': 'photo a' });
   });
+
+  it('takes every file of a part in which `unzip` wrote a name in two ways', async () => {
+    const dir = folderWith({
+      // Damaged, because only then `unzip` opens a zip this small.
+      [PART_1]: damaged(buildZip([{ name: `${YEAR}/Café.jpg`, contents: 'photo b' }])),
+      [PART_2]: { [`${YEAR}/a.jpg`]: 'photo a' },
+    });
+
+    jest.mocked(systemExtract).mockImplementationOnce(async (_archive, own) => {
+      fs.mkdirSync(path.join(own, YEAR), { recursive: true });
+      writeGarbledCopy(path.join(own, YEAR));
+      fs.writeFileSync(path.join(own, YEAR, 'Café.jpg'), 'photo b');
+
+      return { ok: true, tool: 'unzip', detail: '' };
+    });
+
+    expect(await unpackArchives(dir, undefined, { deleteArchives: true })).toHaveLength(2);
+    // It may clear such copies away, because only this part is in the folder.
+    expect(systemExtract).toHaveBeenLastCalledWith(path.join(dir, PART_1), expect.any(String), {
+      exclusiveDest: true,
+    });
+    expect(fs.readdirSync(dir)).toEqual(['Google Photos']);
+    expect(tree(dir)).toEqual({
+      'Google Photos/Photos from 2020/Café.jpg': 'photo b',
+      'Google Photos/Photos from 2020/a.jpg': 'photo a',
+    });
+  });
 });
 
 describe('mergeFolder', () => {
+  it('passes over a file that no path leads to', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'takeout-merge-'));
+    const at = (...names: string[]) => path.join(root, ...names);
+
+    try {
+      fs.mkdirSync(at('from'));
+      writeGarbledCopy(at('from'));
+      fs.writeFileSync(at('from/Café.jpg'), 'photo c');
+      fs.writeFileSync(at('from/z.jpg'), 'photo z');
+
+      await mergeFolder(at('from'), at('to'));
+
+      expect(fs.readdirSync(at('to')).sort()).toEqual(['Café.jpg', 'z.jpg']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('never follows a link out of the two folders', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'takeout-merge-'));
     const at = (...names: string[]) => path.join(root, ...names);

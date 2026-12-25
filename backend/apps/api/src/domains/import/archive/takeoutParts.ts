@@ -6,7 +6,7 @@
  * and people can be in another zip than the photo itself. The parts are only
  * complete as one tree, and this is what puts that tree back together.
  */
-import { lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 
 import { digestFile } from '../staging/contentDigest';
@@ -83,7 +83,8 @@ export function sidecarNames(filename: string): string[] {
  * follows, so that it is not read as the details of the first one.
  *
  * Moves rather than copies, so it needs no room of its own. After an attempt
- * that was cut off, doing it again ends in the same tree.
+ * that was cut off, doing it again ends in the same tree. What stays in `from`
+ * is empty folders and files that `to` has already.
  */
 export async function mergeFolder(from: string, to: string): Promise<void> {
   await mkdir(to, { recursive: true });
@@ -99,6 +100,12 @@ export async function mergeFolder(from: string, to: string): Promise<void> {
   for (const entry of entries) {
     const source = path.join(from, entry.name);
     const wanted = sidecarNow.get(entry.name) ?? entry.name;
+
+    // `unzip` can leave a second copy of an accented name, in bytes that are not
+    // UTF-8 (see repairEntryNames.ts). No path leads to it, for an importer either.
+    if (!(await isThere(source))) {
+      continue;
+    }
 
     for (let number = 0; ; number += 1) {
       const name = number === 0 ? wanted : withNumber(wanted, number);
@@ -122,8 +129,21 @@ export async function mergeFolder(from: string, to: string): Promise<void> {
       break;
     }
   }
+}
 
-  await rm(from, { recursive: true, force: true });
+/** Whether this path, which came from a listing of its folder, leads to anything. */
+async function isThere(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return false;
+    }
+
+    throw err;
+  }
 }
 
 /** `IMG_0001.jpg` as `IMG_0001(1).jpg`, and `IMG_0001.jpg.json` as `IMG_0001.jpg(1).json`. */
