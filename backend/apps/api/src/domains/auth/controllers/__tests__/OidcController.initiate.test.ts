@@ -106,6 +106,30 @@ describe('OidcController.initiate (GET /authenticate/oidc)', () => {
     expect(url.searchParams.get('code_challenge')).not.toBe(pkceCall![1]);
   });
 
+  it("starts sign-in at the Hub's http://127.0.0.1:<port> link instead of failing with a 500", () => {
+    // An app on This machine only has no APP_BASE_URL, so the callback comes from the Host the browser sent.
+    // 127.0.0.1 was not on the default callback allowlist, so getCallbackUrl threw before any redirect.
+    const { controller } = makeController();
+    const res = makeRes();
+
+    controller.initiate(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeReq({}, { host: '127.0.0.1:8642' }),
+      res as never,
+    );
+
+    expect(res.redirect).toHaveBeenCalledTimes(1);
+    const url = new URL((res.redirect.mock.calls[0] as [string])[0]);
+
+    expect(url.origin + url.pathname).toBe('http://localhost:8506/api/auth/oauth2/authorize');
+    expect(url.searchParams.get('redirect_uri')).toBe('http://127.0.0.1:8642/api/authenticate/oidc/callback');
+    expect(cookieCall(res, 'oidc_state')).toBeDefined();
+  });
+
   it('does NOT set the native-client cookie for an ordinary (web) sign-in', () => {
     const { controller } = makeController();
     const res = makeRes();
