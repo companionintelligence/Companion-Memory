@@ -358,6 +358,10 @@ export interface ImportPipeline {
    * renders it as the loss report. Counting a kept record there inflates the
    * loss figure with its own opposite, which is exactly what the first attempt
    * at receipt discovery did. Optional, like `drop`.
+   *
+   * Also for a record kept without something that belongs to it, which the
+   * person should hear about (`kept_without_sidecar`, a Google photo whose
+   * details were not in the import).
    */
   keep?: (reason: string) => void;
   /**
