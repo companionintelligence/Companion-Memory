@@ -266,9 +266,10 @@ export class EntityIdentifierService {
   /**
    * Which of these identifiers belong to a person the owner asked `memory.forget`
    * to erase, in the same `${kind}:${valueNormalized}` spelling
-   * {@link findEntityIdsByIdentifiers} keys by. The paths that mint a stub Person
-   * from a message participant skip every one of them, or the person would be
-   * created again from the mail that still names them.
+   * {@link findEntityIdsByIdentifiers} keys by. The paths that mint a Person from
+   * a message or a meeting participant, the mail and calendar syncs included, skip
+   * every one of them, or the person would be created again from the mail that
+   * still names them.
    *
    * `ci.forgotten_identifiers` holds digests, not addresses, so the key is hashed
    * here by the same database function the purge hashed it with. A display name is

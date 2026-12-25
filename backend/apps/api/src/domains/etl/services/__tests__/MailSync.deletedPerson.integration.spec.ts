@@ -6,7 +6,12 @@ import type { HbpeNotifyService } from '@ci/common/hbpe';
 import type { LoggerService } from '@ci/common/logging';
 import type { EventService } from '@ci/domains/events';
 import type { NodeService } from '@ci/domains/graph';
-import { RelationshipEntity, RelationshipService } from '@ci/domains/graph';
+import {
+  EntityIdentifierEntity,
+  EntityIdentifierService,
+  RelationshipEntity,
+  RelationshipService,
+} from '@ci/domains/graph';
 import {
   BaseEntity,
   CommunicationBaseEntity,
@@ -219,6 +224,7 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
         CommunicationBaseEntity,
         CommunicationEntity,
         RelationshipEntity,
+        EntityIdentifierEntity,
       ],
       synchronize: false,
       extra: { options: '-c search_path=ci,public' },
@@ -261,6 +267,7 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
         stub,
         logger(),
       ),
+      new EntityIdentifierService(dataSource.getRepository(EntityIdentifierEntity), logger()),
       logger(),
     );
 

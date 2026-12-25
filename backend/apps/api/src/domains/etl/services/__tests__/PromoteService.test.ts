@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 
 import type { UserServiceContext } from '@ci/common/context';
 import type { LoggerService } from '@ci/common/logging';
-import type { NodeService, RelationshipService } from '@ci/domains/graph';
+import type { EntityIdentifierService, NodeService, RelationshipService } from '@ci/domains/graph';
 import type { Person, PersonService } from '@ci/domains/memory';
 import type { UserService } from '@ci/domains/user';
 
@@ -27,12 +27,14 @@ function buildService(
     personService?: Partial<PersonService>;
     userService?: Partial<UserService>;
     nodeService?: Partial<NodeService>;
+    entityIdentifierService?: Partial<EntityIdentifierService>;
   } = {},
 ) {
   let createCounter = 0;
   const personService = {
     findById: jest.fn().mockResolvedValue(makePerson({ id: USER_NODE.entityId })),
     findByEmails: jest.fn().mockResolvedValue([]),
+    findByIds: jest.fn().mockResolvedValue([]),
     create: jest.fn().mockImplementation(async (_ctx, dto) => {
       createCounter += 1;
 
@@ -61,11 +63,25 @@ function buildService(
   const relationshipService = {
     createMany: jest.fn(async () => []),
   } as unknown as RelationshipService;
+
+  // Nobody was forgotten, unless a test says so.
+  const entityIdentifierService = {
+    findForgottenIdentifiers: jest.fn().mockResolvedValue(new Set()),
+    findEntityIdsByIdentifiers: jest.fn().mockResolvedValue(new Map()),
+    ...overrides.entityIdentifierService,
+  } as unknown as EntityIdentifierService;
   const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
 
-  const service = new PromoteService(personService, userService, nodeService, relationshipService, logger);
+  const service = new PromoteService(
+    personService,
+    userService,
+    nodeService,
+    relationshipService,
+    entityIdentifierService,
+    logger,
+  );
 
-  return { service, personService, userService, nodeService, relationshipService };
+  return { service, personService, userService, nodeService, relationshipService, entityIdentifierService };
 }
 
 describe('PromoteService.upsertPeopleFromParticipants', () => {
@@ -288,6 +304,91 @@ describe('PromoteService.promoteParticipantGroups', () => {
         properties: expect.objectContaining({ source: 'email', connection_id: 'conn-1' }),
       }),
     );
+  });
+
+  describe('and a participant the owner asked Memory to forget', () => {
+    const forgottenAlex = {
+      findForgottenIdentifiers: jest.fn(async () => new Set(['email:alex@example.com'])),
+    };
+    const page = {
+      connectionId: 'conn-1',
+      source: 'email' as const,
+      groups: [
+        {
+          participants: [{ email: 'Alex@Example.com', name: 'Alex' }],
+          relationshipType: 'RECEIVED_EMAIL_FROM' as const,
+        },
+        {
+          participants: [
+            { email: 'alex@example.com', name: 'Alex' },
+            { email: 'new@example.com', name: 'New Person' },
+          ],
+          relationshipType: 'EMAILED' as const,
+        },
+      ],
+    };
+
+    it('leaves them out of every group, and creates and links the others as before', async () => {
+      const { service, personService, relationshipService } = buildService({
+        entityIdentifierService: forgottenAlex,
+      });
+
+      expect(await service.promoteParticipantGroups(CONTEXT, page)).toEqual([[], ['created-1']]);
+      expect(personService.create).toHaveBeenCalledTimes(1);
+      expect(personService.create).toHaveBeenCalledWith(
+        CONTEXT,
+        expect.objectContaining({ properties: expect.objectContaining({ email: 'new@example.com' }) }),
+      );
+
+      const [, edges] = (relationshipService.createMany as jest.Mock).mock.calls[0];
+      expect(edges.map((edge: { toNodeId: string }) => edge.toNodeId)).toEqual(['created-1']);
+    });
+
+    it('links the person who has the address now, when the owner added them again', async () => {
+      const { service, personService } = buildService({
+        personService: {
+          findByIds: jest.fn(async (_ctx: unknown, ids: string[]) => ids.map((id) => makePerson({ id }))),
+        },
+        entityIdentifierService: {
+          ...forgottenAlex,
+          findEntityIdsByIdentifiers: jest.fn(
+            async () => new Map([['email:alex@example.com', 'alex-again']]),
+          ),
+        },
+      });
+
+      expect(await service.promoteParticipantGroups(CONTEXT, page)).toEqual([
+        ['alex-again'],
+        ['alex-again', 'created-1'],
+      ]);
+      expect(personService.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks about the addresses nobody has, once for the whole page', async () => {
+      const { service, entityIdentifierService } = buildService({
+        personService: { findByEmails: jest.fn().mockResolvedValue([alice]) },
+      });
+
+      await service.promoteParticipantGroups(CONTEXT, {
+        ...page,
+        groups: [
+          ...page.groups,
+          {
+            participants: [
+              { email: 'alice@example.com', name: 'Alice' },
+              { email: 'me@example.com', name: 'Me' },
+            ],
+            relationshipType: 'EMAILED',
+          },
+        ],
+      });
+
+      expect(entityIdentifierService.findForgottenIdentifiers).toHaveBeenCalledTimes(1);
+      expect(entityIdentifierService.findForgottenIdentifiers).toHaveBeenCalledWith('user-1', [
+        { kind: 'email', valueNormalized: 'alex@example.com' },
+        { kind: 'email', valueNormalized: 'new@example.com' },
+      ]);
+    });
   });
 
   it('does nothing for a page with no participants at all', async () => {
