@@ -1,6 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import type { MockedResponse } from '@apollo/client/testing';
+import { MockedProvider } from '@apollo/client/testing/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
+
+import { GET_PROVIDERS } from '@/queries';
 
 import { ConnectSourceStep } from './ConnectSourceStep';
 import { CHROME_EXTENSION_URL, FIREFOX_EXTENSION_URL } from './constants';
@@ -9,7 +13,8 @@ vi.mock('@/components/connect/ConnectedAccountsSection', () => ({
   ConnectedAccountsSection: () => <div data-testid="connected-accounts">Accounts</div>,
 }));
 
-vi.mock('@/components/connect/ServiceIntegrationsSection', () => ({
+vi.mock('@/components/connect/ServiceIntegrationsSection', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/connect/ServiceIntegrationsSection')>()),
   ServiceIntegrationsSection: () => (
     <div data-testid="service-integrations">
       <button type="button">Google</button>
@@ -21,10 +26,55 @@ vi.mock('@/components/connect/ProviderConnectDialog', () => ({
   ProviderConnectDialog: () => null,
 }));
 
-function renderStep() {
+/** The providers as the server lists them, with the OAuth services it cannot sign people in for. */
+function providersAnswer(localOnly: string[]): MockedResponse {
+  const services = [
+    { name: 'Google', authType: 'oauth2' },
+    { name: 'Microsoft', authType: 'oauth2' },
+    { name: 'Spotify', authType: 'oauth2' },
+    { name: 'Steam', authType: 'openid' },
+    { name: 'Signal', authType: 'api_key' },
+  ];
+
+  return {
+    request: { query: GET_PROVIDERS },
+    result: {
+      data: {
+        providers: {
+          __typename: 'ProviderConnection',
+          edges: services.map(({ name, authType }) => ({
+            __typename: 'ProviderEdge',
+            cursor: name,
+            node: {
+              __typename: 'ProviderType',
+              id: name,
+              name,
+              description: null,
+              logoUrl: null,
+              localOnly: localOnly.includes(name),
+              appSetupUrl: null,
+              authType,
+              scopes: null,
+              providerKeys: null,
+            },
+          })),
+        },
+      },
+    },
+  };
+}
+
+/** No CI Portal credentials, as in Memory Desktop: the server marks every OAuth service. */
+const WITHOUT_PORTAL = providersAnswer(['Google', 'Microsoft', 'Spotify', 'Signal']);
+/** Installed by a Hub: the shared sign-in works, except for Spotify, which has none. */
+const WITH_PORTAL = providersAnswer(['Spotify', 'Signal']);
+
+function renderStep(answer: MockedResponse = WITH_PORTAL, { importFollows = true } = {}) {
   return render(
     <MemoryRouter>
-      <ConnectSourceStep />
+      <MockedProvider mocks={[answer]}>
+        <ConnectSourceStep importFollows={importFollows} />
+      </MockedProvider>
     </MemoryRouter>,
   );
 }
@@ -95,5 +145,66 @@ describe('ConnectSourceStep', () => {
   it('keeps service cards clickable so another account can be added', () => {
     renderStep();
     expect(screen.getByRole('button', { name: 'Google' })).not.toBeDisabled();
+  });
+});
+
+/**
+ * Email and calendar come in by themselves only where the shared sign-in works,
+ * which takes a Hub. Setup used to promise it to everyone.
+ */
+describe('what ConnectSourceStep promises', () => {
+  const PROMISE = /automatically/;
+
+  it('keeps the promise where a Hub installed Memory', async () => {
+    renderStep(WITH_PORTAL);
+
+    expect(await screen.findByText('Pull your email and calendar in automatically.')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Connect an account you already use. Email, calendar, photos, and social history come in automatically.',
+      ),
+    ).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/developer app/);
+  });
+
+  it('offers files first and names the developer app where every service needs one', async () => {
+    renderStep(WITHOUT_PORTAL);
+    expect(document.body).not.toHaveTextContent(PROMISE);
+
+    expect(
+      await screen.findByText('You can import email, calendar and photos as files in the next step.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Connect an account you already use/)).toHaveTextContent(
+      'Where a card says “Needs your own developer app”, you first create an app with that service.',
+    );
+    expect(document.body).not.toHaveTextContent(PROMISE);
+  });
+
+  it('does not point to an import step that is switched off', async () => {
+    renderStep(WITHOUT_PORTAL, { importFollows: false });
+
+    await screen.findByText(/Needs your own developer app/);
+    expect(document.body).not.toHaveTextContent(/next step/);
+    expect(document.body).not.toHaveTextContent(PROMISE);
+  });
+
+  it.each([
+    { state: 'is on its way', answer: { ...WITH_PORTAL, delay: Infinity } },
+    {
+      state: 'does not come',
+      answer: { request: { query: GET_PROVIDERS }, error: new Error('The appliance did not answer') },
+    },
+  ])('promises nothing and warns of nothing while the answer $state', async ({ answer }) => {
+    renderStep(answer);
+    await waitFor(() =>
+      expect(screen.getByText(/Connect an account you already use/).textContent).toBe(
+        'Connect an account you already use.',
+      ),
+    );
+    // Long enough for a failed answer to reach the page.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(document.body).not.toHaveTextContent(PROMISE);
+    expect(document.body).not.toHaveTextContent(/developer app|next step/);
   });
 });

@@ -283,6 +283,25 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
   },
 ];
 
+type ListedProvider = ProvidersQueryData['providers']['edges'][number]['node'];
+
+/** How a card marks a service that {@link needsOwnApp}, on the Services page and in setup. */
+export const OWN_APP_LABEL = 'Needs your own developer app';
+
+/**
+ * Whether a service connects only through an OAuth app this person creates with it.
+ *
+ * `localOnly` alone is not that signal: the server forces it true for every
+ * oauth2 provider while there are no CI Portal credentials, but Signal is
+ * seeded `local_only` for its own reason (signal-cli runs on the appliance's
+ * network, there is no cloud proxy) and signs in with an API key that its
+ * provider page asks for — an "OAuth Setup" dialog for it described an app
+ * that does not exist.
+ */
+export function needsOwnApp({ authType, localOnly, providerKeys }: ListedProvider): boolean {
+  return authType === 'oauth2' && localOnly && !providerKeys;
+}
+
 interface ServiceOption {
   name: string;
   logo?: string;
@@ -369,7 +388,7 @@ function ServicePicker({ services }: { services: ServiceOption[] }) {
                   {Boolean(pausedCount) && (
                     <span className="text-xs text-muted-foreground">{pausedCount} paused</span>
                   )}
-                  {needsSetup && <span className="text-xs text-muted-foreground">OAuth app required</span>}
+                  {needsSetup && <span className="text-xs text-muted-foreground">{OWN_APP_LABEL}</span>}
                 </span>{' '}
                 <span className="block text-xs leading-5 text-muted-foreground">
                   {tracks.map((track) => track.label).join(' · ')}
@@ -377,7 +396,7 @@ function ServicePicker({ services }: { services: ServiceOption[] }) {
               </span>
               <span className="sr-only">
                 {needsSetup
-                  ? 'Set up OAuth app'
+                  ? 'Set up your developer app'
                   : !logo
                     ? 'Open settings'
                     : count || pausedCount
@@ -485,14 +504,7 @@ export function ServiceIntegrationsSection({
 
   const services = SERVICE_PROVIDERS.map((config) => {
     const provider = providerMap.get(config.rawId);
-    // The setup dialog is for an OAuth app, so it is for OAuth providers only.
-    // `localOnly` alone is not that signal: the server forces it true for every
-    // oauth2 provider while there are no CI Portal credentials, but Signal is
-    // seeded `local_only` for its own reason (signal-cli runs on the appliance's
-    // network, there is no cloud proxy) and signs in with an API key that its
-    // provider page asks for — an "OAuth Setup" dialog for it described an app
-    // that does not exist.
-    const needsSetup = provider?.authType === 'oauth2' && provider.localOnly && !provider.providerKeys;
+    const needsSetup = provider != null && needsOwnApp(provider);
 
     function onSelect() {
       if (needsSetup) {
@@ -531,6 +543,7 @@ export function ServiceIntegrationsSection({
               name={service.name}
               tracks={service.tracks}
               count={service.count}
+              requirement={service.needsSetup ? OWN_APP_LABEL : undefined}
               comingSoon={service.disabled}
               onSelect={service.onSelect}
             />
@@ -563,7 +576,7 @@ export function ServiceIntegrationsSection({
           <Dialog.Header>
             <Dialog.Title>{setupProvider?.name} — OAuth Setup</Dialog.Title>
             <Dialog.Description>
-              This service requires your own OAuth app.{' '}
+              This service needs your own developer app, also called an OAuth app.{' '}
               {setupProvider?.appSetupUrl && (
                 <a
                   href={setupProvider.appSetupUrl}
@@ -596,7 +609,10 @@ export function ServiceIntegrationsSection({
               </li>
             )}
             <li>
-              Generate a client secret. Save it with the client ID in{' '}
+              {/* Settings stays closed until setup is finished (RequireOnboarded). */}
+              {variant === 'onboarding'
+                ? 'Generate a client secret. Once setup is done, save it with the client ID in '
+                : 'Generate a client secret. Save it with the client ID in '}
               <a href="/settings/oauth" className="underline underline-offset-2">
                 Settings → OAuth credentials
               </a>

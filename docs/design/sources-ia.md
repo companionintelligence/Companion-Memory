@@ -151,6 +151,19 @@ A card also says when that source was last used — but only what it can prove:
   `processed`, which is a progress figure that also counts rows already present
   and rows that failed.
 
+A service card also says when it needs something first. **Needs your own
+developer app** marks an OAuth service this server has no shared sign-in for:
+the person creates an app with that service and saves its details in Settings →
+OAuth credentials. Where Memory has no CI Portal credentials, as in Memory
+Desktop, that is every OAuth service. Where a Hub installed it, that is Spotify
+only.
+
+One rule, `needsOwnApp` in `ServiceIntegrationsSection`, marks the cards on the
+Services page and in setup. Setup also takes its words from the same answer. It
+says that email and calendar come in automatically only where the shared sign-in
+works. Where it does not, it points to importing files first. Until the server
+has answered, or when it does not, it says neither.
+
 ### What happened to `/connections`
 
 The connected-accounts grid did not deserve a route. It is a status list, and it

@@ -32,7 +32,7 @@ vi.mock('./useBlueBubblesStatus', () => ({
   useBlueBubblesStatus: () => ({ enabled: false, lastActivityAt: null }),
 }));
 
-import { ServiceIntegrationsSection } from './ServiceIntegrationsSection';
+import { SERVICE_PROVIDERS, ServiceIntegrationsSection } from './ServiceIntegrationsSection';
 
 beforeEach(() => {
   h.providers = [];
@@ -228,7 +228,8 @@ describe('ServiceIntegrationsSection provider cards', () => {
     ];
     renderCards();
     const card = screen.getByRole('button', { name: /Spotify/ });
-    expect(card).toHaveTextContent('OAuth app required');
+    expect(card).toHaveTextContent('Needs your own developer app');
+    expect(card).toHaveAccessibleName(/Set up your developer app/);
     fireEvent.click(card);
     expect(screen.getByRole('dialog')).toHaveTextContent('http://localhost/oauth/callback');
     expect(screen.getByRole('dialog')).toHaveTextContent('user-library-read');
@@ -265,6 +266,122 @@ describe('ServiceIntegrationsSection provider cards', () => {
     fireEvent.click(screen.getByRole('button', { name: /Google/i }));
 
     expect(screen.getByText('provider page')).toBeInTheDocument();
+  });
+});
+
+/**
+ * First-run setup shows the same services as the Services page, and used to
+ * leave out the one thing that page says about them: that this service connects
+ * only through a developer app you create yourself. On an appliance without CI
+ * Portal credentials, such as Memory Desktop, that is every OAuth service.
+ */
+describe('which services need your own developer app', () => {
+  const OAUTH_IDS: Record<string, string> = {
+    Microsoft: '0198779b-3c33-73da-84e5-82e0df145260',
+    Google: '0198779b-182c-716e-9275-b81d99a47fdb',
+    Meta: 'dbb8002f-12da-4cd9-b02b-37db7791a900',
+    Spotify: '019cbaf2-d789-7723-aada-7e3d709663f5',
+    GitHub: '019d7a32-e4b0-7f01-b5c2-8a1d3e6f9c04',
+    Slack: '019e3c66-b5d2-7f03-c9e5-1a4f6b9d0c08',
+    Reddit: '019e2b55-a4c1-7f02-b8d4-0c3e5a8f6b07',
+    Dropbox: '01a10dc2-7dc5-7d4c-b3ab-7d3caaf7ebd3',
+  };
+  const ALL_OAUTH = Object.keys(OAUTH_IDS);
+
+  /** The list as the server sends it. `localOnly` names the OAuth services it cannot sign people in for. */
+  function serverList(localOnly: string[], keysSaved: string[] = []) {
+    const row = { appSetupUrl: null, scopes: null, providerKeys: null };
+
+    return [
+      ...ALL_OAUTH.map((name) => ({
+        ...row,
+        id: GlobalUID.encode('provider', OAUTH_IDS[name]),
+        name,
+        authType: 'oauth2',
+        localOnly: localOnly.includes(name),
+        providerKeys: keysSaved.includes(name) ? { id: `key-${name}` } : null,
+      })),
+      {
+        ...row,
+        id: GlobalUID.encode('provider', '019d6470-f9e1-720f-a3ce-299842abaece'),
+        name: 'Steam',
+        authType: 'openid',
+        localOnly: false,
+      },
+      {
+        ...row,
+        id: GlobalUID.encode('provider', '019e3d77-c6e3-8f14-da06-2b5f7c0e1d19'),
+        name: 'Signal',
+        authType: 'api_key',
+        localOnly: true,
+      },
+    ];
+  }
+
+  function markedOn(variant: 'page' | 'onboarding') {
+    const view = render(
+      <MemoryRouter>
+        <ServiceIntegrationsSection variant={variant} onProviderSelect={() => {}} />
+      </MemoryRouter>,
+    );
+    const marked = SERVICE_PROVIDERS.map(({ name }) => name).filter((name) =>
+      screen
+        .queryByRole('button', { name: new RegExp(`^${name}\\b`) })
+        ?.textContent?.includes('Needs your own developer app'),
+    );
+
+    view.unmount();
+
+    return marked;
+  }
+
+  it.each([
+    { where: 'without CI Portal credentials', list: serverList(ALL_OAUTH), marked: ALL_OAUTH },
+    { where: 'where a Hub installed Memory', list: serverList(['Spotify']), marked: ['Spotify'] },
+    {
+      where: 'once the app for one of them is saved',
+      list: serverList(ALL_OAUTH, ['Google']),
+      marked: ALL_OAUTH.filter((name) => name !== 'Google'),
+    },
+    { where: 'before the list has arrived', list: [], marked: [] },
+  ])('marks the same services in setup as on the Services page $where', ({ list, marked }) => {
+    h.connections = [];
+    h.providers = list;
+
+    expect(markedOn('page')).toEqual(marked);
+    expect(markedOn('onboarding')).toEqual(marked);
+  });
+
+  it('opens the steps from a marked setup card, and says that Settings comes after setup', () => {
+    const onSelect = vi.fn();
+    h.providers = serverList(ALL_OAUTH);
+    render(
+      <MemoryRouter>
+        <ServiceIntegrationsSection variant="onboarding" onProviderSelect={onSelect} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^Google/ }));
+
+    // Settings stays closed until setup is finished, so "save it in Settings" cannot be done yet.
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      /Once setup is done, save it with the client ID in Settings/,
+    );
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('does not mention setup in the steps on the Services page', () => {
+    h.providers = serverList(ALL_OAUTH);
+    render(
+      <MemoryRouter>
+        <ServiceIntegrationsSection />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^Google/ }));
+
+    expect(screen.getByRole('dialog')).toHaveTextContent(/Save it with the client ID in Settings/);
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/setup is done/);
   });
 });
 
