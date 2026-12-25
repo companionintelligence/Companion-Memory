@@ -169,8 +169,11 @@ describeWithDatabase(`a Google Photos export in several parts (${importDatabase.
     await teardown?.();
   });
 
-  /** One import of these zips, as the run after an upload does it. */
-  async function importZips(zips: TakeoutZips): Promise<string> {
+  /**
+   * One import of these zips, as the run after an upload does it. With `cutOff`
+   * the push fails at first, and is tried again.
+   */
+  async function importZips(zips: TakeoutZips, { cutOff = false } = {}): Promise<string> {
     const runId = await harness.startRun();
     const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'takeout-parts-'));
     const context: StageRunContext = {
@@ -218,7 +221,7 @@ describeWithDatabase(`a Google Photos export in several parts (${importDatabase.
       new GraphDeltaWriter(harness.dataSource, logger()),
     );
     const unused = {} as never;
-    const push = await new PushStage(
+    const pushStage = new PushStage(
       harness.dataSource,
       unused,
       contents,
@@ -234,9 +237,13 @@ describeWithDatabase(`a Google Photos export in several parts (${importDatabase.
       graph,
       { send: async () => [] } as never,
       logger(),
-    ).run(context);
+    );
 
-    expect(push.detail).toMatchObject({ failed: 0 });
+    if (cutOff) {
+      await expect(pushStage.run(context)).rejects.toThrow('cut off');
+    }
+
+    expect((await pushStage.run(context)).detail).toMatchObject({ failed: 0 });
 
     return runId;
   }
@@ -350,6 +357,30 @@ describeWithDatabase(`a Google Photos export in several parts (${importDatabase.
 
     expect(await inMemory()).toEqual(after);
     expect(await lastChange()).toEqual(changed);
+  });
+
+  it.each([
+    ['', true],
+    [', also of photos from before arrivals were recorded', false],
+  ])('makes no copies when an import of all parts is cut off and goes on%s', async (_what, recorded) => {
+    await importZips(WHOLE);
+
+    const whole = await inMemory();
+
+    await forgetEverything();
+    await importOneByOne(PARTS);
+
+    if (!recorded) {
+      await memory.query(`DELETE FROM ci.record_sources WHERE user_id = $1::uuid`, [harness.userId]);
+    }
+
+    // The database is full when the first photo was found and is to be completed.
+    jest
+      .spyOn(events, 'update')
+      .mockRejectedValueOnce(Object.assign(new Error('cut off'), { code: '53100' }));
+    await importZips(PARTS, { cutOff: true });
+
+    expect((await inMemory()).map((photo) => ({ ...photo, linked: [] }))).toEqual(whole);
   });
 
   it('leaves what a person changed on such a photo as it is', async () => {

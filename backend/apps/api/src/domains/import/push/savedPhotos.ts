@@ -79,11 +79,14 @@ export async function recognizeSavedPhotos(
       WHERE c.user_id = $1::uuid AND c.source_system = $2 AND c.source_id = ANY($3::text[])
         AND e.source_system = $4
         -- What this import saved itself is not looked at: two photos of one
-        -- export with the same bytes are saved as they always were.
+        -- export with the same bytes are saved as they always were. An older
+        -- event can also have arrived with it, when it was cut off and goes on.
         AND NOT EXISTS (
               SELECT 1 FROM ci.record_sources arrival
+                JOIN ci_import.import_runs run ON run.id = arrival.import_run_id
                WHERE arrival.user_id = e.user_id AND arrival.record_table = 'events'
-                 AND arrival.record_id = e.event_id AND arrival.import_run_id = $5::uuid)
+                 AND arrival.record_id = e.event_id AND arrival.import_run_id = $5::uuid
+                 AND e.created_at >= run.created_at)
       ORDER BY e.is_deleted, e.created_at, e.event_id`,
     [run.userId, photos[0].file.system, photos.map(({ file }) => file.id), GOOGLE_PHOTOS, run.runId],
   );
