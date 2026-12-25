@@ -5,6 +5,7 @@ import { Badge, Button } from '@ci/shadcn';
 import { DropZone } from '../DropZone';
 import { groupImportFiles, splitLooseFiles } from '../groupImportFiles';
 import { formatBytes } from '../InboxPanel';
+import { leftOutMessage } from '../leftOutMessage';
 import { SourceGuide } from '../SourceGuide';
 import { useImportApi, type InboxScan } from '../useImportApi';
 import { zipFilesStore } from '../zipStore';
@@ -230,6 +231,7 @@ export function ExportStep({
     // IMMEDIATELY, so extraction of part 1 overlaps the upload of part 2 —
     // and a unit that fails costs only itself; the rest keep going.
     const runIds: string[] = [];
+    const unreadable: string[] = [];
 
     for (const [index, unit] of units.entries()) {
       let file = unit.file;
@@ -238,15 +240,24 @@ export function ExportStep({
         patchUpload(index, { status: 'packing', phase: `packing 0 of ${unit.pack.length} files` });
 
         try {
-          file = await zipFilesStore(unit.pack, (done, total) => {
-            patchUpload(index, { phase: `packing ${done} of ${total} files` });
-          });
+          file = await zipFilesStore(
+            unit.pack,
+            (done, total) => {
+              patchUpload(index, { phase: `packing ${done} of ${total} files` });
+            },
+            { onUnreadable: (path) => unreadable.push(path) },
+          );
 
           if (unit.loose) {
             file = new File([file], unit.name, { type: 'application/zip' });
           }
 
           patchUpload(index, { sizeBytes: file.size, file, phase: undefined });
+
+          // Said here and not after the last upload, which can be hours away.
+          if (unreadable.length > 0) {
+            setError(leftOutMessage(unreadable));
+          }
         } catch (err: unknown) {
           patchUpload(index, {
             status: 'failed',

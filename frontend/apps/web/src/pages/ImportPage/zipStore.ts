@@ -98,6 +98,8 @@ const VERSION_CLASSIC = 20;
 const VERSION_ZIP64 = 45;
 
 interface PackOptions {
+  /** Told the path of each file that could not be read, and so is not in the zip. */
+  onUnreadable?: (path: string) => void;
   /**
    * TEST-ONLY override of the 4GB boundary at which entries switch to Zip64
    * records. A test cannot allocate a 4GB fixture, but the Zip64 encoding
@@ -135,6 +137,11 @@ interface PackOptions {
  * something actually overflows, so a small folder still produces the plainest
  * possible zip (the server's adm-zip fast path reads those; oversized
  * archives take its system-unzip path, which speaks Zip64).
+ *
+ * ## A file that cannot be read
+ *
+ * It is left out and named to `onUnreadable`, so that one locked file does not
+ * cost the rest of its folder. Rejects only when no file could be read.
  */
 export async function zipFilesStore(
   files: readonly File[],
@@ -151,12 +158,25 @@ export async function zipFilesStore(
   const centrals: Uint8Array[] = [];
   let offset = 0;
   let anyZip64 = false;
+  let failure: unknown;
 
   for (let i = 0; i < files.length; i += 1) {
     const file = files[i];
     const name = relativePathOf(file);
     const nameBytes = new TextEncoder().encode(name);
-    const crc = await crc32OfBlob(file);
+    let crc: number;
+
+    try {
+      crc = await crc32OfBlob(file);
+    } catch (error) {
+      // The browser hands over a file this person may not open like any other,
+      // and fails only at this first read.
+      failure ??= error;
+      options?.onUnreadable?.(name);
+
+      continue;
+    }
+
     const size = file.size;
 
     const entryZip64 = size >= zip64At || offset >= zip64At;
@@ -241,6 +261,10 @@ export async function zipFilesStore(
     onProgress?.(i + 1, files.length);
   }
 
+  if (centrals.length === 0) {
+    throw new Error('None of its files could be read', { cause: failure });
+  }
+
   const centralOffset = offset;
   const centralSize = centrals.reduce((sum, part) => sum + part.length, 0);
 
@@ -249,7 +273,7 @@ export async function zipFilesStore(
   }
 
   const needsZip64Eocd =
-    anyZip64 || files.length > ZIP16_COUNT_LIMIT || centralOffset >= zip64At || centralSize >= zip64At;
+    anyZip64 || centrals.length > ZIP16_COUNT_LIMIT || centralOffset >= zip64At || centralSize >= zip64At;
 
   if (needsZip64Eocd) {
     // Zip64 EOCD record + locator, immediately before the classic EOCD.
@@ -260,8 +284,8 @@ export async function zipFilesStore(
     eocd64View.setBigUint64(4, BigInt(44), true); // size of remainder
     eocd64View.setUint16(12, VERSION_ZIP64, true);
     eocd64View.setUint16(14, VERSION_ZIP64, true);
-    eocd64View.setBigUint64(24, BigInt(files.length), true);
-    eocd64View.setBigUint64(32, BigInt(files.length), true);
+    eocd64View.setBigUint64(24, BigInt(centrals.length), true);
+    eocd64View.setBigUint64(32, BigInt(centrals.length), true);
     eocd64View.setBigUint64(40, BigInt(centralSize), true);
     eocd64View.setBigUint64(48, BigInt(centralOffset), true);
 
@@ -277,7 +301,7 @@ export async function zipFilesStore(
 
   const eocd = new Uint8Array(22);
   const eocdView = new DataView(eocd.buffer);
-  const countField = Math.min(files.length, ZIP16_COUNT_LIMIT);
+  const countField = Math.min(centrals.length, ZIP16_COUNT_LIMIT);
 
   eocdView.setUint32(0, 0x06054b50, true);
   eocdView.setUint16(8, countField, true);

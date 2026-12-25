@@ -285,6 +285,28 @@ describe('ExportStep', () => {
     expect(screen.getByText('chatgpt-export.zip')).toBeInTheDocument();
   });
 
+  it('uploads a folder without the file it could not read, and says which one is missing', async () => {
+    vi.mocked(zipFilesStore).mockImplementationOnce(async (_files, _onProgress, options) => {
+      options?.onUnreadable?.('chatgpt-export/locked.db');
+
+      return new File(['zip'], 'chatgpt-export.zip');
+    });
+
+    renderStep();
+
+    fireEvent.click(screen.getByText('drop folder'));
+
+    expect(
+      await screen.findByText(
+        'Could not read chatgpt-export/locked.db, so it was left out. ' +
+          'Check that you can open it, then add it with Choose files or Choose folder.',
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(startRun).toHaveBeenCalledTimes(1));
+    expect(uploadFile.mock.calls[0][0].name).toBe('chatgpt-export.zip');
+    expect(await screen.findByText('File uploaded')).toBeInTheDocument();
+  });
+
   it('packs loose files that are not archives into ONE zip and starts one run, archives still one each', async () => {
     const { onRunsStarted } = renderStep();
 
