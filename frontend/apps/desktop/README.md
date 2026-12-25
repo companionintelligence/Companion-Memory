@@ -284,12 +284,13 @@ that points at it.
 ## Connecting Google, Microsoft and other services
 
 Signing in with CI-Portal does not connect these. Their shared sign-in needs the
-device credentials a Hub hands its apps (`HUB_DEVICE_ID`, `HUB_API_KEY`), and
-this app has none. Google, Microsoft, Meta, Spotify, GitHub, Slack, Reddit and
-Dropbox therefore connect only through a developer app that the person creates
-with that service. First-run setup and Sources > Services mark them "Needs your
-own developer app". Choosing one shows the steps, and its details are saved in
-Settings > OAuth credentials. Importing files needs no such app.
+CI Portal credentials that a paired Hub gives Memory (`HUB_DEVICE_ID`,
+`HUB_API_KEY`), and this app has none. Google, Microsoft, Meta, Spotify, GitHub,
+Slack, Reddit and Dropbox therefore connect only through a developer app that
+the person creates with that service. First-run setup and Sources > Services
+mark them "Needs your own developer app". Choosing one shows the steps, and its
+details are saved in Settings > OAuth credentials. Importing files needs no such
+app.
 
 ## A note on the `!override` compose tag
 

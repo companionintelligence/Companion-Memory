@@ -155,8 +155,8 @@ A service card also says when it needs something first. **Needs your own
 developer app** marks an OAuth service this server has no shared sign-in for:
 the person creates an app with that service and saves its details in Settings →
 OAuth credentials. Where Memory has no CI Portal credentials, as in Memory
-Desktop, that is every OAuth service. Where a Hub installed it, that is Spotify
-only.
+Desktop or on a Hub that is not paired with CI Portal, that is every OAuth
+service. On a paired Hub, that is Spotify only.
 
 One rule, `needsOwnApp` in `ServiceIntegrationsSection`, marks the cards on the
 Services page and in setup. Setup also takes its words from the same answer. It
