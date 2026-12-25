@@ -2,11 +2,16 @@ import { type RefObject, type UIEvent, useCallback, useEffect, useRef } from 're
 
 interface Opts {
   threshold?: number;
+  /** While this is set, following the reply stops where it would push this element out of the view at the top. */
+  keepInView?: RefObject<HTMLElement | null>;
 }
+
+/** What is left free above that element, in px. */
+const KEEP_IN_VIEW_GAP = 8;
 
 export function useConditionalAutoscroll<T extends HTMLElement>(
   ref: RefObject<T | null>,
-  { threshold = 50 }: Opts,
+  { threshold = 50, keepInView }: Opts,
 ) {
   const nearBottomRef = useRef(true);
   const isAutoRef = useRef(false);
@@ -50,7 +55,7 @@ export function useConditionalAutoscroll<T extends HTMLElement>(
       }
 
       isAutoRef.current = true;
-      targetTopRef.current = Math.max(0, el.scrollHeight - el.clientHeight);
+      targetTopRef.current = getTargetTop(el, keepInView?.current);
 
       requestAnimationFrame(() => {
         // The reader wheeled, touched or moved up after this was asked for. Scrolling now would pull them back down.
@@ -60,7 +65,7 @@ export function useConditionalAutoscroll<T extends HTMLElement>(
 
         // Measured again here, where the scroll starts: a forced scroll is asked for before the turn it is for has
         // rendered. `onScroll` knows the scroll is over only when it reaches this target.
-        const top = Math.max(0, el.scrollHeight - el.clientHeight);
+        const top = getTargetTop(el, keepInView?.current);
 
         targetTopRef.current = top;
 
@@ -75,8 +80,17 @@ export function useConditionalAutoscroll<T extends HTMLElement>(
         el.scrollTo({ top, behavior: 'smooth' });
       });
     },
-    [ref],
+    [ref, keepInView],
   );
+
+  /** Straight to the end, for a conversation that has just been opened. Not past the element to keep in view either. */
+  const jumpToEnd = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = ref.current;
+
+      el?.scrollTo({ top: getTargetTop(el, keepInView?.current), behavior: 'instant' });
+    });
+  }, [ref, keepInView]);
 
   useEffect(() => {
     const el = ref.current;
@@ -99,9 +113,26 @@ export function useConditionalAutoscroll<T extends HTMLElement>(
   return {
     onScroll,
     maybeAutoScroll,
+    jumpToEnd,
   };
 }
 
 function getDistanceToBottom(el: HTMLElement) {
   return el.scrollHeight - (el.scrollTop + el.clientHeight);
+}
+
+function getTargetTop(el: HTMLElement, kept: HTMLElement | null | undefined) {
+  const bottom = Math.max(0, el.scrollHeight - el.clientHeight);
+
+  if (!kept) {
+    return bottom;
+  }
+
+  const keptTop = Math.max(
+    0,
+    kept.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - KEEP_IN_VIEW_GAP,
+  );
+
+  // A reader who has scrolled on past it has seen it. From there the reply is followed as usual.
+  return el.scrollTop > keptTop + 1 ? bottom : Math.min(bottom, keptTop);
 }
