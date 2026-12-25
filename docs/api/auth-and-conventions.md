@@ -250,7 +250,7 @@ CI-Server uses **per-controller guards**, not a global auth guard.
 |---|---|
 | `GET /health` | liveness probe |
 | `GET /_internal/features/global` | gates the SPA before login — answers with the `PUBLIC_FEATURES` allowlist only, not the full flag map |
-| `GET /config/telemetry` | the SPA needs the Sentry DSN before it has a session. *(Its sibling `GET /config/maps` **is** guarded.)* |
+| `GET /config/telemetry` | the SPA needs the Sentry DSN before it has a session |
 | `authenticate/*`, `/signup` | login/refresh/logout + CSRF issue — `CsrfGuard` where it applies, but no auth guard |
 | `authenticate/oidc/*` | the whole OIDC entry point, including `POST native/exchange` (the one-time code *is* the proof) and `GET`/`POST confirm-account` |
 | `GET /portal-registration/callback` | the single-use state is the proof: it names the user and address it was issued for, and the browser it arrives in may not be signed in |

@@ -482,10 +482,7 @@ const CLUSTER_CELL_PX = 80;
 // in, instead of popping into existence at the edge.
 const VIEWPORT_PAD = 0.25;
 
-/**
- * Most recent pins the route line will connect. See `useMapView.routeLocations`
- * — every consecutive pair costs one Google Directions request.
- */
+/** Most recent pins the route line will connect. See `useMapView.routeLocations`. */
 const MAX_ROUTE_POINTS = 50;
 /** Regional context around the latest located event, rather than the whole memory globe. */
 const MOBILE_RECENT_MAP_ZOOM = 10;
@@ -1543,14 +1540,12 @@ function useMapView(readOnly: boolean, sharedAreas: readonly Bbox[] | null = nul
   const pins = source.pins;
 
   // Route polyline input: the most recent pins' own coordinates, in visit-time
-  // order (`pins` is already time-sorted ascending). Driving routes from these
+  // order (`pins` is already time-sorted ascending). Drawing the route from these
   // points — rather than the markers Leaflet has on the map — keeps cluster
   // centroids out of the path and orders segments by time instead of latitude.
   //
-  // Hard-capped, and that cap is load-bearing: RouteLayer issues ONE billed
-  // Google Directions request per consecutive pair. The old 30-per-page feed
-  // kept that implicitly small; handing it a full ten-thousand-pin set would
-  // fire ten thousand sequential requests on every map load.
+  // Capped to the most recent stretch: a line through a full ten-thousand-pin
+  // set would cover the map it is meant to explain.
   const routeLocations = useMemo<LatLngExpression[]>(() => routePoints(pins, MAX_ROUTE_POINTS), [pins]);
 
   return {
