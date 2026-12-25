@@ -61,6 +61,15 @@ export const PARSER_REQUEST_TIMEOUT_MS = 5 * 60_000;
  */
 const DOCUMENT_REFUSED_STATUSES = new Set([413, 415, 422, 504]);
 
+/**
+ * The bytes as a Blob part. A Blob takes only bytes over a plain ArrayBuffer.
+ * Bytes from a file read or a Buffer already are, so they pass through
+ * uncopied. Bytes over a SharedArrayBuffer are copied.
+ */
+function blobBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  return bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes);
+}
+
 @Injectable()
 export class MarkItDownExtractor implements DocumentExtractor {
   readonly key = 'markitdown';
@@ -82,7 +91,7 @@ export class MarkItDownExtractor implements DocumentExtractor {
 
     const form = new FormData();
 
-    form.append('file', new Blob([input.fileBytes], { type: mimeType }), input.filename);
+    form.append('file', new Blob([blobBytes(input.fileBytes)], { type: mimeType }), input.filename);
     form.append('mime_type', mimeType);
 
     const response = await fetch(url, {

@@ -127,7 +127,7 @@ function buildZipChunks(entries: FixtureEntry[]): ZipChunks {
     central.writeUInt16LE(method, 10);
     central.writeUInt32LE(crc, 16);
 
-    let extra = Buffer.alloc(0);
+    let extra: Buffer = Buffer.alloc(0);
     if (entry.zip64) {
       // Real values ride in the extra field, in this fixed order — the exact
       // order `parseCentralDirectory` reads them back in.
