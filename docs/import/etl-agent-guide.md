@@ -118,6 +118,7 @@ way round.
 | Stage runners | `.../import/stages/{UnpackStage,ParseStage,MediaStage,PushStage}.ts` |
 | Archive extraction, zip-slip and cap enforcement | `.../import/archive/{extract,unpack,repairEntryNames,systemExtract}.ts` |
 | Recognition + the 71 parsers | `.../import/datasources/` (`registry.ts`, `index.ts`, one file per source) |
+| The parts of one Google Takeout export: which files they are, and putting them back into one tree | `.../import/archive/takeoutParts.ts` |
 | Staging writer, within-run dedupe, drop **and keep** ledgers | `.../import/staging/{StagedWriter,identity,contentDigest}.ts` |
 | Staging writer, within-run dedupe, drop ledger | `.../import/staging/{StagedWriter,identity,contentDigest}.ts` |
 | **Per-stage telemetry**: the closed drop vocabulary, the `consumed = produced + dropped` summary, the failure context | `.../import/telemetry/{dropReasons,stageSummary,stageError}.ts` |
@@ -141,7 +142,7 @@ way round.
 
 | Stage | Weight | Does | Loses, if anything, at |
 |---|---|---|---|
-| `unpack` | 20 | Acquires the source **by rename**, expands through the guarded extractor (zip-slip, entry/byte caps), recursively expands nested archives, flattens the `Takeout/` wrapper, strips symlinks | `detail.rejected[]`, `detail.extractionLoss`, `detail.symlinksRemoved` |
+| `unpack` | 20 | Acquires the source **by rename**, expands through the guarded extractor (zip-slip, entry/byte caps), recursively expands nested archives, flattens the `Takeout/` wrapper, puts the parts of one Takeout export back into one tree, strips symlinks | `detail.rejected[]`, `detail.extractionLoss`, `detail.symlinksRemoved` |
 | `parse` | 35 | Recognises data sources under the tree, then runs one parser per match into `StagedWriter` | `detail.failures[]` (a parser that threw), `detail.sources[N].drops` (records a parser deliberately discarded), `detail.sources[N].itemsDeduped`. Its opposite, `detail.sources[N].keeps`, counts records a gate would have discarded and the parser rescued — deliberately NOT folded into `drops` |
 | `media` | 30 | Uploads every staged row's bytes to the object store and stamps `metadata.FileId` | `detail.failed`; a row whose bytes could not be read gets `metadata.FileMediaError` and is skipped by the resume query |
 | `push` | 15 | Fans each staged row through `destinationsFor` into the in-process `ci.*` services | `staged_items.push_status='failed'` + `.push_error`; `detail.entities.unresolved` |
@@ -1346,6 +1347,26 @@ and keeps the dominant-source behaviour. Folders are only ever created, never
 removed, so an appliance that has been through several releases may show a
 superset of the 54.
 
+**The parts of one Takeout export are one run.** Google splits a larger export into
+several zips (`takeout-20260406T202814Z-9-001.zip`,
+`takeout-20260406T202814Z-11-001.zip`), and it can put a photo in one of them and
+the `.json` with its date, place, title and people in another. A run for every zip
+leaves those photos without details. So parts that are started together become one
+unit: the inbox moves them into one folder first, the import page and `ci import`
+put them into one upload (`paths` and `dropId` on `POST /import/uploads`), and
+`unpack` merges them into one tree (`archive/takeoutParts.ts`). Parts belong
+together when the time in their names is the same to the second, so two exports
+are never mixed. Such a run needs room for the whole export and one zip: a zip is
+deleted once it is unpacked, and the working copy of a photo once it is stored.
+
+A photo that still came without its `.json` counts as `kept_without_sidecar` in
+`detail.sources[N].keeps`, and the runs API returns the sum as
+`photosWithoutDetails`, which the import page shows. When a later run has the
+`.json`, `push` finds the photo by its file and completes the event an earlier run
+saved, instead of writing a second one (`push/savedPhotos.ts`).
+`__tests__/takeoutParts.integration.spec.ts` runs all of this on a made-up export
+in three parts.
+
 **And it consumes.** `UnpackStage` acquires by **rename** (`sources/localAcquire.ts`;
 an EXDEV copy falls back to copy-then-delete, and both routes are crash-recoverable
 through a deterministic temp name). The unit leaves the inbox when the run starts;
@@ -1389,7 +1410,7 @@ yarn workspace @ci/cli dev <command>          # or `ci <command>` once installed
 |---|---|
 | `datasources [--catalog]` | The 71 registered importers, or the authored services list |
 | `recognize <path>` | Asks every parser what it makes of a path, importing nothing. Confined to `CI_IMPORT_ROOTS` + the caller's inbox subtree |
-| `import <path…> [--stages] [--wait]` | Uploads archives and runs `unpack → parse → media → push` |
+| `import <path…> [--stages] [--wait]` | Uploads archives and runs `unpack → parse → media → push`. One run per archive; the parts of one Takeout export share one |
 | `inbox [--start] [--only] [--skip] [--units]` | Scans the caller's inbox subtree; `--start` imports it, smallest unit first. `~3.0GB` / `49788+` mark a size the walk stopped measuring, and a unit listed with **no parsers** ran out of recognition budget — it will not match `--only` |
 | `runs [runId] [--wait]` | Runs and their stage bars |
 | `push [--run <id>] [--dry-run]` | Appends a `push` stage to every run whose rows are staged and uncommitted |

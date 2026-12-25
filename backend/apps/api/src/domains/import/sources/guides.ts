@@ -278,6 +278,7 @@ export const WIZARD_SOURCES: WizardSource[] = [
       'Optionally pick specific albums; default exports everything.',
       'Export once → email link → .zip → 50 GB.',
       "Create the export. You'll get an email in 1–48 hours.",
+      'A larger export comes as several zips. Download them all, and upload them together.',
       UPLOAD_STEP,
     ],
     expectedFormat:
@@ -289,6 +290,7 @@ export const WIZARD_SOURCES: WizardSource[] = [
     ],
     caveats: [
       'The `.json` sidecars hold most of the metadata — keep them next to the media, do not unzip selectively.',
+      'Google can put a photo in one zip and its date, place, title and people in another. If a zip is missing, some photos come in without them. Import all the zips together later, and Memory adds what was missing.',
     ],
     inboxPath: 'google-takeout/Google Photos',
     importer: 'google_photos',
