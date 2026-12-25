@@ -78,6 +78,11 @@ export interface RunSummary {
   skippedRecords?: number | null;
   fileIssues?: number | null;
   /**
+   * Google photos and videos whose .json, with their place, title and people,
+   * was not in the import. Null when there are none.
+   */
+  photosWithoutDetails?: number | null;
+  /**
    * A stage of this run is `running` but has stopped heartbeating — see
    * {@link StageSummary.stalled}. The run's own `status` is a cache written on
    * transitions, so without this it goes on reading `running` for as long as
@@ -344,6 +349,7 @@ export class ImportRunsController {
       records: run.records,
       skippedRecords: run.skippedRecords,
       fileIssues: run.fileIssues,
+      photosWithoutDetails: run.photosWithoutDetails,
       stalled: run.stalled,
     }));
   }

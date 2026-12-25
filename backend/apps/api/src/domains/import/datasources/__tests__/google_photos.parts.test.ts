@@ -1,0 +1,149 @@
+/* A Google Photos export that Takeout split into several zips (support/splitTakeout.ts). */
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { unpackArchives } from '../../archive/unpack';
+import { allDataSources } from '../registry';
+import type { DirEntry } from '../registry';
+import type { ImportParams } from '../timeline';
+import '../google_photos';
+
+import type { EmittedGraph } from './support/emitted';
+import {
+  details,
+  LONG,
+  PARTS,
+  picture,
+  type TakeoutZips,
+  WHOLE,
+  writeZips,
+  YEAR,
+} from './support/splitTakeout';
+
+const PHOTOS = 7;
+
+describe('google_photos, an export in several parts', () => {
+  const dirs: string[] = [];
+
+  /** What one run makes of these zips, given in this order: unpack them, then import what that gives. */
+  async function run(zips: TakeoutZips) {
+    const dir = await fs.promises.mkdtemp(path.join(tmpdir(), 'gp-parts-'));
+    dirs.push(dir);
+    await writeZips(dir, zips);
+    await unpackArchives(dir, undefined, { deleteArchives: true });
+
+    const emitted: EmittedGraph[] = [];
+    const kept: string[] = [];
+    const root = path.join(dir, 'Google Photos');
+    await allDataSources().find((d) => d.name === 'google_photos')!.newFileImporter!().fileImport(
+      {},
+      { filename: root, fullPath: root } as DirEntry,
+      {
+        pipeline: { push: (g: EmittedGraph) => emitted.push(g), keep: (reason: string) => kept.push(reason) },
+        timeframe: {},
+        log: () => {},
+      } as unknown as ImportParams,
+    );
+
+    const photos = emitted.map(({ item, edges }) => ({
+      file: `${path.basename(path.dirname(item.intermediateLocation!))}/${path.basename(item.intermediateLocation!)}`,
+      title: item.metadata.Title,
+      time: item.metadata['Timestamp Source'] == null ? item.timestamp!.toISOString() : null,
+      place: item.location,
+      people: edges!.flatMap(({ to }) => to.entity?.name ?? []),
+      edited: edges!.filter(({ relation }) => relation === 'edit').length,
+    }));
+
+    return { photos: photos.sort((a, b) => (a.file < b.file ? -1 : 1)), kept };
+  }
+
+  afterEach(async () => {
+    for (const dir of dirs.splice(0)) {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('imports the parts as if Takeout had made one file, in any order', async () => {
+    const whole = await run(WHOLE);
+
+    expect(whole.photos).toHaveLength(PHOTOS);
+    expect(whole.kept).toEqual([]);
+
+    for (const { file, title, time, place } of whole.photos) {
+      expect({ file, title, time, place }).toEqual({
+        file,
+        title: expect.any(String),
+        time: expect.any(String),
+        place: { latitude: 41.9, longitude: 12.5 },
+      });
+    }
+
+    expect(whole.photos.map(({ file, title }) => [file, title])).toEqual([
+      ['Photos from 2023/IMG_0002.jpg', 'second photo'],
+      ['Photos from 2023/PXL_20230809_203449253.jpg', 'pixel'],
+      ['Photos from 2023/Screenshot_20231027_123303_Facebook(1).jpg', 'second screenshot'],
+      ['Photos from 2023/Screenshot_20231027_123303_Facebook.jpg', 'first screenshot'],
+      ['Photos from 2023/VID_0001.mp4', 'video'],
+      [`Photos from 2023/${LONG}P.jpg`, 'long name'],
+      ['Trip to Rome/IMG_0001.jpg', 'album photo'],
+    ]);
+
+    expect(await run(PARTS)).toEqual(whole);
+    expect(await run(Object.fromEntries(Object.entries(PARTS).reverse()))).toEqual(whole);
+  });
+
+  it('counts the photos that come without their details when a part is missing', async () => {
+    const { 'takeout-20260406T202814Z-11-001.zip': _missing, ...others } = PARTS;
+    const { photos, kept } = await run(others);
+
+    // The Pixel photo has its .json in the missing part. The other two have theirs.
+    expect(photos.map(({ file, title }) => [file, title])).toEqual([
+      ['Photos from 2023/IMG_0002.jpg', 'second photo'],
+      ['Photos from 2023/PXL_20230809_203449253.jpg', undefined],
+      ['Trip to Rome/IMG_0001.jpg', 'album photo'],
+    ]);
+    expect(kept).toEqual(['kept_without_sidecar']);
+  });
+
+  it('does not give a photo the details of the (1) beside it', async () => {
+    const { 'takeout-20260406T202814Z-11-002.zip': _missing, ...others } = PARTS;
+    const { photos, kept } = await run(others);
+
+    expect(photos.map(({ file, title }) => [file, title])).toEqual([
+      ['Photos from 2023/PXL_20230809_203449253.jpg', 'pixel'],
+      ['Photos from 2023/Screenshot_20231027_123303_Facebook(1).jpg', 'second screenshot'],
+      ['Photos from 2023/Screenshot_20231027_123303_Facebook.jpg', undefined],
+      ['Photos from 2023/VID_0001.mp4', 'video'],
+      [`Photos from 2023/${LONG}P.jpg`, undefined],
+    ]);
+    expect(kept).toHaveLength(2);
+  });
+
+  it('takes no details that could be those of another photo with the same long start', async () => {
+    const { photos, kept } = await run({
+      'takeout-20260406T202814Z-001.zip': {
+        [`${YEAR}/${LONG}P.jpg`]: picture('one'),
+        [`${YEAR}/${LONG}Q.jpg`]: picture('other'),
+        [`${YEAR}/${LONG}.json`]: details('one of the two'),
+      },
+    });
+
+    expect(photos.map(({ title }) => title)).toEqual([undefined, undefined]);
+    expect(kept).toHaveLength(2);
+  });
+
+  it('does not count what Takeout never gives a sidecar: a motion clip and an edited copy', async () => {
+    const { photos, kept } = await run({
+      'takeout-20260406T202814Z-001.zip': {
+        [`${YEAR}/IMG_0003.HEIC`]: picture('still'),
+        [`${YEAR}/IMG_0003.HEIC.supplemental-metadata.json`]: details('still'),
+        [`${YEAR}/IMG_0003.MP4`]: Buffer.from('clip'),
+        [`${YEAR}/IMG_0003-bearbeitet.HEIC`]: picture('edited in German'),
+      },
+    });
+
+    expect(photos).toHaveLength(3);
+    expect(kept).toEqual([]);
+  });
+});

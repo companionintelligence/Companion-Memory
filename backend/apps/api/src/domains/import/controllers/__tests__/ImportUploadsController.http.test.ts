@@ -29,14 +29,19 @@ describe('POST /import/uploads (multipart)', () => {
   let initUploadsDir: string;
   let configuredUploadsDir: string;
 
-  const sources = {
-    registerUpload: jest.fn(async (_ctx: unknown, input: { dropId: string; originalFilename: string }) => ({
+  const registerUpload = jest.fn(
+    async (_ctx: unknown, input: { dropId: string; originalFilename: string }) => ({
       dropId: input.dropId,
       originalFilename: input.originalFilename,
       sizeBytes: null,
       status: 'staged',
       expiresAt: null,
-    })),
+    }),
+  );
+  const sources = {
+    registerUpload,
+    findByDropId: jest.fn(async () => ({ ...registerUpload.mock.calls[0][1], status: 'staged' })),
+    extendUpload: jest.fn(async (_ctx: unknown, dropId: string) => ({ dropId, status: 'staged' })),
   };
 
   beforeAll(async () => {
@@ -94,5 +99,26 @@ describe('POST /import/uploads (multipart)', () => {
     const sourcePath = sources.registerUpload.mock.calls[0][1] as unknown as { sourcePath: string };
     expect(path.basename(sourcePath.sourcePath)).toBe(name);
     expect(fs.readFileSync(sourcePath.sourcePath, 'utf8')).toBe('03/08/2026, 09:14 - José: hola');
+  });
+
+  it('takes the parts of one export in two requests, as one folder', async () => {
+    const folder = 'takeout-20260406T202814Z';
+    const send = (name: string, dropId?: string) => {
+      const post = request(app.getHttpServer()).post('/import/uploads').field('paths', `${folder}/${name}`);
+
+      return (dropId == null ? post : post.field('dropId', dropId))
+        .attach('files', Buffer.from(name), { filename: name, contentType: 'application/zip' })
+        .expect(201);
+    };
+
+    const first = await send(`${folder}-9-001.zip`);
+    const second = await send(`${folder}-11-001.zip`, first.body[0].dropId);
+
+    expect(second.body[0].dropId).toBe(first.body[0].dropId);
+    expect(sources.registerUpload).toHaveBeenCalledTimes(1);
+    expect(fs.readdirSync(path.join(uploadsDir, first.body[0].dropId, folder)).sort()).toEqual([
+      `${folder}-11-001.zip`,
+      `${folder}-9-001.zip`,
+    ]);
   });
 });

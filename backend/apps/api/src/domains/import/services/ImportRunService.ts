@@ -15,6 +15,7 @@ import {
   IMPORT_STAGE_QUEUE_BY_KIND,
   IMPORT_STAGE_STALLED_SECONDS,
   IMPORT_STAGE_WEIGHTS,
+  KEPT_WITHOUT_SIDECAR,
   type ImportStageKindName,
 } from '../constants';
 import { ImportRunEntity, type ImportRun, type ImportRunSource } from '../entities/ImportRunEntity';
@@ -131,6 +132,7 @@ interface ImportOutcomes {
   records: number;
   skippedRecords: number | null;
   fileIssues: number | null;
+  photosWithoutDetails: number | null;
 }
 
 /**
@@ -1333,7 +1335,12 @@ export class ImportRunService {
 
     return runs.map((run) => ({
       ...run,
-      ...(outcomes.get(run.id) ?? { records: 0, skippedRecords: null, fileIssues: null }),
+      ...(outcomes.get(run.id) ?? {
+        records: 0,
+        skippedRecords: null,
+        fileIssues: null,
+        photosWithoutDetails: null,
+      }),
       stalled: stalledRuns.has(run.id),
     }));
   }
@@ -1531,6 +1538,7 @@ export class ImportRunService {
         records: string | null;
         skipped: string | null;
         issues: string | null;
+        without_details: string | null;
       }>
     >(
       `SELECT run_id,
@@ -1539,9 +1547,11 @@ export class ImportRunService {
               SUM(COALESCE(
                 (detail #>> '{summary,dropped}')::bigint,
                 (detail->>'failed')::bigint + COALESCE((detail #>> '{attachments,declined}')::bigint, 0)
-              )) FILTER (WHERE kind = 'media' AND status = 'completed') AS issues
+              )) FILTER (WHERE kind = 'media' AND status = 'completed') AS issues,
+              SUM((SELECT SUM((source #>> '{keeps,${KEPT_WITHOUT_SIDECAR}}')::bigint)
+                     FROM jsonb_array_elements(detail->'sources') source)) FILTER (WHERE kind = 'parse') AS without_details
          FROM ci_import.import_stages
-        WHERE run_id = ANY($1::uuid[]) AND kind IN ('push', 'media')
+        WHERE run_id = ANY($1::uuid[]) AND kind IN ('push', 'media', 'parse')
         GROUP BY run_id`,
       [[...runIds]],
     );
@@ -1553,6 +1563,7 @@ export class ImportRunService {
           records: Number(row.records ?? 0),
           skippedRecords: row.skipped == null ? null : Number(row.skipped),
           fileIssues: row.issues == null ? null : Number(row.issues),
+          photosWithoutDetails: row.without_details == null ? null : Number(row.without_details),
         },
       ]),
     );

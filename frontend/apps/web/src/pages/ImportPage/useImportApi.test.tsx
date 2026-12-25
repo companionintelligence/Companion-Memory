@@ -269,6 +269,21 @@ describe('useImportApi uploadFile', () => {
     expect(xhr.sentBody?.get('files')).toBe(file);
   });
 
+  it('names the folder and the upload a file belongs in', () => {
+    const api = useProbeApi();
+    const file = new File(['bytes'], 'takeout-20260406T202814Z-9-001.zip');
+
+    void api.uploadFile(file, undefined, { folder: 'takeout-20260406T202814Z' });
+    void api.uploadFile(file, undefined, { folder: 'takeout-20260406T202814Z', dropId: 'drop-1' });
+
+    const [first, next] = FakeXHR.instances.map(({ sentBody }) => sentBody);
+
+    expect(first?.get('paths')).toBe(`takeout-20260406T202814Z/${file.name}`);
+    expect(first?.has('dropId')).toBe(false);
+    expect(next?.get('dropId')).toBe('drop-1');
+    expect(next?.get('files')).toBe(file);
+  });
+
   it('rejects with a network-error message when the request errors out', async () => {
     const api = useProbeApi();
     const promise = api.uploadFile(new File(['x'], 'a.zip'));

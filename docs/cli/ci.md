@@ -244,6 +244,13 @@ Per-path isolation, like the inbox batch: one unreadable archive records its
 error and its siblings still start. The exit code is non-zero if any named path
 failed, because you named each one.
 
+The parts of one Google Takeout export (`takeout-20260406T202814Z-9-001.zip`,
+`takeout-20260406T202814Z-11-001.zip`) are the exception: they go into one upload
+and one run. Google can put a photo in one part and the date, place, title and
+people of that photo in another, so a part on its own is not complete. If one of
+them cannot be uploaded, the others wait on the appliance for up to a day. Name
+that part again, and they are imported together (`import.test.ts`).
+
 A directory is refused with a pointer to the inbox — an upload is one set of
 bytes and a directory has none. This mirrors what `import.import_path` already
 does.

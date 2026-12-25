@@ -38,12 +38,15 @@ import {
   existsNoFollow,
   stripListedSymlinks,
 } from './containment';
-import { systemExtract, systemExtractAvailable } from './systemExtract';
+import { systemExtract, systemExtractAvailable, type SystemExtractOptions } from './systemExtract';
+import { isTakeoutExport, mergeFolder, takeoutExportOf } from './takeoutParts';
 
 export interface UnpackResult {
   archive: string;
   files: number;
   method: 'adm-zip' | 'system-unzip';
+  /** Why some of its files are missing. Absent when all of them came out. */
+  incomplete?: string;
 }
 
 export interface UnpackOptions {
@@ -62,6 +65,8 @@ export interface UnpackOptions {
    * Called once per archive moved to `.rejected/` (see {@link RejectedArchive}),
    * so the caller can surface it: the unpack stage folds them into the run's
    * ledger. Purely a reporting hook — the unpack continues either way.
+   * Also called for a part of a Takeout export that did not come out whole,
+   * because nobody would notice what is missing among the files of the others.
    */
   onRejected?: (rejected: RejectedArchive) => void;
   /**
@@ -85,11 +90,14 @@ export interface UnpackProgress {
   current?: string;
 }
 
-/** An archive the readability preflight set aside, and why. */
+/** An archive that could not be read, or not all of it, and why. */
 export interface RejectedArchive {
   /** Where the archive was when it failed (its original staged path). */
   archive: string;
-  /** Where it was moved to — `<dir>/.rejected/<name>`, kept for inspection. */
+  /**
+   * Where it was moved to — `<dir>/.rejected/<name>`, kept for inspection. The
+   * original path when it was not moved.
+   */
   movedTo: string;
   /** Human-readable defect, from {@link diagnoseArchive}. */
   reason: string;
@@ -410,7 +418,8 @@ function systemUnzipAvailable(): boolean {
 async function runSystemUnzip(
   archive: string,
   destDir: string,
-): Promise<{ ok: boolean; files: number; detail: string }> {
+  options: SystemExtractOptions,
+): Promise<{ ok: boolean; partial?: boolean; files: number; detail: string }> {
   // Names BEFORE bytes: every entry is checked for containment against the
   // archive's own central directory, so the guarantee is this module's and not
   // whichever extractor `systemExtract` picks. Without `unzip` there is no
@@ -422,7 +431,7 @@ async function runSystemUnzip(
     assertEntryInside(destDir, name);
   }
 
-  const r = await systemExtract(archive, destDir);
+  const r = await systemExtract(archive, destDir, options);
   if (!r.ok) {
     return { ok: false, files: 0, detail: r.detail };
   }
@@ -436,7 +445,12 @@ async function runSystemUnzip(
     stripSymlinks(destDir);
   }
 
-  return { ok: true, files: names ? names.filter((n) => !n.endsWith('/')).length : 0, detail: r.detail };
+  return {
+    ok: true,
+    partial: r.partial,
+    files: names ? names.filter((n) => !n.endsWith('/')).length : 0,
+    detail: r.detail,
+  };
 }
 
 /**
@@ -482,7 +496,12 @@ async function extractViaAdmZip(full: string, destDir: string): Promise<UnpackRe
 // subprocess); anything large — or an adm-zip READ failure (ZIP64 / corruption
 // it can't read) — falls through to the streaming system `unzip`. A containment
 // failure (ArchiveEscapeError) is never retried.
-async function extractArchive(full: string, destDir: string, size: number): Promise<UnpackResult> {
+async function extractArchive(
+  full: string,
+  destDir: string,
+  size: number,
+  options: SystemExtractOptions = {},
+): Promise<UnpackResult> {
   const large = size >= LARGE_ZIP_BYTES;
   if (!large) {
     try {
@@ -504,12 +523,49 @@ async function extractArchive(full: string, destDir: string, size: number): Prom
     );
   }
 
-  const r = await runSystemUnzip(full, destDir);
+  const r = await runSystemUnzip(full, destDir, options);
   if (!r.ok) {
     throw new Error(`archive extraction failed (${r.detail})`);
   }
 
-  return { archive: full, files: r.files, method: 'system-unzip' };
+  return {
+    archive: full,
+    files: r.files,
+    method: 'system-unzip',
+    ...(r.partial ? { incomplete: r.detail } : {}),
+  };
+}
+
+/** What a person reads about a part of a Takeout export that did not come out whole. */
+const PART_NOT_WHOLE =
+  'not all of its files could be unpacked, so it may be damaged. ' +
+  'Download it again, then import all parts together.';
+
+/**
+ * Extract a Takeout part into a folder of its own, then merge that into
+ * `target`. Extracted straight into `target`, a file that two parts both have
+ * would be left out or overwritten, depending on the size of the part.
+ */
+async function extractTakeoutPart(full: string, target: string, size: number): Promise<UnpackResult> {
+  // The dot keeps the folder out of every scan while it is being filled.
+  const own = path.join(path.dirname(full), `.${path.basename(full)}.part`);
+
+  // An attempt that was cut off can have left one. The archive is still here,
+  // so everything in it comes again.
+  fs.rmSync(own, { recursive: true, force: true });
+  fs.mkdirSync(own);
+
+  // What it unpacks to counts as well, as it does for an upload of its own (see
+  // extract.ts): adm-zip holds a whole file in memory, and a mailbox packs well.
+  const bytes = Math.max(size, declaredBytesFor(full, size));
+
+  try {
+    return await extractArchive(full, own, bytes, { exclusiveDest: true });
+  } finally {
+    // After a failure too: what came out of an archive before the damage is imported.
+    await mergeFolder(own, target);
+    fs.rmSync(own, { recursive: true, force: true });
+  }
 }
 
 // Google Takeout wraps everything in a single `Takeout/` dir. Move its children
@@ -579,11 +635,44 @@ function flattenTakeoutWrapper(parent: string, log?: (msg: string) => void): voi
 }
 
 /**
+ * Where the Takeout parts among the zips of a folder go: all parts of an export
+ * into one tree, and each export into a folder of its own when there is more
+ * than one, so that two accounts or two days never mix. Puts `archives` in the
+ * order of their names, so the outcome is the same however they arrived.
+ * Leaves other zips, and a folder without Takeout parts, as they are.
+ */
+function takeoutTargets(dir: string, archives: Array<{ full: string }>): Map<string, string> {
+  const exportOf = new Map<string, string>();
+
+  for (const { full } of archives) {
+    const name = takeoutExportOf(path.basename(full));
+
+    if (name != null) {
+      exportOf.set(full, name);
+    }
+  }
+
+  if (exportOf.size === 0) {
+    return exportOf;
+  }
+
+  archives.sort((a, b) => (a.full < b.full ? -1 : 1));
+
+  // The folders count too. An attempt that was cut off made them, and the zips
+  // it had finished with are gone.
+  const names = new Set([...exportOf.values(), ...fs.readdirSync(dir).filter(isTakeoutExport)]);
+
+  return new Map([...exportOf].map(([full, name]) => [full, names.size > 1 ? path.join(dir, name) : dir]));
+}
+
+/**
  * Recursively unpack every `*.zip` under `dir`. Each archive expands into the
  * folder that contains it, without overwriting existing files; large/ZIP64
  * archives stream via the system `unzip`. After a directory's archives are
  * expanded, a Google `Takeout/` wrapper (if any) is flattened up. An archive
  * already unpacked (its `<name>.zip.unpacked` marker exists) is skipped.
+ * Several parts of a Google Takeout are put together (see {@link takeoutTargets}),
+ * and then the zips that were in them are unpacked.
  *
  * Two preflights run before anything extracts:
  *   - readability — every pending archive is checked for a zip signature and an
@@ -595,14 +684,15 @@ function flattenTakeoutWrapper(parent: string, log?: (msg: string) => void): voi
  *   - disk — the pending archives' declared uncompressed totals are checked
  *     against the free space on `dir`'s filesystem (central-directory reads
  *     only — cheap even for a 136-zip Takeout). With `deleteArchives`, the
- *     archives' own bytes count as reclaimable. Short → InsufficientDiskError
- *     BEFORE the disk fills with half an export. This one still throws: unlike
- *     a bad archive, there is nothing to set aside and retrying without freeing
- *     space cannot help.
+ *     archives' own bytes count as reclaimable, except those of the largest
+ *     Takeout part. Short → InsufficientDiskError BEFORE the disk fills with
+ *     half an export. This one still throws: unlike a bad archive, there is
+ *     nothing to set aside and retrying without freeing space cannot help.
  *
  * A per-archive failure that survives both preflights (a damaged entry found
  * mid-extraction) is still logged and skipped: that archive keeps its bytes and
- * gets no `.unpacked` marker, so a retry picks it up.
+ * gets no `.unpacked` marker, so a retry picks it up. A part of a Takeout export
+ * is also reported through `opts.onRejected`.
  *
  * With `opts.deleteArchives` (run-owned scratch only — see UnpackOptions) each
  * archive is deleted the moment its own extraction succeeds, so peak disk is
@@ -612,6 +702,24 @@ export async function unpackArchives(
   dir: string,
   log?: (msg: string) => void,
   opts: UnpackOptions = {},
+): Promise<UnpackResult[]> {
+  const seen = new Set<string>();
+  const out = await unpackFound(dir, seen, log, opts);
+
+  // The zips inside the parts of a Takeout export, a backup in Drive say, are
+  // only there now. An export that is one zip is open before this function is
+  // called, so the pass above finds them in it.
+  return [...seen].some((archive) => takeoutExportOf(path.basename(archive)) != null)
+    ? [...out, ...(await unpackFound(dir, seen, log, opts))]
+    : out;
+}
+
+/** One pass of {@link unpackArchives}, over the archives that are not in `seen` yet. */
+async function unpackFound(
+  dir: string,
+  seen: Set<string>,
+  log: ((msg: string) => void) | undefined,
+  opts: UnpackOptions,
 ): Promise<UnpackResult[]> {
   // Pass 1: collect pending archives per directory (markers respected), so the
   // preflight sees the WHOLE job before the first byte extracts.
@@ -638,9 +746,11 @@ export async function unpackArchives(
         continue;
       }
 
-      if (fs.existsSync(`${full}.unpacked`)) {
+      if (seen.has(full) || fs.existsSync(`${full}.unpacked`)) {
         continue;
       }
+
+      seen.add(full);
 
       let size = 0;
       try {
@@ -707,18 +817,25 @@ export async function unpackArchives(
   if (free !== null) {
     let declared = 0;
     let archiveBytes = 0;
+    let largestPart = 0;
     for (const list of byDir.values()) {
       for (const a of list) {
         declared += declaredBytesFor(a.full, a.size);
         archiveBytes += a.size;
+
+        if (takeoutExportOf(path.basename(a.full)) != null) {
+          largestPart = Math.max(largestPart, a.size);
+        }
       }
     }
 
     // Deleting each zip after its extraction returns those bytes along the way,
     // so they don't count against the budget (conservatively assumes the
     // biggest transient is the finished tree, which holds for multi-archive
-    // exports where no single zip dominates).
-    const needed = (opts.deleteArchives ? declared - archiveBytes : declared) + PREFLIGHT_MARGIN_BYTES;
+    // exports where no single zip dominates). A part of a Takeout export can be
+    // 50 GB and is still there beside what comes out of it, so one does count.
+    const needed =
+      (opts.deleteArchives ? declared - archiveBytes + largestPart : declared) + PREFLIGHT_MARGIN_BYTES;
     if (needed > free) {
       throw new InsufficientDiskError(needed, free, dir);
     }
@@ -731,11 +848,16 @@ export async function unpackArchives(
   const out: UnpackResult[] = [];
   for (const [d, archives] of byDir) {
     let extractedHere = false;
+    const targets = takeoutTargets(d, archives);
     for (const { full, size } of archives) {
       await opts.onProgress?.({ done, total, current: path.basename(full) });
 
+      const target = targets.get(full);
+      let whole = false;
+
       try {
-        const res = await extractArchive(full, d, size);
+        const res =
+          target == null ? await extractArchive(full, d, size) : await extractTakeoutPart(full, target, size);
         if (opts.deleteArchives) {
           // The staged copy is spent — reclaim it now (not at end-of-run
           // cleanup) so the next archive extracts into the space this one
@@ -745,15 +867,25 @@ export async function unpackArchives(
           fs.writeFileSync(`${full}.unpacked`, '');
         }
 
-        out.push(res);
         extractedHere = true;
+        whole = res.incomplete == null;
+
+        if (whole || target == null) {
+          out.push(res);
+        }
+
         log?.(
           `unpacked ${path.basename(full)} → ${res.files} files` +
             (res.method === 'system-unzip' ? ' (system unzip)' : '') +
-            (opts.deleteArchives ? ' (archive reclaimed)' : ''),
+            (opts.deleteArchives ? ' (archive reclaimed)' : '') +
+            (res.incomplete != null ? `, not all of them: ${res.incomplete}` : ''),
         );
       } catch (err) {
         log?.(`skipped ${path.basename(full)}: ${(err as Error).message}`);
+      }
+
+      if (!whole && target != null) {
+        opts.onRejected?.({ archive: full, movedTo: full, reason: PART_NOT_WHOLE });
       }
 
       done += 1;
@@ -761,7 +893,9 @@ export async function unpackArchives(
 
     // Flatten a Takeout/ wrapper produced by this directory's archives.
     if (extractedHere) {
-      flattenTakeoutWrapper(d, log);
+      for (const target of new Set([d, ...targets.values()])) {
+        flattenTakeoutWrapper(target, log);
+      }
     }
   }
 

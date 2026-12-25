@@ -80,6 +80,20 @@ describe('LiveRunList', () => {
     expect(screen.getByText('r-read').closest('div')).not.toContainElement(state);
   });
 
+  it('says under a finished import how many photos came without details', async () => {
+    runsPage.value = [
+      run({ id: 'r-part', records: 40, photosWithoutDetails: 12 }),
+      run({ id: 'r-whole', records: 40, photosWithoutDetails: null }),
+    ];
+
+    render(<LiveRunList runIds={['r-part', 'r-whole']} />);
+
+    const note = await screen.findByText(/^12 photos and videos came without details/);
+
+    expect(screen.getByText('r-part').closest('li')).toContainElement(note);
+    expect(screen.getAllByText(/without details/)).toHaveLength(1);
+  });
+
   it('renders a failed run loudly, with its error on the line', async () => {
     runsPage.value = [run({ id: 'r-bad', label: 'part-3.zip', status: 'failed', error: 'unpack exploded' })];
 

@@ -183,6 +183,23 @@ export function runStatusLabel(run: RunState): string {
   return labels[run.status] ?? run.status;
 }
 
+/**
+ * What to say when Google photos came without the .json that holds their
+ * details, or null when none did. A part that "may" be missing, because Google
+ * leaves the .json of a few photos out of a complete export too.
+ */
+export function missingDetailsNote(photos: number | null | undefined): string | null {
+  if (!photos) {
+    return null;
+  }
+
+  return (
+    `${photos.toLocaleString()} ${photos === 1 ? 'photo or video' : 'photos and videos'} came without details ` +
+    'such as date, place and people. A part of the Google export may be missing. ' +
+    'Import all its parts together to add them.'
+  );
+}
+
 /** What each importer is called, as far as labelling a run needs the catalogue. */
 export type ServiceTitles = readonly { readonly name: string; readonly title: string }[];
 

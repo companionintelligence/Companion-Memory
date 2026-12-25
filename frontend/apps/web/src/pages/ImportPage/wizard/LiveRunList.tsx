@@ -1,6 +1,6 @@
 import { Check, X } from '@ci/shadcn/icons';
 
-import { runStatusLabel, savesToMemory } from '../runFormat';
+import { missingDetailsNote, runStatusLabel, savesToMemory } from '../runFormat';
 import { isRunFinished, useRunsProgress, type ImportRun } from '../useImportApi';
 
 import { LiveRun } from './LiveRun';
@@ -78,6 +78,7 @@ function FinishedRow({ run }: { run: ImportRun }) {
   const waiting = !failed && !savesToMemory(run);
   const name = run.label ?? (run.dataSources.length > 0 ? run.dataSources.join(', ') : run.id);
   const note = failed ? run.error : waiting ? runStatusLabel(run) : null;
+  const withoutDetails = missingDetailsNote(run.photosWithoutDetails);
 
   return (
     <li className="space-y-0.5">
@@ -102,6 +103,7 @@ function FinishedRow({ run }: { run: ImportRun }) {
       {note != null && note.length > 0 && (
         <p className="pl-5.5 text-xs break-words text-muted-foreground">{note}</p>
       )}
+      {withoutDetails && <p className="pl-5.5 text-xs text-muted-foreground">{withoutDetails}</p>}
     </li>
   );
 }

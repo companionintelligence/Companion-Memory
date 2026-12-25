@@ -181,13 +181,32 @@ export class ImportApiClient {
    * Takeout is read in chunks off disk rather than assembled in the heap. The
    * field name is `files` because that is what the controller's
    * `FilesInterceptor` binds.
+   *
+   * With `into` the file goes into a folder that is imported as one: a new
+   * one, or the one that `dropId` names.
    */
-  async upload(filePath: string): Promise<DropSummary[]> {
+  async upload(
+    filePath: string,
+    into?: { readonly folder: string; readonly dropId?: string },
+  ): Promise<DropSummary[]> {
     const form = new FormData();
+
+    if (into != null) {
+      form.append('paths', `${into.folder}/${basename(filePath)}`);
+    }
+
+    if (into?.dropId != null) {
+      form.append('dropId', into.dropId);
+    }
 
     form.append('files', await openAsBlob(filePath), basename(filePath));
 
     return this.request('/import/uploads', { method: 'POST', form });
+  }
+
+  /** Uploads that no run has imported yet. */
+  listUploads(): Promise<DropSummary[]> {
+    return this.request('/import/uploads');
   }
 
   startRun(body: { dropId: string; label?: string; stages?: string[] }): Promise<RunDetail> {

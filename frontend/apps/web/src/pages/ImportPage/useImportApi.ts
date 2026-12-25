@@ -258,6 +258,8 @@ export interface ImportRun {
   /** Independent run outcomes on the history list. Absent on older servers. */
   readonly skippedRecords?: number | null;
   readonly fileIssues?: number | null;
+  /** Google photos and videos whose .json was not in the import. Absent on older servers. */
+  readonly photosWithoutDetails?: number | null;
 }
 
 export interface ImportRunDetail extends ImportRun {
@@ -525,9 +527,16 @@ export function useImportApi() {
    * file): a failure costs one archive instead of the whole batch, progress is
    * attributable to a file, and the caller can start the finished drop's
    * unpack+parse run while the next file is still uploading.
+   *
+   * With `into` the file goes into a folder that is imported as one: a new one,
+   * or the one that `dropId` names.
    */
   const uploadFile = useCallback(
-    (file: File, onProgress?: (loadedBytes: number, totalBytes: number) => void): Promise<StagedDrop> =>
+    (
+      file: File,
+      onProgress?: (loadedBytes: number, totalBytes: number) => void,
+      into?: { readonly folder: string; readonly dropId?: string },
+    ): Promise<StagedDrop> =>
       new Promise<StagedDrop>((resolve, reject) => {
         // The write guard runs inside `apiFetch`; an XHR never passes through it, so it is
         // asked here, before any bytes are read — a refused upload costs nothing.
@@ -540,6 +549,14 @@ export function useImportApi() {
         }
 
         const form = new FormData();
+
+        if (into != null) {
+          form.append('paths', `${into.folder}/${file.name}`);
+        }
+
+        if (into?.dropId != null) {
+          form.append('dropId', into.dropId);
+        }
 
         form.append('files', file);
 
@@ -614,6 +631,13 @@ export function useImportApi() {
 
         xhr.send(form);
       }),
+    [authHeaders],
+  );
+
+  /** Uploads that are on the appliance and that no run has imported yet. */
+  const listUploads = useCallback(
+    async (): Promise<readonly StagedDrop[]> =>
+      (await fetchJson<StagedDrop[]>('/api/import/uploads', { headers: authHeaders() })) ?? [],
     [authHeaders],
   );
 
@@ -758,6 +782,7 @@ export function useImportApi() {
       getRun,
       getActiveImports,
       uploadFile,
+      listUploads,
       uploadFolder,
       startRun,
       startPush,
@@ -783,6 +808,7 @@ export function useImportApi() {
       getRun,
       getActiveImports,
       uploadFile,
+      listUploads,
       uploadFolder,
       startRun,
       startPush,

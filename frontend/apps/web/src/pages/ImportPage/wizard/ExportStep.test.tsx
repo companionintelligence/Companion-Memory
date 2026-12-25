@@ -13,13 +13,24 @@ import type { ExportEntry } from './sources';
  * say what it was.
  */
 
-const uploadFile = vi.fn(async (file: File, onProgress?: (loaded: number, total: number) => void) => {
-  // A mid-flight progress event, so the live row has something to render.
-  onProgress?.(Math.max(1, Math.floor(file.size / 2)), Math.max(file.size, 1));
+const uploadFile = vi.fn(
+  async (
+    file: File,
+    onProgress?: (loaded: number, total: number) => void,
+    into?: { folder: string; dropId?: string },
+  ) => {
+    // A mid-flight progress event, so the live row has something to render.
+    onProgress?.(Math.max(1, Math.floor(file.size / 2)), Math.max(file.size, 1));
 
-  return { dropId: `drop-${file.name}`, originalFilename: file.name };
-});
+    return into == null
+      ? { dropId: `drop-${file.name}`, originalFilename: file.name }
+      : { dropId: into.dropId ?? `drop-${into.folder}`, originalFilename: into.folder };
+  },
+);
 const startRun = vi.fn(async (dropId: string) => ({ id: `run-${dropId}`, stages: [] }));
+const listUploads = vi.fn(
+  async (): Promise<{ dropId: string; originalFilename: string; expiresAt: string | null }[]> => [],
+);
 
 const scanInbox = vi.fn(
   async (): Promise<{
@@ -43,9 +54,13 @@ const scanInbox = vi.fn(
 const API = {
   ready: true,
   uploadFile,
+  listUploads,
   startRun,
   scanInbox,
 };
+
+/** What "drop these" drops. */
+let toDrop: File[] = [];
 
 vi.mock('../useImportApi', () => ({
   useImportApi: () => API,
@@ -96,6 +111,9 @@ vi.mock('../DropZone', () => ({
         }
       >
         drop photos
+      </button>
+      <button type="button" onClick={() => onFiles(toDrop)}>
+        drop these
       </button>
       <button
         type="button"
@@ -515,6 +533,163 @@ describe('ExportStep', () => {
     await screen.findByText('File uploaded');
     expect(uploadFile).toHaveBeenCalledTimes(3);
     expect(screen.queryByText(/failed — Unauthorized/)).not.toBeInTheDocument();
+  });
+
+  describe('the parts of one Google Takeout export', () => {
+    const EXPORT = 'takeout-20260406T202814Z';
+    const zip = (name: string) => new File(['zip'], name);
+
+    function drop(...names: string[]) {
+      toDrop = names.map(zip);
+      fireEvent.click(screen.getByRole('button', { name: 'drop these' }));
+    }
+
+    /** What went up, and into which upload. */
+    const sent = () => uploadFile.mock.calls.map(([file, , into]) => [file.name, into]);
+
+    it('go into one upload, which one run imports after the last part', async () => {
+      const { onRunsStarted } = renderStep();
+      let lastPart!: () => void;
+
+      uploadFile.mockResolvedValueOnce({ dropId: 'drop-1', originalFilename: EXPORT }).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            lastPart = () => resolve({ dropId: 'drop-1', originalFilename: EXPORT });
+          }),
+      );
+
+      // Google counts the archives of an export in the middle number, so it is not the same in every part.
+      drop(`${EXPORT}-9-001.zip`, `${EXPORT}-11-001.zip`);
+
+      expect(
+        await screen.findByText(/parts of a Google export are imported together, after the last one/i),
+      ).toBeInTheDocument();
+      expect(await screen.findByText('uploaded ✓')).toBeInTheDocument();
+      expect(startRun).not.toHaveBeenCalled();
+
+      lastPart();
+
+      await screen.findByText('All 2 files uploaded');
+      expect(sent()).toEqual([
+        [`${EXPORT}-9-001.zip`, { folder: EXPORT, dropId: undefined }],
+        [`${EXPORT}-11-001.zip`, { folder: EXPORT, dropId: 'drop-1' }],
+      ]);
+      expect(startRun).toHaveBeenCalledTimes(1);
+      expect(startRun).toHaveBeenCalledWith('drop-1', {
+        label: EXPORT,
+        stages: ['unpack', 'parse', 'media'],
+        declaredSources: ['spotify'],
+      });
+      expect(onRunsStarted.mock.calls).toEqual([['spotify', ['run-drop-1']]]);
+      expect(screen.queryByText(/imported together/i)).not.toBeInTheDocument();
+    });
+
+    it('stay apart from another export and from other files in the same drop', async () => {
+      const other = 'takeout-20260406T202815Z';
+
+      renderStep();
+      drop(
+        `${EXPORT}-1-001.zip`,
+        `${other}-1-001.zip`,
+        'spotify.zip',
+        `${EXPORT}-1-002 (1).zip`,
+        `${other}-1-002.zip`,
+      );
+
+      await screen.findByText('All 5 files uploaded');
+      expect(startRun.mock.calls.map(([dropId]) => dropId)).toEqual([
+        'drop-spotify.zip',
+        `drop-${EXPORT}`,
+        `drop-${other}`,
+      ]);
+      expect(sent()[2]).toEqual(['spotify.zip', undefined]);
+    });
+
+    it('are not imported without a part that failed, until it is there', async () => {
+      const waits = { dropId: `drop-${EXPORT}`, originalFilename: EXPORT, expiresAt: null };
+
+      renderStep();
+      uploadFile.mockRejectedValueOnce(new Error('Upload failed: network error'));
+      listUploads.mockResolvedValueOnce([]).mockResolvedValue([waits]);
+      drop(`${EXPORT}-1-001.zip`, `${EXPORT}-1-002.zip`);
+
+      expect(await screen.findByText(/Parts of your Google export .* are uploaded, but/)).toBeInTheDocument();
+      expect(screen.getByText(/Uploaded 1 of 2 files \(1 failed\)/)).toBeInTheDocument();
+      expect(screen.queryByText('Nothing was uploaded')).not.toBeInTheDocument();
+      expect(startRun).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: /retry 1 failed upload/i }));
+
+      await waitFor(() => expect(startRun).toHaveBeenCalledTimes(1));
+      expect(startRun.mock.calls[0][0]).toBe(waits.dropId);
+      expect(sent().at(-1)).toEqual([`${EXPORT}-1-001.zip`, { folder: EXPORT, dropId: waits.dropId }]);
+
+      listUploads.mockReset().mockResolvedValue([]);
+    });
+
+    it('that were left on the appliance are offered again, and can be imported as they are', async () => {
+      listUploads.mockResolvedValueOnce([
+        { dropId: 'drop-left', originalFilename: EXPORT, expiresAt: '2026-04-07T20:28:14Z' },
+        { dropId: 'drop-else', originalFilename: 'chatgpt-export', expiresAt: null },
+      ]);
+
+      const { onRunsStarted } = renderStep();
+
+      expect(await screen.findByText(/They are kept until .*2026/)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Import what is there' }));
+
+      await waitFor(() => expect(onRunsStarted).toHaveBeenCalledWith('spotify', ['run-drop-left']));
+      expect(startRun).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(screen.queryByText(/Parts of your Google export/)).not.toBeInTheDocument());
+    });
+
+    it.each([
+      {
+        card: 'a card of Google',
+        ecosystem: 'google',
+        importers: ['google_photos'],
+        declared: ['google_photos'],
+      },
+      { card: 'another card', ecosystem: 'music', importers: ['spotify'], declared: undefined },
+    ])('that were left there count as from Google when $card imports them', async (service) => {
+      const { ecosystem, importers, declared } = service;
+      const source = catalogSource({ id: 'picked', ecosystem });
+
+      listUploads.mockResolvedValueOnce([{ dropId: 'drop-left', originalFilename: EXPORT, expiresAt: null }]);
+      renderStep({ entries: [{ kind: 'service', key: 'picked', source, importers }] });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Import what is there' }));
+
+      await waitFor(() => expect(startRun).toHaveBeenCalledTimes(1));
+      expect(startRun).toHaveBeenCalledWith(
+        'drop-left',
+        expect.objectContaining({ declaredSources: declared }),
+      );
+    });
+
+    it('each get a run from a server that does not know how to join them', async () => {
+      renderStep();
+      uploadFile
+        .mockResolvedValueOnce({ dropId: 'drop-a', originalFilename: EXPORT })
+        .mockResolvedValueOnce({ dropId: 'drop-b', originalFilename: EXPORT });
+      drop(`${EXPORT}-1-001.zip`, `${EXPORT}-1-002.zip`);
+
+      await screen.findByText('All 2 files uploaded');
+      expect(startRun.mock.calls.map(([dropId]) => dropId)).toEqual(['drop-a', 'drop-b']);
+    });
+
+    it('are a normal upload when there is only one of them', async () => {
+      renderStep();
+      drop(`${EXPORT}-1-001.zip`);
+
+      await screen.findByText('File uploaded');
+      expect(sent()).toEqual([[`${EXPORT}-1-001.zip`, undefined]]);
+      expect(startRun).toHaveBeenCalledWith(
+        `drop-${EXPORT}-1-001.zip`,
+        expect.objectContaining({ label: `${EXPORT}-1-001.zip` }),
+      );
+    });
   });
 
   it('renders the live pipeline for runs already started from this card', () => {

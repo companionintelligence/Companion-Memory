@@ -12,8 +12,8 @@ describe('Import history outcomes', () => {
     const query = jest.fn(async (sql: string) =>
       sql.includes('GROUP BY run_id')
         ? [
-            { run_id: 'partial', records: '216', skipped: '4', issues: '2' },
-            { run_id: 'no-media', records: '1', skipped: '0', issues: null },
+            { run_id: 'partial', records: '216', skipped: '4', issues: '2', without_details: '12' },
+            { run_id: 'no-media', records: '1', skipped: '0', issues: null, without_details: null },
           ]
         : [],
     );
@@ -26,9 +26,9 @@ describe('Import history outcomes', () => {
     );
 
     expect(await service.listRuns({ userId: 'owner' })).toMatchObject([
-      { id: 'partial', records: 216, skippedRecords: 4, fileIssues: 2 },
-      { id: 'no-media', records: 1, skippedRecords: 0, fileIssues: null },
-      { id: 'queued', records: 0, skippedRecords: null, fileIssues: null },
+      { id: 'partial', records: 216, skippedRecords: 4, fileIssues: 2, photosWithoutDetails: 12 },
+      { id: 'no-media', records: 1, skippedRecords: 0, fileIssues: null, photosWithoutDetails: null },
+      { id: 'queued', records: 0, skippedRecords: null, fileIssues: null, photosWithoutDetails: null },
     ]);
     expect(page.where).toHaveBeenCalledWith('run.user_id = :userId', { userId: 'owner' });
     expect(query).toHaveBeenCalledTimes(2);

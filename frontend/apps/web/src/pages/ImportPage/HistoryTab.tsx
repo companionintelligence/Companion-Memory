@@ -232,6 +232,14 @@ export function HistoryTab() {
                           {entry.fileIssues === 1 ? 'file issue' : 'file issues'}
                         </p>
                       ) : null}
+                      {/* What to do about it is said where the run opens. */}
+                      {entry.photosWithoutDetails ? (
+                        <p className="text-sm text-muted-foreground">
+                          {entry.photosWithoutDetails.toLocaleString()}{' '}
+                          {entry.photosWithoutDetails === 1 ? 'photo or video' : 'photos and videos'} without
+                          details
+                        </p>
+                      ) : null}
                       {/* Whether it worked. The card carried a label, a date
                           and its services, so a run that FAILED looked exactly
                           like one that imported — on a surface whose whole job

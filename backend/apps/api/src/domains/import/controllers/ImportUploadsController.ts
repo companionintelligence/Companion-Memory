@@ -1,9 +1,10 @@
-import { mkdir, rename, unlink } from 'node:fs/promises';
+import { lstat, mkdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -36,6 +37,11 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024 * 1024;
 
 /** Ceiling on files inside one dropped folder. Unzipped Takeout belongs in a zip. */
 const MAX_DIRECTORY_FILES = 10_000;
+
+const ALREADY_IMPORTING =
+  'The import of this folder has already started. Upload the files again to import them on their own.';
+const WAITED_TOO_LONG =
+  'The other files of this folder waited for more than a day and were removed. Upload them all again.';
 
 /** What the caller gets back per uploaded file. */
 export interface DropSummary {
@@ -104,6 +110,11 @@ export class ImportUploadsController implements OnModuleInit {
    * importer being unavailable must never cost more than the importer. With a
    * function, the filesystem is first touched when an upload arrives, and a
    * failure is this route's error response.
+   *
+   * With `paths` the files are one folder and make one upload. A `dropId` as
+   * well adds them to a folder upload that has not been imported yet. That is
+   * how the parts of a Takeout export become one import: they are too large for
+   * one request, and belong in one folder.
    */
   @UseGuards(JwtOrApiKeyAuthGuard)
   @Post()
@@ -126,7 +137,7 @@ export class ImportUploadsController implements OnModuleInit {
   async upload(
     @Context() context: RequestContext,
     @UploadedFiles() files: Express.Multer.File[],
-    @Body() body?: { paths?: string | string[] },
+    @Body() body?: { paths?: string | string[]; dropId?: string | string[] },
   ): Promise<DropSummary[]> {
     const userId = requireUserId(context);
 
@@ -135,10 +146,11 @@ export class ImportUploadsController implements OnModuleInit {
     }
 
     const paths = asStringList(body?.paths);
+    const [addTo] = asStringList(body?.dropId);
 
     try {
-      if (paths.length > 0) {
-        return [await this.stageDirectory(userId, files, paths)];
+      if (paths.length > 0 || addTo) {
+        return [await this.stageDirectory(userId, files, paths, addTo)];
       }
 
       const staged: DropSummary[] = [];
@@ -228,11 +240,15 @@ export class ImportUploadsController implements OnModuleInit {
    * One drop for a whole folder: files land under `<uploadsDir>/<dropId>/`
    * at their relative paths, and the staged source is the root folder so
    * unpack can move the tree the same way an inbox directory unit does.
+   *
+   * With `addTo`, the files join that drop instead of making one. A file that
+   * is there already is replaced, so sending one again does no harm.
    */
   private async stageDirectory(
     userId: string,
     files: Express.Multer.File[],
     rawPaths: string[],
+    addTo?: string,
   ): Promise<DropSummary> {
     if (rawPaths.length !== files.length) {
       throw new BadRequestException('Each uploaded file needs a relative path');
@@ -244,14 +260,16 @@ export class ImportUploadsController implements OnModuleInit {
       );
     }
 
-    const dropId = uuidv7();
+    const waiting = addTo == null ? null : await this.waitingFolder(userId, addTo);
+    const dropId = waiting?.dropId ?? uuidv7();
     const dropDir = path.join(config.import.uploadsDir, dropId);
     const dropRoot = path.resolve(dropDir);
 
     await mkdir(dropDir, { recursive: true });
 
+    const moves: Array<{ from: string; dest: string }> = [];
     let sizeBytes = 0;
-    let rootName: string | null = null;
+    let rootName = waiting == null ? null : path.basename(waiting.sourcePath);
 
     for (let i = 0; i < files.length; i += 1) {
       let relative: string;
@@ -270,9 +288,30 @@ export class ImportUploadsController implements OnModuleInit {
         throw new BadRequestException('Path escapes the upload directory');
       }
 
+      if (waiting != null && segments[0] !== rootName) {
+        throw new BadRequestException(`This upload is the folder ${rootName}, not ${segments[0]}`);
+      }
+
+      const replaced = waiting == null ? null : await lstat(dest).catch(() => null);
+
+      moves.push({ from: files[i].path, dest });
+      sizeBytes += files[i].size - (replaced?.size ?? 0);
+    }
+
+    // Before any file is moved, so a folder that a run has just taken is left as it is.
+    const extended = waiting == null ? null : await this.sources.extendUpload({ userId }, dropId, sizeBytes);
+
+    if (waiting != null && extended == null) {
+      throw new ConflictException(ALREADY_IMPORTING);
+    }
+
+    for (const { from, dest } of moves) {
       await mkdir(path.dirname(dest), { recursive: true });
-      await rename(files[i].path, dest);
-      sizeBytes += files[i].size;
+      await rename(from, dest);
+    }
+
+    if (extended != null) {
+      return toSummary(extended);
     }
 
     const folder = rootName ?? 'export';
@@ -290,6 +329,24 @@ export class ImportUploadsController implements OnModuleInit {
     );
 
     return toSummary(source);
+  }
+
+  /** The caller's folder upload `dropId`, if it still waits for its import. */
+  private async waitingFolder(
+    userId: string,
+    dropId: string,
+  ): Promise<{ dropId: string; sourcePath: string }> {
+    const source = await this.sources.findByDropId({ userId }, dropId);
+
+    if (source == null || source.kind !== 'directory') {
+      throw new NotFoundException(`No folder upload ${dropId}`);
+    }
+
+    if (source.status !== 'staged') {
+      throw new ConflictException(source.status === 'expired' ? WAITED_TOO_LONG : ALREADY_IMPORTING);
+    }
+
+    return { dropId, sourcePath: source.sourcePath };
   }
 }
 
