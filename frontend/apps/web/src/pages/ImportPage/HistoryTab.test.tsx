@@ -208,6 +208,8 @@ describe('HistoryTab', () => {
     expect(screen.queryByText(/Imported/)).not.toBeInTheDocument();
     // The card cut it to "Read, not in your …", without the word that matters.
     expect(state).not.toHaveClass('truncate');
+    // It wraps at the edge of its card, so a long file name must not push that edge off a phone's screen.
+    expect(state.closest('ul')).toHaveClass('grid-cols-1');
   });
 
   it('names each service of an import once, not once per file it was found in', async () => {

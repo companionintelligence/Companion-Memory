@@ -203,8 +203,10 @@ export function HistoryTab() {
           {/* A grid rather than full-width rows: one import's label and date
               need a column, not a screen. The server returns newest first and
               the grid flows by row, so the most recent sits top-left and the
-              oldest bottom-right without any sorting here. */}
-          <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              oldest bottom-right without any sorting here. The one column of
+              a phone is named, because without it a long file name made every
+              card wider than the screen and pushed View off it. */}
+          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {runs
               .filter((entry) => entry.id !== activeRunId)
               .slice(0, showAllRuns ? undefined : 10)
