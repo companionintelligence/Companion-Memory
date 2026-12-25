@@ -1365,7 +1365,8 @@ A photo that still came without its `.json` counts as `kept_without_sidecar` in
 `detail.sources[N].keeps`, and the runs API returns the sum as
 `photosWithoutDetails`, which the import page shows. When a later run has the
 `.json`, `push` finds the photo by its file and completes the event an earlier run
-saved, instead of writing a second one (`push/savedPhotos.ts`).
+saved, instead of writing a second one (`push/savedPhotos.ts`). A photo that a
+person deleted stays deleted, unless it lacked those details at the time.
 `__tests__/takeoutParts.integration.spec.ts` runs all of this on a made-up export
 in three parts.
 

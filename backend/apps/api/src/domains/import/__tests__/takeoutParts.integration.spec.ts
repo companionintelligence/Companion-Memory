@@ -262,6 +262,17 @@ describeWithDatabase(`a Google Photos export in several parts (${importDatabase.
     return rows.map((row) => ({ ...row, time: row.time.toISOString() }));
   }
 
+  /** The event of a photo, by its file name. The newest one when there are more. */
+  async function eventOf(file: string): Promise<string> {
+    const [{ id }] = await memory.query<Array<{ id: string }>>(
+      `SELECT event_id AS id FROM ci.events WHERE user_id = $1::uuid AND metadata->>'filename' = $2
+        ORDER BY created_at DESC`,
+      [harness.userId, file],
+    );
+
+    return id;
+  }
+
   /** When an event was last changed. */
   async function lastChange(): Promise<Date> {
     const [{ at }] = await memory.query<Array<{ at: Date }>>(
@@ -345,14 +356,6 @@ describeWithDatabase(`a Google Photos export in several parts (${importDatabase.
     await importOneByOne(PARTS);
 
     const ctx = { userId: harness.userId };
-    const eventOf = async (file: string): Promise<string> => {
-      const [{ id }] = await memory.query<Array<{ id: string }>>(
-        `SELECT event_id AS id FROM ci.events WHERE user_id = $1::uuid AND metadata->>'filename' = $2`,
-        [harness.userId, file],
-      );
-
-      return id;
-    };
 
     await events.update(ctx, await eventOf('IMG_0001.jpg'), {
       title: 'Lunch with Ada',
@@ -377,6 +380,56 @@ describeWithDatabase(`a Google Photos export in several parts (${importDatabase.
       time: '2023-08-01T12:00:00.000Z',
       place: '43 13',
     });
+  });
+
+  it('does not bring back a photo that a person deleted', async () => {
+    await importOneByOne(PARTS);
+    await importZips(PARTS);
+    await events.remove({ userId: harness.userId }, await eventOf('IMG_0001.jpg'));
+
+    const rest = await inMemory();
+
+    expect(rest.map(({ file }) => file)).not.toContain('IMG_0001.jpg');
+
+    await importZips(PARTS);
+    expect(await inMemory()).toEqual(rest);
+
+    // Nor without its details.
+    await importOneByOne(PARTS);
+    expect(await inMemory()).toEqual(rest);
+  });
+
+  it('saves a photo again, with its details, that a person deleted while it had none', async () => {
+    await importOneByOne(PARTS);
+    await events.remove({ userId: harness.userId }, await eventOf('IMG_0001.jpg'));
+    await importZips(PARTS);
+
+    expect((await inMemory()).filter(({ file }) => file === 'IMG_0001.jpg')).toMatchObject([
+      { title: 'album photo', place: ROME, people: [PERSON] },
+    ]);
+  });
+
+  it('completes a photo when a person deleted the copy of it that had the details', async () => {
+    await importOneByOne(PARTS);
+
+    const photo = await eventOf('IMG_0001.jpg');
+    const from = (system: string) =>
+      memory.query(`UPDATE ci.events SET source_system = $2 WHERE event_id = $1::uuid`, [photo, system]);
+
+    // An import used to save such a copy, because it did not find the photo.
+    await from('elsewhere');
+    await importZips(PARTS);
+    await from('google_photos');
+
+    const copy = await eventOf('IMG_0001.jpg');
+
+    expect(copy).not.toBe(photo);
+    await events.remove({ userId: harness.userId }, copy);
+    await importZips(PARTS);
+
+    expect((await inMemory()).filter(({ file }) => file === 'IMG_0001.jpg')).toMatchObject([
+      { title: 'album photo', place: ROME, people: [PERSON] },
+    ]);
   });
 
   it('replaces a place that was only estimated meanwhile', async () => {

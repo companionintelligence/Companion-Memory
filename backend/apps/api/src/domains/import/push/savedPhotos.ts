@@ -26,6 +26,8 @@ interface SavedPhoto {
    * no details but the time of their photo.
    */
   lacksDetails: boolean;
+  /** Deleted by a person since. */
+  isDeleted: boolean;
 }
 
 /**
@@ -42,6 +44,9 @@ interface SavedPhoto {
  * A photo that brings the details its event lacks is marked `completesSaved`.
  * One that comes without details adds nothing to an event that has them. And
  * one whose event has other details stays a photo of its own, as before.
+ *
+ * A photo that a person deleted is found as well, and so it stays deleted. Only
+ * one that was deleted while it lacked its details is saved again with them.
  */
 export async function recognizeSavedPhotos(
   dataSource: Pick<DataSource, 'query'>,
@@ -61,7 +66,8 @@ export async function recognizeSavedPhotos(
   const saved = await dataSource.query<SavedPhoto[]>(
     `SELECT c.source_id AS file, e.source_id AS "sourceId", e.metadata->>'contentHash' AS "contentHash",
             (e.metadata->>'${TIMESTAMP_SOURCE}' IS NOT NULL
-              OR e.metadata->>'RetrievalKey' IS NULL) AS "lacksDetails"
+              OR e.metadata->>'RetrievalKey' IS NULL) AS "lacksDetails",
+            e.is_deleted AS "isDeleted"
        FROM ci.content c
       CROSS JOIN LATERAL (
             SELECT c.event_id AS id
@@ -71,36 +77,38 @@ export async function recognizeSavedPhotos(
            ) documented
        JOIN ci.events e ON e.event_id = documented.id AND e.user_id = c.user_id
       WHERE c.user_id = $1::uuid AND c.source_system = $2 AND c.source_id = ANY($3::text[])
-        AND e.source_system = $4 AND NOT e.is_deleted
+        AND e.source_system = $4
         -- What this import saved itself is not looked at: two photos of one
         -- export with the same bytes are saved as they always were.
         AND NOT EXISTS (
               SELECT 1 FROM ci.record_sources arrival
                WHERE arrival.user_id = e.user_id AND arrival.record_table = 'events'
                  AND arrival.record_id = e.event_id AND arrival.import_run_id = $5::uuid)
-      ORDER BY e.created_at, e.event_id`,
+      ORDER BY e.is_deleted, e.created_at, e.event_id`,
     [run.userId, photos[0].file.system, photos.map(({ file }) => file.id), GOOGLE_PHOTOS, run.runId],
   );
   const completed = new Set<SavedPhoto>();
 
   for (const { record, file } of photos) {
     const events = saved.filter((photo) => photo.file === file.id);
-    const same = events.find(
-      ({ sourceId, contentHash }) => sourceId === record.sourceId || contentHash === record.sourceId,
-    );
+    const live = events.filter((photo) => !photo.isDeleted);
+    const isSame = ({ sourceId, contentHash }: SavedPhoto): boolean =>
+      sourceId === record.sourceId || contentHash === record.sourceId;
+    let found = live.find(isSame);
 
-    if (same) {
-      record.sourceId = same.sourceId;
-    } else if (record.metadata[TIMESTAMP_SOURCE] != null) {
-      record.sourceId = events[0]?.sourceId ?? record.sourceId;
-    } else {
-      const lacking = events.find((photo) => photo.lacksDetails && !completed.has(photo));
+    if (!found && record.metadata[TIMESTAMP_SOURCE] != null) {
+      found = events[0];
+    } else if (!found) {
+      found = live.find((photo) => photo.lacksDetails && !completed.has(photo));
 
-      if (lacking) {
-        completed.add(lacking);
-        record.sourceId = lacking.sourceId;
+      if (found) {
+        completed.add(found);
         record.completesSaved = true;
+      } else {
+        found = events.find(isSame);
       }
     }
+
+    record.sourceId = found?.sourceId ?? record.sourceId;
   }
 }
