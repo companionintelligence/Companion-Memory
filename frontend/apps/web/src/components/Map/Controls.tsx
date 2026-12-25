@@ -75,13 +75,13 @@ export function Controls({ className, position = 'top-left', panelInset = 0 }: P
 
           <Tooltip delayDuration={600}>
             <Tooltip.Content side={tooltipSide}>
-              {displayRoutes ? 'Hide routes' : 'Show routes using Google Directions'}
+              {displayRoutes ? 'Hide routes' : 'Show routes'}
             </Tooltip.Content>
             <Tooltip.Trigger asChild>
               <Button
                 variant={displayRoutes ? 'default' : 'outline'}
                 size="icon"
-                aria-label={displayRoutes ? 'Hide routes' : 'Show routes using Google Directions'}
+                aria-label={displayRoutes ? 'Hide routes' : 'Show routes'}
                 aria-pressed={displayRoutes}
                 onClick={toggleRoutes}
                 className={cn(

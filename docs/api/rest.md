@@ -571,11 +571,10 @@ The whole facade is gated on the **`solid.protocol` feature flag, off by default
 
 ### Config endpoints
 
-Two tiny controllers share the `config` mount (`DeviceController` itself is under **Memory / graph REST** above):
+One tiny controller is mounted at `config` (`DeviceController` itself is under **Memory / graph REST** above):
 
 | Verb | Path                | Auth                                                                     | Purpose                                                                          |
 | ---- | ------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| GET  | `/config/maps`      | `JwtOrApiKeyAuthGuard` (`common/controllers/MapsConfigController.ts:16`) | Map tile/style configuration. **200**.                                           |
 | GET  | `/config/telemetry` | **None — public** (`common/controllers/TelemetryConfigController.ts:20`) | Telemetry (Sentry) configuration the SPA needs before it has a session. **200**. |
 
 ---

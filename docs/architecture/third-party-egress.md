@@ -9,8 +9,8 @@ This is **not an exhaustive audit.** It is what a targeted sweep of `backend/app
 [`video/README.md`](../../video/README.md)). User-initiated OAuth connectors — Google, Microsoft —
 are out of scope: the user explicitly connects those and the data flow is the point of the feature.
 
-> **Status 2026-11-27.** This page matches Companion Memory v2026.11.26, the latest
-> release, and `main`; the files named below are the same in both. Since the first
+> **Status 2026-11-27.** This page was checked against Companion Memory v2026.11.26, then the
+> latest release, and `main`; the section on the map's route lines was added 2026-12-24. Since the first
 > version of this page, two of the original four rows have moved (the Esri
 > attribution is restored, #1, and the geocoder defaults to CI-Portal rather than
 > Google, #2), and the sweep has been extended with the rows marked "added
@@ -105,6 +105,24 @@ any disclosure: where the appliance has a Portal device key, geocoding leaves th
 to a first-party service.
 
 Esri sends where you are looking; the geocoder is sent what your records say.
+
+### The map's route lines — Google Directions (**removed** 2026-12-24)
+
+The original finding, for the record: this page did not list it. With a Google Maps key configured,
+which a Hub paired with Portal supplies, the browser sent places from your map to Google: up to the
+50 most recent matching its filters at a time, one Directions request for each consecutive pair.
+**Place lookups** did not cover it. Releases before v2026.12.17 could send them as soon as the map
+was opened; v2026.12.17 through at least v2026.12.23.1 send them when routes are turned on.
+
+The line is now drawn in the browser, straight from one place to the next
+([`RouteLayer.tsx`](../../frontend/apps/web/src/components/Map/RouteLayer.tsx)).
+`GET /api/config/maps`, which the web app used to fetch the key, is gone, and the gateway's
+Content-Security-Policy no longer allows Google Maps scripts or connections.
+
+This covers the map only. Places can still reach Google through place lookups (#2), which go to
+CI-Portal by default, where an outside geocoder may be asked, or straight to Google with
+`GEOCODING_PROVIDER=google`; and through link previews (#6), which fetch Google Maps links found
+in your content.
 
 ## Recommendation
 

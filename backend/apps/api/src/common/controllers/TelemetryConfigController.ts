@@ -21,7 +21,7 @@ export type TelemetryConfigDisabledReason = TelemetryDisabledReason | 'user-sett
  * marketplace "Share crash reports" toggle, which sets `CI_TELEMETRY` on the
  * container — would silently not apply to the browser. This endpoint lets the
  * frontend ask the appliance whether reporting is permitted before it
- * initialises, for the same reason MapsConfigController exists.
+ * initialises.
  *
  * Deliberately unauthenticated: the browser must consult it before login, since
  * errors happen on the login page too. It exposes no secret — a Sentry DSN is a

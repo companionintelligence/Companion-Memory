@@ -169,12 +169,8 @@ function buildRoute(
   // WebAssembly compiled inside the DB web worker, and CSP counts compiling wasm
   // as eval — without it the worker's init throws and anything awaiting the local
   // database (logout's disconnectAndClear()) hangs. Mirrors nginx.conf.
-  // script-src/connect-src maps.googleapis.com + maps.gstatic.com: the SPA
-  // injects the Maps JS tag at runtime (frontend/apps/web/src/components/Map/
-  // googleMaps.ts) and the loader then pulls its own modules and tile/route data
-  // over XHR. Without them the script is refused, loadGoogleMaps()'s rejection is
-  // swallowed, and the map quietly degrades to dashed straight-line polylines.
-  // img-src is already `*`, so Maps' imagery needs no entry of its own.
+  // No third-party script or connection is allowed: the map draws its own route
+  // lines, so no place leaves the browser for them.
   // Copy 3 of 3 of this policy. The other two are the http{} block and the
   // /assets/ location in infrastructure/gateway/nginx.conf. They already drift
   // (this one carries 'unsafe-inline' and the ws:// dev origins); change all
@@ -182,10 +178,9 @@ function buildRoute(
   // nothing in the gateway-served and desktop builds. The gateway's /static/
   // location sends a sandboxed policy of its own that this dev route does not.
   const csp =
-    "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://maps.googleapis.com " +
-    "https://maps.gstatic.com; style-src 'self' 'unsafe-inline' " +
+    "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' " +
     "https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src * data: blob:; " +
-    "media-src 'self' blob:; connect-src 'self' https://maps.googleapis.com " +
+    "media-src 'self' blob:; connect-src 'self' " +
     `ws://${host} wss://${host}${powersyncConnectSrc}; worker-src 'self'; ` +
     "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; " +
     `frame-src ${PLAYER_FRAME_SRC};`;

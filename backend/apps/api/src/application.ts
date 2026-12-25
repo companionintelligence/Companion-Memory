@@ -18,7 +18,6 @@ import * as Sentry from '@sentry/nestjs';
 
 import { RequestContextMiddleware } from '@ci/common/context';
 import { HealthController } from '@ci/common/controllers/HealthController';
-import { MapsConfigController } from '@ci/common/controllers/MapsConfigController';
 import { TelemetryConfigController } from '@ci/common/controllers/TelemetryConfigController';
 import { FeatureModule } from '@ci/common/feature';
 import { GlobalExceptionsFilter } from '@ci/common/filters';
@@ -173,7 +172,7 @@ import { flushTelemetry, isTelemetryEnabled } from '@ci/instrument';
     SummariesModule,
     UserModule,
   ],
-  controllers: [HealthController, MapsConfigController, TelemetryConfigController],
+  controllers: [HealthController, TelemetryConfigController],
   providers: [
     {
       provide: APP_GUARD,
