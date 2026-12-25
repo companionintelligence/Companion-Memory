@@ -10,6 +10,7 @@
  */
 
 import { ARCHIVE_NAME } from './groupImportFiles';
+import type { ImportRun } from './useImportApi';
 
 /**
  * Human label per stage kind, for the stage bar.
@@ -129,8 +130,37 @@ export const RUN_STATUS_LABELS: Record<string, string> = {
   cancelled: 'Cancelled',
 };
 
-export function runStatusLabel(status: string): string {
-  return RUN_STATUS_LABELS[status] ?? status;
+/**
+ * The words that differ for a run nobody has asked to save yet.
+ *
+ * `completed` and `partial` only say that the stages a run was asked for are
+ * over. A wizard upload is not asked for the last one: it ends with its files
+ * read and its records staged, and waits for Sync. "Imported" there sent people
+ * looking in Memory for records that were not there.
+ */
+const UNSAVED_STATUS_LABELS: Record<string, string> = {
+  running: 'Reading',
+  completed: 'Read, not in your memory yet',
+  partial: 'Not in your memory yet, some items skipped',
+};
+
+/** As much of a run as saying where it stands takes. */
+type RunState = Pick<ImportRun, 'status' | 'requestedStages'>;
+
+/**
+ * Has anyone asked to save this run into memory?
+ *
+ * Only the `push` stage puts records there. A run started without it gets one
+ * when someone clicks Sync, which adds it to `requestedStages` too.
+ */
+export function savesToMemory(run: Pick<ImportRun, 'requestedStages'>): boolean {
+  return run.requestedStages.includes('push');
+}
+
+export function runStatusLabel(run: RunState): string {
+  const unsaved = savesToMemory(run) ? undefined : UNSAVED_STATUS_LABELS[run.status];
+
+  return unsaved ?? RUN_STATUS_LABELS[run.status] ?? run.status;
 }
 
 /** What each importer is called, as far as labelling a run needs the catalogue. */

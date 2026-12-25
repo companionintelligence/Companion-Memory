@@ -99,6 +99,7 @@ describe('ImportRunStatusTool', () => {
         id: 'run-1',
         label: 'Takeout',
         status: 'partial',
+        requestedStages: ['unpack', 'parse', 'media', 'push'],
         percent: 100,
         finishedAt: new Date(),
         error: null,
@@ -112,9 +113,44 @@ describe('ImportRunStatusTool', () => {
     expect(data.summary).not.toMatch(/fail/i);
   });
 
+  it('does not say an upload was imported while it still waits for Sync', async () => {
+    // A wizard upload stops before the push stage, so it ends `completed` while
+    // its records still wait for Sync. "Everything was imported" sent people
+    // looking for them.
+    const upload = {
+      id: 'run-1',
+      label: 'Takeout',
+      status: 'completed',
+      requestedStages: ['unpack', 'parse', 'media'],
+      percent: 100,
+      finishedAt: new Date(),
+      error: null,
+    };
+
+    const { tool } = makeTool({ run: upload, stages: [] });
+    const one = (await tool.execute(ctx, { runId: 'run-1' })).data as { summary: string };
+
+    expect(one.summary).toMatch(/not in your memory yet/);
+    expect(one.summary).not.toMatch(/imported/);
+
+    const { tool: listing } = makeTool(null, [{ ...upload, status: 'partial' }]);
+    const many = (await listing.execute(ctx, {})).data as { runs: Array<{ summary: string }> };
+
+    expect(many.runs[0].summary).toMatch(/not in your memory yet/);
+    expect(many.runs[0].summary).toMatch(/some of the archive was skipped/);
+  });
+
   it('reports an uncountable stage total as null, not zero', async () => {
     const { tool } = makeTool({
-      run: { id: 'run-1', label: null, status: 'running', percent: 40, finishedAt: null, error: null },
+      run: {
+        id: 'run-1',
+        label: null,
+        status: 'running',
+        requestedStages: ['unpack', 'parse', 'media', 'push'],
+        percent: 40,
+        finishedAt: null,
+        error: null,
+      },
       stages: [
         {
           kind: 'parse',
@@ -139,7 +175,14 @@ describe('ImportRunStatusTool', () => {
 
   it('falls back to recent runs when no id is given', async () => {
     const { tool } = makeTool(null, [
-      { id: 'run-9', label: 'Takeout', status: 'running', percent: 12, finishedAt: null },
+      {
+        id: 'run-9',
+        label: 'Takeout',
+        status: 'running',
+        requestedStages: ['unpack', 'parse', 'media', 'push'],
+        percent: 12,
+        finishedAt: null,
+      },
     ]);
 
     const data = (await tool.execute(ctx, {})).data as { runs: Array<{ runId: string; finished: boolean }> };

@@ -236,16 +236,18 @@ export function HistoryTab() {
                           is telling you what happened to your archives. The
                           status was on every entry the API returns and simply
                           was not rendered. Only non-success is coloured: a list
-                          where every row shouts is a list you stop reading. */}
+                          where every row shouts is a list you stop reading.
+                          It wraps rather than being cut short: the end of "Read,
+                          not in your memory yet" is the part that matters. */}
                       <p
                         className={cn(
-                          'truncate text-sm',
+                          'text-balance text-sm',
                           entry.status === 'failed' || entry.status === 'cancelled'
                             ? 'text-destructive'
                             : 'text-muted-foreground',
                         )}
                       >
-                        {runStatusLabel(entry.status)}
+                        {runStatusLabel(entry)}
                       </p>
                       <ServiceBadges services={serviceLabels(entry.dataSources, sources)} />
                     </div>

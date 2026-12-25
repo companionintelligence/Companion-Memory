@@ -228,6 +228,21 @@ describe('RunPipeline stage detail', () => {
     expect(screen.getByText(/1 record could not be identified/i)).toBeInTheDocument();
   });
 
+  it('does not call an upload imported while it still waits for Sync', () => {
+    const upload = {
+      ...runWith({}),
+      status: 'completed',
+      requestedStages: ['unpack', 'parse', 'media'],
+      stages: [],
+    };
+
+    render(<RunPipeline run={upload} />);
+
+    // Under its name and on its badge.
+    expect(screen.getAllByText('Read, not in your memory yet')).toHaveLength(2);
+    expect(screen.queryByText(/Imported/)).not.toBeInTheDocument();
+  });
+
   it('calls a partial run a success with gaps', () => {
     render(<RunPipeline run={runWith({ pushed: 1, deduped: 0, failed: 0 })} />);
 

@@ -59,16 +59,35 @@ describe('formatDuration', () => {
 });
 
 describe('runStatusLabel', () => {
+  // As the server records them: a wizard upload stops before `push`, and Sync adds it.
+  const saved = (status: string) => ({ status, requestedStages: ['unpack', 'parse', 'media', 'push'] });
+  const uploaded = (status: string) => ({ status, requestedStages: ['unpack', 'parse', 'media'] });
+
   it('calls a partial import what it is: a success with gaps', () => {
     // Labelling this "Failed" is what sends someone back to re-upload a 40GB
     // archive over one parser that choked on one file.
-    expect(runStatusLabel('partial')).toBe('Imported, with some items skipped');
-    expect(runStatusLabel('completed')).toBe('Imported');
-    expect(runStatusLabel('failed')).toBe('Failed');
+    expect(runStatusLabel(saved('partial'))).toBe('Imported, with some items skipped');
+    expect(runStatusLabel(saved('completed'))).toBe('Imported');
+    expect(runStatusLabel(saved('failed'))).toBe('Failed');
+  });
+
+  it('does not call an upload imported before Sync has saved it', () => {
+    // A finished upload said "Imported" while its records were still missing
+    // from Memory (#2962).
+    expect(runStatusLabel(uploaded('running'))).toBe('Reading');
+    expect(runStatusLabel(uploaded('completed'))).toBe('Read, not in your memory yet');
+    expect(runStatusLabel(uploaded('partial'))).toBe('Not in your memory yet, some items skipped');
+  });
+
+  it('says the same about an upload that is waiting, failed or cancelled', () => {
+    expect(runStatusLabel(uploaded('queued'))).toBe('Waiting to start');
+    expect(runStatusLabel(uploaded('failed'))).toBe('Failed');
+    expect(runStatusLabel(uploaded('cancelled'))).toBe('Cancelled');
   });
 
   it('passes through a status it does not know rather than blanking it', () => {
-    expect(runStatusLabel('something_new')).toBe('something_new');
+    expect(runStatusLabel(saved('something_new'))).toBe('something_new');
+    expect(runStatusLabel(uploaded('something_new'))).toBe('something_new');
   });
 });
 

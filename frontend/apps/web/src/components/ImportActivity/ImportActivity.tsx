@@ -349,7 +349,7 @@ function RunRow({
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="flex flex-wrap items-baseline gap-x-2">
             <span className="truncate font-medium">{title}</span>
-            <span className="text-xs text-muted-foreground">{runStatusLabel(run.status)}</span>
+            <span className="text-xs text-muted-foreground">{runStatusLabel(run)}</span>
             {run.elapsedMs != null ? (
               <span className="text-xs text-muted-foreground">{formatElapsed(run.elapsedMs)}</span>
             ) : null}

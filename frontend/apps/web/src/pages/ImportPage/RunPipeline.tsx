@@ -60,15 +60,17 @@ export function RunPipeline({
 
   return (
     <Card className="gap-0 space-y-2 p-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
+      {/* On a phone the badge moves under the name. "Read, not in your memory
+          yet" beside it left the name a few letters. */}
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 grow basis-40 space-y-1">
           <h3 className="truncate font-medium">{run.label ?? 'Import'}</h3>
-          <p className="text-sm text-muted-foreground">{runStatusLabel(run.status)}</p>
+          <p className="text-sm text-muted-foreground">{runStatusLabel(run)}</p>
           <ServiceBadges services={services} expandable />
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <RunStatusBadge status={run.status} />
+        <div className="flex min-w-0 items-center gap-2">
+          <RunStatusBadge run={run} />
           {!finished && onCancel ? (
             <Button variant="ghost" size="sm" onClick={onCancel}>
               <X className="mr-1 h-3 w-3" />
@@ -368,12 +370,17 @@ function StageStatusIcon({ status }: { status: string }) {
   );
 }
 
-function RunStatusBadge({ status }: { status: string }) {
+function RunStatusBadge({ run }: { run: ImportRunDetail }) {
   // `partial` is a terminal SUCCESS — some of the archive imported and some did
   // not. Rendering it as a failure is what sends people back to re-upload 40GB.
-  const variant = status === 'failed' ? 'destructive' : status === 'partial' ? 'secondary' : 'outline';
+  const variant =
+    run.status === 'failed' ? 'destructive' : run.status === 'partial' ? 'secondary' : 'outline';
 
-  return <Badge variant={variant}>{runStatusLabel(status)}</Badge>;
+  return (
+    <Badge variant={variant} className="shrink whitespace-normal">
+      {runStatusLabel(run)}
+    </Badge>
+  );
 }
 
 function count(value: unknown): number {

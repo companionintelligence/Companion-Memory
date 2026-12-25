@@ -43,19 +43,17 @@ test('imports a vCard export end-to-end and the contacts land in Memory', async 
 
   // The upload completes and its unpack+parse run starts immediately
   // (ExportStep.handleFiles). Wait for the run to finish parsing — the
-  // finished-run row renders "<n> records" once the server reports a
+  // finished-run row says where it stands once the server reports a
   // terminal status (isRunFinished / FinishedRow in LiveRunList.tsx).
   //
-  // "0 records" here, not "2 records": `records` is a deliberately narrow
-  // metric — "rows this run actually wrote to ci.*" (ImportRunService's own
-  // recordsFor() reads only the PUSH stage's detail.pushed, never the parse
-  // stage's item count; see its doc comment). This run's stage list is
-  // unpack+parse+media — no push — so 0 is the correct, honest value the
-  // instant it reaches terminal status. The "Finish → Sync" button below
-  // isn't itself gated on that terminal status (ExportStep.tsx has no
+  // Not "imported": this run's stage list is unpack+parse+media, no push, so
+  // its records are not in memory until the Sync step below. The "Finish → Sync"
+  // button isn't itself gated on that terminal status (ExportStep.tsx has no
   // isRunFinished check on it), so this wait is still load-bearing: without
   // it, a click here can race a run that hasn't finished parsing yet.
-  await expect(page.getByText(/0 records/)).toBeVisible({ timeout: 60_000 });
+  // `.first()`: the run's own card can say it too, under its name and on its
+  // badge, for the moment before it collapses into that row.
+  await expect(page.getByText('Read, not in your memory yet').first()).toBeVisible({ timeout: 60_000 });
 
   await page.getByRole('button', { name: /Finish → Sync/ }).click();
 
@@ -64,8 +62,10 @@ test('imports a vCard export end-to-end and the contacts land in Memory', async 
   await expect(page.getByText(/ready to save/)).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: 'Sync to my memory' }).click();
 
-  // The push run also finishes — and, like the parse run above, correctly
-  // reports "0 records" pushed. The push stage's persisted detail reads
+  // The push run also finishes, and correctly reports "0 records" pushed:
+  // `records` is a deliberately narrow metric, "rows this run actually wrote
+  // to ci.*" (ImportRunService's own recordsFor() reads only the PUSH stage's
+  // detail.pushed; see its doc comment). The push stage's persisted detail reads
   // {"pushed": 0, "deduped": 2, "entities": {"resolved": 2, ...}, "summary":
   // {"dropsByReason": {"represented_elsewhere": 2}, "gaps": []}}.
   // `records`/`detail.pushed` counts item-level rows landed in ci.*

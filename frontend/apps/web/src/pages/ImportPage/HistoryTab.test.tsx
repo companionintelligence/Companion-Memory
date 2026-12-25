@@ -185,10 +185,27 @@ describe('HistoryTab', () => {
     // The card carried a label, a date and its services — so a run that FAILED
     // looked exactly like one that imported, on the surface whose whole job is
     // telling you what happened to your archives.
+    listRuns.mockResolvedValueOnce([
+      { ...FINISHED_RUN, requestedStages: ['unpack', 'parse', 'media', 'push'] },
+      FAILED_RUN,
+    ]);
     render(<HistoryTab />, { wrapper: MemoryRouter });
 
     expect(await screen.findByText('Failed')).toBeInTheDocument();
     expect(screen.getAllByText('Imported').length).toBeGreaterThan(0);
+  });
+
+  it('does not call an upload imported while it still waits for Sync', async () => {
+    // A wizard upload: its files are read, and its records are not in memory
+    // until Sync saves them (#2962).
+    listRuns.mockResolvedValueOnce([{ ...FINISHED_RUN, requestedStages: ['unpack', 'parse', 'media'] }]);
+    render(<HistoryTab />, { wrapper: MemoryRouter });
+
+    const state = await screen.findByText('Read, not in your memory yet');
+
+    expect(screen.queryByText(/Imported/)).not.toBeInTheDocument();
+    // The card cut it to "Read, not in your …", without the word that matters.
+    expect(state).not.toHaveClass('truncate');
   });
 
   it('names each service of an import once, not once per file it was found in', async () => {
