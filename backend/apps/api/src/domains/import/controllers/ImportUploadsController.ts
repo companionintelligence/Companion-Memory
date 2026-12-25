@@ -40,6 +40,8 @@ const MAX_DIRECTORY_FILES = 10_000;
 
 const ALREADY_IMPORTING =
   'The import of this folder has already started. Upload the files again to import them on their own.';
+const WAITED_TOO_LONG =
+  'The other files of this folder waited for more than a day and were removed. Upload them all again.';
 
 /** What the caller gets back per uploaded file. */
 export interface DropSummary {
@@ -341,7 +343,7 @@ export class ImportUploadsController implements OnModuleInit {
     }
 
     if (source.status !== 'staged') {
-      throw new ConflictException(ALREADY_IMPORTING);
+      throw new ConflictException(source.status === 'expired' ? WAITED_TOO_LONG : ALREADY_IMPORTING);
     }
 
     return { dropId, sourcePath: source.sourcePath };

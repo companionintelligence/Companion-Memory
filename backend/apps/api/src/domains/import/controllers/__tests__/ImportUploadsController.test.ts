@@ -257,7 +257,7 @@ describe('ImportUploadsController.upload', () => {
       expect(fs.readdirSync(uploadsDir).sort()).toEqual([dropId, 'incoming'].sort());
     });
 
-    it('refuses an upload whose import has started, also when it starts in between', async () => {
+    it('refuses an upload whose import has started, also in between, or that is gone, and says which', async () => {
       const { controller, sources, dropId, folder } = await firstPart();
       const more = () =>
         controller.upload(ctx, [incomingUpload(PART_2, 'second')], {
@@ -273,6 +273,12 @@ describe('ImportUploadsController.upload', () => {
         status: 'claimed',
       } as never);
       await expect(more()).rejects.toThrow('has already started');
+
+      sources.findByDropId.mockResolvedValueOnce({
+        ...(await sources.findByDropId(ctx, dropId)),
+        status: 'expired',
+      } as never);
+      await expect(more()).rejects.toThrow('waited for more than a day');
 
       expect(fs.readdirSync(folder)).toEqual([PART_1]);
     });
