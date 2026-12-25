@@ -152,6 +152,27 @@ describeWithDatabase(`the staged source registry (${availability.target})`, () =
     expect(found?.sourcePath).toBe(registered.sourcePath);
   });
 
+  it('extends an upload that still waits, and none that a run has claimed or another user made', async () => {
+    const { dropId, sizeBytes } = await register('takeout-20260406T202814Z');
+    // As if the first part had come in most of a day ago.
+    await dataSource.query(
+      `UPDATE ci_import.staged_sources SET expires_at = now() + interval '1 hour' WHERE drop_id = $1`,
+      [dropId],
+    );
+
+    const extended = await service.extendUpload({ userId }, dropId!, 100);
+
+    expect(extended).toMatchObject({ dropId, status: 'staged', sizeBytes: sizeBytes! + 100 });
+    expect(extended!.expiresAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000);
+
+    expect(await service.extendUpload({ userId: randomUUID() }, dropId!, 100)).toBeNull();
+    await dataSource.query(`UPDATE ci_import.staged_sources SET status = 'claimed' WHERE drop_id = $1`, [
+      dropId,
+    ]);
+    expect(await service.extendUpload({ userId }, dropId!, 100)).toBeNull();
+    expect(Number((await service.findByDropId({ userId }, dropId!))?.sizeBytes)).toBe(sizeBytes! + 100);
+  });
+
   it('enforces one row per upload handle', async () => {
     // The (user_id, drop_id) partial unique index — the constraint the whole
     // dropId-as-public-handle contract leans on.
