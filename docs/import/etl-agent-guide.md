@@ -1357,7 +1357,9 @@ put them into one upload (`paths` and `dropId` on `POST /import/uploads`), and
 `unpack` merges them into one tree (`archive/takeoutParts.ts`). Parts belong
 together when the time in their names is the same to the second, so two exports
 are never mixed. Such a run needs room for the whole export and one zip: a zip is
-deleted once it is unpacked, and the working copy of a photo once it is stored.
+deleted once it is unpacked, and the working copy of a photo once it is stored. A
+part that did not come out whole is named in `detail.rejected[]`, and the run is
+`partial`.
 
 A photo that still came without its `.json` counts as `kept_without_sidecar` in
 `detail.sources[N].keeps`, and the runs API returns the sum as

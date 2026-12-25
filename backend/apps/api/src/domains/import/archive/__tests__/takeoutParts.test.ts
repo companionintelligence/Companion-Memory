@@ -12,7 +12,7 @@ import AdmZip from 'adm-zip';
 
 import { systemExtract } from '../systemExtract';
 import { mergeFolder, sidecarNames, takeoutExportOf } from '../takeoutParts';
-import { unpackArchives } from '../unpack';
+import { unpackArchives, type RejectedArchive } from '../unpack';
 
 import { buildZip } from './zipFixtures';
 
@@ -246,6 +246,42 @@ describe('unpackArchives with the parts of a Takeout', () => {
         [PART_1]: { [`${YEAR}/a.jpg`]: 'photo a' },
       }),
     ).toEqual({ 'notes.txt': 'one', 'Google Photos/Photos from 2020/a.jpg': 'photo a' });
+  });
+
+  it.each([
+    ['is damaged', `${YEAR}/b.jpg`, { 'b.jpg': 'phOto b', 'c.jpg': 'photo c' }],
+    ['has a file that would land outside', '../b.jpg', {}],
+  ])('says so when a part %s, and keeps what did come out', async (_what, name, more) => {
+    const dir = folderWith({
+      [PART_1]: { [`${YEAR}/d.jpg`]: 'photo d' },
+      [PART_2]: damaged(
+        buildZip([
+          { name: `${YEAR}/a.jpg`, contents: 'photo a' },
+          { name, contents: 'photo b' },
+          { name: `${YEAR}/c.jpg`, contents: 'photo c' },
+        ]),
+      ),
+    });
+    const rejected: RejectedArchive[] = [];
+
+    const out = await unpackArchives(dir, undefined, {
+      deleteArchives: true,
+      onRejected: (archive) => rejected.push(archive),
+    });
+
+    expect(rejected).toEqual([
+      {
+        archive: path.join(dir, PART_2),
+        movedTo: path.join(dir, PART_2),
+        reason: expect.stringContaining('not all of its files could be unpacked'),
+      },
+    ]);
+    expect(out.map(({ archive }) => path.basename(archive))).toEqual([PART_1]);
+    expect(tree(path.join(dir, 'Google Photos/Photos from 2020'))).toEqual({
+      'a.jpg': 'photo a',
+      'd.jpg': 'photo d',
+      ...more,
+    });
   });
 
   it('takes every file of a part in which `unzip` wrote a name in two ways', async () => {

@@ -45,6 +45,8 @@ export interface UnpackResult {
   archive: string;
   files: number;
   method: 'adm-zip' | 'system-unzip';
+  /** Why some of its files are missing. Absent when all of them came out. */
+  incomplete?: string;
 }
 
 export interface UnpackOptions {
@@ -63,6 +65,8 @@ export interface UnpackOptions {
    * Called once per archive moved to `.rejected/` (see {@link RejectedArchive}),
    * so the caller can surface it: the unpack stage folds them into the run's
    * ledger. Purely a reporting hook — the unpack continues either way.
+   * Also called for a part of a Takeout export that did not come out whole,
+   * because nobody would notice what is missing among the files of the others.
    */
   onRejected?: (rejected: RejectedArchive) => void;
   /**
@@ -86,11 +90,14 @@ export interface UnpackProgress {
   current?: string;
 }
 
-/** An archive the readability preflight set aside, and why. */
+/** An archive that could not be read, or not all of it, and why. */
 export interface RejectedArchive {
   /** Where the archive was when it failed (its original staged path). */
   archive: string;
-  /** Where it was moved to — `<dir>/.rejected/<name>`, kept for inspection. */
+  /**
+   * Where it was moved to — `<dir>/.rejected/<name>`, kept for inspection. The
+   * original path when it was not moved.
+   */
   movedTo: string;
   /** Human-readable defect, from {@link diagnoseArchive}. */
   reason: string;
@@ -412,7 +419,7 @@ async function runSystemUnzip(
   archive: string,
   destDir: string,
   options: SystemExtractOptions,
-): Promise<{ ok: boolean; files: number; detail: string }> {
+): Promise<{ ok: boolean; partial?: boolean; files: number; detail: string }> {
   // Names BEFORE bytes: every entry is checked for containment against the
   // archive's own central directory, so the guarantee is this module's and not
   // whichever extractor `systemExtract` picks. Without `unzip` there is no
@@ -438,7 +445,12 @@ async function runSystemUnzip(
     stripSymlinks(destDir);
   }
 
-  return { ok: true, files: names ? names.filter((n) => !n.endsWith('/')).length : 0, detail: r.detail };
+  return {
+    ok: true,
+    partial: r.partial,
+    files: names ? names.filter((n) => !n.endsWith('/')).length : 0,
+    detail: r.detail,
+  };
 }
 
 /**
@@ -516,8 +528,18 @@ async function extractArchive(
     throw new Error(`archive extraction failed (${r.detail})`);
   }
 
-  return { archive: full, files: r.files, method: 'system-unzip' };
+  return {
+    archive: full,
+    files: r.files,
+    method: 'system-unzip',
+    ...(r.partial ? { incomplete: r.detail } : {}),
+  };
 }
+
+/** What a person reads about a part of a Takeout export that did not come out whole. */
+const PART_NOT_WHOLE =
+  'not all of its files could be unpacked, so it may be damaged. ' +
+  'Download it again, then import all parts together.';
 
 /**
  * Extract a Takeout part into a folder of its own, then merge that into
@@ -664,7 +686,8 @@ function takeoutTargets(dir: string, archives: Array<{ full: string }>): Map<str
  *
  * A per-archive failure that survives both preflights (a damaged entry found
  * mid-extraction) is still logged and skipped: that archive keeps its bytes and
- * gets no `.unpacked` marker, so a retry picks it up.
+ * gets no `.unpacked` marker, so a retry picks it up. A part of a Takeout export
+ * is also reported through `opts.onRejected`.
  *
  * With `opts.deleteArchives` (run-owned scratch only — see UnpackOptions) each
  * archive is deleted the moment its own extraction succeeds, so peak disk is
@@ -797,8 +820,10 @@ export async function unpackArchives(
     for (const { full, size } of archives) {
       await opts.onProgress?.({ done, total, current: path.basename(full) });
 
+      const target = targets.get(full);
+      let whole = false;
+
       try {
-        const target = targets.get(full);
         const res =
           target == null ? await extractArchive(full, d, size) : await extractTakeoutPart(full, target, size);
         if (opts.deleteArchives) {
@@ -810,15 +835,25 @@ export async function unpackArchives(
           fs.writeFileSync(`${full}.unpacked`, '');
         }
 
-        out.push(res);
         extractedHere = true;
+        whole = res.incomplete == null;
+
+        if (whole || target == null) {
+          out.push(res);
+        }
+
         log?.(
           `unpacked ${path.basename(full)} → ${res.files} files` +
             (res.method === 'system-unzip' ? ' (system unzip)' : '') +
-            (opts.deleteArchives ? ' (archive reclaimed)' : ''),
+            (opts.deleteArchives ? ' (archive reclaimed)' : '') +
+            (res.incomplete != null ? `, not all of them: ${res.incomplete}` : ''),
         );
       } catch (err) {
         log?.(`skipped ${path.basename(full)}: ${(err as Error).message}`);
+      }
+
+      if (!whole && target != null) {
+        opts.onRejected?.({ archive: full, movedTo: full, reason: PART_NOT_WHOLE });
       }
 
       done += 1;
