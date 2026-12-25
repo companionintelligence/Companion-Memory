@@ -6,7 +6,7 @@
 name = "ci-summary"
 version = "0.1.0"
 description = "CI-Summary: Summarization service driven by the pg-boss function runner"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     # Database
     "psycopg2-binary",
