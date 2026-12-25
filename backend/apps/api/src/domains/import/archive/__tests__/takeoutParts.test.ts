@@ -248,6 +248,15 @@ describe('unpackArchives with the parts of a Takeout', () => {
     ).toEqual({ 'notes.txt': 'one', 'Google Photos/Photos from 2020/a.jpg': 'photo a' });
   });
 
+  it('unpacks a zip that was inside a part', async () => {
+    expect(
+      await unpacked({
+        [PART_1]: { [`${YEAR}/a.jpg`]: 'photo a' },
+        [PART_2]: zipOf({ 'Takeout/Drive/backup.zip': zipOf({ 'notes.txt': 'a note' }) }),
+      }),
+    ).toEqual({ 'Drive/notes.txt': 'a note', 'Google Photos/Photos from 2020/a.jpg': 'photo a' });
+  });
+
   it.each([
     ['is damaged', `${YEAR}/b.jpg`, { 'b.jpg': 'phOto b', 'c.jpg': 'photo c' }],
     ['has a file that would land outside', '../b.jpg', {}],

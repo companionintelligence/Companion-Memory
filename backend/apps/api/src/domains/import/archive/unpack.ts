@@ -671,7 +671,8 @@ function takeoutTargets(dir: string, archives: Array<{ full: string }>): Map<str
  * archives stream via the system `unzip`. After a directory's archives are
  * expanded, a Google `Takeout/` wrapper (if any) is flattened up. An archive
  * already unpacked (its `<name>.zip.unpacked` marker exists) is skipped.
- * Several parts of a Google Takeout are put together (see {@link takeoutTargets}).
+ * Several parts of a Google Takeout are put together (see {@link takeoutTargets}),
+ * and then the zips that were in them are unpacked.
  *
  * Two preflights run before anything extracts:
  *   - readability — every pending archive is checked for a zip signature and an
@@ -702,6 +703,24 @@ export async function unpackArchives(
   log?: (msg: string) => void,
   opts: UnpackOptions = {},
 ): Promise<UnpackResult[]> {
+  const seen = new Set<string>();
+  const out = await unpackFound(dir, seen, log, opts);
+
+  // The zips inside the parts of a Takeout export, a backup in Drive say, are
+  // only there now. An export that is one zip is open before this function is
+  // called, so the pass above finds them in it.
+  return [...seen].some((archive) => takeoutExportOf(path.basename(archive)) != null)
+    ? [...out, ...(await unpackFound(dir, seen, log, opts))]
+    : out;
+}
+
+/** One pass of {@link unpackArchives}, over the archives that are not in `seen` yet. */
+async function unpackFound(
+  dir: string,
+  seen: Set<string>,
+  log: ((msg: string) => void) | undefined,
+  opts: UnpackOptions,
+): Promise<UnpackResult[]> {
   // Pass 1: collect pending archives per directory (markers respected), so the
   // preflight sees the WHOLE job before the first byte extracts.
   const byDir = new Map<string, Array<{ full: string; size: number }>>();
@@ -727,9 +746,11 @@ export async function unpackArchives(
         continue;
       }
 
-      if (fs.existsSync(`${full}.unpacked`)) {
+      if (seen.has(full) || fs.existsSync(`${full}.unpacked`)) {
         continue;
       }
+
+      seen.add(full);
 
       let size = 0;
       try {
