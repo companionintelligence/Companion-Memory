@@ -35,7 +35,18 @@ describe('matchPlace', () => {
       { type: 'city', name: 'Milano', country: 'Italy', countrycode: 'IT' },
       'APPROXIMATE',
     ],
-    ['München', { osm_key: 'place', osm_value: 'city', type: 'city', name: 'München', country: 'Deutschland', countrycode: 'DE' }, 'APPROXIMATE'],
+    [
+      'München',
+      {
+        osm_key: 'place',
+        osm_value: 'city',
+        type: 'city',
+        name: 'München',
+        country: 'Deutschland',
+        countrycode: 'DE',
+      },
+      'APPROXIMATE',
+    ],
     [
       '東京都渋谷区',
       { type: 'city', name: '渋谷区', state: '東京都', country: '日本', countrycode: 'JP' },
