@@ -86,9 +86,17 @@ export function parseCallbackHostAllowlist(raw?: string): string[] {
 
 /**
  * Hosts the OIDC callback may always use, before anything is configured: any Tailscale
- * tailnet name, and localhost for local development.
+ * tailnet name or this computer, by name or by its loopback address. CI-Hub links an
+ * app on "This machine only" at `http://127.0.0.1:<port>` and sets no APP_BASE_URL, so
+ * the callback is built from that host; refusing it ended sign-in on a 500. CI-Portal
+ * accepts all three spellings of loopback as a redirect.
  */
-export const DEFAULT_CALLBACK_HOST_ALLOWLIST: readonly string[] = ['*.ts.net', 'localhost'];
+export const DEFAULT_CALLBACK_HOST_ALLOWLIST: readonly string[] = [
+  '*.ts.net',
+  'localhost',
+  '127.0.0.1',
+  '[::1]',
+];
 
 /**
  * The full callback allowlist: the defaults, plus the hosts CI-Portal provides —

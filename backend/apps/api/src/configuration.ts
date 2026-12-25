@@ -308,8 +308,8 @@ export const ConfigSchema = z.object({
       // local *.localhost route still yields a publicly-reachable callback for CI-Portal.
       publicBaseUrl: z.string().optional().default(''),
       // Extra hostnames the OIDC callback may use, on top of the defaults (`*.ts.net`,
-      // localhost), the APP_BASE_URL host and the CI_HUB_ORIGINS hosts. For custom domains
-      // CI-Portal sets. See `buildCallbackHostAllowlist`.
+      // localhost, 127.0.0.1, [::1]), the APP_BASE_URL host and the CI_HUB_ORIGINS hosts.
+      // For custom domains CI-Portal sets. See `buildCallbackHostAllowlist`.
       callbackHostAllowlist: z.string().optional().default(''),
       // Custom URL scheme the native (Capacitor) app registers so the OIDC callback
       // can deep-link the sign-in result back into the app. Must match the scheme in

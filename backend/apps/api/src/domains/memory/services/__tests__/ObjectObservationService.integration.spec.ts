@@ -174,6 +174,54 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
       | undefined;
   };
 
+  it("retiring a scan's removed Tags deletes only those sightings and counts them, in Postgres", async () => {
+    // What ObservationPromoteStage writes for a Companion Scan scan's Tags: keyed `mesh:<scope>:<key>`, metadata.source
+    // 'mesh_objects'. Its retire step ran first and named a column the table does not have (`o.id`), so every Scan push
+    // failed the stage with "column o.id does not exist" and wrote no sighting at all.
+    const contentId = await insertPhoto();
+    const scope = `scan-${contentId}`;
+    const tag = (key: string, source = 'mesh_objects') => {
+      const identity = platformIdentity('companion-scan', `mesh:${scope}:${key}`);
+
+      return {
+        observedAt: new Date('2026-12-25T02:00:00.000Z'),
+        label: key,
+        contentId,
+        metadata: { source },
+        sourceType: 'promote.observation',
+        sourceSystem: identity.system,
+        sourceId: identity.id,
+      };
+    };
+    await service.createMany(owner, [tag('bed'), tag('lamp'), tag('rug'), tag('photo-sighting', 'photo')]);
+    expect(await countRows(contentId)).toBe(4);
+
+    const kept = platformIdentity('companion-scan', `mesh:${scope}:bed`);
+    const retired = await service.retireMeshSightings(owner, {
+      sourceSystem: kept.system,
+      sourceType: 'promote.observation',
+      keyPrefix: `mesh:${scope}:`,
+      keep: [kept.id],
+    });
+
+    expect(retired).toBe(2);
+    const left = await dataSource.query<Array<{ label: string }>>(
+      'SELECT label FROM ci.object_observations WHERE content_id = $1 ORDER BY label',
+      [contentId],
+    );
+    // The kept Tag stays, as does a sighting that did not come from mesh_objects.
+    expect(left.map((row) => row.label)).toEqual(['bed', 'photo-sighting']);
+    // Nothing left to retire is a count of 0, not an error.
+    await expect(
+      service.retireMeshSightings(owner, {
+        sourceSystem: kept.system,
+        sourceType: 'promote.observation',
+        keyPrefix: `mesh:${scope}:`,
+        keep: [kept.id],
+      }),
+    ).resolves.toBe(0);
+  });
+
   it('GUARD 1 (triple arbiter) — a re-detection with the same source triple UPDATES the row, never inserts a second one', async () => {
     const contentId = await insertPhoto();
     const identity = platformIdentity('cv-server', `det-${contentId}`);
