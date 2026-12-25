@@ -644,6 +644,30 @@ describe('ExportStep', () => {
       await waitFor(() => expect(screen.queryByText(/Parts of your Google export/)).not.toBeInTheDocument());
     });
 
+    it.each([
+      {
+        card: 'a card of Google',
+        ecosystem: 'google',
+        importers: ['google_photos'],
+        declared: ['google_photos'],
+      },
+      { card: 'another card', ecosystem: 'music', importers: ['spotify'], declared: undefined },
+    ])('that were left there count as from Google when $card imports them', async (service) => {
+      const { ecosystem, importers, declared } = service;
+      const source = catalogSource({ id: 'picked', ecosystem });
+
+      listUploads.mockResolvedValueOnce([{ dropId: 'drop-left', originalFilename: EXPORT, expiresAt: null }]);
+      renderStep({ entries: [{ kind: 'service', key: 'picked', source, importers }] });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Import what is there' }));
+
+      await waitFor(() => expect(startRun).toHaveBeenCalledTimes(1));
+      expect(startRun).toHaveBeenCalledWith(
+        'drop-left',
+        expect.objectContaining({ declaredSources: declared }),
+      );
+    });
+
     it('each get a run from a server that does not know how to join them', async () => {
       renderStep();
       uploadFile

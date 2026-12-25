@@ -211,7 +211,7 @@ export function ExportStep({
   }
 
   /** Start the run for a finished upload, and hand it to the host. */
-  async function startImport(drop: StagedDrop) {
+  async function startImport(drop: StagedDrop, declaredSources?: readonly string[]) {
     const run = await api.startRun(drop.dropId, {
       // `media` belongs with `parse`, not with the deferred push: it reads
       // the bytes out of the run's scratch tree, and that tree is reclaimed
@@ -223,7 +223,7 @@ export function ExportStep({
       stages: ['unpack', 'parse', 'media'],
       // What this card stands for — the run records it, and the picker's
       // "imported ✓" trusts declaration over stray recognition.
-      declaredSources: entry.importers,
+      declaredSources,
     });
 
     // Report incrementally — ONLY the run this upload just started, so the
@@ -236,11 +236,14 @@ export function ExportStep({
 
   /** Import the parts of an export that are there, without the ones that are not. */
   async function importWaiting(drop: StagedDrop) {
+    const { ecosystem } = entry.kind === 'bundle' ? entry.bundle : entry.source;
+
     setBusy(true);
     setError(null);
 
     try {
-      await startImport(drop);
+      // It is offered on every card, and only one of Google's stands for it.
+      await startImport(drop, ecosystem === 'google' ? entry.importers : undefined);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -432,7 +435,7 @@ export function ExportStep({
         }
 
         for (const each of ready) {
-          await startImport(each);
+          await startImport(each, entry.importers);
         }
 
         landed = true;
