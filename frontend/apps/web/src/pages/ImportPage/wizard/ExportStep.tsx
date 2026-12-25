@@ -83,6 +83,8 @@ export function ExportStep({
   const api = useImportApi();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Files the packed uploads are missing. Not in `error`, which a retry clears: it sends the same zip again. */
+  const [leftOut, setLeftOut] = useState<readonly string[]>([]);
   const [uploads, setUploads] = useState<readonly UploadItem[]>([]);
   /** A big drop parked for confirmation — see MANY_FILES_SUGGEST_INBOX. */
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
@@ -138,6 +140,8 @@ export function ExportStep({
   const MANY_FILES_SUGGEST_INBOX = 50;
 
   function handleDrop(files: File[]) {
+    setLeftOut([]);
+
     if (files.length > MANY_FILES_SUGGEST_INBOX) {
       setPendingFiles(files);
       // Name the actual folder in the suggestion — the server resolves it
@@ -177,8 +181,8 @@ export function ExportStep({
       /** The files this unit still needs packing into a zip, if any. */
       pack: File[] | null;
       file: File | undefined;
-      /** Loose files packed together: the zip is named `name`, not after its first file. */
-      loose?: boolean;
+      /** Loose files packed together: names the zip by how many it holds, not after its first file. */
+      looseName?: (count: number) => string;
     }
 
     const units: UploadUnit[] = groupImportFiles(files).flatMap((batch): UploadUnit[] => {
@@ -198,16 +202,17 @@ export function ExportStep({
       // path: the upload parser keeps only what follows the last one. The
       // run's label read " X (3 files).zip".
       const packTitle = shortTitle(guide.title).replace(/\s*[/\\]+\s*/g, ' - ');
+      const looseName = (count: number) => `${packTitle} (${count} ${count === 1 ? 'file' : 'files'}).zip`;
 
       return [
         ...(pack.length > 0
           ? [
               {
-                name: `${packTitle} (${pack.length} files).zip`,
+                name: looseName(pack.length),
                 sizeBytes: pack.reduce((sum, file) => sum + file.size, 0),
                 pack,
                 file: undefined,
-                loose: true,
+                looseName,
               },
             ]
           : []),
@@ -231,12 +236,13 @@ export function ExportStep({
     // IMMEDIATELY, so extraction of part 1 overlaps the upload of part 2 —
     // and a unit that fails costs only itself; the rest keep going.
     const runIds: string[] = [];
-    const unreadable: string[] = [];
 
     for (const [index, unit] of units.entries()) {
       let file = unit.file;
 
       if (unit.pack != null) {
+        const unreadable: string[] = [];
+
         patchUpload(index, { status: 'packing', phase: `packing 0 of ${unit.pack.length} files` });
 
         try {
@@ -248,16 +254,17 @@ export function ExportStep({
             { onUnreadable: (path) => unreadable.push(path) },
           );
 
-          if (unit.loose) {
-            file = new File([file], unit.name, { type: 'application/zip' });
+          if (unit.looseName != null) {
+            const name = unit.looseName(unit.pack.length - unreadable.length);
+
+            file = new File([file], name, { type: 'application/zip' });
+            patchUpload(index, { name });
           }
 
           patchUpload(index, { sizeBytes: file.size, file, phase: undefined });
 
           // Said here and not after the last upload, which can be hours away.
-          if (unreadable.length > 0) {
-            setError(leftOutMessage(unreadable));
-          }
+          setLeftOut((current) => [...current, ...unreadable]);
         } catch (err: unknown) {
           patchUpload(index, {
             status: 'failed',
@@ -437,6 +444,7 @@ export function ExportStep({
             {uploads.filter((item) => item.status === 'failed' && item.file != null).length === 1 ? '' : 's'}
           </Button>
         )}
+        {leftOut.length > 0 && <p className="text-sm text-destructive">{leftOutMessage(leftOut)}</p>}
         {error != null && <p className="text-sm text-destructive">{error}</p>}
       </SourceGuide>
 
