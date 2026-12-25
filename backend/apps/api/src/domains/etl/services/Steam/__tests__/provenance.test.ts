@@ -111,6 +111,7 @@ describe('Steam provenance triples', () => {
     const service = new SteamFriendsTransformService(
       deps.personService as never,
       deps.eventService as never,
+      { findForgottenIdentifiers: async () => new Set() } as never,
       makeLogger() as never,
     );
 

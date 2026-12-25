@@ -3,7 +3,14 @@ import { Injectable } from '@nestjs/common';
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type Connection } from '@ci/domains/connections';
-import { CalendarEventService, PersonService, platformIdentity } from '@ci/domains/memory';
+import { EntityIdentifierService } from '@ci/domains/graph';
+import {
+  CalendarEventService,
+  type PersonIdentifier,
+  PersonService,
+  platformIdentity,
+  statedIdentifiers,
+} from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
 
@@ -18,11 +25,17 @@ interface SteamFriendData {
   friend_since: number;
 }
 
+/** What a friend states that belongs to one person, read as `memory.forget` reads it off a person's row. */
+function friendIdentifiers(friend: SteamFriendData): PersonIdentifier[] {
+  return statedIdentifiers({ steam_id: friend.steamid });
+}
+
 @Injectable()
 export class SteamFriendsTransformService {
   constructor(
     private readonly personService: PersonService,
     private readonly eventService: CalendarEventService,
+    private readonly entityIdentifierService: EntityIdentifierService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(SteamFriendsTransformService.name);
@@ -53,6 +66,13 @@ export class SteamFriendsTransformService {
       let eventsCreatedCount = 0;
       let skippedCount = 0;
 
+      // Every sync sends every friend again, the people the owner asked
+      // `memory.forget` to erase included. Asked once for the whole list.
+      const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
+        userId,
+        friends.flatMap(friendIdentifiers),
+      );
+
       for (const friend of friends) {
         try {
           // Check if person already exists by steam_id in properties
@@ -71,6 +91,15 @@ export class SteamFriendsTransformService {
               steamid: friend.steamid,
               personaname: friend.personaname,
             });
+            skippedCount++;
+            continue;
+          }
+
+          const isForgotten = friendIdentifiers(friend).some(({ kind, valueNormalized }) =>
+            forgotten.has(`${kind}:${valueNormalized}`),
+          );
+
+          if (isForgotten) {
             skippedCount++;
             continue;
           }

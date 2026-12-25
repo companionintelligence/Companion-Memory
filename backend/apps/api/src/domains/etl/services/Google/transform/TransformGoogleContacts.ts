@@ -4,8 +4,8 @@ import { v7 as uuid7 } from 'uuid';
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type Connection } from '@ci/domains/connections';
-import { RelationshipService } from '@ci/domains/graph';
-import { PersonService } from '@ci/domains/memory';
+import { EntityIdentifierService, RelationshipService } from '@ci/domains/graph';
+import { type PersonIdentifier, PersonService, statedIdentifiers } from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
 import { PromoteService } from '../../PromoteService';
@@ -58,12 +58,38 @@ interface PropsToCheck {
   phone?: string;
 }
 
+/** What a contact states that belongs to one person, read as `memory.forget` reads it off a person's row. */
+function contactIdentifiers(contact: GoogleContact): PersonIdentifier[] {
+  return statedIdentifiers({ emails: contact.emailAddresses, phones: contact.phoneNumbers });
+}
+
+/**
+ * Whether a contact is somebody the owner asked `memory.forget` to erase, going
+ * by what they are listed under in `forgotten`.
+ *
+ * Any one of their addresses tells. A number does not on its own: a family
+ * shares a landline and an office its switchboard. So a contact with an address
+ * goes by the address, and one without is the forgotten person only when every
+ * number on it is theirs.
+ */
+function isForgotten(contact: GoogleContact, forgotten: ReadonlySet<string>): boolean {
+  const identifiers = contactIdentifiers(contact);
+  const addresses = identifiers.filter(({ kind }) => kind === 'email');
+  const isListed = ({ kind, valueNormalized }: PersonIdentifier) =>
+    forgotten.has(`${kind}:${valueNormalized}`);
+
+  return addresses.length > 0
+    ? addresses.some(isListed)
+    : identifiers.length > 0 && identifiers.every(isListed);
+}
+
 @Injectable()
 export class GoogleContactsTransformService {
   constructor(
     private readonly personService: PersonService,
     private readonly promoteService: PromoteService,
     private readonly relationshipService: RelationshipService,
+    private readonly entityIdentifierService: EntityIdentifierService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(GoogleContactsTransformService.name);
@@ -102,6 +128,14 @@ export class GoogleContactsTransformService {
       const { userNode } = await this.promoteService.getUserAndEntity({ userId }, userId);
       const userEntityId = userNode.entityId;
 
+      // Google sends a contact again whenever it changes, and all of them when
+      // the sync starts over, the people the owner asked `memory.forget` to
+      // erase included. Asked once for the whole list.
+      const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
+        userId,
+        contacts.flatMap(contactIdentifiers),
+      );
+
       await Promise.all(
         contacts.map(
           async (contact) =>
@@ -110,6 +144,7 @@ export class GoogleContactsTransformService {
               connectionId: connection.id,
               userId,
               userEntityId,
+              forgotten,
             }),
         ),
       );
@@ -167,11 +202,13 @@ export class GoogleContactsTransformService {
     userId,
     userEntityId,
     connectionId,
+    forgotten,
   }: {
     contact: GoogleContact;
     userId: string;
     userEntityId: string;
     connectionId: string;
+    forgotten: ReadonlySet<string>;
   }): Promise<void> {
     try {
       // Extract contact details
@@ -219,6 +256,10 @@ export class GoogleContactsTransformService {
       const existingEntity = existingEntities.length > 0 ? existingEntities[0] : undefined;
 
       let contactEntityId: string;
+
+      if (!existingEntity && isForgotten(contact, forgotten)) {
+        return;
+      }
 
       if (!existingEntity) {
         // Create new contact entity

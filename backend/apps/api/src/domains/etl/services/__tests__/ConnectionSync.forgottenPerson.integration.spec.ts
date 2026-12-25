@@ -34,10 +34,13 @@ import { databaseAvailability, dataSourceConnection } from '../../../__tests__/s
 import { acquireSchemaWriteLock, type SchemaLock } from '../../../__tests__/support/schemaLock';
 import { GmailTransformService } from '../Google/transform/TransformGmail';
 import { GoogleCalendarTransformService } from '../Google/transform/TransformGoogleCalendar';
+import { GoogleContactsTransformService } from '../Google/transform/TransformGoogleContacts';
 import { MailAttachmentService } from '../MailAttachmentService';
 import { OutlookCalendarTransformService } from '../Microsoft/transform/TransformOutlookCalendar';
 import { OutlookMailTransformService } from '../Microsoft/transform/TransformOutlookMail';
 import { PromoteService } from '../PromoteService';
+import { SignalContactsTransformService } from '../Signal/transform/TransformContacts';
+import { SteamFriendsTransformService } from '../Steam/transform/TransformFriends';
 
 /**
  * A person the owner asked `memory.forget` to erase, and the next sync that names them, in Postgres.
@@ -97,6 +100,9 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
   let outlook: OutlookMailTransformService;
   let googleCalendar: GoogleCalendarTransformService;
   let outlookCalendar: OutlookCalendarTransformService;
+  let googleContacts: GoogleContactsTransformService;
+  let signalContacts: SignalContactsTransformService;
+  let steamFriends: SteamFriendsTransformService;
 
   const ownerId = uuidv7();
   const strangerId = uuidv7();
@@ -184,6 +190,23 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
     };
   }
 
+  const card = (displayName: string, emails: string[], phones: string[] = []) => ({
+    resourceName: `people/${displayName}`,
+    names: [{ displayName }],
+    emailAddresses: emails.map((value) => ({ value, type: 'home' })),
+    phoneNumbers: phones.map((value) => ({ value, type: 'mobile' })),
+  });
+
+  const steamFriend = (steamid: string, personaname: string) => ({
+    steamid,
+    personaname,
+    profileurl: `https://steamcommunity.com/profiles/${steamid}`,
+    avatar: '',
+    avatarmedium: '',
+    avatarfull: '',
+    friend_since: 1_700_000_000,
+  });
+
   const job = (data: Record<string, unknown>, userId = ownerId) => ({
     connection: { id: connectionId } as never,
     syncJob: { id: uuidv7(), userId, connectionId, data } as never,
@@ -193,6 +216,10 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
   const syncGoogleCalendar = (items: unknown[]) => googleCalendar.transformGoogleCalendar(job({ items }));
   const syncOutlookCalendar = (events: unknown[]) =>
     outlookCalendar.transformOutlookCalendar(job({ calendars: [{ id: 'calendar-1', events }] }));
+  const syncGoogleContacts = (contacts: unknown[]) =>
+    googleContacts.transformGoogleContacts(job({ contacts }));
+  const syncSignal = (contacts: unknown[]) => signalContacts.transform(job({ contacts }));
+  const syncSteam = (friends: unknown[]) => steamFriends.transform(job({ friends }));
 
   // ── What is stored ────────────────────────────────────────────────────────
 
@@ -262,6 +289,19 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
     return ids[0];
   }
 
+  /** The one person of this name, whom a sync just created. */
+  async function theOneNamed(name: string): Promise<string> {
+    const rows: Array<{ id: string }> = await dataSource.query(
+      `SELECT entity_id::text AS id FROM ci.entities
+        WHERE owner_user_id = $1 AND entity_type = 'Person' AND name = $2`,
+      [ownerId, name],
+    );
+
+    expect(rows).toHaveLength(1);
+
+    return rows[0].id;
+  }
+
   const forget = (personId: string) => people.purge(owner, [personId]);
 
   beforeAll(async () => {
@@ -310,6 +350,9 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
         OutlookMailTransformService,
         GoogleCalendarTransformService,
         OutlookCalendarTransformService,
+        GoogleContactsTransformService,
+        SignalContactsTransformService,
+        SteamFriendsTransformService,
         { provide: LoggerService, useFactory: logger },
         { provide: PersonService, useValue: people },
         { provide: EntityIdentifierService, useValue: identifiers },
@@ -373,6 +416,9 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
     outlook = module.get(OutlookMailTransformService);
     googleCalendar = module.get(GoogleCalendarTransformService);
     outlookCalendar = module.get(OutlookCalendarTransformService);
+    googleContacts = module.get(GoogleContactsTransformService);
+    signalContacts = module.get(SignalContactsTransformService);
+    steamFriends = module.get(SteamFriendsTransformService);
   });
 
   beforeEach(async () => {
@@ -606,6 +652,85 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
     expect(await peopleAt(ALEX)).toEqual([]);
   });
 
+  // ── Contacts and friends ──────────────────────────────────────────────────
+
+  it('leaves a forgotten person out when Google sends all contacts again, and keeps the others', async () => {
+    const alex = card('Alex Doe', [ALEX, ALEX_AT_WORK], ['+1 202 555 0142']);
+    const carol = card('Carol', [CAROL], ['+1 202 555 0143']);
+
+    await syncGoogleContacts([alex, carol]);
+    await forget(await theOneNamed('Alex Doe'));
+
+    const kept = await theOneNamed('Carol');
+
+    // Alex's card is there once as it was, and once with a new address first. Dana is new.
+    await syncGoogleContacts([
+      card('Alex Doe', ['alex.new@example.invalid', 'A.Doe@Work.example.invalid']),
+      alex,
+      carol,
+      card('Dana', [DANA]),
+    ]);
+
+    expect(await names()).toEqual(['Carol', 'Dana']);
+    expect(await theOneNamed('Carol')).toBe(kept);
+    expect(await linkedToOwner()).toEqual([kept, await theOneNamed('Dana')].sort());
+  });
+
+  it('leaves a contact out who was forgotten when only their mail was known', async () => {
+    await syncGmail([gmailMessage('g-1', 'Before', { From: `Alex Doe <${ALEX}>`, To: self.email })]);
+    await forget(await theOneAt(ALEX));
+    await syncGoogleContacts([card('Alex Doe', [ALEX_AT_WORK, ALEX], ['+1 202 555 0142'])]);
+
+    expect(await names()).toEqual([]);
+  });
+
+  it('knows a contact without an address by the number, and not by a number others share', async () => {
+    const mobile = '+1 202 555 0142';
+    const landline = '+1 202 555 0100';
+
+    await syncGoogleContacts([card('Alex Doe', [], [mobile, landline])]);
+    await forget(await theOneNamed('Alex Doe'));
+    await syncGoogleContacts([
+      card('Alex', [], ['(202) 555-0142']),
+      // They live with Alex. One has an address of their own, the other a mobile of their own.
+      card('Carol', [CAROL], [landline]),
+      card('Dana', [], ['+1 202 555 0144', landline]),
+    ]);
+
+    expect(await names()).toEqual(['Carol', 'Dana']);
+  });
+
+  it('leaves a forgotten person out of the next Signal sync, by number or by account', async () => {
+    const byNumber = { name: 'Alex', number: '+12025550142', uuid: '9b2c7f10-0000-4000-8000-0000000000aa' };
+    const byAccount = { name: 'Bo', uuid: '9b2c7f10-0000-4000-8000-0000000000bb' };
+    const carol = { name: 'Carol', number: '+12025550143' };
+
+    await syncSignal([byNumber, byAccount, carol]);
+    await forget(await theOneNamed('Alex'));
+    await forget(await theOneNamed('Bo'));
+    await syncSignal([
+      byNumber,
+      // Signal can stop showing a number, and the account stays the same.
+      { ...byNumber, number: undefined },
+      byAccount,
+      carol,
+      { name: 'Dana', number: '+12025550144' },
+    ]);
+
+    expect(await names()).toEqual(['Carol', 'Dana']);
+  });
+
+  it('leaves a forgotten person out of the next Steam sync', async () => {
+    const alex = steamFriend('76561190000000001', 'alexd');
+    const carol = steamFriend('76561190000000002', 'carol');
+
+    await syncSteam([alex, carol]);
+    await forget(await theOneNamed('alexd'));
+    await syncSteam([alex, carol, steamFriend('76561190000000003', 'dana')]);
+
+    expect(await names()).toEqual(['carol', 'dana']);
+  });
+
   // ── What it costs ─────────────────────────────────────────────────────────
 
   it('asks for the forgotten addresses once for a whole page, and not at all when everyone is known', async () => {
@@ -645,5 +770,19 @@ describeWithDb(`A forgotten person and the next connection sync (${availability.
     expect(query.mock.calls.filter(([sql]) => /forgotten_identifiers|entity_identifiers/.test(sql))).toEqual(
       [],
     );
+  });
+
+  it('asks once for a whole list of contacts', async () => {
+    const asked = jest.spyOn(identifiers, 'findForgottenIdentifiers');
+
+    await syncGoogleContacts([card('Carol', [CAROL]), card('Dana', [DANA])]);
+    await syncSignal([
+      { name: 'Ed', number: '+12025550145' },
+      { name: 'Flo', number: '+12025550146' },
+    ]);
+    await syncSteam([steamFriend('76561190000000004', 'gus'), steamFriend('76561190000000005', 'hal')]);
+
+    expect(await names()).toHaveLength(6);
+    expect(asked).toHaveBeenCalledTimes(3);
   });
 });

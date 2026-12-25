@@ -4,17 +4,24 @@ import { v7 as uuidv7 } from 'uuid';
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type Connection } from '@ci/domains/connections';
-import { PersonService } from '@ci/domains/memory';
+import { EntityIdentifierService } from '@ci/domains/graph';
+import { type PersonIdentifier, PersonService, statedIdentifiers } from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
 import { PromoteService } from '../../PromoteService';
 import type { SignalContact } from '../sync/signalApi';
+
+/** What a contact states that belongs to one person, read as `memory.forget` reads it off a person's row. */
+function contactIdentifiers(contact: SignalContact): PersonIdentifier[] {
+  return statedIdentifiers({ signal_number: contact.number, signal_uuid: contact.uuid });
+}
 
 @Injectable()
 export class SignalContactsTransformService {
   constructor(
     private readonly personService: PersonService,
     private readonly promoteService: PromoteService,
+    private readonly entityIdentifierService: EntityIdentifierService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(SignalContactsTransformService.name);
@@ -36,6 +43,13 @@ export class SignalContactsTransformService {
     const context = toServiceContext({ userId });
     const { userNode } = await this.promoteService.getUserAndEntity(context, userId);
 
+    // Every sync sends every contact again, the people the owner asked
+    // `memory.forget` to erase included. Asked once for the whole list.
+    const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
+      userId,
+      contacts.flatMap(contactIdentifiers),
+    );
+
     for (const contact of contacts) {
       const contactNumber = contact.number || contact.uuid;
 
@@ -56,7 +70,11 @@ export class SignalContactsTransformService {
         },
       });
 
-      if (existingPeople.length === 0) {
+      const isForgotten = contactIdentifiers(contact).some(({ kind, valueNormalized }) =>
+        forgotten.has(`${kind}:${valueNormalized}`),
+      );
+
+      if (existingPeople.length === 0 && !isForgotten) {
         await this.personService.create(context, {
           id: uuidv7(),
           name: displayName,

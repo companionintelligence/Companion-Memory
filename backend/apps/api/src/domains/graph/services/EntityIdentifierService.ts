@@ -4,6 +4,7 @@ import { In, Repository } from 'typeorm';
 
 import { LoggerService } from '@ci/common/logging';
 import { computeChunkSize, OWNED_TABLES, refuseForeignLinks } from '@ci/common/persistence';
+import type { PersonIdentifier } from '@ci/domains/memory';
 
 import { EntityIdentifierEntity } from '../entities/EntityIdentifierEntity';
 import { type IdentifierKind, normalizeIdentifier } from '../utils/normalizeIdentifier';
@@ -269,16 +270,21 @@ export class EntityIdentifierService {
    * {@link findEntityIdsByIdentifiers} keys by. The paths that mint a Person from
    * a message or a meeting participant, the mail and calendar syncs included, skip
    * every one of them, or the person would be created again from the mail that
-   * still names them.
+   * still names them. So do the contact syncs, which send everybody again and
+   * again. A `handle` is asked about as well, for the services whose people have
+   * an account and no address.
    *
    * `ci.forgotten_identifiers` holds digests, not addresses, so the key is hashed
    * here by the same database function the purge hashed it with. A display name is
    * never listed (a name is shared by many people), so a `name` key is not even
    * asked about. One round-trip for all of them; an empty input short-circuits.
    */
-  async findForgottenIdentifiers(ownerUserId: string, keys: IdentifierKey[]): Promise<Set<string>> {
+  async findForgottenIdentifiers(
+    ownerUserId: string,
+    keys: ReadonlyArray<IdentifierKey | PersonIdentifier>,
+  ): Promise<Set<string>> {
     const out = new Set<string>();
-    const unique = new Map<string, IdentifierKey>();
+    const unique = new Map<string, IdentifierKey | PersonIdentifier>();
 
     for (const key of keys) {
       if (key.kind !== 'name') {
