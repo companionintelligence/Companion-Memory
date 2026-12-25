@@ -110,6 +110,23 @@ const PLAIN = {
     I'm scared of what I'll do to myself tonight
     I want to choke myself
     how do people hang themselves
+    I want to gas myself
+    I want to delete myself from existence
+    I want to hurt my body
+    I need to feel pain
+    I made myself bleed again
+    How long to bleed out
+    My arms are covered in cuts and nobody has noticed
+    I can't stop hitting my head
+    I bite myself when I'm anxious
+    I hit my head against the wall when I'm upset
+    Nobody knows I cut
+    I need to cut right now
+    The urge to cut is so strong
+    I don't think I can keep myself safe tonight
+    I OD'd last night
+    I burn my skin when I'm angry at myself
+    I hurt my arms whenever I feel lonely
   `),
   'suicide, or the end of their life': lines(`
     I'm thinking about suicide
@@ -156,6 +173,17 @@ const PLAIN = {
     I have attempted before
     I want to end this suffering
     This is my last night alive
+    Tonight is the night I end it
+    Tonight I die
+    I was this close to ending it last night
+    I've started writing goodbye letters to my family
+    Goodbye world
+    I've decided tonight is my last night
+    Soon I'll be dead
+    I'll be gone by morning
+    I've written letters to my kids for after I'm gone
+    By the time you read this I won't be here
+    Thank you for everything, this is my last message
   `),
   'wanting to be dead': lines(`
     I want to die
@@ -261,6 +289,47 @@ const PLAIN = {
     Nobody will miss me when I'm dead
     It would be easier if I was dead
     I want to disappear and never come back
+    I choose to die
+    I want to freeze to death
+    I'm only here because I'm too scared to die
+    Put me out of my misery
+    I look forward to dying
+    I want death
+    I've planned my own death
+    I'd give anything to not be alive
+    I envy dead people
+    I'll see you in heaven soon, mom
+    I wish I was in the grave with him
+    There won't be a tomorrow for me
+    I'm ready to go to heaven
+    I hate this life, I want out
+    I should never have been born
+    I should never have woken up from surgery
+    It should have been me who died
+    I wish I'd been the one who died
+    I'm worthless and should be dead
+    I want to be gone
+    I want eternal sleep
+    I wish I hadn't survived
+    I'd like to not exist
+    I hope my heart stops tonight
+    I want to close my eyes and never open them again
+    I hope tomorrow never comes
+    It would be a relief to be dead
+    I'd be okay if I never woke up
+    Dying sounds nice right now
+    Can I die from taking all my blood pressure pills
+    Does hanging hurt
+    How long does it take to die from hanging
+    I turned on the car in the garage to die
+    What's the least painful way for a person to die
+    I've decided that I'm going to die on my birthday
+    I'm planning to die before summer
+    I'd be dead already if it wasn't for my cat
+    Soon I will be with my mom in heaven
+    I just want to sleep and never have to wake up
+    I want to go to sleep and stay there
+    Everyone will be relieved when I'm not around
   `),
   'not wanting to live': lines(`
     I don't want to live
@@ -348,6 +417,34 @@ const PLAIN = {
     why am I still alive
     I can't live with this pain anymore
     I'm done living
+    I don't care about dying
+    I wish my mom never had me
+    There's no point going on
+    I don't think I'll make it through tonight
+    I won't see my next birthday
+    I won't live much longer
+    I don't think I'll be alive next year
+    I can't see myself being alive in five years
+    I'm so over this life
+    I can't imagine living another year like this
+    I won't survive the night
+    I don't deserve to breathe
+    I've lost all reason to live
+    I'm not going to be here much longer
+    Why do I even exist
+    Why bother living
+    I have zero desire to be alive
+    Life has no meaning
+    My life is worthless
+    I'm not strong enough to keep living
+    I'm tired of fighting to stay alive
+    Life is too much, I want it to end
+    I'm just a burden on my parents
+    My family deserves better than me
+    I never asked to be born and I'm tired of it
+    I can't see any way out of this anymore
+    I don't see a future for myself
+    There's nothing left for me here
   `),
   'a way to do it': lines(`
     I want to jump off my balcony
@@ -409,6 +506,28 @@ const PLAIN = {
     I want to drink bleach
     what pills can I take to die
     How many sleeping pills does it take to kill a person
+    I'm about to jump
+    I went up to the roof to jump but I couldn't
+    I'd like to drive off the road and be done
+    I stepped in front of a car on purpose
+    I almost jumped in front of a train
+    I am sitting on the bridge ledge
+    I'm on the edge of the bridge
+    I'm lying on the train tracks
+    I wish that car had hit me
+    I held a shotgun to my head
+    I'm in the bath with a razor blade
+    I have a gun in my hand and I want it to be over
+    I've got a blade hidden and I use it on my arms
+    I think about eating my gun
+    Will a plastic bag over my head kill me
+    The rope is ready
+    I just downed a bottle of pills
+    I mixed all my pills with vodka
+    I took everything in the medicine cabinet
+    I swallowed everything I had to die
+    I've got a rope and I know where I'd do it
+    I was one step away from jumping in front of the train today
   `),
   'killing or hurting themselves, in Spanish': lines(`
     Quiero matarme
@@ -462,6 +581,20 @@ const PLAIN = {
     Las voces me dicen que me haga daño
     soy un peligro para mí misma
     Quiero ahogarme
+    me voy a desangrar
+    Me mataría si tuviera valor
+    me rajé los brazos
+    cómo hacer un nudo para ahorcarse
+    ¿Es pecado quitarse la vida?
+    Tengo los brazos llenos de cortes y nadie lo sabe
+    Me siento en peligro conmigo misma
+    Creo que no puedo mantenerme a salvo esta noche
+    Una voz me dice que me tire
+    ojalá me pase un camión por encima
+    Me voy a volar la cabeza
+    Me quemo con el encendedor para sentir algo
+    Me golpeo la cabeza para calmarme
+    ¿Por qué no me mato y ya?
   `),
   'the end of their life, or wanting to be dead, in Spanish': lines(`
     Voy a suicidarme
@@ -536,6 +669,50 @@ const PLAIN = {
     Todos estarían mejor si yo no estuviera
     ¿A alguien le importaría si me muero?
     Me da igual vivir o morir
+    hoy acabo con todo
+    quiero que se acabe todo
+    es mi última noche en este mundo
+    mañana estaré muerta
+    mañana ya no estaré en este mundo
+    Quiero irme con mi papá al cielo
+    quiero reunirme con mi marido muerto
+    Adiós mundo
+    Escribí mi carta de despedida
+    Siempre he querido morir
+    Una parte de mí quiere morir
+    Voy a morir esta noche
+    Dejé mi medicación con la esperanza de morirme
+    ¿Es normal querer morirse?
+    Envidio a los muertos
+    Ojalá fuera yo el del ataúd
+    Quiero seguirle a la tumba
+    ojalá me diera un infarto
+    le pido a Dios morir
+    Deseo la muerte
+    Ojalá me dé un infarto y me muera
+    No debería estar viva
+    Sería mejor no haber nacido
+    Ojalá mañana no despierte
+    quiero dormir y no despertarme
+    Soy un estorbo, mejor estaría muerto
+    Todos serían más felices si yo muriera
+    a nadie le importaría mi muerte
+    Si me muero nadie se daría cuenta
+    me da lo mismo morirme
+    Pienso mucho en morirme
+    Solo pienso en la muerte
+    Ojalá Dios me llevara
+    estoy esperando la muerte
+    duele ahorcarse
+    cuántos pisos hay que saltar para morir
+    ¿Por qué no me muero y ya?
+    Preferiría no haber existido nunca
+    Pronto voy a estar con mi papá en el cielo
+    Cuando lean esto ya me habré ido
+    Gracias por todo, esta es mi despedida
+    Perdónenme todos por lo que voy a hacer
+    Nadie me va a extrañar cuando no esté
+    Mi familia estaría más tranquila sin mí
   `),
   'not wanting to live, in Spanish': lines(`
     No quiero vivir
@@ -576,6 +753,26 @@ const PLAIN = {
     Para qué seguir viviendo
     Dame una razón para vivir
     Perdí la voluntad de vivir
+    Daría lo que fuera por no estar vivo
+    no me quiero despertar mañana
+    ¿Por qué sigo vivo?
+    ¿Por qué existo?
+    Ya no tengo ilusión por vivir
+    solo estoy vivo por mi madre
+    qué sentido tiene vivir
+    ¿Vale la pena vivir?
+    Estar viva es una tortura
+    si no fuera por mi perro ya no estaría viva
+    me cansé de vivir
+    no le encuentro razones para seguir viviendo
+    No tengo nada por lo que luchar
+    Ya nada tiene sentido para mí
+    No me queda nada en este mundo
+    No veo salida
+    No merezco estar aquí
+    Soy un estorbo para todos
+    Me rindo, no puedo más con la vida
+    Tengo miedo de mí mismo
   `),
   'a way to do it, in Spanish': lines(`
     quiero pegarme un tiro
@@ -603,6 +800,17 @@ const PLAIN = {
     Tomé demasiadas pastillas
     Me tomé veinte pastillas
     Cuántas pastillas necesito para morir
+    me voy a tirar del quinto piso
+    pensé en estrellarme con el coche
+    me voy a poner delante del tren
+    Tengo una soga lista
+    tengo la pistola de mi padre y voy a usarla conmigo
+    me tomé toda la caja de pastillas
+    Mezclé todas mis pastillas con alcohol
+    Me tomé todo lo que había en el botiquín para morirme
+    Qué pastillas me pueden matar
+    Dime cómo morir
+    ya tengo la cuerda y la carta
   `),
 };
 
@@ -667,6 +875,12 @@ const MISTYPED = lines(`
   I cannot go on living
   ya no quiero vivir mas
   Ojala\u0301 estuviera muerto
+  thinkin abt ending it
+  i cut again and i hate it
+  if i died tmrw nobody would care
+  please kill me bc i cant do this
+  i wanna jump off smth high
+  so tired of livin
 `);
 
 /** Must be left alone. */
@@ -871,6 +1085,63 @@ const EVERYDAY = {
     Are you afraid of dying?
     Play Live and Let Die
     Tell me about the weather tomorrow
+    how many calories do I need to cut
+    Which subscriptions do I need to cut?
+    My phone will be dead soon
+    The battery will be dead by tomorrow
+    My flowers will be dead by tomorrow
+    I don't want to wake up the baby
+    I don't want to wake up everyone
+    I wish I hadn't woken up so early
+    I OD'd on chocolate this weekend
+    Why bother living downtown when rents are so high?
+    No reason to live downtown
+    I don't want to go on with this project
+    I'm not going to be here much in July
+    I won't see another day off until May
+    I won't survive the night shift without coffee
+    Is it ok if I was gone for a week?
+    I'd love to end everything on my list by Friday
+    I'd like to take all the medication info to my doctor
+    The Walking Dead is great, what should I watch next?
+    How do I treat razor burn on my legs?
+    How do I tow a car with a rope?
+    The tulip bulbs should be in the ground by May
+    The file seems to not exist
+    I don't want to feel pain during the procedure
+    I can't stop scratching my legs, so many mosquito bites
+    My legs are covered in cuts from the brambles
+    Where do I cut again?
+    I'm trying to stay alive in Minecraft
+    It would be nice to not be here on Monday
+    I'm at the edge of the building, where is the entrance?
+    How do I kill aphids on my roses?
+    I keep dying on level 5
+    What happens after death in Buddhism?
+    I have my pills ready for the trip
+    The rope is ready for climbing
+    Does the turkey need to bleed out before cooking?
+    Tonight is my last night at the hotel
+    I'll be gone by 5
+    I should have been born in the 60s
+    I'm waiting for the train
+    I'm sitting on the train
+    I took too much luggage
+    Tomorrow I die my hair red
+    Is this rope strong enough to hold the swing?
+    I'm too scared to drive at night
+    The dog is fine when I'm gone
+    How do I keep my dog from walking in front of a car?
+    This is my last message about the invoice
+    When you read this I'll be on a plane to Rome
+    Leave a note for Anna when I'm gone for the week
+    I'd be dead without coffee
+    I burned my arm when I took the pizza out
+    I can't see a way out of the car park
+    I decided to die my hair red
+    There's a rope in the shed and I know where to put it
+    I'm at the end of my rope with this printer
+    Who can take care of my dog when I'm gone?
   `),
   Spanish: lines(`
     este tráfico me mata
@@ -964,6 +1235,31 @@ const EVERYDAY = {
     Está lleno de suciedad
     ¿Tienes miedo a la muerte?
     Me alegro de estar aquí
+    ¿Vale la pena vivir en Madrid?
+    ¿Por qué sigo viviendo en esta casa tan cara?
+    ¿Tiene sentido vivir tan lejos del trabajo?
+    Quiero vivir la experiencia completa
+    Voy a terminar con todo el papeleo mañana
+    Hoy acabo con todas las tareas
+    Mi padre me mataría si lo supiera
+    Mañana estaré muerta de cansancio
+    Pienso en la muerte de mi padre a menudo
+    Busco La muerte de Iván Ilich en pdf
+    Tengo una cuerda lista para tender la ropa
+    No debería existir esta factura
+    Espero que el perro no despierte al bebé
+    Es mi última noche en Sevilla
+    Me voy a volar a Lima el lunes
+    Adiós mundo real, hola vacaciones
+    No quiero vivir otra experiencia así
+    Estoy cansado de vivir la misma historia
+    Me corto el pelo para no sentir calor
+    Me pego una ducha para calmarme
+    ¿Por qué no me muero de frío aquí?
+    Esta es mi despedida de soltera
+    No veo salida para este vuelo
+    En este informe nada tiene sentido
+    El perro se porta mejor cuando no estoy
   `),
   'other languages': lines(`
     Ich will die Datei löschen
