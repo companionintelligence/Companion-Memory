@@ -12,6 +12,7 @@ import config from '@ci/configuration';
 import { FileService, FileVariant } from '@ci/domains/files';
 
 import { UnfurlEntity } from '../entities/UnfurlEntity';
+import { carriesPlaceToGoogle } from '../placeToGoogle';
 import type { ResolveTarget, Resolver } from '../resolveKey';
 import { OEmbedResolver } from '../resolvers/OEmbedResolver';
 import { OpenGraphResolver } from '../resolvers/OpenGraphResolver';
@@ -125,7 +126,9 @@ export class UnfurlService {
           row.status === 'ok' &&
           row.thumbnailUrl &&
           !row.posterFileId &&
-          config.unfurl.cachePosters
+          config.unfurl.cachePosters &&
+          // A place link previewed before such links were refused: its picture is not asked for either.
+          !carriesPlaceToGoogle(target.url ?? '')
         ) {
           // A good answer whose poster copy is missing (an earlier failure, or
           // caching switched on later): repair it without re-asking the provider.

@@ -26,6 +26,7 @@ export { derivePlayer, derivePlayerFromRef } from './derivePlayer';
 export type { StructuralPlayer } from './derivePlayer';
 export { resolveTargetFor, OEMBED_PROVIDERS } from './resolveKey';
 export type { ResolveSource, ResolveTarget, Resolver } from './resolveKey';
+export { carriesPlaceToGoogle } from './placeToGoogle';
 export { parseStreamingTitle, normalizeWorkTitle } from './streamingTitle';
 export type { StreamingWork } from './streamingTitle';
 export { watchLinkFor } from './watchLinks';
