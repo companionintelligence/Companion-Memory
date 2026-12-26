@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@apollo/client/react';
 import { MapPin } from '@ci/shadcn/icons';
 
+import { SpatialPhotoActions } from '@/components/SpatialPhotoActions';
 import { gql, useFragment } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
@@ -31,6 +32,8 @@ export const GET_EVENT_DRAWER_EXTRAS = gql(`
         # The connector's catch-all for what has no column — for a social.like
         # event that is the liked Page's URL, which the drawer offers as a link.
         metadata
+        eventType
+        sourceId
         # What the event is about, for events that ARE a watch/listen/read: the
         # first linked content rows, with their resolved preview and player.
         contents(first: 3) {
@@ -291,7 +294,19 @@ export function EventDetails({ entity }: Props) {
         { label: 'Dimensions', value: dimensions },
         { label: 'Size', value: data.mediaSize != null ? formatBytes(data.mediaSize) : null },
       ]}
-      detailSections={<DetailSection title="Location" items={locationItems} />}
+      detailSections={
+        <>
+          <SpatialPhotoActions
+            event={{
+              ...data,
+              eventType: extras?.eventType ?? eventFields.eventType,
+              sourceId: extras?.sourceId,
+              metadata: extras?.metadata,
+            }}
+          />
+          <DetailSection title="Location" items={locationItems} />
+        </>
+      }
       rawData={data}
     />
   );

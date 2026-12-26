@@ -148,6 +148,8 @@ describe('EventDetails drawer-only fields', () => {
         node: {
           __typename: 'EventType' as const,
           id: entity.id,
+          eventType: entity.eventType,
+          sourceId: null,
           metadata: { page_url: 'https://www.example.com/pages/ferry' },
           contents: {
             __typename: 'ContentConnection' as const,
@@ -197,4 +199,22 @@ describe('EventDetails drawer-only fields', () => {
     expect(screen.getByRole('button', { name: /Play on/ })).toBeInTheDocument();
     expect(screen.getByText('Ferry Building walkthrough')).toBeInTheDocument();
   });
+});
+
+it('opens the selected photo from the drawer without sending a signed URL to Portal', () => {
+  const entity = {
+    ...photoAtPlace(),
+    mediaContentType: 'image/jpeg',
+    mediaUrl: '/files/original?X-Amz-Signature=private',
+  };
+  renderLocationCard(entity);
+  const link = screen.getByRole('link', { name: 'Create spatial photo' });
+  expect(link).toHaveAttribute(
+    'href',
+    'https://hub.ci.computer/spatial-photo#' +
+      new URLSearchParams({
+        memory: window.location.origin,
+        event: atob(entity.id).slice('event:'.length),
+      }),
+  );
 });

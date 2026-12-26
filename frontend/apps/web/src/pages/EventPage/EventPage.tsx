@@ -14,6 +14,7 @@ import { ErrorState } from '@/components/ErrorState';
 import { EventIcon, PlaceIcon } from '@/components/icons';
 import { PageContent } from '@/components/layout';
 import { Map } from '@/components/Map';
+import { SpatialPhotoActions } from '@/components/SpatialPhotoActions';
 import { Tag } from '@/components/Tag';
 import { gql } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
@@ -40,6 +41,8 @@ export const GET_EVENT = gql(`
       endTime
       eventType
       sourceSystem
+      sourceId
+      metadata
 
       # A photo/video event's own binary, resolved server-side from its linked
       # file (null for non-media events), plus the content rows attached to it.
@@ -214,6 +217,7 @@ export function EventPage() {
                   }
                 />
               </MediaRefreshProvider>
+              <SpatialPhotoActions event={event} />
             </EntityFieldsCard>
 
             <EventContentGrid contents={event.contents.edges.map((edge) => edge.node)} />
