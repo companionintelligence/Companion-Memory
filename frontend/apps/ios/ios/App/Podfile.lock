@@ -1,18 +1,18 @@
 PODS:
-  - Capacitor (8.7.1):
+  - Capacitor (8.7.2):
     - CapacitorCordova
   - CapacitorApp (8.1.3):
     - Capacitor
   - CapacitorBrowser (8.0.6):
     - Capacitor
-  - CapacitorCamera (8.2.9):
+  - CapacitorCamera (8.2.10):
     - Capacitor
     - IONCameraLib (~> 2.0.0)
   - CapacitorCommunitySqlite (8.1.1):
     - Capacitor
     - SQLCipher
     - ZIPFoundation
-  - CapacitorCordova (8.7.1)
+  - CapacitorCordova (8.7.2)
   - CapacitorLocalNotifications (8.3.2):
     - Capacitor
   - CapacitorMlkitBarcodeScanning (8.2.2):
@@ -169,12 +169,12 @@ EXTERNAL SOURCES:
     :path: "../../node_modules/@powersync/capacitor"
 
 SPEC CHECKSUMS:
-  Capacitor: 940dbaa610c82a8fbb8124e2df3b8d96bb83895d
+  Capacitor: 756f613756c20a647389107138cfcfa797224cb0
   CapacitorApp: 028b948ac1334d15d330606014253adee91c10b4
   CapacitorBrowser: 890f0e94978555ea9e1047847b2a4b554b786334
-  CapacitorCamera: c738792327b5d0b5fd2950a8fcc1def5583cd59a
+  CapacitorCamera: ebf316059e48e207ea73f5c3ccdf4e0ce4c3e0d7
   CapacitorCommunitySqlite: 785553c54e52da62d058238d4571db5692c022c4
-  CapacitorCordova: f92923f1220293d3ea658126657856f5b7c84ba2
+  CapacitorCordova: 2fb63c8d99489b99c7ffd547d8ed2274a3ea47e1
   CapacitorLocalNotifications: 9c0f1fc7a2390ddd853d1d3052fe2ae9e6db096b
   CapacitorMlkitBarcodeScanning: 43ac9fce0c369f823f364e3cc0f8012024cf6f6a
   CapacitorPushNotifications: ca46cab259f9e92e1f7caa863929b64e3c333641
