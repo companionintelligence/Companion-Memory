@@ -370,3 +370,21 @@ export function resolveOidcOriginBounce(
 
   return target.toString();
 }
+
+/** Allow a busy, co-hosted Portal to finish the one-time code exchange.
+ * Retrying a redeemed code would fail PKCE. Keep all other deadlines unchanged.
+ */
+export function oidcRequestTimeout(issuer: string, callback: string, internal?: string): number {
+  if (!internal) {return 10_000;}
+
+  const target = new URL(callback);
+  const portal = new URL(issuer);
+  const local =
+    target.protocol === 'https:' &&
+    portal.protocol === 'https:' &&
+    target.hostname.endsWith('.ts.net') &&
+    target.host === internal &&
+    target.hostname === portal.hostname;
+
+  return local ? 30_000 : 10_000;
+}

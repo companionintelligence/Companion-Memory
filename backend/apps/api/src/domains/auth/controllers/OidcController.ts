@@ -28,6 +28,7 @@ import {
   readRequestOrigin,
   resolveOidcCallbackUrl,
   resolveOidcOriginBounce,
+  oidcRequestTimeout,
   signInBaseUrl,
 } from '@ci/common/http/oidcCallbackUrl';
 import { LoggerService } from '@ci/common/logging';
@@ -517,6 +518,7 @@ export class OidcController {
     const callbackUrl = this.getCallbackUrl(req);
 
     try {
+      const timeout = oidcRequestTimeout(issuerUrl, callbackUrl, config.auth.oidc.internalAuthority);
       // Exchange code for tokens using PKCE (public client — no client_secret)
       const tokenResponse = await undiciFetch(new URL('/api/auth/oauth2/token', issuerUrl), {
         method: 'POST',
@@ -532,7 +534,7 @@ export class OidcController {
           code_verifier: codeVerifier,
         }),
         dispatcher: fetchDispatcher,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(timeout),
       });
 
       if (!tokenResponse.ok) {
@@ -556,7 +558,7 @@ export class OidcController {
           Accept: 'application/json',
         },
         dispatcher: fetchDispatcher,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(timeout),
       });
 
       if (!userInfoResponse.ok) {

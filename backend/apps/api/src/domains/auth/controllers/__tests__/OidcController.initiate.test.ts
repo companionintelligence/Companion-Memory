@@ -1,3 +1,4 @@
+import { oidcRequestTimeout } from '@ci/common/http/oidcCallbackUrl';
 import config from '@ci/configuration';
 
 import { OidcController } from '../OidcController';
@@ -405,5 +406,19 @@ describe('OidcController.initiate (GET /authenticate/oidc)', () => {
 
     expect(url.searchParams.get('client')).toBeNull();
     expect(url.searchParams.get('origin_bounced')).toBe('1');
+  });
+});
+
+describe('private OIDC exchange timeout', () => {
+  const internal = 'studio.demo.ts.net:18442';
+  const portal = 'https://studio.demo.ts.net:18443';
+  const callback = 'https://' + internal + '/api/authenticate/oidc/callback';
+  it('allows more time only for the exact configured Hub and co-hosted HTTPS issuer', () => {
+    expect(oidcRequestTimeout(portal, callback, internal)).toBe(30_000);
+    expect(oidcRequestTimeout(portal, callback)).toBe(10_000);
+    expect(oidcRequestTimeout(portal, callback, internal + '0')).toBe(10_000);
+    expect(oidcRequestTimeout('https://other.demo.ts.net', callback, internal)).toBe(10_000);
+    expect(oidcRequestTimeout('https://hub.ci.computer', callback, internal)).toBe(10_000);
+    expect(oidcRequestTimeout(portal.replace('https:', 'http:'), callback, internal)).toBe(10_000);
   });
 });
