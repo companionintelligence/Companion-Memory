@@ -28,6 +28,7 @@ import {
   readRequestOrigin,
   resolveOidcCallbackUrl,
   resolveOidcOriginBounce,
+  signInBaseUrl,
 } from '@ci/common/http/oidcCallbackUrl';
 import { LoggerService } from '@ci/common/logging';
 import { ValidationPipe } from '@ci/common/pipes';
@@ -230,7 +231,12 @@ export class OidcController {
    * resulting localhost callback is unreachable for CI-Portal.
    */
   private getCallbackUrl(req: Request) {
-    const callbackUrl = resolveOidcCallbackUrl(readRequestOrigin(req), config.auth.oidc.publicBaseUrl);
+    const origin = readRequestOrigin(req);
+    const { publicBaseUrl, internalAuthority } = config.auth.oidc;
+    const callbackUrl = resolveOidcCallbackUrl(
+      origin,
+      signInBaseUrl(origin, publicBaseUrl, internalAuthority),
+    );
 
     assertOidcCallbackHostAllowed(
       callbackUrl,
@@ -291,13 +297,12 @@ export class OidcController {
       return res.redirect(this.nativeRedirectUrl({ error: 'app_update_required' }));
     }
 
-    // The cookies below are set on the origin the browser used, but redirect_uri
-    // is always the public base URL. If those differ, the callback lands on an
-    // origin holding neither cookie and sign-in fails with `invalid_state`, so
-    // move onto the public origin before minting any of them.
+    // Keep the cookies and redirect_uri on one origin, including when the
+    // browser is on the Hub's private listener and public DNS is unavailable.
+    const origin = readRequestOrigin(req);
     const bounceUrl = resolveOidcOriginBounce(
-      readRequestOrigin(req),
-      publicBaseUrl,
+      origin,
+      signInBaseUrl(origin, publicBaseUrl, config.auth.oidc.internalAuthority),
       redirect ?? undefined,
       // Already bounced once — proceed here rather than risk a redirect loop.
       req.query[OIDC_ORIGIN_BOUNCE_PARAM] !== undefined,

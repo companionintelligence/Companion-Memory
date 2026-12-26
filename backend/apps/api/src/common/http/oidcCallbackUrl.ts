@@ -45,6 +45,30 @@ function firstForwardedValue(value?: string | string[]): string | undefined {
 }
 
 /**
+ * Use the configured local listener only for an exact request to that
+ * listener. Both the cookie bounce and code exchange must use the same
+ * origin. A forwarded hostname alone cannot select a different callback.
+ */
+export function signInBaseUrl(
+  origin: OidcCallbackRequestOrigin,
+  publicBaseUrl: string,
+  internalAuthority: string,
+): string {
+  const match = /^127\.0\.0\.1:([1-9]\d{3,4})$/.exec(internalAuthority);
+  if (
+    match &&
+    Number(match[1]) >= 1024 &&
+    Number(match[1]) <= 65535 &&
+    origin.host === internalAuthority &&
+    resolveRequestOrigin(origin) === 'http://' + internalAuthority
+  ) {
+    return 'http://' + internalAuthority;
+  }
+
+  return publicBaseUrl;
+}
+
+/**
  * Build the OIDC `redirect_uri` (callback) for the "Sign in with CI-Portal" flow.
  *
  * Prefers `publicBaseUrl` — the app's stable public origin injected by CI-Hub as
