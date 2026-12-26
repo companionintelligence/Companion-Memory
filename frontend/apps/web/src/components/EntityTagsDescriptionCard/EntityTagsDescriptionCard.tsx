@@ -176,7 +176,7 @@ export function EntityTagsDescriptionCard({
                 readOnly={!canEditDescription}
                 placeholder={canEditDescription ? `Add a ${descriptionLabel.toLowerCase()}…` : undefined}
                 className={cn(
-                  'resize-none min-h-[120px]',
+                  'resize-none min-h-[120px] break-normal [overflow-wrap:anywhere]',
                   canEditDescription ? '' : 'shadow-none focus-visible:ring-0 focus-visible:border-border',
                 )}
               />
