@@ -11,7 +11,7 @@
 # The major has to match the postgresql-18-* packages below. A newer major also
 # cannot open the data folder of an older one, so an installed copy would need
 # its database converted first: it is never just a change of this tag.
-FROM postgres:18.6-bookworm
+FROM postgres:19.0-bookworm
 
 # Add the Timescale apt repository, then install every extension from
 # official upstream packages in a single layer.
