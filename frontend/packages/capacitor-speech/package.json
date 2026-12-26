@@ -28,10 +28,10 @@
     "offline"
   ],
   "peerDependencies": {
-    "@capacitor/core": "^8.7.1"
+    "@capacitor/core": "^8.7.2"
   },
   "devDependencies": {
-    "@capacitor/core": "^8.7.1",
+    "@capacitor/core": "^8.7.2",
     "typescript": "^5.9.3"
   },
   "capacitor": {
