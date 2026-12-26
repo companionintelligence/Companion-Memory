@@ -83,7 +83,12 @@ export function SpatialPhotoActions({ event }: { event: PhotoEvent }) {
     event.sourceId === metadata?.asset_id
   ) {
     href = portalLink({ asset: event.sourceId });
-  } else if (!saved && id && event.mediaUrl && event.mediaContentType?.startsWith('image/')) {
+  } else if (
+    !saved &&
+    id &&
+    event.mediaUrl &&
+    /^(image|video)\/[^/\s]+$/i.test(event.mediaContentType ?? '')
+  ) {
     href = portalLink({ event: id });
   } else {
     return null;
