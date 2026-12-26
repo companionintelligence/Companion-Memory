@@ -136,6 +136,43 @@ describe('EventDetails location', () => {
 });
 
 describe('EventDetails drawer-only fields', () => {
+  it('shows the spatial photo and original memory after loading the saved event', async () => {
+    const entity = { ...photoAtPlace(), eventType: 'spatial.postcard', sourceSystem: 'photo_time_machine' };
+    const original = '01a17686-4703-735d-9dc7-000000000001';
+    const asset = 'a_1234567890abcdef';
+    const extras = mockQuery(
+      GET_EVENT_DRAWER_EXTRAS,
+      { id: entity.id },
+      {
+        node: {
+          __typename: 'EventType' as const,
+          id: entity.id,
+          eventType: entity.eventType,
+          sourceId: asset,
+          metadata: { asset_id: asset, source_memory_refs: ['memory-event:' + btoa('event:' + original)] },
+          contents: { __typename: 'ContentConnection' as const, edges: [] },
+        },
+      },
+    );
+    renderWithProviders(
+      <EntityDrawerHostProvider value={host}>
+        <Sheet open>
+          <EventDetails entity={entity as never} />
+        </Sheet>
+      </EntityDrawerHostProvider>,
+      { mocks: [extras] },
+    );
+    expect(await screen.findByRole('link', { name: 'Open spatial photo' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('&asset=' + asset),
+    );
+    expect(screen.getByText('Spatial photo')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View original memory' })).toHaveAttribute(
+      'href',
+      '/events/' + original,
+    );
+  });
+
   // `metadata` and the linked `contents` left the shared card fragment that
   // every list, grid, timeline and map reads per row; the drawer asks for them
   // by id when it opens, and nothing else in the explorer carries them.
@@ -148,6 +185,8 @@ describe('EventDetails drawer-only fields', () => {
         node: {
           __typename: 'EventType' as const,
           id: entity.id,
+          eventType: entity.eventType,
+          sourceId: null,
           metadata: { page_url: 'https://www.example.com/pages/ferry' },
           contents: {
             __typename: 'ContentConnection' as const,
@@ -197,4 +236,22 @@ describe('EventDetails drawer-only fields', () => {
     expect(screen.getByRole('button', { name: /Play on/ })).toBeInTheDocument();
     expect(screen.getByText('Ferry Building walkthrough')).toBeInTheDocument();
   });
+});
+
+it('opens the selected photo from the drawer without sending a signed URL to Portal', () => {
+  const entity = {
+    ...photoAtPlace(),
+    mediaContentType: 'image/jpeg',
+    mediaUrl: '/files/original?X-Amz-Signature=private',
+  };
+  renderLocationCard(entity);
+  const link = screen.getByRole('link', { name: 'Create spatial photo' });
+  expect(link).toHaveAttribute(
+    'href',
+    'https://hub.ci.computer/spatial-photo#' +
+      new URLSearchParams({
+        memory: window.location.origin,
+        event: atob(entity.id).slice('event:'.length),
+      }),
+  );
 });
