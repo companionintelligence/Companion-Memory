@@ -43,18 +43,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/camera@npm:^8.2.9":
-  version: 8.2.9
-  resolution: "@capacitor/camera@npm:8.2.9"
+"@capacitor/camera@npm:^8.2.10":
+  version: 8.2.10
+  resolution: "@capacitor/camera@npm:8.2.10"
   peerDependencies:
     "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/051d9e73a18bc4c2b8804a90f9baa30253433c512580163098b954bb92e1fab48e6d85aa50aa1ef7b9f525bb0a36c67f8b94958bd98cbd6a6e877999fef101c8
+  checksum: 10c0/7d3710ac693d46d145a9c6d506df0af84be7243fc9c4fb82e50969b613e7673ac7b54b1cb3d80723de02f8f0541ea3c04e1ec2531edcdce501592ec54d5c7ea1
   languageName: node
   linkType: hard
 
-"@capacitor/cli@npm:^8.7.1":
-  version: 8.7.1
-  resolution: "@capacitor/cli@npm:8.7.1"
+"@capacitor/cli@npm:^8.7.2":
+  version: 8.7.2
+  resolution: "@capacitor/cli@npm:8.7.2"
   dependencies:
     "@ionic/cli-framework-output": "npm:^2.2.8"
     "@ionic/utils-subprocess": "npm:^3.0.1"
@@ -64,7 +64,7 @@ __metadata:
     env-paths: "npm:^2.2.0"
     fs-extra: "npm:^11.2.0"
     kleur: "npm:^4.1.5"
-    native-run: "npm:^2.0.3"
+    native-run: "npm:^2.1.0"
     open: "npm:^8.4.0"
     plist: "npm:^3.1.0"
     prompts: "npm:^2.4.2"
@@ -77,7 +77,7 @@ __metadata:
   bin:
     cap: bin/capacitor
     capacitor: bin/capacitor
-  checksum: 10c0/aa6b6e0234746833c0c35fbfab2317b02c01a9f4ccc199c9bc76047ee71d4e756208366914fd907f5581f280c451bcf7e6ba336f31f8ad4a5d7ff250aca15aeb
+  checksum: 10c0/4e263b907cfb9b48fbadcf87817dc62d1593598ae79b3e4e5d981c9f66c0330f3c4245862fac12d00de336bb2a88e6e7264cf46f42021d474808256a900a88bc
   languageName: node
   linkType: hard
 
@@ -90,21 +90,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/core@npm:^8.7.1":
-  version: 8.7.1
-  resolution: "@capacitor/core@npm:8.7.1"
+"@capacitor/core@npm:^8.7.2":
+  version: 8.7.2
+  resolution: "@capacitor/core@npm:8.7.2"
   dependencies:
     tslib: "npm:^2.1.0"
-  checksum: 10c0/6e2e32f4bf8addf43eea9a81b7cd1fe89b801ee89277fdda190843ff4e5d75857a83db356ca36ec483cfdd4a58c1cc48620e92dd0ce1adf50ed4013fe1e5eaa8
+  checksum: 10c0/a8ce6e3d290ddf2faaf38982883309bc139d0540b5ba401541be2f2ab62b0aaef24130d841985d1314a02cf5c325cab87e2a132bb2410f50335830ad0252c934
   languageName: node
   linkType: hard
 
-"@capacitor/ios@npm:^8.7.1":
-  version: 8.7.1
-  resolution: "@capacitor/ios@npm:8.7.1"
+"@capacitor/ios@npm:^8.7.2":
+  version: 8.7.2
+  resolution: "@capacitor/ios@npm:8.7.2"
   peerDependencies:
     "@capacitor/core": ^8.7.0
-  checksum: 10c0/b7e70927bb46fd9b15e789576a2ec9c2bfaa0d47fbdc367ff0d58cd37f1c845100a270e9908777edd2e9dbba27342314fa392131caa72286ea3d698611c9a194
+  checksum: 10c0/2f555fbe91eb0181220a427f4b0634f62f2e2874ed6e0395ce4480ecc2f93cae9dda49167b52838584602f1c9647d4ea1b202108585e99475b8144220e193ea7
   languageName: node
   linkType: hard
 
@@ -184,10 +184,10 @@ __metadata:
     "@capacitor-mlkit/barcode-scanning": "npm:^8.2.2"
     "@capacitor/app": "npm:^8.1.3"
     "@capacitor/browser": "npm:^8.0.6"
-    "@capacitor/camera": "npm:^8.2.9"
-    "@capacitor/cli": "npm:^8.7.1"
-    "@capacitor/core": "npm:^8.7.1"
-    "@capacitor/ios": "npm:^8.7.1"
+    "@capacitor/camera": "npm:^8.2.10"
+    "@capacitor/cli": "npm:^8.7.2"
+    "@capacitor/core": "npm:^8.7.2"
+    "@capacitor/ios": "npm:^8.7.2"
     "@capacitor/local-notifications": "npm:^8.3.2"
     "@capacitor/push-notifications": "npm:^8.1.4"
     "@capacitor/splash-screen": "npm:^8.0.3"
@@ -847,9 +847,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"native-run@npm:^2.0.3":
-  version: 2.0.3
-  resolution: "native-run@npm:2.0.3"
+"native-run@npm:^2.1.0":
+  version: 2.1.0
+  resolution: "native-run@npm:2.1.0"
   dependencies:
     "@ionic/utils-fs": "npm:^3.1.7"
     "@ionic/utils-terminal": "npm:^2.3.4"
@@ -864,7 +864,7 @@ __metadata:
     yauzl: "npm:^2.10.0"
   bin:
     native-run: bin/native-run
-  checksum: 10c0/ce7e4fccca1f3dce3a4c5c8ceca5ad84dde66eda5c912311990c7c4cf8bfade607d8ea4707349cbe309bba151e779dc1a1f8428b7ebbc114ada4e8f08d717d6b
+  checksum: 10c0/34b2cd2dd8cc72d5b0b87d3c5ed33bfbaabb8a253a0f2a5ea859c17bc1dc22e55874e517974389b5508e1ad0e5b799e87c9c057a218e9b72344fd08fabd68cf8
   languageName: node
   linkType: hard
 
