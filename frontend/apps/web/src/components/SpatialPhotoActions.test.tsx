@@ -44,13 +44,16 @@ const saved = {
 };
 
 describe('Spatial photo from a saved event', () => {
-  it('sends only the paired Memory origin and event ID in the Portal fragment', () => {
-    renderWithProviders(<SpatialPhotoActions event={photo} />);
-    expect(screen.getByRole('link', { name: 'Create spatial photo' })).toHaveAttribute(
-      'href',
-      'https://hub.ci.computer/spatial-photo#memory=https%3A%2F%2Fmemory.example&event=' + raw,
-    );
-  });
+  it.each(['image/jpeg', 'video/quicktime', 'video/mp4'])(
+    'sends only the paired Memory origin and event ID for %s',
+    (mediaContentType) => {
+      renderWithProviders(<SpatialPhotoActions event={{ ...photo, mediaContentType }} />);
+      expect(screen.getByRole('link', { name: 'Create spatial photo' })).toHaveAttribute(
+        'href',
+        'https://hub.ci.computer/spatial-photo#memory=https%3A%2F%2Fmemory.example&event=' + raw,
+      );
+    },
+  );
 
   it('reopens a saved scene through Portal and links the original once, ignoring untrusted metadata URLs', () => {
     renderWithProviders(<SpatialPhotoActions event={saved} />);
@@ -69,7 +72,8 @@ describe('Spatial photo from a saved event', () => {
     { ...saved, sourceId: 'a_0000000000000000' },
     { ...saved, metadata: null },
     { ...photo, mediaUrl: null },
-    { ...photo, mediaContentType: 'video/quicktime' },
+    { ...photo, mediaContentType: 'audio/mpeg' },
+    { ...photo, mediaContentType: 'video/' },
     { ...photo, id: btoa('content:' + raw) },
   ])('omits unavailable and mistyped sources', (event) => {
     renderWithProviders(<SpatialPhotoActions event={event} />);
