@@ -18,7 +18,7 @@ export function SplashPage() {
           <Reveal delay={120}>
             <span className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-sm text-muted-foreground">
               <span className="inline-flex h-2 w-2 rounded-full bg-primary" aria-hidden="true" />
-              Local-first, you choose what leaves
+              Local-first, on your own hardware
             </span>
           </Reveal>
 
