@@ -8,7 +8,12 @@ import { useNavigate, useParams, Link } from 'react-router-dom';
 
 import { ChatWithAgentMenu } from '@/components/ChatWithAgent';
 import { EntityEvolutionPanel } from '@/components/EntityEvolution/EntityEvolutionPanel';
-import { EntityFieldsCard, formatEntityLabel, formatEntityTimestamp } from '@/components/EntityFields';
+import {
+  EntityFieldsCard,
+  formatEntityLabel,
+  formatEntityTimestamp,
+  formatEventType,
+} from '@/components/EntityFields';
 import { EntityEditToggle, EntityTagsDescriptionCard } from '@/components/EntityTagsDescriptionCard';
 import { ErrorState } from '@/components/ErrorState';
 import { EventIcon, PlaceIcon } from '@/components/icons';
@@ -183,7 +188,7 @@ export function EventPage() {
               metaItems={[
                 { label: 'Starts', value: formatEntityTimestamp(event.startTime, fmt) },
                 { label: 'Ends', value: formatEntityTimestamp(event.endTime, fmt) },
-                { label: 'Type', value: formatEntityLabel(event.eventType) ?? 'Event' },
+                { label: 'Type', value: formatEventType(event.eventType) },
                 { label: 'Source', value: formatEntityLabel(event.sourceSystem) },
               ]}
               onSave={async (values) => {

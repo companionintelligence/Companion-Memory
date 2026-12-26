@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@apollo/client/react';
 import { MapPin } from '@ci/shadcn/icons';
 
+import { formatEntityLabel, formatEventType } from '@/components/EntityFields';
 import { SpatialPhotoActions } from '@/components/SpatialPhotoActions';
 import { gql, useFragment } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
@@ -80,17 +81,6 @@ type DetailItem = {
 
 interface Props {
   entity: MemoryEntityOf<'EventType'>;
-}
-
-function formatTitleCase(value?: string | null): string | null {
-  if (!value) {
-    return null;
-  }
-
-  return value
-    .replace(/[_-]+/g, ' ')
-    .trim()
-    .replace(/\w\S*/g, (word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase());
 }
 
 function formatDateTime(value: string | null | undefined, fmt: DateTimeFormatter): string | null {
@@ -179,6 +169,7 @@ export function EventDetails({ entity }: Props) {
 
   const props = (data.location?.properties ?? {}) as LocationProperties;
   const eventFields = entity as EventLocationFields;
+  const eventType = extras?.eventType ?? eventFields.eventType;
   // The event's own point first (a photo's GPS fix), then the linked place's,
   // which is the order the map pin uses. An event can be linked to a place
   // without a point of its own. The place's typed latitude/longitude come from
@@ -272,11 +263,11 @@ export function EventDetails({ entity }: Props) {
         });
       }}
       metaItems={[
-        { label: 'Source', value: formatTitleCase(data.sourceSystem) },
+        { label: 'Source', value: formatEntityLabel(data.sourceSystem) },
         { label: 'Starts', value: formatDateTime(data.startTime, fmt) },
         { label: 'Ends', value: formatDateTime(data.endTime, fmt) },
         { label: 'Duration', value: formatDuration(data.startTime, data.endTime) },
-        { label: 'Type', value: formatTitleCase(eventFields.eventType) ?? 'Event' },
+        { label: 'Type', value: formatEventType(eventType) },
         {
           label: 'Link',
           value: pageUrl ? (
@@ -299,7 +290,7 @@ export function EventDetails({ entity }: Props) {
           <SpatialPhotoActions
             event={{
               ...data,
-              eventType: extras?.eventType ?? eventFields.eventType,
+              eventType,
               sourceId: extras?.sourceId,
               metadata: extras?.metadata,
             }}
