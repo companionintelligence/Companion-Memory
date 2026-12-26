@@ -307,6 +307,8 @@ export const ConfigSchema = z.object({
       // this stable origin instead of the inbound request host — so reaching the app at its
       // local *.localhost route still yields a publicly-reachable callback for CI-Portal.
       publicBaseUrl: z.string().optional().default(''),
+      // CI-Hub's exact local listener, independent of public DNS availability.
+      internalAuthority: z.string().optional().default(''),
       // Extra hostnames the OIDC callback may use, on top of the defaults (`*.ts.net`,
       // localhost, 127.0.0.1, [::1]), the APP_BASE_URL host and the CI_HUB_ORIGINS hosts.
       // For custom domains CI-Portal sets. See `buildCallbackHostAllowlist`.

@@ -73,6 +73,54 @@ describe('OidcController.initiate (GET /authenticate/oidc)', () => {
     expect(logger.error).toHaveBeenCalled();
   });
 
+  it('keeps the Hub listener on loopback and bounces unconfigured hosts to the public origin', () => {
+    const { controller } = makeController();
+    const original = { ...config.auth.oidc };
+    const local = '127.0.0.1:8642';
+    const publicUrl = 'https://memory.example.org';
+    const start = (headers: Record<string, string>) => {
+      const res = makeRes();
+      controller.initiate(
+        undefined,
+        '/events/one',
+        undefined,
+        undefined,
+        undefined,
+        makeReq({}, headers),
+        res as never,
+      );
+
+      return res;
+    };
+
+    try {
+      config.auth.oidc.publicBaseUrl = publicUrl;
+      config.auth.oidc.internalAuthority = local;
+      const success = start({ host: local, 'x-forwarded-host': local, 'x-forwarded-proto': 'http' });
+      const authorize = new URL(success.redirect.mock.calls[0][0]);
+
+      expect(authorize.origin).toBe(config.auth.oidc.issuerUrl);
+      expect(authorize.searchParams.get('redirect_uri')).toBe(
+        'http://' + local + '/api/authenticate/oidc/callback',
+      );
+      expect(cookieCall(success, 'oidc_state')).toBeDefined();
+
+      for (const headers of [
+        { host: '127.0.0.1:9999' },
+        { host: 'localhost:8642' },
+        { host: 'untrusted.test', 'x-forwarded-host': local },
+        { host: local, 'x-forwarded-host': 'untrusted.test' },
+        { host: local, 'x-forwarded-proto': 'https' },
+      ] as Record<string, string>[]) {
+        const bounced = start(headers);
+        expect(new URL(bounced.redirect.mock.calls[0][0]).origin).toBe(publicUrl);
+        expect(bounced.cookie).not.toHaveBeenCalled();
+      }
+    } finally {
+      Object.assign(config.auth.oidc, original);
+    }
+  });
+
   it('mints state + PKCE cookies and redirects to the Portal authorize endpoint with the matching params', () => {
     const { controller } = makeController();
     const res = makeRes();
