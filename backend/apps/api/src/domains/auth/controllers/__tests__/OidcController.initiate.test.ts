@@ -105,6 +105,26 @@ describe('OidcController.initiate (GET /authenticate/oidc)', () => {
       );
       expect(cookieCall(success, 'oidc_state')).toBeDefined();
 
+      const vpn = 'studio.lab.ts.net:18442';
+      config.auth.oidc.internalAuthority = vpn;
+      const secure = { host: vpn, 'x-forwarded-host': vpn, 'x-forwarded-proto': 'https' };
+      const privateLogin = start(secure);
+      const destination = new URL(privateLogin.redirect.mock.calls[0][0]);
+      expect(destination.searchParams.get('redirect_uri')).toBe(
+        'https://' + vpn + '/api/authenticate/oidc/callback',
+      );
+      expect(cookieCall(privateLogin, 'oidc_state')).toBeDefined();
+      for (const headers of [
+        { ...secure, host: 'other.lab.ts.net:18442' },
+        { ...secure, 'x-forwarded-host': 'studio.lab.ts.net:8442' },
+        { ...secure, 'x-forwarded-proto': 'http' },
+      ]) {
+        const refused = start(headers);
+        expect(new URL(refused.redirect.mock.calls[0][0]).origin).toBe(publicUrl);
+        expect(refused.cookie).not.toHaveBeenCalled();
+      }
+
+      config.auth.oidc.internalAuthority = local;
       for (const headers of [
         { host: '127.0.0.1:9999' },
         { host: 'localhost:8642' },

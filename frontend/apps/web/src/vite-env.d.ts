@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
+  readonly VITE_SPATIAL_PORTAL?: string;
   /**
    * Sentry DSN for browser error reporting. Optional — when unset no Sentry
    * code initialises and the bundle makes no request to Sentry. See
