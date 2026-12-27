@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { fetchJson, getApiBaseUrl } from '@ci/common';
+import { FetchJsonError, fetchJson, getApiBaseUrl } from '@ci/common';
 import { Button, Card } from '@ci/shadcn';
 
 import { useAuth } from '@/hooks/useAuth';
 import { useSessionAuth } from '@/hooks/useSessionAuth';
 
+import { VisitComparison } from './VisitComparison';
 import {
   checkReceipt,
   historyPage,
@@ -20,6 +21,10 @@ const describe = (visit: Visit) =>
   [visit.placeName, visit.roomName, new Date(visit.observedAt).toLocaleString()].join(' · ');
 const failure =
   'No confirmation from Memory. Check your connection and access, then retry the same file. A withdrawn or newer visit cannot be overwritten.';
+const importConflict =
+  'Memory did not save either visit. Discard this review and refresh visits. Export the latest revisions from Scan using the original room and capture times. A withdrawn visit cannot be imported again.';
+const withdrawalConflict =
+  'This visit has changed. Refresh visits and check the latest revision before withdrawing it.';
 const originAllowed = (origin: string) =>
   /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$)/.test(origin);
 
@@ -47,6 +52,16 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
   const operation = useRef(false);
   const [refresh, setRefresh] = useState(0);
 
+  function resetInbox() {
+    operation.current = false;
+    setBusy(false);
+    setAccount('');
+    setReview(null);
+    setRemoving(null);
+    setVisits([]);
+    setCursor(null);
+  }
+
   function request(path: string, accountId: string, signal: AbortSignal, init?: RequestInit) {
     if (server !== getApiBaseUrl() || signal.aborted) {
       throw new Error('Server changed');
@@ -69,6 +84,21 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       credentials: 'omit',
       redirect: 'error',
       skipApiKey: true,
+    }).catch((error: unknown) => {
+      if (
+        !signal.aborted &&
+        error instanceof FetchJsonError &&
+        (error.status === 401 ||
+          error.status === 403 ||
+          (error.status === 404 && path.startsWith('compare?')))
+      ) {
+        // A denied read or withdrawn visit invalidates the previously loaded evidence.
+        active.current?.abort();
+        resetInbox();
+        setMessage('Your access or saved visits changed. Check the connection to reload them.');
+      }
+
+      throw error;
     });
   }
 
@@ -76,13 +106,8 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     const controller = new AbortController();
     const { signal } = controller;
     active.current = controller;
-    operation.current = false;
-    setBusy(false);
-    setAccount('');
-    setReview(null);
-    setRemoving(null);
-    setVisits([]);
-    setCursor(null);
+    resetInbox();
+    setMessage('Checking this account…');
     const start = async () => {
       const { accountId } = session.parse(await request('session', '', signal));
       if (signal.aborted) {
@@ -93,6 +118,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       if (signal.aborted) {
         return;
       }
+
       setVisits(page.visits);
       setCursor(page.nextCursor);
       setAccount(accountId);
@@ -139,7 +165,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     return () => controller.abort();
   }, [server, bearer, refresh]);
 
-  async function run(task: (signal: AbortSignal) => Promise<void>) {
+  async function run(task: (signal: AbortSignal) => Promise<void>, conflict?: string) {
     const signal = active.current?.signal;
     if (!account || !signal || signal.aborted || operation.current) {
       return;
@@ -150,9 +176,14 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     setMessage('');
     try {
       await task(signal);
-    } catch {
+    } catch (error) {
       if (!signal.aborted) {
-        setMessage(failure);
+        if (conflict && error instanceof FetchJsonError && error.status === 409) {
+          setRemoving(null);
+          setMessage(conflict);
+        } else {
+          setMessage(failure);
+        }
       }
     } finally {
       if (!signal.aborted) {
@@ -182,7 +213,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       setMessage('Both visits saved. Choose this room in Avatar, Compass or Atlas.');
       reviewed.receipt?.postMessage(receipt);
       reviewed.receipt?.close();
-    });
+    }, importConflict);
   }
 
   function remove(item: Visit) {
@@ -202,8 +233,10 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
 
       setVisits((old) => old.filter((v) => v.visitId !== item.visitId));
       setRemoving(null);
-      setMessage('Visit withdrawn from Memory. The original scan stays on its device.');
-    });
+      setMessage(
+        'Visit withdrawn permanently from Memory. The original scan and exported copies are unchanged.',
+      );
+    }, withdrawalConflict);
   }
 
   return (
@@ -266,8 +299,8 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
             </div>
           ))}
           <p className="text-sm">
-            Only continue if you recognize the source. A newer revision replaces the saved metadata for that
-            visit.
+            Only continue if you recognize the source. Confirm the room and capture times before saving. Newer
+            revisions can replace observations but cannot change the room or capture time.
           </p>
           <Button disabled={busy} onClick={() => save(review)}>
             Save both visits
@@ -284,6 +317,31 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
           </Button>
         </div>
       )}
+      {account && !review && !removing && (
+        <>
+          {visits.length > 0 && (
+            <VisitComparison
+              key={JSON.stringify([account, refresh])}
+              visits={visits}
+              load={(path, signal) => request(path, account, signal)}
+            />
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+            <h3 className="font-medium">
+              Saved visits ({visits.length}
+              {cursor ? '+' : ''})
+            </h3>
+            <Button variant="outline" disabled={busy} onClick={() => setRefresh((n) => n + 1)}>
+              Refresh visits
+            </Button>
+          </div>
+          {cursor && (
+            <p className="text-sm text-muted-foreground">
+              Choose More visits below to compare older records.
+            </p>
+          )}
+        </>
+      )}
       {visits.map((item) => (
         <div key={item.visitId} className="flex flex-col gap-2 border-t pt-2">
           <p>
@@ -292,8 +350,8 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
           {removing === item ? (
             <>
               <p>
-                Withdraw this visit permanently? Earlier files cannot restore it. Exported copies stay on
-                their devices.
+                Withdraw this visit permanently? You cannot reimport it, even with a newer revision. The
+                original scan and exported copies will remain on their devices.
               </p>
               <Button disabled={busy} onClick={() => remove(item)}>
                 Confirm withdrawal

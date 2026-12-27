@@ -10,6 +10,14 @@ Every request needs a bearer credential. Supported credentials are a signed-in M
 
 Keep the Portal clients distinct. Compass, Avatar and Atlas use the existing history grants. The Scan server's own `companion-unity-scan` token has a different intended recipient. Do not add it to Memory's accepted clients or reuse the Hub's installed app key. Transfer a reviewed pair to the signed-in Memory site, or use a separately registered Memory capture client with an addressed grant and the required Portal signature policy.
 
+## Compare visits in Memory
+
+Open **Places → Room visits** on the signed-in Memory website. Use **More visits** to include older records. Choose a room and two visits, then select **Compare visits**. The picker groups visits by place and room IDs and requires different capture times. A comparison shows local capture times, source revisions, measured distances and which objects could only be seen on one visit. Use **Refresh visits** after a change on another device.
+
+Check the room assignment and capture times in Scan before the first import. Renaming a room is fine. Moving the same scan into another room, changing its capture time or changing its calibration frame before assigning a room can conflict with the existing visit. A conflict leaves both saved visits unchanged. Refresh and export the latest revisions using the original room and times. Withdrawing a visit prevents future imports of that ID, even from a newer file. Deleting the original scan or a downloaded copy does not withdraw a visit in Memory.
+
+**Open in Compass**, **Open in Atlas** and **Open in Avatar** open the corresponding Companion website. The URL fragment contains the two opaque visit IDs. The receiving app needs independent access to the same Memory account. Anyone with the link can read those IDs, so keep it private. Following it does not grant access or publish the room.
+
 ## Protocol
 
 1. Call `GET /session`. Check `version: 1`, the required permission (`canRead` or `canWrite`) and `accountId`. Pin the chosen server and account before asking the person to approve a transfer. Send that ID as `X-Spatial-Account` on every subsequent call. A changed account or a denied operation returns 403.
