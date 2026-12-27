@@ -6,23 +6,23 @@ import { RoomQuestion } from '../ThingsPage/RoomQuestion';
 
 import { comparableRooms, verifyComparison, viewerLinks, type Comparison } from './comparisonEvidence';
 import { RoomGuide } from './RoomGuide';
-import { visitFile, type Choice, type Visit } from './visitImport';
+import { isUploadTime, uploadNotice, visitDate, visitFile, type Choice, type Visit } from './visitImport';
 
 const selectStyle =
   'border-input bg-background min-h-11 w-full min-w-0 rounded-md border px-2 text-base sm:text-sm';
-const date = (v: Choice) => new Date(v.observedAt).toLocaleString();
 const observationCount = (v: Visit) =>
   v.objects.length + (v.objects.length === 1 ? ' observation' : ' observations');
 const groups = [
   ['moved', 'Moved'],
   ['within_error', 'No measurable movement'],
   ['unverified', 'Unable to verify movement'],
-  ['only_before', 'Seen only in the earlier visit'],
-  ['only_after', 'Seen only in the later visit'],
+  ['only_before', 'Seen only in the earlier visit', 'Seen only in record A'],
+  ['only_after', 'Seen only in the later visit', 'Seen only in record B'],
 ] as const;
 
 function Results({ comparison }: { comparison: Comparison }) {
   const { before, after, changes } = comparison;
+  const uploads = isUploadTime(before) || isUploadTime(after);
   const moved = changes.filter((change) => change.status === 'moved').length;
 
   return (
@@ -34,7 +34,8 @@ function Results({ comparison }: { comparison: Comparison }) {
         {[before, after].map((v, i) => (
           <div key={v.visitId} className="rounded-md bg-muted p-3">
             <p className="font-medium">
-              {i === 0 ? 'Earlier' : 'Later'} · <time dateTime={v.observedAt}>{date(v)}</time>
+              {(uploads ? ['Record A', 'Record B'] : ['Earlier', 'Later'])[i]} ·{' '}
+              <time dateTime={v.observedAt}>{visitDate(v)}</time>
             </p>
             <p>
               {observationCount(v)} · Revision {v.revision}
@@ -42,7 +43,7 @@ function Results({ comparison }: { comparison: Comparison }) {
           </div>
         ))}
       </div>
-      {groups.map(([status, title]) => {
+      {groups.map(([status, title, uploadTitle]) => {
         const items = changes.filter((item) => item.status === status);
         if (!items.length) {
           return null;
@@ -51,7 +52,7 @@ function Results({ comparison }: { comparison: Comparison }) {
         return (
           <div key={status}>
             <h4 className="font-medium">
-              {title} ({items.length})
+              {uploads && uploadTitle ? uploadTitle : title} ({items.length})
             </h4>
             <ul className="divide-y">
               {items.map((item) => (
@@ -140,6 +141,7 @@ export function VisitComparison({ visits, load }: Props) {
   const before = room.earlier.find((item) => item.visitId === first) ?? room.earlier.at(-1)!;
   const later = room.items.filter((item) => Date.parse(item.observedAt) > Date.parse(before.observedAt));
   const after = later.find((item) => item.visitId === last) ?? room.latest;
+  const uploads = isUploadTime(before) || isUploadTime(after);
 
   function clear() {
     pending.current?.abort();
@@ -188,7 +190,7 @@ export function VisitComparison({ visits, load }: Props) {
 
   const option = (item: Choice, index: number) => (
     <option key={item.visitId} value={item.visitId}>
-      {index + 1}. {date(item)}
+      {index + 1}. {visitDate(item)}
     </option>
   );
 
@@ -217,7 +219,7 @@ export function VisitComparison({ visits, load }: Props) {
       </label>
       <div className="grid min-w-0 gap-2 sm:grid-cols-2">
         <label className="flex min-w-0 flex-col gap-1 text-sm">
-          Earlier visit
+          {uploads ? 'Record A' : 'Earlier visit'}
           <select
             className={selectStyle}
             value={before.visitId}
@@ -230,7 +232,7 @@ export function VisitComparison({ visits, load }: Props) {
           </select>
         </label>
         <label className="flex min-w-0 flex-col gap-1 text-sm">
-          Later visit
+          {uploads ? 'Record B' : 'Later visit'}
           <select
             className={selectStyle}
             value={after.visitId}
@@ -243,6 +245,7 @@ export function VisitComparison({ visits, load }: Props) {
           </select>
         </label>
       </div>
+      {uploads && <p className="text-sm">{uploadNotice}</p>}
       <Button disabled={busy !== null} onClick={() => void compare()}>
         {busy === 'compare' ? 'Comparing…' : 'Compare visits'}
       </Button>
@@ -253,22 +256,24 @@ export function VisitComparison({ visits, load }: Props) {
         result.before.revision === before.revision &&
         result.after.revision === after.revision && (
           <>
-            <RoomQuestion
-              key={[before.visitId, after.visitId, before.revision, after.revision].join('-')}
-              labels={new Map(result.changes.map((c) => [c.objectId, c.label]))}
-              ask={(question, signal) =>
-                load('ask', signal, {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    question,
-                    before: before.visitId,
-                    after: after.visitId,
-                    beforeRevision: before.revision,
-                    afterRevision: after.revision,
-                  }),
-                })
-              }
-            />
+            {!uploads && (
+              <RoomQuestion
+                key={[before.visitId, after.visitId, before.revision, after.revision].join('-')}
+                labels={new Map(result.changes.map((c) => [c.objectId, c.label]))}
+                ask={(question, signal) =>
+                  load('ask', signal, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      question,
+                      before: before.visitId,
+                      after: after.visitId,
+                      beforeRevision: before.revision,
+                      afterRevision: after.revision,
+                    }),
+                  })
+                }
+              />
+            )}
             <Results comparison={result} />
             <div className="flex flex-col items-start gap-2 rounded-md border p-3 text-sm">
               <p>

@@ -12,6 +12,8 @@ Keep the Portal clients distinct. Compass, Avatar and Atlas use the existing his
 
 ## Compare visits in Memory
 
+If a room name ends with the exact suffix ` · upload times`, the displayed dates refer to uploads. They cannot establish the dates or order of the scans. When either visit carries this marker, Memory labels the pair **Record A** and **Record B**. Use **Ask about an object** for local evidence. The free-form question box stays hidden because its model cannot distinguish upload order from scan order.
+
 Open **Places → Room visits from Scan** on the signed-in Memory website. Use **More visits** to include older records. Choose a room and two visits, then select **Compare visits**. The picker groups visits by place and room IDs and requires different capture times. A comparison shows local capture times, source revisions, measured distances and which objects could only be seen on one visit. Use **Refresh visits** after a change on another device.
 
 On a Hub-protected website, the browser sends the Hub session cookie only to its own origin. Memory still requires the signed-in bearer and checks the selected account. Redirects and shared API keys are disabled for these requests.

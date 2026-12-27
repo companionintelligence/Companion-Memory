@@ -4,22 +4,29 @@ import { listSpeechVoices, speakText, stopSpeaking } from '@ci/common/src/utils/
 import { Button } from '@ci/shadcn';
 
 import type { Comparison } from './comparisonEvidence';
-import type { Visit } from './visitImport';
+import { isUploadTime, visitDate, type Visit } from './visitImport';
 
 interface Props {
   comparison: Comparison;
   preview?: boolean;
 }
 type Change = Comparison['changes'][number];
-const when = (v: Visit) => new Date(v.observedAt).toLocaleString();
 const metres = (n: number) => Number(n.toFixed(3)) + ' m';
 const observation = (v: Visit, id: string) => v.objects.find((o) => o.objectId === id);
 
-function summary(item: Change) {
+function summary(item: Change, uploads: boolean) {
   switch (item.status) {
     case 'only_before':
+      if (uploads) {
+        return 'Only record A includes this object. Record B may have missed it.';
+      }
+
       return 'Only the earlier visit recorded this object. The later scan may have missed it.';
     case 'only_after':
+      if (uploads) {
+        return 'Only record B includes this object. Record A may have missed it.';
+      }
+
       return 'Only the later visit recorded this object. It may have been missed earlier.';
     case 'unverified':
       return 'I cannot verify this match or measure its movement.';
@@ -32,6 +39,22 @@ function summary(item: Change) {
         ' m apart. The time of movement is unknown.'
       );
   }
+}
+
+function records(item: Change, before: Visit, after: Visit) {
+  const evidence = [before, after].flatMap((visit, i) => {
+    const sighting = observation(visit, item.objectId);
+    if (!sighting) {
+      return [];
+    }
+
+    return [
+      (i === 0 ? 'Record A' : 'Record B') +
+        (sighting.confirmed ? ' confirms the object.' : ' has an unconfirmed match.'),
+    ];
+  });
+
+  return evidence.join(' ') + ' The last sighting and current position are unknown.';
 }
 
 // Local speech is opt-in and limited to the native, offline-capable plugin. Do not
@@ -173,8 +196,10 @@ function Plan({ before, after, objectId }: { before: Visit; after: Visit; object
         )}
       </svg>
       <figcaption>
-        Ring · earlier. Dot · later. Grid {metres(span / 8)}. X points right and Z points down. Height is
-        listed below.
+        {isUploadTime(before) || isUploadTime(after)
+          ? 'Ring · record A. Dot · record B.'
+          : 'Ring · earlier. Dot · later.'}{' '}
+        Grid {metres(span / 8)}. X points right and Z points down. Height is listed below.
       </figcaption>
     </figure>
   );
@@ -257,15 +282,24 @@ function GuideBody({ comparison: { changes, before, after }, preview }: Props) {
     return <p>There are no sightings in these visits.</p>;
   }
 
+  const uploads = isUploadTime(before) || isUploadTime(after);
   const latest = observation(after, item.objectId) ? after : before;
   const match = observation(latest, item.objectId);
   const answer = last
-    ? match?.confirmed
-      ? 'Last recorded in ' + latest.roomName + ' on ' + when(latest) + '. Its current position is unknown.'
-      : 'The identity in the latest record is unconfirmed.'
-    : summary(item);
-  const reply =
-    item.label + ' · ' + answer + (detailed ? ' Compared ' + when(before) + ' and ' + when(after) + '.' : '');
+    ? uploads
+      ? records(item, before, after)
+      : match?.confirmed
+        ? 'Last recorded in ' +
+          latest.roomName +
+          ' on ' +
+          visitDate(latest) +
+          '. Its current position is unknown.'
+        : 'The identity in the latest record is unconfirmed.'
+    : summary(item, uploads);
+  const detail = uploads
+    ? ' Record A · ' + visitDate(before) + '. Record B · ' + visitDate(after) + '.'
+    : ' Compared ' + visitDate(before) + ' and ' + visitDate(after) + '.';
+  const reply = item.label + ' · ' + answer + (detailed ? detail : '');
 
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border p-3 text-sm">
@@ -291,7 +325,7 @@ function GuideBody({ comparison: { changes, before, after }, preview }: Props) {
           What changed?
         </Button>
         <Button type="button" variant="outline" aria-pressed={last} onClick={() => setLast(true)}>
-          When was it last seen?
+          {uploads ? 'Which records show it?' : 'When was it last seen?'}
         </Button>
       </div>
       <div className="flex items-start gap-2 rounded-md bg-muted p-3">
@@ -319,7 +353,8 @@ function GuideBody({ comparison: { changes, before, after }, preview }: Props) {
         return (
           <div key={v.visitId} className="break-words">
             <strong>
-              {i === 0 ? 'Earlier' : 'Later'} · {when(v)} · Revision {v.revision}
+              {(uploads ? ['Record A', 'Record B'] : ['Earlier', 'Later'])[i]} · {visitDate(v)} · Revision{' '}
+              {v.revision}
             </strong>
             <p>
               {!o

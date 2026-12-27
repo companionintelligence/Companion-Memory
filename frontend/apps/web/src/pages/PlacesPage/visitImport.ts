@@ -74,6 +74,17 @@ const heading = receipt.extend({
 });
 export type VisitHeading = z.infer<typeof heading>;
 export type Choice = VisitHeading | Visit;
+// Preserve Scan's exact marker in stored records and exported files. Dates
+// marked this way establish upload order only, even in a mixed comparison.
+export const isUploadTime = (visit: Choice) => visit.roomName.endsWith(' · upload times');
+export const uploadNotice =
+  'Upload times show when files arrived. They cannot tell us when or in what order the scans were taken.';
+export function visitDate(visit: Choice) {
+  const date = new Date(visit.observedAt).toLocaleString();
+
+  return isUploadTime(visit) ? 'Uploaded ' + date : date;
+}
+
 export function toHeading(item: Visit): VisitHeading {
   const { visitId, revision, observedAt, placeId, placeName, roomId, roomName, objects } = item;
 

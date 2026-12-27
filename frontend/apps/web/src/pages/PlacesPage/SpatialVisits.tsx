@@ -12,8 +12,11 @@ import { VisitComparison } from './VisitComparison';
 import {
   checkReceipt,
   headings,
+  isUploadTime,
   toHeading,
   session,
+  uploadNotice,
+  visitDate,
   visitFile,
   withdrawal,
   type VisitFile,
@@ -21,12 +24,13 @@ import {
   type VisitHeading,
 } from './visitImport';
 
-const describe = (visit: Choice) =>
-  [visit.placeName, visit.roomName, new Date(visit.observedAt).toLocaleString()].join(' · ');
+const describe = (visit: Choice) => [visit.placeName, visit.roomName, visitDate(visit)].join(' · ');
 const failure =
   'No confirmation from Memory. Check your connection and access, then retry the same file. A withdrawn or newer visit cannot be overwritten.';
-const importConflict =
-  'Memory did not save either visit. Discard this review and refresh visits. Export the latest revisions from Scan using the original room and capture times. A withdrawn visit cannot be imported again.';
+const importConflict = (file: VisitFile) =>
+  'Memory did not save either visit. Discard this review and refresh visits. Export the latest revisions from Scan using the original room and ' +
+  (file.visits.some(isUploadTime) ? 'file timestamps' : 'capture times') +
+  '. A withdrawn visit cannot be imported again.';
 const withdrawalConflict =
   'This visit has changed. Refresh visits and check the latest revision before withdrawing it.';
 const originAllowed = (origin: string) =>
@@ -105,6 +109,7 @@ export function FileOnly() {
       {invalid && <p role="alert">Choose a two-visit file from Scan under 1 MB.</p>}
       {pair && (
         <>
+          {pair.visits.some(isUploadTime) && <p>{uploadNotice}</p>}
           {pair.visits.map((v) => (
             <p key={v.visitId}>{describe(v)}</p>
           ))}
@@ -314,7 +319,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       setMessage('Both visits saved. Choose this room in Avatar, Compass or Atlas.');
       reviewed.receipt?.postMessage(receipt);
       reviewed.receipt?.close();
-    }, importConflict);
+    }, importConflict(reviewed.pair));
   }
 
   function remove(item: VisitHeading) {
@@ -401,8 +406,11 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
             </div>
           ))}
           <p className="text-sm">
-            Only continue if you recognize the source. Confirm the room and capture times before saving. Newer
-            revisions can replace observations but cannot change the room or capture time.
+            Only continue if you recognize the source.{' '}
+            {review.pair.visits.some(isUploadTime)
+              ? uploadNotice +
+                ' Confirm the room and file timestamps before saving. Newer revisions can replace observations but cannot change the room or timestamp.'
+              : 'Confirm the room and capture times before saving. Newer revisions can replace observations but cannot change the room or capture time.'}
           </p>
           <RoomGuide key={review.generation} comparison={compareEvidence(...review.pair.visits)} preview />
           <Button disabled={busy} onClick={() => save(review)}>
