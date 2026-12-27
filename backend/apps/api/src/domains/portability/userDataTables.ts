@@ -37,6 +37,9 @@ import type { UserColumn, UserScopedTable } from './types';
  *   or record the payload names, so an archive could queue work against
  *   another account's data;
  * - `ci.account_purges`: the record of an account the purge already destroyed;
+ * - `ci.reviewed_spatial_visits`: the owner's publication decisions and
+ *   permanent withdrawals. Only the spatial API may disclose or change them.
+ *   An account archive could otherwise replace newer evidence or undo consent;
  * - `ci.bluebubbles_config`: BlueBubbles' own server password in plain text (full
  *   control of that Mac's iMessage) and the secret in this appliance's webhook
  *   URL. Restored, an archive would also point the server's message sync at a
@@ -65,6 +68,7 @@ export const EXCLUDED_TABLES = new Set([
   'ci.pending_actions',
   'ci.pipeline_dead_letters',
   'ci.account_purges',
+  'ci.reviewed_spatial_visits',
   'ci.bluebubbles_config',
 ]);
 
