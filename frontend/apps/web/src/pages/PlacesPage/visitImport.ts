@@ -61,8 +61,36 @@ export const session = z.object({
   accountId: z.string().min(1),
   canWrite: z.literal(true),
   canRead: z.literal(true),
+  canSummarize: z.boolean().optional(),
 });
 export const historyPage = z.object({ visits: z.array(visit).max(50), nextCursor: z.string().nullable() });
+const heading = receipt.extend({
+  placeId: id,
+  placeName: name,
+  roomId: id,
+  roomName: name,
+  observedAt: visit.shape.observedAt,
+  objectCount: z.number().int().min(0).max(200),
+});
+export type VisitHeading = z.infer<typeof heading>;
+export type Choice = VisitHeading | Visit;
+export function toHeading(item: Visit): VisitHeading {
+  const { visitId, revision, observedAt, placeId, placeName, roomId, roomName, objects } = item;
+
+  return { visitId, revision, observedAt, placeId, placeName, roomId, roomName, objectCount: objects.length };
+}
+
+const summaryPage = z.strictObject({ visits: z.array(heading).max(50), nextCursor: z.string().nullable() });
+export function headings(data: unknown, compact: boolean) {
+  if (compact) {
+    return summaryPage.parse(data);
+  }
+
+  const { visits, nextCursor } = historyPage.parse(data);
+
+  return { visits: visits.map(toHeading), nextCursor };
+}
+
 export const withdrawal = receipt;
 export function checkReceipt(input: unknown, file: VisitFile) {
   const parsed = z.strictObject({ visits: z.tuple([receipt, receipt]) }).parse(input);

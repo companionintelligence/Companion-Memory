@@ -5,11 +5,12 @@ import { Button } from '@ci/shadcn';
 import { RoomQuestion } from '../ThingsPage/RoomQuestion';
 
 import { comparableRooms, verifyComparison, viewerLinks, type Comparison } from './comparisonEvidence';
-import type { Visit } from './visitImport';
+import { RoomGuide } from './RoomGuide';
+import type { Choice, Visit } from './visitImport';
 
 const selectStyle =
   'border-input bg-background min-h-11 w-full min-w-0 rounded-md border px-2 text-base sm:text-sm';
-const date = (v: Visit) => new Date(v.observedAt).toLocaleString();
+const date = (v: Choice) => new Date(v.observedAt).toLocaleString();
 const observationCount = (v: Visit) =>
   v.objects.length + (v.objects.length === 1 ? ' observation' : ' observations');
 const groups = [
@@ -69,6 +70,7 @@ function Results({ comparison }: { comparison: Comparison }) {
         Distances compare confirmed sightings in the same measured frame. Movement must reach 15 cm and exceed
         the combined error. A missed sighting does not prove removal.
       </p>
+      <RoomGuide comparison={comparison} />
       <div className="flex flex-wrap gap-2">
         {viewerLinks(comparison).map(({ app, href }) => (
           <Button asChild variant="outline" key={app}>
@@ -86,7 +88,7 @@ function Results({ comparison }: { comparison: Comparison }) {
 }
 
 interface Props {
-  visits: Visit[];
+  visits: Choice[];
   load: (path: string, signal: AbortSignal, init?: RequestInit) => Promise<unknown>;
 }
 
@@ -147,7 +149,7 @@ export function VisitComparison({ visits, load }: Props) {
     }
   }
 
-  const option = (item: Visit, index: number) => (
+  const option = (item: Choice, index: number) => (
     <option key={item.visitId} value={item.visitId}>
       {index + 1}. {date(item)}
     </option>
