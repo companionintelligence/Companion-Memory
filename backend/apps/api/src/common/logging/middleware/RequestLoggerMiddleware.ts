@@ -101,6 +101,16 @@ function redactQuery(url: string): string {
  * with an `error`.
  */
 export function redactRequestPath(url: string): string {
+  // The cursor contains an observation time. Paths and query strings may
+  // also carry stable visit IDs. Keep just the operation for diagnostics.
+  const spatial =
+    /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial(?:\/+(session|visits|pair|compare))?(?:[/?#]|$)/i.exec(
+      url,
+    );
+  if (spatial) {
+    return '/v1/spatial/' + (spatial[1]?.toLowerCase() ?? 'REDACTED');
+  }
+
   let redacted = redactQuery(url);
 
   for (const pattern of SECRET_PATH_SEGMENTS) {

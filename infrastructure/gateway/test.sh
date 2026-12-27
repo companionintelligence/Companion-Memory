@@ -225,6 +225,15 @@ printf '%s\n' "$blocks" | grep -F '    location /api/ {' | tr -s ' ' \
   | grep -Fq ' location ~* ^/api/portal-registration/callback(?:/|$) { error_log /var/log/nginx/error.log crit; proxy_pass http://api; rewrite ^/api/(.*)$ /$1 break; }' \
   || fail "the Companion account callback's request line reaches the error log"
 
+grep -Fxq '    "~*^(?:/api)?/v1/spatial(?:/|$)"   0;' "$nginx_conf" \
+  || fail "private visit selectors reach the access log"
+printf '%s\n' "$blocks" | grep -F '    location /api/v1/ {' | tr -s ' ' \
+  | grep -Fq ' location ~* ^/api/v1/spatial(?:/|$) { error_log /var/log/nginx/error.log crit; proxy_pass http://api; rewrite ^/api/(.*)$ /$1 break; }' \
+  || fail "the spatial API gateway route leaks private selectors or loses its rewrite"
+printf '%s\n' "$blocks" | grep -F '    location /v1/ {' | tr -s ' ' \
+  | grep -Fq ' location ~* ^/v1/spatial(?:/|$) { error_log /var/log/nginx/error.log crit; proxy_pass http://api; }' \
+  || fail "the direct spatial route leaks private selectors or loses its upstream"
+
 # ── GATEWAY_ALLOWED_HOSTS: the DNS-rebinding guard (entrypoint.sh)
 hosts="$work/allowed-hosts.conf"
 run_hosts() { ALLOWED_HOSTS_CONF="$hosts" TRUSTED_PROXIES_CONF="$conf" GATEWAY_ALLOWED_HOSTS="${1-}" sh "$here/entrypoint.sh" true 2>"$work/stderr"; }
