@@ -6,7 +6,7 @@ import { RoomQuestion } from '../ThingsPage/RoomQuestion';
 
 import { comparableRooms, verifyComparison, viewerLinks, type Comparison } from './comparisonEvidence';
 import { RoomGuide } from './RoomGuide';
-import type { Choice, Visit } from './visitImport';
+import { visitFile, type Choice, type Visit } from './visitImport';
 
 const selectStyle =
   'border-input bg-background min-h-11 w-full min-w-0 rounded-md border px-2 text-base sm:text-sm';
@@ -92,13 +92,39 @@ interface Props {
   load: (path: string, signal: AbortSignal, init?: RequestInit) => Promise<unknown>;
 }
 
+function downloadPair(reviewed: Comparison, fresh: Comparison) {
+  // A revision alone cannot authorize exporting evidence the person didn't see.
+  // Compare the complete, strictly parsed records before creating a local copy.
+  const serialize = ({ before, after }: Comparison) =>
+    JSON.stringify(visitFile.parse({ schema: 'companion.visits.v1', visits: [before, after] }));
+  const json = serialize(fresh);
+  if (json !== serialize(reviewed)) {
+    throw new Error('Visit details changed');
+  }
+
+  const file = new Blob([json], { type: 'application/json' });
+  if (file.size > 1024 * 1024) {
+    throw new Error('Visit file too large');
+  }
+
+  const link = document.createElement('a');
+  link.download = 'companion-visits.json';
+  const url = URL.createObjectURL(file);
+  try {
+    link.href = url;
+    link.click();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 export function VisitComparison({ visits, load }: Props) {
   const rooms = useMemo(() => comparableRooms(visits), [visits]);
   const [roomKey, setRoom] = useState('');
   const [first, setFirst] = useState('');
   const [last, setLast] = useState('');
   const [result, setResult] = useState<Comparison | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'compare' | 'download' | null>(null);
   const [error, setError] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
@@ -117,13 +143,18 @@ export function VisitComparison({ visits, load }: Props) {
 
   function clear() {
     pending.current?.abort();
-    setBusy(false);
+    setBusy(null);
     setResult(null);
     setError(false);
   }
 
-  async function compare() {
-    clear();
+  async function compare(reviewed?: Comparison) {
+    pending.current?.abort();
+    setError(false);
+    if (!reviewed) {
+      setResult(null);
+    }
+
     // An older page can make a previously hidden room comparable. Pin the
     // chosen pair so that loading it cannot switch the visible selectors.
     setRoom(before.placeId + '/' + before.roomId);
@@ -131,20 +162,26 @@ export function VisitComparison({ visits, load }: Props) {
     setLast(after.visitId);
     const controller = new AbortController();
     pending.current = controller;
-    setBusy(true);
+    setBusy(reviewed ? 'download' : 'compare');
     try {
       const path = 'compare?' + new URLSearchParams({ before: before.visitId, after: after.visitId });
       const answer = await load(path, controller.signal);
       if (!controller.signal.aborted) {
-        setResult(verifyComparison(answer, before, after));
+        const fresh = verifyComparison(answer, before, after);
+        if (reviewed) {
+          downloadPair(reviewed, fresh);
+        } else {
+          setResult(fresh);
+        }
       }
     } catch {
       if (!controller.signal.aborted) {
+        setResult(null);
         setError(true);
       }
     } finally {
       if (!controller.signal.aborted) {
-        setBusy(false);
+        setBusy(null);
       }
     }
   }
@@ -206,8 +243,8 @@ export function VisitComparison({ visits, load }: Props) {
           </select>
         </label>
       </div>
-      <Button disabled={busy} onClick={() => void compare()}>
-        {busy ? 'Comparing…' : 'Compare visits'}
+      <Button disabled={busy !== null} onClick={() => void compare()}>
+        {busy === 'compare' ? 'Comparing…' : 'Compare visits'}
       </Button>
       {error && <p role="alert">Could not verify this pair. Refresh visits and check your access.</p>}
       {result &&
@@ -233,6 +270,15 @@ export function VisitComparison({ visits, load }: Props) {
               }
             />
             <Results comparison={result} />
+            <div className="flex flex-col items-start gap-2 rounded-md border p-3 text-sm">
+              <p>
+                Anyone with the file can read both visits, including names, dates, object positions and any
+                saved GPS coordinates. Withdrawing a visit won’t erase downloaded copies.
+              </p>
+              <Button variant="outline" disabled={busy !== null} onClick={() => void compare(result)}>
+                {busy === 'download' ? 'Checking visits…' : 'Download both visits'}
+              </Button>
+            </div>
           </>
         )}
     </section>

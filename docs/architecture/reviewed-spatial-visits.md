@@ -12,7 +12,11 @@ Keep the Portal clients distinct. Compass, Avatar and Atlas use the existing his
 
 ## Compare visits in Memory
 
-Open **Places → Room visits** on the signed-in Memory website. Use **More visits** to include older records. Choose a room and two visits, then select **Compare visits**. The picker groups visits by place and room IDs and requires different capture times. A comparison shows local capture times, source revisions, measured distances and which objects could only be seen on one visit. Use **Refresh visits** after a change on another device.
+Open **Places → Room visits from Scan** on the signed-in Memory website. Use **More visits** to include older records. Choose a room and two visits, then select **Compare visits**. The picker groups visits by place and room IDs and requires different capture times. A comparison shows local capture times, source revisions, measured distances and which objects could only be seen on one visit. Use **Refresh visits** after a change on another device.
+
+On a Hub-protected website, the browser sends the Hub session cookie only to its own origin. Memory still requires the signed-in bearer and checks the selected account. Redirects and shared API keys are disabled for these requests.
+
+After comparing, choose **Download both visits** to save `companion-visits.json`. Memory checks both records again and stops if access or evidence changed. This private file contains the two reviewed visits, including any saved GPS coordinates. It excludes credentials, photos, questions and calculated movement claims. Anyone with the file can read it. Withdrawing a visit cannot recall existing copies.
 
 Check the room assignment and capture times in Scan before the first import. Renaming a room is fine. Moving the same scan into another room, changing its capture time or changing its calibration frame before assigning a room can conflict with the existing visit. A conflict leaves both saved visits unchanged. Refresh and export the latest revisions using the original room and times. Withdrawing a visit prevents future imports of that ID, even from a newer file. Deleting the original scan or a downloaded copy does not withdraw a visit in Memory.
 
