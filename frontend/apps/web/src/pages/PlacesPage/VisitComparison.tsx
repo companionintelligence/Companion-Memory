@@ -90,6 +90,7 @@ function Results({ comparison }: { comparison: Comparison }) {
 
 interface Props {
   visits: Choice[];
+  canAsk?: boolean;
   load: (path: string, signal: AbortSignal, init?: RequestInit) => Promise<unknown>;
 }
 
@@ -119,7 +120,7 @@ function downloadPair(reviewed: Comparison, fresh: Comparison) {
   }
 }
 
-export function VisitComparison({ visits, load }: Props) {
+export function VisitComparison({ visits, load, canAsk = false }: Props) {
   const rooms = useMemo(() => comparableRooms(visits), [visits]);
   const [roomKey, setRoom] = useState('');
   const [first, setFirst] = useState('');
@@ -256,7 +257,7 @@ export function VisitComparison({ visits, load }: Props) {
         result.before.revision === before.revision &&
         result.after.revision === after.revision && (
           <>
-            {!uploads && (
+            {canAsk && !uploads && (
               <RoomQuestion
                 key={[before.visitId, after.visitId, before.revision, after.revision].join('-')}
                 labels={new Map(result.changes.map((c) => [c.objectId, c.label]))}

@@ -128,7 +128,7 @@ describe('Visit comparison review', () => {
     const request = vi
       .mocked(fetchJson)
       .mockReset()
-      .mockResolvedValueOnce({ version: 1, canRead: true, canWrite: true, accountId: 'owner' })
+      .mockResolvedValueOnce({ version: 1, canRead: true, canWrite: true, canAsk: true, accountId: 'owner' })
       .mockResolvedValueOnce({ visits: [], nextCursor: null })
       .mockResolvedValueOnce({ visits: uploaded.map(({ visitId, revision }) => ({ visitId, revision })) })
       .mockResolvedValueOnce(compareEvidence(...uploaded));
@@ -158,7 +158,7 @@ describe('Visit comparison review', () => {
 
   it('keeps a mixed pair neutral without relabeling the unmarked record', async () => {
     const load = vi.fn().mockResolvedValue(compareEvidence(before, uploaded[1]));
-    render(<VisitComparison visits={[before, uploaded[1]]} load={load} />);
+    render(<VisitComparison visits={[before, uploaded[1]]} load={load} canAsk />);
     compare();
     await screen.findByText('Drill');
     expect(
@@ -166,7 +166,34 @@ describe('Visit comparison review', () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText(/Uploaded /, { selector: 'time' })).toHaveLength(1);
     expect(screen.queryByLabelText('Ask Memory about these visits')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download both visits' })).toBeEnabled();
   });
+
+  it.each([true, false, undefined])(
+    'offers model questions only with explicit permission (canAsk=%s)',
+    async (canAsk) => {
+      const request = vi
+        .mocked(fetchJson)
+        .mockReset()
+        .mockResolvedValueOnce({
+          version: 1,
+          canRead: true,
+          canWrite: true,
+          accountId: 'owner',
+          ...(canAsk === undefined ? {} : { canAsk }),
+        })
+        .mockResolvedValueOnce({ visits: [before, after], nextCursor: null })
+        .mockResolvedValueOnce(pair);
+      render(<VisitInbox server="" bearer="test-session" />);
+      await screen.findByRole('button', { name: 'Compare visits' });
+      compare();
+      await screen.findByText('Drill');
+      expect(Boolean(screen.queryByLabelText('Ask Memory about these visits'))).toBe(canAsk === true);
+      expect(screen.getByRole('button', { name: 'Ask about an object' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: 'Download both visits' })).toBeEnabled();
+      expect(request).toHaveBeenCalledTimes(3);
+    },
+  );
   it('limits native profiles to local input and stops even a second utterance on profile change', async () => {
     const count = vi.mocked(fetchJson).mock.calls.length;
     const view = render(<SpatialVisits />);
