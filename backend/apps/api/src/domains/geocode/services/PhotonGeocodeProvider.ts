@@ -1,9 +1,16 @@
 import { Injectable } from '@nestjs/common';
 
 import { LoggerService } from '@ci/common/logging';
+import { isOutboundEnabled } from '@ci/common/outbound';
 import config from '@ci/configuration';
 
-import { AREA_TYPES, matchPlace, type PhotonMatch, type PhotonProperties } from '../util/photonMatching';
+import {
+  AREA_TYPES,
+  matchPlace,
+  tokenize,
+  type PhotonMatch,
+  type PhotonProperties,
+} from '../util/photonMatching';
 
 import type { GeocodeBounds, GeocodeProvider, GeocodeProviderResult } from './GeocodeProvider';
 
@@ -44,7 +51,7 @@ const NUMBER_FIRST = new Set(['US', 'CA', 'GB', 'IE', 'AU', 'NZ', 'ZA', 'IN', 'F
 
 interface PhotonFeature {
   properties?: PhotonProperties;
-  geometry?: { coordinates?: number[] };
+  geometry?: { type?: string; coordinates?: number[] };
 }
 
 interface PhotonPlace {
@@ -63,9 +70,8 @@ type PhotonResponse = { ok: true; places: PhotonPlace[] } | { ok: false; error: 
  * Two differences from Google shape this class. Photon always offers its nearest
  * guess, so forward hits are checked by {@link matchPlace}. And a server loaded
  * with one region answers "nothing here" for the rest of the world, and the nearest
- * town inside for a point just across its border. GeocodeService keeps both for
- * good: load the planet database unless every place the appliance will see is well
- * inside the region.
+ * town inside for a point just across its border. Regional mode limits reverse
+ * searches to the immediate surroundings. Use a planet database for travel.
  */
 @Injectable()
 export class PhotonGeocodeProvider implements GeocodeProvider {
@@ -106,6 +112,26 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       }
     }
 
+    if (!best && /\s+city(?:,|$)/i.test(address)) {
+      // "Luxembourg City" can rank ten businesses ahead of the city. Only
+      // accept a city bearing the full remaining name, never a business.
+      const hint = /^([^,]+?)\s+city(,.*)?$/i.exec(address);
+      if (hint) {
+        const cities = await this.search(hint[1] + (hint[2] ?? ''), LANGUAGE);
+        if (!cities.ok) {
+          return cities.error;
+        }
+
+        best = PhotonGeocodeProvider.best(
+          address,
+          cities.places.filter(
+            ({ properties }) =>
+              properties.type === 'city' && properties.name?.toLowerCase() === hint[1].trim().toLowerCase(),
+          ),
+        );
+      }
+    }
+
     if (!best) {
       return { status: 'ZERO_RESULTS' };
     }
@@ -119,7 +145,7 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       lng: place.lng,
       normalizedAddress: formatAddress(properties, { withName: true }),
       placeId: osmId(properties),
-      locationType: match.locationType,
+      locationType: match.partial ? 'APPROXIMATE' : match.locationType,
       partialMatch: match.partial,
       components: { address_components: toAddressComponents(properties) },
       bounds: toBounds(properties.extent),
@@ -127,10 +153,15 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
   }
 
   async reverseGeocode(lat: number, lng: number): Promise<GeocodeProviderResult> {
+    if (!validPoint(lat, lng)) {
+      return { status: 'INVALID_REQUEST' };
+    }
+
+    const regional = config.geocoding.photonCoverage !== 'planet';
     const found = await this.request('/reverse', {
       lat: String(lat),
       lon: String(lng),
-      radius: String(REVERSE_RADIUS_KM),
+      radius: String(regional ? ADDRESS_RANGE_M / 1000 : REVERSE_RADIUS_KM),
       limit: '1',
       lang: LANGUAGE,
     });
@@ -143,8 +174,15 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       return { status: 'ZERO_RESULTS' };
     }
 
+    const distance = distanceMeters(lat, lng, place);
+    // Do not infer a town across the edge of a regional extract. Enforce
+    // this locally too, even if the upstream ignores the requested radius.
+    if (regional && distance > ADDRESS_RANGE_M) {
+      return { status: 'ZERO_RESULTS' };
+    }
+
     const isAtAddress =
-      distanceMeters(lat, lng, place) <= ADDRESS_RANGE_M ||
+      distance <= ADDRESS_RANGE_M ||
       (isFilled(place.properties) && isInside(lat, lng, toBounds(place.properties.extent)));
     const properties = isAtAddress ? place.properties : areaOnly(place.properties);
     const normalizedAddress = formatAddress(properties, { withName: false });
@@ -209,8 +247,22 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       return match && (rank === 0 || !match.bareName) ? [{ place, match }] : [];
     });
 
+    const exact = matches.filter(({ match }) => !match.partial);
+    // Prefer a literal area or street over a loose hit. A station on a street
+    // can contain the same words, as can a street named for another town.
+    const leadingName = tokenize(address.split(',')[0]).join(' ');
     const best =
-      matches.find(({ match }) => match.locationType === 'ROOFTOP') ??
+      exact.find(({ match }) => match.locationType === 'ROOFTOP') ??
+      exact.find(
+        ({ place }) =>
+          (place.properties.type === 'street' || AREA_TYPES.has(place.properties.type ?? '')) &&
+          leadingName.length > 0 &&
+          tokenize(place.properties.name).join(' ') === leadingName,
+      ) ??
+      exact.find(
+        ({ match, place }) =>
+          match.locationType === 'GEOMETRIC_CENTER' || AREA_TYPES.has(place.properties.type ?? ''),
+      ) ??
       matches.find(
         ({ match, place }) =>
           match.locationType === 'GEOMETRIC_CENTER' || AREA_TYPES.has(place.properties.type ?? ''),
@@ -260,11 +312,21 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       return { ok: false, error: { status: 'UNKNOWN_ERROR', errorMessage } };
     };
 
-    if (!this.baseUrl) {
-      return fail('GEOCODING_PHOTON_BASE_URL is not set');
+    if (!isOutboundEnabled('place_lookups')) {
+      return { ok: false, error: { status: 'OUTBOUND_DISABLED' } };
+    }
+
+    if (!/^https?:\/\//i.test(this.baseUrl) || !URL.canParse(this.baseUrl)) {
+      return fail('Invalid Photon endpoint');
+    }
+
+    const endpoint = new URL(this.baseUrl);
+    if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+      return fail('Invalid Photon endpoint');
     }
 
     const response = await fetch(`${this.baseUrl}${path}?${new URLSearchParams(query).toString()}`, {
+      redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { 'User-Agent': 'CI-Server/1.0' },
     });
@@ -283,16 +345,56 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
       return fail('Response had no features array');
     }
 
-    return { ok: true, places: (features as PhotonFeature[]).flatMap(toPlace) };
+    const places = (features as PhotonFeature[]).flatMap(toPlace);
+    // A short list can lose its best hit and silently promote the runner-up.
+    if (places.length !== features.length) {
+      return fail('Malformed feature');
+    }
+
+    return { ok: true, places };
   }
 }
 
-function toPlace(feature: PhotonFeature): PhotonPlace[] {
-  const [lng, lat] = feature.geometry?.coordinates ?? [];
+function validPoint(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
 
-  return feature.properties && Number.isFinite(lat) && Number.isFinite(lng)
-    ? [{ properties: feature.properties, lat, lng }]
-    : [];
+function toPlace(feature: PhotonFeature): PhotonPlace[] {
+  if (feature?.geometry?.type !== 'Point' || !Array.isArray(feature.geometry.coordinates)) {
+    return [];
+  }
+
+  const [lng, lat] = feature.geometry.coordinates;
+  const { properties } = feature;
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties) || !validPoint(lat, lng)) {
+    return [];
+  }
+
+  const fields = [
+    properties.name,
+    properties.street,
+    properties.city,
+    properties.locality,
+    properties.district,
+    properties.county,
+    properties.state,
+    properties.country,
+    properties.housenumber,
+    properties.postcode,
+    properties.type,
+    properties.countrycode,
+    properties.osm_key,
+    properties.osm_type,
+    properties.osm_value,
+  ];
+  if (
+    fields.some((value) => value != null && typeof value !== 'string') ||
+    !fields.slice(0, 8).some((value) => value?.trim())
+  ) {
+    return [];
+  }
+
+  return [{ properties, lat, lng }];
 }
 
 /** OpenStreetMap numbers nodes, ways and relations separately, so the type is part of the id. */
@@ -302,13 +404,15 @@ function osmId({ osm_type, osm_id }: PhotonProperties): string | undefined {
 
 /** Photon's extent is [west, north, east, south]. */
 function toBounds(extent: number[] | undefined): GeocodeBounds | undefined {
-  if (extent?.length !== 4 || !extent.every(Number.isFinite)) {
+  if (!Array.isArray(extent) || extent.length !== 4 || !extent.every(Number.isFinite)) {
     return undefined;
   }
 
   const [west, north, east, south] = extent;
 
-  return north > south && east > west ? { north, south, east, west } : undefined;
+  return validPoint(north, east) && validPoint(south, west) && north > south && east > west
+    ? { north, south, east, west }
+    : undefined;
 }
 
 function isInside(lat: number, lng: number, box: GeocodeBounds | undefined): boolean {

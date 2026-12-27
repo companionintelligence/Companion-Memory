@@ -1,10 +1,16 @@
 import { type ReactNode, useId } from 'react';
 
 import { useDeviceLayout } from '@ci/common';
-import { Input, Label, Select, Textarea } from '@ci/shadcn';
+import { Button, Input, Label, Select, Textarea } from '@ci/shadcn';
 
 import { CurrentLocationField } from './CurrentLocationField';
-import { PLACE_KINDS, PLACE_KIND_LABELS, type PlaceDraft, type PlaceDraftProblem } from './placeDraft';
+import {
+  editPlaceDraft,
+  PLACE_KINDS,
+  PLACE_KIND_LABELS,
+  type PlaceDraft,
+  type PlaceDraftProblem,
+} from './placeDraft';
 
 /** Sentinel for "no kind" — Select.Item rejects an empty string value. */
 const NO_KIND = '__none__';
@@ -65,6 +71,7 @@ function Field({
 
 const PROBLEM_MESSAGES: Record<PlaceDraftProblem, string> = {
   name: 'Give the place a name',
+  reviewAddress: 'Does this address match the pin?',
   coordinates: 'Enter both a latitude (-90 to 90) and a longitude (-180 to 180)',
 };
 
@@ -88,7 +95,7 @@ export function PlaceForm({ value, onChange, problem, disabled }: Props) {
   const { isMobile } = useDeviceLayout();
 
   const set = <K extends keyof PlaceDraft>(key: K, next: PlaceDraft[K]) => {
-    onChange({ ...value, [key]: next });
+    onChange(editPlaceDraft(value, key, next));
   };
 
   return (
@@ -143,6 +150,44 @@ export function PlaceForm({ value, onChange, problem, disabled }: Props) {
           onChange={(next) => set('address', next)}
         />
 
+        {value.addressFromLookup && (
+          <p className="text-xs text-muted-foreground">
+            Address from place lookup. Check the street and number before saving.
+          </p>
+        )}
+        {value.reviewAddress && (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <p role="status" className={problem === 'reviewAddress' ? 'text-destructive' : undefined}>
+              {PROBLEM_MESSAGES.reviewAddress}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onChange({ ...value, reviewAddress: false })}
+            >
+              Keep typed address
+            </Button>
+            {value.deviceFix?.suggestedAddress && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto whitespace-normal text-left"
+                onClick={() =>
+                  onChange({
+                    ...value,
+                    address: value.deviceFix?.suggestedAddress ?? '',
+                    addressFromLookup: true,
+                    reviewAddress: false,
+                  })
+                }
+              >
+                Use {value.deviceFix.suggestedAddress}
+              </Button>
+            )}
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field
             id={`${uid}-latitude`}

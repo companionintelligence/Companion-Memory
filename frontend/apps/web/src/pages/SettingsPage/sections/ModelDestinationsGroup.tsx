@@ -6,6 +6,8 @@ import { Link, useLocation } from 'react-router-dom';
 
 import { SettingsGroup, SettingsRow, SettingsStatus } from '../kit';
 
+import { serverOrigin } from './serverOrigin';
+
 interface Destinations {
   chat: { origin: string | null; managed: boolean };
   embeddings: {
@@ -14,21 +16,6 @@ interface Destinations {
     fallbackOrigin: string | null;
     restricted: boolean;
   };
-}
-
-/** Reject a malformed response, including a server URL with credentials or a private path. */
-function serverOrigin(value: string | null | undefined): string | null {
-  if (!value) {
-    return null;
-  }
-
-  try {
-    const url = new URL(value);
-
-    return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value ? value : null;
-  } catch {
-    return null;
-  }
 }
 
 function Destination({ origin }: { origin?: string | null | undefined }) {

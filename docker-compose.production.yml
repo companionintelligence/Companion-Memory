@@ -41,6 +41,7 @@ services:
       # same on the worker below, which runs the lookups for imported records.
       GEOCODING_PROVIDER: ${GEOCODING_PROVIDER:-}
       GEOCODING_PHOTON_BASE_URL: ${GEOCODING_PHOTON_BASE_URL:-}
+      GEOCODING_PHOTON_COVERAGE: ${GEOCODING_PHOTON_COVERAGE:-regional}
       ENABLE_HBPE: ${ENABLE_HBPE:-true}
       # Off /var/tmp deliberately, and load-bearing: scratch must share the
       # inbox's filesystem for the rename above, and living on the mount means
@@ -172,6 +173,7 @@ services:
       CI_IMPORT_SCRATCH_DIR: ${CI_IMPORT_SCRATCH_DIR:-/var/lib/ci-import/scratch}
       GEOCODING_PROVIDER: ${GEOCODING_PROVIDER:-}
       GEOCODING_PHOTON_BASE_URL: ${GEOCODING_PHOTON_BASE_URL:-}
+      GEOCODING_PHOTON_COVERAGE: ${GEOCODING_PHOTON_COVERAGE:-regional}
       # The same inference env as the api above: the worker runs the embed
       # and utility-model jobs, so it must see the same backend, embedder and
       # window, or it embeds on a host the api was steered away from.

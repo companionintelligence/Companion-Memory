@@ -128,6 +128,30 @@ function formatCoordinates(coords: { lat: number; lng: number } | null): string 
   return coords ? `${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}` : null;
 }
 
+/** Only describe the source on the actual event point. Metadata is connector-controlled. */
+function pinSource(metadata: unknown): string {
+  if (!metadata || typeof metadata !== 'object' || !('location_source' in metadata)) {
+    return '';
+  }
+
+  switch (metadata.location_source) {
+    case 'approximate':
+      return 'Estimated area from place lookup. Check the original location before relying on this pin.';
+    case 'estimated':
+      return 'Estimated from nearby activity. Check the original location before relying on this pin.';
+    case 'geocoded':
+      return 'Place lookup';
+    case 'manual':
+      return 'Typed coordinates';
+    case 'user_matched':
+      return 'Saved place lookup';
+    case 'user_approximate':
+      return 'Saved area estimate';
+    default:
+      return '';
+  }
+}
+
 function DetailSection({ title, items }: { title: string; items: DetailItem[] }) {
   if (items.length === 0) {
     return null;
@@ -176,8 +200,9 @@ export function EventDetails({ entity }: Props) {
   // its location_point at full precision. The `lat`/`lng` in its properties
   // are snapped to 3 decimals for geocoded places and missing for hand-made
   // ones, so they are only the last resort (as in PlaceDetails).
+  const point = readGeoJsonPoint(eventFields.mapCoordinates);
   const coordinates =
-    readGeoJsonPoint(eventFields.mapCoordinates) ??
+    point ??
     readCoordinates({ latitude: data.location?.latitude, longitude: data.location?.longitude }) ??
     readCoordinates(props);
   const locationItems: DetailItem[] = [
@@ -185,6 +210,7 @@ export function EventDetails({ entity }: Props) {
     // The bag is free-form JSON. An object here would crash the render.
     { label: 'Address', value: typeof props.address === 'string' ? props.address : '' },
     { label: 'Coordinates', value: formatCoordinates(coordinates) ?? '' },
+    { label: 'Pin source', value: point ? pinSource(extras?.metadata) : coordinates ? 'Linked place' : '' },
     // Nothing else from the place's properties. The rest of that bag is the
     // pipeline's bookkeeping (`promote`, `source`, `place_id`, `type`) and
     // listing it printed raw JSON in the drawer.

@@ -136,6 +136,39 @@ describe('EventDetails location', () => {
 });
 
 describe('EventDetails drawer-only fields', () => {
+  it.each([
+    ['approximate', 'Estimated area from place lookup'],
+    ['estimated', 'Estimated from nearby activity'],
+    ['user_approximate', 'Saved area estimate'],
+    ['manual', 'Typed coordinates'],
+    ['user_matched', 'Saved place lookup'],
+  ])('identifies the pin source for %s', async (source, label) => {
+    const entity = photoAtPlace();
+    const extras = mockQuery(
+      GET_EVENT_DRAWER_EXTRAS,
+      { id: entity.id },
+      {
+        node: {
+          __typename: 'EventType' as const,
+          id: entity.id,
+          eventType: entity.eventType,
+          sourceId: null,
+          metadata: { location_source: source },
+          contents: { __typename: 'ContentConnection' as const, edges: [] },
+        },
+      },
+    );
+    renderWithProviders(
+      <EntityDrawerHostProvider value={host}>
+        <Sheet open>
+          <EventDetails entity={entity as never} />
+        </Sheet>
+      </EntityDrawerHostProvider>,
+      { mocks: [extras] },
+    );
+    expect(await screen.findByText(label, { exact: false })).toBeInTheDocument();
+  });
+
   it('shows the spatial photo and original memory after loading the saved event', async () => {
     const entity = { ...photoAtPlace(), eventType: 'spatial.postcard', sourceSystem: 'photo_time_machine' };
     const original = '01a17686-4703-735d-9dc7-000000000001';

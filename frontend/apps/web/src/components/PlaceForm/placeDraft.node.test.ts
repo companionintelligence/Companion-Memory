@@ -4,6 +4,7 @@ import {
   PLACE_KINDS,
   PLACE_KIND_LABELS,
   applyCurrentLocation,
+  editPlaceDraft,
   emptyPlaceDraft,
   formatExactCoordinate,
   parseCoordinates,
@@ -79,7 +80,7 @@ describe('applyCurrentLocation', () => {
     });
   });
 
-  it('does not overwrite a name or kind the user already chose', () => {
+  it('preserves the typed address, name and kind and asks before mixing them with a new fix', () => {
     expect(
       applyCurrentLocation(draft({ name: 'Blue Bottle', placeKind: 'venue', address: 'hand typed' }), {
         latitude: 37.78,
@@ -89,8 +90,41 @@ describe('applyCurrentLocation', () => {
     ).toMatchObject({
       name: 'Blue Bottle',
       placeKind: 'venue',
-      address: '66 Mint St',
+      address: 'hand typed',
+      reviewAddress: true,
+      deviceFix: { suggestedAddress: '66 Mint St' },
     });
+  });
+
+  it('clears an old automatic address on a reverse miss or a coordinate edit', () => {
+    const first = applyCurrentLocation(draft(), {
+      latitude: 1,
+      longitude: 2,
+      address: 'First',
+      accuracy: 20,
+    });
+    expect(placeDraftToInput(first).properties).toEqual({
+      address: 'First',
+      address_source: 'reverse_geocoded',
+      location_source: 'device',
+    });
+    const moved = applyCurrentLocation(first, { latitude: 3, longitude: 4, address: null });
+    expect(moved.address).toBe('');
+    expect(moved.deviceFix?.accuracy).toBeNull();
+
+    const edited = editPlaceDraft(first, 'latitude', '3');
+    expect(edited.address).toBe('');
+    expect(edited.deviceFix).toBeUndefined();
+    expect(placeDraftToInput(edited).properties).toEqual({ location_source: 'manual' });
+  });
+
+  it('keeps a manually corrected address and requires review when the device moves', () => {
+    const first = applyCurrentLocation(draft(), { latitude: 1, longitude: 2, address: 'First' });
+    const edited = editPlaceDraft(first, 'address', 'Third');
+    const moved = applyCurrentLocation(edited, { latitude: 3, longitude: 4, address: null });
+    expect(moved.address).toBe('Third');
+    expect(validatePlaceDraft(moved)).toBe('reviewAddress');
+    expect(validatePlaceDraft(editPlaceDraft(moved, 'address', ''))).toBeNull();
   });
 
   it('names an unnamed pin Current location when reverse geocode is empty', () => {
@@ -99,9 +133,18 @@ describe('applyCurrentLocation', () => {
     );
   });
 
+  it('distinguishes a device placeholder from a typed name with the same text', () => {
+    const typed = draft({ name: 'Current location' });
+    const auto = applyCurrentLocation(emptyPlaceDraft(), { latitude: 1, longitude: 2 });
+    expect(editPlaceDraft(auto, 'latitude', '3').name).toBe('');
+    expect(applyCurrentLocation(typed, { latitude: 3, longitude: 4, address: 'Third' }).name).toBe(
+      'Current location',
+    );
+  });
+
   it('clears a Current location placeholder once an address arrives so the user can name it', () => {
     expect(
-      applyCurrentLocation(draft({ name: 'Current location' }), {
+      applyCurrentLocation(applyCurrentLocation(emptyPlaceDraft(), { latitude: 1, longitude: 2 }), {
         latitude: 1,
         longitude: 2,
         address: '66 Mint St',
@@ -134,12 +177,13 @@ describe('placeDraftToInput', () => {
 
     expect(input.latitude).toBe(37.7823);
     expect(input.longitude).toBe(-122.4076);
-    expect(input.properties).toBeUndefined();
+    expect(input.properties).toEqual({ location_source: 'manual' });
   });
 
   it('puts the address on properties.address, where the detail drawer reads it', () => {
     expect(placeDraftToInput(draft({ address: '  66 Mint St  ' })).properties).toEqual({
       address: '66 Mint St',
+      address_source: 'manual',
     });
   });
 

@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto';
-
 import { Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, type Point } from 'typeorm';
 
+import { geocodeCacheScope, scopedGeocodeHash } from '@ci/common/geocodeCacheScope';
 import { LoggerService } from '@ci/common/logging';
 import { isOutboundEnabled } from '@ci/common/outbound';
 import config from '@ci/configuration';
@@ -39,12 +38,60 @@ function toGeocodeBounds(raw: Record<string, number> | null | undefined): Geocod
     !Number.isFinite(east) ||
     !Number.isFinite(west) ||
     north <= south ||
-    east <= west
+    east <= west ||
+    !validPoint(north, east) ||
+    !validPoint(south, west)
   ) {
     return null;
   }
 
   return { north, south, east, west };
+}
+
+function validPoint(lat: unknown, lng: unknown): boolean {
+  return (
+    typeof lat === 'number' &&
+    Number.isFinite(lat) &&
+    Math.abs(lat) <= 90 &&
+    typeof lng === 'number' &&
+    Number.isFinite(lng) &&
+    Math.abs(lng) <= 180
+  );
+}
+
+function cachedComponents(row: GeocodeCacheEntity): Record<string, unknown> | null {
+  if (!row.components) {
+    return null;
+  }
+
+  const components = { ...row.components };
+  delete components._cachedAt;
+  delete components._geocodeScope;
+
+  return components;
+}
+
+function usableCacheRow(row: GeocodeCacheEntity, reverse = false): boolean {
+  if (row.status === 'OK') {
+    if (reverse) {
+      return (
+        Boolean(row.normalizedAddress?.trim()) &&
+        ((row.lat == null && row.lng == null) || validPoint(row.lat, row.lng))
+      );
+    }
+
+    return validPoint(row.lat, row.lng);
+  }
+
+  if (!NON_RETRYABLE_STATUSES.has(row.status)) {
+    return false;
+  }
+
+  // A miss can be an incomplete map. Hit count updates must not extend this TTL.
+  const savedAt = row.components?._cachedAt;
+  const at = typeof savedAt === 'number' ? savedAt : row.createdAt?.getTime();
+
+  return at === undefined || Date.now() - at < 7 * 86400000;
 }
 
 /** Provider statuses that must NOT be retried — the answer will never change. */
@@ -281,7 +328,7 @@ export class GeocodeService {
   }
 
   static hashQuery(raw: string): string {
-    return createHash('sha256').update(GeocodeService.canonicalize(raw)).digest('hex');
+    return scopedGeocodeHash(GeocodeService.canonicalize(raw));
   }
 
   /**
@@ -311,7 +358,7 @@ export class GeocodeService {
    * place name.
    */
   static hashReverseQuery(lat: number, lng: number): string {
-    return createHash('sha256').update(GeocodeService.reverseCacheKey(lat, lng)).digest('hex');
+    return scopedGeocodeHash(GeocodeService.reverseCacheKey(lat, lng));
   }
 
   /**
@@ -321,11 +368,11 @@ export class GeocodeService {
    * persist a transposed coordinate.
    */
   static toPoint(lat: number, lng: number): Point {
-    if (lat < -90 || lat > 90) {
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
       throw new Error(`Invalid latitude ${lat}: out of [-90, 90] range (lat/lng likely swapped)`);
     }
 
-    if (lng < -180 || lng > 180) {
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
       throw new Error(`Invalid longitude ${lng}: out of [-180, 180] range`);
     }
 
@@ -360,7 +407,7 @@ export class GeocodeService {
     // prior run negative-cached; the provider result then overwrites the row.
     if (!options.bustCache) {
       const cached = await this.cacheRepository.findOne({ where: { queryHash } });
-      if (cached) {
+      if (cached && usableCacheRow(cached)) {
         // Bump hit_count opportunistically; never let it fail the read.
         await this.cacheRepository.increment({ queryHash }, 'hitCount', 1).catch(() => undefined);
 
@@ -383,22 +430,22 @@ export class GeocodeService {
     // — regardless of which pipeline queue it runs on — draws from the same
     // budget.
     await this.rateLimiter.acquire();
+    if (!isOutboundEnabled('place_lookups')) {
+      return outboundDisabledOutcome();
+    }
 
     let result: GeocodeProviderResult;
     try {
       result = await this.provider.geocode(location.trim());
-    } catch (error) {
-      // Transport failure (network/timeout) — transient, retryable, NOT cached.
-      this.logger.warn('Geocode provider transport error', {
-        location,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
+    } catch {
+      // Both the transport error and the request can contain a private location.
+      this.logger.warn('Geocode provider transport error');
 
       return { status: 'UNKNOWN_ERROR', point: null, confidence: null, cached: false, retryable: true };
     }
 
     // Transient provider statuses are not cached (the next attempt may succeed).
-    if (RETRYABLE_STATUSES.has(result.status)) {
+    if (result.status === OUTBOUND_DISABLED_STATUS || RETRYABLE_STATUSES.has(result.status)) {
       return {
         status: result.status,
         point: null,
@@ -408,11 +455,21 @@ export class GeocodeService {
       };
     }
 
+    if (
+      result.status === 'OK'
+        ? !validPoint(result.lat, result.lng)
+        : !NON_RETRYABLE_STATUSES.has(result.status)
+    ) {
+      return { status: 'UNKNOWN_ERROR', point: null, confidence: null, cached: false, retryable: true };
+    }
+
     await this.writeCache(location, queryHash, result);
 
     if (result.status === 'OK' && typeof result.lat === 'number' && typeof result.lng === 'number') {
       const point = GeocodeService.toPoint(result.lat, result.lng);
-      const confidence = confidenceForLocationType(result.locationType);
+      const confidence = result.partialMatch
+        ? APPROXIMATE_CONFIDENCE
+        : confidenceForLocationType(result.locationType);
 
       return {
         status: 'OK',
@@ -422,7 +479,7 @@ export class GeocodeService {
         retryable: false,
         lowConfidence: confidence <= LOW_CONFIDENCE_THRESHOLD,
         normalizedAddress: result.normalizedAddress ?? null,
-        locationType: result.locationType ?? null,
+        locationType: result.partialMatch ? 'APPROXIMATE' : (result.locationType ?? null),
         placeId: result.placeId ?? null,
         components: result.components ?? null,
         bounds: result.bounds ?? null,
@@ -452,7 +509,7 @@ export class GeocodeService {
     lng: number,
     options: GeocodeOptions = {},
   ): Promise<ReverseGeocodeOutcome> {
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    if (!validPoint(lat, lng)) {
       return { status: 'INVALID_REQUEST', placeName: null, cached: false, retryable: false };
     }
 
@@ -464,7 +521,7 @@ export class GeocodeService {
     // --- Cache check -------------------------------------------------------
     if (!options.bustCache) {
       const cached = await this.cacheRepository.findOne({ where: { queryHash } });
-      if (cached) {
+      if (cached && usableCacheRow(cached, true)) {
         await this.cacheRepository.increment({ queryHash }, 'hitCount', 1).catch(() => undefined);
 
         return {
@@ -473,7 +530,7 @@ export class GeocodeService {
           cached: true,
           retryable: false,
           placeId: cached.placeId ?? null,
-          components: cached.components ?? null,
+          components: cachedComponents(cached),
           bounds: toGeocodeBounds(cached.bounds),
         };
       }
@@ -491,24 +548,32 @@ export class GeocodeService {
     // --- Provider call -----------------------------------------------------
     // Same shared throttle as the forward path — one budget for both directions.
     await this.rateLimiter.acquire();
+    if (!isOutboundEnabled('place_lookups')) {
+      return { status: OUTBOUND_DISABLED_STATUS, placeName: null, cached: false, retryable: true };
+    }
 
     let result: GeocodeProviderResult;
     try {
       result = await this.provider.reverseGeocode(lat, lng);
-    } catch (error) {
-      // Transport failure (network/timeout) — transient, retryable, NOT cached.
-      this.logger.warn('Reverse-geocode provider transport error', {
-        lat,
-        lng,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
+    } catch {
+      // Both the transport error and the request can contain a private location.
+      this.logger.warn('Reverse-geocode provider transport error');
 
       return { status: 'UNKNOWN_ERROR', placeName: null, cached: false, retryable: true };
     }
 
     // Transient provider statuses are not cached (the next attempt may succeed).
-    if (RETRYABLE_STATUSES.has(result.status)) {
+    if (result.status === OUTBOUND_DISABLED_STATUS || RETRYABLE_STATUSES.has(result.status)) {
       return { status: result.status, placeName: null, cached: false, retryable: true };
+    }
+
+    if (
+      result.status === 'OK'
+        ? !result.normalizedAddress?.trim() ||
+          ((result.lat != null || result.lng != null) && !validPoint(result.lat, result.lng))
+        : !NON_RETRYABLE_STATUSES.has(result.status)
+    ) {
+      return { status: 'UNKNOWN_ERROR', placeName: null, cached: false, retryable: true };
     }
 
     await this.writeCache(cacheKey, queryHash, result);
@@ -532,7 +597,9 @@ export class GeocodeService {
 
   private outcomeFromCache(row: GeocodeCacheEntity): GeocodeOutcome {
     if (row.status === 'OK' && typeof row.lat === 'number' && typeof row.lng === 'number') {
-      const confidence = confidenceForLocationType(row.locationType);
+      const confidence = row.partialMatch
+        ? APPROXIMATE_CONFIDENCE
+        : confidenceForLocationType(row.locationType);
 
       return {
         status: 'OK',
@@ -542,9 +609,9 @@ export class GeocodeService {
         retryable: false,
         lowConfidence: confidence <= LOW_CONFIDENCE_THRESHOLD,
         normalizedAddress: row.normalizedAddress,
-        locationType: row.locationType,
+        locationType: row.partialMatch ? 'APPROXIMATE' : row.locationType,
         placeId: row.placeId ?? null,
-        components: row.components ?? null,
+        components: cachedComponents(row),
         bounds: toGeocodeBounds(row.bounds),
       };
     }
@@ -595,19 +662,16 @@ export class GeocodeService {
           result.placeId ?? null,
           typeof result.lat === 'number' ? result.lat : null,
           typeof result.lng === 'number' ? result.lng : null,
-          JSON.stringify(result.components ?? {}),
+          JSON.stringify({ ...result.components, _geocodeScope: geocodeCacheScope(), _cachedAt: Date.now() }),
           result.status,
           result.partialMatch ?? false,
           result.locationType ?? null,
           result.bounds ? JSON.stringify(result.bounds) : null,
         ],
       );
-    } catch (error) {
-      // The cache is best-effort; a write failure must not abort the geocode.
-      this.logger.warn('Failed to write geocode cache row', {
-        queryHash,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
+    } catch {
+      // Database exceptions can echo all bound parameters.
+      this.logger.warn('Failed to write geocode cache row');
     }
   }
 }

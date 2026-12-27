@@ -1017,6 +1017,7 @@ export class EstimateLocationStage implements Stage {
                     AND n.event_id <> c.event_id
                     AND ${eventHappenedSql('n')}
                     AND COALESCE(n.metadata->>'location_source', '') <> $5::text
+                      AND COALESCE(n.metadata->>'location_source','') NOT IN ('approximate','user_approximate')
                     AND n.start_time BETWEEN c.start_time - make_interval(secs => $3::float8)
                                          AND c.start_time + make_interval(secs => $3::float8)
                   ORDER BY abs(extract(epoch FROM (n.start_time - c.start_time))) ASC

@@ -563,9 +563,14 @@ export class GeocodeStage implements Stage {
     }
 
     try {
-      await this.writeCoordinates(ctx.userId, resolved);
+      const written = await this.writeCoordinates(ctx.userId, resolved, byId);
 
       for (const [id, patch] of resolved) {
+        if (!written.has(id)) {
+          results.set(id, { outcome: 'skipped', reason: 'location_changed' });
+          continue;
+        }
+
         // The confidence is REAL here, unlike most stages: it comes from the
         // provider's own `location_type` (rooftop / venue / centroid) through
         // `confidenceForLocationType`. Reporting it is what lets a later promoter
@@ -795,27 +800,31 @@ export class GeocodeStage implements Stage {
    * `metadata` is merged (`||`), never replaced: it is a shared jsonb bag and
    * this stage owns exactly one key in it.
    *
-   * No `RETURNING`, and the return value is discarded: the statement either
-   * commits for the whole slice or throws, and which ids it touched is already
-   * known. That is also why this can stay a bare `UPDATE` while
-   * `EstimateLocationStage` has to wrap its own in a CTE — TypeORM hands back
-   * `[rows, rowCount]` rather than rows for an `UPDATE … RETURNING`, which only
-   * matters to a caller that reads them.
+   * Recheck ownership and the original name after the network wait.
+   * Only acknowledge writes returned by Postgres, never a superseded answer.
    */
-  private async writeCoordinates(userId: string, resolved: Map<string, CoordinatePatch>): Promise<void> {
+  private async writeCoordinates(
+    userId: string,
+    resolved: Map<string, CoordinatePatch>,
+    byId: Map<string, CandidateRow>,
+  ): Promise<Set<string>> {
     const entries = [...resolved.entries()];
 
-    await this.dataSource.query(
+    const [updated] = await this.dataSource.query<[{ event_id: string }[], number]>(
       `UPDATE ci.events e
           SET location_coordinates = ST_SetSRID(ST_MakePoint(u.lng, u.lat), 4326)::geography,
               confidence_score     = u.confidence,
               metadata             = COALESCE(e.metadata, '{}'::jsonb)
                                      || jsonb_build_object('location_source', u.location_source),
               updated_at           = now()
-         FROM unnest($1::uuid[], $2::float8[], $3::float8[], $4::float8[], $5::text[])
-              AS u(entity_id, lat, lng, confidence, location_source)
+         FROM unnest($1::uuid[], $2::float8[], $3::float8[], $4::float8[], $5::text[], $7::text[])
+              AS u(entity_id, lat, lng, confidence, location_source, original_name)
         WHERE e.event_id = u.entity_id
-          AND e.user_id = $6::uuid`,
+          AND e.user_id = $6::uuid
+          AND e.is_deleted IS NOT TRUE
+          AND e.location_name IS NOT DISTINCT FROM u.original_name
+          AND (e.location_coordinates IS NULL OR e.metadata->>'location_source' = ANY($8::text[]))
+        RETURNING e.event_id`,
       [
         entries.map(([id]) => id),
         entries.map(([, patch]) => patch.lat),
@@ -823,8 +832,12 @@ export class GeocodeStage implements Stage {
         entries.map(([, patch]) => patch.confidence),
         entries.map(([, patch]) => patch.locationSource),
         userId,
+        entries.map(([id]) => byId.get(id)!.location_name),
+        [...OVERWRITABLE_LOCATION_SOURCES],
       ],
     );
+
+    return new Set(updated.map((row) => row.event_id));
   }
 }
 

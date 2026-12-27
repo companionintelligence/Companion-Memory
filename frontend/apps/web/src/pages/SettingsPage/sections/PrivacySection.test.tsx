@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PrivacySection } from './PrivacySection';
 
@@ -52,7 +52,40 @@ beforeEach(() => {
   h.destinations.mockReset().mockResolvedValue(routes);
 });
 
+afterEach(() => localStorage.removeItem('memory.map.imagery.v1'));
+
 describe('PrivacySection', () => {
+  it('shows the active place lookup origin separately from imagery', async () => {
+    h.fetchJson.mockResolvedValue({
+      ...settings(true),
+      geocoding: { provider: 'photon', origin: 'http://photon:2322' },
+    });
+    renderPrivacy();
+    expect(await screen.findByText('http://photon:2322')).toBeInTheDocument();
+    expect(screen.getByText(/Configured service · Photon/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('hides paths and credentials and lets a non-admin select a browser-only XYZ service', async () => {
+    h.fetchJson.mockResolvedValue({
+      ...settings(false),
+      geocoding: { provider: 'portal', origin: 'https://user:test@portal.test/path?secret' },
+    });
+    renderPrivacy();
+    expect(await screen.findByText('Lookup destination unavailable')).toBeInTheDocument();
+    expect(screen.queryByText(/portal.test|secret/)).not.toBeInTheDocument();
+    const path = screen.getByLabelText('Tile service on this site');
+    const apply = screen.getByRole('button', { name: 'Use this site' });
+    fireEvent.change(path, { target: { value: '//example.com' } });
+    expect(apply).toBeDisabled();
+    fireEvent.change(path, { target: { value: '/tiles/world' } });
+    fireEvent.click(apply);
+    expect(localStorage.getItem('memory.map.imagery.v1')).toBe('/tiles/world');
+    fireEvent.click(screen.getByRole('button', { name: 'Off' }));
+    expect(localStorage.getItem('memory.map.imagery.v1')).toBeNull();
+    expect(h.fetchJson).toHaveBeenCalledTimes(1);
+  });
+
   it('shows both configured origins and links to control app access and export data', async () => {
     renderPrivacy();
 

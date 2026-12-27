@@ -1,3 +1,4 @@
+import { OutboundPolicyStore } from '@ci/common/outbound';
 import config from '@ci/configuration';
 
 import type { GeocodeProviderResult } from '../GeocodeProvider';
@@ -50,19 +51,171 @@ function component(result: GeocodeProviderResult, type: string): string | undefi
 describe('PhotonGeocodeProvider', () => {
   const realFetch = global.fetch;
   const realBaseUrl = config.geocoding.photonBaseUrl;
+  const coverage = config.geocoding.photonCoverage;
 
   beforeEach(() => {
     jest.clearAllMocks();
     fetchMock.mockReset();
     global.fetch = fetchMock;
     config.geocoding.photonBaseUrl = 'http://photon.test:2322/';
+    config.geocoding.photonCoverage = 'planet';
   });
 
   afterAll(() => {
     global.fetch = realFetch;
     config.geocoding.photonBaseUrl = realBaseUrl;
+    config.geocoding.photonCoverage = coverage;
   });
 
+  it('declines an out-of-extract guess even if the server ignores the radius', async () => {
+    config.geocoding.photonCoverage = 'regional';
+    answer(STATION);
+    expect(await provider().reverseGeocode(49.603, 6.1342493)).toEqual({ status: 'ZERO_RESULTS' });
+    expect(requestedUrl().searchParams.get('radius')).toBe('0.15');
+    expect(fetchMock.mock.calls[0][1].redirect).toBe('error');
+  });
+
+  it('rejects missing and impossible points without recording a miss', async () => {
+    for (const bad of [{ properties: {} }, feature({ type: 'city', name: 'Luxembourg' }, 6, 102)]) {
+      answer(bad);
+      expect((await provider().geocode('Luxembourg')).status).toBe('UNKNOWN_ERROR');
+    }
+  });
+
+  it('does not promote a street named for the requested town ahead of the town', async () => {
+    const street = feature(
+      { type: 'street', name: 'Rue de Clervaux', city: 'Luxembourg', countrycode: 'LU' },
+      6.13,
+      49.6,
+    );
+    const town = feature(
+      {
+        type: 'city',
+        name: 'Clervaux',
+        country: 'Luxembourg',
+        countrycode: 'LU',
+        osm_key: 'place',
+        osm_value: 'town',
+      },
+      6.03,
+      50.05,
+    );
+    for (const pair of [
+      [street, town],
+      [town, street],
+    ]) {
+      answer(...pair);
+      expect((await provider().geocode('Clervaux, Luxembourg')).lng).toBe(6.03);
+      answer(...pair);
+      expect((await provider().geocode('Rue de Clervaux, Luxembourg')).lng).toBe(6.13);
+    }
+  });
+
+  it('prefers the named street to a building with a matching locality', async () => {
+    const street = feature(
+      {
+        type: 'street',
+        name: 'Place de la Gare',
+        city: 'Luxembourg',
+        countrycode: 'LU',
+        osm_key: 'highway',
+        osm_value: 'residential',
+      },
+      6.13,
+      49.6,
+    );
+    answer(STATION, feature({ ...STATION.properties, name: 'Gare de Luxembourg' }, 6.134, 49.599), street);
+    const result = await provider().geocode('Place de la Gare, Luxembourg');
+    expect(result.lng).toBe(6.13);
+    expect(result.normalizedAddress).not.toContain('13');
+  });
+
+  it('prioritizes exact streets independent of result order, qualifying partial hits', async () => {
+    const house = (street: string, lng: number) =>
+      feature(
+        {
+          osm_key: 'building',
+          osm_value: 'yes',
+          type: 'house',
+          street,
+          housenumber: '12',
+          postcode: '01608',
+          city: 'Worcester',
+          country: 'United States',
+          countrycode: 'US',
+          state: 'Massachusetts',
+        },
+        lng,
+        42.26,
+      );
+    const wrong = house('Main Street', -71.8),
+      right = house('Old Main Street', -71.81);
+    const query = '12 Old Main St, Worcester, MA 01608';
+    for (const pair of [
+      [wrong, right],
+      [right, wrong],
+    ]) {
+      answer(...pair);
+      expect((await provider().geocode(query)).lng).toBe(-71.81);
+    }
+
+    answer(wrong);
+    expect(await provider().geocode(query)).toMatchObject({
+      partialMatch: true,
+      locationType: 'APPROXIMATE',
+    });
+  });
+
+  it.each(['newark, de', 'Newark, DE'])('respects state in %s', async (query) => {
+    const city = (state: string, lon: number) =>
+      feature(
+        {
+          type: 'city',
+          osm_key: 'place',
+          osm_value: 'city',
+          name: 'Newark',
+          state,
+          country: 'United States',
+          countrycode: 'US',
+        },
+        lon,
+        39.7,
+      );
+    answer(city('New Jersey', -74.17), city('Delaware', -75.75));
+    expect((await provider().geocode(query)).lng).toBe(-75.75);
+  });
+
+  it('checks outbound policy again before falling back to a local language', async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      OutboundPolicyStore.applyLocal({
+        key: 'place_lookups',
+        enabled: false,
+        updatedAt: null,
+        updatedBy: null,
+      });
+
+      return Response.json({
+        features: [
+          feature(
+            { type: 'city', osm_key: 'place', osm_value: 'city', name: 'Munich', countrycode: 'DE' },
+            11.57,
+            48.13,
+          ),
+        ],
+      });
+    });
+    try {
+      expect((await provider().geocode('München')).status).toBe('OUTBOUND_DISABLED');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      OutboundPolicyStore.applyLocal({
+        key: 'place_lookups',
+        enabled: true,
+        updatedAt: null,
+        updatedBy: null,
+      });
+    }
+  });
   describe('geocode', () => {
     it('maps a city onto the shape Google answers in', async () => {
       answer(ESCH);

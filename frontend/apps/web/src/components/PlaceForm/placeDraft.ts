@@ -55,6 +55,12 @@ export interface PlaceDraft {
   /** Decimal degrees, as typed. Blank unless the user fills both. */
   latitude: string;
   longitude: string;
+  /** Editor-only metadata. The mutation is assembled explicitly below. */
+  draftKey?: symbol;
+  deviceFix?: { accuracy: number | null; suggestedAddress: string };
+  addressFromLookup?: boolean;
+  nameFromDevice?: boolean;
+  reviewAddress?: boolean;
 }
 
 /** Persist a GPS fix without rounding away the pin. Seven decimals is ~1 cm. */
@@ -72,16 +78,23 @@ export function formatExactCoordinate(value: number): string {
  */
 export function applyCurrentLocation(
   draft: PlaceDraft,
-  fix: { latitude: number; longitude: number; address?: string | null },
+  fix: { latitude: number; longitude: number; address?: string | null; accuracy?: number | null },
 ): PlaceDraft {
   const address = fix.address?.trim() ?? '';
-  const nameIsPlaceholder = draft.name.trim() === '' || draft.name.trim() === 'Current location';
+  const keepAddress = !draft.addressFromLookup && draft.address.trim() !== '';
+  const accuracy =
+    fix.accuracy != null && Number.isFinite(fix.accuracy) && fix.accuracy > 0 ? fix.accuracy : null;
+  const nameIsPlaceholder = draft.name.trim() === '' || draft.nameFromDevice === true;
 
   return {
     ...draft,
     latitude: formatExactCoordinate(fix.latitude),
     longitude: formatExactCoordinate(fix.longitude),
-    address: address === '' ? draft.address : address,
+    deviceFix: { accuracy, suggestedAddress: address },
+    address: keepAddress ? draft.address : address,
+    addressFromLookup: !keepAddress && address !== '',
+    reviewAddress: keepAddress && draft.address.trim() !== address,
+    nameFromDevice: nameIsPlaceholder && address === '',
     // The street is the address, not the place's name, and a GPS fix is not
     // the kind "address". A blank name stays blank so the user names it.
     name: nameIsPlaceholder ? (address === '' ? 'Current location' : '') : draft.name,
@@ -89,8 +102,47 @@ export function applyCurrentLocation(
   };
 }
 
+/** Moving the pin invalidates only the old automatic label, address and accuracy. */
+export function editPlaceDraft<K extends keyof PlaceDraft>(
+  draft: PlaceDraft,
+  key: K,
+  next: PlaceDraft[K],
+): PlaceDraft {
+  const edited = { ...draft, [key]: next };
+  if (draft[key] === next) {
+    return draft;
+  }
+
+  if (key === 'latitude' || key === 'longitude') {
+    edited.deviceFix = undefined;
+    if (draft.nameFromDevice) {
+      edited.name = '';
+      edited.nameFromDevice = false;
+    }
+
+    if (draft.addressFromLookup) {
+      edited.address = '';
+      edited.addressFromLookup = false;
+    }
+  } else if (key === 'name') {
+    return { ...edited, nameFromDevice: false };
+  } else if (key === 'address') {
+    edited.addressFromLookup = false;
+  } else {
+    return edited;
+  }
+
+  edited.reviewAddress =
+    edited.address.trim() !== '' &&
+    parseCoordinates(edited.latitude, edited.longitude) != null &&
+    edited.address.trim() !== edited.deviceFix?.suggestedAddress;
+
+  return edited;
+}
+
 export function emptyPlaceDraft(): PlaceDraft {
   return {
+    draftKey: Symbol(),
     name: '',
     placeKind: '',
     description: '',
@@ -123,7 +175,7 @@ export function parseCoordinates(
   return { latitude: lat, longitude: lng };
 }
 
-export type PlaceDraftProblem = 'name' | 'coordinates';
+export type PlaceDraftProblem = 'name' | 'coordinates' | 'reviewAddress';
 
 /** What stops this draft from being saved, in field order. Null when it's good. */
 export function validatePlaceDraft(draft: PlaceDraft): PlaceDraftProblem | null {
@@ -139,7 +191,7 @@ export function validatePlaceDraft(draft: PlaceDraft): PlaceDraftProblem | null 
     return 'coordinates';
   }
 
-  return null;
+  return draft.reviewAddress ? 'reviewAddress' : null;
 }
 
 /**
@@ -172,7 +224,16 @@ export function placeDraftToInput(draft: PlaceDraft) {
     placeKind: placeKind === '' ? undefined : placeKind,
     // The detail drawer reads and writes the address from `properties.address`;
     // matching it here keeps a hand-made place editable the same way.
-    properties: address === '' ? undefined : { address },
+    properties:
+      address || coordinates
+        ? {
+            ...(address && {
+              address,
+              address_source: draft.addressFromLookup ? 'reverse_geocoded' : 'manual',
+            }),
+            ...(coordinates && { location_source: draft.deviceFix ? 'device' : 'manual' }),
+          }
+        : undefined,
     latitude: coordinates?.latitude,
     longitude: coordinates?.longitude,
   };

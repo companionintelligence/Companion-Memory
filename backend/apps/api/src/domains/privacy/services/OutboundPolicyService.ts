@@ -9,6 +9,7 @@ import {
   outboundLockedReason,
   type OutboundPathKey,
 } from '@ci/common/outbound';
+import config from '@ci/configuration';
 
 /** One outbound path as the Settings card renders it. */
 export interface OutboundPathDto {
@@ -25,6 +26,7 @@ export interface OutboundPathDto {
 
 export interface OutboundSettingsDto {
   readonly paths: readonly OutboundPathDto[];
+  readonly geocoding?: { provider: 'photon' | 'portal' | 'google'; origin: string | null };
 }
 
 /**
@@ -48,7 +50,17 @@ export class OutboundPolicyService implements OnModuleInit, OnModuleDestroy {
   }
 
   get(): OutboundSettingsDto {
-    return { paths: OUTBOUND_PATH_KEYS.map(describe) };
+    const { provider, photonBaseUrl, portalBaseUrl } = config.geocoding;
+    const destination =
+      provider === 'google'
+        ? 'https://maps.googleapis.com'
+        : provider === 'photon'
+          ? photonBaseUrl
+          : portalBaseUrl;
+    const origin =
+      /^https?:\/\//i.test(destination) && URL.canParse(destination) ? new URL(destination).origin : null;
+
+    return { paths: OUTBOUND_PATH_KEYS.map(describe), geocoding: { provider, origin } };
   }
 
   /**

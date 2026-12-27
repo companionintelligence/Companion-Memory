@@ -183,6 +183,7 @@ export class LocationEstimateService {
                WHERE n.user_id = $1 AND n.location_coordinates IS NOT NULL
                  AND n.event_id <> e.event_id AND ${eventHappenedSql('n')}
                  AND COALESCE(n.metadata->>'location_source', '') <> 'estimated'
+                      AND COALESCE(n.metadata->>'location_source','') NOT IN ('approximate','user_approximate')
                  AND n.start_time BETWEEN ${window}
             )
           )`;
@@ -284,6 +285,7 @@ export class LocationEstimateService {
                       AND n.event_id <> c.event_id
                       AND ${eventHappenedSql('n')}
                       AND COALESCE(n.metadata->>'location_source', '') <> 'estimated'
+                      AND COALESCE(n.metadata->>'location_source','') NOT IN ('approximate','user_approximate')
                       AND n.start_time BETWEEN c.start_time - make_interval(secs => $4)
                                            AND c.start_time + make_interval(secs => $4)
                     ORDER BY abs(extract(epoch FROM (n.start_time - c.start_time))) ASC

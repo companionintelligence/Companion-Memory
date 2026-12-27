@@ -137,9 +137,9 @@ const UNIT =
   /(?:\b(?:apt|apartment|suite|ste|unit|room|rm|floor)\b\.?\s*#?\s*|#\s*)(?:\p{L}?\d[\p{L}\d-]*|\p{L}\b)|\bfl\.?\s*\d{1,2}\b|\b\d+(?:st|nd|rd|th)\s+(?:floor|fl)\b/giu;
 
 /** A US state code in address position: ", CA", ", CA 94110" or ", CA, USA". */
-const US_CODE_AFTER_COMMA = /,\s*([A-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*(?=,|$)/g;
+const US_CODE_AFTER_COMMA = /,\s*([A-Za-z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*(?=,|$)/g;
 /** The same without the comma, "Springfield IL 62701": only safe to read when the hit is in the US. */
-const US_CODE = /[,\s]([A-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*(?=,|$)/g;
+const US_CODE = /[,\s]([A-Za-z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*(?=,|$)/g;
 
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
 /** "City", "ward", "prefecture" and so on, which are often left off. */
@@ -291,10 +291,14 @@ export function matchPlace(rawQuery: string, place: PhotonProperties): PhotonMat
 
   // Particles can hide a state code ("Newark, DE"), so codes are read from the raw text.
   const code = [...address.matchAll(country === 'US' ? US_CODE : US_CODE_AFTER_COMMA)]
-    .map((match) => match[1])
+    .map((match) => match[1].toUpperCase())
     .findLast((found) => Object.hasOwn(STATE_CODES.US, found) && !street.includes(tokenize(found)[0]));
   const isCountryNamed = countryWords.some((token) => query.includes(token));
-  if (code && code !== stateCode && !postcodeMatches && (country === 'US' ? state : !isCountryNamed)) {
+  if (
+    code &&
+    code !== stateCode &&
+    (country === 'US' ? Boolean(state) : !isCountryNamed && !postcodeMatches)
+  ) {
     return null;
   }
 
@@ -321,7 +325,10 @@ export function matchPlace(rawQuery: string, place: PhotonProperties): PhotonMat
       (token) => !PARTICLES.has(token) && !isExplained(token, own) && !unexplained.includes(token),
     );
 
-    if (isPlaced) {
+    // A code such as DE counts even when it would be dropped as a particle.
+    // Repeating a country after a same-named airport can also locate it.
+    const qualifiedByCountry = countryWords.some((word) => without(query, own).includes(word));
+    if (isPlaced || (code && code === stateCode) || qualifiedByCountry) {
       return { locationType: 'APPROXIMATE', partial, streetOnly: false };
     }
 
@@ -338,7 +345,8 @@ export function matchPlace(rawQuery: string, place: PhotonProperties): PhotonMat
     names(query, streetText) &&
     !conflicts(aboutStreet, street, STREET_TYPES) &&
     !conflicts(aboutStreet, street, DIRECTIONS);
-  const venueMatches = names(query, venue);
+  // A station named after its town must not turn a street-only request into a building.
+  const venueMatches = names(query, venue) && !(streetMatches && venue === place.city);
   if (!streetMatches && !venueMatches) {
     return null;
   }

@@ -274,7 +274,6 @@ export class GeocodeBatchListener {
 
     if (outcome.retryable && RETRYABLE_STATUSES.has(outcome.status)) {
       this.logger.warn('Geocode exhausted retries for location', {
-        location,
         status: outcome.status,
       });
     }
@@ -405,7 +404,7 @@ export class GeocodeBatchListener {
     }
 
     if (outcome.retryable && RETRYABLE_STATUSES.has(outcome.status)) {
-      this.logger.warn('Reverse-geocode exhausted retries', { lat, lng, status: outcome.status });
+      this.logger.warn('Reverse-geocode exhausted retries', { status: outcome.status });
     }
 
     return outcome;
@@ -591,14 +590,8 @@ export class GeocodeBatchListener {
         components: resolution.components ?? null,
         bounds: resolution.bounds ?? null,
       });
-    } catch (error) {
-      this.logger.warn('Failed to find-or-create place for geocoded event', {
-        userId: context.userId,
-        name,
-        lat,
-        lng,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      this.logger.warn('Failed to find-or-create place for geocoded event');
 
       return null;
     }

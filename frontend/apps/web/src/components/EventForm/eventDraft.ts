@@ -1,7 +1,7 @@
 /**
  * The editing shape behind {@link EventForm}.
  *
- * Every field is a plain string (or boolean) — a form's natural state — and the
+ * Visible fields are plain strings (or booleans). The
  * conversion to the GraphQL `CreateEventInput` lives here rather than in the
  * modal, so the date/time assembly and the blank-field rules are testable on
  * their own and can't drift between callers.
@@ -28,6 +28,34 @@ export interface EventDraft {
   /** Decimal degrees, as typed. Blank unless the user fills both. */
   latitude: string;
   longitude: string;
+  /** Editor-only provenance, excluded from CreateEventInput. */
+  draftKey?: symbol;
+  pinMatch?: { address: string | null; approximate: boolean };
+  reviewPin?: boolean;
+}
+
+/** A changed place invalidates its looked-up pin. Keep hand edits for explicit review. */
+export function editEventDraft<K extends keyof EventDraft>(
+  draft: EventDraft,
+  key: K,
+  next: EventDraft[K],
+): EventDraft {
+  if (draft[key] === next) {
+    return draft;
+  }
+
+  const edited = { ...draft, [key]: next };
+  if (key === 'locationName' && draft.pinMatch) {
+    return { ...edited, latitude: '', longitude: '', pinMatch: undefined, reviewPin: false };
+  }
+
+  if (key === 'locationName' || key === 'latitude' || key === 'longitude') {
+    edited.pinMatch = undefined;
+    edited.reviewPin =
+      edited.locationName.trim() !== '' && pointFromLatLng(edited.latitude, edited.longitude) != null;
+  }
+
+  return edited;
 }
 
 /** Local-time `yyyy-mm-dd` for a Date — `toISOString` would shift the day in a negative-offset zone. */
@@ -56,6 +84,7 @@ export function emptyEventDraft(now: Date = new Date()): EventDraft {
   const end = new Date(start.getTime() + 60 * 60 * 1000);
 
   return {
+    draftKey: Symbol(),
     title: '',
     description: '',
     startDate: toDateInputValue(start),
@@ -153,7 +182,7 @@ export function pointFromLatLng(
   return { type: 'Point', coordinates: [lng, lat] };
 }
 
-export type EventDraftProblem = 'title' | 'startDate' | 'endBeforeStart' | 'coordinates';
+export type EventDraftProblem = 'title' | 'startDate' | 'endBeforeStart' | 'coordinates' | 'reviewPin';
 
 /**
  * What stops this draft from being saved, in the order the fields are shown.
@@ -184,7 +213,7 @@ export function validateEventDraft(draft: EventDraft): EventDraftProblem | null 
     return 'coordinates';
   }
 
-  return null;
+  return draft.reviewPin ? 'reviewPin' : null;
 }
 
 /**
@@ -227,5 +256,16 @@ export function eventDraftToInput(draft: EventDraft) {
     category: optional(draft.category),
     locationName: optional(draft.locationName),
     locationCoordinates: point ?? undefined,
+    // Explicitly saved pins are owned by the user. The automatic geocoding
+    // stage may replace its own 'geocoded' and 'approximate' output later.
+    metadata: point
+      ? {
+          location_source: draft.pinMatch
+            ? draft.pinMatch.approximate
+              ? 'user_approximate'
+              : 'user_matched'
+            : 'manual',
+        }
+      : undefined,
   };
 }
