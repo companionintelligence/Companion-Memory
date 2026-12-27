@@ -100,8 +100,15 @@ describe('PhotonGeocodeProvider', () => {
       6.03,
       50.05,
     );
-    answer(town, street);
-    expect((await provider().geocode('Clervaux, Luxembourg')).lng).toBe(6.03);
+    for (const pair of [
+      [street, town],
+      [town, street],
+    ]) {
+      answer(...pair);
+      expect((await provider().geocode('Clervaux, Luxembourg')).lng).toBe(6.03);
+      answer(...pair);
+      expect((await provider().geocode('Rue de Clervaux, Luxembourg')).lng).toBe(6.13);
+    }
   });
 
   it('prefers the named street to a building with a matching locality', async () => {

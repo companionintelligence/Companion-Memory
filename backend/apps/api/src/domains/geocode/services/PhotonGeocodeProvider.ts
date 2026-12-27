@@ -248,14 +248,14 @@ export class PhotonGeocodeProvider implements GeocodeProvider {
     });
 
     const exact = matches.filter(({ match }) => !match.partial);
-    // Prefer a complete street name when a station on it also happens to
-    // contain the same words. Do not let "Rue de Clervaux" beat the town.
+    // Prefer a literal area or street over a loose hit. A station on a street
+    // can contain the same words, as can a street named for another town.
     const leadingName = tokenize(address.split(',')[0]).join(' ');
     const best =
       exact.find(({ match }) => match.locationType === 'ROOFTOP') ??
       exact.find(
         ({ place }) =>
-          place.properties.type === 'street' &&
+          (place.properties.type === 'street' || AREA_TYPES.has(place.properties.type ?? '')) &&
           leadingName.length > 0 &&
           tokenize(place.properties.name).join(' ') === leadingName,
       ) ??
