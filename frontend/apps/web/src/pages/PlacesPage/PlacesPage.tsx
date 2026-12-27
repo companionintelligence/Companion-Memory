@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useMutation, useQuery } from '@apollo/client/react';
 import { EmptyState, GlobalUID, useDeviceLayout, usePageTitle } from '@ci/common';
@@ -824,7 +824,10 @@ export function PlacesPage() {
   );
 }
 
+const SpatialVisits = lazy(() => import('./SpatialVisits'));
+
 function RemotePlacesPage() {
+  const [showVisits, setShowVisits] = useState(() => window.location.hash.startsWith('#receive-visits?'));
   usePageTitle('Places - Companion Memory');
 
   const { isMobile } = useDeviceLayout();
@@ -992,6 +995,18 @@ function RemotePlacesPage() {
                 <div className="text-sm text-muted-foreground">{pagination.totalCount} places</div>
               </div>
 
+              <Button
+                variant="outline"
+                aria-expanded={showVisits}
+                onClick={() => setShowVisits((open) => !open)}
+              >
+                {showVisits ? 'Close room visits' : 'Room visits from Scan'}
+              </Button>
+              {showVisits && (
+                <Suspense fallback={<p>Opening visits…</p>}>
+                  <SpatialVisits />
+                </Suspense>
+              )}
               <KnownPlacesCard
                 located={locatedCandidate}
                 onLocate={setLocatedCandidate}
