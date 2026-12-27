@@ -27,6 +27,8 @@ export interface LocalTypeListProps {
   entityType: string;
   /** The page's own heading, as the appliance's page shows it ("Places"). */
   heading: string;
+  /** Optional device-only controls rendered inside the page scroll container. */
+  beforeList?: ReactNode;
   /** The document title, as the appliance's page sets it. */
   pageTitle: string;
   /** Browse order while there is no query: by name for the small sets, newest first for the bulk ones. */
@@ -67,6 +69,7 @@ interface ListState {
 export function LocalTypeList({
   entityType,
   heading,
+  beforeList,
   pageTitle,
   order,
   searchParams: queryParams = ['search'],
@@ -245,6 +248,7 @@ export function LocalTypeList({
             )}
           </div>
           {caption}
+          {beforeList}
           {body}
         </div>
       </MemoryHubShell>

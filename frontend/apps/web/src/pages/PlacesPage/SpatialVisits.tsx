@@ -1,23 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import { FetchJsonError, fetchJson, getApiBaseUrl } from '@ci/common';
+import { FetchJsonError, fetchJson, getApiBaseUrl, subscribeApiKey, outboxOwnerStamp } from '@ci/common';
 import { Button, Card } from '@ci/shadcn';
 
 import { useAuth } from '@/hooks/useAuth';
 import { useSessionAuth } from '@/hooks/useSessionAuth';
 
+import { compareEvidence } from './comparisonEvidence';
+import { RoomGuide } from './RoomGuide';
 import { VisitComparison } from './VisitComparison';
 import {
   checkReceipt,
-  historyPage,
+  headings,
+  toHeading,
   session,
   visitFile,
   withdrawal,
   type VisitFile,
-  type Visit,
+  type Choice,
+  type VisitHeading,
 } from './visitImport';
 
-const describe = (visit: Visit) =>
+const describe = (visit: Choice) =>
   [visit.placeName, visit.roomName, new Date(visit.observedAt).toLocaleString()].join(' · ');
 const failure =
   'No confirmation from Memory. Check your connection and access, then retry the same file. A withdrawn or newer visit cannot be overwritten.';
@@ -28,28 +32,105 @@ const withdrawalConflict =
 const originAllowed = (origin: string) =>
   /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$)/.test(origin);
 
-export default function SpatialVisits() {
+export default function SpatialVisits({ localOnly = false }: { localOnly?: boolean }) {
   const [{ subject }] = useAuth();
   const { ready, authToken } = useSessionAuth();
   const server = getApiBaseUrl();
-  if (!ready || !authToken || !subject) {
+  const owner = useSyncExternalStore(subscribeApiKey, outboxOwnerStamp, outboxOwnerStamp);
+  if (!ready || (authToken ? !subject : !owner)) {
     return <p>Sign in on the Memory website to manage visits.</p>;
   }
 
-  return <VisitInbox key={JSON.stringify([server, subject])} server={server} bearer={authToken} />;
+  return localOnly || !authToken ? (
+    <FileOnly key={JSON.stringify([server, authToken ? 'web' : 'device', authToken ? subject : owner])} />
+  ) : (
+    <VisitInbox key={JSON.stringify([server, subject])} server={server} bearer={authToken} />
+  );
 }
 
-type Review = { pair: VisitFile; from: string; receipt?: MessagePort };
+export function FileOnly() {
+  const [pair, setPair] = useState<VisitFile | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const generation = useRef(0);
+  const clear = () => {
+    generation.current++;
+    setPair(null);
+    setInvalid(false);
+  };
+
+  useEffect(() => {
+    window.addEventListener('pagehide', clear);
+
+    return () => {
+      generation.current++;
+      window.removeEventListener('pagehide', clear);
+    };
+  }, []);
+  async function read(file: File) {
+    clear();
+    const id = generation.current;
+    try {
+      if (file.size > 1024 * 1024) {
+        throw new Error('File too large');
+      }
+
+      const next = visitFile.parse(JSON.parse(await file.text()));
+      if (id === generation.current) {
+        setPair(next);
+      }
+    } catch {
+      if (id === generation.current) {
+        setInvalid(true);
+      }
+    }
+  }
+
+  return (
+    <Card className="flex flex-col gap-3 p-4 text-sm">
+      <label>
+        Preview a Scan file on this device
+        <input
+          type="file"
+          accept=".json,application/json"
+          className="block max-w-full"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) {
+              void read(file);
+            }
+          }}
+        />
+      </label>
+      {invalid && <p role="alert">Choose a two-visit file from Scan under 1 MB.</p>}
+      {pair && (
+        <>
+          {pair.visits.map((v) => (
+            <p key={v.visitId}>{describe(v)}</p>
+          ))}
+          <RoomGuide comparison={compareEvidence(...pair.visits)} preview />
+          <Button type="button" variant="outline" onClick={clear}>
+            Clear file
+          </Button>
+        </>
+      )}
+    </Card>
+  );
+}
+
+type Review = { pair: VisitFile; from: string; receipt?: MessagePort; generation: number };
 export function VisitInbox({ server, bearer }: { server: string; bearer: string }) {
   const [account, setAccount] = useState('');
   const [message, setMessage] = useState('Checking this account…');
   const [review, setReview] = useState<Review | null>(null);
-  const [visits, setVisits] = useState<Visit[]>([]);
+  const [visits, setVisits] = useState<VisitHeading[]>([]);
+  const [compact, setCompact] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [removing, setRemoving] = useState<Visit | null>(null);
+  const [removing, setRemoving] = useState<VisitHeading | null>(null);
   const active = useRef<AbortController | null>(null);
   const operation = useRef(false);
+  const reviewGeneration = useRef(0);
   const [refresh, setRefresh] = useState(0);
 
   function resetInbox() {
@@ -109,16 +190,20 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     resetInbox();
     setMessage('Checking this account…');
     const start = async () => {
-      const { accountId } = session.parse(await request('session', '', signal));
+      const { accountId, canSummarize = false } = session.parse(await request('session', '', signal));
       if (signal.aborted) {
         return;
       }
 
-      const page = historyPage.parse(await request('visits', accountId, signal));
+      const page = headings(
+        await request(canSummarize ? 'visits?summary=1' : 'visits', accountId, signal),
+        canSummarize,
+      );
       if (signal.aborted) {
         return;
       }
 
+      setCompact(canSummarize);
       setVisits(page.visits);
       setCursor(page.nextCursor);
       setAccount(accountId);
@@ -132,22 +217,35 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
         new URL(sender).origin === sender
       ) {
         const opener = window.opener;
+        const generation = reviewGeneration.current;
         const receive = (event: MessageEvent) => {
           if (event.source !== opener || event.origin !== sender || event.ports.length !== 1) {
             return;
           }
 
           window.removeEventListener('message', receive);
+          const port = event.ports[0]!;
+          if (signal.aborted || operation.current || reviewGeneration.current !== generation) {
+            port.close();
+
+            return;
+          }
+
           const parsed = visitFile.safeParse(event.data);
           if (!parsed.success) {
+            port.close();
             setMessage('This transfer is invalid. Export a fresh pair in Scan.');
 
             return;
           }
 
-          const port = event.ports[0]!;
           signal.addEventListener('abort', () => port.close(), { once: true });
-          setReview({ pair: parsed.data, from: event.origin, receipt: port });
+          setReview({
+            pair: parsed.data,
+            from: event.origin,
+            receipt: port,
+            generation: ++reviewGeneration.current,
+          });
         };
 
         window.addEventListener('message', receive, { signal });
@@ -206,7 +304,8 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
 
       setReview(null);
       setVisits((old) =>
-        [...reviewed.pair.visits]
+        reviewed.pair.visits
+          .map(toHeading)
           .reverse()
           .concat(old.filter((v) => !reviewed.pair.visits.some((r) => v.visitId === r.visitId))),
       );
@@ -216,7 +315,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     }, importConflict);
   }
 
-  function remove(item: Visit) {
+  function remove(item: VisitHeading) {
     void run(async (signal) => {
       const result = withdrawal.parse(
         await request('visits/' + item.visitId + '?revision=' + item.revision, account, signal, {
@@ -266,6 +365,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
               }
 
               void run(async (signal) => {
+                const generation = ++reviewGeneration.current;
                 const parsed =
                   file.size <= 1024 * 1024 &&
                   visitFile.safeParse(JSON.parse((await file.text().catch(() => 'null')) || 'null'));
@@ -279,7 +379,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
                   return;
                 }
 
-                setReview({ pair: parsed.data, from: 'local file' });
+                setReview({ pair: parsed.data, from: 'local file', generation });
               });
             }}
           />
@@ -302,6 +402,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
             Only continue if you recognize the source. Confirm the room and capture times before saving. Newer
             revisions can replace observations but cannot change the room or capture time.
           </p>
+          <RoomGuide key={review.generation} comparison={compareEvidence(...review.pair.visits)} preview />
           <Button disabled={busy} onClick={() => save(review)}>
             Save both visits
           </Button>
@@ -345,7 +446,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       {visits.map((item) => (
         <div key={item.visitId} className="flex flex-col gap-2 border-t pt-2">
           <p>
-            {describe(item)} · {item.objects.length} observations
+            {describe(item)} · {item.objectCount} observations
           </p>
           {removing === item ? (
             <>
@@ -372,8 +473,13 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
           disabled={busy}
           onClick={() =>
             void run(async (signal) => {
-              const page = historyPage.parse(
-                await request('visits?cursor=' + encodeURIComponent(cursor), account, signal),
+              const page = headings(
+                await request(
+                  'visits?' + (compact ? 'summary=1&' : '') + 'cursor=' + encodeURIComponent(cursor),
+                  account,
+                  signal,
+                ),
+                compact,
               );
               if (signal.aborted) {
                 return;

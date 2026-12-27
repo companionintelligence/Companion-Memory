@@ -2,15 +2,31 @@ import { FetchJsonError, fetchJson } from '@ci/common';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { comparableRooms, verifyComparison, type Comparison } from './comparisonEvidence';
-import { VisitInbox } from './SpatialVisits';
+import { comparableRooms, compareEvidence, verifyComparison, type Comparison } from './comparisonEvidence';
+import { RoomGuide } from './RoomGuide';
+import SpatialVisits, { FileOnly, VisitInbox } from './SpatialVisits';
 import { VisitComparison } from './VisitComparison';
-import type { Visit } from './visitImport';
+import { headings, toHeading, type Visit } from './visitImport';
 
+const device = vi.hoisted(() => ({
+  owner: 'a' as string | null,
+  voices: vi.fn().mockResolvedValue([]),
+  speak: vi.fn(),
+  stop: vi.fn(),
+}));
+vi.mock('@/hooks/useAuth', () => ({ useAuth: () => [{ subject: null }] }));
+vi.mock('@/hooks/useSessionAuth', () => ({ useSessionAuth: () => ({ ready: true, authToken: null }) }));
+vi.mock('@ci/common/src/utils/speech', async (original) => ({
+  ...(await original<typeof import('@ci/common/src/utils/speech')>()),
+  listSpeechVoices: device.voices,
+  speakText: device.speak,
+  stopSpeaking: device.stop,
+}));
 vi.mock('@ci/common', async (original) => ({
   ...(await original<typeof import('@ci/common')>()),
   fetchJson: vi.fn(),
   getApiBaseUrl: () => '',
+  outboxOwnerStamp: () => device.owner,
 }));
 
 const id = (n: number) => n.toString(16).padStart(32, '0');
@@ -68,6 +84,154 @@ const others = [
 const compare = () => fireEvent.click(screen.getByRole('button', { name: 'Compare visits' }));
 
 describe('Visit comparison review', () => {
+  it('limits native profiles to local input and stops even a second utterance on profile change', async () => {
+    const count = vi.mocked(fetchJson).mock.calls.length;
+    const view = render(<SpatialVisits />);
+    const file = {
+      size: 500,
+      text: async () => JSON.stringify({ schema: 'companion.visits.v1', visits: [before, after] }),
+    };
+    fireEvent.change(screen.getByLabelText(/Preview a Scan file/), { target: { files: [file] } });
+    device.voices.mockResolvedValueOnce([
+      { id: 'online', offline: false, language: 'en-US' },
+      { id: 'offline', offline: true, language: 'en-US' },
+    ]);
+    let resolveFirst!: (value: boolean) => void;
+    device.speak
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about an object' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Read on this device' }));
+    expect(device.speak).toHaveBeenCalledWith(
+      expect.stringContaining('Drill'),
+      expect.objectContaining({ voiceId: 'offline', requireOfflineVoice: true }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop speaking' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Read on this device' }));
+    await act(async () => resolveFirst(true));
+    expect(screen.getByRole('button', { name: 'Stop speaking' })).toBeInTheDocument();
+    device.owner = 'b';
+    view.rerender(<SpatialVisits />);
+    expect(device.stop).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/2.00 m apart/)).not.toBeInTheDocument();
+    device.owner = null;
+    view.rerender(<SpatialVisits />);
+    expect(screen.queryByLabelText(/Preview a Scan file/)).not.toBeInTheDocument();
+    expect(vi.mocked(fetchJson).mock.calls.length).toBe(count);
+    device.owner = 'a';
+  });
+  it('asks for headings on every page when advertised and reads only the chosen pair', async () => {
+    const compact = { version: 1, canRead: true, canWrite: true, canSummarize: true, accountId: 'owner' };
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce(compact)
+      .mockResolvedValueOnce({ visits: [toHeading(after)], nextCursor: 'a:b' })
+      .mockResolvedValueOnce({ visits: [toHeading(before)], nextCursor: null })
+      .mockResolvedValueOnce(pair);
+    render(<VisitInbox server="" bearer="test-session" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'More visits' }));
+    await screen.findByRole('button', { name: 'Compare visits' });
+    expect(request.mock.calls.map((c) => c[0])).toEqual([
+      '/api/v1/spatial/session',
+      '/api/v1/spatial/visits?summary=1',
+      '/api/v1/spatial/visits?summary=1&cursor=a%3Ab',
+    ]);
+    expect(screen.queryByText('Drill')).not.toBeInTheDocument();
+    compare();
+    await screen.findByText('Drill');
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(() => headings({ visits: [before], nextCursor: null }, true)).toThrow();
+    expect(headings({ visits: [before], nextCursor: null }, false).visits).toEqual([toHeading(before)]);
+    expect(() =>
+      verifyComparison(pair, { ...toHeading(before), objectCount: 0 }, toHeading(after)),
+    ).toThrow();
+  });
+  it('prevents a late popup from replacing the file under review', async () => {
+    const oldHash = location.hash;
+    const opener = { postMessage: vi.fn() };
+    const port = { close: vi.fn() };
+    vi.stubGlobal('opener', opener);
+    location.hash = '#receive-visits?from=https%3A%2F%2Fscan.example';
+    try {
+      vi.mocked(fetchJson)
+        .mockReset()
+        .mockResolvedValueOnce({ version: 1, canRead: true, canWrite: true, accountId: 'owner' })
+        .mockResolvedValueOnce({ visits: [], nextCursor: null });
+      render(<VisitInbox server="" bearer="test-session" />);
+      const data = { schema: 'companion.visits.v1', visits: [before, after] };
+      fireEvent.change(await screen.findByLabelText('Open a private visit file'), {
+        target: { files: [{ size: 100, text: async () => JSON.stringify(data) }] },
+      });
+      await screen.findByText('Review from local file');
+      const event = Object.assign(new Event('message'), {
+        data,
+        source: opener,
+        ports: [port],
+        origin: 'https://scan.example',
+      });
+      fireEvent(window, event);
+      expect(port.close).toHaveBeenCalledOnce();
+      expect(screen.getByText('Review from local file')).toBeInTheDocument();
+    } finally {
+      location.hash = oldHash;
+      vi.unstubAllGlobals();
+    }
+  });
+  it('derives offline results from both sightings and drops motion for an unrelated frame', () => {
+    expect(compareEvidence(before, after)).toEqual(pair);
+    const changed = compareEvidence(before, { ...after, frameId: id(55) });
+    expect(changed.changes[0]).toMatchObject({ status: 'unverified', distanceM: null });
+    expect(() => compareEvidence(before, { ...after, roomId: id(77) })).toThrow();
+    expect(() => compareEvidence(after, before)).toThrow();
+  });
+  it('compares a device file without sending it and clears evidence when closed', async () => {
+    const count = vi.mocked(fetchJson).mock.calls.length;
+    render(<FileOnly />);
+    const file = {
+      size: 500,
+      text: async () => JSON.stringify({ schema: 'companion.visits.v1', visits: [before, after] }),
+    };
+    fireEvent.change(screen.getByLabelText(/Preview a Scan file/), { target: { files: [file] } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask about an object' }));
+    expect(screen.getByText(/2.00 m apart/)).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /Top view/ })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Recorded object'), { target: { value: id(9) } });
+    expect(screen.getByText(/may have missed/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'When was it last seen?' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use Surveyor' }));
+    expect(screen.getByText(/Box .*current position is unknown.*Compared/)).toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save both visits' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear file' }));
+    expect(screen.queryByText(/current position is unknown/)).not.toBeInTheDocument();
+    expect(vi.mocked(fetchJson).mock.calls.length).toBe(count);
+  });
+  it('keeps a visual reference out of both records and releases it on selection change', () => {
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    try {
+      const initial = JSON.stringify(pair);
+      render(<RoomGuide comparison={pair} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Ask about an object' }));
+      const input = screen.getByLabelText(/Check against a photo/);
+      fireEvent.change(input, { target: { files: [new File(['x'], 'a.svg', { type: 'image/svg+xml' })] } });
+      expect(create).not.toHaveBeenCalled();
+      fireEvent.change(input, { target: { files: [new File(['x'], 'a.jpg', { type: 'image/jpeg' })] } });
+      expect(screen.getByRole('img', { name: /Local reference/ })).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Recorded object'), { target: { value: id(7) } });
+      expect(revoke).toHaveBeenCalledWith('blob:preview');
+      expect(screen.queryByRole('img', { name: /Local reference/ })).not.toBeInTheDocument();
+      expect(JSON.stringify(pair)).toBe(initial);
+    } finally {
+      create.mockRestore();
+      revoke.mockRestore();
+    }
+  });
   it('checks account-scoped requests, refreshes and forgets evidence if access changes', async () => {
     const session = { version: 1, canRead: true, canWrite: true, accountId: 'owner' };
     const history = { visits: [after, before], nextCursor: null };

@@ -820,7 +820,17 @@ export function PlacesPage() {
   }
 
   return (
-    <LocalTypeList entityType="place" heading="Places" pageTitle="Places - Companion Memory" order="title" />
+    <LocalTypeList
+      entityType="place"
+      heading="Places"
+      pageTitle="Places - Companion Memory"
+      order="title"
+      beforeList={
+        <Suspense fallback={null}>
+          <SpatialVisits localOnly />
+        </Suspense>
+      }
+    />
   );
 }
 
@@ -979,11 +989,16 @@ function RemotePlacesPage() {
     // below uses — a fetch failure read identically to "you have none", with
     // no retry. ErrorState is the shared alternative (see its docblock).
     content = (
-      <ErrorState
-        title="Could not load places"
-        description="Your places are still here — this device could not reach them just now."
-        onRetry={() => void refetch()}
-      />
+      <>
+        <ErrorState
+          title="Could not load places"
+          description="Your places are still here — this device could not reach them just now."
+          onRetry={() => void refetch()}
+        />
+        <Suspense fallback={null}>
+          <SpatialVisits localOnly />
+        </Suspense>
+      </>
     );
   } else {
     content = (
