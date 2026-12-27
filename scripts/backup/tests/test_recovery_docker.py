@@ -25,6 +25,30 @@ SPEC.loader.exec_module(recovery)
     "opt-in real Docker restore drill",
 )
 class DockerRestoreDrill(unittest.TestCase):
+    def wait_for_database(self, db):
+        # The image initializes a fresh volume under a temporary Unix-only
+        # postmaster. Its socket answers pg_isready just before shutdown,
+        # racing the first psql command. Only the final server listens on TCP.
+        for _ in range(60):
+            probe = subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    db,
+                    "pg_isready",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    "postgres",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if probe.returncode == 0:
+                return
+            time.sleep(0.5)
+        self.fail(f"fixture PostgreSQL did not become ready in {db}")
+
     def command(self, *args, input=None):
         return subprocess.run(
             ["docker", *args],
@@ -74,23 +98,15 @@ class DockerRestoreDrill(unittest.TestCase):
                 if service == "database":
                     args.extend(["-e", "PASSWORD=" + secrets.token_hex(24), image])
                 else:
-                    args.extend([image, "sleep", "3600"])
+                    # Forward SIGTERM to sleep so a clean backup does not have
+                    # to force-kill PID 1 after the minute-long stop timeout.
+                    args.extend(["--init", image, "sleep", "3600"])
                 self.command(*args)
                 self.created.append(name)
                 if project == self.source:
                     self.command("start", name)
         db = self.source + "-database"
-        for _ in range(60):
-            probe = subprocess.run(
-                ["docker", "exec", db, "pg_isready", "-U", "postgres"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if probe.returncode == 0:
-                break
-            time.sleep(0.5)
-        else:
-            self.fail("fixture PostgreSQL did not become ready")
+        self.wait_for_database(db)
         self.command(
             "exec",
             db,
@@ -143,15 +159,7 @@ class DockerRestoreDrill(unittest.TestCase):
             if name.startswith(self.target):
                 self.command("start", name)
         db = self.target + "-database"
-        for _ in range(60):
-            result = subprocess.run(
-                ["docker", "exec", db, "pg_isready", "-U", "postgres"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if result.returncode == 0:
-                break
-            time.sleep(0.5)
+        self.wait_for_database(db)
         row = (
             self.command(
                 "exec",
