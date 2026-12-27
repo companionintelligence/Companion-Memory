@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { LoggerService } from '@ci/common/logging';
 
+import { seedReviewedVisits } from '../../../__tests__/support/reviewedVisits';
 import { ScratchDatabase, scratchDatabaseAvailability } from '../../../__tests__/support/scratchDatabase';
 import type { PurgeObjectStore } from '../../purge/objectStore';
 import { AccountPurgeService } from '../AccountPurgeService';
@@ -223,6 +224,8 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
     // The vector form of the user's memories. A cascade would never touch it.
     await query(`INSERT INTO ci_search.embeddings (id, user_id) VALUES ($1, $2)`, [randomUUID(), victim]);
     await query(`INSERT INTO ci_search.embeddings (id, user_id) VALUES ($1, $2)`, [randomUUID(), bystander]);
+    await seedReviewedVisits(scratch.dataSource, victim);
+    await seedReviewedVisits(scratch.dataSource, bystander);
 
     // ── A blocking child that is not user-scoped itself ────────────────────
     // ci_search.entity_tag -> ci_search.tags is NO ACTION and entity_tag has no
@@ -343,6 +346,11 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
       // Raw SQL rather than the repository: a soft-deleted row is invisible to
       // TypeORM, so a repository count would have "passed" before the purge ran.
       expect(await countWhere('ci.users', 'id = $1', [victim])).toBe(0);
+    });
+
+    it('erases active and withdrawn spatial visits for this account alone', async () => {
+      expect(await countWhere('ci.reviewed_spatial_visits', 'user_id = $1', [victim])).toBe(0);
+      expect(await countWhere('ci.reviewed_spatial_visits', 'user_id = $1', [bystander])).toBe(2);
     });
 
     it('removes rows behind every kind of reference', async () => {

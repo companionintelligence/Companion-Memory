@@ -1,8 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { z } from 'zod/v3';
 
-// Scan alone keeps the raw sources. This allowlist also applies to reads:
-// an archive import can restore a raw database row outside the HTTP handler.
+// Scan alone keeps the raw sources. Validate stored rows again before disclosure.
 export const spatialId = z
   .string()
   .length(32)

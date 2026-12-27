@@ -18,6 +18,8 @@ Check the room assignment and capture times in Scan before the first import. Ren
 
 **Open in Compass**, **Open in Atlas** and **Open in Avatar** open the corresponding Companion website. The URL fragment contains the two opaque visit IDs. The receiving app needs independent access to the same Memory account. Anyone with the link can read those IDs, so keep it private. Following it does not grant access or publish the room.
 
+Account archives omit reviewed visits and withdrawals. Importing an account archive leaves them unchanged, including when restoring an older archive. Use Scan's private pair files or the signed-in spatial API to transfer visits. Treat any previously downloaded archive as private. Account erasure removes both the reviewed data and the withdrawal records. Whole-appliance recovery snapshots back up the database and need the same protection as the server.
+
 ## Protocol
 
 1. Call `GET /session`. Check `version: 1`, the required permission (`canRead` or `canWrite`) and `accountId`. Pin the chosen server and account before asking the person to approve a transfer. Send that ID as `X-Spatial-Account` on every subsequent call. A changed account or a denied operation returns 403.

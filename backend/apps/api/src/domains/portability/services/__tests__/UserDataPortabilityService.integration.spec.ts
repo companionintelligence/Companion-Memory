@@ -4,6 +4,7 @@ import { PassThrough } from 'node:stream';
 import { DataSource } from 'typeorm';
 
 import { databaseAvailability, resolveConnection } from '../../../__tests__/support/databaseConnection';
+import { seedReviewedVisits } from '../../../__tests__/support/reviewedVisits';
 import type { UserDataArchive } from '../../types';
 import { UserDataPortabilityService } from '../UserDataPortabilityService';
 
@@ -113,6 +114,9 @@ describeWithDatabase(
       const users = [testUserId, otherUserId];
 
       await dataSource.query('DELETE FROM ci.notes WHERE user_id = ANY($1::uuid[])', [users]);
+      await dataSource.query('DELETE FROM ci.reviewed_spatial_visits WHERE user_id = ANY($1::uuid[])', [
+        users,
+      ]);
       await dataSource.query('DELETE FROM ci.position WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.objects WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.receipts WHERE user_id = ANY($1::uuid[])', [users]);
@@ -537,6 +541,48 @@ describeWithDatabase(
       // Each of the 1,100 exactly once: the pages resumed after a row's own microsecond, not before it.
       // (The archive itself still writes a timestamp through a Date, to the millisecond.)
       expect(positions).toHaveLength(1100);
+    });
+
+    it('keeps spatial snapshots and withdrawals out of both account export formats', async () => {
+      await seedReviewedVisits(dataSource, testUserId);
+      const stream = await exportRecords();
+      const archive = await service.exportArchive({ userId: testUserId } as never);
+      expect(stream.some((row) => row.table === 'ci.reviewed_spatial_visits')).toBe(false);
+      expect(archive.tables['ci.reviewed_spatial_visits']).toBeUndefined();
+      expect(JSON.stringify([stream, archive])).not.toContain('Private test flat');
+    });
+
+    it('cannot overwrite a reviewed snapshot or revive a withdrawn visit from either archive format', async () => {
+      const { active, withdrawn } = await seedReviewedVisits(dataSource, testUserId);
+      const table = 'ci.reviewed_spatial_visits';
+      const context = { userId: testUserId } as never;
+      const rows = [
+        { ...active, revision: 1, snapshot: { ...active.snapshot, revision: 1, roomName: 'Old room' } },
+        withdrawn,
+      ];
+      const current = () =>
+        dataSource.query('SELECT * FROM ci.reviewed_spatial_visits WHERE user_id = $1 ORDER BY visit_id', [
+          testUserId,
+        ]);
+      const expected = await current();
+      expect(expected).toHaveLength(2);
+      noopServices.userService.findById = jest.fn().mockResolvedValue({ email: 'jane@example.com' });
+      await service.importNdjsonStream(
+        context,
+        streamOf([manifest(), ...rows.map((row) => ({ type: 'row', table, row }))]),
+        'jane@example.com',
+      );
+      expect(await current()).toEqual(expected);
+
+      await service.importArchive(context, {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        userId: testUserId,
+        profile: null,
+        tables: { [table]: rows },
+        fileBlobs: [],
+      });
+      expect(await current()).toEqual(expected);
     });
 
     it("neither exports BlueBubbles' password nor restores a BlueBubbles connection from an archive", async () => {
