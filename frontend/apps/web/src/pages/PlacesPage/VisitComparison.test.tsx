@@ -73,6 +73,7 @@ describe('Visit comparison review', () => {
     const history = { visits: [after, before], nextCursor: null };
     const request = vi
       .mocked(fetchJson)
+      .mockReset()
       .mockResolvedValueOnce(session)
       .mockResolvedValueOnce(history)
       .mockResolvedValueOnce(pair)
@@ -103,6 +104,34 @@ describe('Visit comparison review', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
     expect(screen.queryByText(/Studio/)).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  });
+
+  it('explains a rejected import and prevents a stale withdrawal from looking successful', async () => {
+    const conflict = new FetchJsonError(409, 'Conflict');
+    vi.mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce({ version: 1, canRead: true, canWrite: true, accountId: 'owner' })
+      .mockResolvedValueOnce({ visits: [before], nextCursor: null })
+      .mockRejectedValueOnce(conflict)
+      .mockRejectedValueOnce(conflict);
+    render(<VisitInbox server="" bearer="test-session" />);
+    const file = {
+      size: 1024,
+      text: async () => JSON.stringify({ schema: 'companion.visits.v1', visits: [before, after] }),
+    };
+    fireEvent.change(await screen.findByLabelText('Open a private visit file'), {
+      target: { files: [file] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Save both visits' }));
+    await screen.findByText(/Memory did not save either visit/);
+    expect(screen.getByText(/original room and capture times/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw visit' }));
+    expect(screen.getByText(/cannot reimport it, even with a newer revision/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm withdrawal' }));
+    await screen.findByText(/This visit has changed/);
+    expect(screen.getByRole('button', { name: 'Refresh visits' })).toBeEnabled();
+    expect(screen.getByText('Saved visits (1)')).toBeInTheDocument();
   });
 
   it('partitions identical labels by place and room and refuses two visits with the same timestamp', () => {
