@@ -47,7 +47,7 @@ async function bootstrapWeb(): Promise<void> {
   app.enableCors({
     origin: [...NATIVE_APP_ORIGINS, ...config.cors.allowedOrigins],
     credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key', 'X-Spatial-Account'],
     exposedHeaders: ['X-Thread-Id'],
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
   });

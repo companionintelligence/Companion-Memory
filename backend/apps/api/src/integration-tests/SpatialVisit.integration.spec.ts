@@ -1,0 +1,367 @@
+import { randomUUID } from 'node:crypto';
+
+import { type INestApplication } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+
+import { RequestContextMiddleware } from '@ci/common/context';
+import { IdFormatGuard } from '@ci/common/guards';
+import { PORTAL_TOKEN_VERIFIER, type PortalPrincipal } from '@ci/common/guards/PortalTokenVerifier';
+import config from '@ci/configuration';
+import { JwtStrategy } from '@ci/domains/auth/services/JwtStrategy';
+import { SpatialVisitController } from '@ci/domains/memory/controllers/SpatialVisitController';
+import { SpatialVisitService } from '@ci/domains/memory/services/SpatialVisitService';
+
+import { databaseAvailability, resolveConnection } from '../domains/__tests__/support/databaseConnection';
+import { acquireSchemaWriteLock, type SchemaLock } from '../domains/__tests__/support/schemaLock';
+
+const options = { urlEnvVar: 'MEMORY_TEST_DATABASE_URL' };
+const availability = databaseAvailability(options);
+const describeWithDb = availability.available ? describe : describe.skip;
+if (!availability.available) {
+  console.warn(`[SpatialVisit.integration] SKIPPED — ${availability.reason}`);
+}
+
+const owner = randomUUID();
+const other = randomUUID();
+const base = '/v1/spatial';
+const object = {
+  objectId: 'a'.repeat(32),
+  label: 'Drill',
+  confirmed: true,
+  positionM: [0, 1, 0],
+  accuracyM: 0.02,
+  earth: { lat: 0, lng: 0, accuracyM: 5, approximate: true },
+  evidenceId: 'b'.repeat(32),
+};
+const before = {
+  visitId: '1'.repeat(32),
+  placeId: '2'.repeat(32),
+  roomId: '3'.repeat(32),
+  roomName: 'Kitchen',
+  placeName: 'Flat',
+  observedAt: '2026-01-01T00:00:00.000Z',
+  revision: 1,
+  aligned: true,
+  frameId: '4'.repeat(32),
+  objects: [object],
+};
+const after = {
+  ...before,
+  visitId: '5'.repeat(32),
+  observedAt: '2026-01-02T00:00:00.000Z',
+  objects: [{ ...object, positionM: [0, 1, 2] }],
+};
+const pair = { schema: 'companion.visits.v1', visits: [before, after] };
+const compare = base + '/compare?before=' + before.visitId + '&after=' + after.visitId;
+const one = base + '/visits/' + before.visitId;
+
+function portalPrincipal(token: string): PortalPrincipal | null {
+  const user = { id: owner };
+  if (token === 'history') {
+    return {
+      user,
+      admin: false,
+      credentialRoutes: false,
+      limits: { scopes: ['history'], capability: 'read' },
+    };
+  }
+
+  if (token === 'capture' || token === 'unaddressed') {
+    return {
+      user,
+      admin: false,
+      credentialRoutes: false,
+      limits: { scopes: ['capture'], capability: 'write' },
+      mintsCaptureKeys: token === 'capture',
+    };
+  }
+
+  if (token === 'legacy') {
+    return { user, admin: false, credentialRoutes: true, limits: null };
+  }
+
+  return null;
+}
+
+jest.setTimeout(60000);
+describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
+  let db: DataSource;
+  let lock: SchemaLock | null = null;
+  let app: INestApplication;
+  const jwt = new JwtService({ secret: config.auth.jwt.authTokenSecret });
+  const headers = (token: string, account = owner) => ({
+    Authorization: 'Bearer ' + token,
+    'X-Spatial-Account': account,
+  });
+  const a = headers(jwt.sign({ sub: owner }));
+  const b = headers(jwt.sign({ sub: other }), other);
+  const history = headers('history');
+  const capture = headers('capture');
+  const http = () => request(app.getHttpServer());
+
+  beforeAll(async () => {
+    const connection = resolveConnection(options);
+    if (!connection) {
+      throw new Error('Missing test database');
+    }
+
+    db = new DataSource({ type: 'postgres', ...connection });
+    await db.initialize();
+    lock = await acquireSchemaWriteLock(db, 'SpatialVisit.integration');
+    for (const account of [owner, other]) {
+      await db.query('INSERT INTO ci.users (id,name,email) VALUES ($1,$2,$3)', [
+        account,
+        'Spatial test',
+        account + '@example.invalid',
+      ]);
+    }
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [SpatialVisitController],
+      providers: [
+        { provide: DataSource, useValue: db },
+        SpatialVisitService,
+        { provide: APP_GUARD, useClass: IdFormatGuard },
+        { provide: PORTAL_TOKEN_VERIFIER, useValue: { enabled: true, verifyAndProvision: portalPrincipal } },
+        {
+          provide: JwtStrategy,
+          useFactory: () =>
+            new JwtStrategy(
+              {
+                findById: async (_ctx: unknown, id: string) => (id === owner || id === other ? { id } : null),
+              } as never,
+              { isSessionLive: async () => false } as never,
+            ),
+        },
+      ],
+    }).compile();
+    app = moduleRef.createNestApplication();
+    app.use(new RequestContextMiddleware().use);
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await db.query('DELETE FROM ci.reviewed_spatial_visits WHERE user_id = ANY($1::uuid[])', [
+      [owner, other],
+    ]);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    if (db?.isInitialized) {
+      await db.query('DELETE FROM ci.users WHERE id = ANY($1::uuid[])', [[owner, other]]);
+      await lock?.release();
+      await db.destroy();
+    }
+  });
+
+  it('denies unsigned, expired, revoked, app-key, legacy and unaddressed requests', async () => {
+    await http()
+      .get(base + '/session')
+      .expect(401);
+    await http()
+      .get(base + '/session')
+      .set('X-Api-Key', 'app')
+      .expect(401);
+    await http()
+      .get(base + '/session')
+      .set(headers(jwt.sign({ sub: owner, exp: 10 })))
+      .expect(401);
+    await http()
+      .get(base + '/session')
+      .set(headers(jwt.sign({ sub: owner, sid: 'revoked' })))
+      .expect(401);
+    await http()
+      .get(base + '/session')
+      .set(headers('legacy'))
+      .expect(403);
+    await http()
+      .get(base + '/session')
+      .set(headers('unaddressed'))
+      .expect(403);
+    await http()
+      .get(base + '/visits')
+      .set('Authorization', a.Authorization)
+      .expect(403);
+    await http()
+      .post(base + '/pair')
+      .set({ ...a, 'X-Spatial-Account': other })
+      .send(pair)
+      .expect(403);
+  });
+
+  it('confines Portal capture to writing and device history to reading', async () => {
+    await http()
+      .get(base + '/session')
+      .set(capture)
+      .expect(200, { version: 1, accountId: owner, canWrite: true, canRead: false });
+    await http()
+      .get(base + '/session')
+      .set(history)
+      .expect(200, { version: 1, accountId: owner, canWrite: false, canRead: true });
+    await http()
+      .post(base + '/pair')
+      .set(history)
+      .send(pair)
+      .expect(403);
+    await http()
+      .post(base + '/pair')
+      .set(capture)
+      .send(pair)
+      .expect(200);
+    await http().get(compare).set(capture).expect(403);
+    await http()
+      .get(base + '/visits')
+      .set(capture)
+      .expect(403);
+    await http().get(one).set(capture).expect(403);
+    await http()
+      .delete(one + '?revision=1')
+      .set(capture)
+      .expect(403);
+    await http()
+      .delete(one + '?revision=1')
+      .set(history)
+      .expect(403);
+    await http()
+      .post(base + '/visits')
+      .set(history)
+      .send(before)
+      .expect(403);
+    await http()
+      .get(compare)
+      .set(history)
+      .expect('cache-control', 'private, no-store')
+      .expect(200, {
+        before,
+        after,
+        changes: [{ objectId: object.objectId, label: object.label, status: 'moved', distanceM: 2 }],
+      });
+  });
+
+  it('isolates the same IDs across accounts and pages one owner at a time', async () => {
+    await http()
+      .post(base + '/pair')
+      .set(a)
+      .send(pair)
+      .expect(200);
+    await http().get(compare).set(b).expect(404);
+    await http().get(one).set(b).expect(404);
+    await http()
+      .get(base + '/visits')
+      .set(b)
+      .expect(200, { visits: [], nextCursor: null });
+    await http()
+      .post(base + '/visits')
+      .set(b)
+      .send({ ...before, roomName: 'Cellar' })
+      .expect(200);
+    await http()
+      .get(one)
+      .set(b)
+      .expect(200, { ...before, roomName: 'Cellar' });
+    await http().get(one).set(a).expect(200, before);
+    const first = await http()
+      .get(base + '/visits?limit=1')
+      .set(a)
+      .expect(200);
+    expect(first.body.visits).toEqual([after]);
+    await http()
+      .get(base + '/visits')
+      .query({ cursor: first.body.nextCursor })
+      .set(a)
+      .expect(200, { visits: [before], nextCursor: null });
+    await http()
+      .get(base + '/visits?cursor=bad')
+      .set(a)
+      .expect(400);
+    await http()
+      .get(base + '/visits?limit=51')
+      .set(a)
+      .expect(400);
+  });
+
+  it('handles concurrent retries, source order, same-revision conflicts and atomic pair rollback', async () => {
+    const publish = (visit: typeof before) =>
+      http()
+        .post(base + '/visits')
+        .set(a)
+        .send(visit);
+    await Promise.all([publish(after).expect(200), publish(after).expect(200)]);
+    await publish({ ...after, revision: 3 }).expect(200, { visitId: after.visitId, revision: 3 });
+    await publish({ ...after, revision: 2 }).expect(409);
+    await publish({ ...after, revision: 3, objects: [] }).expect(409);
+    await publish({ ...after, revision: 4, roomId: 'f'.repeat(32) }).expect(409);
+    await publish({ ...after, revision: 4, observedAt: before.observedAt }).expect(409);
+    await http()
+      .post(base + '/pair')
+      .set(a)
+      .send(pair)
+      .expect(409);
+    await http().get(one).set(a).expect(404);
+    await http()
+      .get(base + '/visits')
+      .set(a)
+      .expect(200, { visits: [{ ...after, revision: 3 }], nextCursor: null });
+  });
+
+  it('rejects raw evidence, unordered pairs and owner overrides', async () => {
+    await http()
+      .post(base + '/pair')
+      .set(a)
+      .send({ ...pair, visits: [after, before] })
+      .expect(400);
+    await http()
+      .post(base + '/visits')
+      .set(a)
+      .send({ ...before, objects: [{ ...object, photo: 'bytes' }] })
+      .expect(400);
+    await http()
+      .post(base + '/visits')
+      .set(a)
+      .send({ ...before, userId: other })
+      .expect(400);
+    await http()
+      .get(base + '/visits')
+      .set(a)
+      .expect(200, { visits: [], nextCursor: null });
+  });
+
+  it('removes withdrawn data and prevents stale or newer retries from restoring it', async () => {
+    await http()
+      .post(base + '/pair')
+      .set(a)
+      .send(pair)
+      .expect(200);
+    await http()
+      .delete(one + '?revision=2')
+      .set(a)
+      .expect(409);
+    await http().get(one).set(a).expect(200);
+    await http()
+      .delete(one + '?revision=1')
+      .set(a)
+      .expect(200);
+    await http()
+      .delete(one + '?revision=1')
+      .set(a)
+      .expect(200);
+    await http().get(compare).set(history).expect(404);
+    await http().get(one).set(history).expect(404);
+    await http()
+      .post(base + '/visits')
+      .set(a)
+      .send({ ...before, revision: 2 })
+      .expect(409);
+    expect(
+      await db.query(
+        'SELECT snapshot, observed_at FROM ci.reviewed_spatial_visits WHERE user_id=$1 AND visit_id=$2',
+        [owner, before.visitId],
+      ),
+    ).toEqual([{ snapshot: null, observed_at: null }]);
+  });
+});

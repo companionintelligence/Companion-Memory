@@ -1,0 +1,131 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Header,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { z } from 'zod/v3';
+
+import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
+import {
+  SpatialOperation,
+  type SpatialRequest,
+  SpatialVisitGuard,
+} from '@ci/common/guards/SpatialVisitGuard';
+import { ValidationPipe } from '@ci/common/pipes';
+
+import { SpatialVisitService } from '../services/SpatialVisitService';
+import { spatialId, spatialRevision, spatialVisitSchema, type SpatialVisit } from '../spatialVisit';
+
+const pair = z
+  .object({
+    schema: z.literal('companion.visits.v1'),
+    visits: z.tuple([spatialVisitSchema, spatialVisitSchema]),
+  })
+  .strict();
+const positiveInt = z
+  .string()
+  .max(10)
+  .regex(/^[1-9]\d*$/)
+  .transform(Number);
+const page = z
+  .object({
+    limit: positiveInt.pipe(z.number().int().min(1).max(50)).default('20'),
+    cursor: z
+      .string()
+      .min(1)
+      .max(120)
+      .regex(/^[A-Za-z0-9_-]+$/)
+      .optional(),
+    placeId: spatialId.optional(),
+    roomId: spatialId.optional(),
+  })
+  .strict();
+const comparison = z.object({ before: spatialId, after: spatialId }).strict();
+const withdrawal = z.object({ revision: positiveInt.pipe(spatialRevision) }).strict();
+const noStore = () => Header('Cache-Control', 'private, no-store');
+
+@Controller('v1/spatial')
+@UseGuards(SpatialVisitGuard)
+export class SpatialVisitController {
+  constructor(private readonly visits: SpatialVisitService) {}
+
+  @Get('session')
+  @SpatialOperation('session')
+  @noStore()
+  session(@Context() context: RequestContext, @Req() request: SpatialRequest) {
+    const access = request.spatialAccess;
+
+    return {
+      version: 1,
+      accountId: toServiceContext(context).userId,
+      canRead: access === 'owner' || access === 'history',
+      canWrite: access === 'owner' || access === 'capture',
+    };
+  }
+
+  @Post('visits')
+  @SpatialOperation('publish')
+  @HttpCode(200)
+  @noStore()
+  publish(
+    @Context() context: RequestContext,
+    @Body(new ValidationPipe(spatialVisitSchema)) visit: SpatialVisit,
+  ) {
+    return this.visits.publish(toServiceContext(context), visit);
+  }
+
+  @Post('pair')
+  @SpatialOperation('publish')
+  @HttpCode(200)
+  @noStore()
+  publishPair(
+    @Context() context: RequestContext,
+    @Body(new ValidationPipe(pair)) input: z.infer<typeof pair>,
+  ) {
+    return this.visits.publishPair(toServiceContext(context), input.visits);
+  }
+
+  @Get('visits')
+  @SpatialOperation('read')
+  @noStore()
+  list(@Context() context: RequestContext, @Query(new ValidationPipe(page)) input: z.infer<typeof page>) {
+    return this.visits.list(toServiceContext(context), input);
+  }
+
+  // An opaque Scan identifier, not a UUID column.
+  @Get('visits/:visit')
+  @SpatialOperation('read')
+  @noStore()
+  get(@Context() context: RequestContext, @Param('visit', new ValidationPipe(spatialId)) visit: string) {
+    return this.visits.get(toServiceContext(context), visit);
+  }
+
+  @Get('compare')
+  @SpatialOperation('read')
+  @noStore()
+  compare(
+    @Context() context: RequestContext,
+    @Query(new ValidationPipe(comparison)) input: z.infer<typeof comparison>,
+  ) {
+    return this.visits.compare(toServiceContext(context), input.before, input.after);
+  }
+
+  @Delete('visits/:visit')
+  @SpatialOperation('withdraw')
+  @noStore()
+  withdraw(
+    @Context() context: RequestContext,
+    @Param('visit', new ValidationPipe(spatialId)) visit: string,
+    @Query(new ValidationPipe(withdrawal)) input: z.infer<typeof withdrawal>,
+  ) {
+    return this.visits.withdraw(toServiceContext(context), visit, input.revision);
+  }
+}

@@ -1,0 +1,154 @@
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { DataSource, type EntityManager } from 'typeorm';
+
+import type { UserServiceContext } from '@ci/common/context';
+
+import {
+  compareSpatialVisits,
+  observationTime,
+  spatialId,
+  spatialVisitSchema,
+  type SpatialVisit,
+} from '../spatialVisit';
+
+type SnapshotRow = { snapshot: unknown };
+type Receipt = Pick<SpatialVisit, 'visitId' | 'revision'>;
+
+function readVisit(row: SnapshotRow | undefined): SpatialVisit {
+  const visit = spatialVisitSchema.safeParse(row?.snapshot);
+  if (!visit.success) {
+    throw new NotFoundException('Visit unavailable');
+  }
+
+  return visit.data;
+}
+
+function decodeCursor(cursor: string) {
+  const [time, id, ...rest] = Buffer.from(cursor, 'base64url').toString('utf8').split(',');
+  const observedAt = observationTime.safeParse(time);
+  const visitId = spatialId.safeParse(id);
+  if (!observedAt.success || !visitId.success || rest.length) {
+    throw new BadRequestException('Invalid visit cursor');
+  }
+
+  return [observedAt.data, visitId.data];
+}
+
+@Injectable()
+export class SpatialVisitService {
+  constructor(private readonly dataSource: DataSource) {}
+
+  private async save(
+    manager: EntityManager,
+    context: UserServiceContext,
+    visit: SpatialVisit,
+  ): Promise<Receipt> {
+    // The unique index arbitrates concurrent writers even for the first upload.
+    // Arrival order cannot override source order. A duplicate is acknowledged
+    // only when it represents exactly the same approved payload.
+    const results = await manager.query<Array<{ revision: number }>>(
+      `INSERT INTO ci.reviewed_spatial_visits AS v
+         (user_id, visit_id, revision, observed_at, snapshot)
+       VALUES ($1, $2, $3, $4, $5::jsonb)
+       ON CONFLICT (user_id, visit_id) DO UPDATE
+         SET revision = excluded.revision, snapshot = excluded.snapshot,
+             updated_at = CASE WHEN v.revision = excluded.revision THEN v.updated_at ELSE now() END
+       WHERE v.snapshot IS NOT NULL AND (
+         (v.revision = excluded.revision AND v.snapshot = excluded.snapshot)
+         OR (v.revision < excluded.revision AND v.observed_at = excluded.observed_at
+             AND v.snapshot->>'placeId' = excluded.snapshot->>'placeId'
+             AND v.snapshot->>'roomId' = excluded.snapshot->>'roomId')
+       )
+       RETURNING revision`,
+      [context.userId, visit.visitId, visit.revision, visit.observedAt, JSON.stringify(visit)],
+    );
+    if (!results.length) {
+      throw new ConflictException('This visit changed or was withdrawn. Review it before publishing again.');
+    }
+
+    return { visitId: visit.visitId, revision: visit.revision };
+  }
+
+  publish(context: UserServiceContext, visit: SpatialVisit) {
+    return this.save(this.dataSource.manager, context, visit);
+  }
+
+  publishPair(context: UserServiceContext, visits: [SpatialVisit, SpatialVisit]) {
+    const [before, after] = visits;
+    compareSpatialVisits(before, after);
+
+    // All valid pairs lock rows in capture order. A failure on either visit
+    // rolls back the other so a partial handoff is never reported as saved.
+    return this.dataSource.transaction(async (manager) => ({
+      visits: [await this.save(manager, context, before), await this.save(manager, context, after)],
+    }));
+  }
+
+  async withdraw(context: UserServiceContext, visitId: string, revision: number) {
+    const rows = await this.dataSource.query<Array<{ revision: number }>>(
+      `WITH withdrawn AS (
+         UPDATE ci.reviewed_spatial_visits
+            SET snapshot = NULL, observed_at = NULL,
+                updated_at = CASE WHEN snapshot IS NULL THEN updated_at ELSE now() END
+          WHERE user_id = $1 AND visit_id = $2 AND revision = $3
+          RETURNING revision
+       ) SELECT revision FROM withdrawn`,
+      [context.userId, visitId, revision],
+    );
+    if (!rows.length) {
+      throw new ConflictException('No matching revision to withdraw');
+    }
+
+    return { visitId, revision };
+  }
+
+  async get(context: UserServiceContext, visitId: string) {
+    const rows = await this.dataSource.query<SnapshotRow[]>(
+      'SELECT snapshot FROM ci.reviewed_spatial_visits WHERE user_id = $1 AND visit_id = $2 AND snapshot IS NOT NULL',
+      [context.userId, visitId],
+    );
+
+    return readVisit(rows[0]);
+  }
+
+  async list(
+    context: UserServiceContext,
+    input: { limit: number; cursor?: string; placeId?: string; roomId?: string },
+  ) {
+    const [time, id] = input.cursor ? decodeCursor(input.cursor) : [null, null];
+    const rows = await this.dataSource.query<SnapshotRow[]>(
+      `SELECT snapshot FROM ci.reviewed_spatial_visits
+        WHERE user_id = $1 AND snapshot IS NOT NULL
+          AND ($2::timestamptz IS NULL OR (observed_at, visit_id) < ($2, $3))
+          AND ($4::text IS NULL OR snapshot->>'placeId' = $4)
+          AND ($5::text IS NULL OR snapshot->>'roomId' = $5)
+        ORDER BY observed_at DESC, visit_id DESC LIMIT $6`,
+      [context.userId, time, id, input.placeId ?? null, input.roomId ?? null, input.limit + 1],
+    );
+    const visits = rows.slice(0, input.limit).map(readVisit);
+    const last = visits.at(-1);
+    const nextCursor =
+      rows.length > input.limit && last
+        ? Buffer.from(`${last.observedAt},${last.visitId}`).toString('base64url')
+        : null;
+
+    return { visits, nextCursor };
+  }
+
+  async compare(context: UserServiceContext, before: string, after: string) {
+    if (before === after) {
+      throw new BadRequestException('Select two different visits');
+    }
+
+    // One statement, hence one database snapshot of both visits.
+    const rows = await this.dataSource.query<Array<SnapshotRow & { visit_id: string }>>(
+      'SELECT visit_id, snapshot FROM ci.reviewed_spatial_visits WHERE user_id = $1 AND visit_id IN ($2, $3) AND snapshot IS NOT NULL',
+      [context.userId, before, after],
+    );
+
+    return compareSpatialVisits(
+      readVisit(rows.find((row) => row.visit_id === before)),
+      readVisit(rows.find((row) => row.visit_id === after)),
+    );
+  }
+}

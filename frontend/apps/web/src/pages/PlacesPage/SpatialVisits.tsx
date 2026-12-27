@@ -1,0 +1,336 @@
+import { useEffect, useRef, useState } from 'react';
+
+import { fetchJson, getApiBaseUrl } from '@ci/common';
+import { Button, Card } from '@ci/shadcn';
+
+import { useAuth } from '@/hooks/useAuth';
+import { useSessionAuth } from '@/hooks/useSessionAuth';
+
+import {
+  checkReceipt,
+  historyPage,
+  session,
+  visitFile,
+  withdrawal,
+  type VisitFile,
+  type Visit,
+} from './visitImport';
+
+const describe = (visit: Visit) =>
+  [visit.placeName, visit.roomName, new Date(visit.observedAt).toLocaleString()].join(' · ');
+const failure =
+  'No confirmation from Memory. Check your connection and access, then retry the same file. A withdrawn or newer visit cannot be overwritten.';
+const originAllowed = (origin: string) =>
+  /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$)/.test(origin);
+
+export default function SpatialVisits() {
+  const [{ subject }] = useAuth();
+  const { ready, authToken } = useSessionAuth();
+  const server = getApiBaseUrl();
+  if (!ready || !authToken || !subject) {
+    return <p>Sign in on the Memory website to manage visits.</p>;
+  }
+
+  return <VisitInbox key={JSON.stringify([server, subject])} server={server} bearer={authToken} />;
+}
+
+type Review = { pair: VisitFile; from: string; receipt?: MessagePort };
+export function VisitInbox({ server, bearer }: { server: string; bearer: string }) {
+  const [account, setAccount] = useState('');
+  const [message, setMessage] = useState('Checking this account…');
+  const [review, setReview] = useState<Review | null>(null);
+  const [visits, setVisits] = useState<Visit[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState<Visit | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const operation = useRef(false);
+  const [refresh, setRefresh] = useState(0);
+
+  function request(path: string, accountId: string, signal: AbortSignal, init?: RequestInit) {
+    if (server !== getApiBaseUrl() || signal.aborted) {
+      throw new Error('Server changed');
+    }
+
+    const headers: Record<string, string> = { Authorization: 'Bearer ' + bearer };
+    if (accountId) {
+      headers['X-Spatial-Account'] = accountId;
+    }
+
+    if (init?.body) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    return fetchJson<unknown>('/api/v1/spatial/' + path, {
+      ...init,
+      headers,
+      signal,
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      skipApiKey: true,
+    });
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    active.current = controller;
+    operation.current = false;
+    setBusy(false);
+    setAccount('');
+    setReview(null);
+    setRemoving(null);
+    setVisits([]);
+    setCursor(null);
+    const start = async () => {
+      const { accountId } = session.parse(await request('session', '', signal));
+      if (signal.aborted) {
+        return;
+      }
+
+      const page = historyPage.parse(await request('visits', accountId, signal));
+      if (signal.aborted) {
+        return;
+      }
+      setVisits(page.visits);
+      setCursor(page.nextCursor);
+      setAccount(accountId);
+      setMessage('');
+      const sender = new URLSearchParams(location.hash.split('?')[1]).get('from');
+      if (
+        location.hash.startsWith('#receive-visits?') &&
+        window.opener &&
+        sender &&
+        originAllowed(sender) &&
+        new URL(sender).origin === sender
+      ) {
+        const opener = window.opener;
+        const receive = (event: MessageEvent) => {
+          if (event.source !== opener || event.origin !== sender || event.ports.length !== 1) {
+            return;
+          }
+
+          window.removeEventListener('message', receive);
+          const parsed = visitFile.safeParse(event.data);
+          if (!parsed.success) {
+            setMessage('This transfer is invalid. Export a fresh pair in Scan.');
+
+            return;
+          }
+
+          const port = event.ports[0]!;
+          signal.addEventListener('abort', () => port.close(), { once: true });
+          setReview({ pair: parsed.data, from: event.origin, receipt: port });
+        };
+
+        window.addEventListener('message', receive, { signal });
+        // Contents reveal no user information. The return path is a private, one-use MessagePort.
+        opener.postMessage('companion.visits.ready.v1', sender);
+      }
+    };
+
+    void start().catch(() => {
+      if (!signal.aborted) {
+        setMessage('Could not open visits. Check that this Memory supports spatial history.');
+      }
+    });
+
+    return () => controller.abort();
+  }, [server, bearer, refresh]);
+
+  async function run(task: (signal: AbortSignal) => Promise<void>) {
+    const signal = active.current?.signal;
+    if (!account || !signal || signal.aborted || operation.current) {
+      return;
+    }
+
+    operation.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      await task(signal);
+    } catch {
+      if (!signal.aborted) {
+        setMessage(failure);
+      }
+    } finally {
+      if (!signal.aborted) {
+        operation.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
+  function save(reviewed: Review) {
+    void run(async (signal) => {
+      const response = await request('pair', account, signal, {
+        method: 'POST',
+        body: JSON.stringify(reviewed.pair),
+      });
+      const receipt = checkReceipt(response, reviewed.pair);
+      if (signal.aborted) {
+        return;
+      }
+
+      setReview(null);
+      setVisits((old) =>
+        [...reviewed.pair.visits]
+          .reverse()
+          .concat(old.filter((v) => !reviewed.pair.visits.some((r) => v.visitId === r.visitId))),
+      );
+      setMessage('Both visits saved. Choose this room in Avatar, Compass or Atlas.');
+      reviewed.receipt?.postMessage(receipt);
+      reviewed.receipt?.close();
+    });
+  }
+
+  function remove(item: Visit) {
+    void run(async (signal) => {
+      const result = withdrawal.parse(
+        await request('visits/' + item.visitId + '?revision=' + item.revision, account, signal, {
+          method: 'DELETE',
+        }),
+      );
+      if (signal.aborted) {
+        return;
+      }
+
+      if (result.visitId !== item.visitId || result.revision !== item.revision) {
+        throw new Error('Unexpected withdrawal');
+      }
+
+      setVisits((old) => old.filter((v) => v.visitId !== item.visitId));
+      setRemoving(null);
+      setMessage('Visit withdrawn from Memory. The original scan stays on its device.');
+    });
+  }
+
+  return (
+    <Card className="flex flex-col gap-3 p-4">
+      <h2 className="font-semibold">Room visits</h2>
+      <p className="text-sm">
+        Review the two visits from Scan before saving. Only the signed-in account can access them here.
+      </p>
+      {message && <p role="status">{message}</p>}
+      {!account && (
+        <Button disabled={busy} onClick={() => setRefresh((n) => n + 1)}>
+          Check connection
+        </Button>
+      )}
+      {account && !review && (
+        <label className="flex flex-col gap-2 text-sm">
+          Open a private visit file
+          <input
+            type="file"
+            accept=".json,application/json"
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (!file) {
+                return;
+              }
+
+              void run(async (signal) => {
+                const parsed =
+                  file.size <= 1024 * 1024 &&
+                  visitFile.safeParse(JSON.parse((await file.text().catch(() => 'null')) || 'null'));
+                if (signal.aborted) {
+                  return;
+                }
+
+                if (!parsed || !parsed.success) {
+                  setMessage('Choose a valid two-visit file from Scan.');
+
+                  return;
+                }
+
+                setReview({ pair: parsed.data, from: 'local file' });
+              });
+            }}
+          />
+        </label>
+      )}
+      {review && (
+        <div className="flex flex-col gap-2 break-words">
+          <strong>Review from {review.from}</strong>
+          {review.pair.visits.map((item) => (
+            <div key={item.visitId}>
+              <p>{describe(item)}</p>
+              <p className="text-sm">
+                {item.objects.length} observations · {item.objects.filter((o) => o.earth).length} Earth
+                positions · Revision {item.revision}
+              </p>
+              <p className="text-sm">{item.objects.map((o) => o.label).join(', ')}</p>
+            </div>
+          ))}
+          <p className="text-sm">
+            Only continue if you recognize the source. A newer revision replaces the saved metadata for that
+            visit.
+          </p>
+          <Button disabled={busy} onClick={() => save(review)}>
+            Save both visits
+          </Button>
+          <Button
+            disabled={busy}
+            variant="outline"
+            onClick={() => {
+              review.receipt?.close();
+              setReview(null);
+            }}
+          >
+            Discard
+          </Button>
+        </div>
+      )}
+      {visits.map((item) => (
+        <div key={item.visitId} className="flex flex-col gap-2 border-t pt-2">
+          <p>
+            {describe(item)} · {item.objects.length} observations
+          </p>
+          {removing === item ? (
+            <>
+              <p>
+                Withdraw this visit permanently? Earlier files cannot restore it. Exported copies stay on
+                their devices.
+              </p>
+              <Button disabled={busy} onClick={() => remove(item)}>
+                Confirm withdrawal
+              </Button>
+              <Button disabled={busy} variant="outline" onClick={() => setRemoving(null)}>
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <Button disabled={busy || !!review} variant="outline" onClick={() => setRemoving(item)}>
+              Withdraw visit
+            </Button>
+          )}
+        </div>
+      ))}
+      {cursor && (
+        <Button
+          disabled={busy}
+          onClick={() =>
+            void run(async (signal) => {
+              const page = historyPage.parse(
+                await request('visits?cursor=' + encodeURIComponent(cursor), account, signal),
+              );
+              if (signal.aborted) {
+                return;
+              }
+
+              setVisits((old) =>
+                old.concat(page.visits.filter((v) => !old.some((r) => r.visitId === v.visitId))),
+              );
+              setCursor(page.nextCursor);
+            })
+          }
+        >
+          More visits
+        </Button>
+      )}
+    </Card>
+  );
+}

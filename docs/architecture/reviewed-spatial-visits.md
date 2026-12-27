@@ -1,0 +1,29 @@
+# Reviewed room visits
+
+A person can bring two reviewed visits from Companion Scan into their own Memory. These are a separate publication from capture events. The new routes never fetch a model, photo, recording or link. They store approved labels, positions and opaque references. Saving a pair makes both visits available to the person's authorized history clients, including Compass, Atlas and Avatar.
+
+## Setup
+
+Apply the normal API migrations, including `20261227190000_reviewed_spatial_visits.sql`. The gateway forwards `/api/v1/spatial` to `/v1/spatial`. Use the signed-in Memory website to import and withdraw visits. Cross-origin web clients need an explicit origin in `CORS_ALLOWED_ORIGINS`. Use HTTPS outside local development.
+
+Every request needs a bearer credential. Supported credentials are a signed-in Memory session and a Portal token addressed to this Memory. A device history grant can read published visits. An addressed capture grant can publish, but cannot read visits or withdraw them. Only a full session can withdraw. Server API keys, service tokens and unaddressed grants cannot access these routes.
+
+Keep the Portal clients distinct. Compass, Avatar and Atlas use the existing history grants. The Scan server's own `companion-unity-scan` token has a different intended recipient. Do not add it to Memory's accepted clients or reuse the Hub's installed app key. Transfer a reviewed pair to the signed-in Memory site, or use a separately registered Memory capture client with an addressed grant and the required Portal signature policy.
+
+## Protocol
+
+1. Call `GET /session`. Check `version: 1`, the required permission (`canRead` or `canWrite`) and `accountId`. Pin the chosen server and account before asking the person to approve a transfer. Send that ID as `X-Spatial-Account` on every subsequent call. A changed account or a denied operation returns 403.
+2. `POST /visits` stores one visit. `POST /pair` takes `{schema:"companion.visits.v1", visits:[earlier, later]}` atomically. The visits must be distinct, in chronological order and in the same place and room. The response is a receipt with `visitId` and `revision` or a `visits` array with two such receipts in order. Verify both fields before acknowledging a save. A lost response can be retried with the identical body. A 409 means stale data, a conflicting payload, changed identity or withdrawal. Do not generate a new ID to retry it.
+3. `GET /visits` returns the latest approved revision of each visible visit, newest first, with an optional `placeId`, `roomId`, `limit` (1 to 50, default 20) and `cursor`. Pass back `nextCursor` until it is null. `GET /visits/:visit` returns one visit. A missing or withdrawn visit returns 404.
+4. `GET /compare?before=…&after=…` reads both from the same database snapshot and returns `before`, `after` and one change per object ID. See the contract below.
+5. `DELETE /visits/:visit?revision=…` withdraws the exact revision. This clears the snapshot and observation time, keeping an account-scoped tombstone to reject late submissions. The same withdrawal can be retried. No change is made to Scan originals, capture events or separately exported copies. Account erasure covers the tombstone too. Discard cached visits and outstanding requests on sign-out or loss of access.
+
+## Data and interpretation
+
+The API validates an exact allowlist in `backend/apps/api/src/domains/memory/spatialVisit.ts`. A visit includes opaque lowercase 32-hex `visitId`, `placeId`, `roomId` and nullable `frameId`, plus place and room names, a UTC `observedAt` ending in Z with up to three fractional digits, positive 32-bit source `revision`, `aligned`, and at most 200 objects. Each includes a unique `objectId`, label, identity confirmation flag `confirmed`, nullable XYZ `positionM`, nullable error radius `accuracyM`, nullable `evidenceId` and optional positioning in a nullable `earth` block with `lat`, `lng`, `accuracyM` and `approximate`. Missing measurements are explicit nulls. An Earth position with unknown accuracy must be approximate.
+
+A visit keeps its capture time, room and place as edits arrive. Higher source revisions supersede earlier ones. For comparisons both visits must use the same verified frame and both sightings must have confirmed identity, metric position and accuracy. Otherwise `unverified` has no distance. Separation of at least 0.15 m exceeding the sum of the two error radii is `moved`. Smaller separations are `within_error`. A single sighting is `only_before` or `only_after`, never inferred removal or arrival. Distances describe recorded endpoints. These checks cannot verify a user's physical calibration.
+
+## Tests
+
+With an isolated migrated PostgreSQL test database, run `CI_REQUIRE_DB=1 yarn workspace @ci/be-api test --runInBand SpatialVisit`. The HTTP tests exercise the Nest guard, controller and repository using synthetic JWT users, simulated Portal principals and real PostgreSQL writes.
