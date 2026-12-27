@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
 
+import { RoomQuestionModel } from '@ci/common/RoomQuestionModel';
 import { ModelRoutingModule } from '@ci/domains/model-routing';
 import { ToolsModule } from '@ci/domains/tools';
 
 import { ChatModelPreferenceModule } from './chat-model-preference.module';
 import { LlmEndpointModule } from './llm-endpoint.module';
 import { DesktopAppService } from './services/DesktopAppService';
+import { LlmEndpointService } from './services/LlmEndpointService';
 import { OllamaService } from './services/OllamaService';
 import { ResidencyPlannerService } from './services/ResidencyPlannerService';
 
@@ -20,7 +22,19 @@ import { ResidencyPlannerService } from './services/ResidencyPlannerService';
  */
 @Module({
   imports: [ToolsModule, ModelRoutingModule, ChatModelPreferenceModule, LlmEndpointModule],
-  providers: [ResidencyPlannerService, OllamaService, DesktopAppService],
+  providers: [
+    ResidencyPlannerService,
+    OllamaService,
+    DesktopAppService,
+    {
+      provide: RoomQuestionModel,
+      inject: [LlmEndpointService, OllamaService],
+      useFactory: (endpoint: LlmEndpointService, ollama: OllamaService): RoomQuestionModel => ({
+        getView: () => endpoint.getView(),
+        chat: (context, messages, options) => ollama.chat(context, messages, options),
+      }),
+    },
+  ],
   exports: [
     OllamaService,
     DesktopAppService,
