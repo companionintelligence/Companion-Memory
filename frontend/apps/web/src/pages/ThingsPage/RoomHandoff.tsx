@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { fetchJson } from '@ci/common';
 import { Button } from '@ci/shadcn';
 
+import { fetchRoomAnswer } from './RoomQuestion';
 import type { RoomReplay } from './roomReplay';
 
 const destinations = [
@@ -40,6 +41,10 @@ interface Props {
 // comparison is the explicitly chosen app on its configured origin. The
 // receiver creates the port so a navigation cannot inherit a pending reply.
 export function RoomHandoff({ replay, earlier, later, headers }: Props) {
+  const auth = useRef(headers);
+  useEffect(() => {
+    auth.current = headers;
+  }, [headers]);
   const [active, setActive] = useState(false);
   const [message, setMessage] = useState('');
   const disconnect = useRef<(() => void) | undefined>(undefined);
@@ -114,7 +119,7 @@ export function RoomHandoff({ replay, earlier, later, headers }: Props) {
       try {
         const params = new URLSearchParams({ earlier, later });
         const fresh = await fetchJson<RoomReplay>('/api/room-visits/compare?' + params, {
-          headers,
+          headers: auth.current,
           signal: controller.signal,
           cache: 'no-store',
         });
@@ -144,6 +149,53 @@ export function RoomHandoff({ replay, earlier, later, headers }: Props) {
       }
     }
 
+    let asking = false;
+    async function ask(data: { id: unknown; question: unknown; thingId?: unknown }) {
+      const { id, question, thingId } = data;
+      if (typeof id !== 'string' || !id || id.length > 128 || controller.signal.aborted) {
+        return;
+      }
+
+      const unavailable = () => port?.postMessage({ type: 'unavailable', id });
+      if (
+        !delivered ||
+        asking ||
+        Date.now() >= due ||
+        typeof question !== 'string' ||
+        !question.trim() ||
+        question.length > 300 ||
+        (thingId !== undefined &&
+          (typeof thingId !== 'string' ||
+            ![...replay.earlier.objects, ...replay.later.objects].some((o) => o.thingId === thingId)))
+      ) {
+        unavailable();
+
+        return;
+      }
+
+      asking = true;
+      try {
+        const { text, thingIds } = await fetchRoomAnswer(
+          replay,
+          earlier,
+          later,
+          auth.current,
+          question,
+          controller.signal,
+          thingId,
+        );
+        if (!controller.signal.aborted && Date.now() < due) {
+          port?.postMessage({ type: 'answer', id, text, thingIds });
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          unavailable();
+        }
+      } finally {
+        asking = false;
+      }
+    }
+
     function ready(event: MessageEvent) {
       if (
         port ||
@@ -158,6 +210,12 @@ export function RoomHandoff({ replay, earlier, later, headers }: Props) {
       window.removeEventListener('message', ready);
       port = event.ports[0]!;
       port.onmessage = ({ data }) => {
+        if (data?.type === 'ask') {
+          void ask(data);
+
+          return;
+        }
+
         if (controller.signal.aborted || data !== 'accepted' || !awaitingAck || Date.now() >= due) {
           end('Sharing ended.');
 
@@ -190,7 +248,8 @@ export function RoomHandoff({ replay, earlier, later, headers }: Props) {
     <section className="space-y-2 rounded-xl border p-3 text-sm">
       <p>
         Share both visits with one trusted viewer, including object positions
-        {replay.earlier.origin && ' and precise location'}. Closing Memory ends the connection.
+        {replay.earlier.origin && ' and precise location'}. The viewer can ask Memory’s AI about these visits.
+        Closing Memory ends the connection.
       </p>
       <div className="flex flex-wrap gap-2">
         {active ? (

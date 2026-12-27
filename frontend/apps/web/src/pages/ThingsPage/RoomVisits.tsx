@@ -9,6 +9,7 @@ import { DeleteEntityDialog } from '@/pages/MemoryPage/Components/EntityDetails/
 import { DELETE_TARGETS } from '@/pages/MemoryPage/Components/EntityDetails/deleteTargets';
 
 import { RoomHandoff } from './RoomHandoff';
+import { RoomQuestion, fetchRoomAnswer } from './RoomQuestion';
 import { roomTimeline, changes, type RoomReplay, type VisitSummary } from './roomReplay';
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
@@ -298,6 +299,15 @@ function VisitPicker({
             {(replay.earlier.origin || replay.later.origin) && ' and precise location'}.
           </p>
           <RoomHandoff replay={replay} earlier={earlier.eventId} later={later.eventId} headers={headers} />
+          <RoomQuestion
+            key={earlier.eventId + later.eventId}
+            labels={
+              new Map([...replay.earlier.objects, ...replay.later.objects].map((o) => [o.thingId, o.label]))
+            }
+            ask={(question, signal) =>
+              fetchRoomAnswer(replay, earlier.eventId, later.eventId, headers, question, signal)
+            }
+          />
           <Comparison replay={replay} />
         </>
       )}

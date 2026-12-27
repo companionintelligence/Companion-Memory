@@ -258,4 +258,44 @@ describe('Private viewer connection', () => {
     expect(port.close).toHaveBeenCalledOnce();
     expect(screen.queryByText(/Sharing this comparison with/)).toBeNull();
   });
+  it('answers only after acknowledgement and forwards verified citations without transferring credentials', async () => {
+    const { port, ack } = await connect();
+    const request = { type: 'ask', id: 'request', question: 'What moved?', thingId: 'chair' };
+    async function ask(data: unknown) {
+      await act(async () => {
+        port.onmessage?.(new MessageEvent('message', { data }));
+      });
+    }
+
+    await ask(request);
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'unavailable', id: 'request' });
+    ack();
+    await ask({ ...request, thingId: 'unknown' });
+    expect(session.fetch).toHaveBeenCalledTimes(3);
+    session.fetch.mockResolvedValueOnce({
+      text: 'The chair moved.',
+      thingIds: ['chair'],
+      token: 'unrelated',
+    });
+    await ask(request);
+    expect(session.fetch).toHaveBeenCalledWith(
+      '/api/room-visits/ask',
+      expect.objectContaining({ method: 'POST', headers: expect.objectContaining(session.headers) }),
+    );
+    expect(port.postMessage).toHaveBeenLastCalledWith({
+      type: 'answer',
+      id: 'request',
+      text: 'The chair moved.',
+      thingIds: ['chair'],
+    });
+    session.fetch.mockResolvedValueOnce({ text: 'Unknown', thingIds: ['elsewhere'] });
+    await ask(request);
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'unavailable', id: 'request' });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+    expect(port.postMessage).toHaveBeenLastCalledWith('renew');
+    ack();
+    expect(port.close).not.toHaveBeenCalled();
+  });
 });

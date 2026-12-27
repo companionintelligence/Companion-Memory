@@ -213,6 +213,20 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       .set(capture)
       .send(pair)
       .expect(200);
+    for (const grant of [capture, history]) {
+      await http()
+        .post(base + '/ask')
+        .set(grant)
+        .send({
+          before: before.visitId,
+          after: after.visitId,
+          beforeRevision: before.revision,
+          afterRevision: after.revision,
+          question: 'What moved?',
+        })
+        .expect(403);
+    }
+
     await http().get(compare).set(capture).expect(403);
     await http()
       .get(base + '/visits')

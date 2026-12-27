@@ -36,8 +36,8 @@ import { SearchNextModule } from '@ci/domains/search-next';
 import { UserModule, UserEntity } from '@ci/domains/user';
 
 import { GraphController } from './controllers/GraphController';
-import { SpatialVisitController } from './controllers/SpatialVisitController';
 import { RoomVisitsController } from './controllers/RoomVisitsController';
+import { SpatialVisitController } from './controllers/SpatialVisitController';
 import { DeterministicPersonMergeCron } from './cron/DeterministicPersonMergeCron';
 import { StoredObjectDeletionSweepCron } from './cron/StoredObjectDeletionSweepCron';
 import { BaseEntity } from './entities/BaseEntity';

@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto';
 
-import { NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
+import type { ModuleRef } from '@nestjs/core';
 import type { DataSource } from 'typeorm';
 
 import { JwtAuthGuard } from '@ci/common/guards';
@@ -146,4 +152,80 @@ it('refuses a half-delivered pair or a scan from a different approval', async ()
     expect(await controller.list(owner)).toEqual({ visits: [] });
     await expect(controller.compare(owner, pair)).rejects.toThrow(NotFoundException);
   }
+});
+
+describe('Questions about one approval', () => {
+  const input = {
+    ...pair,
+    earlierRevision: 'earlier',
+    laterRevision: 'later',
+    question: 'What changed?',
+    thingId: 'cup',
+  };
+  function setup(endpoint = 'http://ci-hub:5002/v1') {
+    const first = capture('earlier'),
+      last = capture('later');
+    last.snapshot.objects[0]!.position[2] = 3.4;
+    const rows = [first, last].map((c) => ({
+      ...c,
+      snapshot: { ...c.snapshot, origin: { lat: 33.1, lon: -127.12 } },
+    }));
+    const query = jest.fn().mockResolvedValue(rows);
+    const chat = jest.fn().mockResolvedValue({
+      message: { content: JSON.stringify({ text: 'The mug moved 40 cm.', citations: [1] }) },
+    });
+    const modules = { get: () => ({ getView: () => ({ endpoint }), chat }) } as unknown as ModuleRef;
+    const controller = new RoomVisitsController({ query } as unknown as DataSource, modules);
+
+    return { controller, chat, query, rows };
+  }
+
+  it('sends the bounded projection without world references, owner information, GPS or tools', async () => {
+    const { controller, chat, query } = setup();
+    await expect(controller.ask(owner, input)).resolves.toEqual({
+      text: 'The mug moved 40 cm.',
+      thingIds: ['cup'],
+    });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(chat).toHaveBeenCalledWith(
+      { userId: owner.userId, capability: 'read' },
+      expect.anything(),
+      expect.objectContaining({ enableTools: false, enableThinking: false }),
+    );
+    const payload = JSON.parse(chat.mock.calls[0]![1][1].content);
+    expect(payload.rows).toEqual([
+      {
+        row: 1,
+        label: 'Mug',
+        status: 'moved',
+        distanceM: 0.4,
+        selected: true,
+        earlier: [1, 2, 3],
+        later: [1, 2, 3.4],
+      },
+    ]);
+    expect(JSON.stringify(payload)).not.toMatch(/Kitchen|scan-|obs-|33\.1|127\.12|cup/);
+  });
+  it('refuses missing ownership, changed revisions, foreign focus and deletion during inference', async () => {
+    const { controller, chat, query, rows } = setup();
+    await expect(controller.ask({}, input)).rejects.toThrow(UnauthorizedException);
+    await expect(controller.ask(owner, { ...input, laterRevision: 'new' })).rejects.toThrow(
+      NotFoundException,
+    );
+    await expect(controller.ask(owner, { ...input, thingId: 'external' })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(chat).not.toHaveBeenCalled();
+    query.mockResolvedValueOnce(rows).mockResolvedValueOnce([]);
+    await expect(controller.ask(owner, input)).rejects.toThrow(NotFoundException);
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+  it('declines remote inference and unknown sources', async () => {
+    const remote = setup('https://ai.example.test');
+    await expect(remote.controller.ask(owner, input)).rejects.toThrow(ServiceUnavailableException);
+    expect(remote.chat).not.toHaveBeenCalled();
+    const { controller, chat } = setup();
+    chat.mockResolvedValueOnce({ message: { content: JSON.stringify({ text: 'Guess', citations: [7] }) } });
+    await expect(controller.ask(owner, input)).rejects.toThrow(ServiceUnavailableException);
+  });
 });

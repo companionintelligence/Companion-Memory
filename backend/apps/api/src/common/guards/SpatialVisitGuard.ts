@@ -10,7 +10,7 @@ import { acceptPortalBearer, bindPortalPrincipal } from './portalBearer';
 import { PORTAL_TOKEN_VERIFIER, type PortalPrincipal, type PortalTokenVerifier } from './PortalTokenVerifier';
 
 type Access = 'owner' | 'history' | 'capture';
-type Operation = 'session' | 'read' | 'publish' | 'withdraw';
+type Operation = 'session' | 'read' | 'publish' | 'withdraw' | 'ask';
 export const SpatialOperation = Reflector.createDecorator<Operation>();
 
 export interface SpatialRequest extends GuardedRequest {

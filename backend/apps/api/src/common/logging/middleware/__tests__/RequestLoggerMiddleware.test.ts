@@ -100,3 +100,12 @@ describe('redactRequestPath', () => {
     }
   });
 });
+
+it('redacts capture comparison selectors', () => {
+  for (const url of [
+    '/room-visits/compare?earlier=private',
+    'https://memory.test/api/room-visits/ask?later=secret',
+  ]) {
+    expect(redactRequestPath(url)).toBe('/room-visits');
+  }
+});

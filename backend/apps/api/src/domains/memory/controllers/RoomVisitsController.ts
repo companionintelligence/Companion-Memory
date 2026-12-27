@@ -1,6 +1,17 @@
 import { createHash } from 'node:crypto';
 
-import { Controller, Get, Header, NotFoundException, Query, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  NotFoundException,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { DataSource } from 'typeorm';
 import { z } from 'zod/v3';
 
@@ -8,6 +19,7 @@ import { Context, type RequestContext, toServiceContext } from '@ci/common/conte
 import { JwtAuthGuard } from '@ci/common/guards';
 import { ValidationPipe } from '@ci/common/pipes';
 
+import { answerRoomQuestion, roomQuestion, type RoomFact } from '../roomQuestions';
 import { LIVE_EVENT_SQL } from '../services/CalendarEventService';
 
 const text = (max = 256) =>
@@ -65,6 +77,11 @@ const visit = z
   .strict();
 type Visit = z.infer<typeof visit>;
 const querySchema = z.object({ earlier: z.string().uuid(), later: z.string().uuid() }).strict();
+
+const ask = roomQuestion
+  .merge(querySchema)
+  .extend({ earlierRevision: text(), laterRevision: text() })
+  .strict();
 
 interface Capture {
   eventId: string;
@@ -194,7 +211,10 @@ function summary(eventId: string, relatedEventId: string, v: Visit) {
 @Controller('room-visits')
 @UseGuards(JwtAuthGuard)
 export class RoomVisitsController {
-  constructor(private readonly database: DataSource) {}
+  constructor(
+    private readonly database: DataSource,
+    private readonly modules?: ModuleRef,
+  ) {}
 
   private captures(context: RequestContext, ids: string[] | null) {
     return this.database.query<Capture[]>(CURRENT_VISITS, [toServiceContext(context).userId, ids]);
@@ -228,6 +248,44 @@ export class RoomVisitsController {
         return [summary(last.eventId, first.eventId, b), summary(first.eventId, last.eventId, a)];
       }),
     };
+  }
+
+  @Post('ask')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  ask(@Context() context: RequestContext, @Body(new ValidationPipe(ask)) input: z.infer<typeof ask>) {
+    return answerRoomQuestion(this.modules, context, input, async () => {
+      const { earlier, later } = await this.compare(context, { earlier: input.earlier, later: input.later });
+      if (input.earlierRevision !== earlier.revision || input.laterRevision !== later.revision) {
+        throw new NotFoundException();
+      }
+
+      const left = new Map(earlier.objects.map((o) => [o.thingId, o]));
+      const right = new Map(later.objects.map((o) => [o.thingId, o]));
+
+      return Array.from(new Set([...left.keys(), ...right.keys()]), (id): RoomFact => {
+        const first = left.get(id),
+          last = right.get(id);
+        const a = first?.position,
+          b = last?.position;
+        const distanceM = a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : null;
+
+        return {
+          id,
+          label: (last ?? first)!.label,
+          distanceM,
+          earlier: a,
+          later: b,
+          status: !first
+            ? 'only_after'
+            : !last
+              ? 'only_before'
+              : distanceM !== null && distanceM >= 0.15
+                ? 'moved'
+                : 'within_error',
+        };
+      });
+    });
   }
 
   @Get('compare')

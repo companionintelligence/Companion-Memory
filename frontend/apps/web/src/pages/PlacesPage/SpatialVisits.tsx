@@ -323,7 +323,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
             <VisitComparison
               key={JSON.stringify([account, refresh])}
               visits={visits}
-              load={(path, signal) => request(path, account, signal)}
+              load={(path, signal, init) => request(path, account, signal, init)}
             />
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
