@@ -46,6 +46,7 @@ const page = z
       .optional(),
     placeId: spatialId.optional(),
     roomId: spatialId.optional(),
+    summary: z.literal('1').optional(),
   })
   .strict();
 const comparison = z.object({ before: spatialId, after: spatialId }).strict();
@@ -67,6 +68,7 @@ export class SpatialVisitController {
       version: 1,
       accountId: toServiceContext(context).userId,
       canRead: access === 'owner' || access === 'history',
+      canSummarize: access === 'owner' || access === 'history',
       canWrite: access === 'owner' || access === 'capture',
     };
   }

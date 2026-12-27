@@ -198,11 +198,11 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
     await http()
       .get(base + '/session')
       .set(capture)
-      .expect(200, { version: 1, accountId: owner, canWrite: true, canRead: false });
+      .expect(200, { version: 1, accountId: owner, canWrite: true, canRead: false, canSummarize: false });
     await http()
       .get(base + '/session')
       .set(history)
-      .expect(200, { version: 1, accountId: owner, canWrite: false, canRead: true });
+      .expect(200, { version: 1, accountId: owner, canWrite: false, canRead: true, canSummarize: true });
     await http()
       .post(base + '/pair')
       .set(history)
@@ -283,6 +283,91 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       .get(base + '/visits?limit=51')
       .set(a)
       .expect(400);
+  });
+
+  it('projects only approved picker metadata and keeps original visits and cursors compatible', async () => {
+    const path = base + '/visits';
+    await http()
+      .get(base + '/session')
+      .set(a)
+      .expect(200, { version: 1, accountId: owner, canRead: true, canWrite: true, canSummarize: true });
+    await http()
+      .post(base + '/pair')
+      .set(a)
+      .send(pair)
+      .expect(200);
+    const summary = (visit: typeof before) => ({
+      visitId: visit.visitId,
+      placeId: visit.placeId,
+      placeName: visit.placeName,
+      roomId: visit.roomId,
+      roomName: visit.roomName,
+      observedAt: visit.observedAt,
+      revision: visit.revision,
+      objectCount: visit.objects.length,
+    });
+    const full = await http()
+      .get(path + '?limit=1')
+      .set(a)
+      .expect(200);
+    expect(full.body.visits).toEqual([after]);
+    await http()
+      .get(path)
+      .set(history)
+      .query({ summary: '1', placeId: after.placeId, roomId: after.roomId, limit: 1 })
+      .expect('cache-control', 'private, no-store')
+      .expect(200, { visits: [summary(after)], nextCursor: full.body.nextCursor });
+    await http()
+      .get(path)
+      .set(a)
+      .query({ summary: '1', cursor: full.body.nextCursor })
+      .expect(200, { visits: [summary(before)], nextCursor: null });
+    await http()
+      .get(path)
+      .set(a)
+      .query({ summary: '1', roomId: 'c'.repeat(32) })
+      .expect(200, { visits: [], nextCursor: null });
+    await http()
+      .get(path + '?summary=1')
+      .set(b)
+      .expect(200, { visits: [], nextCursor: null });
+    await http()
+      .get(path + '?summary=1')
+      .set(capture)
+      .expect(403);
+    await http()
+      .get(path + '?summary=1')
+      .set({ ...a, 'X-Spatial-Account': other })
+      .expect(403);
+    await http()
+      .get(path + '?summary=0')
+      .set(a)
+      .expect(400);
+    await http()
+      .get(path + '?summary=1&summary=1')
+      .set(a)
+      .expect(400);
+    await http()
+      .get(compare)
+      .set(a)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body.before).toEqual(before);
+        expect(body.after).toEqual(after);
+      });
+    await http()
+      .post(path)
+      .set(a)
+      .send({ ...after, revision: 2, objects: [] })
+      .expect(200);
+    await http()
+      .delete(one + '?revision=1')
+      .set(a)
+      .expect(200);
+    await http()
+      .get(path + '?summary=1')
+      .set(a)
+      .expect(200, { visits: [{ ...summary(after), revision: 2, objectCount: 0 }], nextCursor: null });
   });
 
   it('handles concurrent retries, source order, same-revision conflicts and atomic pair rollback', async () => {

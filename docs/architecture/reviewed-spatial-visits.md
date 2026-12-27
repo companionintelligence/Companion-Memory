@@ -28,6 +28,12 @@ Account archives omit reviewed visits and withdrawals. Importing an account arch
 4. `GET /compare?before=…&after=…` reads both from the same database snapshot and returns `before`, `after` and one change per object ID. See the contract below.
 5. `DELETE /visits/:visit?revision=…` withdraws the exact revision. This clears the snapshot and observation time, keeping an account-scoped tombstone to reject late submissions. The same withdrawal can be retried. No change is made to Scan originals, capture events or separately exported copies. Account erasure covers the tombstone too. Discard cached visits and outstanding requests on sign-out or loss of access.
 
+### Visit pickers
+
+When `GET /session` returns both `canRead: true` and `canSummarize: true`, request `GET /visits?summary=1` for the picker. Each row contains only `visitId`, `revision`, `observedAt`, `placeId`, `placeName`, `roomId`, `roomName` and `objectCount` (0 to 200). The response envelope, ordering, filters and cursor work exactly as for full visits. Position, alignment and object records are omitted. Keep these summaries private too.
+
+Older servers omit the capability. Continue using the original `GET /visits` on those servers. Omitting the query flag still requests full visits on every version. After selection use `GET /compare` for the full evidence and check both revisions against the selection. Refresh the picker if a revision changed.
+
 ## Data and interpretation
 
 The API validates an exact allowlist in `backend/apps/api/src/domains/memory/spatialVisit.ts`. A visit includes opaque lowercase 32-hex `visitId`, `placeId`, `roomId` and nullable `frameId`, plus place and room names, a UTC `observedAt` ending in Z with up to three fractional digits, positive 32-bit source `revision`, `aligned`, and at most 200 objects. Each includes a unique `objectId`, label, identity confirmation flag `confirmed`, nullable XYZ `positionM`, nullable error radius `accuracyM`, nullable `evidenceId` and optional positioning in a nullable `earth` block with `lat`, `lng`, `accuracyM` and `approximate`. Missing measurements are explicit nulls. An Earth position with unknown accuracy must be approximate.

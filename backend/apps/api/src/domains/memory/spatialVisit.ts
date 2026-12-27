@@ -47,7 +47,7 @@ const observedObject = z
   })
   .strict();
 
-export const spatialVisitSchema = z
+const visitMetadata = z
   .object({
     visitId: spatialId,
     revision: spatialRevision,
@@ -56,6 +56,15 @@ export const spatialVisitSchema = z
     roomId: spatialId,
     roomName: name,
     observedAt: observationTime,
+  })
+  .strict();
+
+export const spatialVisitSummarySchema = visitMetadata.extend({
+  objectCount: z.number().int().min(0).max(200),
+});
+
+export const spatialVisitSchema = visitMetadata
+  .extend({
     aligned: z.boolean(),
     frameId: spatialId.nullable(),
     objects: z.array(observedObject).max(200),
