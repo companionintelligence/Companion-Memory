@@ -575,7 +575,7 @@ export class PositionReverseStage implements Stage {
    * The cells to resolve: those already answered, which cost nothing, and those
    * holding a stay (see {@link STAY_MIN_MINUTES}).
    *
-   * Any cached status counts, not only OK. A remembered "nothing there" is just
+   * Only usable entries count. A recent "nothing there" is just
    * as free, and passing it on records the real reason.
    *
    * PERFORMANCE: the neighbours are found by `(time, user_id)`, never by
@@ -600,7 +600,15 @@ export class PositionReverseStage implements Stage {
     const cached = await this.dataSource.query<Array<{ query_hash: string }>>(
       `SELECT c.query_hash
          FROM ci.geocode_cache c
-        WHERE c.query_hash = ANY($1::text[])`,
+        WHERE c.query_hash = ANY($1::text[])
+          AND ((c.status = 'OK' AND NULLIF(trim(c.normalized_address), '') IS NOT NULL
+                AND ((c.lat IS NULL AND c.lng IS NULL) OR
+                     (c.lat BETWEEN -90 AND 90 AND c.lng BETWEEN -180 AND 180)))
+            OR (c.status IN ('ZERO_RESULTS','INVALID_REQUEST','REQUEST_DENIED')
+                AND COALESCE(CASE WHEN jsonb_typeof(c.components->'_cachedAt') = 'number'
+                              THEN (c.components->>'_cachedAt')::numeric END,
+                             extract(epoch FROM c.created_at) * 1000)
+                    > extract(epoch FROM now() - interval '7 days') * 1000))`,
       [[...keyByHash.keys()]],
     );
 

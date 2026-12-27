@@ -1,9 +1,11 @@
+import { useState } from 'react';
+
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PlaceLookupResult } from '@/api/usePlaceLookup';
 
-import { emptyEventDraft, type EventDraft } from './eventDraft';
+import { emptyEventDraft, eventDraftToInput, validateEventDraft, type EventDraft } from './eventDraft';
 import { EventForm } from './EventForm';
 
 const PLAIN_BOX_ON_TOUCH = 'pointer-coarse:appearance-none';
@@ -88,7 +90,13 @@ describe('EventForm — looking a place up', () => {
 
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Matched 1 Ferry Building/));
     expect(lookupPlace).toHaveBeenCalledWith('Ferry Building');
-    expect(onChange).toHaveBeenCalledWith({ ...draft, latitude: '37.7955', longitude: '-122.3937' });
+    expect(onChange).toHaveBeenCalledWith({
+      ...draft,
+      latitude: '37.7955',
+      longitude: '-122.3937',
+      pinMatch: { address: '1 Ferry Building, San Francisco', approximate: false },
+      reviewPin: false,
+    });
   });
 
   it('leaves the coordinates alone when the match is only the area around the name', async () => {
@@ -108,15 +116,21 @@ describe('EventForm — looking a place up', () => {
 
     await waitFor(() =>
       expect(screen.getByRole('status')).toHaveTextContent(
-        /Only found San Francisco, CA, USA, not that exact place, so the coordinates were not filled in/,
+        /Only found San Francisco, CA, USA. Check this estimate/,
       ),
     );
     expect(onChange).not.toHaveBeenCalled();
 
     // Still one click away for someone who does mean the city.
-    fireEvent.click(screen.getByRole('button', { name: 'use this area' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use this area' }));
 
-    expect(onChange).toHaveBeenCalledWith({ ...draft, latitude: '37.7749295', longitude: '-122.4194155' });
+    expect(onChange).toHaveBeenCalledWith({
+      ...draft,
+      latitude: '37.7749295',
+      longitude: '-122.4194155',
+      pinMatch: { address: 'San Francisco, CA, USA', approximate: true },
+      reviewPin: false,
+    });
     expect(screen.getByRole('status')).toHaveTextContent(/Matched San Francisco, CA, USA/);
   });
 
@@ -147,7 +161,13 @@ describe('EventForm — looking a place up', () => {
       }),
     );
 
-    expect(onChange).toHaveBeenCalledWith({ ...typed, latitude: '37.7955', longitude: '-122.3937' });
+    expect(onChange).toHaveBeenCalledWith({
+      ...typed,
+      latitude: '37.7955',
+      longitude: '-122.3937',
+      pinMatch: { address: '1 Ferry Building, San Francisco', approximate: false },
+      reviewPin: false,
+    });
   });
 
   it('drops an answer for a name that is no longer in the box', async () => {
@@ -199,14 +219,91 @@ describe('EventForm — looking a place up', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
     await waitFor(() =>
-      expect(screen.getByRole('status')).toHaveTextContent(/Only found the area around it,/),
+      expect(screen.getByRole('status')).toHaveTextContent(/Only found the area around it/),
     );
 
     // What TaskSlate does when the slot moves: a fresh draft, Place blank.
     rerender(<EventForm value={emptyEventDraft()} onChange={onChange} lookupPlace={lookupPlace} />);
 
-    expect(screen.queryByRole('button', { name: 'use this area' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use this area' })).not.toBeInTheDocument();
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each(['name', 'coordinate', 'new draft'])(
+    'rejects a stale same-name answer after changing %s',
+    async (change) => {
+      let answer!: (result: PlaceLookupResult) => void;
+      const lookupPlace = vi.fn(
+        () =>
+          new Promise<PlaceLookupResult>((resolve) => {
+            answer = resolve;
+          }),
+      );
+      const onChange = vi.fn();
+      const draft = { ...emptyEventDraft(), locationName: 'Lisbon' };
+      const form = (value: EventDraft) => (
+        <EventForm value={value} onChange={onChange} lookupPlace={lookupPlace} />
+      );
+      const { rerender } = render(form(draft));
+      fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
+
+      if (change === 'new draft') {
+        rerender(form({ ...emptyEventDraft(), locationName: 'Lisbon' }));
+      } else {
+        rerender(
+          form(change === 'name' ? { ...draft, locationName: 'Paris' } : { ...draft, longitude: '4' }),
+        );
+        rerender(form(draft));
+      }
+
+      await act(async () =>
+        answer({ status: 'ok', latitude: 1, longitude: 2, address: 'Lisbon', approximate: false }),
+      );
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Look up' })).toBeEnabled();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    },
+  );
+
+  it('clears a stale lookup, preserves typed pins and waits for confirmation before replacing them', async () => {
+    const lookupPlace = vi.fn().mockResolvedValue({
+      status: 'ok',
+      latitude: 1,
+      longitude: 2,
+      address: 'Market Street',
+      approximate: false,
+    });
+    let current = { ...emptyEventDraft(), title: 'Lunch', locationName: 'Market Street' };
+
+    function Editor() {
+      const [draft, setDraft] = useState(current);
+      current = draft;
+
+      return <EventForm value={draft} onChange={setDraft} lookupPlace={lookupPlace} />;
+    }
+
+    render(<Editor />);
+    fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
+    await screen.findByText(/Matched Market Street/);
+    expect(eventDraftToInput(current).metadata).toEqual({ location_source: 'user_matched' });
+    fireEvent.change(screen.getByLabelText('Place'), { target: { value: 'Bridge' } });
+    expect(current).toMatchObject({ latitude: '', longitude: '' });
+    fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('Place'), { target: { value: 'Another bridge' } });
+    expect(current).toMatchObject({ latitude: '3', longitude: '4' });
+    expect(validateEventDraft(current)).toBe('reviewPin');
+    fireEvent.click(screen.getByRole('button', { name: 'Keep typed pin' }));
+    expect(validateEventDraft(current)).toBeNull();
+    expect(eventDraftToInput(current).metadata).toEqual({ location_source: 'manual' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
+    const use = await screen.findByRole('button', { name: 'Use matched pin' });
+    expect(current).toMatchObject({ latitude: '3', longitude: '4' });
+    fireEvent.click(use);
+    expect(current).toMatchObject({ latitude: '1', longitude: '2' });
+    fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '5' } });
+    expect(screen.queryByText(/Matched Market Street/)).not.toBeInTheDocument();
   });
 
   it('says when nothing matched, when lookups are not set up, and when the lookup itself failed', async () => {

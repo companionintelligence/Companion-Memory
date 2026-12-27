@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import plimit from 'p-limit';
 
 import { LoggerService } from '@ci/common/logging';
+import { isOutboundEnabled } from '@ci/common/outbound';
 import { sleep } from '@ci/common/time/sleep';
 import config, { isGeocodingConfigured } from '@ci/configuration';
 
@@ -328,6 +329,11 @@ export class PortalGeocodeProvider implements GeocodeProvider {
     };
 
     for (let attempt = 0; attempt <= RETRY_BACKOFF_MS.length; attempt++) {
+      // Each retry and each queued batch is a separate outbound operation.
+      if (!isOutboundEnabled('place_lookups')) {
+        return fill(count, { status: 'OUTBOUND_DISABLED' });
+      }
+
       const outcome = await this.attemptBatch(url, body);
 
       if (outcome.ok) {
@@ -346,7 +352,7 @@ export class PortalGeocodeProvider implements GeocodeProvider {
     }
 
     this.logger.warn('Portal geocode batch failed', {
-      url,
+      direction,
       count,
       retryable: failure.retryable,
       error: failure.message,
@@ -363,6 +369,7 @@ export class PortalGeocodeProvider implements GeocodeProvider {
     let response: Response;
     try {
       response = await fetch(url, {
+        redirect: 'error',
         method: 'POST',
         signal: controller.signal,
         headers: {
@@ -372,13 +379,13 @@ export class PortalGeocodeProvider implements GeocodeProvider {
         },
         body: JSON.stringify(body),
       });
-    } catch (error) {
+    } catch {
       // Dropped connection, DNS failure, timeout abort. Never a fact about the
       // query, so always retryable.
       return {
         ok: false,
         retryable: true,
-        message: error instanceof Error ? error.message : 'Transport error',
+        message: 'Transport error',
       };
     } finally {
       clearTimeout(timeoutId);
@@ -523,7 +530,7 @@ export class PortalGeocodeProvider implements GeocodeProvider {
         ok: false,
         result: {
           status: 'INVALID_REQUEST',
-          errorMessage: `Coordinates out of range: (${lat}, ${lng}) — lat/lng likely transposed`,
+          errorMessage: 'Coordinates out of range (lat/lng likely transposed)',
         },
       };
     }

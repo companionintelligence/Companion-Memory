@@ -24,7 +24,7 @@ are out of scope: the user explicitly connects those and the data flow is the po
 
 | # | Egress | Trigger | Gate | What is sent |
 |---|---|---|---|---|
-| 1 | **Esri** `server.arcgisonline.com` | Every map render | **None** | Tile coordinates — i.e. which part of the world your memories are in, at what zoom |
+| 1 | **Esri** `server.arcgisonline.com` | Only after browser opt-in | **Map imagery** | Tile coordinates — i.e. which part of the world your memories are in, at what zoom |
 | 2 | **CI-Portal** `hub.ci.computer` (default), or **Google** `maps.googleapis.com` (`GEOCODING_PROVIDER=google`), or your own **Photon** server (`GEOCODING_PROVIDER=photon`, nothing sent to a third party) | Forward/reverse geocode, run by pipeline stages and on demand | Settings → Privacy → **Place lookups** (on by default); provider choice; Portal needs the appliance's device key (`HUB_API_KEY`, empty by default; a Hub paired with Portal supplies it); Google needs `GEOCODING_API_KEY` / `GOOGLE_MAPS_KEY`; Photon needs `GEOCODING_PHOTON_BASE_URL` | Free-text location strings and coordinates **derived from user records** |
 | 3 | **unpkg.com** | Opening `/api/graphiql` | None (route is unauthenticated-by-route, developer-facing) | Nothing user-specific; pulls React + GraphiQL from a CDN |
 | 4 | **TMDB** `api.themoviedb.org` | `media.streamingAvailability` (`GetStreamingAvailabilityTool`) | `TMDB_API_KEY` | Media titles / queries |
@@ -59,28 +59,13 @@ or `UNFURL_ENABLED=false`, the matching row shows as locked and turning it on is
 a path off is always accepted. A path that is off holds its pipeline stages instead of failing
 them, so switching it back on resumes where it stopped.
 
-### #1 — Esri basemap, and the attribution (**fixed**)
+### #1 — Map imagery
 
-[`frontend/apps/web/src/components/Map/Map.tsx`](../../frontend/apps/web/src/components/Map/Map.tsx)
-hardcodes Esri's World Imagery tile service (`server.arcgisonline.com/ArcGIS/rest/services/World_Imagery`). It now carries
-`attribution={MAP_IMAGERY_ATTRIBUTION}`, the string "Imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community", and the
-`attributionControl` prop on the `MapContainer` defaults to `true`, so Leaflet renders
-`.leaflet-control-attribution` again. The source carries a comment pointing back at this document
-explaining why it stays on.
-
-The original finding, for the record: the control was switched off and the `<TileLayer>` carried no
-`attribution` prop, so the product displayed **no basemap attribution at all**. That was two
-problems at once — a **disclosure** one (the one place the UI would name a third party was off, so
-a user had no way to learn the imagery is Esri's or that rendering it contacts Esri) and a **terms**
-one (Esri's World Imagery service requires the credit; suppressing it is a licensing problem, not a
-styling choice).
-
-> This is also why removing the `.leaflet-control-attribution` mask from
-> [`video/storyboard.json`](../../video/storyboard.json) changed no pixels at the time: the mask was
-> hiding an element that did not then exist. Now that the control renders, a re-shot
-> `memory-map-view` would show it — see the note under Recommendation 1.
-
-The egress itself is unchanged: rendering the map still contacts Esri on every tile.
+The map starts with imagery off, including previews of unsaved pins. Map controls and
+Settings → Privacy → Map imagery offer Esri with attribution or a same-origin tile template.
+The preference lives in this browser. Enabling Esri shares the viewed area and zoom for each
+tile. A same-origin template may still proxy an external source, so check the tile server as well.
+There is no automatic switch to Esri when private tiles fail. Place lookups are independent.
 
 ### #2 — Geocoding: Portal by default, Google by opt-in
 
@@ -124,38 +109,10 @@ CI-Portal by default, where an outside geocoder may be asked, or straight to Goo
 `GEOCODING_PROVIDER=google`; and through link previews (#6), which fetch Google Maps links found
 in your content.
 
-## Recommendation
+## Operating guidance
 
-**1. ~~Restore attribution~~ — done.** The `TileLayer` carries its `attribution` string and the
-control renders. Nothing presentational is left to do here: the committed `memory-map-view` pair
-predated the restored control, and it was deleted on 2026-09-17 rather than re-shot — it was taken
-against a real personal corpus and no scene has used it since the narrative re-cut
-(`video/README.md` § "What is committed"). A scene that brings the map back shoots it in both
-viewports against the real-corpus stage (`video/stage.real-corpus.sh`), with the control in frame.
-
-**2. Self-host the basemap (the real answer for #1).** Still open. An appliance that ships its own
-tiles is the only version of this product where "opens on hardware you own" is unqualified.
-Protomaps/PMTiles is the natural fit: a single-file archive served by the appliance, no tile server
-to operate, and a planet-scale basemap is ~100 GB with far smaller regional extracts. On a 2 TB NVMe
-box that is affordable; the storyboard's own hardware line (128 GB RAM / 2 TB NVMe) says so. Keep
-Esri as an explicit, labelled fallback for users who want satellite imagery and accept the egress.
-
-**3. Make geocoding consented, and give it a local option (partly done).**
-
-- **A choice of provider — done.** `GEOCODING_PROVIDER` selects between Portal and Google, and
-  Portal is the default, so the appliance no longer needs a Google key at all.
-- **Consent, not config — partly done.** Settings → Privacy → **Place lookups** now states that
-  "Place names and coordinates go through CI Portal, or to the place server set up by whoever runs this
-  appliance", and the user can switch it off. The switch is on
-  by default, and the provider itself (Portal, Google or Photon) is still a config value that the page
-  does not show. Choosing a default is not the same as obtaining consent.
-- **A local provider — available, off by default.** `GEOCODING_PROVIDER=photon` sends lookups to a
-  Photon server you run ([`infrastructure/photon`](../../infrastructure/photon/README.md)), on the
-  appliance or on another machine you control. Portal stays the default because the planet database
-  is too large for most appliances.
-
-Until 2 and the open halves of 3 land, "your records never leave it" is not a claim the product can
-carry, which is why the video no longer makes it. The Privacy settings screen words it as "The few
-things that can leave this appliance".
-
-<!-- sources: memory-rel:frontend/apps/web/src/components/Map/Map.tsx:22-28,92-128; memory-rel:frontend/apps/web/index.html:17-19; memory-rel:frontend/apps/web/src/pages/SettingsPage/sections/PrivacySection.tsx:19-45,100-106; memory-rel:backend/apps/api/src/common/outbound/types.ts:14-34; memory-rel:backend/apps/api/src/common/outbound/locks.ts:28-70; memory-rel:backend/apps/api/src/domains/privacy/controllers/OutboundPolicyController.ts:35-55; memory-rel:backend/apps/api/src/domains/pipeline/outboundHolds.ts; memory-rel:backend/apps/api/src/domains/embed/services/UnfurlFetcher.ts:24-40; memory-rel:backend/apps/api/src/domains/embed/resolvers/OEmbedResolver.ts:19-24; memory-rel:backend/apps/api/src/configuration.ts:1535-1560,1824-1833; memory-rel:backend/apps/api/config/default.json (unfurl, geocoding); memory-rel:.env.default (HUB_API_KEY); memory-rel:backend/apps/api/src/instrument.ts; memory-rel:frontend/apps/web/src/lib/telemetry.ts:276-300; memory-rel:docker-compose.production.yml:68; memory-rel:docker-compose.yml:73-76,153-156; memory-rel:backend/apps/hbpe/src/ci/hbpe/api.py:43; memory-rel:backend/apps/summary/src/ci/summary/api.py:28; memory-rel:backend/packages/telemetry/src/ci/telemetry/__init__.py:90-100; memory-rel:backend/apps/api/src/domains/geocode/services/PortalGeocodeProvider.ts:22,31,188-202; memory-rel:backend/apps/hbpe/src/ci/hbpe/config.py:95-126; hub-rel:packages/backend/src/modules/app-lifecycle/device-key-refresh.service.ts:12-19; the Memory files are the same in memory -->
+Settings → Privacy shows the configured geocoder and its origin. The appliance-wide place lookup
+switch defaults to enabled. A self-hosted Photon endpoint can be selected independently of
+imagery. It does not change link previews, other apps or the fallback chain on Portal.
+Use [the operator guide](../../infrastructure/photon/README.md) to verify coverage and routing.
+Review any onward traffic from your chosen server before making claims about data residency.

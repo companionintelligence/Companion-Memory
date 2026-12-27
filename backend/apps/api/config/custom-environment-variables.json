@@ -463,7 +463,8 @@
     },
     "provider": "GEOCODING_PROVIDER",
     "portalBaseUrl": "GEOCODING_PORTAL_BASE_URL",
-    "photonBaseUrl": "GEOCODING_PHOTON_BASE_URL"
+    "photonBaseUrl": "GEOCODING_PHOTON_BASE_URL",
+    "photonCoverage": "GEOCODING_PHOTON_COVERAGE"
   },
   "peers": {
     "directoryUrl": "CI_PEER_DIRECTORY_URL",

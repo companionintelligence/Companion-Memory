@@ -20,6 +20,8 @@ const UPDATE_PLACE = gql(`
 
 type PlaceProperties = {
   address?: string | null;
+  address_source?: string;
+  location_source?: string;
   /**
    * The coordinate as the WRITERS spell it. Nothing writes `latitude`/
    * `longitude` into this bag: `PlaceService.upsert` writes `lat`/`lng`
@@ -68,7 +70,13 @@ export function PlaceDetails({ entity }: Props) {
               id: entity.id,
               name: values.name,
               description: values.description,
-              properties: { ...properties, address: values.address },
+              properties: {
+                ...properties,
+                address: values.address,
+                ...(values.address !== (properties.address ?? '') && {
+                  address_source: values.address ? 'manual' : null,
+                }),
+              },
             },
           },
         });
@@ -77,6 +85,27 @@ export function PlaceDetails({ entity }: Props) {
         {
           label: 'Where',
           value: hasCoordinates ? `${latitude}, ${longitude}` : null,
+        },
+        {
+          label: 'Pin source',
+          value: hasCoordinates
+            ? properties.location_source === 'device'
+              ? 'Device location'
+              : properties.location_source === 'manual'
+                ? 'Typed coordinates'
+                : null
+            : null,
+        },
+        { label: 'Address', value: typeof properties.address === 'string' ? properties.address : null },
+        {
+          label: 'Address source',
+          value: properties.address
+            ? properties.address_source === 'reverse_geocoded'
+              ? 'Place lookup'
+              : properties.address_source === 'manual'
+                ? 'Typed address'
+                : null
+            : null,
         },
         { label: 'Type', value: 'Place' },
       ]}

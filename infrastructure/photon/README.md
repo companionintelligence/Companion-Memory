@@ -4,7 +4,9 @@
 OpenStreetMap data. One server can answer for every appliance that can reach it. Lookups are free, and
 place names and coordinates stay on machines we run.
 
-Portal cannot use it as set up here: it runs on Cloudflare and cannot reach a private network.
+Memory can query the private server directly. Portal is a separate route with its own operator,
+network binding and fallback providers. Selecting Photon here does not configure Portal or Atlas.
+Keep the listener private. Restrict it to the intended backend network and use HTTPS outside it.
 
 ## What it needs
 
@@ -45,11 +47,24 @@ In each appliance's `.env`:
 ```bash
 GEOCODING_PROVIDER=photon
 GEOCODING_PHOTON_BASE_URL=http://<PHOTON_BIND>:2322
+GEOCODING_PHOTON_COVERAGE=regional
 ```
 
 Then run its `docker compose ... up -d` again, which recreates the API and the worker with the new
 settings; a plain restart does not. To go back, set `GEOCODING_PROVIDER=portal`. Answers already stored are kept either way,
 and the Settings → Privacy → Place lookups switch still applies.
+
+Use `planet` only after checking the server really has worldwide data. Regional mode
+limits reverse lookups to 150 m. This avoids distant guesses, but a nearby object can still be on the
+other side of a border. Check known points on both sides using public landmarks before any backfill.
+Provide a final HTTP(S) URL without credentials, query parameters, redirects or a fragment.
+Check the provider and origin under Settings → Privacy. Map imagery has a separate browser setting.
+
+Cache keys separate providers, Photon endpoints, coverage modes and matching revisions. The default
+Portal route keeps legacy keys to avoid rebilling. Old unmarked rows have unknown provenance.
+A miss expires after seven days on a subsequent lookup. Changing configuration does not replay
+historical stages, alter GPS or move existing pins. Preview suspect partial results before any repair.
+Use the read-only report in this directory and review individual events before changing a pin.
 
 ## Update the map
 
@@ -63,7 +78,7 @@ or the `Dockerfile` too: with no newer database it only applies those.
 - Photon always offers its nearest guess, so Memory rejects matches that do not fit the query
   (`backend/apps/api/src/domains/geocode/util/photonMatching.ts`). Some real addresses come back as not
   found instead of wrong.
-- A GPS point more than 150 m from the nearest address gets its town, not a street.
+- Beyond 150 m a regional lookup declines the label. Worldwide mode may return a broader area.
 
 ## Credit
 

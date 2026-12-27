@@ -11,7 +11,7 @@ import { ChatAbout } from '@/components/ChatWithAgent';
 import { ErrorState } from '@/components/ErrorState';
 import { InfiniteListFooter } from '@/components/InfiniteList';
 import { PageContent } from '@/components/layout';
-import { MAP_IMAGERY_ATTRIBUTION, Map } from '@/components/Map';
+import { Map, MapAttribution } from '@/components/Map';
 import { Tooltip, useMap as useLeafletMap } from '@/components/Map/reactLeaflet';
 import { MemoryHubShell } from '@/components/MemoryHub';
 import { MemoryHubPageSkeleton, RowsSkeleton } from '@/components/MemoryHub/MemoryHubSkeletons';
@@ -1037,7 +1037,7 @@ function RemotePlacesPage() {
                       <Map
                         center={mapCenter}
                         zoom={locatedPlaces.length === 1 ? 13 : 3}
-                        attributionControl={!isMobile}
+                        attributionControl={false}
                       >
                         <FlyToLocated target={locatedCandidate} />
                         {locatedCandidate && (
@@ -1072,22 +1072,9 @@ function RemotePlacesPage() {
                       </Map>
                     </div>
 
-                    {isMobile && (
-                      <div
-                        data-testid="mobile-map-attribution"
-                        className="px-1 pt-1 text-[10px] leading-tight text-muted-foreground"
-                      >
-                        <a
-                          href="https://leafletjs.com"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline-offset-2 hover:underline"
-                        >
-                          Leaflet
-                        </a>{' '}
-                        | {MAP_IMAGERY_ATTRIBUTION}
-                      </div>
-                    )}
+                    <div data-testid={isMobile ? 'mobile-map-attribution' : undefined}>
+                      <MapAttribution />
+                    </div>
 
                     {locatedPlaces.length > MAX_MAP_MARKERS && (
                       <div className="pt-1 text-xs text-muted-foreground">

@@ -635,10 +635,9 @@ describe('GeocodeBatchListener retry loop (geocodeWithRetry)', () => {
     // 1 initial attempt + 3 backoff retries (BACKOFF_MS has 3 entries) = 4 total calls.
     expect(geocodeCalls).toHaveLength(4);
     expect(updates).toHaveLength(0);
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Geocode exhausted retries for location',
-      expect.objectContaining({ location: 'Cafe X' }),
-    );
+    expect(logger.warn).toHaveBeenCalledWith('Geocode exhausted retries for location', {
+      status: 'UNKNOWN_ERROR',
+    });
   });
 
   it('waits the documented backoff schedule (500ms, 1500ms, 4000ms) between attempts', async () => {
@@ -709,10 +708,9 @@ describe('GeocodeBatchListener retry loop (reverseGeocodeWithRetry)', () => {
 
     expect(reverseCalls).toHaveLength(4);
     expect(updates).toHaveLength(0);
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Reverse-geocode exhausted retries',
-      expect.objectContaining({ lat: 37.4, lng: -122.1 }),
-    );
+    expect(logger.warn).toHaveBeenCalledWith('Reverse-geocode exhausted retries', {
+      status: 'UNKNOWN_ERROR',
+    });
   });
 });
 

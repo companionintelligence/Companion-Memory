@@ -165,6 +165,7 @@ SELECT gc.normalized_address AS label
  ) pt
  WHERE gc.status = 'OK'
    AND gc.raw_query LIKE 'reverse:%'
+   AND COALESCE(gc.components->>'_geocodeScope', 'portal:v1') = $3::text
    AND gc.normalized_address IS NOT NULL
    AND ST_DWithin(pt.point, $1::geography, $2)
  ORDER BY ST_Distance(pt.point, $1::geography) ASC, gc.query_hash ASC

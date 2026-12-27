@@ -1,10 +1,11 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useId } from 'react';
 
 import { Button, Checkbox, Input, Label, Textarea } from '@ci/shadcn';
 
-import type { PlaceLookup, PlaceLookupResult } from '@/api/usePlaceLookup';
+import { namesTypedPlace, type PlaceLookup, type PlaceLookupResult } from '@/api/usePlaceLookup';
+import { usePinRequest } from '@/hooks/usePinRequest';
 
-import type { EventDraft, EventDraftProblem } from './eventDraft';
+import { editEventDraft, type EventDraft, type EventDraftProblem } from './eventDraft';
 
 /**
  * Suggestions, not a closed set. `event_type` is free text server-side (imports
@@ -158,6 +159,7 @@ export const PROBLEM_MESSAGES: Record<EventDraftProblem, string> = {
   title: 'Give the event a title',
   startDate: 'Pick a start date',
   endBeforeStart: 'The event ends before it starts',
+  reviewPin: 'Confirm that the typed coordinates match this place.',
   coordinates: 'Enter both a latitude (-90 to 90) and a longitude (-180 to 180)',
 };
 
@@ -188,53 +190,29 @@ export function EventForm({ value, onChange, problem, disabled, lookupPlace }: P
   const uid = useId();
   const eventTypeListId = `${uid}-event-types`;
 
+  type Match = Extract<PlaceLookupResult, { status: 'ok' }>;
   type LookupState =
-    | { kind: 'idle' }
-    | { kind: 'busy' }
-    | { kind: 'found'; address: string | null }
-    | { kind: 'approximate'; address: string | null; latitude: number; longitude: number }
-    | { kind: 'none' }
-    | { kind: 'unconfigured' }
-    | { kind: 'error' };
-  const [lookup, setLookup] = useState<LookupState>({ kind: 'idle' });
+    | { kind: 'busy' | 'none' | 'unconfigured' | 'disabled' | 'error' }
+    | { kind: 'offer' | 'found'; match: Match };
+  const {
+    state: lookup,
+    setState: setLookup,
+    begin,
+  } = usePinRequest<EventDraft, LookupState | null>(value, value.locationName, disabled, null);
+  const canLookUp = Boolean(lookupPlace) && value.locationName.trim().length > 0 && lookup?.kind !== 'busy';
+  const found = lookup?.kind === 'found' ? lookup.match : value.pinMatch;
+  const offer = lookup?.kind === 'offer' ? lookup.match : null;
+  const hasCoordinates = Boolean(value.latitude.trim() || value.longitude.trim());
 
-  // An answer is about the name it was asked for, so a new name makes it stale:
-  // typed here, or put there by the caller (TaskSlate swaps in a fresh draft,
-  // Place and all, when the slot moves). Otherwise "use this area" would stay
-  // on offer and pin the old place's coordinates on the new draft.
-  const [answeredName, setAnsweredName] = useState(value.locationName);
-  if (answeredName !== value.locationName) {
-    setAnsweredName(value.locationName);
-    setLookup({ kind: 'idle' });
-  }
-
-  const canLookUp = Boolean(lookupPlace) && value.locationName.trim().length > 0 && lookup.kind !== 'busy';
-
-  // The draft as of the last render. An answer lands after an await, and the
-  // geocode throttle is shared with the import pipeline, so that can be seconds
-  // later; whatever was typed meanwhile has to survive it.
-  const valueRef = useRef(value);
-  valueRef.current = value;
-
-  // Bumped by every lookup and on unmount, so only the latest one on a form
-  // that is still there gets to answer.
-  const lookupTicket = useRef(0);
-  useEffect(
-    () => () => {
-      lookupTicket.current += 1;
-    },
-    [],
-  );
-
-  const fillCoordinates = (
-    draft: EventDraft,
-    latitude: number,
-    longitude: number,
-    address: string | null,
-  ) => {
-    // Both at once: two `set` calls would each spread the same stale value.
-    onChange({ ...draft, latitude: String(latitude), longitude: String(longitude) });
-    setLookup({ kind: 'found', address });
+  const fillCoordinates = (draft: EventDraft, match: Match) => {
+    onChange({
+      ...draft,
+      latitude: String(match.latitude),
+      longitude: String(match.longitude),
+      pinMatch: { address: match.address, approximate: match.approximate },
+      reviewPin: false,
+    });
+    setLookup({ kind: 'found', match });
   };
 
   const lookUpPlace = async () => {
@@ -243,7 +221,7 @@ export function EventForm({ value, onChange, problem, disabled, lookupPlace }: P
     }
 
     const name = value.locationName.trim();
-    const ticket = ++lookupTicket.current;
+    const current = begin();
     setLookup({ kind: 'busy' });
 
     let result: PlaceLookupResult;
@@ -256,31 +234,22 @@ export function EventForm({ value, onChange, problem, disabled, lookupPlace }: P
       result = { status: 'error' };
     }
 
-    // Asked again since, or the name in the box is not this one any more. The
-    // reset above has already cleared what was on screen for it.
-    if (ticket !== lookupTicket.current || valueRef.current.locationName.trim() !== name) {
+    const latest = current();
+    if (!latest) {
       return;
     }
 
-    if (result.status === 'ok' && result.approximate) {
-      // Only the area around the name (a café looked up as "…, San Francisco"
-      // comes back as the middle of the city). Filling that in would put the
-      // event in the wrong spot without a word, so it waits for a yes.
-      setLookup({
-        kind: 'approximate',
-        address: result.address,
-        latitude: result.latitude,
-        longitude: result.longitude,
-      });
-    } else if (result.status === 'ok') {
-      fillCoordinates(valueRef.current, result.latitude, result.longitude, result.address);
-    } else {
+    if (result.status !== 'ok') {
       setLookup({ kind: result.status });
+    } else if (result.approximate || (hasCoordinates && !latest.pinMatch)) {
+      setLookup({ kind: 'offer', match: result });
+    } else {
+      fillCoordinates(latest, result);
     }
   };
 
   const set = <K extends keyof EventDraft>(key: K, next: EventDraft[K]) => {
-    onChange({ ...value, [key]: next });
+    onChange(editEventDraft(value, key, next));
   };
 
   const messageFor = (field: EventDraftProblem) => (problem === field ? PROBLEM_MESSAGES[field] : null);
@@ -386,44 +355,56 @@ export function EventForm({ value, onChange, problem, disabled, lookupPlace }: P
               disabled={!canLookUp || disabled}
               onClick={() => void lookUpPlace()}
             >
-              {lookup.kind === 'busy' ? 'Looking up…' : 'Look up'}
+              {lookup?.kind === 'busy' ? 'Looking up…' : 'Look up'}
             </Button>
           )}
         </div>
 
-        {lookup.kind === 'found' && (
+        {found && !offer && (
           <p role="status" className="text-xs text-muted-foreground">
-            {lookup.address ? `Matched ${lookup.address} — coordinates filled in.` : 'Coordinates filled in.'}
+            {found.address ? `Matched ${found.address}. ` : ''}
+            {found.approximate ? 'Estimated area' : 'Coordinates from place lookup'}
           </p>
         )}
-        {lookup.kind === 'approximate' && (
+        {offer && (
           <p role="status" className="text-xs text-muted-foreground">
-            Only found {lookup.address || 'the area around it'}, not that exact place, so the coordinates were
-            not filled in. Add a street address and look it up again, or{' '}
+            {offer.approximate
+              ? namesTypedPlace(value.locationName, offer.address)
+                ? `Estimated area for ${offer.address}. Add a street address for a closer match.`
+                : `Only found ${offer.address || 'the area around it'}. Check this estimate before using it.`
+              : `Matched ${offer.address || 'a location'}. Your typed coordinates are unchanged.`}{' '}
             <Button
               type="button"
               variant="link"
               size="sm"
               className="h-auto p-0 text-xs"
               disabled={disabled}
-              onClick={() => fillCoordinates(value, lookup.latitude, lookup.longitude, lookup.address)}
+              onClick={() => fillCoordinates(value, offer)}
             >
-              use this area
+              {hasCoordinates
+                ? offer.approximate
+                  ? 'Replace pin with this estimate'
+                  : 'Use matched pin'
+                : 'Use this area'}
             </Button>
-            .
           </p>
         )}
-        {lookup.kind === 'none' && (
+        {lookup?.kind === 'disabled' && (
+          <p role="status" className="text-xs text-muted-foreground">
+            Place lookups are off in Privacy. You can still type coordinates.
+          </p>
+        )}
+        {lookup?.kind === 'none' && (
           <p role="status" className="text-xs text-muted-foreground">
             No match for that name. Try adding a city, or type the coordinates.
           </p>
         )}
-        {lookup.kind === 'unconfigured' && (
+        {lookup?.kind === 'unconfigured' && (
           <p role="status" className="text-xs text-muted-foreground">
             Looking places up isn&apos;t set up on this appliance yet. Type the coordinates instead.
           </p>
         )}
-        {lookup.kind === 'error' && (
+        {lookup?.kind === 'error' && (
           <p role="status" className="text-xs text-destructive">
             Could not look that up right now. Try again shortly.
           </p>
@@ -452,6 +433,35 @@ export function EventForm({ value, onChange, problem, disabled, lookupPlace }: P
           />
         </div>
 
+        {hasCoordinates && !value.pinMatch && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {value.reviewPin ? (
+              <>
+                <span className={problem === 'reviewPin' ? 'text-destructive' : undefined}>
+                  {PROBLEM_MESSAGES.reviewPin}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onChange({ ...value, reviewPin: false })}
+                >
+                  Keep typed pin
+                </Button>
+              </>
+            ) : (
+              'Typed coordinates'
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="link"
+              onClick={() => onChange({ ...value, latitude: '', longitude: '', reviewPin: false })}
+            >
+              Clear pin
+            </Button>
+          </div>
+        )}
         {messageFor('coordinates') && (
           <p className="text-sm text-destructive">{PROBLEM_MESSAGES.coordinates}</p>
         )}

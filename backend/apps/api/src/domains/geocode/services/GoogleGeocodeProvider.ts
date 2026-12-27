@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { LoggerService } from '@ci/common/logging';
+import { isOutboundEnabled } from '@ci/common/outbound';
 import config from '@ci/configuration';
 
 import type { GeocodeBounds, GeocodeProvider, GeocodeProviderResult } from './GeocodeProvider';
@@ -167,6 +168,10 @@ export class GoogleGeocodeProvider implements GeocodeProvider {
       };
     }
 
+    if (!isOutboundEnabled('place_lookups')) {
+      return { ok: false, error: { status: 'OUTBOUND_DISABLED' } };
+    }
+
     const url = `${GOOGLE_GEOCODE_URL}?${query}&key=${this.apiKey}`;
 
     const controller = new AbortController();
@@ -175,6 +180,7 @@ export class GoogleGeocodeProvider implements GeocodeProvider {
     let response: Response;
     try {
       response = await fetch(url, {
+        redirect: 'error',
         signal: controller.signal,
         headers: { 'User-Agent': 'CI-Server/1.0' },
       });
@@ -188,7 +194,6 @@ export class GoogleGeocodeProvider implements GeocodeProvider {
     if (!response.ok) {
       this.logger.warn('Google geocode HTTP request failed', {
         status: response.status,
-        statusText: response.statusText,
       });
 
       return { ok: false, error: { status: 'UNKNOWN_ERROR', errorMessage: `HTTP ${response.status}` } };

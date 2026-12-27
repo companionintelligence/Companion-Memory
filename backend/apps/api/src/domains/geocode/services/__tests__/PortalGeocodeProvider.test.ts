@@ -339,7 +339,7 @@ describe('PortalGeocodeProvider transient failures are never cacheable negatives
 
     expect(fetchFn).toHaveBeenCalledTimes(3);
     expectUncacheableFailure(result);
-    expect(result.errorMessage).toBe('socket hang up');
+    expect(result.errorMessage).toBe('Transport error');
   });
 
   it('applies the same treatment to reverse geocoding', async () => {

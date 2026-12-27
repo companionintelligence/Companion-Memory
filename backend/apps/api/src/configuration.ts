@@ -1630,6 +1630,8 @@ export const ConfigSchema = z.object({
     portalBaseUrl: z.string().default(''),
     /** Origin of the Photon server, e.g. http://photon.internal:2322. Read only when `provider` is photon. */
     photonBaseUrl: z.string().default(''),
+    /** Only a worldwide index can use a distant road as a hint about the town. */
+    photonCoverage: z.enum(['regional', 'planet']).default('regional'),
   }),
   // Web Push (VAPID) for planning reminders — see docs/architecture/planning-roadmap.md
   // M5 and WebPushService. Deliberately config-only, not a stored/generated
@@ -1900,7 +1902,13 @@ export function isGeocodingConfigured(
 
 /** "host:2322" is an easy slip, and fetch refuses it on every lookup. */
 function isHttpUrl(value: string | undefined): boolean {
-  return /^https?:\/\//i.test(value ?? '') && URL.canParse(value ?? '');
+  if (!value || !/^https?:\/\//i.test(value) || !URL.canParse(value)) {
+    return false;
+  }
+
+  const url = new URL(value);
+
+  return !url.username && !url.password && !url.search && !url.hash;
 }
 
 // Warn (don't throw) on a geocoding misconfiguration: the server must still
