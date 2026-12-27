@@ -8,6 +8,7 @@ import {
   observationTime,
   spatialId,
   spatialVisitSchema,
+  spatialVisitSummarySchema,
   type SpatialVisit,
 } from '../spatialVisit';
 
@@ -21,6 +22,15 @@ function readVisit(row: SnapshotRow | undefined): SpatialVisit {
   }
 
   return visit.data;
+}
+
+function readSummary(row: SnapshotRow) {
+  const summary = spatialVisitSummarySchema.safeParse(row.snapshot);
+  if (!summary.success) {
+    throw new NotFoundException('Visit unavailable');
+  }
+
+  return summary.data;
 }
 
 function decodeCursor(cursor: string) {
@@ -113,19 +123,36 @@ export class SpatialVisitService {
 
   async list(
     context: UserServiceContext,
-    input: { limit: number; cursor?: string; placeId?: string; roomId?: string },
+    input: { limit: number; cursor?: string; placeId?: string; roomId?: string; summary?: '1' },
   ) {
     const [time, id] = input.cursor ? decodeCursor(input.cursor) : [null, null];
     const rows = await this.dataSource.query<SnapshotRow[]>(
-      `SELECT snapshot FROM ci.reviewed_spatial_visits
+      `SELECT CASE WHEN $7::boolean THEN
+                (snapshot - ARRAY['objects', 'aligned', 'frameId']) ||
+                jsonb_build_object('objectCount',
+                  CASE WHEN jsonb_typeof(snapshot->'objects') = 'array'
+                       THEN jsonb_array_length(snapshot->'objects') END)
+              ELSE snapshot END AS snapshot
+         FROM ci.reviewed_spatial_visits
         WHERE user_id = $1 AND snapshot IS NOT NULL
           AND ($2::timestamptz IS NULL OR (observed_at, visit_id) < ($2, $3))
           AND ($4::text IS NULL OR snapshot->>'placeId' = $4)
           AND ($5::text IS NULL OR snapshot->>'roomId' = $5)
         ORDER BY observed_at DESC, visit_id DESC LIMIT $6`,
-      [context.userId, time, id, input.placeId ?? null, input.roomId ?? null, input.limit + 1],
+      [
+        context.userId,
+        time,
+        id,
+        input.placeId ?? null,
+        input.roomId ?? null,
+        input.limit + 1,
+        input.summary === '1',
+      ],
     );
-    const visits = rows.slice(0, input.limit).map(readVisit);
+    // Project in Postgres so object records never cross the database connection
+    // for a picker. Strictly validate both shapes before responding.
+    const page = rows.slice(0, input.limit);
+    const visits = input.summary === '1' ? page.map(readSummary) : page.map(readVisit);
     const last = visits.at(-1);
     const nextCursor =
       rows.length > input.limit && last
