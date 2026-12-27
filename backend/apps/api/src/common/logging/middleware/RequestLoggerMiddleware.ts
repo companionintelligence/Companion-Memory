@@ -101,6 +101,10 @@ function redactQuery(url: string): string {
  * with an `error`.
  */
 export function redactRequestPath(url: string): string {
+  if (/^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+room-visits(?:[/?#]|$)/i.test(url)) {
+    return '/room-visits';
+  }
+
   // The cursor contains an observation time. Paths and query strings may
   // also carry stable visit IDs. Keep just the operation for diagnostics.
   const spatial =

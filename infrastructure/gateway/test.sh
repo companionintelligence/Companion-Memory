@@ -225,6 +225,8 @@ printf '%s\n' "$blocks" | grep -F '    location /api/ {' | tr -s ' ' \
   | grep -Fq ' location ~* ^/api/portal-registration/callback(?:/|$) { error_log /var/log/nginx/error.log crit; proxy_pass http://api; rewrite ^/api/(.*)$ /$1 break; }' \
   || fail "the Companion account callback's request line reaches the error log"
 
+grep -Fxq '    "~*^(?:/api)?/room-visits(?:/|$)"  0;' "$nginx_conf" \
+  || fail "the room comparison selectors must stay out of access logs"
 grep -Fxq '    "~*^(?:/api)?/v1/spatial(?:/|$)"   0;' "$nginx_conf" \
   || fail "private visit selectors reach the access log"
 printf '%s\n' "$blocks" | grep -F '    location /api/v1/ {' | tr -s ' ' \

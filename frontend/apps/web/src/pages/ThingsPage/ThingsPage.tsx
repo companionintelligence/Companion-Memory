@@ -30,6 +30,7 @@ import { humanizeEnum } from '@/lib/utils';
 import { LocalTypeList } from '@/pages/MemoryPage/LocalListView/LocalTypeList';
 
 import { ObservationReview } from './ObservationReview';
+import { RoomVisits } from './RoomVisits';
 
 /** Matches MemoryPage's PAGE_SIZE, and the gallery grid it renders into. */
 export const PAGE_SIZE = 30;
@@ -819,7 +820,7 @@ function RemoteThingsPage() {
         <PageContent ref={pagination.scrollRef} className="gap-2 p-0 device:gap-4">
           <MemoryHubShell actions={pageActions}>
             <Tabs
-              defaultValue="things"
+              defaultValue={searchParams.get('tab') === 'room-visits' ? 'room-visits' : 'things'}
               className="flex flex-col gap-2 px-2 pb-3 device:gap-4 device:px-4 device:pb-4"
             >
               <Tabs.List className="w-full self-start device:w-auto">
@@ -829,7 +830,14 @@ function RemoteThingsPage() {
                 <Tabs.Trigger value="review" className="flex-1 device:flex-none">
                   Review sightings
                 </Tabs.Trigger>
+                <Tabs.Trigger value="room-visits" className="flex-1 device:flex-none">
+                  Room visits
+                </Tabs.Trigger>
               </Tabs.List>
+
+              <Tabs.Content value="room-visits">
+                <RoomVisits />
+              </Tabs.Content>
 
               <Tabs.Content value="things" className="flex flex-col gap-2 device:gap-4">
                 <div className="flex items-center justify-between gap-2 device:justify-start">

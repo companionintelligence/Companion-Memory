@@ -5,12 +5,14 @@ import {
   Get,
   Header,
   HttpCode,
+  NotFoundException,
   Param,
   Post,
   Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { z } from 'zod/v3';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
@@ -21,6 +23,7 @@ import {
 } from '@ci/common/guards/SpatialVisitGuard';
 import { ValidationPipe } from '@ci/common/pipes';
 
+import { answerRoomQuestion, roomQuestion } from '../roomQuestions';
 import { SpatialVisitService } from '../services/SpatialVisitService';
 import { spatialId, spatialRevision, spatialVisitSchema, type SpatialVisit } from '../spatialVisit';
 
@@ -51,12 +54,19 @@ const page = z
   .strict();
 const comparison = z.object({ before: spatialId, after: spatialId }).strict();
 const withdrawal = z.object({ revision: positiveInt.pipe(spatialRevision) }).strict();
+const ask = roomQuestion
+  .merge(comparison)
+  .extend({ beforeRevision: spatialRevision, afterRevision: spatialRevision })
+  .strict();
 const noStore = () => Header('Cache-Control', 'private, no-store');
 
 @Controller('v1/spatial')
 @UseGuards(SpatialVisitGuard)
 export class SpatialVisitController {
-  constructor(private readonly visits: SpatialVisitService) {}
+  constructor(
+    private readonly visits: SpatialVisitService,
+    private readonly modules?: ModuleRef,
+  ) {}
 
   @Get('session')
   @SpatialOperation('session')
@@ -118,6 +128,31 @@ export class SpatialVisitController {
     @Query(new ValidationPipe(comparison)) input: z.infer<typeof comparison>,
   ) {
     return this.visits.compare(toServiceContext(context), input.before, input.after);
+  }
+
+  @Post('ask')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  ask(@Context() context: RequestContext, @Body(new ValidationPipe(ask)) input: z.infer<typeof ask>) {
+    return answerRoomQuestion(this.modules, context, input, async () => {
+      const { before, after, changes } = await this.visits.compare(
+        toServiceContext(context),
+        input.before,
+        input.after,
+      );
+      if (input.beforeRevision !== before.revision || input.afterRevision !== after.revision) {
+        throw new NotFoundException();
+      }
+
+      // Preserve the existing confirmation, alignment and measurement error rules.
+      return changes.map(({ objectId, label, status, distanceM }) => ({
+        id: objectId,
+        label,
+        status,
+        distanceM,
+      }));
+    });
   }
 
   @Delete('visits/:visit')

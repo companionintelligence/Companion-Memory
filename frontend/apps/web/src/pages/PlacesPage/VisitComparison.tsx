@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@ci/shadcn';
 
+import { RoomQuestion } from '../ThingsPage/RoomQuestion';
+
 import { comparableRooms, verifyComparison, viewerLinks, type Comparison } from './comparisonEvidence';
 import { RoomGuide } from './RoomGuide';
 import type { Choice, Visit } from './visitImport';
@@ -87,7 +89,7 @@ function Results({ comparison }: { comparison: Comparison }) {
 
 interface Props {
   visits: Choice[];
-  load: (path: string, signal: AbortSignal) => Promise<unknown>;
+  load: (path: string, signal: AbortSignal, init?: RequestInit) => Promise<unknown>;
 }
 
 export function VisitComparison({ visits, load }: Props) {
@@ -212,7 +214,27 @@ export function VisitComparison({ visits, load }: Props) {
         result.before.visitId === before.visitId &&
         result.after.visitId === after.visitId &&
         result.before.revision === before.revision &&
-        result.after.revision === after.revision && <Results comparison={result} />}
+        result.after.revision === after.revision && (
+          <>
+            <RoomQuestion
+              key={[before.visitId, after.visitId, before.revision, after.revision].join('-')}
+              labels={new Map(result.changes.map((c) => [c.objectId, c.label]))}
+              ask={(question, signal) =>
+                load('ask', signal, {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    question,
+                    before: before.visitId,
+                    after: after.visitId,
+                    beforeRevision: before.revision,
+                    afterRevision: after.revision,
+                  }),
+                })
+              }
+            />
+            <Results comparison={result} />
+          </>
+        )}
     </section>
   );
 }

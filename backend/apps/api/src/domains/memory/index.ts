@@ -36,6 +36,7 @@ import { SearchNextModule } from '@ci/domains/search-next';
 import { UserModule, UserEntity } from '@ci/domains/user';
 
 import { GraphController } from './controllers/GraphController';
+import { RoomVisitsController } from './controllers/RoomVisitsController';
 import { SpatialVisitController } from './controllers/SpatialVisitController';
 import { DeterministicPersonMergeCron } from './cron/DeterministicPersonMergeCron';
 import { StoredObjectDeletionSweepCron } from './cron/StoredObjectDeletionSweepCron';
@@ -205,7 +206,7 @@ import { UserContextService } from './services/UserContextService';
     ObjectMergeService,
     ObjectDuplicateService,
   ],
-  controllers: [GraphController, SpatialVisitController],
+  controllers: [GraphController, SpatialVisitController, RoomVisitsController],
   exports: [
     CommunicationService,
     ContentService,
