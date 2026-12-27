@@ -451,6 +451,11 @@ export function GlobalSearchBox() {
 
       if (onLiveSearchPage) {
         const trimmed = searchQuery.trim();
+        // Auto-submit also fires on mount. A redundant navigation strips
+        // the Scan review fragment before Places can accept the handoff.
+        if ((trimmed || null) === searchParams.get('search')) {
+          return;
+        }
 
         setSearchParams(
           (params) => {
@@ -466,7 +471,7 @@ export function GlobalSearchBox() {
         );
       }
     },
-    [onLiveSearchPage, setSearchParams],
+    [onLiveSearchPage, searchParams, setSearchParams],
   );
 
   // The X on the explorer is a full reset: the query, every explorer filter

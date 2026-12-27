@@ -7,7 +7,7 @@
  * — not the dropdown's visual contents (each result row has its own tests).
  */
 import { GlobalUID } from '@ci/common';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -97,6 +97,7 @@ function LocationProbe() {
   return (
     <>
       <div data-testid="path">{location.pathname}</div>
+      <div data-testid="fragment">{location.hash}</div>
       <div data-testid="query">{location.search}</div>
     </>
   );
@@ -134,6 +135,22 @@ beforeEach(() => {
 
 afterEach(() => {
   window.matchMedia = desktopMatchMedia;
+});
+
+it('preserves a Scan review fragment when the header submits the initial empty query', async () => {
+  vi.useFakeTimers();
+  try {
+    const fragment = '#receive-visits?from=https%3A%2F%2Fscan.example';
+    renderAt('/memory/places' + fragment);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    expect(screen.getByTestId('fragment').textContent).toBe(fragment);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe('GlobalSearchBox on /memory/events', () => {
