@@ -3,6 +3,8 @@ import { createRequire } from 'node:module';
 
 import type { Plugin } from 'vite';
 
+import { SCAN_OCR_BASE } from './src/pages/ScanPage/ocrAssets';
+
 // Same-origin, immutable, versioned files. No CDN, remote language discovery or
 // service-worker precaching of the OCR engine when a person never opens Scan.
 export function scanAssets(): Plugin {
@@ -11,9 +13,11 @@ export function scanAssets(): Plugin {
     ['worker.min.js', 'tesseract.js/dist/worker.min.js'],
     ['tesseract-core-lstm.wasm.js', 'tesseract.js-core/tesseract-core-lstm.wasm.js'],
     ['tesseract-core-simd-lstm.wasm.js', 'tesseract.js-core/tesseract-core-simd-lstm.wasm.js'],
+    // Tesseract 7 selects this before standard SIMD when the browser supports it.
+    ['tesseract-core-relaxedsimd-lstm.wasm.js', 'tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js'],
     ['eng.traineddata.gz', '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'],
   ]);
-  const dir = 'assets/scan-ocr/6.0.1-6.1.2-1.0.0/';
+  const dir = SCAN_OCR_BASE.slice(1) + '/';
 
   return {
     name: 'ci:scan-assets',

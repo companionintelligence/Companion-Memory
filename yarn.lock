@@ -2917,7 +2917,7 @@ __metadata:
     tailwind-merge: "npm:^3.7.3"
     tailwindcss: "npm:~4.2.4"
     tesseract.js: "npm:7.0.0"
-    tesseract.js-core: "npm:6.1.2"
+    tesseract.js-core: "npm:7.0.0"
     three: "npm:^0.188.0"
     tsx: "npm:^4.23.16"
     tw-animate-css: "npm:^1.5.0"
@@ -26208,14 +26208,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tesseract.js-core@npm:6.1.2":
-  version: 6.1.2
-  resolution: "tesseract.js-core@npm:6.1.2"
-  checksum: 10c0/45a410c0688778021889584f5a0dc5a753cb4db74ca8a87fa2a479309105798c7ef7a00af43d56b1a9e14626fdf69e6e74108eb6912ef9eaad6a9a03a7946d63
-  languageName: node
-  linkType: hard
-
-"tesseract.js-core@npm:^7.0.0":
+"tesseract.js-core@npm:7.0.0, tesseract.js-core@npm:^7.0.0":
   version: 7.0.0
   resolution: "tesseract.js-core@npm:7.0.0"
   checksum: 10c0/c1afee9f8aecf994bc4714fd879e57d04b995849345532872bdc3d8c82a59c4ebbb0acde14d2b24e6a3aec27cafee3d18931f2744496d603ae36241290108e17
