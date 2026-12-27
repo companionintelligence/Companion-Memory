@@ -6,7 +6,7 @@ import { comparableRooms, compareEvidence, verifyComparison, type Comparison } f
 import { RoomGuide } from './RoomGuide';
 import SpatialVisits, { FileOnly, VisitInbox } from './SpatialVisits';
 import { VisitComparison } from './VisitComparison';
-import { headings, toHeading, type Visit } from './visitImport';
+import { headings, isUploadTime, toHeading, type Visit } from './visitImport';
 
 const device = vi.hoisted(() => ({
   owner: 'a' as string | null,
@@ -82,8 +82,91 @@ const others = [
   { ...after, roomId: id(12), visitId: id(14) },
 ];
 const compare = () => fireEvent.click(screen.getByRole('button', { name: 'Compare visits' }));
+const upload = (visit: Visit) => ({ ...visit, roomName: visit.roomName + ' · upload times' });
+const uploaded = [upload(before), upload(after)] as const;
+const uploadedFile = {
+  size: 1024,
+  text: async () => JSON.stringify({ schema: 'companion.visits.v1', visits: uploaded }),
+};
 
 describe('Visit comparison review', () => {
+  it('treats only the exact room suffix as upload time metadata', () => {
+    expect(isUploadTime(toHeading(uploaded[0]))).toBe(true);
+    for (const roomName of [
+      'Studio',
+      'Studio · Upload times',
+      'Studio · upload times annex',
+      'Studio upload times',
+    ]) {
+      expect(isUploadTime({ ...before, roomName })).toBe(false);
+    }
+  });
+
+  it('labels uploaded files and answers local questions without inferring a last sighting', async () => {
+    const count = vi.mocked(fetchJson).mock.calls.length;
+    render(<FileOnly />);
+    fireEvent.change(screen.getByLabelText(/Preview a Scan file/), { target: { files: [uploadedFile] } });
+    expect(await screen.findByText(/Upload times show when files arrived/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Uploaded /)).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask about an object' }));
+    expect(screen.getByText(/Ring · record A. Dot · record B/)).toBeInTheDocument();
+    expect(screen.queryByText('When was it last seen?')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Recorded object'), { target: { value: id(9) } });
+    expect(screen.getByText(/Only record A includes this object/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Which records show it?' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use Surveyor' }));
+    expect(
+      screen.getByText(/Record A confirms the object.*last sighting.*unknown.*Uploaded /),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Recorded object'), { target: { value: id(10) } });
+    expect(screen.getByText(/Record B confirms the object/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/earlier|later|last recorded|capture time/i);
+    expect(vi.mocked(fetchJson).mock.calls.length).toBe(count);
+  });
+
+  it('keeps upload dates explicit across approval, save, picker and comparison', async () => {
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce({ version: 1, canRead: true, canWrite: true, accountId: 'owner' })
+      .mockResolvedValueOnce({ visits: [], nextCursor: null })
+      .mockResolvedValueOnce({ visits: uploaded.map(({ visitId, revision }) => ({ visitId, revision })) })
+      .mockResolvedValueOnce(compareEvidence(...uploaded));
+    render(<VisitInbox server="" bearer="test-session" />);
+    fireEvent.change(await screen.findByLabelText('Open a private visit file'), {
+      target: { files: [uploadedFile] },
+    });
+    await screen.findByText(/Confirm the room and file timestamps/);
+    expect(screen.queryByText(/capture times/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save both visits' }));
+    await screen.findByText(/Both visits saved/);
+    expect(JSON.parse(String(request.mock.calls[2]![1]?.body))).toEqual({
+      schema: 'companion.visits.v1',
+      visits: uploaded,
+    });
+    expect(screen.getAllByText(/Uploaded .*observations/)).toHaveLength(2);
+    expect(screen.getByRole('combobox', { name: 'Record A' })).toHaveTextContent('Uploaded');
+    expect(screen.getByRole('combobox', { name: 'Record B' })).toHaveTextContent('Uploaded');
+    compare();
+    await screen.findByText('Seen only in record A (1)');
+    expect(screen.getByText('Seen only in record B (1)')).toBeInTheDocument();
+    expect(screen.getAllByText(/Uploaded /, { selector: 'time' })).toHaveLength(2);
+    expect(screen.queryByLabelText('Ask Memory about these visits')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Ask about an object' })).toBeEnabled();
+    expect(document.body.textContent).not.toMatch(/earlier|later|last recorded|capture time/i);
+  });
+
+  it('keeps a mixed pair neutral without relabeling the unmarked record', async () => {
+    const load = vi.fn().mockResolvedValue(compareEvidence(before, uploaded[1]));
+    render(<VisitComparison visits={[before, uploaded[1]]} load={load} />);
+    compare();
+    await screen.findByText('Drill');
+    expect(
+      screen.getByText(new Date(before.observedAt).toLocaleString(), { selector: 'time' }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/Uploaded /, { selector: 'time' })).toHaveLength(1);
+    expect(screen.queryByLabelText('Ask Memory about these visits')).not.toBeInTheDocument();
+  });
   it('limits native profiles to local input and stops even a second utterance on profile change', async () => {
     const count = vi.mocked(fetchJson).mock.calls.length;
     const view = render(<SpatialVisits />);
