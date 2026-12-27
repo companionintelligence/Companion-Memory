@@ -253,7 +253,7 @@ describe('Visit comparison review', () => {
       expect.objectContaining({
         headers: { Authorization: 'Bearer test-session', 'X-Spatial-Account': 'owner' },
         cache: 'no-store',
-        credentials: 'omit',
+        credentials: 'same-origin',
         skipApiKey: true,
         redirect: 'error',
       }),
@@ -268,6 +268,114 @@ describe('Visit comparison review', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
     expect(screen.queryByText(/Studio/)).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  });
+
+  it('rechecks the signed-in account and exports only the two reviewed records to a private file', async () => {
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce({ version: 1, canRead: true, canWrite: true, accountId: 'owner' })
+      .mockResolvedValueOnce({ visits: [after, before, ...others], nextCursor: null })
+      .mockResolvedValueOnce(pair)
+      .mockResolvedValueOnce(pair);
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pair');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      render(<VisitInbox server="" bearer="test-session" />);
+      await screen.findByRole('button', { name: 'Compare visits' });
+      expect(screen.queryByRole('button', { name: 'Download both visits' })).not.toBeInTheDocument();
+      compare();
+      const download = await screen.findByRole('button', { name: 'Download both visits' });
+      expect(screen.getByText(/saved GPS coordinates/)).toBeInTheDocument();
+      expect(create).not.toHaveBeenCalled();
+      fireEvent.click(download);
+      await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(request.mock.calls[3]![0]).toBe(request.mock.calls[2]![0]);
+      for (const [, options] of request.mock.calls) {
+        expect(options).toMatchObject({ credentials: 'same-origin', redirect: 'error', skipApiKey: true });
+      }
+
+      expect(request.mock.calls[3]![1]?.headers).toEqual({
+        Authorization: 'Bearer test-session',
+        'X-Spatial-Account': 'owner',
+      });
+      const file = create.mock.calls[0]![0] as Blob;
+      expect(file.type).toBe('application/json');
+      expect(JSON.parse(await file.text())).toEqual({
+        schema: 'companion.visits.v1',
+        visits: [before, after],
+      });
+      expect(click.mock.contexts[0]).toMatchObject({ download: 'companion-visits.json', href: 'blob:pair' });
+      await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:pair'), { timeout: 2500 });
+    } finally {
+      create.mockRestore();
+      revoke.mockRestore();
+      click.mockRestore();
+    }
+  });
+
+  it('blocks a changed revision, hidden location edit or withdrawal between review and download', async () => {
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:unexpected');
+    const altered = {
+      ...before,
+      objects: before.objects.map((item) => ({
+        ...item,
+        earth: { lat: 1, lng: 2, approximate: true, accuracyM: null },
+      })),
+    };
+    try {
+      const load = vi.fn();
+      render(<VisitComparison visits={[before, after]} load={load} />);
+      for (const reply of [
+        { ...pair, before: { ...before, revision: 2 } },
+        { ...pair, before: altered },
+        new FetchJsonError(404, 'Withdrawn'),
+      ]) {
+        load.mockResolvedValueOnce(pair);
+        if (reply instanceof Error) {
+          load.mockRejectedValueOnce(reply);
+        } else {
+          load.mockResolvedValueOnce(reply);
+        }
+
+        compare();
+        fireEvent.click(await screen.findByRole('button', { name: 'Download both visits' }));
+        await screen.findByRole('alert');
+        expect(screen.queryByRole('link')).not.toBeInTheDocument();
+        expect(screen.queryByText('Drill')).not.toBeInTheDocument();
+        expect(create).not.toHaveBeenCalled();
+      }
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('cancels a pending download when the account view closes', async () => {
+    let reply!: (answer: Comparison) => void;
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(pair)
+      .mockImplementationOnce(
+        () =>
+          new Promise<Comparison>((resolve) => {
+            reply = resolve;
+          }),
+      );
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:unexpected');
+    try {
+      const view = render(<VisitComparison visits={[before, after]} load={load} />);
+      compare();
+      fireEvent.click(await screen.findByRole('button', { name: 'Download both visits' }));
+      expect(screen.getByRole('button', { name: 'Checking visits…' })).toBeDisabled();
+      view.unmount();
+      expect(load.mock.calls[1]![1].aborted).toBe(true);
+      await act(async () => reply(pair));
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+    }
   });
 
   it('explains a rejected import and prevents a stale withdrawal from looking successful', async () => {

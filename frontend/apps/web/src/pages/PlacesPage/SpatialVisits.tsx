@@ -162,7 +162,9 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       headers,
       signal,
       cache: 'no-store',
-      credentials: 'omit',
+      // A Hub-protected website needs its own edge session in addition to
+      // Memory's bearer. Never forward browser cookies to another origin.
+      credentials: 'same-origin',
       redirect: 'error',
       skipApiKey: true,
     }).catch((error: unknown) => {
