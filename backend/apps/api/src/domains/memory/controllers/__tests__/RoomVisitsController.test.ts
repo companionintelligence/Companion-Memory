@@ -11,6 +11,7 @@ import type { ModuleRef } from '@nestjs/core';
 import type { DataSource } from 'typeorm';
 
 import { JwtAuthGuard } from '@ci/common/guards';
+import { RoomQuestionModel } from '@ci/common/RoomQuestionModel';
 
 import { RoomVisitsController } from '../RoomVisitsController';
 
@@ -174,7 +175,15 @@ describe('Questions about one approval', () => {
     const chat = jest.fn().mockResolvedValue({
       message: { content: JSON.stringify({ text: 'The mug moved 40 cm.', citations: [1] }) },
     });
-    const modules = { get: () => ({ getView: () => ({ endpoint }), chat }) } as unknown as ModuleRef;
+    const modules = {
+      get: (token: unknown) => {
+        if (token !== RoomQuestionModel) {
+          throw new Error('Unexpected service dependency');
+        }
+
+        return { getView: () => ({ endpoint }), chat };
+      },
+    } as unknown as ModuleRef;
     const controller = new RoomVisitsController({ query } as unknown as DataSource, modules);
 
     return { controller, chat, query, rows };

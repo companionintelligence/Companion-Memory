@@ -3,6 +3,7 @@ import type { ModuleRef } from '@nestjs/core';
 import { z } from 'zod/v3';
 
 import { type RequestContext, toServiceContext } from '@ci/common/context';
+import { RoomQuestionModel } from '@ci/common/RoomQuestionModel';
 
 export const roomQuestion = z
   .object({
@@ -94,16 +95,13 @@ export async function answerRoomQuestion(
     }));
     let result;
     try {
-      // LlmCoreModule itself depends on MemoryModule, so resolve the configured
-      // clients only for an authorized question, after Nest has started.
-      const { LlmEndpointService } = await import('../llm/services/LlmEndpointService');
-      const { OllamaService } = await import('../llm/services/OllamaService');
-      const target = new URL(modules.get(LlmEndpointService, { strict: false }).getView().endpoint);
+      const model = modules.get(RoomQuestionModel, { strict: false });
+      const target = new URL(model.getView().endpoint);
       if (!allowedHosts.has(target.hostname) || !['http:', 'https:'].includes(target.protocol)) {
         throw new Error();
       }
 
-      const response = await modules.get(OllamaService, { strict: false }).chat(
+      const response = await model.chat(
         { userId, capability: 'read' },
         [
           { role: 'system', content: prompt },
