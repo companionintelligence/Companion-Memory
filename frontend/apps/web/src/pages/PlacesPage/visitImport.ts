@@ -62,6 +62,7 @@ export const session = z.object({
   canWrite: z.literal(true),
   canRead: z.literal(true),
   canSummarize: z.boolean().optional(),
+  canAsk: z.boolean().optional(),
 });
 export const historyPage = z.object({ visits: z.array(visit).max(50), nextCursor: z.string().nullable() });
 const heading = receipt.extend({

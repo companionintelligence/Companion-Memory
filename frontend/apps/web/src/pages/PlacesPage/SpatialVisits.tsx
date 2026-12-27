@@ -130,6 +130,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
   const [review, setReview] = useState<Review | null>(null);
   const [visits, setVisits] = useState<VisitHeading[]>([]);
   const [compact, setCompact] = useState(false);
+  const [canAsk, setCanAsk] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<VisitHeading | null>(null);
@@ -142,6 +143,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     operation.current = false;
     setBusy(false);
     setAccount('');
+    setCanAsk(false);
     setReview(null);
     setRemoving(null);
     setVisits([]);
@@ -197,7 +199,11 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     resetInbox();
     setMessage('Checking this account…');
     const start = async () => {
-      const { accountId, canSummarize = false } = session.parse(await request('session', '', signal));
+      const {
+        accountId,
+        canSummarize = false,
+        canAsk: allowQuestions = false,
+      } = session.parse(await request('session', '', signal));
       if (signal.aborted) {
         return;
       }
@@ -211,6 +217,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       }
 
       setCompact(canSummarize);
+      setCanAsk(allowQuestions);
       setVisits(page.visits);
       setCursor(page.nextCursor);
       setAccount(accountId);
@@ -434,6 +441,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
             <VisitComparison
               key={JSON.stringify([account, refresh])}
               visits={visits}
+              canAsk={canAsk}
               load={(path, signal, init) => request(path, account, signal, init)}
             />
           )}

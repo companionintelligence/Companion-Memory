@@ -40,6 +40,14 @@ When `GET /session` returns both `canRead: true` and `canSummarize: true`, reque
 
 Older servers omit the capability. Continue using the original `GET /visits` on those servers. Omitting the query flag still requests full visits on every version. After selection use `GET /compare` for the full evidence and check both revisions against the selection. Refresh the picker if a revision changed.
 
+### Model questions
+
+Treat `GET /session` as an extensible response. Only an owner session has `canAsk: true`. This flag describes permission. Memory checks model availability separately. Capture and history grants remain unchanged. If the field is absent or false, keep local evidence, comparison and private download available to the signed-in owner without offering a model question.
+
+For v1, the exact, case-sensitive suffix ` · upload times` on either stored `roomName` rules out model questions. A matching place name, singular spelling or text inside a name is insufficient. The rule applies to mixed pairs as well as two uploads. The server checks both records after ownership and revision checks and before resolving the model.
+
+An authorized `POST /ask` includes `before`, `after`, `beforeRevision`, `afterRevision` and `question`. As on the other spatial routes, send the account from the selected session in `X-Spatial-Account`. An upload-marked pair returns HTTP 400. A missing, withdrawn or stale selection returns HTTP 404. A capture or history grant returns HTTP 403. The separate event-based room replay API is unchanged.
+
 ## Data and interpretation
 
 The API validates an exact allowlist in `backend/apps/api/src/domains/memory/spatialVisit.ts`. A visit includes opaque lowercase 32-hex `visitId`, `placeId`, `roomId` and nullable `frameId`, plus place and room names, a UTC `observedAt` ending in Z with up to three fractional digits, positive 32-bit source `revision`, `aligned`, and at most 200 objects. Each includes a unique `objectId`, label, identity confirmation flag `confirmed`, nullable XYZ `positionM`, nullable error radius `accuracyM`, nullable `evidenceId` and optional positioning in a nullable `earth` block with `lat`, `lng`, `accuracyM` and `approximate`. Missing measurements are explicit nulls. An Earth position with unknown accuracy must be approximate.

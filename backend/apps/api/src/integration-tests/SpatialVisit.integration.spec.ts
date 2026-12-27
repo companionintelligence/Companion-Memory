@@ -198,11 +198,25 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
     await http()
       .get(base + '/session')
       .set(capture)
-      .expect(200, { version: 1, accountId: owner, canWrite: true, canRead: false, canSummarize: false });
+      .expect(200, {
+        version: 1,
+        accountId: owner,
+        canWrite: true,
+        canRead: false,
+        canSummarize: false,
+        canAsk: false,
+      });
     await http()
       .get(base + '/session')
       .set(history)
-      .expect(200, { version: 1, accountId: owner, canWrite: false, canRead: true, canSummarize: true });
+      .expect(200, {
+        version: 1,
+        accountId: owner,
+        canWrite: false,
+        canRead: true,
+        canSummarize: true,
+        canAsk: false,
+      });
     await http()
       .post(base + '/pair')
       .set(history)
@@ -257,6 +271,55 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       });
   });
 
+  it.each([
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    'rejects owner questions on upload timestamps (%s, %s) while preserving comparison and download data',
+    async (first, second) => {
+      const visits = [before, after].map((visit, i) => ({
+        ...visit,
+        roomName: visit.roomName + ((i === 0 ? first : second) ? ' · upload times' : ''),
+      }));
+      await http()
+        .post(base + '/pair')
+        .set(a)
+        .send({ ...pair, visits })
+        .expect(200);
+      const input = {
+        before: before.visitId,
+        after: after.visitId,
+        beforeRevision: 1,
+        afterRevision: 1,
+        question: 'Which was last?',
+      };
+      await http()
+        .post(base + '/ask')
+        .set(b)
+        .send(input)
+        .expect(404);
+      await http()
+        .post(base + '/ask')
+        .set(a)
+        .send({ ...input, beforeRevision: 2 })
+        .expect(404);
+      await http()
+        .post(base + '/ask')
+        .set(a)
+        .send(input)
+        .expect(400);
+      await http()
+        .get(compare)
+        .set(a)
+        .expect(200, {
+          before: visits[0],
+          after: visits[1],
+          changes: [{ objectId: object.objectId, label: object.label, status: 'moved', distanceM: 2 }],
+        });
+    },
+  );
+
   it('isolates the same IDs across accounts and pages one owner at a time', async () => {
     await http()
       .post(base + '/pair')
@@ -304,7 +367,14 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
     await http()
       .get(base + '/session')
       .set(a)
-      .expect(200, { version: 1, accountId: owner, canRead: true, canWrite: true, canSummarize: true });
+      .expect(200, {
+        version: 1,
+        accountId: owner,
+        canRead: true,
+        canWrite: true,
+        canSummarize: true,
+        canAsk: true,
+      });
     await http()
       .post(base + '/pair')
       .set(a)

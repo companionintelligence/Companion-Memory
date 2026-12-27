@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -80,6 +81,7 @@ export class SpatialVisitController {
       canRead: access === 'owner' || access === 'history',
       canSummarize: access === 'owner' || access === 'history',
       canWrite: access === 'owner' || access === 'capture',
+      canAsk: access === 'owner',
     };
   }
 
@@ -143,6 +145,13 @@ export class SpatialVisitController {
       );
       if (input.beforeRevision !== before.revision || input.afterRevision !== after.revision) {
         throw new NotFoundException();
+      }
+
+      // v1 carries upload-time provenance in the room name. The model sees
+      // only the projected facts and cannot distinguish upload order from
+      // capture order. Check both stored records before projecting anything.
+      if ([before, after].some((visit) => visit.roomName.endsWith(' · upload times'))) {
+        throw new BadRequestException('Upload times cannot establish scan order. Use the on-device guide.');
       }
 
       // Preserve the existing confirmation, alignment and measurement error rules.
