@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { visit, type Visit } from './visitImport';
+import { visit, type Visit, type Choice } from './visitImport';
 
 const change = z.strictObject({
   objectId: z.string().regex(/^[0-9a-f]{32}$/),
@@ -11,8 +11,8 @@ const change = z.strictObject({
 const response = z.strictObject({ before: visit, after: visit, changes: z.array(change).max(400) });
 export type Comparison = z.infer<typeof response>;
 
-export function comparableRooms(visits: Visit[]) {
-  const groups = new Map<string, Visit[]>();
+export function comparableRooms(visits: Choice[]) {
+  const groups = new Map<string, Choice[]>();
   for (const item of visits) {
     const key = item.placeId + '/' + item.roomId;
     const group = groups.get(key) ?? [];
@@ -29,19 +29,22 @@ export function comparableRooms(visits: Visit[]) {
   });
 }
 
-function sameVisit(a: Visit, b: Visit) {
+function sameVisit(a: Visit, b: Choice) {
   return (
     a.visitId === b.visitId &&
     a.revision === b.revision &&
     a.placeId === b.placeId &&
     a.roomId === b.roomId &&
+    a.placeName === b.placeName &&
+    a.roomName === b.roomName &&
+    a.objects.length === ('objectCount' in b ? b.objectCount : b.objects.length) &&
     Date.parse(a.observedAt) === Date.parse(b.observedAt)
   );
 }
 
 // A visit might have been edited, withdrawn or replaced while the picker
 // was open. Never attach results or links to a different selection.
-export function verifyComparison(input: unknown, earlier: Visit, later: Visit): Comparison {
+export function verifyComparison(input: unknown, earlier: Choice, later: Choice): Comparison {
   const result = response.parse(input);
   const { before, after, changes } = result;
   if (
@@ -55,16 +58,51 @@ export function verifyComparison(input: unknown, earlier: Visit, later: Visit): 
     throw new Error('Visit selection changed');
   }
 
+  const expected = new Map(compareEvidence(before, after).changes.map((item) => [item.objectId, item]));
+  for (const item of changes) {
+    const wanted = expected.get(item.objectId);
+    if (!wanted || wanted.label !== item.label) {
+      throw new Error('Unknown or repeated sighting');
+    }
+
+    expected.delete(item.objectId);
+    if (
+      wanted.status !== item.status ||
+      (wanted.distanceM === null
+        ? item.distanceM !== null
+        : item.distanceM === null || Math.abs(wanted.distanceM - item.distanceM) > 1e-6)
+    ) {
+      throw new Error('Unsupported movement');
+    }
+  }
+
+  if (expected.size) {
+    throw new Error('Incomplete comparison');
+  }
+
+  return result;
+}
+
+// Used for both a validated, unsaved Scan file and a signed-in server comparison.
+export function compareEvidence(before: Visit, after: Visit): Comparison {
+  if (
+    before.visitId === after.visitId ||
+    before.roomId !== after.roomId ||
+    before.placeId !== after.placeId ||
+    !(Date.parse(before.observedAt) < Date.parse(after.observedAt))
+  ) {
+    throw new Error('Visit selection changed');
+  }
+
   const old = new Map(before.objects.map((item) => [item.objectId, item]));
   const recent = new Map(after.objects.map((item) => [item.objectId, item]));
   const expected = new Set([...old.keys(), ...recent.keys()]);
-  const aligned = before.aligned && after.aligned && before.frameId === after.frameId;
-  for (const item of changes) {
-    const left = old.get(item.objectId);
-    const right = recent.get(item.objectId);
-    if (!expected.delete(item.objectId) || (right ?? left)?.label !== item.label) {
-      throw new Error('Unknown or repeated sighting');
-    }
+  const aligned =
+    before.aligned && after.aligned && before.frameId !== null && before.frameId === after.frameId;
+  const changes: Comparison['changes'] = [];
+  for (const objectId of expected) {
+    const left = old.get(objectId);
+    const right = recent.get(objectId);
 
     let status: Comparison['changes'][number]['status'] = 'unverified';
     let distance: number | null = null;
@@ -85,21 +123,10 @@ export function verifyComparison(input: unknown, earlier: Visit, later: Visit): 
       status = distance >= 0.15 && distance > left.accuracyM + right.accuracyM ? 'moved' : 'within_error';
     }
 
-    if (
-      item.status !== status ||
-      (distance === null
-        ? item.distanceM !== null
-        : item.distanceM === null || Math.abs(item.distanceM - distance) > 1e-6)
-    ) {
-      throw new Error('Unsupported movement');
-    }
+    changes.push({ objectId, label: (right ?? left)!.label, status, distanceM: distance });
   }
 
-  if (expected.size) {
-    throw new Error('Incomplete comparison');
-  }
-
-  return result;
+  return { before, after, changes };
 }
 
 // Fixed app origins. URL fragments carry only opaque selectors, never a
