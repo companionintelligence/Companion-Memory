@@ -186,7 +186,12 @@ function listen(owner: string, show: (step: Step) => void) {
 export default function LanternQuayPage() {
   const [{ authenticated, authToken, subject, expired }] = useAuth();
   const { user } = useCurrentUser();
-  const owner = authenticated && authToken && !expired && subject && user?.id === subject ? subject : null;
+  // UserType.toType wraps me.id in GlobalUID.encode('user', uuid). The JWT
+  // and X-Spatial-Account use the raw subject. Compare the exact typed ID.
+  const owner =
+    authenticated && authToken && !expired && subject && user?.id === btoa('user:' + subject)
+      ? subject
+      : null;
   const [step, setStep] = useState<Step>('waiting');
   const connection = useRef<Connection | null>(null);
 

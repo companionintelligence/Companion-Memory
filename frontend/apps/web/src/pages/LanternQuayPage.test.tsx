@@ -11,7 +11,7 @@ const auth = vi.hoisted(() => ({
   authenticated: true,
   expired: false,
 }));
-const profile = vi.hoisted(() => ({ id: 'account', email: 'resident@example.test' }));
+const profile = vi.hoisted(() => ({ id: '', email: 'resident@example.test' }));
 
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => [auth] }));
 vi.mock('@/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ user: profile }) }));
@@ -51,7 +51,8 @@ function acknowledge(port: MessagePort, data = 'ci.quay.received.v1') {
 beforeEach(() => {
   peer.closed = false;
   auth.expired = false;
-  auth.subject = profile.id = 'account';
+  auth.subject = 'account';
+  profile.id = btoa('user:' + auth.subject);
   auth.authToken = 'session-jwt';
   request.mockReset();
   request.mockImplementation(async () => Response.json(grant));
@@ -136,12 +137,24 @@ it('sends a game grant only over the bound port, never the Memory session or acc
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+it.each(['account', btoa('person:account'), btoa('user:account:other')])(
+  'rejects a raw or incorrectly typed profile ID %s',
+  async (id) => {
+    profile.id = id;
+    render(<LanternQuayPage />);
+    await Promise.resolve();
+    expect(peer.postMessage).not.toHaveBeenCalled();
+    expect(screen.queryByText(profile.email)).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  },
+);
+
 it('rejects an unverified profile and an expired session', async () => {
-  profile.id = 'other';
+  profile.id = btoa('user:other');
   const view = render(<LanternQuayPage />);
   await Promise.resolve();
   expect(peer.postMessage).not.toHaveBeenCalled();
-  profile.id = auth.subject;
+  profile.id = btoa('user:' + auth.subject);
   auth.expired = true;
   view.rerender(<LanternQuayPage />);
   await Promise.resolve();
@@ -223,7 +236,8 @@ it.each(['sign out', 'switch account', 'cancel', 'leave page'])(
     }
 
     if (action === 'switch account') {
-      auth.subject = profile.id = 'new-user';
+      auth.subject = 'new-user';
+      profile.id = btoa('user:' + auth.subject);
     }
 
     if (action === 'sign out') {
