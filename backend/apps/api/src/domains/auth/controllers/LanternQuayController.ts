@@ -31,7 +31,7 @@ function grant(req: Request) {
   return value[1];
 }
 
-@Controller('lantern-quay')
+@Controller()
 export class LanternQuayController {
   constructor(
     private readonly auth: AuthService,
@@ -39,7 +39,7 @@ export class LanternQuayController {
     private readonly quay: LanternQuayService,
   ) {}
 
-  @Post('approve')
+  @Post('lantern-quay/approve')
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   async approve(@Context() context: RequestContext, @Req() req: Request) {
@@ -66,13 +66,13 @@ export class LanternQuayController {
   }
 
   /** Memory cancels an approval that never reached the waiting visitor. */
-  @Post('revoke')
+  @Post('lantern-quay/revoke')
   @HttpCode(200)
   revoke(@Req() req: Request) {
     return this.quay.sync(grant(req), { op: 'disconnect' });
   }
 
-  @Post('sync')
+  @Post(SYNC_PATH)
   @HttpCode(200)
   sync(@Req() req: Request, @Body() body: unknown) {
     if (req.path !== SYNC_PATH || req.headers.origin !== HOMES_ORIGIN || req.headers.cookie) {

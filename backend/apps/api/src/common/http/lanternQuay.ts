@@ -3,13 +3,16 @@ import type { CorsOptions } from '@nestjs/common/interfaces/external/cors-option
 import type { NextFunction, Request, Response } from 'express';
 
 export const HOMES_ORIGIN = 'https://homes.ci.computer';
-export const SYNC_PATH = '/lantern-quay/sync';
+// Hub forwards cookie-free app authentication requests on this prefix to
+// Memory. The grant, session, owner and origin checks still run in Memory.
+export const SYNC_PATH = '/authenticate/lantern-quay/sync';
+const quayRoute = /^\/(?:authenticate\/)?lantern-quay\//i;
 
 /** Only the narrow grant may cross origins. In particular Homes must not
  * receive credentialed CORS on the routes that start a session or approve it. */
 export function configureLanternQuayCors(app: INestApplication, defaults: CorsOptions) {
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (/^\/lantern-quay\//i.test(req.path)) {
+    if (quayRoute.test(req.path)) {
       res.set('Cache-Control', 'private, no-store');
     }
 
@@ -24,7 +27,7 @@ export function configureLanternQuayCors(app: INestApplication, defaults: CorsOp
         methods: ['POST'],
         allowedHeaders: ['Content-Type', 'Authorization'],
       });
-    } else if (/^\/lantern-quay\//i.test(req.path) || req.headers.origin === HOMES_ORIGIN) {
+    } else if (quayRoute.test(req.path) || req.headers.origin === HOMES_ORIGIN) {
       callback(null, { origin: false });
     } else {
       callback(null, defaults);

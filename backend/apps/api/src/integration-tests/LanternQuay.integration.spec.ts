@@ -182,6 +182,8 @@ describeWithDb('Lantern Quay on the Memory API', () => {
         .set('Origin', origin)
         .set('Access-Control-Request-Method', 'POST')
         .set('Access-Control-Request-Headers', 'Authorization, Content-Type');
+    // Hub forwards cookie-free app authentication to Memory on this prefix.
+    expect(SYNC_PATH).toBe('/authenticate/lantern-quay/sync');
     const result = await ask(SYNC_PATH, HOMES_ORIGIN).expect(204);
     expect(result.headers['access-control-allow-origin']).toBe(HOMES_ORIGIN);
     expect(result.headers['access-control-allow-credentials']).toBeUndefined();
@@ -192,7 +194,7 @@ describeWithDb('Lantern Quay on the Memory API', () => {
     expect(
       (await ask('/authenticate/refresh', 'https://localhost')).headers['access-control-allow-credentials'],
     ).toBe('true');
-    for (const path of [approve, '/lantern-quay/revoke', '/authenticate/refresh']) {
+    for (const path of [approve, '/lantern-quay/revoke', '/lantern-quay/sync', '/authenticate/refresh']) {
       expect((await ask(path, HOMES_ORIGIN)).headers['access-control-allow-origin']).toBeUndefined();
     }
 
