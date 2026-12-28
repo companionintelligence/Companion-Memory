@@ -3,6 +3,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@ci/shadcn';
 
 import { compareEvidence, type Comparison } from './comparisonEvidence';
+import { describeGap, gapSummary, PositionDifferences } from './PositionDifferences';
+import { analyzeAlignment } from './visitAlignment';
 import { localPair, openVisitReview, type Viewer, type VisitRequest } from './visitHandoff';
 import { isUploadTime, visitDate } from './visitImport';
 
@@ -93,15 +95,35 @@ export function VisitWorkspace({ comparison, load }: Props) {
   const [feedback, reply] = useState('');
   const [a, b] = useMemo(() => localPair(comparison).visits, [comparison]);
   const { changes } = compareEvidence(a, b);
+  const analysis = useMemo(() => analyzeAlignment(a, b), [a, b]);
+  // Only the local renderer sees fitted coordinates. Keep the approved pair
+  // unchanged for the server and each independently verifying viewer.
+  const projected = useMemo(() => {
+    const transform = analysis.toA;
+    if (!transform || analysis.mode !== 'automatic') {
+      return b;
+    }
+
+    return {
+      ...b,
+      objects: b.objects.map((o) => ({ ...o, positionM: o.positionM ? transform(o.positionM) : null })),
+    };
+  }, [analysis, b]);
+  const explain = (c: Comparison['changes'][number]) => {
+    const point = analysis.points.find((p) => p.objectId === c.objectId);
+
+    return point ? describeGap(point) : details(c);
+  };
+
   const change = changes.find((c) => c.objectId === selected) ?? changes[0];
   if (!change) {
     return <p>No confirmed sightings are available for this review.</p>;
   }
 
   const ordered = !isUploadTime(a) && !isUploadTime(b);
-  const current = record === 'a' ? a : b;
-  const sameFrame = a.aligned && b.aligned && a.frameId !== null && a.frameId === b.frameId;
-  const positions = (sameFrame ? [a, b] : [current]).flatMap((v) =>
+  const current = record === 'a' ? a : projected;
+  const sameFrame = analysis.toA !== null;
+  const positions = (sameFrame ? [a, projected] : [current]).flatMap((v) =>
     v.objects.flatMap((o) => (o.positionM ? [o.positionM] : [])),
   );
   const xs = positions.map((p) => p[0]),
@@ -117,10 +139,8 @@ export function VisitWorkspace({ comparison, load }: Props) {
   };
 
   const object = current.objects.find((o) => o.objectId === change.objectId);
-  const changed = changes.filter((c) => c.status === 'moved');
-  const summary = changed.length
-    ? changed.map((c) => c.label + ' · ' + details(c)).join(' ')
-    : 'I can’t confirm any movement between these two records.';
+  const summary = gapSummary(analysis) + (ordered ? '' : ' Upload times do not establish capture order.');
+  const selectedGap = analysis.points.find((p) => p.objectId === change.objectId);
   function answer() {
     const words = question
       .trim()
@@ -154,7 +174,7 @@ export function VisitWorkspace({ comparison, load }: Props) {
     reply(
       found.label +
         ' · ' +
-        details(found) +
+        explain(found) +
         ' ' +
         seen.join(' · ') +
         (ordered ? '' : ' · The capture order is unknown.'),
@@ -176,7 +196,7 @@ export function VisitWorkspace({ comparison, load }: Props) {
               </Button>
             </div>
             <p aria-live="polite" className="break-words rounded-md bg-muted p-3">
-              {feedback || change.label + ' · ' + details(change)}
+              {feedback || change.label + ' · ' + explain(change)}
             </p>
             <form
               className="flex gap-2"
@@ -228,6 +248,9 @@ export function VisitWorkspace({ comparison, load }: Props) {
                 </Button>
               ))}
             </div>
+            {analysis.mode === 'automatic' && (
+              <p>Automatic alignment · B is shown in A’s coordinates. Saved positions are unchanged.</p>
+            )}
             {!sameFrame && <p>These records use separate room frames.</p>}
             {sameFrame && positions.length > 0 && (
               <div className="flex flex-wrap gap-2">
@@ -251,7 +274,13 @@ export function VisitWorkspace({ comparison, load }: Props) {
             )}
             {sameFrame && positions.length > 0 && mode === 'scene' ? (
               <Suspense fallback={<p>Loading local 3D view…</p>}>
-                <VisitScene before={a} after={b} selected={change.objectId} record={record} onRecord={show} />
+                <VisitScene
+                  before={a}
+                  after={projected}
+                  selected={change.objectId}
+                  record={record}
+                  onRecord={show}
+                />
               </Suspense>
             ) : (
               positions.length > 0 && (
@@ -269,6 +298,33 @@ export function VisitWorkspace({ comparison, load }: Props) {
                         d={'M50 ' + (22 + i * 20) + 'h160 M' + (50 + i * 20) + ' 22v160'}
                       />
                     ))}
+                    {selectedGap?.b && (
+                      <g
+                        aria-hidden="true"
+                        stroke="currentColor"
+                        fill="none"
+                        strokeDasharray="2 2"
+                        opacity="0.75"
+                      >
+                        <line
+                          x1={130 + (selectedGap.a[0] - left - width / 2) * scale}
+                          y1={102 + (selectedGap.a[2] - top - height / 2) * scale}
+                          x2={130 + (selectedGap.b[0] - left - width / 2) * scale}
+                          y2={102 + (selectedGap.b[2] - top - height / 2) * scale}
+                        />
+                        <circle
+                          r="16"
+                          cx={
+                            130 +
+                            ((record === 'a' ? selectedGap.b : selectedGap.a)[0] - left - width / 2) * scale
+                          }
+                          cy={
+                            102 +
+                            ((record === 'a' ? selectedGap.b : selectedGap.a)[2] - top - height / 2) * scale
+                          }
+                        />
+                      </g>
+                    )}
                     {current.objects.map(
                       (o, i) =>
                         o.positionM && (
@@ -297,7 +353,10 @@ export function VisitWorkspace({ comparison, load }: Props) {
                         ),
                     )}
                   </svg>
-                  <figcaption>Local X/Z plan · grid {Number((20 / scale).toPrecision(3))} m</figcaption>
+                  <figcaption>
+                    Local X/Z plan · grid {Number((20 / scale).toPrecision(3))} m
+                    {selectedGap?.b ? ' · Dashed ring shows the other visit.' : ''}
+                  </figcaption>
                 </figure>
               )
             )}
@@ -315,6 +374,7 @@ export function VisitWorkspace({ comparison, load }: Props) {
               to viewers.
             </p>
           </div>
+          <PositionDifferences analysis={analysis} selected={change.objectId} onSelect={choose} />
           <ReviewPermission comparison={comparison} load={load} objectId={change.objectId} record={record} />
         </>
       )}

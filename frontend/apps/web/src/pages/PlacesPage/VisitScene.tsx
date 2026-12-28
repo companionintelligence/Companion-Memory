@@ -55,14 +55,38 @@ export default function VisitScene({ before, after, selected, record, onRecord }
 
       return { ...o, dot };
     });
+    const traceGeometry = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+    ]);
+    const traceMaterial = new THREE.LineBasicMaterial({ color: 0xe9f5ff });
+    const trace = new THREE.Line(traceGeometry, traceMaterial);
+    trace.frustumCulled = false;
+    tabletop.add(trace);
+    const outline = materials.map(
+      (m) =>
+        new THREE.MeshBasicMaterial({ color: m.color, wireframe: true, transparent: true, opacity: 0.38 }),
+    );
     let active: Side = 'a';
     let focus = '';
     const update = (id: string, side: Side) => {
       active = side;
       focus = id;
+      const local = markers.find((m) => m.id === id && m.side === side);
+      const other = markers.find((m) => m.id === id && m.side !== side);
+      trace.visible = !!local && !!other;
+      if (local && other) {
+        const positions = traceGeometry.getAttribute('position');
+        positions.setXYZ(0, local.dot.position.x, local.dot.position.y, local.dot.position.z);
+        positions.setXYZ(1, other.dot.position.x, other.dot.position.y, other.dot.position.z);
+        positions.needsUpdate = true;
+      }
+
       for (const m of markers) {
-        m.dot.visible = m.side === side;
-        m.dot.scale.setScalar(m.id === id ? 0.032 : 0.015);
+        const ghost = trace.visible && m === other;
+        m.dot.visible = m.side === side || ghost;
+        m.dot.material = (ghost ? outline : materials)[m.side === 'a' ? 0 : 1]!;
+        m.dot.scale.setScalar(ghost ? 0.037 : m.id === id ? 0.032 : 0.015);
       }
     };
 
@@ -190,7 +214,9 @@ export default function VisitScene({ before, after, selected, record, onRecord }
         .catch(() => undefined);
       controls.dispose();
       geometry.dispose();
-      for (const m of materials) {
+      traceGeometry.dispose();
+      traceMaterial.dispose();
+      for (const m of [...materials, ...outline]) {
         m.dispose();
       }
 
@@ -204,7 +230,10 @@ export default function VisitScene({ before, after, selected, record, onRecord }
   return (
     <div className="flex flex-col gap-2">
       <div ref={host} className="h-72 w-full overflow-hidden rounded-lg" aria-label="3D room landmarks" />
-      <p>Amber · A. Mint · B. The larger point is selected. Drag to orbit.</p>
+      <p>
+        Amber · A. Mint · B. The solid point is selected. Its outline marks the other visit when recorded.
+        Drag to orbit.
+      </p>
       {xr && (
         <Button type="button" onClick={() => void enter.current?.()}>
           View in VR
