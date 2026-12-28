@@ -305,9 +305,10 @@ corepack enable
 The HBPE and Summary sidecars are Python, managed as a [uv](https://docs.astral.sh/uv/)
 workspace: one `uv.lock` at the repo root covers every member. `make health` fails
 without `uv` on your `PATH`, and `make install`, `make lint` and `make test` all run
-their Python half through it. The version is pinned exactly by `required-version` in
-the root `pyproject.toml`; the interpreter is pinned by `.python-version` and uv
-downloads it on demand, so Python itself is not in `.tool-versions`.
+their Python half through it. CI and the images use the version `required-version` names
+in the root `pyproject.toml`, and a newer one works locally; the interpreter is pinned
+by `.python-version` and uv downloads it on demand, so Python itself is not in
+`.tool-versions`.
 
 ```bash
 brew install uv

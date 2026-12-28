@@ -50,7 +50,7 @@ gen="$(mktemp -t Dockerfile.llamarocm.XXXXXX)"
 trap 'rm -f "$gen"' EXIT
 
 # Every pin is READ from the file that owns it, never restated here.
-uv_version="$(sed -n 's/^required-version = "==\(.*\)"$/\1/p' pyproject.toml)"
+uv_version="$(sed -n 's/^required-version = ">=\(.*\)"$/\1/p' pyproject.toml)"
 llama_ref="$(sed -n 's/^LLAMA_CPP_PYTHON_REF := *//p' Makefile)"
 llama_version="$(sed -n 's/^LLAMA_CPP_PYTHON_VERSION := *//p' Makefile)"
 gfx_targets="${AMDGPU_WHEEL_TARGETS:-$(sed -n 's/^AMDGPU_WHEEL_TARGETS ?= *//p' Makefile)}"
