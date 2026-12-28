@@ -173,6 +173,9 @@ updates:
         versions: [">=9.0.0"]
       - dependency-name: "capacitor-secure-storage-plugin"
         versions: [">=0.15.0"]
+      # Our own plugins, taken from frontend/packages through `portal:`. They are on no registry, so
+      # looking them up fails the whole job.
+      - dependency-name: "@ci/*"
     groups:
       minor-patch:
         update-types:
@@ -217,6 +220,9 @@ updates:
         versions: [">=9.0.0"]
       - dependency-name: "capacitor-secure-storage-plugin"
         versions: [">=0.15.0"]
+      # Our own plugins, taken from frontend/packages through `portal:`. They are on no registry, so
+      # looking them up fails the whole job.
+      - dependency-name: "@ci/*"
     groups:
       minor-patch:
         update-types:
@@ -254,6 +260,13 @@ updates:
     directory: "/frontend/apps/desktop/src-tauri"
     schedule:
       interval: "weekly"
+    ignore:
+      # These have to be the versions the Tauri runtime is built on (Cargo.toml says why each is
+      # there). Raise them together with Tauri.
+      - dependency-name: "webview2-com"
+        versions: [">=0.40.0"]
+      - dependency-name: "windows-core"
+        versions: [">=0.63.0"]
     groups:
       minor-patch:
         update-types:

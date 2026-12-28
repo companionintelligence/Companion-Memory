@@ -54,7 +54,7 @@ trap 'rm -f "$gen"' EXIT
 # copied into this script is a constant that goes stale the first time the real
 # one moves, and the failure is a correctly-built wheel published under a name
 # that describes the previous pin.
-uv_version="$(sed -n 's/^required-version = "==\(.*\)"$/\1/p' pyproject.toml)"
+uv_version="$(sed -n 's/^required-version = ">=\(.*\)"$/\1/p' pyproject.toml)"
 llama_ref="$(sed -n 's/^LLAMA_CPP_PYTHON_REF := *//p' Makefile)"
 arch_list="$(sed -n 's/^ARG TORCH_CUDA_ARCH_LIST="\(.*\)"$/\1/p' "$dockerfile")"
 cuda_major="$(sed -n 's|^FROM nvidia/cuda:\([0-9]*\)\..*|\1|p' "$dockerfile" | head -1)"

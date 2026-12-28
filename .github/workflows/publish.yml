@@ -356,6 +356,8 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          # The floor in pyproject.toml is the version the images use.
+          resolution-strategy: lowest
 
       - name: Wait for 25 GB of free disk space
         run: scripts/publish/free-disk.sh wait 25

@@ -47,7 +47,7 @@ out_dir="${OUT_DIR:-backend/apps/hbpe/dist}"
 gen="$(mktemp -t Dockerfile.wheel.XXXXXX)"
 trap 'rm -f "$gen"' EXIT
 
-uv_version="$(sed -n 's/^required-version = "==\(.*\)"$/\1/p' pyproject.toml)"
+uv_version="$(sed -n 's/^required-version = ">=\(.*\)"$/\1/p' pyproject.toml)"
 flash_attn_version="$(sed -n 's/^FLASH_ATTN_VERSION := *//p' Makefile)"
 : "${uv_version:?could not read required-version from pyproject.toml}"
 : "${flash_attn_version:?could not read FLASH_ATTN_VERSION from Makefile}"
