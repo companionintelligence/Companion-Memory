@@ -55,8 +55,11 @@ updates:
       # TypeScript 7 removed `moduleResolution: node` and `baseUrl`, which these
       # tsconfigs use, and typescript-eslint 8.76 refuses to start on it. #4008, #4009
       # and #4011 took it with only `Spec check` run on them: the API and web builds
-      # and `yarn lint` then failed on main. Move all three npm entries together, on
-      # purpose, once typescript-eslint supports it.
+      # and `yarn lint` then failed on main. Its tsc also finds no packages under Yarn
+      # PnP, and `require("typescript")` returns only a version string, so ts-node cannot
+      # use it either. 6 is held as well: it needs `ignoreDeprecations` and explicit
+      # `types` in the tsconfigs, and two type errors fixed (tried with 6.0.3). Move all
+      # three npm entries together, on purpose, once typescript-eslint supports it.
       - dependency-name: "typescript"
         versions: [">=6.0.0"]
       # Tailwind 4.3 calls module.registerHooks. Node then passes `conditions` on
@@ -125,16 +128,6 @@ updates:
         versions: [">=9.0.0"]
       - dependency-name: "capacitor-secure-storage-plugin"
         versions: [">=0.15.0"]
-      # TypeScript 7's tsc looks packages up in node_modules only, so it finds none
-      # under Yarn PnP, and `require("typescript")` returns nothing but a version
-      # string, so ts-node and typescript-eslint cannot use it. #4011 took 7.1.2, and
-      # the API could not be built, type-checked or run from source. 6 is held as well:
-      # it needs `ignoreDeprecations` and explicit `types` in the tsconfigs, and two
-      # type errors fixed (tried with 6.0.3), so make that move on purpose.
-      # frontend/apps/{ios,android} are not held. They install a real node_modules, and
-      # Capacitor's CLI reads capacitor.config.ts without the compiler API.
-      - dependency-name: "typescript"
-        versions: [">=6.0.0"]
     groups:
       minor-patch:
         update-types:
@@ -381,7 +374,7 @@ updates:
       # A new PostgreSQL major cannot open an existing data folder and needs its own
       # extension packages, so it takes a migration. Keep minor updates enabled.
       - dependency-name: "postgres"
-        update-types: ["version-update:semver-major"]
+        versions: [">=19"]
     groups:
       minor-patch:
         update-types:
