@@ -58,6 +58,14 @@ const after = {
 const pair = { schema: 'companion.visits.v1', visits: [before, after] };
 const compare = base + '/compare?before=' + before.visitId + '&after=' + after.visitId;
 const one = base + '/visits/' + before.visitId;
+const review = base + '/review';
+const selection = {
+  before: before.visitId,
+  beforeRevision: before.revision,
+  after: after.visitId,
+  afterRevision: after.revision,
+  viewer: 'oscar',
+};
 
 function portalPrincipal(token: string): PortalPrincipal | null {
   const user = { id: owner };
@@ -319,6 +327,190 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
         });
     },
   );
+
+  it('keeps a review on the pinned owner and never authorizes with the handle alone', async () => {
+    for (const auth of [a, b]) {
+      await http()
+        .post(base + '/pair')
+        .set(auth)
+        .send(pair)
+        .expect(200);
+    }
+
+    const { body } = await http().post(review).set(a).send(selection).expect(200);
+    const handle = { viewer: selection.viewer, grant: body.grant };
+    for (const [path, input] of [
+      [review, selection],
+      [review + '/check', handle],
+      [review + '/close', handle],
+    ] as const) {
+      await http().post(path).send(input).expect(401);
+      await http().post(path).set('Authorization', a.Authorization).send(input).expect(403);
+      await http()
+        .post(path)
+        .set({ ...a, 'X-Spatial-Account': other })
+        .send(input)
+        .expect(403);
+      await http().post(path).set(history).send(input).expect(403);
+      await http().post(path).set(capture).send(input).expect(403);
+      await http()
+        .post(path)
+        .set(a)
+        .send({ ...input, owner })
+        .expect(400);
+    }
+
+    await http().get(compare).set(headers(body.grant)).expect(401);
+    await http()
+      .post(review + '/check')
+      .set(b)
+      .send(handle)
+      .expect(404);
+    await http()
+      .post(review + '/close')
+      .set(b)
+      .send(handle)
+      .expect(200, { closed: true });
+    await http()
+      .post(review + '/check')
+      .set(a)
+      .send({ ...handle, viewer: 'atlas' })
+      .expect(404);
+    await http()
+      .post(review + '/close')
+      .set(a)
+      .send({ ...handle, viewer: 'atlas' })
+      .expect(200);
+    await http()
+      .post(review + '/check')
+      .set(a)
+      .send(handle)
+      .expect('cache-control', 'private, no-store')
+      .expect(200, { valid: true });
+    for (let n = 0; n < 2; n++) {
+      await http()
+        .post(review + '/close')
+        .set(a)
+        .send(handle)
+        .expect('cache-control', 'private, no-store')
+        .expect(200, { closed: true });
+    }
+
+    await http()
+      .post(review + '/check')
+      .set(a)
+      .send(handle)
+      .expect(404);
+  });
+
+  it.each(['oscar', 'compass', 'atlas'])(
+    'releases only the approved local observations to %s',
+    async (viewer) => {
+      const unconfirmed = { ...object, objectId: 'f'.repeat(32), label: 'Private', confirmed: false };
+      const original = [before, after].map((visit) => ({
+        ...visit,
+        roomName: visit.roomName + ' · upload times',
+        objects: [...visit.objects, unconfirmed],
+      }));
+      await http()
+        .post(base + '/pair')
+        .set(a)
+        .send({ ...pair, visits: original })
+        .expect(200);
+      const start = Date.now();
+      const { body } = await http()
+        .post(review)
+        .set(a)
+        .send({ ...selection, viewer })
+        .expect('cache-control', 'private, no-store')
+        .expect(200);
+      expect(body).toEqual({
+        grant: expect.stringMatching(/^[a-f0-9]{64}$/),
+        expiresAt: expect.any(Number),
+        pair: {
+          schema: pair.schema,
+          visits: original.map((visit) => ({
+            ...visit,
+            objects: [{ ...visit.objects[0], earth: null, evidenceId: null }],
+          })),
+        },
+      });
+      expect(body.expiresAt).toBeGreaterThanOrEqual(start + 600000);
+      expect(body.expiresAt).toBeLessThanOrEqual(Date.now() + 600000);
+      await http().get(one).set(a).expect(200, original[0]);
+      await http()
+        .post(review + '/check')
+        .set(a)
+        .send({ viewer, grant: body.grant })
+        .expect(200, { valid: true });
+      await http()
+        .delete(one + '?revision=1')
+        .set(a)
+        .expect(200);
+      await http()
+        .post(review + '/check')
+        .set(a)
+        .send({ viewer, grant: body.grant })
+        .expect(404);
+      await http()
+        .post(review)
+        .set(a)
+        .send({ ...selection, viewer })
+        .expect(404);
+    },
+  );
+
+  it('refuses substitutions and invalidates an active review on revision change', async () => {
+    await http()
+      .post(base + '/pair')
+      .set(a)
+      .send(pair)
+      .expect(200);
+    await http().post(review).set(b).send(selection).expect(404);
+    await http()
+      .post(review)
+      .set(a)
+      .send({ ...selection, viewer: 'other' })
+      .expect(400);
+    await http()
+      .post(review)
+      .set(a)
+      .send({ ...selection, includeEarth: true })
+      .expect(400);
+    await http()
+      .post(review)
+      .set(a)
+      .send({ ...selection, beforeRevision: 2 })
+      .expect(404);
+    await http()
+      .post(review)
+      .set(a)
+      .send({ ...selection, afterRevision: 2 })
+      .expect(404);
+    const { body } = await http().post(review).set(a).send(selection).expect(200);
+    const handle = { grant: body.grant, viewer: selection.viewer };
+    await http()
+      .post(review + '/check')
+      .set(a)
+      .send({ ...handle, before: '7'.repeat(32) })
+      .expect(400);
+    await http()
+      .post(base + '/visits')
+      .set(a)
+      .send({ ...after, revision: 2 })
+      .expect(200);
+    await http()
+      .post(review + '/check')
+      .set(a)
+      .send(handle)
+      .expect(404);
+    await http().post(review).set(a).send(selection).expect(404);
+    await http()
+      .post(review)
+      .set(a)
+      .send({ ...selection, afterRevision: 2 })
+      .expect(200);
+  });
 
   it('isolates the same IDs across accounts and pages one owner at a time', async () => {
     await http()

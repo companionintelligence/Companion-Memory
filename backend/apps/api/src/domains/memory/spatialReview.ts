@@ -1,0 +1,154 @@
+import { createHash, randomBytes } from 'node:crypto';
+
+import { HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
+import { z } from 'zod/v3';
+
+import type { UserServiceContext } from '@ci/common/context';
+
+import type { SpatialVisitService } from './services/SpatialVisitService';
+import { spatialId, spatialRevision, type SpatialVisit } from './spatialVisit';
+
+const viewer = z.enum(['oscar', 'compass', 'atlas']);
+export const reviewSelection = z
+  .object({
+    viewer,
+    before: spatialId,
+    after: spatialId,
+    beforeRevision: spatialRevision,
+    afterRevision: spatialRevision,
+  })
+  .strict();
+export const reviewHandle = z.object({ viewer, grant: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+type Selection = z.infer<typeof reviewSelection>;
+type Handle = z.infer<typeof reviewHandle>;
+
+// Keep an explicit allowlist so a future visit field cannot expand the disclosure.
+function project(visit: SpatialVisit): SpatialVisit {
+  const { visitId, revision, placeId, placeName, roomId, roomName, observedAt, aligned, frameId } = visit;
+
+  return {
+    visitId,
+    revision,
+    placeId,
+    placeName,
+    roomId,
+    roomName,
+    observedAt,
+    aligned,
+    frameId,
+    objects: visit.objects
+      .filter((item) => item.confirmed)
+      .map(({ objectId, label, positionM, accuracyM }) => ({
+        objectId,
+        label,
+        confirmed: true,
+        positionM,
+        accuracyM,
+        earth: null,
+        evidenceId: null,
+      })),
+  };
+}
+
+const lifetime = 10 * 60 * 1000;
+type Review = {
+  owner: string;
+  selection: Selection;
+  fingerprint: string;
+  expiresAt: number;
+  timer: NodeJS.Timeout;
+};
+
+/**
+ * An owner keeps the handle in Memory. It is never authentication, never
+ * sent to a viewer and cannot retrieve the pair again. A restart or a check
+ * on another replica ends the review instead of falling back to history.
+ */
+export class SpatialReviews {
+  private readonly active = new Map<string, Review>();
+
+  constructor(private readonly visits: Pick<SpatialVisitService, 'compare'>) {}
+
+  private async snapshot(context: UserServiceContext, selection: Selection) {
+    // One owner-filtered database snapshot. compare validates both rows, their
+    // room and their ordering, and rejects a missing or withdrawn snapshot.
+    const { before, after } = await this.visits.compare(context, selection.before, selection.after);
+    if (
+      before.visitId !== selection.before ||
+      after.visitId !== selection.after ||
+      before.revision !== selection.beforeRevision ||
+      after.revision !== selection.afterRevision
+    ) {
+      throw new NotFoundException();
+    }
+
+    // Bind the original stored rows, including both frames, without retaining
+    // a copy of any names, coordinates or other observations in the registry.
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify([before, after]))
+      .digest('hex');
+
+    return { before, after, fingerprint };
+  }
+
+  async open(context: UserServiceContext, selection: Selection) {
+    const { before, after, fingerprint } = await this.snapshot(context, selection);
+    const owner = context.userId;
+    // Check capacity after the asynchronous read, just before reserving the slot.
+    // One account cannot evict another owner's active review.
+    if (this.active.size >= 4096 || [...this.active.values()].filter((r) => r.owner === owner).length >= 24) {
+      throw new HttpException('Close an active review and try again.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    const grant = randomBytes(32).toString('hex');
+    const expiresAt = Date.now() + lifetime;
+    const timer = setTimeout(() => this.active.delete(grant), lifetime).unref();
+    this.active.set(grant, { owner, selection: { ...selection }, fingerprint, expiresAt, timer });
+
+    return {
+      grant,
+      expiresAt,
+      pair: { schema: 'companion.visits.v1', visits: [project(before), project(after)] },
+    };
+  }
+
+  private lookup(context: UserServiceContext, { grant, viewer }: Handle) {
+    const entry = this.active.get(grant);
+
+    return entry?.owner === context.userId && entry.selection.viewer === viewer ? entry : undefined;
+  }
+
+  async check(context: UserServiceContext, handle: Handle) {
+    const entry = this.lookup(context, handle);
+    if (!entry || Date.now() >= entry.expiresAt) {
+      throw new NotFoundException();
+    }
+
+    try {
+      const { fingerprint } = await this.snapshot(context, entry.selection);
+      // Close or expiry may have won while the database read was in flight.
+      if (
+        this.active.get(handle.grant) !== entry ||
+        Date.now() >= entry.expiresAt ||
+        entry.fingerprint !== fingerprint
+      ) {
+        throw new NotFoundException();
+      }
+    } catch (error) {
+      this.close(context, handle);
+      throw error;
+    }
+
+    return { valid: true };
+  }
+
+  close(context: UserServiceContext, handle: Handle) {
+    const entry = this.lookup(context, handle);
+    if (entry) {
+      clearTimeout(entry.timer);
+      this.active.delete(handle.grant);
+    }
+
+    return { closed: true };
+  }
+}

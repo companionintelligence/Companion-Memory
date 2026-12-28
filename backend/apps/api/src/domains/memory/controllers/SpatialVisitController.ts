@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Header,
   HttpCode,
@@ -26,6 +27,7 @@ import { ValidationPipe } from '@ci/common/pipes';
 
 import { answerRoomQuestion, roomQuestion } from '../roomQuestions';
 import { SpatialVisitService } from '../services/SpatialVisitService';
+import { reviewHandle, reviewSelection, SpatialReviews } from '../spatialReview';
 import { spatialId, spatialRevision, spatialVisitSchema, type SpatialVisit } from '../spatialVisit';
 
 const pair = z
@@ -61,13 +63,27 @@ const ask = roomQuestion
   .strict();
 const noStore = () => Header('Cache-Control', 'private, no-store');
 
+// Reuse the existing owner-only guard policy for all review operations.
+// A history permission must never be allowed to open or renew a review.
+function reviewOwner(context: RequestContext, request: SpatialRequest) {
+  if (request.spatialAccess !== 'owner') {
+    throw new ForbiddenException();
+  }
+
+  return toServiceContext(context);
+}
+
 @Controller('v1/spatial')
 @UseGuards(SpatialVisitGuard)
 export class SpatialVisitController {
+  private readonly reviews: SpatialReviews;
+
   constructor(
     private readonly visits: SpatialVisitService,
     private readonly modules?: ModuleRef,
-  ) {}
+  ) {
+    this.reviews = new SpatialReviews(visits);
+  }
 
   @Get('session')
   @SpatialOperation('session')
@@ -130,6 +146,42 @@ export class SpatialVisitController {
     @Query(new ValidationPipe(comparison)) input: z.infer<typeof comparison>,
   ) {
     return this.visits.compare(toServiceContext(context), input.before, input.after);
+  }
+
+  @Post('review')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  review(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(reviewSelection)) selection: z.infer<typeof reviewSelection>,
+  ) {
+    return this.reviews.open(reviewOwner(context, request), selection);
+  }
+
+  @Post('review/check')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  checkReview(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(reviewHandle)) handle: z.infer<typeof reviewHandle>,
+  ) {
+    return this.reviews.check(reviewOwner(context, request), handle);
+  }
+
+  @Post('review/close')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  closeReview(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(reviewHandle)) handle: z.infer<typeof reviewHandle>,
+  ) {
+    return this.reviews.close(reviewOwner(context, request), handle);
   }
 
   @Post('ask')
