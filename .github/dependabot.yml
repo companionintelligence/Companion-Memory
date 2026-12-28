@@ -305,6 +305,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # The CUDA image installs torch itself, for CUDA 12.9, and 2.13 is the last release built
+      # for that. Move the lock, Dockerfile.cuda's base image and its two prebuilt wheels together.
+      - dependency-name: "torch"
+        versions: [">=2.14.0"]
+      # google-genai, which pydantic-ai needs, requires tenacity <9.2.0 (up to 2.34 and 3.12 at
+      # least). Lift this once it allows 9.2.
+      - dependency-name: "tenacity"
+        versions: [">=9.2.0"]
     groups:
       minor-patch:
         update-types:
