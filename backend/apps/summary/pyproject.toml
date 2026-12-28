@@ -14,7 +14,9 @@ dependencies = [
     "asyncpg",
 
     # LLM Integration
-    "pydantic-ai",
+    # Keep a floor. Without one, an update that clashes with it resolves by going back to 0.3.6
+    # (Dependabot #4093: tenacity 9.2 against google-genai's `<9.2.0`).
+    "pydantic-ai>=2.53",
     "httpx",
 
     # Function-runner callback auth — self-sign service JWTs with the shared

@@ -6,11 +6,22 @@ from typing import Any
 
 import structlog
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import URL, Engine, make_url
 
 from .config import settings
 
 logger = structlog.get_logger()
+
+
+def _with_our_driver(database_url: str) -> URL:
+    """Name psycopg2 in a URL that names no driver.
+
+    Since SQLAlchemy 2.1, a plain ``postgresql://`` means psycopg 3, which isn't installed.
+    """
+    url = make_url(database_url)
+    if url.drivername == "postgresql":
+        return url.set(drivername="postgresql+psycopg2")
+    return url
 
 
 class DatabaseManager:
@@ -32,7 +43,7 @@ class DatabaseManager:
             # restart tolerance NullPool gave for free: a pooled connection the
             # server dropped is detected and replaced before the query runs.
             self.engine = create_engine(
-                settings.database_url,
+                _with_our_driver(settings.database_url),
                 pool_size=3,
                 max_overflow=2,
                 pool_pre_ping=True,
