@@ -10,8 +10,8 @@ import { test } from 'node:test';
  * `yarn install --immutable` there fails with YN0028, and only the phone builds run it: v2026.12.22
  * failed both phone apps that way, after its server images were out.
  *
- * To fix a failure here: `yarn install --mode=update-lockfile` in frontend/apps/ios and
- * frontend/apps/android, and commit both locks.
+ * phone-yarn-locks.yml updates both locks on Dependabot's pull requests. To fix a failure here by hand:
+ * `yarn install --mode=update-lockfile` in frontend/apps/ios and frontend/apps/android, and commit both.
  */
 const ROOT = join(__dirname, '..');
 
