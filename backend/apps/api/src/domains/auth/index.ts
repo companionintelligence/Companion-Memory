@@ -31,6 +31,7 @@ import { AccountDataController } from './controllers/AccountDataController';
 import { AccountRecoveryController } from './controllers/AccountRecoveryController';
 import { ApiKeyController } from './controllers/ApiKeyController';
 import { ConnectController } from './controllers/ConnectController';
+import { LanternQuayController } from './controllers/LanternQuayController';
 import { OidcController } from './controllers/OidcController';
 import { PortalRegistrationController } from './controllers/PortalRegistrationController';
 import { SessionController } from './controllers/SessionController';
@@ -52,6 +53,7 @@ import { ConnectService } from './services/ConnectService';
 import { CsrfService } from './services/CsrfService';
 import { HubForwardAuthBridgeService } from './services/HubForwardAuthBridgeService';
 import { JwtStrategy } from './services/JwtStrategy';
+import { LanternQuayService } from './services/LanternQuayService';
 import { LoginThrottleService } from './services/LoginThrottleService';
 import { OidcNativeCodeService } from './services/OidcNativeCodeService';
 import { SignupCodeService } from './services/SignupCodeService';
@@ -87,6 +89,7 @@ import { SignupCodeService } from './services/SignupCodeService';
     CsrfGuard,
     CookieCsrfGuard,
     CsrfService,
+    LanternQuayService,
     LoginThrottleService,
     ApiKeyService,
     ApiKeyStrategy,
@@ -103,6 +106,7 @@ import { SignupCodeService } from './services/SignupCodeService';
     AccountRecoveryController,
     AccountDataController,
     ApiKeyController,
+    LanternQuayController,
     OidcController,
     ConnectController,
     PortalRegistrationController,
