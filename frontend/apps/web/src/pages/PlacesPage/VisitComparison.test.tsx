@@ -6,7 +6,8 @@ import { comparableRooms, compareEvidence, verifyComparison, type Comparison } f
 import { RoomGuide } from './RoomGuide';
 import SpatialVisits, { FileOnly, VisitInbox } from './SpatialVisits';
 import { VisitComparison } from './VisitComparison';
-import { headings, isUploadTime, toHeading, type Visit } from './visitImport';
+import { headings, isUploadTime, visitFile, toHeading, type Visit } from './visitImport';
+import * as pending from './visitPending';
 
 const device = vi.hoisted(() => ({
   owner: 'a' as string | null,
@@ -676,6 +677,83 @@ describe('foreground synchronization', () => {
       'X-Spatial-Account': 'owner',
       Authorization: 'Bearer one',
     });
+  });
+  it('only stores the explicitly opted-in review, then confirms the same request after a fresh session check', async () => {
+    const file = visitFile.parse(JSON.parse(await uploadedFile.text()));
+    const store = {
+      read: vi.fn().mockResolvedValue(null),
+      stage: vi.fn().mockResolvedValue('pending-ticket'),
+      clear: vi.fn().mockResolvedValue(true),
+    };
+    const stub = vi.spyOn(pending, 'pendingVisitSlot').mockReturnValue(store);
+    try {
+      const request = vi
+        .mocked(fetchJson)
+        .mockReset()
+        .mockResolvedValueOnce(auth)
+        .mockResolvedValueOnce({ visits: [], nextCursor: null })
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockResolvedValueOnce(auth)
+        .mockResolvedValueOnce({ visits: uploaded.map(({ visitId, revision }) => ({ visitId, revision })) })
+        .mockResolvedValueOnce(list);
+      const app = render(<VisitInbox server="" bearer="original" />);
+      fireEvent.change(await screen.findByLabelText('Open a private visit file'), {
+        target: { files: [uploadedFile] },
+      });
+      const resume = await screen.findByRole('checkbox', { name: /Resume after reopening/ });
+      expect(resume).not.toBeChecked();
+      fireEvent.click(resume);
+      expect(store.stage).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Save both visits' }));
+      await screen.findByText(/Save pending/);
+      expect(store.stage).toHaveBeenCalledWith(file);
+      expect(store.clear).not.toHaveBeenCalled();
+      app.unmount();
+      store.read.mockResolvedValueOnce({ ticket: 'pending-ticket', pair: file });
+      render(<VisitInbox server="" bearer="refreshed" />);
+      await screen.findByText(/pending save was confirmed/);
+      expect(stub).toHaveBeenLastCalledWith('', 'owner', 'refreshed');
+      expect(store.clear).toHaveBeenCalledWith('pending-ticket');
+      const writes = request.mock.calls.filter(([url]) => String(url).endsWith('/pair'));
+      expect(writes).toHaveLength(2);
+      expect(writes[0]![1]?.body).toEqual(writes[1]![1]?.body);
+      expect(writes[1]![1]?.headers).toMatchObject({
+        'X-Spatial-Account': 'owner',
+        Authorization: 'Bearer refreshed',
+      });
+    } finally {
+      stub.mockRestore();
+    }
+  });
+
+  it('keeps a recovered pair hidden on transient failures and allows discarding the pending save', async () => {
+    const store = {
+      read: vi
+        .fn()
+        .mockResolvedValueOnce({ ticket: 'pending-ticket', pair: JSON.parse(await uploadedFile.text()) })
+        .mockResolvedValue(null),
+      stage: vi.fn(),
+      clear: vi.fn().mockResolvedValue(true),
+    };
+    const stub = vi.spyOn(pending, 'pendingVisitSlot').mockReturnValue(store);
+    try {
+      const request = vi
+        .mocked(fetchJson)
+        .mockReset()
+        .mockResolvedValueOnce(auth)
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockResolvedValueOnce(auth)
+        .mockResolvedValueOnce({ visits: [], nextCursor: null });
+      render(<VisitInbox server="" bearer="refreshed" />);
+      await screen.findByText(/Save pending/);
+      expect(screen.queryByText(/Studio/)).toBeNull();
+      fireEvent.click(await screen.findByRole('button', { name: 'Discard pending save' }));
+      await screen.findByText('Saved visits (0)');
+      expect(store.clear).toHaveBeenCalledWith('pending-ticket');
+      expect(request.mock.calls.filter(([url]) => String(url).endsWith('/pair'))).toHaveLength(1);
+    } finally {
+      stub.mockRestore();
+    }
   });
   it('never replays a pending pair in a second login', async () => {
     const request = vi

@@ -23,6 +23,7 @@ import {
   type Choice,
   type VisitHeading,
 } from './visitImport';
+import { pendingVisitSlot } from './visitPending';
 import { scheduleVisits, visitWindow } from './visitSync';
 
 const describe = (visit: Choice) => [visit.placeName, visit.roomName, visitDate(visit)].join(' · ');
@@ -124,7 +125,24 @@ export function FileOnly() {
   );
 }
 
-type Review = { pair: VisitFile; from: string; receipt?: MessagePort; generation: number };
+function retryable(error: unknown) {
+  return (
+    !(error instanceof FetchJsonError) ||
+    error.status < 400 ||
+    error.status >= 500 ||
+    error.status === 408 ||
+    error.status === 429
+  );
+}
+
+type Review = {
+  ticket?: string | undefined;
+  resume?: boolean;
+  pair: VisitFile;
+  from: string;
+  receipt?: MessagePort;
+  generation: number;
+};
 export function VisitInbox({ server, bearer }: { server: string; bearer: string }) {
   const [account, setAccount] = useState('');
   const [message, setMessage] = useState('Checking this account…');
@@ -140,11 +158,15 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
   const reviewGeneration = useRef(0);
   const [refresh, setRefresh] = useState(0);
   const [pendingSave, setPendingSave] = useState(false);
+  const [cancelSave, setCancelSave] = useState<(() => Promise<void>) | null>(null);
+  const [retryStart, setRetryStart] = useState(false);
   const [paused, setPaused] = useState(false);
   const syncing = useRef<AbortController | null>(null);
 
   function resetInbox() {
     syncing.current?.abort();
+    setRetryStart(false);
+    setCancelSave(null);
     setPendingSave(false);
     setPaused(false);
     operation.current = false;
@@ -162,6 +184,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       throw new Error('Server changed');
     }
 
+    const generation = active.current;
     const headers: Record<string, string> = { Authorization: 'Bearer ' + bearer };
     if (accountId) {
       headers['X-Spatial-Account'] = accountId;
@@ -183,6 +206,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       skipApiKey: true,
     }).catch((error: unknown) => {
       if (
+        generation === active.current &&
         !signal.aborted &&
         error instanceof FetchJsonError &&
         (error.status === 401 ||
@@ -205,6 +229,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     active.current = controller;
     resetInbox();
     setMessage('Checking this account…');
+    let recovery = '';
     const start = async () => {
       const {
         accountId,
@@ -213,6 +238,95 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       } = session.parse(await request('session', '', signal));
       if (signal.aborted) {
         return;
+      }
+
+      // Only a fresh owner session can unlock an explicitly queued write. Never
+      // install queued evidence as a live comparison, even if the POST fails.
+      if (allowQuestions && canSummarize) {
+        const slot = pendingVisitSlot(server, accountId, bearer);
+        const saved = await slot.read();
+        if (signal.aborted) {
+          return;
+        }
+
+        if (saved) {
+          setMessage('Confirming a pending save from this browser…');
+          let response: unknown;
+          try {
+            response = await request(
+              'pair',
+              accountId,
+              AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+              {
+                method: 'POST',
+                body: JSON.stringify(saved.pair),
+              },
+            );
+          } catch (error) {
+            if (signal.aborted) {
+              return;
+            }
+
+            if (retryable(error)) {
+              setMessage(
+                'Save pending. Reopen Room visits in this session to resume, or stay here for automatic retry.',
+              );
+              setCancelSave(() => async () => {
+                if (signal.aborted || operation.current) {
+                  return;
+                }
+
+                operation.current = true;
+                setBusy(true);
+                setRetryStart(false);
+                const cleared = await slot.clear(saved.ticket);
+                if (signal.aborted) {
+                  return;
+                }
+
+                operation.current = false;
+                setBusy(false);
+                if (!cleared) {
+                  setMessage(
+                    'The pending save could not be cleared. It may retry when you reopen Room visits.',
+                  );
+
+                  return;
+                }
+
+                setRefresh((n) => n + 1);
+              });
+              setRetryStart(true);
+
+              return;
+            }
+
+            recovery =
+              'The pending save was rejected. Check the latest visits before reviewing the source again.';
+          }
+
+          if (signal.aborted) {
+            return;
+          }
+
+          if (!recovery) {
+            try {
+              checkReceipt(response, saved.pair);
+              recovery = 'Both visits saved. The pending save was confirmed.';
+            } catch {
+              recovery =
+                'The pending save did not return both receipts. Check the latest visits and review the original file again.';
+            }
+          }
+
+          if (!(await slot.clear(saved.ticket))) {
+            recovery += ' Browser cleanup failed. The same request may be retried.';
+          }
+
+          if (signal.aborted) {
+            return;
+          }
+        }
       }
 
       const page = headings(
@@ -228,7 +342,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       setVisits(page.visits);
       setCursor(page.nextCursor);
       setAccount(accountId);
-      setMessage('');
+      setMessage(recovery);
       const sender = new URLSearchParams(location.hash.split('?')[1]).get('from');
       if (
         location.hash.startsWith('#receive-visits?') &&
@@ -275,8 +389,9 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       }
     };
 
-    void start().catch(() => {
+    void start().catch((error: unknown) => {
       if (!signal.aborted) {
+        setRetryStart(retryable(error));
         setMessage('Could not open visits. Check that this Memory supports spatial history.');
       }
     });
@@ -286,6 +401,18 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       syncing.current?.abort();
     };
   }, [server, bearer, refresh]);
+
+  useEffect(() => {
+    if (retryStart) {
+      return scheduleVisits(async () => {
+        if (!operation.current) {
+          setRefresh((n) => n + 1);
+        }
+      }, 15000);
+    }
+
+    return undefined;
+  }, [retryStart]);
 
   useEffect(() => {
     const parent = active.current?.signal;
@@ -367,6 +494,32 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
   function save(reviewed: Review) {
     void run(async (signal) => {
       setPendingSave(false);
+      const slot = pendingVisitSlot(server, account, bearer);
+      let ticket = reviewed.ticket;
+      if (ticket) {
+        // A discard or completion in a sibling tab also stops our automatic retry.
+        const held = await slot.read();
+        if (signal.aborted) {
+          return;
+        }
+
+        if (held?.ticket !== ticket) {
+          setReview(null);
+          setMessage('This pending save ended or expired. Check the latest visits before retrying.');
+
+          return;
+        }
+      } else if (reviewed.resume && canAsk && compact) {
+        ticket = (await slot.stage(reviewed.pair)) ?? undefined;
+        if (signal.aborted) {
+          return;
+        }
+
+        if (ticket) {
+          setReview({ ...reviewed, ticket });
+        }
+      }
+
       let response: unknown;
       try {
         response = await request('pair', account, AbortSignal.any([signal, AbortSignal.timeout(20000)]), {
@@ -378,25 +531,53 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
           return;
         }
 
-        if (
-          error instanceof FetchJsonError &&
-          error.status >= 400 &&
-          error.status < 500 &&
-          error.status !== 408 &&
-          error.status !== 429
-        ) {
+        if (!retryable(error)) {
+          if (ticket) {
+            if (!(await slot.clear(ticket))) {
+              if (!signal.aborted) {
+                setMessage(
+                  'Save rejected. The pending request could not be cleared from this browser. Try Discard.',
+                );
+              }
+
+              return;
+            }
+
+            if (!signal.aborted) {
+              setReview({ ...reviewed, ticket: undefined, resume: false });
+            }
+          }
+
           throw error;
         }
 
         setPendingSave(true);
         setMessage(
-          'Save pending. Memory will retry these same two visits while this review is open. Keep the source until confirmed.',
+          ticket
+            ? 'Save pending. Memory will retry here or when you reopen Room visits in this browser session within 24 hours. Keep the original file.'
+            : (reviewed.resume ? 'Save pending. Browser recovery is unavailable. ' : 'Save pending. ') +
+                'Memory will retry these same two visits while this review is open. Keep the source until confirmed.',
         );
 
         return;
       }
 
-      const receipt = checkReceipt(response, reviewed.pair);
+      if (signal.aborted) {
+        return;
+      }
+
+      let receipt: ReturnType<typeof checkReceipt>;
+      try {
+        receipt = checkReceipt(response, reviewed.pair);
+      } catch (error) {
+        if (ticket && (await slot.clear(ticket)) && !signal.aborted) {
+          setReview({ ...reviewed, ticket: undefined, resume: false });
+        }
+
+        throw error;
+      }
+
+      const cleared = !ticket || (await slot.clear(ticket));
       if (signal.aborted) {
         return;
       }
@@ -408,7 +589,11 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
           .reverse()
           .concat(old.filter((v) => !reviewed.pair.visits.some((r) => v.visitId === r.visitId))),
       );
-      setMessage('Both visits saved. Choose this room in Avatar, Compass or Atlas.');
+      setMessage(
+        cleared
+          ? 'Both visits saved. Choose this room in Avatar, Compass or Atlas.'
+          : 'Both visits saved. Browser cleanup failed. Memory may recheck the same save.',
+      );
       reviewed.receipt?.postMessage(receipt);
       reviewed.receipt?.close();
     }, importConflict(reviewed.pair));
@@ -449,6 +634,11 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
         </p>
       )}
       {message && <p role="status">{message}</p>}
+      {cancelSave && (
+        <Button disabled={busy} variant="outline" onClick={() => void cancelSave()}>
+          Discard pending save
+        </Button>
+      )}
       {!account && (
         <Button disabled={busy} onClick={() => setRefresh((n) => n + 1)}>
           Check connection
@@ -510,6 +700,21 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
               : 'Confirm the room and capture times before saving. Newer revisions can replace observations but cannot change the room or capture time.'}
           </p>
           <RoomGuide key={review.generation} comparison={compareEvidence(...review.pair.visits)} preview />
+          {canAsk && compact && !review.ticket && (
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                disabled={busy || pendingSave}
+                checked={!!review.resume}
+                onChange={(e) => setReview({ ...review, resume: e.target.checked })}
+              />
+              <span>
+                Resume after reopening Room visits. Encrypt the pending pair on this browser. Retry for up to
+                24 hours. Expired copies are cleared when Room visits next opens. Use a trusted device and
+                stay signed in.
+              </span>
+            </label>
+          )}
           <Button disabled={busy} onClick={() => save(review)}>
             Save both visits
           </Button>
@@ -518,8 +723,35 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
             variant="outline"
             onClick={() => {
               setPendingSave(false);
-              review.receipt?.close();
-              setReview(null);
+              const discard = () => {
+                review.receipt?.close();
+                setMessage('');
+                setReview(null);
+              };
+
+              const ticket = review.ticket;
+              if (!ticket) {
+                discard();
+
+                return;
+              }
+
+              void run(async (signal) => {
+                const cleared = await pendingVisitSlot(server, account, bearer).clear(ticket);
+                if (signal.aborted) {
+                  return;
+                }
+
+                if (!cleared) {
+                  setMessage(
+                    'The pending save could not be cleared. It may retry when you reopen Room visits.',
+                  );
+
+                  return;
+                }
+
+                discard();
+              });
             }}
           >
             Discard
