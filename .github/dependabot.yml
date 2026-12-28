@@ -380,8 +380,10 @@ updates:
     ignore:
       # A new PostgreSQL major cannot open an existing data folder and needs its own
       # extension packages, so it takes a migration. Keep minor updates enabled.
+      # A version range, not `update-types`: Dependabot proposed 19.0 again (#4053) while
+      # an `update-types` rule for majors was in place.
       - dependency-name: "postgres"
-        update-types: ["version-update:semver-major"]
+        versions: [">=19"]
     groups:
       minor-patch:
         update-types:

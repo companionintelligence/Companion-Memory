@@ -13,13 +13,17 @@ import { parse } from 'yaml';
  * Moving the packages as well would not be enough. The new image refuses to start on a data folder that an
  * older major wrote, and that folder holds everything an installed copy remembers. A new major needs a
  * migration for installed copies first.
+ *
+ * Dependabot proposed 19.0 a second time (#4053) while the rule against it named an update type. The rule
+ * names the versions now, which Dependabot applies in every kind of run.
  */
 const ROOT = join(__dirname, '..');
 const IMAGE_DIR = 'infrastructure/database';
 
+const dockerfile = readFileSync(join(ROOT, IMAGE_DIR, 'Dockerfile'), 'utf8');
+const major = /^FROM postgres:(\d+)\./m.exec(dockerfile)?.[1];
+
 test('the extensions in the database image are built for its PostgreSQL major', () => {
-  const dockerfile = readFileSync(join(ROOT, IMAGE_DIR, 'Dockerfile'), 'utf8');
-  const major = /^FROM postgres:(\d+)\./m.exec(dockerfile)?.[1];
   const packages = [...dockerfile.matchAll(/^\s*((?:timescaledb-2-)?postgresql-(\d+)\S*)/gm)];
 
   assert.ok(major, 'no pinned postgres base image found');
@@ -35,7 +39,7 @@ test('Dependabot does not propose a new PostgreSQL major for the database image'
     updates: Array<{
       'package-ecosystem': string;
       directory?: string;
-      ignore?: Array<{ 'dependency-name': string; 'update-types'?: string[] }>;
+      ignore?: Array<{ 'dependency-name': string; versions?: string[] }>;
     }>;
   };
   const entry = updates.find(
@@ -43,5 +47,5 @@ test('Dependabot does not propose a new PostgreSQL major for the database image'
   );
   const rule = entry?.ignore?.find((ignored) => ignored['dependency-name'] === 'postgres');
 
-  assert.deepEqual(rule?.['update-types'], ['version-update:semver-major']);
+  assert.deepEqual(rule?.versions, [`>=${Number(major) + 1}`]);
 });
