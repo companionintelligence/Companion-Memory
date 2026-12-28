@@ -14,8 +14,8 @@ import { parse } from 'yaml';
  * older major wrote, and that folder holds everything an installed copy remembers. A new major needs a
  * migration for installed copies first.
  *
- * Dependabot proposed 19.0 a second time (#4053) while the rule against it named an update type. The rule
- * names the versions now, which Dependabot applies in every kind of run.
+ * Dependabot proposed 19.0 a second time (#4053) although a rule against it was on main. The file held the
+ * same TypeScript rule twice, and Dependabot rejects the whole file for that, so no new rule in it counted.
  */
 const ROOT = join(__dirname, '..');
 const IMAGE_DIR = 'infrastructure/database';
@@ -34,14 +34,27 @@ test('the extensions in the database image are built for its PostgreSQL major', 
   }
 });
 
+const { updates } = parse(readFileSync(join(ROOT, '.github/dependabot.yml'), 'utf8')) as {
+  updates: Array<{
+    'package-ecosystem': string;
+    directory?: string;
+    ignore?: Array<{ 'dependency-name': string; versions?: string[] }>;
+  }>;
+};
+
+test('no Dependabot entry holds the same ignore rule twice, which makes Dependabot reject the file', () => {
+  for (const { 'package-ecosystem': ecosystem, directory, ignore = [] } of updates) {
+    const rules = ignore.map((rule) => `${rule['dependency-name']} ${JSON.stringify(rule.versions ?? [])}`);
+
+    assert.deepEqual(
+      rules.filter((rule, index) => rules.indexOf(rule) !== index),
+      [],
+      `${ecosystem} ${directory}`,
+    );
+  }
+});
+
 test('Dependabot does not propose a new PostgreSQL major for the database image', () => {
-  const { updates } = parse(readFileSync(join(ROOT, '.github/dependabot.yml'), 'utf8')) as {
-    updates: Array<{
-      'package-ecosystem': string;
-      directory?: string;
-      ignore?: Array<{ 'dependency-name': string; versions?: string[] }>;
-    }>;
-  };
   const entry = updates.find(
     (update) => update['package-ecosystem'] === 'docker' && update.directory === `/${IMAGE_DIR}`,
   );
