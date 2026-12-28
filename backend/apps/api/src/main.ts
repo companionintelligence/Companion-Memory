@@ -6,6 +6,7 @@ import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 
 import { App } from '@ci/application';
+import { configureLanternQuayCors } from '@ci/common/http/lanternQuay';
 import { NATIVE_APP_ORIGINS } from '@ci/common/http/nativeAppOrigins';
 import { LoggerService } from '@ci/common/logging';
 import { verifyDatabaseSchema } from '@ci/common/persistence';
@@ -44,7 +45,7 @@ async function bootstrapWeb(): Promise<void> {
   // installed app's webview has an origin of its own, so it must be explicitly
   // allowed. Operators can extend this with CORS_ALLOWED_ORIGINS
   // (comma-separated) for additional cross-origin clients.
-  app.enableCors({
+  configureLanternQuayCors(app, {
     origin: [...NATIVE_APP_ORIGINS, ...config.cors.allowedOrigins],
     credentials: true,
     allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key', 'X-Spatial-Account'],

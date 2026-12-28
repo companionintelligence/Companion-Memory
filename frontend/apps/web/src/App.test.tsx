@@ -43,6 +43,7 @@ vi.mock('@/hooks/useAuth', () => ({
     {
       expired: !h.signedIn,
       authToken: h.signedIn ? 'test-token' : null,
+      subject: h.signedIn ? '1' : null,
       authenticated: h.signedIn,
       loading: false,
       initializing: false,
@@ -222,7 +223,7 @@ describe('App routing', () => {
   });
 
   // Signed out, only the global flags are known, so the gated routes are not in the table.
-  it.each(['/self', '/memory/chat', '/jobs'])(
+  it.each(['/self', '/memory/chat', '/jobs', '/lantern-quay'])(
     'sends a signed-out visitor at %s to Log In, keeping the path, instead of 404',
     async (path) => {
       h.signedIn = false;
@@ -236,10 +237,21 @@ describe('App routing', () => {
     },
   );
 
+  it('keeps a signed-in visitor on Lantern Quay with only the global flags', async () => {
+    h.features = { loading: false, enabled: false };
+    renderAt('/lantern-quay');
+
+    expect(await screen.findByRole('link', { name: 'Open Lantern Quay' })).toHaveAttribute(
+      'href',
+      'https://homes.ci.computer/tour?harbour=village',
+    );
+    expect(window.location.pathname).toBe('/lantern-quay');
+  });
+
   // A reload while Memory cannot answer leaves no token and no per-user flags, so the
   // gated route is missing. Nobody signed out. Say Memory cannot be reached, as every
   // other signed-in page does, and keep the address.
-  it.each(['/self', '/memory/chat', '/jobs'])(
+  it.each(['/self', '/memory/chat', '/jobs', '/lantern-quay'])(
     'says Memory cannot be reached at %s during an outage instead of sending the person to Log In',
     async (path) => {
       h.signedIn = false;

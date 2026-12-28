@@ -73,6 +73,7 @@ const ItemPage = lazy(() => import('@/pages/ItemPage'));
 const UncloudPage = lazy(() => import('@/pages/ScanPage/UncloudPage'));
 const ScanPage = lazy(() => import('@/pages/ScanPage'));
 const SourcesPage = lazy(() => import('@/pages/SourcesPage'));
+const LanternQuayPage = lazy(() => import('@/pages/LanternQuayPage'));
 const JobsPage = lazy(() => import('@/pages/JobsPage'));
 const ApprovalsPage = lazy(() => import('@/pages/ApprovalsPage'));
 const ActivityPage = lazy(() => import('@/pages/ActivityPage'));
@@ -323,6 +324,14 @@ function AppRoutes() {
         <Route path="/device-connect" element={<DeviceConnectPage />} />
 
         <Route element={<CenteredLayout />}>
+          <Route
+            path="/lantern-quay"
+            element={
+              <ProtectedRoute>
+                <LanternQuayPage />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/device-connect/advanced" element={<ServerSettingsPage />} />
           <Route path="/server" element={<Navigate to="/device-connect/advanced" replace />} />
 
