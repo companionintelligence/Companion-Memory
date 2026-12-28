@@ -23,7 +23,7 @@ import {
   type Choice,
   type VisitHeading,
 } from './visitImport';
-import { pendingVisitSlot } from './visitPending';
+import { pendingVisitSlot, visitSessionIdentity } from './visitPending';
 import { scheduleVisits, visitWindow } from './visitSync';
 
 const describe = (visit: Choice) => [visit.placeName, visit.roomName, visitDate(visit)].join(' · ');
@@ -144,6 +144,29 @@ type Review = {
   generation: number;
 };
 export function VisitInbox({ server, bearer }: { server: string; bearer: string }) {
+  const identity = visitSessionIdentity(bearer);
+
+  return (
+    <SessionVisits
+      key={JSON.stringify([server, identity])}
+      server={server}
+      bearer={bearer}
+      subject={identity?.sub}
+    />
+  );
+}
+
+function SessionVisits({
+  server,
+  bearer,
+  subject,
+}: {
+  server: string;
+  bearer: string;
+  subject: string | undefined;
+}) {
+  const verified = useRef(bearer);
+  const legacy = subject ? null : bearer;
   const [account, setAccount] = useState('');
   const [message, setMessage] = useState('Checking this account…');
   const [review, setReview] = useState<Review | null>(null);
@@ -179,13 +202,19 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     setCursor(null);
   }
 
-  function request(path: string, accountId: string, signal: AbortSignal, init?: RequestInit) {
+  function request(
+    path: string,
+    accountId: string,
+    signal: AbortSignal,
+    init?: RequestInit,
+    token = verified.current,
+  ) {
     if (server !== getApiBaseUrl() || signal.aborted) {
       throw new Error('Server changed');
     }
 
     const generation = active.current;
-    const headers: Record<string, string> = { Authorization: 'Bearer ' + bearer };
+    const headers: Record<string, string> = { Authorization: 'Bearer ' + token };
     if (accountId) {
       headers['X-Spatial-Account'] = accountId;
     }
@@ -227,6 +256,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
     const controller = new AbortController();
     const { signal } = controller;
     active.current = controller;
+    verified.current = bearer;
     resetInbox();
     setMessage('Checking this account…');
     let recovery = '';
@@ -237,6 +267,12 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
         canAsk: allowQuestions = false,
       } = session.parse(await request('session', '', signal));
       if (signal.aborted) {
+        return;
+      }
+
+      if (subject && accountId !== subject) {
+        setMessage('This session belongs to a different account. Check the connection to reload visits.');
+
         return;
       }
 
@@ -400,7 +436,43 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       controller.abort();
       syncing.current?.abort();
     };
-  }, [server, bearer, refresh]);
+  }, [server, legacy, refresh]);
+
+  // Access JWTs rotate more often than a review expires. A different session
+  // remounts the inbox above. A rotation must retain exactly the same authority
+  // before even an already-open viewer can start using the new token.
+  useEffect(() => {
+    const parent = active.current;
+    if (!account || !subject || verified.current === bearer || !parent || parent.signal.aborted) {
+      return;
+    }
+
+    const check = new AbortController();
+    const signal = AbortSignal.any([check.signal, parent.signal, AbortSignal.timeout(12000)]);
+    const refreshSession = async () => {
+      const next = session.parse(await request('session', '', signal, undefined, bearer));
+      if (
+        signal.aborted ||
+        next.accountId !== account ||
+        !!next.canAsk !== canAsk ||
+        !!next.canSummarize !== compact
+      ) {
+        throw new Error('Visit access changed');
+      }
+
+      verified.current = bearer;
+    };
+
+    void refreshSession().catch(() => {
+      if (!check.signal.aborted && !parent.signal.aborted && parent === active.current) {
+        parent.abort();
+        resetInbox();
+        setMessage('Unable to verify this session. Check your connection before continuing.');
+      }
+    });
+
+    return () => check.abort();
+  }, [account, subject, server, bearer, canAsk, compact, refresh]);
 
   useEffect(() => {
     if (retryStart) {
