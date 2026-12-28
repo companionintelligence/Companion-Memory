@@ -44,7 +44,10 @@ export function describeGap(item: AlignedPoint) {
 export function gapSummary(analysis: Alignment) {
   const points = analysis.points.filter((p) => p.distanceM !== null);
   const movers = points.filter((p) => p.status === 'moved' || p.status === 'estimated');
-  const largest = points.slice().sort((l, r) => r.distanceM! - l.distanceM!)[0];
+  const largest = points
+    .slice()
+    .sort((l, r) => r.distanceM! - l.distanceM!)
+    .slice(0, 3);
   if (movers.length) {
     return (
       movers
@@ -56,13 +59,12 @@ export function gapSummary(analysis: Alignment) {
 
   return (
     'I can’t confirm any movement between these two records.' +
-    (largest
-      ? ' Largest recorded gap · ' +
-        largest.label +
-        ' · ' +
-        formatGap(largest.distanceM!) +
+    (largest.length
+      ? ' Recorded gaps · ' +
+        largest.map((p) => p.label + ' ' + formatGap(p.distanceM!)).join(', ') +
         '.' +
-        (largest.uncertaintyM === null ? ' Measurement accuracy is unknown.' : '')
+        (largest.some((p) => p.uncertaintyM === null) ? ' Measurement accuracy is unknown.' : '') +
+        (analysis.mode === 'automatic' ? ' Alignment is estimated.' : '')
       : '')
   );
 }

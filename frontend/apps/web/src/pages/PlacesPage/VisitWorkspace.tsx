@@ -234,7 +234,7 @@ export function VisitWorkspace({ comparison, load }: Props) {
               </select>
             </label>
             <div className="grid grid-cols-2 gap-2">
-              {([a, b] as const).map((v, i) => (
+              {([a, projected] as const).map((v, i) => (
                 <Button
                   type="button"
                   variant={current === v ? 'default' : 'outline'}
