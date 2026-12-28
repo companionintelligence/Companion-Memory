@@ -7,9 +7,10 @@ import { RoomQuestion } from '../ThingsPage/RoomQuestion';
 import { comparableRooms, verifyComparison, viewerLinks, type Comparison } from './comparisonEvidence';
 import { RoomGuide } from './RoomGuide';
 import { isUploadTime, uploadNotice, visitDate, visitFile, type Choice, type Visit } from './visitImport';
+import { VisitWorkspace } from './VisitWorkspace';
 
 const selectStyle =
-  'border-input bg-background min-h-11 w-full min-w-0 rounded-md border px-2 text-base sm:text-sm';
+  'border-input bg-background truncate min-h-11 w-full min-w-0 rounded-md border px-2 text-base sm:text-sm';
 const observationCount = (v: Visit) =>
   v.objects.length + (v.objects.length === 1 ? ' observation' : ' observations');
 const groups = [
@@ -20,7 +21,7 @@ const groups = [
   ['only_after', 'Seen only in the later visit', 'Seen only in record B'],
 ] as const;
 
-function Results({ comparison }: { comparison: Comparison }) {
+function Results({ comparison, scoped }: { comparison: Comparison; scoped: boolean }) {
   const { before, after, changes } = comparison;
   const uploads = isUploadTime(before) || isUploadTime(after);
   const moved = changes.filter((change) => change.status === 'moved').length;
@@ -72,18 +73,23 @@ function Results({ comparison }: { comparison: Comparison }) {
         the combined error. A missed sighting does not prove removal.
       </p>
       <RoomGuide comparison={comparison} />
-      <div className="flex flex-wrap gap-2">
-        {viewerLinks(comparison).map(({ app, href }) => (
-          <Button asChild variant="outline" key={app}>
-            <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-              Open in {app}
-            </a>
-          </Button>
-        ))}
-      </div>
-      <p className="text-muted-foreground">
-        Each app receives two visit IDs. Sign in to the same Memory there to see the records.
-      </p>
+      {!scoped && (
+        <>
+          {' '}
+          <div className="flex flex-wrap gap-2">
+            {viewerLinks(comparison).map(({ app, href }) => (
+              <Button asChild variant="outline" key={app}>
+                <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+                  Open in {app}
+                </a>
+              </Button>
+            ))}
+          </div>
+          <p className="text-muted-foreground">
+            Each app receives two visit IDs. Sign in to the same Memory there to see the records.
+          </p>
+        </>
+      )}
     </div>
   );
 }
@@ -130,6 +136,21 @@ export function VisitComparison({ visits, load, canAsk = false }: Props) {
   const [error, setError] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
+  // New pages and unrelated arrivals leave an active review intact. A missing
+  // or revised endpoint ends it, even if that endpoint later reappears.
+  useEffect(() => {
+    if (
+      result &&
+      ![result.before, result.after].every((v) =>
+        visits.some((item) => item.visitId === v.visitId && item.revision === v.revision),
+      )
+    ) {
+      pending.current?.abort();
+      setBusy(null);
+      setResult(null);
+      setError(true);
+    }
+  }, [visits, result]);
   const room = rooms.find((item) => item.key === roomKey) ?? rooms[0];
   if (!room) {
     return (
@@ -198,7 +219,7 @@ export function VisitComparison({ visits, load, canAsk = false }: Props) {
   return (
     <section aria-label="Compare room visits" className="flex min-w-0 flex-col gap-3 rounded-lg border p-3">
       <h3 className="font-semibold">Compare room visits</h3>
-      <label className="flex min-w-0 flex-col gap-1 text-sm">
+      <label className="flex min-w-0 flex-col gap-1 overflow-hidden text-sm">
         Room
         <select
           value={room.key}
@@ -219,7 +240,7 @@ export function VisitComparison({ visits, load, canAsk = false }: Props) {
         </select>
       </label>
       <div className="grid min-w-0 gap-2 sm:grid-cols-2">
-        <label className="flex min-w-0 flex-col gap-1 text-sm">
+        <label className="flex min-w-0 flex-col gap-1 overflow-hidden text-sm">
           {uploads ? 'Record A' : 'Earlier visit'}
           <select
             className={selectStyle}
@@ -232,7 +253,7 @@ export function VisitComparison({ visits, load, canAsk = false }: Props) {
             {room.earlier.map(option)}
           </select>
         </label>
-        <label className="flex min-w-0 flex-col gap-1 text-sm">
+        <label className="flex min-w-0 flex-col gap-1 overflow-hidden text-sm">
           {uploads ? 'Record B' : 'Later visit'}
           <select
             className={selectStyle}
@@ -275,7 +296,8 @@ export function VisitComparison({ visits, load, canAsk = false }: Props) {
                 }
               />
             )}
-            <Results comparison={result} />
+            {canAsk && <VisitWorkspace comparison={result} load={load} />}
+            <Results comparison={result} scoped={canAsk} />
             <div className="flex flex-col items-start gap-2 rounded-md border p-3 text-sm">
               <p>
                 Anyone with the file can read both visits, including names, dates, object positions and any

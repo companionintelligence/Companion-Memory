@@ -23,6 +23,7 @@ import {
   type Choice,
   type VisitHeading,
 } from './visitImport';
+import { scheduleVisits, visitWindow } from './visitSync';
 
 const describe = (visit: Choice) => [visit.placeName, visit.roomName, visitDate(visit)].join(' · ');
 const failure =
@@ -138,8 +139,14 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
   const operation = useRef(false);
   const reviewGeneration = useRef(0);
   const [refresh, setRefresh] = useState(0);
+  const [pendingSave, setPendingSave] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const syncing = useRef<AbortController | null>(null);
 
   function resetInbox() {
+    syncing.current?.abort();
+    setPendingSave(false);
+    setPaused(false);
     operation.current = false;
     setBusy(false);
     setAccount('');
@@ -274,8 +281,59 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       }
     });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      syncing.current?.abort();
+    };
   }, [server, bearer, refresh]);
+
+  useEffect(() => {
+    const parent = active.current?.signal;
+    if (!account || !compact || review || removing || busy || !parent || parent.aborted) {
+      return;
+    }
+
+    const stop = scheduleVisits(async () => {
+      if (operation.current || parent.aborted) {
+        return;
+      }
+
+      const task = new AbortController();
+      syncing.current = task;
+      const signal = AbortSignal.any([parent, task.signal, AbortSignal.timeout(15000)]);
+      try {
+        const page = await visitWindow((path) => request(path, account, signal), visits.length);
+        if (signal.aborted || operation.current) {
+          return;
+        }
+
+        // Only install complete snapshots. Counts alone cannot detect
+        // replacement, a late correction, or withdrawal plus a new arrival.
+        setVisits((old) => (JSON.stringify(old) === JSON.stringify(page.visits) ? old : page.visits));
+        setCursor(page.nextCursor);
+        setPaused(false);
+      } catch {
+        if (!parent.aborted && !task.signal.aborted) {
+          setPaused(true);
+        }
+      }
+    }, 20000);
+
+    return () => {
+      stop();
+      syncing.current?.abort();
+    };
+  }, [account, server, bearer, compact, review, removing, busy, visits.length, refresh]);
+
+  useEffect(() => {
+    if (!pendingSave || busy || !account || !review) {
+      return;
+    }
+
+    return scheduleVisits(async () => {
+      save(review);
+    }, 15000);
+  }, [pendingSave, busy, account, server, bearer, review]);
 
   async function run(task: (signal: AbortSignal) => Promise<void>, conflict?: string) {
     const signal = active.current?.signal;
@@ -283,6 +341,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       return;
     }
 
+    syncing.current?.abort();
     operation.current = true;
     setBusy(true);
     setMessage('');
@@ -307,10 +366,36 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
 
   function save(reviewed: Review) {
     void run(async (signal) => {
-      const response = await request('pair', account, signal, {
-        method: 'POST',
-        body: JSON.stringify(reviewed.pair),
-      });
+      setPendingSave(false);
+      let response: unknown;
+      try {
+        response = await request('pair', account, AbortSignal.any([signal, AbortSignal.timeout(20000)]), {
+          method: 'POST',
+          body: JSON.stringify(reviewed.pair),
+        });
+      } catch (error) {
+        if (signal.aborted) {
+          return;
+        }
+
+        if (
+          error instanceof FetchJsonError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408 &&
+          error.status !== 429
+        ) {
+          throw error;
+        }
+
+        setPendingSave(true);
+        setMessage(
+          'Save pending. Memory will retry these same two visits while this review is open. Keep the source until confirmed.',
+        );
+
+        return;
+      }
+
       const receipt = checkReceipt(response, reviewed.pair);
       if (signal.aborted) {
         return;
@@ -358,6 +443,11 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       <p className="text-sm">
         Review the two visits from Scan before saving. Only the signed-in account can access them here.
       </p>
+      {account && compact && !review && (
+        <p className="text-xs text-muted-foreground">
+          {paused ? 'Sync paused. Reconnecting to verify saved visits…' : 'Syncs automatically while open.'}
+        </p>
+      )}
       {message && <p role="status">{message}</p>}
       {!account && (
         <Button disabled={busy} onClick={() => setRefresh((n) => n + 1)}>
@@ -427,6 +517,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
             disabled={busy}
             variant="outline"
             onClick={() => {
+              setPendingSave(false);
               review.receipt?.close();
               setReview(null);
             }}
@@ -437,7 +528,7 @@ export function VisitInbox({ server, bearer }: { server: string; bearer: string 
       )}
       {account && !review && !removing && (
         <>
-          {visits.length > 0 && (
+          {!paused && visits.length > 0 && (
             <VisitComparison
               key={JSON.stringify([account, refresh])}
               visits={visits}

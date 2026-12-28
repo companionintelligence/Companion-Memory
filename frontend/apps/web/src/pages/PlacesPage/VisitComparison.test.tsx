@@ -620,3 +620,83 @@ describe('Visit comparison review', () => {
     }
   });
 });
+
+describe('foreground synchronization', () => {
+  const auth = {
+    version: 1,
+    accountId: 'owner',
+    canRead: true,
+    canWrite: true,
+    canAsk: true,
+    canSummarize: true,
+  };
+  const visits = [after, before].map(toHeading);
+  const list = { visits, nextCursor: null };
+  it('refreshes arrivals and withdrawals without disturbing a still valid selection', async () => {
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce(auth)
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(pair);
+    render(<VisitInbox server="" bearer="one" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open visit workspace' }));
+    fireEvent.change(screen.getByLabelText('Landmark'), { target: { value: id(8) } });
+    request.mockResolvedValueOnce({ visits: [toHeading(latest), ...visits], nextCursor: null });
+    fireEvent(window, new Event('online'));
+    await screen.findByText('Saved visits (3)');
+    expect(screen.getByLabelText('Landmark')).toHaveValue(id(8));
+    request.mockResolvedValueOnce({ visits: [toHeading(latest), toHeading(after)], nextCursor: null });
+    fireEvent(window, new Event('focus'));
+    await screen.findByText('Saved visits (2)');
+    expect(screen.queryByLabelText('Landmark')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Visit permissions' })).toBeNull();
+  });
+  it('replays an acknowledged-by-user pair after a lost reply with the original account pin', async () => {
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce(auth)
+      .mockResolvedValueOnce({ visits: [], nextCursor: null })
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce({ visits: uploaded.map(({ visitId, revision }) => ({ visitId, revision })) });
+    render(<VisitInbox server="" bearer="one" />);
+    fireEvent.change(await screen.findByLabelText('Open a private visit file'), {
+      target: { files: [uploadedFile] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Save both visits' }));
+    await screen.findByText(/Save pending/);
+    fireEvent(window, new Event('online'));
+    await screen.findByText(/Both visits saved/);
+    const writes = request.mock.calls.filter((c) => String(c[0]).endsWith('/pair'));
+    expect(writes).toHaveLength(2);
+    expect(writes[0]![1]?.body).toEqual(writes[1]![1]?.body);
+    expect(writes[1]![1]?.headers).toMatchObject({
+      'X-Spatial-Account': 'owner',
+      Authorization: 'Bearer one',
+    });
+  });
+  it('never replays a pending pair in a second login', async () => {
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce(auth)
+      .mockResolvedValueOnce({ visits: [], nextCursor: null })
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce({ ...auth, accountId: 'different' })
+      .mockResolvedValue({ visits: [], nextCursor: null });
+    const app = render(<VisitInbox server="" bearer="one" />);
+    fireEvent.change(await screen.findByLabelText('Open a private visit file'), {
+      target: { files: [uploadedFile] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Save both visits' }));
+    await screen.findByText(/Save pending/);
+    app.rerender(<VisitInbox server="" bearer="two" />);
+    await screen.findByText('Saved visits (0)');
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(6));
+    expect(request.mock.calls.filter((c) => String(c[0]).endsWith('/pair'))).toHaveLength(1);
+    expect(screen.queryByText(/Studio/)).toBeNull();
+  });
+});
