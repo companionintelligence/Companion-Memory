@@ -493,8 +493,9 @@ Of the workflow files in `.github/workflows/`, sixteen are
 those, an absent check means nobody dispatched it — not that anything passed.
 `spec-check.yml` also runs on every pull request and on pushes to `main`,
 `critical-capture.yml` on every pull request and nightly, and
-`ios-podfile-lock.yml` on Dependabot's iOS pull requests, all free because the
-repository is public ([docs/CI.md](docs/CI.md)).
+`ios-podfile-lock.yml` and `phone-yarn-locks.yml` on Dependabot's pull requests
+that leave a phone app's lock file behind, all free because the repository is
+public ([docs/CI.md](docs/CI.md)).
 
 Until 2026-09-17, four of them had automatic triggers instead:
 
