@@ -104,6 +104,29 @@ function algorithm(slot: string, { iv, createdAt, ticket }: Omit<Sealed, 'key' |
   };
 }
 
+// Decode for cache partitioning only. The server still verifies every session.
+export function visitSessionIdentity(bearer: string) {
+  if (!/^[\w-]+\.[\w-]+\.[\w-]{43,}$/.test(bearer)) {
+    return null;
+  }
+
+  try {
+    const { sub, sid } = jwtDecode<{ sub?: string; sid?: string }>(bearer);
+    if (
+      typeof sub !== 'string' ||
+      !sub ||
+      typeof sid !== 'string' ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[47][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(sid)
+    ) {
+      return null;
+    }
+
+    return { sub, sid };
+  } catch {
+    return null;
+  }
+}
+
 // Call only after /session authenticated this bearer and returned the account.
 // Decoding a JWT never grants access. Its stable session ID scopes the cache
 // across access-token rotation, while a new login gets a different slot.
@@ -112,19 +135,12 @@ function algorithm(slot: string, { iv, createdAt, ticket }: Omit<Sealed, 'key' |
 export function pendingVisitSlot(server: string, account: string, bearer: string) {
   async function scoped<T>(action: (slot: string) => Promise<T>): Promise<T | null> {
     try {
-      if (!account || !/^[\w-]+\.[\w-]+\.[\w-]{43,}$/.test(bearer)) {
+      const identity = visitSessionIdentity(bearer);
+      if (!identity || identity.sub !== account) {
         return null;
       }
 
-      const { sub, sid } = jwtDecode<{ sub?: string; sid?: string }>(bearer);
-      if (
-        sub !== account ||
-        typeof sid !== 'string' ||
-        !/^[a-f0-9]{8}-[a-f0-9]{4}-[47][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(sid)
-      ) {
-        return null;
-      }
-
+      const { sid } = identity;
       const origin = window.location.origin;
       const context = JSON.stringify([domain, origin, server || origin, account, sid]);
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(context));

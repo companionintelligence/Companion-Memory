@@ -755,6 +755,60 @@ describe('foreground synchronization', () => {
       stub.mockRestore();
     }
   });
+  const sessionToken = (n: number, login = 1) =>
+    'eyJhbGciOiJIUzI1NiJ9.' +
+    btoa(
+      JSON.stringify({ sub: 'owner', sid: '01921234-1111-7345-8c09-97f13456abc' + login, rev: n }),
+    ).replace(/=+$/, '') +
+    '.' +
+    'sig'.repeat(16);
+
+  it('keeps selected evidence over verified token rotation, pins the fresh token and clears on a new session', async () => {
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce(auth)
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(pair)
+      .mockResolvedValueOnce(auth)
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(auth)
+      .mockResolvedValueOnce(list);
+    const app = render(<VisitInbox server="" bearer={sessionToken(1)} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open visit workspace' }));
+    fireEvent.change(screen.getByLabelText('Landmark'), { target: { value: id(8) } });
+    await act(async () => app.rerender(<VisitInbox server="" bearer={sessionToken(2)} />));
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(String(request.mock.lastCall?.[0])).toContain('/session');
+    expect(request.mock.lastCall?.[1]?.headers).toMatchObject({ Authorization: 'Bearer ' + sessionToken(2) });
+    expect(screen.getByLabelText('Landmark')).toHaveValue(id(8));
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(5));
+    expect(request.mock.lastCall?.[1]?.headers).toMatchObject({
+      'X-Spatial-Account': 'owner',
+      Authorization: 'Bearer ' + sessionToken(2),
+    });
+    app.rerender(<VisitInbox server="" bearer={sessionToken(3, 2)} />);
+    expect(screen.queryByLabelText('Landmark')).toBeNull();
+    await screen.findByText('Saved visits (2)');
+    expect(screen.queryByRole('region', { name: 'Visit permissions' })).toBeNull();
+  });
+  it('ends the review when the refreshed session has lost owner access', async () => {
+    vi.mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce(auth)
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(pair)
+      .mockResolvedValueOnce({ ...auth, canAsk: false });
+    const app = render(<VisitInbox server="" bearer={sessionToken(1)} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open visit workspace' }));
+    app.rerender(<VisitInbox server="" bearer={sessionToken(2)} />);
+    await screen.findByText(/Unable to verify this session/);
+    expect(screen.queryByLabelText('Landmark')).toBeNull();
+    expect(screen.queryByText(/Studio/)).toBeNull();
+  });
   it('never replays a pending pair in a second login', async () => {
     const request = vi
       .mocked(fetchJson)
