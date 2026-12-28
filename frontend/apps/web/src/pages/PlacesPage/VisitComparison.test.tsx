@@ -8,6 +8,7 @@ import SpatialVisits, { FileOnly, VisitInbox } from './SpatialVisits';
 import { VisitComparison } from './VisitComparison';
 import { headings, isUploadTime, visitFile, toHeading, type Visit } from './visitImport';
 import * as pending from './visitPending';
+import { VisitWorkspace } from './VisitWorkspace';
 
 const device = vi.hoisted(() => ({
   owner: 'a' as string | null,
@@ -831,4 +832,42 @@ describe('foreground synchronization', () => {
     expect(request.mock.calls.filter((c) => String(c[0]).endsWith('/pair'))).toHaveLength(1);
     expect(screen.queryByText(/Studio/)).toBeNull();
   });
+});
+
+it('keeps the correct visit pressed and selected gap visible after automatically fitting B', () => {
+  const coords: [number, number, number][] = [
+    [0, 0, 0],
+    [2, 0, 0],
+    [0, 0, 3],
+    [0, 2, 0],
+    [1, 1, 1],
+    [2, 2, 3],
+  ];
+  const a: Visit = {
+    ...before,
+    aligned: false,
+    frameId: null,
+    objects: coords.map((positionM, i) => ({ ...object(20 + i, 'Fixture ' + i, 0), positionM })),
+  };
+  const b: Visit = {
+    ...after,
+    aligned: false,
+    frameId: null,
+    objects: coords.map(([x, y, z], i) => ({
+      ...object(20 + i, 'Fixture ' + i, 0),
+      positionM: [3 - z, 8 + x + (i === 4 ? 0.54 : 0), 7 - y],
+    })),
+  };
+  const comparison = compareEvidence(a, b);
+  const original = JSON.stringify(comparison);
+  render(<VisitWorkspace comparison={comparison} load={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open visit workspace' }));
+  fireEvent.click(screen.getByRole('button', { name: /54 cm/ }));
+  expect(screen.getByLabelText('Landmark')).toHaveValue(id(24));
+  const other = screen.getByRole('button', { name: /^Visit B/ });
+  fireEvent.click(other);
+  expect(other).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: /^Visit A/ })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByText(/Fixture 4 · X . Y . Z 1.54 m/)).toBeVisible();
+  expect(JSON.stringify(comparison)).toBe(original);
 });
