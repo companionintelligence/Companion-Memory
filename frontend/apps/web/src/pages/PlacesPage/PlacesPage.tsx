@@ -837,7 +837,9 @@ export function PlacesPage() {
 const SpatialVisits = lazy(() => import('./SpatialVisits'));
 
 function RemotePlacesPage() {
-  const [showVisits, setShowVisits] = useState(() => window.location.hash.startsWith('#receive-visits?'));
+  const [showVisits, setShowVisits] = useState(
+    () => window.location.hash.startsWith('#receive-visits?') || window.location.hash === '#room-visits',
+  );
   usePageTitle('Places - Companion Memory');
 
   const { isMobile } = useDeviceLayout();
