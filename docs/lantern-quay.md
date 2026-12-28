@@ -7,7 +7,7 @@ The browser opens `/lantern-quay` for sign-in and explicit approval. The consent
 | Request | Authority | Result |
 | --- | --- | --- |
 | POST `/api/lantern-quay/approve` | Memory bearer and matching live session cookie, with the displayed account in `X-Spatial-Account` | A random per-tab grant, limited to the issuing session and at most eight hours |
-| POST `/api/lantern-quay/sync` | Homes origin and `Authorization: Quay <grant>`, without cookies | Load, save, erase or disconnect for the issuing account |
+| POST `/api/authenticate/lantern-quay/sync` | Homes origin and `Authorization: Quay <grant>`, without cookies | Load, save, erase or disconnect for the issuing account |
 | POST `/api/lantern-quay/revoke` | Game grant | Revoke an interrupted handoff |
 
 The server derives ownership from the issuing session. Only the grant digest is stored in the database. A game save is private application state and is separate from searchable personal memories. The Homes tab can keep the temporary grant in session storage. Account saves include recent conversations, notes, relationship levels, choices and a bookmark. They exclude general Memory records, AI consent and device settings.
