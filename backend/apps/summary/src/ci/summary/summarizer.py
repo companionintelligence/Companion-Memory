@@ -23,11 +23,20 @@ import structlog
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, NativeOutput, PromptedOutput, ToolOutput
 from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from .config import resolve_llm_model, resolve_output_mode, settings
 
 logger = structlog.get_logger()
+
+# Send one system message, at the start. Qwen's chat template refuses one later in the
+# conversation, and llama.cpp then fails the request with a 500. Without this,
+# pydantic-ai adds one whenever it asks again after an answer that doesn't fit the
+# schema. A single one at the start is what every chat template accepts.
+CHAT_MODEL_PROFILE = OpenAIModelProfile(
+    openai_chat_supports_multiple_system_messages=False
+)
 
 
 def wrap_output(response_type):
@@ -342,6 +351,7 @@ class Summarizer:
                 api_key=settings.llm_api_key,
                 http_client=http_client,
             ),
+            profile=CHAT_MODEL_PROFILE,
         )
 
         self.dossier_agent = Agent(
@@ -441,9 +451,10 @@ class Summarizer:
 summarizer = Summarizer()
 
 # Exported deliberately, and pinned by tests/test_summarizer_surface.py: the
-# response models are llm_config.py's agent contract and `summarizer` is
-# dossier_builder.py's entry point. Nothing else in here has a caller.
+# response models and CHAT_MODEL_PROFILE are llm_config.py's agent contract and
+# `summarizer` is dossier_builder.py's entry point. Nothing else in here has a caller.
 __all__ = [
+    "CHAT_MODEL_PROFILE",
     "ActionItem",
     "ActionsResponse",
     "DailySummaryResponse",
