@@ -1665,7 +1665,7 @@ Communication style:
    * inside {@link buildLiveAppBlocks}' untrusted fence.
    *
    * Why this exists: the base prompt tells the model to reach for
-   * `memory.recall`, and a turn only gets two tool rounds to decide to. When it
+   * `memory.recall`, and a turn only gets a few tool rounds to decide to. When it
    * does not, the answer is ungrounded and the archive may as well not be
    * there. Running the same evidence-numbered pipeline up front makes grounding
    * the default rather than a choice the model has to make under a round limit.

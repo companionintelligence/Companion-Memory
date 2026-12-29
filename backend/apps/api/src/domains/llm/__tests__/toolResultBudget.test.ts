@@ -6,7 +6,7 @@
  * 8192-token window (`n_tokens = 8191, truncated = 1`), and the model had one
  * token of room — the whole turn resolved to the empty-turn fallback.
  */
-import { boundToolResultForPrompt, toolResultByteBudget } from '../toolResultBudget';
+import { boundToolResultForPrompt, extraRoundByteBudget, toolResultByteBudget } from '../toolResultBudget';
 
 describe('toolResultByteBudget', () => {
   it('scales with the window between its floor and ceiling', () => {
@@ -19,6 +19,20 @@ describe('toolResultByteBudget', () => {
     // Absent window: assume the small native default, not the big one.
     expect(toolResultByteBudget(null)).toBe(2_048);
     expect(toolResultByteBudget(undefined)).toBe(2_048);
+  });
+});
+
+describe('extraRoundByteBudget', () => {
+  it('hands on what two full rounds left over, up to one round', () => {
+    expect(extraRoundByteBudget(32_768, 0)).toBe(8_192);
+    expect(extraRoundByteBudget(32_768, 12_000)).toBe(4_384);
+    expect(extraRoundByteBudget(undefined, 2_500)).toBe(1_596);
+  });
+
+  it('is 0 when what is left would not hold a useful result', () => {
+    expect(extraRoundByteBudget(32_768, 15_361)).toBe(0);
+    expect(extraRoundByteBudget(8_192, 4_096)).toBe(0);
+    expect(extraRoundByteBudget(8_192, 50_000)).toBe(0);
   });
 });
 
