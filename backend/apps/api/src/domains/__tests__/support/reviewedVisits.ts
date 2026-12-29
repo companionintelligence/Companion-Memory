@@ -76,8 +76,8 @@ export async function seedReviewedVisits(db: DataSource, userId: string) {
         mesh: {
           origin: 'import',
           source: 'mesh',
-          xyz: [0, 0, 0, 1000, 0, 0, 0, 0, 1000],
-          indices: [0, 1, 2],
+          xyz: [0, 0, 0, 3000, 0, 0, 0, 0, 3000, 0, 1800, 0],
+          indices: [0, 1, 2, 0, 1, 3],
         },
         marks: null,
         position: null,

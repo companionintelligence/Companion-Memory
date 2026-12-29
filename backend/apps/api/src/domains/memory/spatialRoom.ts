@@ -47,14 +47,51 @@ function validMesh(value: unknown): value is Mesh {
   }
 
   const { origin, source, xyz, indices } = value as Record<string, unknown>;
+
+  return (
+    (origin === 'headset' || origin === 'import') &&
+    (source === 'mesh' || source === 'planes' || source === 'depth') &&
+    triples(xyz, 9, 60000, -100000, 100000) &&
+    triples(indices, 3, 90000, 0, xyz.length / 3 - 1)
+  );
+}
+
+type Point = [number, number];
+
+// Either winding is valid. Test individual measured triangles, including
+// their boundaries, so a hole in the scan cannot support a guide or marker.
+function contains(v: number[], a: number, b: number, c: number, [x, z]: Point) {
+  const px = x * 1000;
+  const pz = z * 1000;
   if (
-    (origin !== 'headset' && origin !== 'import') ||
-    (source !== 'mesh' && source !== 'planes' && source !== 'depth') ||
-    !triples(xyz, 9, 60000, -100000, 100000) ||
-    !triples(indices, 3, 90000, 0, xyz.length / 3 - 1)
+    px < Math.min(v[a], v[b], v[c]) ||
+    px > Math.max(v[a], v[b], v[c]) ||
+    pz < Math.min(v[a + 2], v[b + 2], v[c + 2]) ||
+    pz > Math.max(v[a + 2], v[b + 2], v[c + 2])
   ) {
     return false;
   }
+
+  const side = (i: number, j: number) =>
+    (v[j] - v[i]) * (pz - v[i + 2]) - (v[j + 2] - v[i + 2]) * (px - v[i]);
+  const ab = side(a, b);
+  const bc = side(b, c);
+  const ca = side(c, a);
+
+  return Math.min(ab, bc, ca) >= 0 || Math.max(ab, bc, ca) <= 0;
+}
+
+// Match Scan's minimum usable room, using summed projections as quality
+// gates only. Overlap and occlusion preclude any claim of surveyed area.
+function usableRoom({ xyz, indices }: Mesh, marks: Point[] | null, position: Point | null) {
+  const pending = marks ? [...marks] : [];
+  if (position) {
+    pending.push(position);
+  }
+
+  let floorM2 = 0;
+  let verticalM2 = 0;
+  let heightMm = 0;
 
   // A cross product of integer millimetres is exact within these limits.
   for (let i = 0; i < indices.length; i += 3) {
@@ -67,12 +104,33 @@ function validMesh(value: unknown): value is Mesh {
     const x = xyz[c] - xyz[a];
     const y = xyz[c + 1] - xyz[a + 1];
     const z = xyz[c + 2] - xyz[a + 2];
-    if (v * z === w * y && w * x === u * z && u * y === v * x) {
+    const nx = v * z - w * y;
+    const ny = w * x - u * z;
+    const nz = u * y - v * x;
+    if (nx === 0 && ny === 0 && nz === 0) {
       return false;
+    }
+
+    const projected = Math.hypot(nx, nz);
+    if (Math.abs(ny) < 0.35 * projected) {
+      verticalM2 += projected / 2e6;
+      heightMm = Math.max(heightMm, xyz[a + 1], xyz[b + 1], xyz[c + 1]);
+    }
+
+    if (
+      Math.max(Math.abs(xyz[a + 1]), Math.abs(xyz[b + 1]), Math.abs(xyz[c + 1])) <= 80 &&
+      Math.abs(ny) >= 0.96 * Math.hypot(nx, ny, nz)
+    ) {
+      floorM2 += Math.abs(ny) / 2e6;
+      for (let j = pending.length - 1; j >= 0; j--) {
+        if (contains(xyz, a, b, c, pending[j])) {
+          pending.splice(j, 1);
+        }
+      }
     }
   }
 
-  return true;
+  return pending.length === 0 && floorM2 >= 1 && verticalM2 >= 0.75 && heightMm >= 1500;
 }
 
 const metre = z.number().finite().min(-100).max(100);
@@ -95,7 +153,8 @@ const room = z
     mesh: z.custom<Mesh>(validMesh).nullable(),
   })
   .strict()
-  .refine((r) => (r.marks !== null || r.mesh !== null) && (!r.position || r.marks !== null));
+  .refine((r) => (r.marks !== null || r.mesh !== null) && (!r.position || r.marks !== null))
+  .refine((r) => !r.mesh || usableRoom(r.mesh, r.marks, r.position));
 
 const version = z.number().int().min(0).max(2147483647);
 export const roomRead = dialogueRead.extend({ record: z.enum(['a', 'b']) });

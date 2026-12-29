@@ -646,8 +646,8 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       const mesh = {
         origin: 'headset',
         source: 'planes',
-        xyz: [0, 0, 0, 1000, 0, 0, 0, 0, 1000],
-        indices: [0, 1, 2],
+        xyz: [0, 0, 0, 3000, 0, 0, 0, 0, 3000, 0, 1800, 0],
+        indices: [0, 1, 2, 0, 1, 3],
       };
       const room = {
         mesh,
@@ -714,6 +714,35 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
           .set(a)
           .send({ ...key, version: 0, room })
           .expect(404);
+      });
+
+      it('rejects incomplete geometry and unsupported placements without poisoning the saved room', async () => {
+        const key = await requestRoom();
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...key, version: 0, room })
+          .expect(200);
+        for (const changed of [
+          { mesh: { ...mesh, indices: [0, 1, 2] } },
+          { position: [2, 2] },
+          {
+            marks: [
+              [0, 0],
+              [1, 0],
+              [2, 2],
+            ],
+          },
+        ]) {
+          await http()
+            .post(saveRoom)
+            .set(a)
+            .send({ ...key, version: 1, room: { ...room, ...changed } })
+            .expect(400);
+        }
+
+        const { body } = await http().post(readRoom).set(a).send(key).expect(200);
+        expect(body).toMatchObject({ version: 1, room });
       });
 
       it('resumes a placement on another device while isolating records, dialogue and owners', async () => {

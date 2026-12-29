@@ -10,8 +10,8 @@ const read = { ...pair, grant: 'c'.repeat(64), record: 'a' };
 const mesh = {
   origin: 'headset',
   source: 'depth',
-  xyz: [0, 0, 0, 1000, 0, 0, 0, 0, 1000],
-  indices: [0, 1, 2],
+  xyz: [0, 0, 0, 3000, 0, 0, 0, 0, 3000, 0, 1800, 0],
+  indices: [0, 1, 2, 0, 1, 3],
 };
 const room = {
   mesh,
@@ -54,12 +54,12 @@ it('checks every mesh coordinate and triangle, never accepting opaque attachment
     { xyz: [...mesh.xyz, 1, 2, 0.5] },
     { xyz: Array.from({ length: 60003 }, () => 0) },
     { indices: Array.from({ length: 90003 }, () => 0) },
-    { indices: [0, 1, 3] },
+    { indices: [...mesh.indices, 0, 1, 4] },
     { indices: [0, 0, 2] },
     { indices: [0, -1, 2] },
     { indices: [0, 1, NaN] },
     { indices: [0, 1, 2, 3] },
-    { indices: [0, 1, 2, 0, 1, 1] },
+    { indices: [...mesh.indices, 0, 1, 1] },
     { indices: [] },
     { indices: sparse },
     { indices: [0, 0.5, 2] },
@@ -77,11 +77,41 @@ it('checks every mesh coordinate and triangle, never accepting opaque attachment
   }
 });
 
+it('requires a measured floor and vertical surfaces supporting every marked point', () => {
+  const accepts = (change: object) => roomSave.safeParse({ ...save, room: { ...room, ...change } }).success;
+  const boundary = { ...mesh, xyz: [0, 0, 0, 1000, 0, 0, 0, 0, 2000, 0, 1500, 0] };
+  expect(accepts({ mesh: boundary })).toBe(true);
+  expect(accepts({ mesh: { ...boundary, indices: [3, 1, 0, 2, 1, 0] } })).toBe(true);
+  expect(accepts({ mesh: { ...mesh, indices: [0, 1, 2] } })).toBe(false);
+  expect(accepts({ mesh: { ...mesh, indices: [0, 1, 3] } })).toBe(false);
+  for (const xyz of [
+    [0, 0, 0, 1000, 0, 0, 0, 0, 1999, 0, 1500, 0], // floor below one square metre
+    [0, 0, 0, 999, 0, 0, 0, 0, 2500, 0, 1500, 0], // vertical projection below 0.75 m²
+    [0, 0, 0, 3000, 0, 0, 0, 0, 3000, 0, 1499, 0], // insufficient height
+    [0, 81, 0, 3000, 81, 0, 0, 81, 3000, 0, 1800, 0], // floor too far from zero
+    [0, -80, 0, 300, 80, 0, 0, -80, 20000, 0, 6000, 0], // steep surface
+  ]) {
+    expect(accepts({ mesh: { ...mesh, xyz }, marks: null, position: null })).toBe(false);
+  }
+
+  // Both failures are inside the bounding rectangle but outside the measured triangle.
+  expect(accepts({ position: [1.5, 1.5] })).toBe(true);
+  expect(accepts({ position: [2, 2] })).toBe(false);
+  expect(
+    accepts({
+      marks: [
+        [0, 0],
+        [1, 0],
+        [2, 2],
+      ],
+    }),
+  ).toBe(false);
+});
+
 it('admits maximum meshes as compact requests under 1 MiB', () => {
   const xyz = Array.from({ length: 60000 }, () => -100000);
-  xyz[59994] = 100000;
-  xyz[59998] = 100000;
-  const indices = Array.from({ length: 90000 }, (_, i) => 19997 + (i % 3));
+  xyz.splice(59988, 12, ...mesh.xyz);
+  const indices = Array.from({ length: 90000 }, (_, i) => 19996 + mesh.indices[i % 6]);
   const data = { ...save, room: { ...room, mesh: { origin: 'import', source: 'mesh', xyz, indices } } };
   expect(Buffer.byteLength(JSON.stringify(data))).toBeLessThan(1048576);
   expect(roomSave.safeParse(data).success).toBe(true);
