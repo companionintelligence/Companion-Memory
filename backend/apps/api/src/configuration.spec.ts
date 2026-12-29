@@ -25,8 +25,15 @@ describe('resolveGeocodingPortalBaseUrl', () => {
     expect(resolveGeocodingPortalBaseUrl('', 'https://cloud.example.com')).toBe('https://cloud.example.com');
   });
 
-  it('resolves to an empty string when neither is configured', () => {
-    expect(resolveGeocodingPortalBaseUrl('', undefined)).toBe('');
+  it('uses the production Portal when neither is configured', () => {
+    expect(resolveGeocodingPortalBaseUrl('', undefined)).toBe('https://hub.ci.computer');
+    expect(resolveGeocodingPortalBaseUrl('', '')).toBe('https://hub.ci.computer');
+  });
+
+  it('is not overridden by the shipped defaults, which would send a dev Portal key to production', () => {
+    const defaults = JSON.parse(readFileSync(join(__dirname, '../config/default.json'), 'utf8'));
+
+    expect(defaults.geocoding.portalBaseUrl).toBe('');
   });
 
   it('does not fall back when ciPortal.url is undefined but portalBaseUrl is set', () => {
