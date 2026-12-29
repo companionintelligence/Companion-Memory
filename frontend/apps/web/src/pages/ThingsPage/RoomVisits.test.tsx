@@ -4,7 +4,10 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { changes, roomTimeline, type RoomReplay, type Visit } from './roomReplay';
 import { RoomVisits } from './RoomVisits';
 
-vi.hoisted(() => vi.stubEnv('VITE_ROOM_AVATAR_ORIGIN', 'https://avatar.example.test'));
+vi.hoisted(() => {
+  vi.stubEnv('VITE_ROOM_AVATAR_ORIGIN', 'https://avatar.example.test');
+  vi.stubEnv('VITE_ROOM_ATLAS_ORIGIN', 'https://atlas.example.test');
+});
 afterAll(() => {
   vi.unstubAllEnvs();
 });
@@ -170,10 +173,11 @@ describe('Private viewer connection', () => {
     const popup = vi.spyOn(window, 'open').mockReturnValue(window);
     render(<RoomVisits />);
     fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
-    const open = await screen.findByRole('button', { name: /Open in Avatar/ });
+    const open = await screen.findByRole('button', { name: /Open in Atlas/ });
+    expect(screen.queryByRole('button', { name: /Open in Avatar/ })).toBeNull();
     vi.useFakeTimers();
     fireEvent.click(open);
-    expect(popup).toHaveBeenCalledWith('https://avatar.example.test/?memoryVisit=1&roomReplay=1', '_blank');
+    expect(popup).toHaveBeenCalledWith('https://atlas.example.test/?memoryVisit=1&roomReplay=1', '_blank');
     const port = {
       postMessage: vi.fn(),
       close: vi.fn(),
@@ -188,11 +192,12 @@ describe('Private viewer connection', () => {
           ports: [port],
         }),
       );
-    ready('https://avatar.example.test', null);
+    ready('https://avatar.example.test', window);
+    ready('https://atlas.example.test', null);
     ready('https://other.example.test', window);
     expect(session.fetch).toHaveBeenCalledTimes(2);
     await act(async () => {
-      ready('https://avatar.example.test', window);
+      ready('https://atlas.example.test', window);
     });
     expect(port.postMessage).toHaveBeenCalledWith({ type: 'open', pair: replay });
     expect(screen.queryByText(/Sharing this comparison with/)).toBeNull();
@@ -212,7 +217,7 @@ describe('Private viewer connection', () => {
   it('requires acknowledgements, preserves the connection on download and rechecks consent at renewal', async () => {
     const { port, ack } = await connect();
     ack();
-    expect(screen.getByText(/Sharing this comparison with Avatar/)).toBeInTheDocument();
+    expect(screen.getByText(/Sharing this comparison with Atlas/)).toBeInTheDocument();
     vi.stubGlobal(
       'URL',
       class extends URL {

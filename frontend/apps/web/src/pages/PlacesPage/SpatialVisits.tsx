@@ -685,7 +685,7 @@ function SessionVisits({
       );
       setMessage(
         cleared
-          ? 'Both visits saved. Choose this room in Avatar, Compass or Atlas.'
+          ? 'Both visits saved. Compare them here to open the Scan editor, Compass or Atlas.'
           : 'Both visits saved. Browser cleanup failed. Memory may recheck the same save.',
       );
       reviewed.receipt?.postMessage(receipt);

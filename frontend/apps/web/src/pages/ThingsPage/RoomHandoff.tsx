@@ -7,7 +7,6 @@ import { fetchRoomAnswer } from './RoomQuestion';
 import type { RoomReplay } from './roomReplay';
 
 const destinations = [
-  ['Avatar', import.meta.env.VITE_ROOM_AVATAR_ORIGIN],
   ['Compass', import.meta.env.VITE_ROOM_COMPASS_ORIGIN],
   ['Atlas', import.meta.env.VITE_ROOM_ATLAS_ORIGIN],
 ] as const;

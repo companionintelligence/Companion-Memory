@@ -179,9 +179,10 @@ describe('private guide conversations', () => {
   }
 
   it('binds every operation to one opted-in grant and returns only the validated thread', async () => {
-    const { port, load, stop, result, launch } = await connect('oscar', 'june');
+    const { port, load, stop, result, launch } = await connect('scan', 'june');
     expect(launch.mock.calls[0]?.[0]).toBe(
-      destinations.oscar + '&voiceReview=1#spatial-review?from=' + encodeURIComponent(location.origin),
+      'https://scan.ci.computer/editor?voiceReview=1#spatial-review?from=' +
+        encodeURIComponent(location.origin),
     );
     expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({ ...pairKey, viewer: 'oscar', dialogue: true });
     expect(port.postMessage).toHaveBeenLastCalledWith({
@@ -212,12 +213,15 @@ describe('private guide conversations', () => {
   });
 
   it('never accepts dialogue from a default review, Compass or Atlas', async () => {
-    for (const viewer of ['oscar', 'compass', 'atlas'] as const) {
-      const { port, load, result, launch } = await connect(viewer, viewer === 'oscar' ? undefined : 'iris');
+    for (const viewer of ['scan', 'compass', 'atlas'] as const) {
+      const { port, load, result, launch } = await connect(viewer, viewer === 'scan' ? undefined : 'iris');
       expect(launch.mock.lastCall?.[0]).toBe(
         destinations[viewer] + '#spatial-review?from=' + encodeURIComponent(location.origin),
       );
-      expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({ ...pairKey, viewer });
+      expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({
+        ...pairKey,
+        viewer: viewer === 'scan' ? 'oscar' : viewer,
+      });
       expect(port.postMessage).toHaveBeenCalledWith({
         type: 'companion.review.open.v1',
         pair: result.pair,
@@ -229,11 +233,28 @@ describe('private guide conversations', () => {
     }
   });
 
+  it('keeps the existing guide handle only inside Memory when Scan renews and closes', async () => {
+    const { load, port, stop } = await connect('scan', 'iris');
+    load.mockResolvedValueOnce({ valid: true });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.renew.v1');
+    stop();
+    expect(load.mock.calls.map(([path]) => path)).toEqual(['review', 'review/check', 'review/close']);
+    for (const [, , init] of load.mock.calls.slice(1)) {
+      expect(JSON.parse(init.body)).toEqual({ viewer: 'oscar', grant });
+    }
+
+    expect(JSON.stringify(vi.mocked(port.postMessage).mock.calls)).not.toContain(grant);
+  });
+
   it('waits for confirmation, never accepts late readiness, and only grants access once', async () => {
     vi.useFakeTimers();
-    const first = open('oscar', 'june');
+    const first = open('scan', 'june');
     first.load.mockResolvedValueOnce(first.result).mockResolvedValue({ closed: true });
     await vi.advanceTimersByTimeAsync(74000);
+    first.ready(first.popup, 'https://avatar.ci.computer');
+    first.ready(first.popup, 'https://scan.ci.computer.invalid');
+    first.ready(window, 'https://scan.ci.computer');
     expect(first.load).not.toHaveBeenCalled();
     first.ready();
     first.ready();
@@ -242,7 +263,7 @@ describe('private guide conversations', () => {
     expect(first.log).toHaveBeenLastCalledWith('active');
     first.stop();
 
-    const second = open('oscar', 'iris');
+    const second = open('scan', 'iris');
     vi.setSystemTime(Date.now() + 75001);
     second.ready();
     expect(second.load).not.toHaveBeenCalled();
@@ -251,7 +272,7 @@ describe('private guide conversations', () => {
 
   it('revokes a grant returned after the launch deadline even when background timers were suspended', async () => {
     vi.useFakeTimers();
-    const { ready, port, log, load, result } = open('oscar', 'iris');
+    const { ready, port, log, load, result } = open('scan', 'iris');
     load.mockResolvedValueOnce(result).mockResolvedValue({ closed: true });
     ready();
     vi.setSystemTime(Date.now() + 75001);
@@ -269,7 +290,7 @@ describe('private guide conversations', () => {
   ])(
     'rechecks a temporary failure within the same grant without re-opening or replaying a write (%s)',
     async (error) => {
-      const { port, load, stop } = await connect('oscar', 'iris');
+      const { port, load, stop } = await connect('scan', 'iris');
       load.mockRejectedValueOnce(error).mockResolvedValueOnce({ valid: true });
       await vi.advanceTimersByTimeAsync(20000);
       window.dispatchEvent(new Event('focus'));
@@ -285,7 +306,7 @@ describe('private guide conversations', () => {
   );
 
   it.each([400, 401, 403, 404, 408, 409, 429])('never retries rejected access (%i)', async (status) => {
-    const { port, load } = await connect('oscar', 'june');
+    const { port, load } = await connect('scan', 'june');
     load.mockRejectedValueOnce(new FetchJsonError(status, 'Denied'));
     await vi.advanceTimersByTimeAsync(70000);
     expect(load.mock.calls.map(([path]) => path)).toEqual(['review', 'review/check', 'review/close']);
@@ -293,7 +314,7 @@ describe('private guide conversations', () => {
   });
 
   it('fails closed on malformed replies, even during a retry', async () => {
-    const { port, load } = await connect('oscar', 'oscar');
+    const { port, load } = await connect('scan', 'oscar');
     load.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce({ valid: true, extra: true });
     await vi.advanceTimersByTimeAsync(22000);
     expect(load.mock.calls.map(([path]) => path)).toEqual([
@@ -307,7 +328,7 @@ describe('private guide conversations', () => {
 
   it('drops queued retries when access ends and never retries an unrelated abort', async () => {
     for (const e of [new TypeError('offline'), new DOMException('cancelled', 'AbortError')]) {
-      const { port, load, stop } = await connect('oscar', 'oscar');
+      const { port, load, stop } = await connect('scan', 'oscar');
       load.mockRejectedValueOnce(e);
       await vi.advanceTimersByTimeAsync(20000);
       expect(port.close).toHaveBeenCalledTimes(e instanceof TypeError ? 0 : 1);
@@ -318,7 +339,7 @@ describe('private guide conversations', () => {
   });
 
   it('bounds retries and closes a stuck check at the last verified lease deadline', async () => {
-    const { port, load } = await connect('oscar', 'iris');
+    const { port, load } = await connect('scan', 'iris');
     const error = new FetchJsonError(502, 'Gateway error');
     load
       .mockRejectedValueOnce(error)
@@ -334,7 +355,7 @@ describe('private guide conversations', () => {
 
   it('caps the absolute lifetime at ten minutes even with a later server clock and successful checks', async () => {
     vi.useFakeTimers();
-    const { load, port, ready, result } = open('oscar', 'iris');
+    const { load, port, ready, result } = open('scan', 'iris');
     load
       .mockResolvedValueOnce({ ...result, expiresAt: Date.now() + 650000 })
       .mockResolvedValue({ valid: true });
@@ -364,7 +385,7 @@ describe('private guide conversations', () => {
       { action: 'plans', version: 1, plans: [plan, { ...plan, outlines: Array(13).fill(plan.outlines[0]) }] },
       { action: 'read' },
     ]) {
-      const { port, load } = await connect('oscar', 'june');
+      const { port, load } = await connect('scan', 'june');
       if (Object.keys(data).length === 1 && data.action === 'read') {
         vi.setSystemTime(Date.now() + 60001);
       }
@@ -383,7 +404,7 @@ describe('private guide conversations', () => {
       { ...saved, plans: [plan, { ...plan, earth: { lat: 30, lng: 40 } }] },
       { ...saved, plans: [plan, { ...plan, openings: Array(129).fill(plan.openings[0]) }] },
     ]) {
-      const { port, load } = await connect('oscar', 'iris');
+      const { port, load } = await connect('scan', 'iris');
       load.mockResolvedValueOnce(result);
       send(port, { action: 'read' });
       await vi.advanceTimersByTimeAsync(1);
@@ -393,7 +414,7 @@ describe('private guide conversations', () => {
   });
 
   it('hides conflict details, allows a fresh read and ends access when a visit is withdrawn', async () => {
-    const { port, load } = await connect('oscar', 'oscar');
+    const { port, load } = await connect('scan', 'oscar');
     load
       .mockRejectedValueOnce(new FetchJsonError(409, grant))
       .mockResolvedValueOnce(saved)
@@ -410,7 +431,7 @@ describe('private guide conversations', () => {
   });
 
   it('cancels an in-flight read and drops the response when the account or selection changes', async () => {
-    const { port, load, stop } = await connect('oscar', 'iris');
+    const { port, load, stop } = await connect('scan', 'iris');
     let finish!: (state: unknown) => void;
     load.mockImplementationOnce(
       () =>

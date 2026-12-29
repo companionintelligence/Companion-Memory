@@ -9,9 +9,9 @@ import { localPair, openVisitReview, type Guide, type Viewer, type VisitRequest 
 import { isUploadTime, visitDate } from './visitImport';
 
 const VisitScene = lazy(() => import('./VisitScene'));
-const apps = { oscar: 'Oscar', compass: 'Compass', atlas: 'Atlas' } as const;
+const apps = { scan: 'Scan editor', compass: 'Compass', atlas: 'Atlas' } as const;
 const guides = { oscar: 'Oscar', june: 'June', iris: 'Iris' } as const;
-const views: Viewer[] = ['oscar', 'compass', 'atlas'];
+const views: Viewer[] = ['scan', 'compass', 'atlas'];
 
 type Props = { comparison: Comparison; load: VisitRequest; canDialogue?: boolean };
 
@@ -27,7 +27,8 @@ function ReviewPermission({
   const [share, setShare] = useState(false);
   const [guide, setGuide] = useState<Guide>('oscar');
   const dialogue = canDialogue && share ? guide : undefined;
-  const viewerName = (v: Viewer) => (v === 'oscar' && dialogue ? guides[dialogue] : apps[v]);
+  const viewerName = (v: Viewer) =>
+    v === 'scan' && dialogue ? 'Scan editor with ' + guides[dialogue] : apps[v];
   const [phase, setPhase] = useState<'opening' | 'active' | 'ended' | 'unavailable'>('ended');
   const pending = phase === 'opening' || phase === 'active';
   useEffect(() => () => stop.current?.(), []);
@@ -36,8 +37,8 @@ function ReviewPermission({
     <section aria-label="Visit permissions" className="flex flex-col gap-2 rounded-lg border p-3">
       <h4 className="font-semibold">Open a private review</h4>
       <p>
-        Allow one app to read just these two revisions for up to 10 minutes. It gets room names, dates, IDs
-        and confirmed local points. Photos, GPS and account credentials stay private. Keep Memory open.
+        Keep Memory open. For up to 10 minutes, the app you choose can read the room names, dates, IDs and
+        confirmed local points from these two visits. Photos, GPS and account credentials stay private.
       </p>
       {canDialogue && (
         <div className="flex flex-col gap-2 rounded-md bg-muted p-3">
@@ -51,10 +52,9 @@ function ReviewPermission({
             Save conversations with my guides in Memory
           </label>
           <p>
-            If enabled, Oscar, June and Iris can read and update the last 24 exchanges for these two visits
-            and any floor plans you attach. Sign in to this account and allow a guide again to resume on
-            another device. Ending access keeps both. Clear the conversation and remove plans separately in
-            Avatar. Compass and Atlas never receive them.
+            If enabled, Oscar, June and Iris can use the Scan editor to read and update the last 24 exchanges
+            and any floor plans you attach to these visits. Ending access keeps both. Sign in to the same
+            Memory on another device and choose these visits to resume. Compass and Atlas never receive them.
           </p>
           {dialogue && (
             <label>
@@ -95,19 +95,20 @@ function ReviewPermission({
                   }
                 },
                 { objectId, record },
-                v === 'oscar' ? dialogue : undefined,
+                v === 'scan' ? dialogue : undefined,
               );
             }}
           >
-            Allow {viewerName(v)}
+            {v === 'scan' ? 'Open ' : 'Allow '}
+            {viewerName(v)}
           </Button>
         ))}
       </div>
       {pending && viewer && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p role="status">
-            {phase === 'opening' && viewer === 'oscar' && dialogue
-              ? 'Confirm this Memory site in Avatar to continue with ' + viewerName(viewer) + '.'
+            {phase === 'opening' && viewer === 'scan'
+              ? 'Confirm this Memory site in the Scan editor to continue.'
               : (phase === 'opening' ? 'Connecting to ' : 'Review open in ') + viewerName(viewer) + '…'}
           </p>
           <Button type="button" onClick={() => stop.current?.()}>

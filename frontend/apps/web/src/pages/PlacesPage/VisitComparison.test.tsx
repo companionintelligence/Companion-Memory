@@ -558,9 +558,9 @@ describe('Visit comparison review', () => {
     expect(
       screen.getByText(new Date(after.observedAt).toLocaleString(), { selector: 'time' }),
     ).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Avatar|Scan editor/ })).toBeNull();
     const fragment = '#spatial?before=' + before.visitId + '&after=' + after.visitId;
     for (const [app, url] of [
-      ['Avatar', 'https://avatar.ci.computer/?visits'],
       ['Compass', 'https://xr.ci.computer/'],
       ['Atlas', 'https://atlas.ci.computer/'],
     ]) {
@@ -651,23 +651,33 @@ describe('foreground synchronization', () => {
     const share = screen.getByRole('checkbox', { name: 'Save conversations with my guides in Memory' });
     expect(share).not.toBeChecked();
     expect(screen.queryByLabelText('Start with')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Allow Oscar' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Open Scan editor' })).toBeEnabled();
     fireEvent.click(share);
     const selects = screen.getByRole('combobox', { name: 'Start with' });
-    for (const name of ['June', 'Iris']) {
+    for (const name of ['Oscar', 'June', 'Iris']) {
       fireEvent.change(selects, { target: { value: name.toLowerCase() } });
-      expect(screen.getByRole('button', { name: 'Allow ' + name })).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Open Scan editor with ' + name })).toBeVisible();
     }
 
     expect(launch).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Allow Iris' }));
-    expect(launch).toHaveBeenCalledOnce();
-    expect(screen.getByText('Confirm this Memory site in Avatar to continue with Iris.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Scan editor with Iris' }));
+    expect(launch).toHaveBeenCalledExactlyOnceWith(
+      'https://scan.ci.computer/editor?voiceReview=1#spatial-review?from=' +
+        encodeURIComponent(location.origin),
+      '_blank',
+    );
+    expect(screen.getByText('Confirm this Memory site in the Scan editor to continue.')).toBeVisible();
     expect(share).toBeDisabled();
     expect(request).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByRole('button', { name: 'End access' }));
     expect(share).not.toBeChecked();
-    expect(screen.getByRole('button', { name: 'Allow Oscar' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Scan editor' }));
+    expect(launch).toHaveBeenLastCalledWith(
+      'https://scan.ci.computer/editor#spatial-review?from=' + encodeURIComponent(location.origin),
+      '_blank',
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole('button', { name: 'End access' }));
     launch.mockRestore();
   });
   it('rechecks a stale offline verdict only for review reads and revocation, keeping writes guarded', async () => {
@@ -683,7 +693,7 @@ describe('foreground synchronization', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Open visit workspace' }));
       fireEvent.click(screen.getByRole('checkbox', { name: 'Save conversations with my guides in Memory' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Allow Oscar' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open Scan editor with Oscar' }));
       const load = open.mock.calls[0]![2];
       vi.mocked(applianceWritesBlocked).mockReturnValue(true);
       vi.mocked(requestConnectionRefresh).mockClear();
