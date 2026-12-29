@@ -2729,7 +2729,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/ci-server@workspace:."
   dependencies:
-    "@companionintelligence/config": "npm:^1.0.0"
+    "@companionintelligence/config": "npm:^1.8.0"
     "@eslint/js": "npm:^10.0.1"
     "@playwright/test": "npm:^1.66.1"
     "@types/node": "npm:^26.6.12"
@@ -2835,8 +2835,8 @@ __metadata:
     "@ci/common": "workspace:*"
     "@ci/editor": "workspace:*"
     "@ci/shadcn": "workspace:*"
-    "@companionintelligence/assets": "npm:^1.0.0"
-    "@companionintelligence/tokens": "npm:^1.0.0"
+    "@companionintelligence/assets": "npm:^1.7.0"
+    "@companionintelligence/tokens": "npm:^1.8.0"
     "@geoman-io/leaflet-geoman-free": "npm:2.20.9"
     "@graphql-codegen/cli": "npm:^6.1.0"
     "@graphql-codegen/client-preset": "npm:^5.2.1"
@@ -2935,7 +2935,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/shadcn@workspace:frontend/packages/shadcn"
   dependencies:
-    "@companionintelligence/tokens": "npm:^1.0.0"
+    "@companionintelligence/tokens": "npm:^1.8.0"
     "@hookform/resolvers": "npm:^7.0.29"
     "@radix-ui/react-accordion": "npm:^1.3.7"
     "@radix-ui/react-alert-dialog": "npm:^1.2.7"
@@ -3028,21 +3028,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@companionintelligence/assets@npm:^1.0.0":
-  version: 1.0.0
-  resolution: "@companionintelligence/assets@npm:1.0.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40companionintelligence%2Fassets%2F1.0.0%2F7fc6bc80a556269b3d89b279a099211436b8ccb1"
+"@companionintelligence/assets@npm:^1.7.0":
+  version: 1.7.0
+  resolution: "@companionintelligence/assets@npm:1.7.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40companionintelligence%2Fassets%2F1.7.0%2F823e4ed1e555265b8aefc698caeaef56d212b12e"
   peerDependencies:
     "@companionintelligence/tokens": "*"
-  checksum: 10c0/9ad47472684faff50e4c23d581dab4d5121593880b5fe6269b0175dd1de30e19a7728ee18c9b27448c343c0f1f5c1c9a36285f927fc81348beeb88db3469af3e
+  checksum: 10c0/a8f664b1c4bdc56928024f984b211215ac44b218294f37ccb7548f687a76213f3f37c01adc33b804d6baad17be115cee9fbd0fc494e819fdd56a875ddfa911de
   languageName: node
   linkType: hard
 
-"@companionintelligence/config@npm:^1.0.0":
-  version: 1.0.0
-  resolution: "@companionintelligence/config@npm:1.0.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40companionintelligence%2Fconfig%2F1.0.0%2F0b4d599d17d4c66c1f8c7d6fe2f5f631395e0bd8"
+"@companionintelligence/config@npm:^1.8.0":
+  version: 1.8.0
+  resolution: "@companionintelligence/config@npm:1.8.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40companionintelligence%2Fconfig%2F1.8.0%2F18fc8d80cb50a669a07c3437bd1fdfe94bbefc13"
   dependencies:
-    "@companionintelligence/content": "npm:1.0.0"
-    "@companionintelligence/tokens": "npm:1.0.0"
+    "@companionintelligence/content": "npm:1.6.0"
+    "@companionintelligence/tokens": "npm:1.8.0"
     "@eslint/js": "npm:^9.9.0"
     eslint-config-prettier: "npm:^9.1.0"
     eslint-plugin-react: "npm:^7.35.0"
@@ -3054,23 +3054,23 @@ __metadata:
     prettier: ">=3"
     typescript: ">=5.4"
   bin:
-    ci-brand-context: bin/ci-brand-context.mjs
-    ci-lint-canon: bin/lint-canon.mjs
-  checksum: 10c0/fb89e0fdc92c8afceb0c6ffe0409a6450940fada28ec8b43279f6f264e3deb57914243a5f7e749be889b84e1e2d70a13fb7f5c4d9af0cbb4ac5ab1ff3788c1bb
+    ci-brand-context: dist/ci-brand-context.js
+    ci-lint-canon: dist/lint-canon.js
+  checksum: 10c0/69bb4751efbc657ceab00293bc2f88f753bf8589cd8be6214357845ca1ab1ccef7739aa53bcdb134b5a562dfa2c012d8c66b4dac94068435303e14ebc1648b6f
   languageName: node
   linkType: hard
 
-"@companionintelligence/content@npm:1.0.0":
-  version: 1.0.0
-  resolution: "@companionintelligence/content@npm:1.0.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40companionintelligence%2Fcontent%2F1.0.0%2F5fb5920adeee4e3790155bcd234402e456449a8f"
-  checksum: 10c0/121460961444b2f8b1f12df49053ecabe8cd78f5cd4f85f47a8a5dd17b88589816bb32145bf46f4452504004fb810d2eb114fee1014ab51053509399690a75ee
+"@companionintelligence/content@npm:1.6.0":
+  version: 1.6.0
+  resolution: "@companionintelligence/content@npm:1.6.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40companionintelligence%2Fcontent%2F1.6.0%2F5475884dba33e79137ea5899beb95b68e0c243e6"
+  checksum: 10c0/840c77064611b3ea5848149c39f941cc9aec0489ca0368b6d76542d69dc8985b08e23a875be855ef8fc7f7c3652ab4dbf687cc178e84afccc9dac255a2a5ba6d
   languageName: node
   linkType: hard
 
-"@companionintelligence/tokens@npm:1.0.0, @companionintelligence/tokens@npm:^1.0.0":
-  version: 1.0.0
-  resolution: "@companionintelligence/tokens@npm:1.0.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40companionintelligence%2Ftokens%2F1.0.0%2F1309ff378ef3fa625ff706f217d1635fa93785c6"
-  checksum: 10c0/4332b82221fcdd736827a915767e7daca13266d8f8b4d3abbd9df55ea2d133e966abdc8ea6b0ac9c8f16990ffb104bae61a4bd3ba79ae0e01ad55a5731c61ec6
+"@companionintelligence/tokens@npm:1.8.0, @companionintelligence/tokens@npm:^1.8.0":
+  version: 1.8.0
+  resolution: "@companionintelligence/tokens@npm:1.8.0::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40companionintelligence%2Ftokens%2F1.8.0%2F91a232954c950c03c223e2a81af743de5f8c7ef3"
+  checksum: 10c0/eafdd41168ec0ee78a4b9dcd231c48146e00d2f3b28b8e4d50d06c6339aaa4fd14ec444299378d701e48f5020ccdeac338ca9c34660feced42ef859040692b99
   languageName: node
   linkType: hard
 

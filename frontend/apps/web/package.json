@@ -31,7 +31,7 @@
     "@ci/common": "workspace:*",
     "@ci/editor": "workspace:*",
     "@ci/shadcn": "workspace:*",
-    "@companionintelligence/tokens": "^1.0.0",
+    "@companionintelligence/tokens": "^1.8.0",
     "@geoman-io/leaflet-geoman-free": "2.20.9",
     "@journeyapps/wa-sqlite": "^2.0.11",
     "@knight-lab/timelinejs": "^3.9.13",
@@ -80,7 +80,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@companionintelligence/assets": "^1.0.0",
+    "@companionintelligence/assets": "^1.7.0",
     "@graphql-codegen/cli": "^6.1.0",
     "@graphql-codegen/client-preset": "^5.2.1",
     "@graphql-codegen/fragment-matcher": "^6.0.0",
