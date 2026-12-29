@@ -98,7 +98,8 @@
 #   dev                        CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-dev only
 #
 # Homebrew and Scoop (the `package-managers` job), on the `production` Environment:
-#   CI_PACKAGE_MANAGERS_TOKEN   fine-grained token, Contents: Write on
+#   CI_PACKAGE_MANAGERS_TOKEN   fine-grained token, Contents: Write and
+#                               Pull requests: Write on
 #                               companionintelligence/homebrew-tap and scoop-bucket.
 #                               Missing, the job skips with a notice.
 #
@@ -1497,19 +1498,24 @@ jobs:
           gh release create "${TAG}" "${args[@]}" "${files[@]}"
 
   # ── Homebrew and Scoop ──────────────────────────────────────────────────
-  # Once the Release is out, the cask in companionintelligence/homebrew-tap and the
-  # manifest in companionintelligence/scoop-bucket move to it, the way Companion
-  # Hub's release moves Hub's (scripts/release/update-package-managers.mjs). Both
-  # take the Release's universal .dmg and x64 setup .exe, with the SHA-256 GitHub
-  # keeps for each. They never move back to an older version.
+  # Once the Release is out, this job opens a PR in companionintelligence/homebrew-tap
+  # and one in companionintelligence/scoop-bucket that move the cask and the
+  # manifest to it (scripts/release/update-package-managers.mjs). Each comes from a
+  # branch companion-memory-<version> and is titled `companion-memory <version>`,
+  # like the ones made by hand before. Both take the Release's universal .dmg and
+  # x64 setup .exe, with the SHA-256 GitHub keeps for each. They never move back to
+  # an older version. The job never merges them. Its step summary links both for
+  # whoever runs the release to merge. A re-run updates PRs that are open or leaves
+  # them alone. It never opens a second one.
   #
   # It needs CI_PACKAGE_MANAGERS_TOKEN on the `production` Environment: a
-  # fine-grained token with Contents: Write on those two repositories (Hub's
-  # production Environment has one by that name). Without it the job says so and
-  # changes nothing. The two files are then updated by hand as before. A failure
-  # here comes after the Release is out: re-run this job alone.
+  # fine-grained token with Contents: Write and Pull requests: Write on those two
+  # repositories. Hub's production Environment has one by that name for its own
+  # direct commits, which has no Pull requests: Write. Without it the job says so
+  # and changes nothing. The two files are then updated by hand as before. A
+  # failure here comes after the Release is out: re-run this job alone.
   package-managers:
-    name: Update Homebrew and Scoop
+    name: Open the Homebrew and Scoop PRs
     needs: [verify-desktop-build-passed, version, release]
     if: >-
       !cancelled()
@@ -1533,7 +1539,7 @@ jobs:
         with:
           node-version: '26'
 
-      - name: Point the cask and the Scoop manifest at ${{ needs.version.outputs.tag }}
+      - name: Open the cask and Scoop manifest PRs for ${{ needs.version.outputs.tag }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

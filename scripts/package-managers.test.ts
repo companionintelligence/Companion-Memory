@@ -1,9 +1,11 @@
 /**
- * Homebrew and Scoop: scripts/release/update-package-managers.mjs moves the Memory Desktop cask and
- * Scoop manifest to a new desktop Release. desktop-release.yml runs it once the Release is out.
+ * Homebrew and Scoop: scripts/release/update-package-managers.mjs opens a PR in homebrew-tap and in
+ * scoop-bucket that moves the Memory Desktop cask and Scoop manifest to a new desktop Release.
+ * desktop-release.yml runs it once the Release is out. GitHub is stubbed: nothing here is sent.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -12,6 +14,7 @@ import { parse } from 'yaml';
 import {
   BUCKET,
   caskVersion,
+  changedFields,
   findAsset,
   main,
   scoopVersion,
@@ -172,10 +175,24 @@ interface Call {
   method: string;
   path: string;
   token?: string;
-  body?: { message: string; content: string; sha: string };
+  body?: Record<string, string>;
 }
 
-function github(found: { release?: object; cask?: string; scoop?: string; fail?: string } = {}) {
+interface Found {
+  release?: object;
+  cask?: string;
+  scoop?: string;
+  /** `<repo>:<branch>` for branches already pushed, with the file on them. */
+  branches?: Record<string, string>;
+  /** Open PRs per repository, by branch name. */
+  pulls?: Record<string, string[]>;
+  fail?: string;
+}
+
+const PR = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
+const decode = (body?: Record<string, string>) => Buffer.from(body?.content ?? '', 'base64').toString();
+
+function github(found: Found = {}) {
   const calls: Call[] = [];
   const call = async (
     method: string,
@@ -184,18 +201,52 @@ function github(found: { release?: object; cask?: string; scoop?: string; fail?:
   ) => {
     calls.push({ method, path, ...options });
     if (found.fail && path.includes(found.fail)) {
-      throw new Error(`${method} ${path} answered 500`);
+      throw Object.assign(new Error(`${method} ${path} answered 500`), { status: 500 });
     }
 
     if (path.startsWith('repos/o/r/releases/tags/')) {
       return found.release ?? release('desktop-v2026.12.30', '2026.12.30');
     }
 
-    const text = path.includes(TAP.repo) ? (found.cask ?? CASK) : (found.scoop ?? SCOOP);
+    const repo = [TAP.repo, BUCKET.repo].find((r) => path.startsWith(`repos/${r}/`)) ?? '?';
+    const onMain = repo === TAP.repo ? (found.cask ?? CASK) : (found.scoop ?? SCOOP);
+    const file = (text: string, at: string) => ({
+      content: Buffer.from(text).toString('base64'),
+      sha: `blob-${at}`,
+    });
+    const missing = () => Object.assign(new Error(`GET ${path} answered 404`), { status: 404 });
 
-    return method === 'GET'
-      ? { content: Buffer.from(text).toString('base64'), sha: `blob-${path.length}` }
-      : {};
+    const ref = /\/git\/ref\/heads\/(.+)$/.exec(path)?.[1];
+    if (method === 'GET' && ref === 'main') {
+      return { object: { sha: 'main-sha' } };
+    }
+
+    if (method === 'GET' && ref) {
+      if (found.branches?.[`${repo}:${ref}`] === undefined) {
+        throw missing();
+      }
+
+      return { object: { sha: `${ref}-sha` } };
+    }
+
+    const at = /\/contents\/.+\?ref=(.+)$/.exec(path)?.[1];
+    if (method === 'GET' && at) {
+      return file(at === 'main' ? onMain : (found.branches?.[`${repo}:${at}`] ?? onMain), at);
+    }
+
+    if (method === 'GET' && path.includes('/pulls?')) {
+      return (found.pulls?.[repo] ?? []).map((ref, i) => ({
+        number: 20 + i,
+        html_url: PR(repo, 20 + i),
+        head: { ref, repo: { full_name: repo } },
+      }));
+    }
+
+    if (method === 'POST' && path.endsWith('/pulls')) {
+      return { number: 31, html_url: PR(repo, 31) };
+    }
+
+    return {};
   };
 
   return { calls, call };
@@ -203,61 +254,235 @@ function github(found: { release?: object; cask?: string; scoop?: string; fail?:
 
 const ENV = { GH_TOKEN: 'read', GH_REPO: 'o/r', PACKAGE_MANAGERS_TOKEN: 'write' };
 
-test('a new desktop release is committed to the tap and the bucket', async () => {
+function run(
+  argv: string[],
+  found: Found = {},
+  extra: { env?: object; hash?: (url: string) => Promise<string> } = {},
+) {
   const lines: string[] = [];
-  const { calls, call } = github();
-  assert.equal(
-    await main(['desktop-v2026.12.30'], { env: ENV, call, out: (l: string) => void lines.push(l) }),
-    0,
-  );
+  const summary = join(mkdtempSync(join(tmpdir(), 'package-managers-')), 'summary.md');
+  const gh = github(found);
+  const result = main(argv, {
+    env: { ...ENV, GITHUB_STEP_SUMMARY: summary, ...extra.env },
+    call: gh.call,
+    hash: extra.hash,
+    out: (l: string) => void lines.push(l),
+  });
 
+  return result.then((status: number) => ({
+    status,
+    lines,
+    calls: gh.calls,
+    writes: gh.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`),
+    summary: (() => {
+      try {
+        return readFileSync(summary, 'utf8');
+      } catch {
+        return '';
+      }
+    })(),
+  }));
+}
+
+test('a new desktop release opens a PR in the tap and the bucket and merges neither', async () => {
+  const { status, calls, writes, lines, summary } = await run(
+    ['desktop-v2026.12.30'],
+    {},
+    {
+      env: { GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '7' },
+    },
+  );
+  assert.equal(status, 0);
+
+  const branch = 'companion-memory-2026.12.30';
+  const tap = `repos/${TAP.repo}`;
   assert.deepEqual(
-    calls.map((c) => `${c.method} ${c.path} ${c.token}`),
+    calls.slice(0, 8).map((c) => `${c.method} ${c.path} ${c.token}`),
     [
       'GET repos/o/r/releases/tags/desktop-v2026.12.30 read',
-      `GET repos/${TAP.repo}/contents/${TAP.path} write`,
-      `PUT repos/${TAP.repo}/contents/${TAP.path} write`,
-      `GET repos/${BUCKET.repo}/contents/${BUCKET.path} write`,
-      `PUT repos/${BUCKET.repo}/contents/${BUCKET.path} write`,
+      `GET ${tap}/contents/${TAP.path}?ref=main write`,
+      `GET ${tap}/pulls?state=open&base=main&per_page=100 write`,
+      `GET ${tap}/git/ref/heads/${branch} write`,
+      `GET ${tap}/git/ref/heads/main write`,
+      `POST ${tap}/git/refs write`,
+      `PUT ${tap}/contents/${TAP.path} write`,
+      `POST ${tap}/pulls write`,
     ],
   );
-  const [cask, scoop] = calls.filter((c) => c.method === 'PUT').map((c) => c.body);
-  assert.equal(cask?.message, 'companion-memory 2026.12.30');
-  assert.equal(cask?.sha, `blob-${`repos/${TAP.repo}/contents/${TAP.path}`.length}`);
-  assert.equal(caskVersion(Buffer.from(cask?.content ?? '', 'base64').toString()), '2026.12.30');
-  assert.equal(scoopVersion(Buffer.from(scoop?.content ?? '', 'base64').toString()), '2026.12.30');
-  assert.match(lines.join('\n'), /Homebrew: .* now installs Companion\.Memory_2026\.12\.30_universal\.dmg/);
+  assert.deepEqual(writes, [
+    `POST ${tap}/git/refs`,
+    `PUT ${tap}/contents/${TAP.path}`,
+    `POST ${tap}/pulls`,
+    `POST repos/${BUCKET.repo}/git/refs`,
+    `PUT repos/${BUCKET.repo}/contents/${BUCKET.path}`,
+    `POST repos/${BUCKET.repo}/pulls`,
+  ]);
+
+  const [refs, put, pull] = calls.filter((c) => c.method !== 'GET');
+  assert.deepEqual(refs?.body, { ref: `refs/heads/${branch}`, sha: 'main-sha' });
+  assert.equal(put?.body?.branch, branch);
+  assert.equal(put?.body?.message, 'companion-memory 2026.12.30');
+  assert.equal(put?.body?.sha, 'blob-main');
+  assert.equal(caskVersion(decode(put?.body)), '2026.12.30');
+  assert.equal(pull?.body?.title, 'companion-memory 2026.12.30');
+  assert.equal(pull?.body?.head, branch);
+  assert.equal(pull?.body?.base, 'main');
+  assert.equal(
+    pull?.body?.body,
+    [
+      '## Summary',
+      '',
+      '`brew upgrade --cask companion-memory` installs Memory Desktop 2026.12.30 instead of 2026.12.29.',
+      '',
+      '## Example',
+      '',
+      '`brew install --cask companionintelligence/tap/companion-memory` downloads `Companion.Memory_2026.12.30_universal.dmg` from [desktop-v2026.12.30](https://github.com/o/r/releases/tag/desktop-v2026.12.30).',
+      '',
+      '## What changed',
+      '',
+      `\`version\` and \`sha256\`. The sha256 \`${SHA('d')}\` is the digest GitHub recorded for \`Companion.Memory_2026.12.30_universal.dmg\` on the Release.`,
+      '',
+      '## How it was tested',
+      '',
+      "The [desktop release run](https://github.com/o/r/actions/runs/7) wrote this from the Release and didn't install it.",
+      '',
+      '## How to try it locally',
+      '',
+      '`brew install --cask ./Casks/companion-memory.rb`',
+      '',
+    ].join('\n'),
+  );
+  const scoopPull = calls.filter((c) => c.method === 'POST' && c.path.endsWith('/pulls'))[1];
+  assert.match(scoopPull?.body?.body ?? '', /^`version`, `url` and `hash`\. The hash `e{64}` is the digest/m);
+  assert.match(scoopPull?.body?.body ?? '', /`python3 tools\/check-manifests\.py` checks the hash/);
+  assert.doesNotMatch(JSON.stringify(calls), /merge/i);
+
+  assert.ok(
+    lines.includes(`::notice::Homebrew: ${PR(TAP.repo, 31)} opened for 2026.12.30. Merge it to ship it.`),
+  );
+  assert.equal(
+    summary,
+    [
+      '### Homebrew and Scoop',
+      '',
+      `- Homebrew: [${TAP.repo}#31](${PR(TAP.repo, 31)}) opened for 2026.12.30. Merge it to ship it.`,
+      `- Scoop: [${BUCKET.repo}#31](${PR(BUCKET.repo, 31)}) opened for 2026.12.30. Merge it to ship it.`,
+      '',
+      '',
+    ].join('\n'),
+  );
+});
+
+test('a re-run opens nothing twice and updates a branch the Release has moved past', async () => {
+  const branch = 'companion-memory-2026.12.30';
+  const first = await run(['desktop-v2026.12.30']);
+  const [tapFile, bucketFile] = first.calls.filter((c) => c.method === 'PUT').map((c) => decode(c.body));
+  const pushed = { [`${TAP.repo}:${branch}`]: tapFile!, [`${BUCKET.repo}:${branch}`]: bucketFile! };
+  const open = { [TAP.repo]: [branch], [BUCKET.repo]: [branch] };
+
+  // Both PRs are open with this Release on them: nothing is written.
+  let again = await run(['desktop-v2026.12.30'], { branches: pushed, pulls: open });
+  assert.equal(again.status, 0);
+  assert.deepEqual(again.writes, []);
+  assert.match(
+    again.summary,
+    new RegExp(`Homebrew: \\[${TAP.repo}#20\\]\\(.*\\) is already open for 2026\\.12\\.30`),
+  );
+
+  // The last run pushed the branches and stopped before the PRs.
+  again = await run(['desktop-v2026.12.30'], { branches: pushed });
+  assert.deepEqual(again.writes, [`POST repos/${TAP.repo}/pulls`, `POST repos/${BUCKET.repo}/pulls`]);
+
+  // The installers were uploaded again with new hashes: the branches and the open PRs follow.
+  again = await run(['desktop-v2026.12.30'], {
+    release: release('desktop-v2026.12.30', '2026.12.30', (c) => `sha256:${SHA(c === 'd' ? '7' : '8')}`),
+    branches: pushed,
+    pulls: open,
+  });
+  assert.deepEqual(again.writes, [
+    `PUT repos/${TAP.repo}/contents/${TAP.path}`,
+    `PATCH repos/${TAP.repo}/pulls/20`,
+    `PUT repos/${BUCKET.repo}/contents/${BUCKET.path}`,
+    `PATCH repos/${BUCKET.repo}/pulls/20`,
+  ]);
+  const [put, patch] = again.calls.filter((c) => c.method === 'PUT' || c.method === 'PATCH');
+  assert.equal(put?.body?.sha, `blob-${branch}`);
+  assert.equal(put?.body?.branch, branch);
+  assert.match(decode(put?.body), new RegExp(`sha256 "${SHA('7')}"`));
+  assert.match(patch?.body?.body ?? '', new RegExp(`The sha256 \`${SHA('7')}\``));
+  assert.match(again.summary, /Homebrew: .* updated for 2026\.12\.30/);
+});
+
+test('a PR for a newer version keeps an older one out and an older PR is named for closing', async () => {
+  const newer = await run(['desktop-v2026.12.30'], {
+    pulls: { [TAP.repo]: ['companion-memory-2026.12.31'], [BUCKET.repo]: ['someone-else'] },
+  });
+  assert.equal(newer.status, 0);
+  assert.deepEqual(newer.writes, [
+    `POST repos/${BUCKET.repo}/git/refs`,
+    `PUT repos/${BUCKET.repo}/contents/${BUCKET.path}`,
+    `POST repos/${BUCKET.repo}/pulls`,
+  ]);
+  assert.ok(
+    newer.lines.includes(
+      `::notice::Homebrew has a PR open for 2026.12.31, newer than 2026.12.30: ${PR(TAP.repo, 20)}. Left as it is.`,
+    ),
+  );
+
+  const older = await run(['desktop-v2026.12.30'], {
+    pulls: { [TAP.repo]: ['companion-memory-2026.12.29.1'] },
+  });
+  assert.match(
+    older.summary,
+    new RegExp(
+      `Homebrew: .* opened for 2026\\.12\\.30\\. Merge it to ship it\\. Also open, for older versions: \\[#20\\]\\(${PR(TAP.repo, 20)}\\) for 2026\\.12\\.29\\.1\\. Close those without merging them\\.`,
+    ),
+  );
+});
+
+test('a re-cut gets a branch and a PR of its own', async () => {
+  const recut = await run(['desktop-v2026.12.29.1'], {
+    release: release('desktop-v2026.12.29.1', '2026.12.29'),
+  });
+  const branch = 'companion-memory-2026.12.29.1';
+  const [refs, put, pull] = recut.calls.filter((c) => c.method !== 'GET');
+  assert.equal(refs?.body?.ref, `refs/heads/${branch}`);
+  assert.equal(put?.body?.branch, branch);
+  assert.match(
+    decode(put?.body),
+    /^ {2}url ".*\/desktop-v2026\.12\.29\.1\/Companion\.Memory_2026\.12\.29_universal\.dmg"$/m,
+  );
+  assert.equal(pull?.body?.title, 'companion-memory 2026.12.29.1');
+  assert.match(pull?.body?.body ?? '', /^`version`, `sha256` and `url`\. /m);
 });
 
 test('nothing moves back or is written twice and a missing installer leaves its file alone', async () => {
-  const lines: string[] = [];
-  const out = (l: string) => void lines.push(l);
-
   // An older line re-cut after a newer release.
-  let gh = github({ release: release('desktop-v2026.12.23.1', '2026.12.23') });
-  assert.equal(await main(['desktop-v2026.12.23.1'], { env: ENV, call: gh.call, out }), 0);
-  assert.equal(gh.calls.filter((c) => c.method === 'PUT').length, 0);
-  assert.match(lines.join('\n'), /Homebrew has 2026\.12\.29, newer than 2026\.12\.23\.1\. Left as it is\./);
+  let gh = await run(['desktop-v2026.12.23.1'], { release: release('desktop-v2026.12.23.1', '2026.12.23') });
+  assert.equal(gh.status, 0);
+  assert.deepEqual(gh.writes, []);
+  assert.match(
+    gh.lines.join('\n'),
+    /Homebrew has 2026\.12\.29, newer than 2026\.12\.23\.1\. Left as it is\./,
+  );
 
-  // Already there, as after a re-run.
-  gh = github({
+  // Already on main, as after the PRs were merged.
+  gh = await run(['desktop-v2026.12.29'], {
     release: release('desktop-v2026.12.29', '2026.12.29', (c) => `sha256:${SHA(c === 'd' ? '3' : 'b')}`),
   });
-  assert.equal(await main(['desktop-v2026.12.29'], { env: ENV, call: gh.call, out }), 0);
-  assert.equal(gh.calls.filter((c) => c.method === 'PUT').length, 0);
-  assert.match(lines.at(-1) ?? '', /^Scoop already has 2026\.12\.29\.$/);
+  assert.equal(gh.status, 0);
+  assert.deepEqual(gh.writes, []);
+  assert.match(gh.lines.at(-1) ?? '', /^Scoop already has 2026\.12\.29\.$/);
+  assert.match(gh.summary, /^- Homebrew already has 2026\.12\.29\.$/m);
 
   // macOS wasn't signed, so the Release has no .dmg.
   const linuxAndWindows = release('desktop-v2026.12.30', '2026.12.30');
   linuxAndWindows.assets = linuxAndWindows.assets.filter((a) => !a.name.endsWith('.dmg'));
-  gh = github({ release: linuxAndWindows });
-  assert.equal(await main(['desktop-v2026.12.30'], { env: ENV, call: gh.call, out }), 0);
-  assert.deepEqual(
-    gh.calls.filter((c) => c.method === 'PUT').map((c) => c.path),
-    [`repos/${BUCKET.repo}/contents/${BUCKET.path}`],
-  );
+  gh = await run(['desktop-v2026.12.30'], { release: linuxAndWindows });
+  assert.equal(gh.status, 0);
+  assert.ok(gh.writes.every((w) => w.includes(BUCKET.repo)));
   assert.ok(
-    lines.includes(
+    gh.lines.includes(
       '::notice::desktop-v2026.12.30 has no *_universal.dmg, so Homebrew keeps the version it has.',
     ),
   );
@@ -271,43 +496,48 @@ test('a file without a digest is hashed and without the token nothing is touched
     return SHA('9');
   };
 
-  const gh = github({ release: release('desktop-v2026.12.30', '2026.12.30', () => undefined) });
-  assert.equal(await main(['desktop-v2026.12.30'], { env: ENV, call: gh.call, hash, out: () => {} }), 0);
+  const gh = await run(
+    ['desktop-v2026.12.30'],
+    { release: release('desktop-v2026.12.30', '2026.12.30', () => undefined) },
+    { hash },
+  );
+  assert.equal(gh.status, 0);
   assert.equal(hashed.length, 2);
-  assert.match(
-    Buffer.from(gh.calls[2]?.body?.content ?? '', 'base64').toString(),
-    new RegExp(`sha256 "${SHA('9')}"`),
-  );
+  const put = gh.calls.find((c) => c.method === 'PUT');
+  assert.match(decode(put?.body), new RegExp(`sha256 "${SHA('9')}"`));
+  const pull = gh.calls.find((c) => c.method === 'POST' && c.path.endsWith('/pulls'));
+  assert.match(pull?.body?.body ?? '', /as downloaded from the Release, which has no digest for it\./);
 
-  const lines: string[] = [];
-  const none = github();
-  const env = { ...ENV, PACKAGE_MANAGERS_TOKEN: '' };
-  assert.equal(
-    await main(['desktop-v2026.12.30'], { env, call: none.call, out: (l: string) => void lines.push(l) }),
-    0,
-  );
+  const none = await run(['desktop-v2026.12.30'], {}, { env: { PACKAGE_MANAGERS_TOKEN: '' } });
+  assert.equal(none.status, 0);
   assert.deepEqual(none.calls, []);
-  assert.match(lines[0] ?? '', /^::notice::CI_PACKAGE_MANAGERS_TOKEN isn't set/);
+  assert.match(
+    none.lines[0] ?? '',
+    /^::notice::CI_PACKAGE_MANAGERS_TOKEN isn't set, so no Homebrew or Scoop PR was opened\./,
+  );
+  assert.match(none.summary, /Contents: Write and Pull requests: Write/);
 });
 
 test('a failure stops the job and the command takes one desktop tag', async () => {
-  const lines: string[] = [];
-  const gh = github({ fail: 'scoop-bucket' });
-  assert.equal(
-    await main(['desktop-v2026.12.30'], { env: ENV, call: gh.call, out: (l: string) => void lines.push(l) }),
-    1,
-  );
+  const failed = await run(['desktop-v2026.12.30'], { fail: 'scoop-bucket' });
+  assert.equal(failed.status, 1);
   assert.match(
-    lines.at(-1) ?? '',
+    failed.lines.at(-1) ?? '',
     /^::error::GET repos\/companionintelligence\/scoop-bucket\/.* answered 500/,
   );
+  assert.match(failed.summary, /^- Homebrew: .* opened for 2026\.12\.30\..*\n- Failed: GET /m);
 
   for (const usage of [[], ['v2026.12.30'], ['desktop-v2026.12.30', 'x'], ['desktop-vlatest']]) {
-    assert.equal(await main(usage, { env: ENV, call: github().call, out: () => {} }), 2, usage.join(' '));
+    assert.equal((await run(usage)).status, 2, usage.join(' '));
   }
 });
 
-test('desktop-release.yml updates them once the Release is out, with the production token', () => {
+test('the PR names the lines it changed', () => {
+  assert.deepEqual(changedFields(CASK, CASK.replace('"2026.12.29"', '"2026.12.30"')), ['version']);
+  assert.deepEqual(changedFields(SCOOP, SCOOP.replace(/"hash": ".*"/, '"hash": "x"')), ['hash']);
+});
+
+test('desktop-release.yml opens them once the Release is out, with the production token', () => {
   const desktop = parse(readFileSync(join(ROOT, '.github', 'workflows', 'desktop-release.yml'), 'utf8')) as {
     jobs: Record<
       string,
@@ -330,10 +560,10 @@ test('desktop-release.yml updates them once the Release is out, with the product
   );
   assert.equal(job.environment, 'production');
   assert.deepEqual(job.permissions, { contents: 'read' });
-  const run = job.steps?.at(-1);
-  assert.equal(run?.run, 'node scripts/release/update-package-managers.mjs "${TAG}"');
-  assert.equal(run?.env?.PACKAGE_MANAGERS_TOKEN, '${{ secrets.CI_PACKAGE_MANAGERS_TOKEN }}');
-  assert.equal(run?.env?.TAG, '${{ needs.version.outputs.tag }}');
+  const step = job.steps?.at(-1);
+  assert.equal(step?.run, 'node scripts/release/update-package-managers.mjs "${TAG}"');
+  assert.equal(step?.env?.PACKAGE_MANAGERS_TOKEN, '${{ secrets.CI_PACKAGE_MANAGERS_TOKEN }}');
+  assert.equal(step?.env?.TAG, '${{ needs.version.outputs.tag }}');
 
   // No other job sees the token.
   const others = Object.entries(desktop.jobs).filter(([name]) => name !== 'package-managers');

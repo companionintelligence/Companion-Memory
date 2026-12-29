@@ -1,31 +1,41 @@
 #!/usr/bin/env node
 /**
- * Points the Homebrew cask and the Scoop manifest at a Memory Desktop Release.
+ * Opens the Homebrew cask and Scoop manifest PRs for a Memory Desktop Release.
  *
  *   GH_TOKEN=... GH_REPO=owner/repo PACKAGE_MANAGERS_TOKEN=... \
  *     node scripts/release/update-package-managers.mjs desktop-v2026.12.29
  *
- * desktop-release.yml runs it once the Release is out, as Companion Hub's release does for Hub. It
- * takes the universal .dmg and the x64 setup .exe from the Release, with the SHA-256 GitHub keeps
- * for each. It commits the new version, address and hash to Casks/companion-memory.rb in
- * companionintelligence/homebrew-tap and to companion-memory.json in companionintelligence/scoop-bucket.
- * It never moves either back to an older version. It leaves a file as it is when the Release has
- * nothing for it (a platform that wasn't signed). scripts/package-managers.test.ts covers it.
+ * desktop-release.yml runs it once the Release is out. It takes the universal .dmg and the x64 setup
+ * .exe from the Release, with the SHA-256 GitHub keeps for each. For Casks/companion-memory.rb in
+ * companionintelligence/homebrew-tap and companion-memory.json in companionintelligence/scoop-bucket
+ * it pushes the new version, address and hash to a branch companion-memory-<version> and opens a PR
+ * into main titled `companion-memory <version>`, the way homebrew-tap#26 and scoop-bucket#27 were
+ * made by hand. It never merges them. Whoever runs the release does, from the links it writes to
+ * the step summary.
+ *
+ * A re-run opens nothing twice. When the branch or the PR is already there it updates them if the
+ * Release changed and otherwise says they're open. It never moves either file back to an older
+ * version, on main or against a PR for a newer one that is still open. It leaves a file as it is
+ * when the Release has nothing for it (a platform that wasn't signed).
+ * scripts/package-managers.test.ts covers it.
  *
  * A re-cut such as desktop-v2026.12.29.1 ships files named 2026.12.29. Both files take the tag's
  * version, 2026.12.29.1, so `brew upgrade` and `scoop update` see something new. The cask's address
  * is then written out in full, because its #{version} template can't name a folder and a file that
  * differ; the next release puts the template back.
  *
- * Without PACKAGE_MANAGERS_TOKEN (Contents: Write on both repositories) it changes nothing and says so.
+ * Without PACKAGE_MANAGERS_TOKEN (Contents: Write and Pull requests: Write on both repositories) it
+ * changes nothing and says so.
  */
 import { createHash } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 import { compareVersions } from './release-plan.mjs';
 
 export const TAP = { repo: 'companionintelligence/homebrew-tap', path: 'Casks/companion-memory.rb' };
 export const BUCKET = { repo: 'companionintelligence/scoop-bucket', path: 'companion-memory.json' };
+const BASE = 'main';
 const COMMITTER = {
   name: 'github-actions[bot]',
   email: '41898282+github-actions[bot]@users.noreply.github.com',
@@ -116,12 +126,27 @@ async function api(method, path, { token, body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) {
-    throw new Error(
+    const error = new Error(
       `${method} ${path} answered ${response.status}: ${(await response.text()).slice(0, 300)}`,
     );
+    error.status = response.status;
+    throw error;
   }
 
   return response.json();
+}
+
+/** A GET that may find nothing: null for a 404. */
+async function find(call, path, options) {
+  try {
+    return await call('GET', path, options);
+  } catch (err) {
+    if (err?.status === 404) {
+      return null;
+    }
+
+    throw err;
+  }
 }
 
 // GitHub has kept a digest for every Release file since mid 2025. Older ones are hashed here.
@@ -140,9 +165,181 @@ async function hashDownload(url) {
 }
 
 const TARGETS = [
-  { label: 'Homebrew', ...TAP, suffix: '_universal.dmg', current: caskVersion, update: updateCask },
-  { label: 'Scoop', ...BUCKET, suffix: '_x64-setup.exe', current: scoopVersion, update: updateScoop },
+  {
+    label: 'Homebrew',
+    ...TAP,
+    suffix: '_universal.dmg',
+    current: caskVersion,
+    update: updateCask,
+    hashName: 'sha256',
+    upgrade: '`brew upgrade --cask companion-memory`',
+    example: (name, from) =>
+      `\`brew install --cask companionintelligence/tap/companion-memory\` downloads \`${name}\` from ${from}.`,
+    check: '',
+    tryIt: '`brew install --cask ./Casks/companion-memory.rb`',
+  },
+  {
+    label: 'Scoop',
+    ...BUCKET,
+    suffix: '_x64-setup.exe',
+    current: scoopVersion,
+    update: updateScoop,
+    hashName: 'hash',
+    upgrade: '`scoop update companion-memory`',
+    example: (name, from) => `The manifest now downloads \`${name}\` from ${from}.`,
+    check: ' `python3 tools/check-manifests.py` checks the hash against the download.',
+    tryIt: '`scoop install .\\companion-memory.json`',
+  },
 ];
+
+/** "a", "a and b", "a, b and c". */
+function list(items) {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+
+/** The keys on the lines the update changed. The update keeps every other line where it was. */
+export function changedFields(before, after) {
+  const old = before.split('\n');
+
+  return after
+    .split('\n')
+    .flatMap((line, i) => (line === old[i] ? [] : [/^\s*"?([A-Za-z0-9]+)"?[\s:]/.exec(line)?.[1] ?? '?']));
+}
+
+/** The PR's description, laid out like the ones made by hand. */
+export function prBody(target, { tag, version, current, asset, sha256, digest, fields, releaseUrl, runUrl }) {
+  const from = digest
+    ? `is the digest GitHub recorded for \`${asset.name}\` on the Release`
+    : `is the hash of \`${asset.name}\` as downloaded from the Release, which has no digest for it`;
+  const wrote = runUrl ? `The [desktop release run](${runUrl})` : 'desktop-release.yml';
+
+  return [
+    '## Summary',
+    '',
+    `${target.upgrade} installs Memory Desktop ${version}${current ? ` instead of ${current}` : ''}.`,
+    '',
+    '## Example',
+    '',
+    target.example(asset.name, `[${tag}](${releaseUrl})`),
+    '',
+    '## What changed',
+    '',
+    `${list(fields.map((f) => `\`${f}\``))}. The ${target.hashName} \`${sha256}\` ${from}.`,
+    '',
+    '## How it was tested',
+    '',
+    `${wrote} wrote this from the Release and didn't install it.${target.check}`,
+    '',
+    '## How to try it locally',
+    '',
+    target.tryIt,
+    '',
+  ].join('\n');
+}
+
+const BRANCH = /^companion-memory-(\d+(?:\.\d+){1,3})$/;
+
+/** One file: its branch and PR. Returns the line for the step summary. */
+async function propose(target, { call, token, hash, out, tag, version, releaseUrl, runUrl, release }) {
+  const asset = findAsset(release, target.suffix);
+  if (!asset) {
+    out(`::notice::${tag} has no *${target.suffix}, so ${target.label} keeps the version it has.`);
+
+    return `${target.label}: ${tag} has no *${target.suffix}, so it keeps the version it has.`;
+  }
+
+  const sha256 = asset.sha256 ?? (await hash(asset.url));
+  const contents = `repos/${target.repo}/contents/${target.path}`;
+  const onMain = await call('GET', `${contents}?ref=${BASE}`, { token });
+  const text = Buffer.from(onMain.content, 'base64').toString('utf8');
+  const current = target.current(text);
+  if (current && compareVersions(version, current) < 0) {
+    out(`::notice::${target.label} has ${current}, newer than ${version}. Left as it is.`);
+
+    return `${target.label} has ${current}, newer than ${version}. Left as it is.`;
+  }
+
+  const next = target.update(text, { version, fileVersion: asset.fileVersion, url: asset.url, sha256 });
+  if (next === text) {
+    out(`${target.label} already has ${version}.`);
+
+    return `${target.label} already has ${version}.`;
+  }
+
+  const branch = `companion-memory-${version}`;
+  const open = (
+    await call('GET', `repos/${target.repo}/pulls?state=open&base=${BASE}&per_page=100`, { token })
+  ).filter((pr) => pr.head?.repo?.full_name === target.repo && BRANCH.test(pr.head.ref));
+  const ours = open.find((pr) => pr.head.ref === branch);
+  const others = open.filter((pr) => pr !== ours).map((pr) => ({ pr, version: BRANCH.exec(pr.head.ref)[1] }));
+  const newer = others.find((other) => compareVersions(other.version, version) > 0);
+  if (newer) {
+    out(
+      `::notice::${target.label} has a PR open for ${newer.version}, newer than ${version}: ${newer.pr.html_url}. Left as it is.`,
+    );
+
+    return `${target.label} has [a PR open for ${newer.version}](${newer.pr.html_url}), newer than ${version}. Left as it is.`;
+  }
+
+  // The branch: made from main, or the one a run before this one pushed.
+  let onBranch = await find(call, `repos/${target.repo}/git/ref/heads/${branch}`, { token });
+  if (onBranch) {
+    onBranch = await find(call, `${contents}?ref=${branch}`, { token });
+  } else {
+    const main = await call('GET', `repos/${target.repo}/git/ref/heads/${BASE}`, { token });
+    await call('POST', `repos/${target.repo}/git/refs`, {
+      token,
+      body: { ref: `refs/heads/${branch}`, sha: main.object.sha },
+    });
+    onBranch = onMain;
+  }
+
+  const pushed = !onBranch || Buffer.from(onBranch.content, 'base64').toString('utf8') !== next;
+  if (pushed) {
+    await call('PUT', contents, {
+      token,
+      body: {
+        message: `companion-memory ${version}`,
+        content: Buffer.from(next).toString('base64'),
+        ...(onBranch ? { sha: onBranch.sha } : {}),
+        branch,
+        committer: COMMITTER,
+      },
+    });
+  }
+
+  const body = prBody(target, {
+    tag,
+    version,
+    current,
+    asset,
+    sha256,
+    digest: Boolean(asset.sha256),
+    fields: changedFields(text, next),
+    releaseUrl,
+    runUrl,
+  });
+  let pr = ours;
+  let did = 'is already open';
+  if (!pr) {
+    pr = await call('POST', `repos/${target.repo}/pulls`, {
+      token,
+      body: { title: `companion-memory ${version}`, head: branch, base: BASE, body },
+    });
+    did = 'opened';
+  } else if (pushed) {
+    await call('PATCH', `repos/${target.repo}/pulls/${pr.number}`, { token, body: { body } });
+    did = 'updated';
+  }
+
+  const older = others.map((other) => `[#${other.pr.number}](${other.pr.html_url}) for ${other.version}`);
+  out(`::notice::${target.label}: ${pr.html_url} ${did} for ${version}. Merge it to ship it.`);
+
+  return (
+    `${target.label}: [${target.repo}#${pr.number}](${pr.html_url}) ${did} for ${version}. Merge it to ship it.` +
+    (older.length ? ` Also open, for older versions: ${list(older)}. Close those without merging them.` : '')
+  );
+}
 
 export async function main(
   argv,
@@ -156,11 +353,20 @@ export async function main(
     return 2;
   }
 
-  const { GH_TOKEN: readToken, GH_REPO: repo, PACKAGE_MANAGERS_TOKEN: writeToken } = env;
-  if (!writeToken) {
-    out(
-      `::notice::CI_PACKAGE_MANAGERS_TOKEN isn't set, so Homebrew and Scoop still have the last version. Add it to the production Environment, or update ${TAP.repo} and ${BUCKET.repo} by hand.`,
-    );
+  const lines = [];
+  const summary = () => {
+    if (env.GITHUB_STEP_SUMMARY && lines.length > 0) {
+      const text = ['### Homebrew and Scoop', '', ...lines.map((line) => `- ${line}`), ''].join('\n');
+      appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n`);
+    }
+  };
+
+  const { GH_TOKEN: readToken, GH_REPO: repo, PACKAGE_MANAGERS_TOKEN: token } = env;
+  if (!token) {
+    const why = `CI_PACKAGE_MANAGERS_TOKEN isn't set, so no Homebrew or Scoop PR was opened. Add it to the production Environment with Contents: Write and Pull requests: Write on ${TAP.repo} and ${BUCKET.repo}, or update them by hand.`;
+    out(`::notice::${why}`);
+    lines.push(why);
+    summary();
 
     return 0;
   }
@@ -171,51 +377,32 @@ export async function main(
     return 2;
   }
 
+  const runUrl =
+    env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
+      ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+      : null;
   try {
     const release = await call('GET', `repos/${repo}/releases/tags/${tag}`, { token: readToken });
     if (release.draft || release.prerelease) {
       out(`::notice::${tag} is a draft or a pre-release, so Homebrew and Scoop keep the last release.`);
+      lines.push(`${tag} is a draft or a pre-release, so Homebrew and Scoop keep the last release.`);
 
       return 0;
     }
 
+    const releaseUrl = `https://github.com/${repo}/releases/tag/${tag}`;
     for (const target of TARGETS) {
-      const asset = findAsset(release, target.suffix);
-      if (!asset) {
-        out(`::notice::${tag} has no *${target.suffix}, so ${target.label} keeps the version it has.`);
-        continue;
-      }
-
-      const sha256 = asset.sha256 ?? (await hash(asset.url));
-      const file = await call('GET', `repos/${target.repo}/contents/${target.path}`, { token: writeToken });
-      const text = Buffer.from(file.content, 'base64').toString('utf8');
-      const current = target.current(text);
-      if (current && compareVersions(version, current) < 0) {
-        out(`::notice::${target.label} has ${current}, newer than ${version}. Left as it is.`);
-        continue;
-      }
-
-      const next = target.update(text, { version, fileVersion: asset.fileVersion, url: asset.url, sha256 });
-      if (next === text) {
-        out(`${target.label} already has ${version}.`);
-        continue;
-      }
-
-      await call('PUT', `repos/${target.repo}/contents/${target.path}`, {
-        token: writeToken,
-        body: {
-          message: `companion-memory ${version}`,
-          content: Buffer.from(next).toString('base64'),
-          sha: file.sha,
-          committer: COMMITTER,
-        },
-      });
-      out(`${target.label}: ${target.repo} ${target.path} now installs ${asset.name} (${version}).`);
+      lines.push(
+        await propose(target, { call, token, hash, out, tag, version, releaseUrl, runUrl, release }),
+      );
     }
   } catch (err) {
     out(`::error::${err.message}`);
+    lines.push(`Failed: ${err.message}`);
 
     return 1;
+  } finally {
+    summary();
   }
 
   return 0;

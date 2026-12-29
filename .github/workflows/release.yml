@@ -51,8 +51,8 @@
 #
 # A lane that fails can be retried with "Re-run failed jobs"; the lanes that
 # passed are kept. Uploads to TestFlight and Play's internal track go to testers
-# only. desktop-release.yml also moves the Homebrew cask and the Scoop manifest
-# to the new desktop app. These steps stay outside this run: the CI-Marketplace
+# only. desktop-release.yml also opens the Homebrew cask and Scoop manifest PRs
+# for the new desktop app, which someone merges. These steps stay outside this run: the CI-Marketplace
 # pin bump and its deploys (another repository), the ci.computer download page,
 # App Store review and Play's production track. The last job's table shows which
 # of those still have an older version.

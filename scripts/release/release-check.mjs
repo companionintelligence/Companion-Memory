@@ -595,7 +595,7 @@ async function checkMemory(requested) {
         'Desktop: Homebrew',
         desktop,
         cask,
-        'homebrew-tap companion-memory, updated by desktop-release.yml',
+        'homebrew-tap companion-memory, from the PR desktop-release.yml opens',
       );
     });
     await rows.try('Desktop: Scoop', async () => {
@@ -604,7 +604,7 @@ async function checkMemory(requested) {
         'Desktop: Scoop',
         desktop,
         manifest.version,
-        'scoop-bucket companion-memory, updated by desktop-release.yml',
+        'scoop-bucket companion-memory, from the PR desktop-release.yml opens',
       );
     });
     await rows.try('Desktop: ci.computer/download', async () => {
