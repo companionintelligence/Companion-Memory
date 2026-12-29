@@ -228,8 +228,11 @@ describe('SyncStep', () => {
       expect(await screen.findByRole('button', { name: /sync to my memory/i })).toBeInTheDocument();
       expect(screen.getByText('spotify.zip')).toBeInTheDocument();
       expect(screen.queryByText(/reading chatgpt-export\.zip/i)).not.toBeInTheDocument();
-      // The host footer's primary follows: Sync, not Done.
-      expect(onNavState).toHaveBeenLastCalledWith(expect.objectContaining({ canSync: true }));
+      // The host footer's primary follows: Sync, not Done. The step reports it from an
+      // effect, which can run after the button is already on screen.
+      await waitFor(() =>
+        expect(onNavState).toHaveBeenLastCalledWith(expect.objectContaining({ canSync: true })),
+      );
     });
 
     it('stops looking once nothing is being read', async () => {
