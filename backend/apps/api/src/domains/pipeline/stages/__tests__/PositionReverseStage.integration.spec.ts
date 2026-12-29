@@ -180,7 +180,8 @@ describeWithDatabase(`enrich.position_reverse pays for stays (${availability.tar
     const id = await fix(START, point);
 
     await scratch.dataSource.query(
-      `INSERT INTO ci.geocode_cache (query_hash, raw_query, status) VALUES ($1, 'test', 'OK')`,
+      `INSERT INTO ci.geocode_cache (query_hash, raw_query, status, normalized_address)
+       VALUES ($1, 'test', 'OK', 'Champ de Mars, Paris')`,
       [GeocodeService.hashReverseQuery(point.lat, point.lng)],
     );
 

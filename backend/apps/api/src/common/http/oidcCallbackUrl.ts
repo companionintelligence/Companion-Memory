@@ -375,7 +375,9 @@ export function resolveOidcOriginBounce(
  * Retrying a redeemed code would fail PKCE. Keep all other deadlines unchanged.
  */
 export function oidcRequestTimeout(issuer: string, callback: string, internal?: string): number {
-  if (!internal) {return 10_000;}
+  if (!internal) {
+    return 10_000;
+  }
 
   const target = new URL(callback);
   const portal = new URL(issuer);
