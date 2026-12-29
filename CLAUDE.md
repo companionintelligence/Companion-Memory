@@ -154,9 +154,14 @@ Windows lane gets the `production` Environment's signing secrets) and the phone 
 platform with `scripts/release/release-check.mjs`. The apps build alongside the images and
 publish nothing until this run's images are out (`scripts/release/wait-for-server-images.mjs`). The desktop and phone apps take the
 server's version number (server 2026.11.17 ships Memory Desktop 2026.11.17). Before
-tagging, the gates `publish.yml`'s `GATED_WORKFLOWS` marks required, plus
-`desktop-build.yml`, must be green at that commit. Steps, version rules and what stays
-manual: `docs/CI.md`, section "Release in one run". To see where a release has landed at
+tagging, merge `docs/release-notes/<version>.md` (and the Play notes when the phones
+build): the run stops without it, in a dry run too. The gates `publish.yml`'s
+`GATED_WORKFLOWS` marks required, plus `desktop-build.yml`, must pass at that commit;
+the run runs any of them that has no green run itself, as its `Tests: ...` jobs, before
+it builds anything. Dispatch it with `-f dry_run=false`, or it is a dry run. The desktop
+release also updates Homebrew and Scoop once `CI_PACKAGE_MANAGERS_TOKEN` is on the
+`production` Environment. Steps, version rules and what stays manual: `docs/CI.md`,
+section "Release in one run". To see where a release has landed at
 any time, run `node scripts/release/release-check.mjs`.
 
 **The release gate is a LIST now, not just `ci.yml`.** `verify-ci-passed` loops
