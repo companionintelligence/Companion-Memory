@@ -45,7 +45,11 @@ function webOrigin(raw: string) {
 
 /** Links are rebuilt from the configured Portal and the paired Memory, never a connector's share_url. */
 function portalLink(target: { event: string } | { asset: string }) {
-  const portal = webOrigin(readPersistedPortalUrl());
+  // A private web deployment knows its issuer before a fresh device has any
+  // browser storage. Native shells keep using their chosen Portal account.
+  const configured =
+    isNativePlatform() || isTauriPlatform() ? undefined : import.meta.env.VITE_SPATIAL_PORTAL;
+  const portal = webOrigin(configured || readPersistedPortalUrl());
   const memory = webOrigin(getWebOrigin());
 
   return portal && memory ? portal + '/spatial-photo#' + new URLSearchParams({ memory, ...target }) : null;
@@ -71,6 +75,7 @@ function originalEvents(refs: unknown) {
 
 export function SpatialPhotoActions({ event }: { event: PhotoEvent }) {
   const [failed, setFailed] = useState(false);
+  const [copy, setCopy] = useState<{ href: string; message: string }>();
   const saved = event.eventType === 'spatial.postcard' && event.sourceSystem === 'photo_time_machine';
   const metadata = event.metadata as Record<string, unknown> | null;
   const id = eventId(event.id);
@@ -117,6 +122,31 @@ export function SpatialPhotoActions({ event }: { event: PhotoEvent }) {
             {saved ? 'Open spatial photo' : 'Create spatial photo'}
           </a>
         </Button>
+      )}
+      {saved &&
+        href?.startsWith('https://') &&
+        webOrigin(getWebOrigin())?.startsWith('https://') &&
+        typeof navigator.clipboard?.writeText === 'function' && (
+          <Button
+            variant="outline"
+            className="min-h-12 w-full sm:w-auto"
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(href);
+                setCopy({ href, message: 'Private link copied. Sign in on the other device to open it.' });
+              } catch {
+                setCopy({ href, message: 'Could not copy. Open the spatial photo to continue in Portal.' });
+              }
+            }}
+          >
+            Copy private link
+          </Button>
+        )}
+      {copy && copy.href === href && (
+        <p role="status" className="w-full text-sm">
+          {copy.message}
+        </p>
       )}
       {originals.map((original, index) => (
         <Link

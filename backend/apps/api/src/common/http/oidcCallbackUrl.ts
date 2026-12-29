@@ -45,27 +45,30 @@ function firstForwardedValue(value?: string | string[]): string | undefined {
 }
 
 /**
- * Use the configured local listener only for an exact request to that
- * listener. Both the cookie bounce and code exchange must use the same
- * origin. A forwarded hostname alone cannot select a different callback.
+ * The Hub can publish Memory privately while its public hostname has no DNS.
+ * Pin both hops to an explicitly configured listener. A request header alone
+ * must never choose the callback or downgrade a private HTTPS session.
  */
 export function signInBaseUrl(
   origin: OidcCallbackRequestOrigin,
   publicBaseUrl: string,
   internalAuthority: string,
 ): string {
-  const match = /^127\.0\.0\.1:([1-9]\d{3,4})$/.exec(internalAuthority);
-  if (
-    match &&
-    Number(match[1]) >= 1024 &&
-    Number(match[1]) <= 65535 &&
-    origin.host === internalAuthority &&
-    resolveRequestOrigin(origin) === 'http://' + internalAuthority
-  ) {
-    return 'http://' + internalAuthority;
+  if (!internalAuthority || origin.host !== internalAuthority) {
+    return publicBaseUrl;
   }
 
-  return publicBaseUrl;
+  const local = /^127\.0\.0\.1:([1-9]\d{3,4})$/.exec(internalAuthority);
+  const vpn = /^([a-z0-9-]+)\.([a-z0-9-]+)\.ts\.net(?::([1-9]\d{0,4}))?$/.exec(internalAuthority);
+  const validLabel = (label: string) => label.length <= 63 && !label.startsWith('-') && !label.endsWith('-');
+  const port = Number(local?.[1] ?? vpn?.[3] ?? 443);
+  if (port > 65535 || !(local ? port >= 1024 : vpn && validLabel(vpn[1]) && validLabel(vpn[2]))) {
+    return publicBaseUrl;
+  }
+
+  const expected = (local ? 'http://' : 'https://') + internalAuthority;
+
+  return resolveRequestOrigin(origin) === expected ? new URL(expected).origin : publicBaseUrl;
 }
 
 /**
@@ -366,4 +369,22 @@ export function resolveOidcOriginBounce(
   target.searchParams.set(OIDC_ORIGIN_BOUNCE_PARAM, '1');
 
   return target.toString();
+}
+
+/** Allow a busy, co-hosted Portal to finish the one-time code exchange.
+ * Retrying a redeemed code would fail PKCE. Keep all other deadlines unchanged.
+ */
+export function oidcRequestTimeout(issuer: string, callback: string, internal?: string): number {
+  if (!internal) {return 10_000;}
+
+  const target = new URL(callback);
+  const portal = new URL(issuer);
+  const local =
+    target.protocol === 'https:' &&
+    portal.protocol === 'https:' &&
+    target.hostname.endsWith('.ts.net') &&
+    target.host === internal &&
+    target.hostname === portal.hostname;
+
+  return local ? 30_000 : 10_000;
 }

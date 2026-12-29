@@ -55,6 +55,28 @@ describe('Spatial photo from a saved event', () => {
     },
   );
 
+  it('copies a private Portal link from a fresh web profile without copying a guest key', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    vi.stubEnv('VITE_SPATIAL_PORTAL', 'https://portal.lab.ts.net:15843');
+    try {
+      renderWithProviders(<SpatialPhotoActions event={saved} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Copy private link' }));
+      expect(writeText).toHaveBeenCalledWith(
+        'https://portal.lab.ts.net:15843/spatial-photo#memory=https%3A%2F%2Fmemory.example&asset=' + asset,
+      );
+      expect(await screen.findByText(/Private link copied/)).toBeVisible();
+    } finally {
+      vi.unstubAllEnvs();
+      if (original) {
+        Object.defineProperty(navigator, 'clipboard', original);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    }
+  });
+
   it('reopens a saved scene through Portal and links the original once, ignoring untrusted metadata URLs', () => {
     renderWithProviders(<SpatialPhotoActions event={saved} />);
     expect(screen.getByRole('link', { name: 'Open spatial photo' })).toHaveAttribute(
