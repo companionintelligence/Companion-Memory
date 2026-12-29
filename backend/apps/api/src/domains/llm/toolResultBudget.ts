@@ -33,6 +33,9 @@ const WINDOW_SHARE = 4;
 const MIN_TOOL_RESULT_BYTES = 2_048;
 const MAX_TOOL_RESULT_BYTES = 16_384;
 
+/** The least an extra round is worth running for: a few short results. */
+const MIN_EXTRA_ROUND_BYTES = 1_024;
+
 /** Assumed window when the caller did not pass one (native Ollama default sizing). */
 const DEFAULT_ASSUMED_NUM_CTX = 8_192;
 
@@ -40,6 +43,22 @@ export function toolResultByteBudget(numCtx?: number | null): number {
   const window = numCtx != null && numCtx > 0 ? numCtx : DEFAULT_ASSUMED_NUM_CTX;
 
   return Math.min(Math.max(Math.floor(window / WINDOW_SHARE), MIN_TOOL_RESULT_BYTES), MAX_TOOL_RESULT_BYTES);
+}
+
+/**
+ * What a lookup round after the second may spend on its results, or 0 when the turn has no room for
+ * another round.
+ *
+ * Two rounds always run, each with {@link toolResultByteBudget}. A later one only gets what those two
+ * could have filled and did not, counting everything the turn has added to the prompt so far
+ * (`spentBytes`: results, calls and thinking). So more rounds never make a longer prompt than two
+ * full ones, on any window.
+ */
+export function extraRoundByteBudget(numCtx: number | null | undefined, spentBytes: number): number {
+  const round = toolResultByteBudget(numCtx);
+  const left = 2 * round - spentBytes;
+
+  return left >= MIN_EXTRA_ROUND_BYTES ? Math.min(round, left) : 0;
 }
 
 function truncateStrings(value: unknown): unknown {

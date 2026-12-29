@@ -564,6 +564,41 @@ describe('utility tier resolution', () => {
     // Otherwise thinking stays on: with it off, nemotron-3-nano wrote its reasoning as the reply.
     expect(await run('stop')).toMatchObject({ think: true });
   });
+
+  it('asks again when the server hands a call over as text, and never shows the markup', async () => {
+    // Lemonade's `/api/chat` does this in a round that offers no tools.
+    const streamOf = (content: string) =>
+      Object.assign(
+        (async function* () {
+          yield { model: MODEL, message: { role: 'assistant', content }, done: false };
+          yield {
+            model: MODEL,
+            message: { role: 'assistant', content: '' },
+            done: true,
+            done_reason: 'stop',
+          };
+        })(),
+        { abort: jest.fn() },
+      );
+
+    chatMock.mockReset();
+    chatMock
+      .mockResolvedValueOnce(
+        streamOf('Let me look.\n<tool_call>\n<function=knowledge_search>\n</function>\n</tool_call>'),
+      )
+      .mockResolvedValueOnce(streamOf('Here is what I know.'));
+
+    const stream = await makeService().chatStream(context, messages, { model: MODEL, enableTools: true });
+    let shown = '';
+
+    for await (const chunk of stream) {
+      shown += chunk.message.content;
+    }
+
+    expect(chatMock).toHaveBeenCalledTimes(2);
+    expect(shown).not.toContain('<');
+    expect(stream.messages).toEqual([{ role: 'assistant', content: 'Here is what I know.' }]);
+  });
 });
 
 /**

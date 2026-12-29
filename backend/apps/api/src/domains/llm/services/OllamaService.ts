@@ -14,8 +14,10 @@ import { FeatureService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import {
   UNTRUSTED_TOOL_RESULTS_GUARD,
+  fenceUntrusted,
   guardToolResultRound,
   unguardToolResult,
+  untrustedBlock,
 } from '@ci/common/prompt/untrustedBlock';
 import { stableJson } from '@ci/common/stableJson';
 import config, { UTILITY_MODEL_EXPLICITLY_CONFIGURED } from '@ci/configuration';
@@ -30,19 +32,26 @@ import {
 } from '@ci/domains/tools';
 
 import { ChatModelPreferenceService } from '../chat-model-preference.module';
-import { type ContextBudget, NUM_CTX_ENV_VAR, parseNumCtx, resolveContextBudget } from '../contextBudget';
+import {
+  type ContextBudget,
+  NUM_CTX_ENV_VAR,
+  messageBytes,
+  parseNumCtx,
+  resolveContextBudget,
+} from '../contextBudget';
 import {
   createFirstResponseFetch,
   type FirstResponseFetch,
   isFirstResponseTimeout,
 } from '../firstResponseDeadline';
 import { sameModel, type UtilityModelChoice } from '../residency/footprint';
-import { boundToolResultForPrompt, toolResultByteBudget } from '../toolResultBudget';
+import { boundToolResultForPrompt, extraRoundByteBudget, toolResultByteBudget } from '../toolResultBudget';
 import type { OllamaModel } from '../types';
 
+import { dropToolMarkup } from './dropToolMarkup';
 import { LlmEndpointService } from './LlmEndpointService';
 import { OllamaPriorityQueue, type OllamaPriority, type OllamaQueueSnapshot } from './OllamaPriorityQueue';
-import type { OpenAiCompatChatDriver } from './OpenAiCompatChatDriver';
+import type { DriverChatResponse, OpenAiCompatChatDriver } from './OpenAiCompatChatDriver';
 import { ResidencyPlannerService } from './ResidencyPlannerService';
 import {
   isChatCapableModel,
@@ -53,9 +62,8 @@ import {
 
 /**
  * Added to the REQUEST (never stored) for a round that closes a tools turn:
- * the round after the tool budget is spent and the forced prose round. The
- * forced round is the one extra generation granted when the tool-round cap
- * lands on tool calls or a round has to be asked again in prose.
+ * the round after the tool budget is spent and the forced prose round, the one
+ * extra generation granted when that round has to be asked again in prose.
  * Withholding the tools alone does not stop the loop on the native path:
  * Ollama parses the model's tool-call template tokens whether or not tools
  * were advertised, so an eager model keeps searching until the cap kills the
@@ -82,6 +90,21 @@ const FORCED_PROSE_NUDGE =
  */
 const FORCED_PROSE_NUDGE_NO_RESULTS =
   "Do not call any tools. Answer the user's last message now in plain prose.";
+
+/** The closing instruction for {@link withLookupsAsText}, whose results sit in the user's message. */
+const LOOKUPS_AS_TEXT_NUDGE =
+  "You have no tools in this reply: do not write a tool call. Answer the user's last message now in plain " +
+  'prose, grounded in the lookups quoted above it. If they do not fully answer it, summarize what was ' +
+  'found and say what is missing.';
+
+/**
+ * Ends a turn whose last round still asked for a lookup instead of answering. Without it the reply
+ * stopped on whatever the model wrote before the call ("Let me check Oslo too."), which reads as a
+ * chat that froze.
+ */
+export const UNFINISHED_TURN_TEXT =
+  "I couldn't finish this answer: it needed more lookups than I can make in one reply. " +
+  'Try asking about one part at a time.';
 
 /**
  * A round's messages with a closing instruction at the end of the system prompt.
@@ -119,6 +142,48 @@ function withClosingInstruction(messages: OllamaMessage[], instruction: string):
 }
 
 /**
+ * The turn's request with its lookups written out as quoted text in front of the question, and no
+ * tool call or tool result of this turn left in it.
+ *
+ * For the round asked again after a closing round wrote another call. A transcript full of calls
+ * invites one more, whatever the system prompt says. Replayed on Qwen3.8 27B with seven searches
+ * behind it, the closing request came back as a call in 3 of 6 rounds. Written this way it was
+ * answered in all 5.
+ *
+ * The lookups go before the question, so the question stays the last thing the user says. They are
+ * fenced: moved out of a `tool` message into the user's own, a mail body would otherwise speak with
+ * the user's authority.
+ */
+function withLookupsAsText(input: OllamaMessage[], turn: OllamaMessage[]): OllamaMessage[] {
+  const askedAt = input.findLastIndex((message) => message.role === 'user');
+
+  if (askedAt < 0) {
+    return withClosingInstruction(input.concat(turn), FORCED_PROSE_NUDGE);
+  }
+
+  const lookups: string[] = [];
+  const waiting: ToolCall[] = [];
+
+  for (const message of turn) {
+    if (message.role === 'assistant') {
+      waiting.push(...(message.tool_calls ?? []));
+    } else if (message.role === 'tool') {
+      const call = waiting.shift();
+      const asked = call ? `${call.function.name} ${stableJson(call.function.arguments ?? {})}` : 'lookup';
+
+      lookups.push(`${fenceUntrusted(asked)}\n${fenceUntrusted(unguardToolResult(message.content))}`);
+    }
+  }
+
+  const quoted = untrustedBlock(lookups.join('\n\n'), 'Already looked up for the message below:');
+  const messages = input.map((message, index) =>
+    index === askedAt ? { ...message, content: `${quoted}\n\n${message.content}` } : message,
+  );
+
+  return withClosingInstruction(messages, LOOKUPS_AS_TEXT_NUDGE);
+}
+
+/**
  * What a `TOOL_QUEUED` result means, put next to the result itself.
  *
  * The chat is the dispatcher that most often meets the confirmation gate and
@@ -148,7 +213,8 @@ export const TOOL_QUEUED_NOTE =
 export const PROMPT_MODEL = config.llm.chatModel;
 
 /**
- * How many generations of one chat turn are offered tools. Two, so a turn can
+ * How many generations of one chat turn are always offered tools (see
+ * `chatStream` for what withdraws them). Two, so a turn can
  * look something up and then act on what it found: "Forget everything about
  * Test Café Delete" needs `knowledge_search` to find the entity and then
  * `memory_forget` on it, and with one round the model searched, was handed no
@@ -156,6 +222,21 @@ export const PROMPT_MODEL = config.llm.chatModel;
  * generation without tools always follows, so the turn ends in prose.
  */
 export const TOOL_OFFER_ROUNDS = 2;
+
+/**
+ * The most generations of one turn that are offered tools. A question about several people, places
+ * or years needs more than two rounds: stopped at two, Qwen3.8 27B kept asking for searches in the
+ * rounds that had to answer, and the reply ended on its preamble. A round past
+ * {@link TOOL_OFFER_ROUNDS} needs room in the prompt (`extraRoundByteBudget`) and time
+ * ({@link EXTRA_ROUNDS_WITHIN_MS}).
+ */
+export const MAX_TOOL_OFFER_ROUNDS = 5;
+
+/**
+ * How long into a turn an extra round may still start. A slow machine then answers from what it has
+ * instead of spending the job's 15 minutes (`expireInSeconds`) on lookups.
+ */
+export const EXTRA_ROUNDS_WITHIN_MS = 120_000;
 
 /**
  * A tool call's identity within a turn: the same tool with the same arguments is the same call.
@@ -1045,7 +1126,8 @@ export class OllamaService implements OnModuleInit {
     const thinkChunks: string[] = [];
     const toolCalls: ToolCall[] = [];
     const accumulatedMessages: OllamaMessage[] = [];
-    // Up to TOOL_OFFER_ROUNDS rounds offer tools, then a prose follow-up. A
+    // Up to TOOL_OFFER_ROUNDS rounds offer tools (MAX_TOOL_OFFER_ROUNDS while the
+    // lookups are small and quick), then a prose follow-up. A
     // later round is offered tools only while every call so far was a read
     // that succeeded and none repeated an earlier one: re-advertising tools
     // after a failed or partial remember made Qwen retry for minutes on a
@@ -1053,29 +1135,26 @@ export class OllamaService implements OnModuleInit {
     // Tool XML the model writes into its text is salvaged only in a round that
     // offered tools (salvageTools); any other round's markup is stripped, never
     // run. Calls the engine parsed out of such a round are dropped too.
-    const maxToolRounds = TOOL_OFFER_ROUNDS + 1;
+    const startedAt = Date.now();
     let generateRounds = 0;
+    let resultByteBudget = toolResultByteBudget(numCtx);
     let toolsStillOffered = true;
     const callsMade = new Set<string>();
-    // When the follow-up round ALSO comes back as tool calls (the native
-    // engine parses its tool-call tokens even with no tools advertised), the
-    // loop used to execute
-    // those calls and then break at the round cap — ending the whole turn with
-    // a role:'tool' row as its last message and no prose anywhere. Measured
-    // live: two knowledge_search rounds that both returned [], then silence;
-    // the viewer saw a chat that never answered. This flag buys exactly one
-    // more generation, with tools neither advertised nor salvaged, so the
-    // model has to speak to the results it already has.
-    let forcedProseRound = false;
     // The follow-up after a tool round came back with nothing a person can
-    // read. One more generation, tools off, instead of storing a blank
-    // assistant row and leaving the chat looking cut off before the lookup.
+    // read, or as tool calls (the native engine parses its tool-call tokens
+    // even with no tools advertised). It is asked again, once, with tools
+    // neither advertised nor salvaged, so the model has to speak to the
+    // results it already has. Without that the turn ended blank, on a
+    // role:'tool' row or on a preamble, and the viewer saw a chat that froze.
     let scheduleForcedProse = false;
     // The forced round is a round asked again. The row it was asked again after (kept because it had
     // something visible) is replaced when it answers. A round that ran out of room is asked again
-    // with thinking off.
-    let askedAgain = false;
+    // with thinking off, and one that wrote another call with its lookups as text.
+    let forcedProseRound = false;
     let askedAfterOutOfRoom = false;
+    let askedAfterCalls = false;
+    // The forced round didn't answer either.
+    let unfinished = false;
     let askedAfter: { message: OllamaMessage; think: string } | undefined;
     // A backend failure inside the generator is logged and the stream ends
     // quietly (an empty assistant row) rather than throwing at the consumer —
@@ -1114,7 +1193,7 @@ export class OllamaService implements OnModuleInit {
         const { messages: toolEvaluations, failed: failedCalls } = await self.runToolCalls(
           context,
           iterationToolCalls,
-          toolResultByteBudget(numCtx),
+          resultByteBudget,
           { followsLookup: callsMade.size > 0 },
         );
 
@@ -1140,34 +1219,30 @@ export class OllamaService implements OnModuleInit {
         }
 
         if (scheduleForcedProse) {
-          // Consume the one blank-follow-up retry before the cap check. The
-          // cap would otherwise break: this round has no new tool calls, and
-          // generateRounds is already at max after the silent follow-up.
           forcedProseRound = true;
-          askedAgain = true;
           scheduleForcedProse = false;
-        } else if (
-          // A backstop: calls survive only from rounds that offered tools, which
-          // end at TOOL_OFFER_ROUNDS, so this cap is not reached today.
-          generateRounds >= maxToolRounds ||
-          // The model repeated a call it already made: it is looping, so the
-          // next round answers.
-          (iterationToolCalls.length > 0 && repeatedCall)
-        ) {
-          if (iterationToolCalls.length === 0 || forcedProseRound) {
-            break;
-          }
-
-          forcedProseRound = true;
         }
 
         generateRounds += 1;
+
+        if (generateRounds > TOOL_OFFER_ROUNDS && toolsStillOffered) {
+          resultByteBudget = extraRoundByteBudget(
+            numCtx,
+            accumulatedMessages.reduce(
+              (bytes, message) => bytes + messageBytes(message.content, message.tool_calls),
+              0,
+            ),
+          );
+          // Once withdrawn, tools stay withdrawn. So the loop ends: calls survive only from rounds
+          // that offered tools, and there are at most MAX_TOOL_OFFER_ROUNDS of those.
+          toolsStillOffered =
+            generateRounds <= MAX_TOOL_OFFER_ROUNDS &&
+            resultByteBudget > 0 &&
+            Date.now() - startedAt < EXTRA_ROUNDS_WITHIN_MS;
+        }
+
         const iterationWillCallTools =
-          enableTools &&
-          ollamaTools.length > 0 &&
-          generateRounds <= TOOL_OFFER_ROUNDS &&
-          toolsStillOffered &&
-          !forcedProseRound;
+          enableTools && ollamaTools.length > 0 && toolsStillOffered && !forcedProseRound;
 
         // Withholding the tools is not enough to end the tool loop on the
         // native path: Ollama parses the model's tool-call template tokens
@@ -1179,27 +1254,27 @@ export class OllamaService implements OnModuleInit {
         // The round after the tool budget is spent (or after tools were withdrawn) offers none, but
         // used to say so nowhere: the model planned its next lookup out loud ("let me pull the newest
         // one specifically") and that preamble became the answer. Told, it answers from the results.
-        const closingRound =
-          !iterationWillCallTools &&
-          enableTools &&
-          ollamaTools.length > 0 &&
-          accumulatedMessages.some((message) => message.role === 'tool');
+        const lookedUp = accumulatedMessages.some((message) => message.role === 'tool');
+        const closingRound = !iterationWillCallTools && enableTools && ollamaTools.length > 0 && lookedUp;
         const roundMessages = inputMessages.concat(accumulatedMessages);
-        const requestMessages =
-          forcedProseRound || closingRound
-            ? withClosingInstruction(
-                roundMessages,
-                accumulatedMessages.some((message) => message.role === 'tool')
-                  ? FORCED_PROSE_NUDGE
-                  : FORCED_PROSE_NUDGE_NO_RESULTS,
-              )
-            : roundMessages;
-        // A round asked again is the round it repeats with the row it wrote left out (see
+        let requestMessages = roundMessages;
+
+        if (forcedProseRound && askedAfterCalls && lookedUp) {
+          requestMessages = withLookupsAsText(inputMessages, accumulatedMessages);
+        } else if (forcedProseRound || closingRound) {
+          requestMessages = withClosingInstruction(
+            roundMessages,
+            lookedUp ? FORCED_PROSE_NUDGE : FORCED_PROSE_NUDGE_NO_RESULTS,
+          );
+        }
+
+        // Unless it wrote another call (withLookupsAsText), a round asked again is the round it
+        // repeats with the row it wrote left out (see
         // withClosingInstruction): byte for byte the same request, which sampling still answers
         // differently. One that ran out of room thinking would run out again, so it goes with thinking
         // off. The others keep it. With thinking off, nemotron-3-nano wrote its reasoning as the reply
         // in 2 of 7 rounds asked again, once ending on a literal "</think>" that was stored as the answer.
-        const roundThinking = enableThinking && !(askedAgain && askedAfterOutOfRoom);
+        const roundThinking = enableThinking && !(forcedProseRound && askedAfterOutOfRoom);
 
         try {
           if (openAiDriver) {
@@ -1279,7 +1354,12 @@ export class OllamaService implements OnModuleInit {
 
             signal?.addEventListener('abort', handleAbort);
 
-            for await (const chunk of iterator) {
+            // Same rule as `discardToolMarkup` above.
+            const chunks: AsyncIterable<DriverChatResponse> =
+              enableTools && !iterationWillCallTools ? dropToolMarkup(iterator) : iterator;
+
+            for await (const { discardedToolCalls, ...chunk } of chunks) {
+              discardedCalls.push(...(discardedToolCalls ?? []));
               lastChunk = chunk;
 
               if (chunk.message.content) {
@@ -1373,9 +1453,16 @@ export class OllamaService implements OnModuleInit {
           if (askAgainInProse) {
             scheduleForcedProse = true;
             askedAfterOutOfRoom = lastChunk?.done_reason === 'length';
+            askedAfterCalls = discardedCalls.length > 0;
             stopLoop = false;
             streamError = undefined;
           }
+
+          unfinished =
+            forcedProseRound &&
+            !signal?.aborted &&
+            streamError === undefined &&
+            (discardedCalls.length > 0 || content.trim().length === 0);
 
           // A blank row is not stored: the forced round answers instead. Nor is the forced round's own
           // blank answer: stored, it closed the thread on an empty assistant row after the preamble it
@@ -1386,7 +1473,7 @@ export class OllamaService implements OnModuleInit {
             // again: stored next to it, the same answer showed twice in the chat. Its thinking moves to
             // the new row. Stopped, failed or with no text, the round leaves the row where it was.
             const replaced =
-              askedAgain && content.trim().length > 0 && !signal?.aborted && streamError === undefined
+              forcedProseRound && content.trim().length > 0 && !signal?.aborted && streamError === undefined
                 ? askedAfter
                 : undefined;
             const rowThink = replaced
@@ -1425,13 +1512,17 @@ export class OllamaService implements OnModuleInit {
         }
       } while (toolCalls.length > 0 || scheduleForcedProse);
 
-      const wrapUp = savedKnowledgeWrapUp(accumulatedMessages);
+      // A turn with no text at all gets ChatTurnService's empty-turn fallback instead.
+      const wrapUp =
+        savedKnowledgeWrapUp(accumulatedMessages) ??
+        (unfinished && accumulatedMessages.some(hasProse) ? UNFINISHED_TURN_TEXT : null);
       if (wrapUp && !signal?.aborted) {
         accumulatedMessages.push({ role: 'assistant', content: wrapUp });
         yield {
           model,
           created_at: new Date(),
-          message: { role: 'assistant', content: wrapUp },
+          // Streamed text is shown as one reply, so the note starts a paragraph of its own.
+          message: { role: 'assistant', content: wrapUp === UNFINISHED_TURN_TEXT ? `\n\n${wrapUp}` : wrapUp },
           done: false,
           done_reason: '',
           total_duration: 0,
@@ -2456,6 +2547,13 @@ function keepOfferedToolCalls(
   return { ...chunk, message };
 }
 
+/** Whether an assistant row has text a person reads, thinking aside. */
+function hasProse(message: OllamaMessage): boolean {
+  return (
+    message.role === 'assistant' && message.content.replace(/<think>[\s\S]*?<\/think>/g, '').trim() !== ''
+  );
+}
+
 /**
  * Exported for direct unit testing — see `__tests__/OllamaService.savedKnowledgeWrapUp.test.ts`.
  * A tool-only turn (the model called `memory.remember` or similar and produced
@@ -2465,11 +2563,8 @@ function keepOfferedToolCalls(
  */
 export function savedKnowledgeWrapUp(messages: OllamaMessage[]): string | null {
   const assistants = messages.filter((message) => message.role === 'assistant');
-  const hasProse = assistants.some(
-    (message) => message.content.replace(/<think>[\s\S]*?<\/think>/g, '').trim() !== '',
-  );
   const hasTools = assistants.some((message) => (message.tool_calls?.length ?? 0) > 0);
-  if (!hasTools || hasProse) {
+  if (!hasTools || assistants.some(hasProse)) {
     return null;
   }
 
