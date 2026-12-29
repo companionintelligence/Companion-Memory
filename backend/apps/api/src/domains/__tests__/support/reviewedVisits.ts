@@ -1,7 +1,7 @@
 import type { DataSource } from 'typeorm';
 
-/** The same opaque IDs can occur in multiple accounts. One live record and
- * one permanent withdrawal let both the archive and erasure tests check that. */
+/** The same opaque IDs can occur in multiple accounts. Two live records,
+ * a dialogue and a withdrawal let archive and erasure tests check that. */
 export async function seedReviewedVisits(db: DataSource, userId: string) {
   const visit = (visitId: string) => {
     const observedAt = '2026-01-01T00:00:00.000Z';
@@ -22,12 +22,48 @@ export async function seedReviewedVisits(db: DataSource, userId: string) {
   };
 
   const active = visit('1'.repeat(32));
+  const second = visit('5'.repeat(32));
+  second.observed_at = '2026-01-02T00:00:00.000Z';
+  second.snapshot.observedAt = second.observed_at;
   const withdrawn = visit('2'.repeat(32));
   await db.query(
     `INSERT INTO ci.reviewed_spatial_visits (user_id, visit_id, revision, observed_at, snapshot)
-     VALUES ($1, $2, 2, $3, $4::jsonb), ($1, $5, 2, NULL, NULL)`,
-    [userId, active.visit_id, active.observed_at, JSON.stringify(active.snapshot), withdrawn.visit_id],
+     VALUES ($1, $2, 2, $3, $4::jsonb), ($1, $5, 2, NULL, NULL), ($1,$6,2,$7,$8::jsonb)`,
+    [
+      userId,
+      active.visit_id,
+      active.observed_at,
+      JSON.stringify(active.snapshot),
+      withdrawn.visit_id,
+      second.visit_id,
+      second.observed_at,
+      JSON.stringify(second.snapshot),
+    ],
+  );
+  const dialogue = {
+    review_owner: userId,
+    before_id: active.visit_id,
+    after_id: second.visit_id,
+    before_revision: 2,
+    after_revision: 2,
+    version: 1,
+    plans: null,
+    turns: [
+      {
+        id: '4cd1902a-8170-4470-908a-09a14fe9b717',
+        guide: 'oscar',
+        question: 'Private test question',
+        answer: 'A private answer',
+        record: 'a',
+        objectId: null,
+      },
+    ],
+  };
+  await db.query(
+    `INSERT INTO ci.spatial_dialogues (review_owner,before_id,after_id,before_revision,after_revision,version,turns)
+     VALUES ($1,$2,$3,2,2,1,$4::jsonb)`,
+    [userId, active.visit_id, second.visit_id, JSON.stringify(dialogue.turns)],
   );
 
-  return { active, withdrawn };
+  return { active, withdrawn, dialogue };
 }

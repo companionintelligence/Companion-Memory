@@ -40,6 +40,19 @@ When `GET /session` returns both `canRead: true` and `canSummarize: true`, reque
 
 Older servers omit the capability. Continue using the original `GET /visits` on those servers. Omitting the query flag still requests full visits on every version. After selection use `GET /compare` for the full evidence and check both revisions against the selection. Refresh the picker if a revision changed.
 
+### Shared guide conversation
+
+Apply `20261229003800_spatial_dialogues.sql` before enabling dialogue. A signed-in owner sees `canDialogue: true` on `GET /session`. A history or capture permission cannot read, write or clear the conversation. The text belongs to the account and those two exact visit revisions. All three guides share the most recent 24 question and answer pairs. A second device signs in to the same Memory and opens its own approved review to resume.
+
+1. After explicit consent, the Memory tab opens `POST /review` with `viewer: "oscar"`, `dialogue: true`, `before`, `after`, `beforeRevision` and `afterRevision`. The viewer key names the Avatar app for all three guides. A standard review cannot acquire this permission through renewal. Keep the handle and bearer inside Memory.
+2. Send the four pair fields and `grant` as JSON to `POST /dialogue/read`. All dialogue routes return the version and turns, oldest first, with optional floor plans. The initial version is zero. Closing or expiring the review ends access without deleting the stored conversation.
+3. For `POST /dialogue/append`, also send the current `version` and one `turn`. Each turn includes a UUID `id`, `guide` (oscar, june or iris), `record` (a or b), a confirmed `objectId` or null, a `question` up to 500 characters and an `answer` up to 2,000. Only text and these fields are stored. The transcript is private user content and may contain errors. Never use a prior reply as proof of a change in the room.
+4. To forget the conversation, call `POST /dialogue/clear` with the pair, handle and current `version`. Clearing keeps a version counter so a delayed send cannot restore old text. Retry a lost receipt with the same payload. On HTTP 409 reread and ask before retrying against a changed version. On HTTP 404 stop the review and fetch the current visits.
+
+With separate approval, `POST /dialogue/plans` attaches a pair of floor plans. Send the same pair fields, grant and current version, plus `plans` containing two plans in visit order. Each plan contains one to twelve `outlines` of 3–128 two-dimensional vertices each, up to 256 `walls` and up to 128 `openings`. Each wall or opening has four numbers for its start and end. All coordinates are local metres in the range −500 to 500. The separate walk frames have no verified registration to each other or to the landmarks. These plans cannot establish movement or a geographic position. They contain no textures, photos or source links.
+
+All dialogue responses include `plans` only when attached. A new turn or a clear leaves the plans intact. Use `plans: null` on the plans route to remove both without losing the conversation. Withdrawing or revising either visit removes both the conversation and the plans atomically. Account erasure removes them too. Account archives omit this table, and importing an archive cannot restore or replace its contents. Whole-appliance backups may still contain earlier data. See the dialogue cases in `SpatialVisit.integration.spec.ts`, `AccountPurgeService.integration.spec.ts` and `UserDataPortabilityService.integration.spec.ts`.
+
 ### Model questions
 
 Treat `GET /session` as an extensible response. Only an owner session has `canAsk: true`. This flag describes permission. Memory checks model availability separately. Capture and history grants remain unchanged. If the field is absent or false, keep local evidence, comparison and private download available to the signed-in owner without offering a model question.

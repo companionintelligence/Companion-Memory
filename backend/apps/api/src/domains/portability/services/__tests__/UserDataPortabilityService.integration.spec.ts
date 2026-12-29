@@ -549,27 +549,40 @@ describeWithDatabase(
       const archive = await service.exportArchive({ userId: testUserId } as never);
       expect(stream.some((row) => row.table === 'ci.reviewed_spatial_visits')).toBe(false);
       expect(archive.tables['ci.reviewed_spatial_visits']).toBeUndefined();
+      expect(stream.some((row) => row.table === 'ci.spatial_dialogues')).toBe(false);
+      expect(archive.tables['ci.spatial_dialogues']).toBeUndefined();
       expect(JSON.stringify([stream, archive])).not.toContain('Private test flat');
+      expect(JSON.stringify([stream, archive])).not.toContain('Private test question');
     });
 
     it('cannot overwrite a reviewed snapshot or revive a withdrawn visit from either archive format', async () => {
-      const { active, withdrawn } = await seedReviewedVisits(dataSource, testUserId);
+      const { active, withdrawn, dialogue } = await seedReviewedVisits(dataSource, testUserId);
       const table = 'ci.reviewed_spatial_visits';
+      const dialogueTable = 'ci.spatial_dialogues';
+      const replaced = { ...dialogue, version: 2, turns: [] };
       const context = { userId: testUserId } as never;
       const rows = [
         { ...active, revision: 1, snapshot: { ...active.snapshot, revision: 1, roomName: 'Old room' } },
         withdrawn,
       ];
       const current = () =>
-        dataSource.query('SELECT * FROM ci.reviewed_spatial_visits WHERE user_id = $1 ORDER BY visit_id', [
-          testUserId,
+        Promise.all([
+          dataSource.query('SELECT * FROM ci.reviewed_spatial_visits WHERE user_id = $1 ORDER BY visit_id', [
+            testUserId,
+          ]),
+          dataSource.query('SELECT * FROM ci.spatial_dialogues WHERE review_owner = $1', [testUserId]),
         ]);
       const expected = await current();
-      expect(expected).toHaveLength(2);
+      expect(expected[0]).toHaveLength(3);
+      expect(expected[1]).toEqual([dialogue]);
       noopServices.userService.findById = jest.fn().mockResolvedValue({ email: 'jane@example.com' });
       await service.importNdjsonStream(
         context,
-        streamOf([manifest(), ...rows.map((row) => ({ type: 'row', table, row }))]),
+        streamOf([
+          manifest(),
+          ...rows.map((row) => ({ type: 'row', table, row })),
+          { type: 'row', table: dialogueTable, row: replaced },
+        ]),
         'jane@example.com',
       );
       expect(await current()).toEqual(expected);
@@ -579,7 +592,7 @@ describeWithDatabase(
         exportedAt: new Date().toISOString(),
         userId: testUserId,
         profile: null,
-        tables: { [table]: rows },
+        tables: { [table]: rows, [dialogueTable]: [replaced] },
         fileBlobs: [],
       });
       expect(await current()).toEqual(expected);

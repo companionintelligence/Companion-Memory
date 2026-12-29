@@ -3,6 +3,7 @@ import { DataSource, type EntityManager } from 'typeorm';
 
 import type { UserServiceContext } from '@ci/common/context';
 
+import { dialogueState, nextDialogue, type DialogueRequest } from '../spatialDialogue';
 import {
   compareSpatialVisits,
   observationTime,
@@ -47,6 +48,66 @@ function decodeCursor(cursor: string) {
 @Injectable()
 export class SpatialVisitService {
   constructor(private readonly dataSource: DataSource) {}
+
+  async dialogue(
+    context: UserServiceContext,
+    input: DialogueRequest,
+    authorize: (pair?: { before: SpatialVisit; after: SpatialVisit }) => void,
+  ) {
+    const key = [context.userId, input.before, input.after, input.beforeRevision, input.afterRevision];
+    const result = await this.dataSource.transaction('READ COMMITTED', async (manager) => {
+      // Serialize even the first append and lock in the same order as
+      // publishPair. A withdrawal or revision must wait, or win outright.
+      const rows = await manager.query<SnapshotRow[]>(
+        `SELECT snapshot FROM ci.reviewed_spatial_visits
+          WHERE user_id = $1 AND snapshot IS NOT NULL
+            AND ((visit_id = $2 AND revision = $4) OR (visit_id = $3 AND revision = $5))
+          ORDER BY observed_at, visit_id FOR UPDATE`,
+        key,
+      );
+      const before = readVisit(rows[0]);
+      const after = readVisit(rows[1]);
+      if (before.visitId !== input.before || after.visitId !== input.after) {
+        throw new NotFoundException();
+      }
+
+      authorize({ before, after });
+
+      const [current] = await manager.query<Array<{ version: unknown; turns: unknown; plans: unknown }>>(
+        `SELECT version, turns, plans FROM ci.spatial_dialogues
+          WHERE review_owner = $1 AND before_id = $2 AND after_id = $3
+            AND before_revision = $4 AND after_revision = $5`,
+        key,
+      );
+      const parsed = dialogueState.safeParse(
+        current?.plans === null
+          ? { version: current.version, turns: current.turns }
+          : (current ?? { version: 0, turns: [] }),
+      );
+      if (!parsed.success) {
+        throw new NotFoundException();
+      }
+
+      const next = nextDialogue(parsed.data, input, before, after);
+      if (next !== parsed.data) {
+        await manager.query(
+          `INSERT INTO ci.spatial_dialogues
+             (review_owner, before_id, after_id, before_revision, after_revision, version, turns, plans)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)
+           ON CONFLICT (review_owner, before_id, after_id) DO UPDATE
+              SET version = excluded.version, turns = excluded.turns, plans = excluded.plans`,
+          [...key, next.version, JSON.stringify(next.turns), next.plans ? JSON.stringify(next.plans) : null],
+        );
+      }
+
+      authorize();
+
+      return next;
+    });
+    authorize();
+
+    return result;
+  }
 
   private async save(
     manager: EntityManager,

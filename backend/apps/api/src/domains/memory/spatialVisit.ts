@@ -14,6 +14,7 @@ const name = z
 const coordinate = z.number().finite().min(-1e6).max(1e6);
 const accuracyM = z.number().finite().min(0).max(1e6).nullable();
 export const spatialRevision = z.number().int().positive().max(2147483647);
+export const spatialReviewGrant = z.string().regex(/^[a-f0-9]{64}$/);
 export const observationTime = z
   .string()
   .datetime()

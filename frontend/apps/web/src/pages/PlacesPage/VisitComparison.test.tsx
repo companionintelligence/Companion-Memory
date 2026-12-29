@@ -634,6 +634,38 @@ describe('foreground synchronization', () => {
   };
   const visits = [after, before].map(toHeading);
   const list = { visits, nextCursor: null };
+  it('requires fresh opt-in before sharing a conversation with any guide', async () => {
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce({ ...auth, canDialogue: true })
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(pair);
+    const launch = vi.spyOn(window, 'open').mockReturnValue({} as Window);
+    render(<VisitInbox server="" bearer="one" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open visit workspace' }));
+    const share = screen.getByRole('checkbox', { name: 'Save conversations with my guides in Memory' });
+    expect(share).not.toBeChecked();
+    expect(screen.queryByLabelText('Start with')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Allow Oscar' })).toBeEnabled();
+    fireEvent.click(share);
+    const selects = screen.getByRole('combobox', { name: 'Start with' });
+    for (const name of ['June', 'Iris']) {
+      fireEvent.change(selects, { target: { value: name.toLowerCase() } });
+      expect(screen.getByRole('button', { name: 'Allow ' + name })).toBeVisible();
+    }
+
+    expect(launch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Allow Iris' }));
+    expect(launch).toHaveBeenCalledOnce();
+    expect(share).toBeDisabled();
+    expect(request).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole('button', { name: 'End access' }));
+    expect(share).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Allow Oscar' })).toBeEnabled();
+    launch.mockRestore();
+  });
   it('refreshes arrivals and withdrawals without disturbing a still valid selection', async () => {
     const request = vi
       .mocked(fetchJson)
@@ -778,6 +810,7 @@ describe('foreground synchronization', () => {
     const app = render(<VisitInbox server="" bearer={sessionToken(1)} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open visit workspace' }));
+    expect(screen.queryByRole('checkbox', { name: /Save conversations/ })).toBeNull();
     fireEvent.change(screen.getByLabelText('Landmark'), { target: { value: id(8) } });
     await act(async () => app.rerender(<VisitInbox server="" bearer={sessionToken(2)} />));
     expect(request).toHaveBeenCalledTimes(4);
@@ -809,6 +842,21 @@ describe('foreground synchronization', () => {
     await screen.findByText(/Unable to verify this session/);
     expect(screen.queryByLabelText('Landmark')).toBeNull();
     expect(screen.queryByText(/Studio/)).toBeNull();
+  });
+  it('stops sharing immediately if the refreshed login no longer permits guide conversations', async () => {
+    vi.mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce({ ...auth, canDialogue: true })
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(pair)
+      .mockResolvedValueOnce(auth);
+    const app = render(<VisitInbox server="" bearer={sessionToken(1)} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open visit workspace' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Save conversations/ }));
+    app.rerender(<VisitInbox server="" bearer={sessionToken(2)} />);
+    await screen.findByText(/Unable to verify this session/);
+    expect(screen.queryByRole('region', { name: 'Visit permissions' })).toBeNull();
   });
   it('never replays a pending pair in a second login', async () => {
     const request = vi

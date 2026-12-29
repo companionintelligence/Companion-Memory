@@ -27,6 +27,13 @@ import { ValidationPipe } from '@ci/common/pipes';
 
 import { answerRoomQuestion, roomQuestion } from '../roomQuestions';
 import { SpatialVisitService } from '../services/SpatialVisitService';
+import {
+  dialogueAppend,
+  dialogueClear,
+  dialoguePlans,
+  dialogueRead,
+  type DialogueRequest,
+} from '../spatialDialogue';
 import { reviewHandle, reviewSelection, SpatialReviews } from '../spatialReview';
 import { spatialId, spatialRevision, spatialVisitSchema, type SpatialVisit } from '../spatialVisit';
 
@@ -98,6 +105,7 @@ export class SpatialVisitController {
       canSummarize: access === 'owner' || access === 'history',
       canWrite: access === 'owner' || access === 'capture',
       canAsk: access === 'owner',
+      ...(access === 'owner' && { canDialogue: true }),
     };
   }
 
@@ -182,6 +190,60 @@ export class SpatialVisitController {
     @Body(new ValidationPipe(reviewHandle)) handle: z.infer<typeof reviewHandle>,
   ) {
     return this.reviews.close(reviewOwner(context, request), handle);
+  }
+
+  private dialogue(context: RequestContext, request: SpatialRequest, input: DialogueRequest) {
+    const owner = reviewOwner(context, request);
+
+    return this.visits.dialogue(owner, input, this.reviews.dialogueAccess(owner, input));
+  }
+
+  @Post('dialogue/read')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  readDialogue(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(dialogueRead)) input: z.infer<typeof dialogueRead>,
+  ) {
+    return this.dialogue(context, request, input);
+  }
+
+  @Post('dialogue/append')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  appendDialogue(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(dialogueAppend)) input: z.infer<typeof dialogueAppend>,
+  ) {
+    return this.dialogue(context, request, input);
+  }
+
+  @Post('dialogue/clear')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  clearDialogue(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(dialogueClear)) input: z.infer<typeof dialogueClear>,
+  ) {
+    return this.dialogue(context, request, input);
+  }
+
+  @Post('dialogue/plans')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  saveDialoguePlans(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(dialoguePlans)) input: z.infer<typeof dialoguePlans>,
+  ) {
+    return this.dialogue(context, request, input);
   }
 
   @Post('ask')

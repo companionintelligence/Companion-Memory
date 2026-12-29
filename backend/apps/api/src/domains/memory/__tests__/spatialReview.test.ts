@@ -84,6 +84,23 @@ it.each([
   expect(compare).toHaveBeenCalledTimes(2);
 });
 
+it.each(['close', 'expiry'])('revokes an in-flight dialogue operation on %s', async (cause) => {
+  const reviews = new SpatialReviews({ compare: jest.fn().mockResolvedValue(pair) });
+  const consent = { ...selection, viewer: 'oscar', dialogue: true } as const;
+  const { grant } = await reviews.open(owner, consent);
+  const access = reviews.dialogueAccess(owner, { ...consent, grant });
+  access(pair);
+  expect(() => access({ ...pair, before: { ...before, roomName: 'Changed' } })).toThrow(NotFoundException);
+  if (cause === 'close') {
+    reviews.close(owner, { grant, viewer: 'oscar' });
+  } else {
+    jest.advanceTimersByTime(600000);
+  }
+
+  expect(() => access()).toThrow(NotFoundException);
+  expect(() => access(pair)).toThrow(NotFoundException);
+});
+
 it('bounds simultaneous reviews per owner without evicting another account', async () => {
   const { reviews, handle } = await setup();
   for (let i = 1; i < 24; i++) {
