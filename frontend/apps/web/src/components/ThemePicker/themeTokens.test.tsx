@@ -4,8 +4,8 @@ import { createRequire } from 'node:module';
 import { render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-// Guards the canonical design-system token from @companionintelligence/tokens v0.3:
-// `--primary` must resolve to phthalo-mist (#0a6358 light, #c5e8dc dark).
+// Guards the canonical design-system token from @companionintelligence/tokens v1.8:
+// `--primary` must resolve to #0a6358 in light mode and #3ae7ba in dark mode.
 // We assert against the shared token CSS and in jsdom after mounting under those tokens.
 
 const require = createRequire(import.meta.url);
@@ -13,7 +13,7 @@ const TOKENS_CSS = require.resolve('@companionintelligence/tokens/globals.css');
 
 const CANON = {
   light: [10, 99, 88], // #0a6358
-  dark: [197, 232, 220], // #c5e8dc
+  dark: [58, 231, 186], // #3ae7ba
 };
 const TOLERANCE = 14;
 
@@ -100,7 +100,7 @@ describe('canonical --primary token (source of truth)', () => {
     expect(dist(rgb, CANON.light)).toBeLessThanOrEqual(TOLERANCE);
   });
 
-  it('.dark --primary resolves to sage #c5e8dc', () => {
+  it('.dark --primary resolves to aqua #3ae7ba', () => {
     const rgb = parseColor(primaryIn(css, '.dark'));
     expect(dist(rgb, CANON.dark)).toBeLessThanOrEqual(TOLERANCE);
   });

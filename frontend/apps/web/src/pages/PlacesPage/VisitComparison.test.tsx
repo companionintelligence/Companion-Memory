@@ -653,6 +653,15 @@ describe('foreground synchronization', () => {
     expect(screen.queryByLabelText('Start with')).toBeNull();
     expect(screen.getByRole('button', { name: 'Open Scan editor' })).toBeEnabled();
     fireEvent.click(share);
+    const room = screen.getByRole('checkbox', { name: 'Save 3D rooms and guide placement in Memory' });
+    expect(room).not.toBeChecked();
+    fireEvent.click(room);
+    fireEvent.click(share);
+    expect(room).not.toBeInTheDocument();
+    fireEvent.click(share);
+    expect(
+      screen.getByRole('checkbox', { name: 'Save 3D rooms and guide placement in Memory' }),
+    ).not.toBeChecked();
     const selects = screen.getByRole('combobox', { name: 'Start with' });
     for (const name of ['Oscar', 'June', 'Iris']) {
       fireEvent.change(selects, { target: { value: name.toLowerCase() } });
@@ -697,8 +706,15 @@ describe('foreground synchronization', () => {
       const load = open.mock.calls[0]![2];
       vi.mocked(applianceWritesBlocked).mockReturnValue(true);
       vi.mocked(requestConnectionRefresh).mockClear();
-      const safe = ['review/check', 'dialogue/read', 'review/close'];
-      for (const path of [...safe, 'review', 'dialogue/append', 'dialogue/plans', 'dialogue/clear']) {
+      const safe = ['review/check', 'dialogue/read', 'dialogue/room-read', 'review/close'];
+      for (const path of [
+        ...safe,
+        'dialogue/room-save',
+        'review',
+        'dialogue/append',
+        'dialogue/plans',
+        'dialogue/clear',
+      ]) {
         request.mockResolvedValueOnce({});
         await load(path, new AbortController().signal, { method: 'POST', body: '{}' });
         expect(request).toHaveBeenLastCalledWith(
@@ -710,7 +726,7 @@ describe('foreground synchronization', () => {
         );
       }
 
-      expect(requestConnectionRefresh).toHaveBeenCalledTimes(3);
+      expect(requestConnectionRefresh).toHaveBeenCalledTimes(safe.length);
     } finally {
       vi.mocked(applianceWritesBlocked).mockReturnValue(false);
       open.mockRestore();

@@ -640,6 +640,260 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       await http().post(read).set(a).send(desktop).expect(200, { version: 25, turns });
     });
 
+    describe('private room geometry and placement', () => {
+      const readRoom = base + '/dialogue/room-read';
+      const saveRoom = base + '/dialogue/room-save';
+      const mesh = {
+        origin: 'headset',
+        source: 'planes',
+        xyz: [0, 0, 0, 3000, 0, 0, 0, 0, 3000, 0, 1800, 0],
+        indices: [0, 1, 2, 0, 1, 3],
+      };
+      const room = {
+        mesh,
+        marks: [
+          [0, 0],
+          [1, 0],
+          [0, 1],
+        ],
+        position: [0.3, 0.3],
+      };
+      const requestRoom = async (auth = a, record = 'a', revision = 1) => {
+        const { body } = await http()
+          .post(review)
+          .set(auth)
+          .send({ ...selection, beforeRevision: revision, dialogue: true, room: true })
+          .expect(200);
+
+        return {
+          grant: body.grant as string,
+          before: before.visitId,
+          after: after.visitId,
+          beforeRevision: revision,
+          afterRevision: 1,
+          record,
+        };
+      };
+
+      it('does not upgrade a conversation, history, capture or expired grant to room access', async () => {
+        const key = await requestRoom();
+        const regular = await start();
+        for (const [path, body] of [
+          [readRoom, key],
+          [saveRoom, { ...key, version: 0, room }],
+        ] as const) {
+          await http().post(path).send(body).expect(401);
+          for (const auth of [history, capture, { ...a, 'X-Spatial-Account': other }]) {
+            await http().post(path).set(auth).send(body).expect(403);
+          }
+
+          for (const bad of [{ grant: regular.grant }, { beforeRevision: 2 }, { after: 'f'.repeat(32) }]) {
+            await http()
+              .post(path)
+              .set(a)
+              .send({ ...body, ...bad })
+              .expect(404);
+          }
+
+          await http().post(path).set(b).send(body).expect(404);
+          await http()
+            .post(path)
+            .set(a)
+            .send({ ...body, scope: randomUUID() })
+            .expect(400);
+        }
+
+        await http()
+          .post(review + '/close')
+          .set(a)
+          .send({ grant: key.grant, viewer: 'oscar' })
+          .expect(200);
+        await http().post(readRoom).set(a).send(key).expect(404);
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...key, version: 0, room })
+          .expect(404);
+      });
+
+      it('rejects incomplete geometry and unsupported placements without poisoning the saved room', async () => {
+        const key = await requestRoom();
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...key, version: 0, room })
+          .expect(200);
+        for (const changed of [
+          { mesh: { ...mesh, indices: [0, 1, 2] } },
+          { position: [2, 2] },
+          {
+            marks: [
+              [0, 0],
+              [1, 0],
+              [2, 2],
+            ],
+          },
+        ]) {
+          await http()
+            .post(saveRoom)
+            .set(a)
+            .send({ ...key, version: 1, room: { ...room, ...changed } })
+            .expect(400);
+        }
+
+        const { body } = await http().post(readRoom).set(a).send(key).expect(200);
+        expect(body).toMatchObject({ version: 1, room });
+      });
+
+      it('resumes a placement on another device while isolating records, dialogue and owners', async () => {
+        await http()
+          .post(base + '/pair')
+          .set(b)
+          .send(pair)
+          .expect(200);
+        const key = await requestRoom();
+        const desktop = await requestRoom();
+        const second = await requestRoom(a, 'b');
+        const neighbor = await requestRoom(b);
+        const response = await http()
+          .post(readRoom)
+          .set(a)
+          .send(key)
+          .expect(200)
+          .expect('Cache-Control', 'private, no-store');
+        const scope = response.body.scope as string;
+        expect(scope).toMatch(/^[a-f0-9-]{36}$/);
+        expect(response.body).toEqual({ version: 0, room: null, scope });
+        const submit = { ...key, version: 0, room };
+        for (let retry = 0; retry < 2; retry++) {
+          await http().post(saveRoom).set(a).send(submit).expect(200, { version: 1, scope, room });
+        }
+
+        await http().post(readRoom).set(a).send(desktop).expect(200, { version: 1, scope, room });
+        await http()
+          .post(read)
+          .set(a)
+          .send(await start())
+          .expect(200, { version: 0, turns: [] });
+        const scopes = new Set([scope]);
+        for (const [auth, handle] of [
+          [a, second],
+          [b, neighbor],
+        ] as const) {
+          const { body } = await http().post(readRoom).set(auth).send(handle).expect(200);
+          expect(body.room).toBeNull();
+          scopes.add(body.scope);
+        }
+
+        expect(scopes.size).toBe(3);
+        const contenders = await Promise.all(
+          [key, desktop].map((handle, i) =>
+            http()
+              .post(saveRoom)
+              .set(a)
+              .send({ ...handle, version: 1, room: { ...room, position: [i, 1] } }),
+          ),
+        );
+        expect(contenders.map((r) => r.status).sort()).toEqual([200, 409]);
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...desktop, version: 2, room: null })
+          .expect(200, { version: 3, scope, room: null });
+        await http().post(saveRoom).set(a).send(submit).expect(409);
+        await http().post(readRoom).set(a).send(key).expect(200, { version: 3, scope, room: null });
+      });
+
+      it('invalidates stale plan placements on replacement without dropping an independent mesh', async () => {
+        const key = await requestRoom();
+        const second = { ...key, record: 'b' };
+        const onPlan = { ...room, mesh: null };
+        const dialogue = await start();
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...key, version: 0, room: onPlan })
+          .expect(400);
+        await http()
+          .post(attach)
+          .set(a)
+          .send({ ...dialogue, plans, version: 0 })
+          .expect(200);
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...key, version: 0, room: onPlan })
+          .expect(200);
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...second, version: 0, room })
+          .expect(200);
+        await http()
+          .post(append)
+          .set(a)
+          .send({ ...dialogue, turn, version: 1 })
+          .expect(200);
+        expect((await http().post(readRoom).set(a).send(key).expect(200)).body.room).toEqual(onPlan);
+        await http()
+          .post(attach)
+          .set(a)
+          .send({ ...dialogue, plans: null, version: 2 })
+          .expect(200);
+        expect((await http().post(readRoom).set(a).send(key).expect(200)).body).toMatchObject({
+          version: 2,
+          room: null,
+        });
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...key, version: 1, room: onPlan })
+          .expect(409);
+        expect((await http().post(readRoom).set(a).send(second).expect(200)).body).toMatchObject({
+          version: 1,
+          room,
+        });
+      });
+
+      it('erases both records and their device namespaces on withdrawal or revision', async () => {
+        const key = await requestRoom();
+        const original = await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...key, version: 0, room })
+          .expect(200);
+        await http()
+          .post(saveRoom)
+          .set(a)
+          .send({ ...key, version: 0, room, record: 'b' })
+          .expect(200);
+        const persisted = () =>
+          db.query('SELECT scope FROM ci.spatial_rooms WHERE review_owner = $1', [owner]);
+        await http()
+          .post(base + '/pair')
+          .set(a)
+          .send(pair)
+          .expect(200);
+        expect(await persisted()).toHaveLength(2);
+        await http()
+          .post(base + '/visits')
+          .set(a)
+          .send({ ...before, revision: 2 })
+          .expect(200);
+        expect(await persisted()).toEqual([]);
+        await http().post(readRoom).set(a).send(key).expect(404);
+        const updated = await requestRoom(a, 'a', 2);
+        const changed = await http().post(readRoom).set(a).send(updated).expect(200);
+        expect(changed.body.scope).not.toEqual(original.body.scope);
+        expect(changed.body.room).toBeNull();
+        await http()
+          .delete(base + '/visits/' + after.visitId + '?revision=1')
+          .set(a)
+          .expect(200);
+        expect(await persisted()).toEqual([]);
+      });
+    });
+
     it('preserves dialogue on identical uploads and erases it on revision or withdrawal', async () => {
       const handle = await start();
       await http()
