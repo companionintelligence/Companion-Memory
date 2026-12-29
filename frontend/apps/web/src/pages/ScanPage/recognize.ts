@@ -1,10 +1,8 @@
 import { PDFDocument } from 'pdf-lib';
 import { createWorker, OEM, type Worker } from 'tesseract.js';
 
+import { SCAN_OCR_BASE } from './ocrAssets';
 import { MAX_BYTES, MAX_PAGES, validateScan, type Scan } from './scan';
-
-// This version must match the local runtime and English model in scanAssets.ts.
-const base = '/assets/scan-ocr/6.0.1-6.1.2-1.0.0';
 
 export async function recognizePages(
   pages: Blob[],
@@ -19,7 +17,7 @@ export async function recognizePages(
     throw new Error('Cancelled');
   }
 
-  const local = new URL(base, window.location.href).href;
+  const local = new URL(SCAN_OCR_BASE, window.location.href).href;
   const doc = await PDFDocument.create({ updateMetadata: false });
   const preview: string[] = [];
   let worker: Worker | undefined;
