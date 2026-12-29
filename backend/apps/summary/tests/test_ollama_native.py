@@ -41,6 +41,8 @@ class _FakeOllama(BaseHTTPRequestHandler):
 
     requests: ClassVar[list[tuple[str, str, dict[str, Any]]]] = []
     reply: ClassVar[dict[str, Any]] = HOURLY
+    # Answers to give before `reply`, first one first.
+    first_replies: ClassVar[list[dict[str, Any]]] = []
     native_error: ClassVar[tuple[int, str] | None] = None
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
@@ -59,7 +61,8 @@ class _FakeOllama(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         self.requests.append(("POST", self.path, body))
-        content = json.dumps(self.reply)
+        answer = self.first_replies.pop(0) if self.first_replies else self.reply
+        content = json.dumps(answer)
         if self.path == "/api/chat":
             if self.native_error is not None:
                 status, message = self.native_error
@@ -116,6 +119,7 @@ def ollama(monkeypatch) -> Iterator[type[_FakeOllama]]:
     """The summary service pointed at a fake Ollama, as Memory Desktop points it at the real one."""
     _FakeOllama.requests = []
     _FakeOllama.reply = HOURLY
+    _FakeOllama.first_replies = []
     _FakeOllama.native_error = None
     server = HTTPServer(("127.0.0.1", 0), _FakeOllama)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -206,6 +210,49 @@ def test_another_backend_stays_on_its_openai_compatible_api(ollama, monkeypatch)
     assert path == "/v1/chat/completions"
     assert "options" not in body
     assert "num_ctx" not in json.dumps(body)
+
+
+@pytest.mark.parametrize("output_mode", ["native", "prompted"])
+@pytest.mark.parametrize("backend", ["ollama", "openai-compatible"])
+def test_a_retry_keeps_one_system_message_at_the_start(
+    ollama, monkeypatch, backend, output_mode
+):
+    """
+    Qwen's chat template refuses a system message later in the conversation, so the
+    request fails with a 500. pydantic-ai 2.84 adds one when it asks again after an
+    answer that doesn't fit the schema, which 2.53 didn't. Insights failed that way.
+    """
+    if backend == "openai-compatible":
+        monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+    monkeypatch.setattr(config.settings, "output_mode", output_mode)
+    ollama.first_replies = [{"not_a_summary": True}]
+
+    result = run_agent_sync(
+        llm_config.get_llm_config(), "hourly", "Summarize this hour.", {}
+    )
+
+    assert result.output.summary_text == HOURLY["summary_text"]
+    first, retry = [body["messages"] for _, body in _chat_requests(ollama)]
+    assert [message["role"] for message in first] == ["system", "user"]
+    assert [message["role"] for message in retry] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+
+
+def test_a_dossier_retry_keeps_one_system_message_at_the_start(ollama):
+    ollama.reply = DOSSIER
+    ollama.first_replies = [{"not_a_dossier": True}]
+
+    result = summarizer_module.Summarizer()._get_dossier_agent().run_sync("Build it.")
+
+    assert result.output.summary == DOSSIER["summary"]
+    for _, body in _chat_requests(ollama):
+        roles = [message["role"] for message in body["messages"]]
+        assert roles[0] == "system"
+        assert "system" not in roles[1:]
 
 
 def test_an_ollama_error_reaches_the_agent_with_its_status_and_message(ollama):
