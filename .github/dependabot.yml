@@ -314,6 +314,11 @@ updates:
       # least). Lift this once it allows 9.2.
       - dependency-name: "tenacity"
         versions: [">=9.2.0"]
+      # 3.0 rejects four settings ci-telemetry passes, two of them for privacy. Its init then fails
+      # and both services stop reporting errors, without a test noticing. Move to `data_collection`
+      # on purpose: its defaults collect more than ours.
+      - dependency-name: "sentry-sdk"
+        versions: [">=3.0.0"]
     groups:
       minor-patch:
         update-types:
