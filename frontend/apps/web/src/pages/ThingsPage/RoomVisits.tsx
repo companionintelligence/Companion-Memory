@@ -294,8 +294,8 @@ function VisitPicker({
       {replay && (
         <>
           <p className="text-xs text-muted-foreground">
-            Open the file in Compass (#room-replay), Atlas or Avatar (?roomReplay=1). Keep it private. It
-            contains object positions
+            Open the file in Compass (#room-replay) or Atlas (?roomReplay=1). Keep it private. It contains
+            object positions
             {(replay.earlier.origin || replay.later.origin) && ' and precise location'}.
           </p>
           <RoomHandoff replay={replay} earlier={earlier.eventId} later={later.eventId} headers={headers} />

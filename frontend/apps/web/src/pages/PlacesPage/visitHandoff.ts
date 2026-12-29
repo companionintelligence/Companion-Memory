@@ -5,7 +5,7 @@ import type { Comparison } from './comparisonEvidence';
 import { visitFile, type Visit } from './visitImport';
 
 export const destinations = {
-  oscar: 'https://avatar.ci.computer/?visits',
+  scan: 'https://scan.ci.computer/editor',
   compass: 'https://xr.ci.computer/',
   atlas: 'https://atlas.ci.computer/',
 } as const;
@@ -27,7 +27,7 @@ const text = (max: number) =>
     .min(1)
     .max(max)
     .refine((value) => value.trim().length > 0 && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]|\p{Cs}/u.test(value));
-// z.uuid() also admits nil and max UUIDs that the storage and Avatar contracts reject.
+// z.uuid() also admits nil and max UUIDs that the storage and guide contracts reject.
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
 const turn = z.strictObject({
   id: uuid,
@@ -101,7 +101,7 @@ export function localPair({ before, after }: Comparison) {
 // cannot intercept a message intended for the previous document. No session
 // credential, grant, geographic position, or photo reference crosses the port.
 export function openVisitReview(
-  viewer: Viewer,
+  app: Viewer,
   comparison: Comparison,
   load: VisitRequest,
   status: (phase: Phase) => void,
@@ -115,12 +115,13 @@ export function openVisitReview(
     beforeRevision: before.revision,
     afterRevision: after.revision,
   };
-  const dialogue = viewer === 'oscar' && startWith ? { guide: startWith } : undefined;
-  const destination = new URL(destinations[viewer]);
+  // The existing API uses "oscar" for all guide grants. It never selects
+  // the receiving origin. Only the Scan editor can open a conversation.
+  const viewer = app === 'scan' ? 'oscar' : app;
+  const dialogue = app === 'scan' && startWith ? { guide: startWith } : undefined;
+  const destination = new URL(destinations[app]);
   if (dialogue) {
-    // Let Avatar confirm the Memory origin before requesting the pair.
-    // Older clients still use the same single ready message and private port.
-    destination.search += '&voiceReview=1';
+    destination.searchParams.set('voiceReview', '1');
   }
 
   destination.hash = 'spatial-review?' + new URLSearchParams({ from: location.origin }).toString();
@@ -169,7 +170,7 @@ export function openVisitReview(
     deadline = window.setTimeout(stop, Math.min(expires - lastVerified, leaseMs));
   }
 
-  // Only an explicitly authorized Avatar port can ask Memory for this thread.
+  // Only an explicitly authorized Scan port can ask Memory for this thread.
   // The viewer supplies neither endpoint paths nor visit, account or grant IDs.
   const pending = new Set<string>();
   async function receive({ data }: MessageEvent<unknown>) {

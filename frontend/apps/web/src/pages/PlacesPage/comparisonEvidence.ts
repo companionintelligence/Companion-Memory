@@ -137,6 +137,5 @@ export function viewerLinks({ before, after }: Comparison) {
   return [
     { app: 'Compass', href: 'https://xr.ci.computer/' + fragment },
     { app: 'Atlas', href: 'https://atlas.ci.computer/' + fragment },
-    { app: 'Avatar', href: 'https://avatar.ci.computer/?visits' + fragment },
   ];
 }
