@@ -17,30 +17,32 @@
 # is tagged mobile-v<server version>, which is how the next run knows what changed.
 #
 # To cut a release:
-#   0. If it builds the phone apps, put what changed for people on Android in
-#      scripts/release/play-notes/<version>.txt on main. The run stops without it.
-#   1. Run the test workflows on main and wait for all four to pass:
-#        gh workflow run ci.yml --ref main
-#        gh workflow run migration-integrity-check.yml --ref main
-#        gh workflow run product-safety.yml --ref main
-#        gh workflow run desktop-build.yml --ref main
-#   2. Tag that commit and push the tag:
+#   0. Write what changed for people in docs/release-notes/<version>.md
+#      (docs/release-notes/README.md) and, if it builds the phone apps, in
+#      scripts/release/play-notes/<version>.txt for Android. Merge both to main.
+#      The run stops in its first job without them, in a dry run too.
+#   1. Tag the commit and push the tag:
 #        git tag v2026.11.17 <sha> && git push origin v2026.11.17
-#   3. gh workflow run release.yml --ref v2026.11.17 -f dry_run=false
+#   2. gh workflow run release.yml --ref v2026.11.17 -f dry_run=false
 #
 # Without -f dry_run=false the run is a dry run: it checks the tag, xcode_version,
-# the test runs and the phone-app decision. When the phones are to be built it
-# also checks the Play release notes and looks for that Xcode on their iOS runner.
-# It publishes nothing and skips every job that releases.
+# the release notes, the test runs and the phone-app decision. When the phones are
+# to be built it also checks the Play release notes and looks for that Xcode on
+# their iOS runner. It publishes nothing and skips every job that releases,
+# the tests included.
 #
-# publish.yml and desktop-release.yml look for those test runs at the tagged
-# commit. The `plan` job checks for them first, so a missing one fails in a
-# minute.
+# The tests: publish.yml's GATED_WORKFLOWS names the required test workflows and
+# desktop-release.yml requires desktop-build.yml. The `plan` job looks for a green
+# run of each at the tagged commit. This run runs the ones it doesn't find, as the
+# "Tests: ..." jobs below. Nothing is built until they pass. publish.yml and
+# desktop-release.yml then find them in this run
+# (scripts/release/tests-in-run.mjs). Dispatching them on main before you tag
+# still works and saves the wait: the run then skips them.
 #
-# The images, the desktop app and the phone apps all build at the same time. An
-# app's build publishes nothing until this run's images are out: a job in its own
-# workflow waits for them (scripts/release/wait-for-server-images.mjs). If the
-# images fail, no app goes out.
+# The images, the desktop app and the phone apps all build at the same time, once
+# the tests have passed. An app's build publishes nothing until this run's images
+# are out: a job in its own workflow waits for them
+# (scripts/release/wait-for-server-images.mjs). If the images fail, no app goes out.
 #
 # Each called lane gets only the secrets it reads, listed by name; the called
 # workflows declare the same names. Memory Desktop is the exception: it runs as
@@ -117,6 +119,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       app_version: ${{ steps.phones.outputs.app_version }}
       phones: ${{ steps.phones.outputs.build }}
+      # The test workflows this run runs itself, as a JSON list of file names.
+      tests: ${{ steps.tests.outputs.run }}
     steps:
       - name: Refuse a non-release ref
         run: |
@@ -170,7 +174,20 @@ jobs:
             echo "To release ${GITHUB_REF_NAME}: \`gh workflow run release.yml --ref ${GITHUB_REF_NAME} -f dry_run=false\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Check the test runs for this commit
+      # What this release says to the people who use it, written before the tag. The
+      # server and desktop Releases open with it. A re-cut uses its app version's file.
+      - name: Check the release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/release/release-notes.mjs "${VERSION}"
+
+      # The required gates come from publish.yml's GATED_WORKFLOWS, the list its
+      # verify-ci-passed job enforces, so making a gate required there covers this
+      # step too. desktop-build.yml is desktop-release.yml's own gate. A gate with a
+      # green run at this commit isn't run again. The rest run in this release, in
+      # the Tests jobs. A gate this workflow has no Tests job for stops it here.
+      - name: Find the test runs for this commit
+        id: tests
         if: ${{ !inputs.skip_test_gate }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -178,9 +195,6 @@ jobs:
           DESKTOP: ${{ inputs.desktop }}
         run: |
           set -euo pipefail
-          # The required gates come from publish.yml's GATED_WORKFLOWS, the list its
-          # verify-ci-passed job enforces, so making a gate required there covers this check
-          # too. desktop-build.yml is desktop-release.yml's own gate.
           mapfile -t workflows < <(sed -n '/GATED_WORKFLOWS: |/,/^        run:/p' .github/workflows/publish.yml \
             | sed 's/#.*//' | grep -oE '[A-Za-z0-9._-]+\.yml:required' | cut -d: -f1)
           if (( ${#workflows[@]} == 0 )); then
@@ -188,15 +202,24 @@ jobs:
             exit 1
           fi
           if [[ "${DESKTOP}" == "true" ]]; then workflows+=(desktop-build.yml); fi
+          runnable=$(node scripts/release/tests-in-run.mjs list)
+          inline=()
           missing=0
+          echo "### Tests" >> "$GITHUB_STEP_SUMMARY"
           for workflow in "${workflows[@]}"; do
             count=$(gh run list --workflow "${workflow}" --commit "${GITHUB_SHA}" --status success \
               --limit 1 --json databaseId --jq length)
-            if [[ "${count}" == "0" ]]; then
-              echo "::error::No green ${workflow} run at ${GITHUB_SHA}. Run 'gh workflow run ${workflow} --ref main' while main is at this commit, wait for it to pass, then re-run this workflow."
+            if [[ "${count}" != "0" ]]; then
+              echo "- ${workflow}: green at this commit already" >> "$GITHUB_STEP_SUMMARY"
+            elif grep -qxF "${workflow}" <<< "${runnable}"; then
+              inline+=("${workflow}")
+              echo "- ${workflow}: runs in this release, before anything is built" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::No green ${workflow} run at ${GITHUB_SHA}. release.yml has no Tests job for it. Run 'gh workflow run ${workflow} --ref main' while main is at this commit, wait for it to pass, then re-run this workflow."
               missing=1
             fi
           done
+          echo "run=$(printf '%s\n' "${inline[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
           exit "${missing}"
 
       - name: Decide on the phone apps
@@ -254,12 +277,89 @@ jobs:
           fi
           xcodebuild -version
 
+  # The test workflows the plan found no green run of at this commit, run before
+  # anything is built. publish.yml and desktop-release.yml look these jobs up by
+  # name in this run (scripts/release/tests-in-run.mjs holds the names). A called
+  # workflow gets at most the permissions its caller job has. These need only
+  # read access.
+  test-ci:
+    name: 'Tests: CI'
+    needs: plan
+    if: needs.plan.outputs.live == 'true' && contains(fromJSON(needs.plan.outputs.tests || '[]'), 'ci.yml')
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      packages: read
+
+  test-migrations:
+    name: 'Tests: Migrations'
+    needs: plan
+    if: needs.plan.outputs.live == 'true' && contains(fromJSON(needs.plan.outputs.tests || '[]'), 'migration-integrity-check.yml')
+    uses: ./.github/workflows/migration-integrity-check.yml
+    permissions:
+      contents: read
+      packages: read
+
+  test-product-safety:
+    name: 'Tests: Product safety'
+    needs: plan
+    if: needs.plan.outputs.live == 'true' && contains(fromJSON(needs.plan.outputs.tests || '[]'), 'product-safety.yml')
+    uses: ./.github/workflows/product-safety.yml
+    permissions:
+      contents: read
+      packages: read
+
+  test-desktop-build:
+    name: 'Tests: Desktop build'
+    needs: plan
+    if: needs.plan.outputs.live == 'true' && contains(fromJSON(needs.plan.outputs.tests || '[]'), 'desktop-build.yml')
+    uses: ./.github/workflows/desktop-build.yml
+    permissions:
+      contents: read
+      packages: read
+
+  # One answer for the jobs that build: every Tests job the plan picked passed and
+  # the others were skipped. The jobs after this one name their conditions in full,
+  # because GitHub skips a job whose default condition sees a skipped job anywhere
+  # before it. A Tests job is skipped whenever its workflow is green already.
+  tests:
+    name: Tests passed
+    needs: [plan, test-ci, test-migrations, test-product-safety, test-desktop-build]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.live == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the Tests jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PLANNED: ${{ needs.plan.outputs.tests || '[]' }}
+        run: |
+          set -euo pipefail
+          results=$(jq -c '[to_entries[] | select(.key | startswith("test-")) | {job: .key, result: .value.result}]' <<< "${NEEDS}")
+          jq -r '.[] | "\(.job): \(.result)"' <<< "${results}"
+          bad=$(jq -r '[.[] | select(.result != "success" and .result != "skipped") | .job] | join(", ")' <<< "${results}")
+          if [[ -n "${bad}" ]]; then
+            echo "::error::These tests didn't pass: ${bad}. Nothing is built. Fix them, or re-run the failed jobs if one was a flake."
+            exit 1
+          fi
+          passed=$(jq '[.[] | select(.result == "success")] | length' <<< "${results}")
+          planned=$(jq length <<< "${PLANNED}")
+          if [[ "${passed}" != "${planned}" ]]; then
+            echo "::error::The plan picked ${planned} test workflows to run and ${passed} passed: $(jq -r 'join(", ")' <<< "${PLANNED}")."
+            exit 1
+          fi
+
   # The apps' workflows wait for this job by its name and its last job's name
   # (scripts/release/wait-for-server-images.mjs).
   publish:
     name: Server images
-    needs: [plan, xcode]
-    if: needs.plan.outputs.live == 'true'
+    needs: [plan, xcode, tests]
+    if: >-
+      !cancelled()
+      && needs.plan.outputs.live == 'true'
+      && needs.xcode.result == 'success'
+      && needs.tests.result == 'success'
     uses: ./.github/workflows/publish.yml
     permissions:
       contents: read
@@ -271,20 +371,39 @@ jobs:
     with:
       skip_test_gate: ${{ inputs.skip_test_gate }}
       bypass_reason: ${{ inputs.bypass_reason }}
+      # Where publish.yml finds the tests this run ran itself.
+      tests_run: ${{ github.run_id }}
 
   github-release:
     name: GitHub Release
     needs: [plan, publish]
+    if: >-
+      !cancelled()
+      && needs.publish.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - name: Checkout the release notes
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            docs/release-notes
+            scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
       - name: Create the Release for this tag
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           if gh release view "${TAG}" >/dev/null 2>&1; then
@@ -298,11 +417,16 @@ jobs:
             --json tagName --jq '.[].tagName' | grep -E '^v[0-9]{4}\.' | grep -vxF "${TAG}" || true)
           previous=$({ printf '%s\n' "${releases}"; echo "${TAG}"; } | grep -v '^$' | sort -V \
             | grep -B1 -xF "${TAG}" | grep -vxF "${TAG}" || true)
-          # "Server 2026.11.19", to sit beside "Desktop 2026.11.19 (macOS, Windows, Linux)".
-          args=(--verify-tag --title "Server ${TAG#v}" --generate-notes)
+          # The notes written for this release first, then GitHub's list of the pull
+          # requests since that release, folded (scripts/release/release-notes.mjs).
+          generate=(-f tag_name="${TAG}")
           if [[ -n "${previous}" ]]; then
-            args+=(--notes-start-tag "${previous}")
+            generate+=(-f previous_tag_name="${previous}")
           fi
+          gh api "repos/${GH_REPO}/releases/generate-notes" "${generate[@]}" --jq .body > "${RUNNER_TEMP}/generated.md"
+          node scripts/release/release-notes.mjs "${VERSION}" --generated "${RUNNER_TEMP}/generated.md" --out "${RUNNER_TEMP}/notes.md"
+          # "Server 2026.11.19", to sit beside "Desktop 2026.11.19 (macOS, Windows, Linux)".
+          args=(--verify-tag --title "Server ${TAG#v}" --notes-file "${RUNNER_TEMP}/notes.md")
           # Latest belongs to the newest server release. A re-cut of an older
           # release doesn't take it back.
           newest=$({ printf '%s\n' "${releases}"; echo "${TAG}"; } | grep -v '^$' | sort -V | tail -1)
@@ -322,11 +446,17 @@ jobs:
   # still fails when the desktop app does.
   #
   # It starts with the images. server_images_run tells that run to publish only
-  # once this run's images are out, and to stop if they won't be.
+  # once this run's images are out, and to stop if they won't be. tests_run is
+  # where its test gate finds desktop-build.yml when this run ran it.
   desktop:
     name: Desktop app
-    needs: [plan, xcode]
-    if: inputs.desktop && needs.plan.outputs.live == 'true'
+    needs: [plan, xcode, tests]
+    if: >-
+      !cancelled()
+      && inputs.desktop
+      && needs.plan.outputs.live == 'true'
+      && needs.xcode.result == 'success'
+      && needs.tests.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     permissions:
@@ -346,7 +476,7 @@ jobs:
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run desktop-release.yml --ref "${TAG}" -f dry_run=false \
             -f version_name="${VERSION}" -f server_image_tag="${VERSION}" \
-            -f server_images_run="${GITHUB_RUN_ID}" \
+            -f server_images_run="${GITHUB_RUN_ID}" -f tests_run="${GITHUB_RUN_ID}" \
             -f skip_test_gate="${SKIP_TEST_GATE}" -f bypass_reason="${BYPASS_REASON}"
           run_id=""
           for _ in $(seq 1 30); do
@@ -371,8 +501,13 @@ jobs:
   # Both build alongside the images and upload once those are out.
   phones-ios:
     name: Phone app (iOS)
-    needs: [plan, xcode]
-    if: needs.plan.outputs.live == 'true' && needs.plan.outputs.phones == 'true'
+    needs: [plan, xcode, tests]
+    if: >-
+      !cancelled()
+      && needs.plan.outputs.live == 'true'
+      && needs.plan.outputs.phones == 'true'
+      && needs.xcode.result == 'success'
+      && needs.tests.result == 'success'
     uses: ./.github/workflows/mobile-release.yml
     permissions:
       contents: read
@@ -397,8 +532,13 @@ jobs:
 
   phones-android:
     name: Phone app (Android)
-    needs: [plan, xcode]
-    if: needs.plan.outputs.live == 'true' && needs.plan.outputs.phones == 'true'
+    needs: [plan, xcode, tests]
+    if: >-
+      !cancelled()
+      && needs.plan.outputs.live == 'true'
+      && needs.plan.outputs.phones == 'true'
+      && needs.xcode.result == 'success'
+      && needs.tests.result == 'success'
     uses: ./.github/workflows/mobile-release.yml
     permissions:
       contents: read
@@ -423,7 +563,12 @@ jobs:
   phone-tag:
     name: Record the phone release
     needs: [plan, phones-ios, phones-android]
-    if: needs.phones-ios.outputs.ios_ran == 'true' && needs.phones-android.outputs.android_ran == 'true'
+    if: >-
+      !cancelled()
+      && needs.phones-ios.result == 'success'
+      && needs.phones-android.result == 'success'
+      && needs.phones-ios.outputs.ios_ran == 'true'
+      && needs.phones-android.outputs.android_ran == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -456,7 +601,7 @@ jobs:
 
   check:
     name: Check every platform
-    needs: [plan, publish, github-release, desktop, phones-ios, phones-android, phone-tag]
+    needs: [plan, tests, publish, github-release, desktop, phones-ios, phones-android, phone-tag]
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.live == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

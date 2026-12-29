@@ -34,9 +34,9 @@ on:
         type: string
         default: ''
         required: false
-  # release.yml calls this as its first lane. A called workflow runs on the caller's ref, so the
-  # tag guard below works the same way, and the gate still looks for standalone runs of the
-  # workflows in GATED_WORKFLOWS at the tagged commit.
+  # release.yml calls this once its tests have passed. A called workflow runs on the caller's
+  # ref, so the tag guard below works the same way. The gate still looks for standalone runs
+  # of the workflows in GATED_WORKFLOWS at the tagged commit.
   workflow_call:
     inputs:
       skip_test_gate:
@@ -44,6 +44,14 @@ on:
         default: false
         required: false
       bypass_reason:
+        type: string
+        default: ''
+        required: false
+      # The release run that called this. A required gate with no standalone run at the commit
+      # also counts as green when that run ran it itself and it passed there
+      # (scripts/release/tests-in-run.mjs checks the run's own jobs). Not a dispatch input: a
+      # dispatched run has only standalone runs to find.
+      tests_run:
         type: string
         default: ''
         required: false
@@ -103,12 +111,27 @@ jobs:
           fi
           echo "Release tag ${tag} accepted."
 
+      # Only when release.yml called this, to ask it which tests it ran itself.
+      - name: Checkout the release scripts
+        if: inputs.tests_run != ''
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        if: inputs.tests_run != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
       - name: Check for green release-gate runs at ${{ github.sha }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # No checkout in this job, so gh cannot infer the repo from a git
-          # remote — name it explicitly.
+          # gh may have no checkout to infer the repo from a git remote, so
+          # name it explicitly.
           GH_REPO: ${{ github.repository }}
+          TESTS_RUN: ${{ inputs.tests_run }}
           SKIP_TEST_GATE: ${{ inputs.skip_test_gate }}
           # Read through env, never interpolated into the script body: this is
           # free-text a dispatcher typed, and `${{ }}` inside `run:` would
@@ -221,6 +244,14 @@ jobs:
             if [[ "${count}" != "0" ]]; then
               echo "Found a successful ${workflow} run for ${GITHUB_SHA}."
               echo "| \`${workflow}\` | ${policy} | :white_check_mark: green |" >> "${GITHUB_STEP_SUMMARY}"
+              continue
+            fi
+
+            # release.yml runs a required gate itself when it finds no run of it, before
+            # it calls this. Its own jobs for that workflow have to have passed.
+            if [[ "${policy}" == "required" && -n "${TESTS_RUN}" ]] \
+              && node scripts/release/tests-in-run.mjs check "${TESTS_RUN}" "${workflow}" </dev/null; then
+              echo "| \`${workflow}\` | ${policy} | :white_check_mark: green in release run ${TESTS_RUN} |" >> "${GITHUB_STEP_SUMMARY}"
               continue
             fi
 

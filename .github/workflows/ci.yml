@@ -24,9 +24,17 @@ name: CI
 # are dispatch-only, same as everything else now.
 on:
   workflow_dispatch:
+  # release.yml runs this itself, as its "Tests: CI" job, when the commit it
+  # releases has no green run of it. Called, `github.workflow` is the caller's
+  # name, hence the literal prefix on the concurrency group below.
+  workflow_call:
 
+# The prefix keeps the release run's calls of ci.yml, migration-integrity-check.yml
+# and product-safety.yml apart: called, all three would otherwise share one group
+# and cancel each other. `github.workflow` keeps a dispatched run on the tag apart
+# from the release's own call.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # @swc/core >= 1.16 ships its native addon zstd-compressed and unpacks it on

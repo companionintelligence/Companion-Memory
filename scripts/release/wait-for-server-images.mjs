@@ -12,9 +12,10 @@
  *
  * Exit status: 0 the images are out; 1 they won't be, or the run isn't this commit's release.
  */
-import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+
+import { ghJson, listJobs } from './run-jobs.mjs';
 
 // release.yml's name for its publish job, and publish.yml's name for its last job. GitHub lists a
 // called workflow's jobs as "<caller> / <job>".
@@ -47,10 +48,6 @@ export function imagesState(run, jobs) {
   return run.status === 'completed' ? 'the release run ended without publishing them' : 'waiting';
 }
 
-function ghJson(path) {
-  return JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8', timeout: 60_000 }));
-}
-
 /** Resolves when the images are out and throws when they won't be. */
 export async function waitForImages(
   runId,
@@ -66,7 +63,7 @@ export async function waitForImages(
     let jobs;
     try {
       run = await get(`repos/${repo}/actions/runs/${runId}`);
-      ({ jobs } = await get(`repos/${repo}/actions/runs/${runId}/jobs?per_page=100`));
+      jobs = await listJobs(runId, { repo, get });
       errors = 0;
     } catch (err) {
       errors += 1;

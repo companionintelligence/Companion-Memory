@@ -363,7 +363,8 @@ test('the uploads get the artifact the build stored, by the name it stored it un
 test('the phones count as released only when both apps were uploaded', () => {
   assert.equal(
     workflow('release.yml').jobs['phone-tag']?.if,
-    "needs.phones-ios.outputs.ios_ran == 'true' && needs.phones-android.outputs.android_ran == 'true'",
+    "!cancelled() && needs.phones-ios.result == 'success' && needs.phones-android.result == 'success'" +
+      " && needs.phones-ios.outputs.ios_ran == 'true' && needs.phones-android.outputs.android_ran == 'true'",
   );
 });
 
@@ -405,14 +406,20 @@ test('no workflow calls the retired altool --upload-app', () => {
 test('release.yml is a dry run by default and releases only on dry_run=false', () => {
   const release = workflow('release.yml');
   assert.equal(release.on.workflow_dispatch?.inputs?.dry_run?.default, true);
-  assert.equal(release.jobs.publish?.if, "needs.plan.outputs.live == 'true'");
+  assert.equal(
+    release.jobs.publish?.if,
+    "!cancelled() && needs.plan.outputs.live == 'true' && needs.xcode.result == 'success' && needs.tests.result == 'success'",
+  );
   assert.match(String(release.jobs.check?.if), /needs\.plan\.outputs\.live == 'true'/);
   const tagStep = release.jobs.plan?.steps?.find((s) => s.name === 'Create the desktop tag');
   assert.match(String(tagStep?.if), /steps\.mode\.outputs\.live == 'true'/);
   assert.deepEqual(release.jobs['github-release']?.needs, ['plan', 'publish']);
-  // The apps build alongside the images, so nothing else keeps a dry run from starting them.
+  // The apps build alongside the images once the tests pass, so nothing else keeps a dry run from
+  // starting them.
   for (const name of ['desktop', 'phones-ios', 'phones-android']) {
-    assert.deepEqual(release.jobs[name]?.needs, ['plan', 'xcode'], name);
+    assert.deepEqual(release.jobs[name]?.needs, ['plan', 'xcode', 'tests'], name);
+    assert.match(String(release.jobs[name]?.if), /^!cancelled\(\) && /, name);
+    assert.match(String(release.jobs[name]?.if), / && needs\.tests\.result == 'success'( && |$)/, name);
     assert.match(
       String(release.jobs[name]?.if),
       /(^| && )needs\.plan\.outputs\.live == 'true'( && |$)/,
@@ -544,7 +551,7 @@ test('release.yml looks for the Xcode on the iOS runner before anything is publi
   assert.equal(found.needs, 'plan');
   assert.deepEqual(found.permissions, {});
   assert.doesNotMatch(JSON.stringify(found), /secrets|github\.token/);
-  assert.deepEqual(job('release.yml', 'publish').needs, ['plan', 'xcode']);
+  assert.deepEqual(job('release.yml', 'publish').needs, ['plan', 'xcode', 'tests']);
 
   // The runner the iOS lane's gates pick for each major, and Ubuntu when no phones are built.
   const [older, newer] = ['26.6', '27.1'].map((xcodeVersion) => gates({ xcodeVersion }).outputs.ios_runner);
