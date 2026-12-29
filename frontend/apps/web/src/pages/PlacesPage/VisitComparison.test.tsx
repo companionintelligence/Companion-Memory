@@ -659,6 +659,7 @@ describe('foreground synchronization', () => {
     expect(launch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Allow Iris' }));
     expect(launch).toHaveBeenCalledOnce();
+    expect(screen.getByText('Confirm this Memory site in Avatar to continue with Iris.')).toBeVisible();
     expect(share).toBeDisabled();
     expect(request).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByRole('button', { name: 'End access' }));

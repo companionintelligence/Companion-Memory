@@ -106,8 +106,9 @@ function ReviewPermission({
       {pending && viewer && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p role="status">
-            {phase === 'opening' ? 'Connecting to ' : 'Review open in '}
-            {viewerName(viewer)}…
+            {phase === 'opening' && viewer === 'oscar' && dialogue
+              ? 'Confirm this Memory site in Avatar to continue with ' + viewerName(viewer) + '.'
+              : (phase === 'opening' ? 'Connecting to ' : 'Review open in ') + viewerName(viewer) + '…'}
           </p>
           <Button type="button" onClick={() => stop.current?.()}>
             End access
