@@ -147,6 +147,10 @@ correct: the run still ends red and nothing is released. `docs/CI.md`'s
 generated "Cut a release" block still says `--ref main` — it is wrong; see the
 hand-maintained note in that file.
 
+**To release `main`, run `start-release.yml` on it** (Actions: **Start a release**). It
+picks the version, runs the gates and waits for them, tags the commit and runs
+`release.yml` on the tag. It is not a dry run by default. Merge the release notes first.
+
 **A release is one `release.yml` run on the tag.** It calls `publish.yml`, creates the
 GitHub Release, starts Memory Desktop (`desktop-release.yml`, as a run of its own so its
 Windows lane gets the `production` Environment's signing secrets) and the phone apps

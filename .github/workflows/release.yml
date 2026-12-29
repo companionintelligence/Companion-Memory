@@ -16,7 +16,7 @@
 # the release they were last built from. The commit each phone release came from
 # is tagged mobile-v<server version>, which is how the next run knows what changed.
 #
-# To cut a release:
+# start-release.yml does steps 1 and 2 for the newest commit on main. To cut a release by hand:
 #   0. Write what changed for people in docs/release-notes/<version>.md
 #      (docs/release-notes/README.md) and, if it builds the phone apps, in
 #      scripts/release/play-notes/<version>.txt for Android. Merge both to main.

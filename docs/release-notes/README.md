@@ -4,7 +4,7 @@ Every Companion Memory release opens its GitHub Releases with a file from this f
 
 ## The file
 
-- Name it after the version: `2026.12.29.md` for `v2026.12.29`. A re-cut such as `v2026.12.29.1` uses the same file, because its apps are numbered 2026.12.29. Change the file before the re-cut if the re-cut fixes something people should hear about.
+- Name it after the version: `2026.12.29.md` for `v2026.12.29`. **Start a release** uses today's date in UTC unless you give it a version. A re-cut such as `v2026.12.29.1` uses the same file, because its apps are numbered 2026.12.29. Change the file before the re-cut if the re-cut fixes something people should hear about.
 - Markdown, 10,000 characters at most. Both Releases put it first: the server one (`Server 2026.12.29`) and the desktop one (`Desktop 2026.12.29`). Under it the desktop Release lists the platforms it has. Both end with GitHub's list of merged pull requests, folded away.
 - Check it with `node scripts/release/release-notes.mjs 2026.12.29`.
 

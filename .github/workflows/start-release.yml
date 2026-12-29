@@ -1,0 +1,169 @@
+# One button for a Memory release. Run it on main:
+#   1. It picks the version: today's date (UTC), or that date's next re-cut.
+#   2. It runs the test workflows a release needs on this commit and waits for them.
+#   3. It tags the commit they passed at.
+#   4. It runs release.yml on the tag, which does everything else.
+#
+# docs/release-notes/<version>.md has to be merged first, and the Play notes when the
+# phone apps are built. The first job checks both, so nothing is tagged without them.
+#
+# The tag comes after the tests: a failed test doesn't use up a version. main may move
+# meanwhile; the commit that was tested is the one released.
+#
+# Tagging by hand and running release.yml yourself still works. Do that for a release
+# without the desktop app, with another Xcode, from an older commit, or past a failed test.
+# The rules are in scripts/release/start-release.mjs, the tests in scripts/start-release.test.ts.
+name: Start a release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, such as 2026.11.17. Leave empty for today's date (UTC), or its next re-cut."
+        type: string
+        default: ''
+      phones:
+        description: 'Phone apps. auto builds them only when something they contain changed since the last phone release'
+        type: choice
+        options:
+          - auto
+          - always
+          - skip
+        default: auto
+      dry_run:
+        description: 'Only check the version and the release notes. Runs no tests and releases nothing.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: start-release${{ inputs.dry_run && '-dry-run' || '' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Pick the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Refuse a ref other than main
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "::error::Run this workflow on main, not ${GITHUB_REF}. To release another commit, tag it and run release.yml on the tag."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Pick the version and check its release notes
+        id: version
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/release/start-release.mjs version "${REQUESTED}" | tee -a "$GITHUB_OUTPUT"
+
+      # release.yml decides this again. Deciding it here too finds missing Play notes before the
+      # tag exists. The tag made here stays on this runner; release-plan.mjs compares with it.
+      - name: Check the Play release notes
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PHONES: ${{ inputs.phones }}
+        run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/${TAG}" > /dev/null || git tag "${TAG}" "${GITHUB_SHA}"
+          plan=$(node scripts/release/release-plan.mjs phones "${TAG}" "${PHONES}")
+          {
+            echo "### ${TAG} from ${GITHUB_SHA}"
+            echo "Phone apps: $(sed -n 's/^reason=//p' <<< "${plan}")"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if grep -qx 'build=true' <<< "${plan}"; then
+            node scripts/release/play-notes.mjs "$(sed -n 's/^app_version=//p' <<< "${plan}")"
+          fi
+
+  # They run as runs of their own on main, side by side, and take about 11 minutes. A green run
+  # of one at this commit is used as it is.
+  tests:
+    name: Run the tests
+    needs: plan
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout the release scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Run the test workflows and wait for them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/release/start-release.mjs tests
+
+  release:
+    name: Tag and start the release
+    needs: [plan, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - name: Checkout the release scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      # GitHub refuses this when a workflow file changed on main while the tests ran. The script
+      # then prints the command to push the tag by hand; re-run this job after that.
+      - name: Tag the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: bash scripts/release/ensure-tag.sh "${TAG}" "${GITHUB_SHA}"
+
+      - name: Run release.yml on the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          PHONES: ${{ inputs.phones }}
+        run: |
+          set -euo pipefail
+          url=$(node scripts/release/start-release.mjs release "${TAG}" "${PHONES}")
+          echo "Release run: ${url}"
+          echo "${TAG} is on its way: [Release run](${url})" >> "$GITHUB_STEP_SUMMARY"

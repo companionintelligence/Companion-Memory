@@ -133,6 +133,35 @@ command to push it by hand (`git tag <tag> <sha> && git push origin
 refs/tags/<tag>`); push it and re-run the failed job. A missing `mobile-v` tag
 only warns, and the next `phones=auto` run then rebuilds the phones.
 
+**The one-button way: `start-release.yml`.** Merge the release notes, then run
+**Start a release** on `main`, from the Actions page or with:
+
+```bash
+gh workflow run start-release.yml --repo companionintelligence/Companion-Memory --ref main
+```
+
+It releases the commit `main` is at when you start it:
+
+1. It picks the version, which is today's date in UTC. When that date is taken it
+   is the next re-cut (2026.11.17.1). `-f version=2026.11.18` sets it yourself.
+   The run stops here when the release notes, or the Play notes a phone build
+   needs, aren't merged.
+2. It runs the required gates and `desktop-build.yml` as runs of their own on
+   `main`, side by side, and waits for them: about 11 minutes. One that is green at
+   this commit already is used as it is, and so is one that is still running.
+3. It tags the commit once they have all passed. A failed test leaves no tag, so
+   it doesn't use up a version. `main` can move meanwhile.
+4. It runs `release.yml` on the tag and links that run in its summary.
+
+Unlike `release.yml` it is not a dry run by default. `-f dry_run=true` only checks
+the version and the notes. After a failed test, re-run the failed jobs of that
+test's own run, then "Re-run failed jobs" here. If GitHub refuses the tag (see
+"Tags the run makes"), push it with the command the job prints and re-run the job.
+Tests: `scripts/start-release.test.ts`.
+
+**By hand.** Tag and run `release.yml` yourself for a release without the desktop
+app, with another Xcode, from an older commit or past a failed test:
+
 ```bash
 # 0. Merge docs/release-notes/<version>.md (see "Release notes" below) and, if the
 #    release builds the phone apps, scripts/release/play-notes/<version>.txt.
@@ -322,6 +351,7 @@ section below the second `---`; this is what a trigger alone doesn't tell you):
 | Workflow | Note |
 |---|---|
 | `codeql.yml` | Added in [#2261](https://github.com/companionintelligence/CI-Server/pull/2261) as push/PR/cron; that failed every run while the repo was private, because it had no GitHub Code Security (`SARIF` upload 403). Dispatch with `gh workflow run codeql.yml --ref <branch>`. Restore PR/push only after Code Security is enabled. |
+| `start-release.yml` | Starts a release from `main`: tests, tag, then `release.yml`. **Releases unless `dry_run=true`.** See "Release in one run" above. |
 | `ci.yml` | The backend suite runs as eight jobs and the frontend suite as four, because one machine takes over an hour. The planning coverage floor is checked on the eight added together. `Check the phone apps install` runs the installs `mobile-release.yml` starts with, so an out-of-date phone lockfile fails here and not halfway through a release. |
 | `benchmark-unit.yml` | Runs `pytest`, then a pinned `ruff==0.16.1` `check` + `format --check` — the pin matches what the root `uv.lock` resolves, so this lane and `ci.yml`'s `python` lane agree on what a violation is. |
 | `mobile-release.yml` | TestFlight / Play internal lane. `dry_run` defaults `true` (see the dispatch command above): the run builds, stores the artifacts and uploads nothing. `sign=true` also signs, and validates the iOS build with App Store Connect; `dry_run=false` signs and uploads. Without signing secrets it builds an `UNSIGNED` iOS `.xcarchive` and a `THROWAWAY-SIGNED` `.aab`. `xcode_version` picks the Xcode (default 26.6; 27.x runs on the `xcode-27` label); from April 2027 App Store Connect takes only iOS 27 SDK builds. The Android lane checks the built `.aab` with `scripts/check-android-16kb.mjs` (Play's 16 KB page-size rule: ELF `p_align` of at least `0x4000` and RELRO placement in every `arm64-v8a` / `x86_64` library) and checks that its bundle config asks for 16 KB zip alignment, straight after `bundleRelease`, so a failure stops the lane before the artifact upload and before Play sees a version code. Locally: `node scripts/check-android-16kb.mjs <file.aab>`. A direct run doesn't give testers the iOS build: dispatch `testflight-distribute.yml` with its build number (`release.yml` does that itself). Production on Play and App Store review stay manual. |
