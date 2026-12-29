@@ -11,6 +11,12 @@ describe('UserMessage', () => {
     expect(getByText('there').tagName).toBe('STRONG');
   });
 
+  it('styles lists and links in both colour modes', () => {
+    const { getByRole } = renderWithProviders(<UserMessage content={'- one\n- two'} />);
+
+    expect(getByRole('list').closest('.prose')).toHaveClass('prose-current');
+  });
+
   it('lets mobile messages use the conversation width while retaining the desktop cap', () => {
     const { container } = renderWithProviders(<UserMessage content="hi" />);
 

@@ -95,6 +95,26 @@
   --activity-none: oklch(0.676 0.019 253.397);
 }
 
+/* `prose` in the colour of the text around it, for text on a coloured ground such as a chat bubble.
+   Code blocks keep their own colours: they bring their own ground. */
+@utility prose-current {
+  --tw-prose-body: currentColor;
+  --tw-prose-headings: currentColor;
+  --tw-prose-lead: currentColor;
+  --tw-prose-links: currentColor;
+  --tw-prose-bold: currentColor;
+  --tw-prose-counters: currentColor;
+  --tw-prose-bullets: currentColor;
+  --tw-prose-hr: currentColor;
+  --tw-prose-quotes: currentColor;
+  --tw-prose-quote-borders: currentColor;
+  --tw-prose-captions: currentColor;
+  --tw-prose-kbd: currentColor;
+  --tw-prose-code: currentColor;
+  --tw-prose-th-borders: currentColor;
+  --tw-prose-td-borders: currentColor;
+}
+
 /*
  * Primary button gradient — a Server override of the canon surface.
  *
