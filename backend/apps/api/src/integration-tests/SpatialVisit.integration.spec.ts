@@ -212,6 +212,7 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
         canWrite: true,
         canRead: false,
         canSummarize: false,
+        timedSummaries: false,
         canAsk: false,
       });
     await http()
@@ -223,6 +224,7 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
         canWrite: false,
         canRead: true,
         canSummarize: true,
+        timedSummaries: true,
         canAsk: false,
       });
     await http()
@@ -1178,6 +1180,7 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
         canRead: true,
         canWrite: true,
         canSummarize: true,
+        timedSummaries: true,
         canAsk: true,
         canDialogue: true,
       });
@@ -1201,6 +1204,32 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       .set(a)
       .expect(200);
     expect(full.body.visits).toEqual([after]);
+    const timed = await http()
+      .get(path + '?summary=2&limit=1')
+      .set(history)
+      .expect(200);
+    expect(timed.body).toEqual({
+      visits: [
+        {
+          ...summary(after),
+          timing: {
+            basis: 'capture',
+            capturedAt: after.observedAt,
+            uploadedAt: null,
+            receivedAt: expect.any(String),
+          },
+        },
+      ],
+      nextCursor: full.body.nextCursor,
+    });
+    await http()
+      .get(path + '?summary=2')
+      .set(capture)
+      .expect(403);
+    await http()
+      .get(path + '?summary=2')
+      .set(b)
+      .expect(200, { visits: [], nextCursor: null });
     await http()
       .get(path)
       .set(history)
@@ -1245,6 +1274,11 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
         expect(body.before).toEqual(before);
         expect(body.after).toEqual(after);
       });
+    await http()
+      .post(path)
+      .set(a)
+      .send({ ...after, revision: 2, roomName: after.roomName + ' · upload times' })
+      .expect(409);
     await http()
       .post(path)
       .set(a)

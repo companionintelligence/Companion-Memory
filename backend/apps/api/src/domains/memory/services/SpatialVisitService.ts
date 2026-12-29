@@ -11,6 +11,7 @@ import {
   spatialId,
   spatialVisitSchema,
   spatialVisitSummarySchema,
+  visitTiming,
   type SpatialVisit,
 } from '../spatialVisit';
 
@@ -191,7 +192,9 @@ export class SpatialVisitService {
          (v.revision = excluded.revision AND v.snapshot = excluded.snapshot)
          OR (v.revision < excluded.revision AND v.observed_at = excluded.observed_at
              AND v.snapshot->>'placeId' = excluded.snapshot->>'placeId'
-             AND v.snapshot->>'roomId' = excluded.snapshot->>'roomId')
+             AND v.snapshot->>'roomId' = excluded.snapshot->>'roomId'
+             AND ((v.snapshot->>'roomName') LIKE '% · upload times')
+                 = ((excluded.snapshot->>'roomName') LIKE '% · upload times'))
        )
        RETURNING revision`,
       [context.userId, visit.visitId, visit.revision, visit.observedAt, JSON.stringify(visit)],
@@ -247,11 +250,11 @@ export class SpatialVisitService {
 
   async list(
     context: UserServiceContext,
-    input: { limit: number; cursor?: string; placeId?: string; roomId?: string; summary?: '1' },
+    input: { limit: number; cursor?: string; placeId?: string; roomId?: string; summary?: '1' | '2' },
   ) {
     const [time, id] = input.cursor ? decodeCursor(input.cursor) : [null, null];
-    const rows = await this.dataSource.query<SnapshotRow[]>(
-      `SELECT CASE WHEN $7::boolean THEN
+    const rows = await this.dataSource.query<Array<SnapshotRow & { received: Date }>>(
+      `SELECT updated_at AS received, CASE WHEN $7::boolean THEN
                 (snapshot - ARRAY['objects', 'aligned', 'frameId']) ||
                 jsonb_build_object('objectCount',
                   CASE WHEN jsonb_typeof(snapshot->'objects') = 'array'
@@ -270,13 +273,19 @@ export class SpatialVisitService {
         input.placeId ?? null,
         input.roomId ?? null,
         input.limit + 1,
-        input.summary === '1',
+        input.summary !== undefined,
       ],
     );
     // Project in Postgres so object records never cross the database connection
     // for a picker. Strictly validate both shapes before responding.
     const page = rows.slice(0, input.limit);
-    const visits = input.summary === '1' ? page.map(readSummary) : page.map(readVisit);
+    const visits = input.summary
+      ? page.map((row) => {
+          const summary = readSummary(row);
+
+          return input.summary === '2' ? { ...summary, timing: visitTiming(summary, row.received) } : summary;
+        })
+      : page.map(readVisit);
     const last = visits.at(-1);
     const nextCursor =
       rows.length > input.limit && last

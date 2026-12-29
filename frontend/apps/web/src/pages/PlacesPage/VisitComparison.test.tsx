@@ -7,7 +7,7 @@ import { RoomGuide } from './RoomGuide';
 import SpatialVisits, { FileOnly, VisitInbox } from './SpatialVisits';
 import { VisitComparison } from './VisitComparison';
 import * as handoff from './visitHandoff';
-import { headings, isUploadTime, visitFile, toHeading, type Visit } from './visitImport';
+import { headings, isUploadTime, visitDate, visitFile, toHeading, type Visit } from './visitImport';
 import * as pending from './visitPending';
 import { VisitWorkspace } from './VisitWorkspace';
 
@@ -239,33 +239,43 @@ describe('Visit comparison review', () => {
     expect(vi.mocked(fetchJson).mock.calls.length).toBe(count);
     device.owner = 'a';
   });
-  it('asks for headings on every page when advertised and reads only the chosen pair', async () => {
-    const compact = { version: 1, canRead: true, canWrite: true, canSummarize: true, accountId: 'owner' };
-    const request = vi
-      .mocked(fetchJson)
-      .mockReset()
-      .mockResolvedValueOnce(compact)
-      .mockResolvedValueOnce({ visits: [toHeading(after)], nextCursor: 'a:b' })
-      .mockResolvedValueOnce({ visits: [toHeading(before)], nextCursor: null })
-      .mockResolvedValueOnce(pair);
-    render(<VisitInbox server="" bearer="test-session" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'More visits' }));
-    await screen.findByRole('button', { name: 'Compare visits' });
-    expect(request.mock.calls.map((c) => c[0])).toEqual([
-      '/api/v1/spatial/session',
-      '/api/v1/spatial/visits?summary=1',
-      '/api/v1/spatial/visits?summary=1&cursor=a%3Ab',
-    ]);
-    expect(screen.queryByText('Drill')).not.toBeInTheDocument();
-    compare();
-    await screen.findByText('Drill');
-    expect(request).toHaveBeenCalledTimes(4);
-    expect(() => headings({ visits: [before], nextCursor: null }, true)).toThrow();
-    expect(headings({ visits: [before], nextCursor: null }, false).visits).toEqual([toHeading(before)]);
-    expect(() =>
-      verifyComparison(pair, { ...toHeading(before), objectCount: 0 }, toHeading(after)),
-    ).toThrow();
-  });
+  it.each([false, true])(
+    'asks for headings across all pages with timed summaries %s',
+    async (timedSummaries) => {
+      const compact = {
+        timedSummaries,
+        version: 1,
+        canRead: true,
+        canWrite: true,
+        canSummarize: true,
+        accountId: 'owner',
+      };
+      const request = vi
+        .mocked(fetchJson)
+        .mockReset()
+        .mockResolvedValueOnce(compact)
+        .mockResolvedValueOnce({ visits: [toHeading(after)], nextCursor: 'a:b' })
+        .mockResolvedValueOnce({ visits: [toHeading(before)], nextCursor: null })
+        .mockResolvedValueOnce(pair);
+      render(<VisitInbox server="" bearer="test-session" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'More visits' }));
+      await screen.findByRole('button', { name: 'Compare visits' });
+      expect(request.mock.calls.map((c) => c[0])).toEqual([
+        '/api/v1/spatial/session',
+        '/api/v1/spatial/visits?summary=' + (timedSummaries ? '2' : '1'),
+        '/api/v1/spatial/visits?summary=' + (timedSummaries ? '2' : '1') + '&cursor=a%3Ab',
+      ]);
+      expect(screen.queryByText('Drill')).not.toBeInTheDocument();
+      compare();
+      await screen.findByText('Drill');
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(() => headings({ visits: [before], nextCursor: null }, true)).toThrow();
+      expect(headings({ visits: [before], nextCursor: null }, false).visits).toEqual([toHeading(before)]);
+      expect(() =>
+        verifyComparison(pair, { ...toHeading(before), objectCount: 0 }, toHeading(after)),
+      ).toThrow();
+    },
+  );
   it('prevents a late popup from replacing the file under review', async () => {
     const oldHash = location.hash;
     const opener = { postMessage: vi.fn() };
@@ -985,4 +995,23 @@ it('keeps the correct visit pressed and selected gap visible after automatically
   expect(screen.getByRole('button', { name: /^Visit A/ })).toHaveAttribute('aria-pressed', 'false');
   expect(screen.getByText(/Fixture 4 · X . Y . Z 1.54 m/)).toBeVisible();
   expect(JSON.stringify(comparison)).toBe(original);
+});
+
+it('shows source and receipt separately and rejects conflicting time provenance', () => {
+  const item = toHeading(upload(before));
+  const timing = {
+    basis: 'upload',
+    capturedAt: null,
+    uploadedAt: item.observedAt,
+    receivedAt: '2026-04-05T00:00:00.000Z',
+  };
+  const page = (fields: object) => ({
+    visits: [{ ...item, timing: { ...timing, ...fields } }],
+    nextCursor: null,
+  });
+  const [loaded] = headings(page({}), true).visits;
+  expect(visitDate(loaded!)).toMatch(/Uploaded .*Received by Memory/);
+  expect(() => headings(page({ basis: 'capture' }), true)).toThrow();
+  expect(() => headings(page({ capturedAt: item.observedAt }), true)).toThrow();
+  expect(() => headings(page({ uploadedAt: timing.receivedAt }), true)).toThrow();
 });

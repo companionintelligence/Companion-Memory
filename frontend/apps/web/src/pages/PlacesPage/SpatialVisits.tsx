@@ -180,6 +180,7 @@ function SessionVisits({
   const [review, setReview] = useState<Review | null>(null);
   const [visits, setVisits] = useState<VisitHeading[]>([]);
   const [compact, setCompact] = useState(false);
+  const [timed, setTimed] = useState(false);
   const [canAsk, setCanAsk] = useState(false);
   const [canDialogue, setCanDialogue] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -287,6 +288,7 @@ function SessionVisits({
       const {
         accountId,
         canSummarize = false,
+        timedSummaries = false,
         canAsk: allowQuestions = false,
         canDialogue: allowDialogue = false,
       } = session.parse(await request('session', '', signal));
@@ -390,7 +392,11 @@ function SessionVisits({
       }
 
       const page = headings(
-        await request(canSummarize ? 'visits?summary=1' : 'visits', accountId, signal),
+        await request(
+          canSummarize ? 'visits?summary=' + (timedSummaries ? '2' : '1') : 'visits',
+          accountId,
+          signal,
+        ),
         canSummarize,
       );
       if (signal.aborted) {
@@ -398,6 +404,7 @@ function SessionVisits({
       }
 
       setCompact(canSummarize);
+      setTimed(timedSummaries);
       setCanAsk(allowQuestions);
       setCanDialogue(allowDialogue);
       setVisits(page.visits);
@@ -481,6 +488,7 @@ function SessionVisits({
         next.accountId !== account ||
         !!next.canAsk !== canAsk ||
         !!next.canDialogue !== canDialogue ||
+        !!next.timedSummaries !== timed ||
         !!next.canSummarize !== compact
       ) {
         throw new Error('Visit access changed');
@@ -498,7 +506,7 @@ function SessionVisits({
     });
 
     return () => check.abort();
-  }, [account, subject, server, bearer, canAsk, canDialogue, compact, refresh]);
+  }, [account, subject, server, bearer, canAsk, canDialogue, compact, timed, refresh]);
 
   useEffect(() => {
     if (retryStart) {
@@ -915,7 +923,10 @@ function SessionVisits({
             void run(async (signal) => {
               const page = headings(
                 await request(
-                  'visits?' + (compact ? 'summary=1&' : '') + 'cursor=' + encodeURIComponent(cursor),
+                  'visits?' +
+                    (compact ? 'summary=' + (timed ? '2' : '1') + '&' : '') +
+                    'cursor=' +
+                    encodeURIComponent(cursor),
                   account,
                   signal,
                 ),

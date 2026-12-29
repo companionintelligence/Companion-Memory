@@ -36,7 +36,13 @@ import {
 } from '../spatialDialogue';
 import { reviewHandle, reviewSelection, SpatialReviews } from '../spatialReview';
 import { roomRead, roomSave, type RoomRequest } from '../spatialRoom';
-import { spatialId, spatialRevision, spatialVisitSchema, type SpatialVisit } from '../spatialVisit';
+import {
+  spatialId,
+  spatialRevision,
+  spatialVisitSchema,
+  uploadOnly,
+  type SpatialVisit,
+} from '../spatialVisit';
 
 const pair = z
   .object({
@@ -60,7 +66,7 @@ const page = z
       .optional(),
     placeId: spatialId.optional(),
     roomId: spatialId.optional(),
-    summary: z.literal('1').optional(),
+    summary: z.enum(['1', '2']).optional(),
   })
   .strict();
 const comparison = z.object({ before: spatialId, after: spatialId }).strict();
@@ -104,6 +110,7 @@ export class SpatialVisitController {
       accountId: toServiceContext(context).userId,
       canRead: access === 'owner' || access === 'history',
       canSummarize: access === 'owner' || access === 'history',
+      timedSummaries: access === 'owner' || access === 'history',
       canWrite: access === 'owner' || access === 'capture',
       canAsk: access === 'owner',
       ...(access === 'owner' && { canDialogue: true }),
@@ -295,7 +302,7 @@ export class SpatialVisitController {
       // v1 carries upload-time provenance in the room name. The model sees
       // only the projected facts and cannot distinguish upload order from
       // capture order. Check both stored records before projecting anything.
-      if ([before, after].some((visit) => visit.roomName.endsWith(' · upload times'))) {
+      if ([before, after].some(uploadOnly)) {
         throw new BadRequestException('Upload times cannot establish scan order. Use the on-device guide.');
       }
 

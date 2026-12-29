@@ -62,18 +62,41 @@ export const session = z.object({
   canWrite: z.literal(true),
   canRead: z.literal(true),
   canSummarize: z.boolean().optional(),
+  timedSummaries: z.boolean().optional(),
   canAsk: z.boolean().optional(),
   canDialogue: z.boolean().optional(),
 });
 export const historyPage = z.object({ visits: z.array(visit).max(50), nextCursor: z.string().nullable() });
-const heading = receipt.extend({
-  placeId: id,
-  placeName: name,
-  roomId: id,
-  roomName: name,
-  observedAt: visit.shape.observedAt,
-  objectCount: z.number().int().min(0).max(200),
-});
+const heading = receipt
+  .extend({
+    placeId: id,
+    placeName: name,
+    roomId: id,
+    roomName: name,
+    observedAt: visit.shape.observedAt,
+    objectCount: z.number().int().min(0).max(200),
+    timing: z
+      .strictObject({
+        basis: z.enum(['capture', 'upload']),
+        capturedAt: visit.shape.observedAt.nullable(),
+        uploadedAt: visit.shape.observedAt.nullable(),
+        receivedAt: visit.shape.observedAt,
+      })
+      .optional(),
+  })
+  .refine(({ roomName, observedAt, timing }) => {
+    if (!timing) {
+      return true;
+    }
+
+    const upload = roomName.endsWith(' · upload times');
+
+    return (
+      timing.basis === (upload ? 'upload' : 'capture') &&
+      timing.uploadedAt === (upload ? observedAt : null) &&
+      timing.capturedAt === (upload ? null : observedAt)
+    );
+  });
 export type VisitHeading = z.infer<typeof heading>;
 export type Choice = VisitHeading | Visit;
 // Preserve Scan's exact marker in stored records and exported files. Dates
@@ -84,7 +107,14 @@ export const uploadNotice =
 export function visitDate(visit: Choice) {
   const date = new Date(visit.observedAt).toLocaleString();
 
-  return isUploadTime(visit) ? 'Uploaded ' + date : date;
+  const source = isUploadTime(visit) ? 'Uploaded ' + date : date;
+  if (!('timing' in visit) || !visit.timing) {
+    return source;
+  }
+
+  const received = new Date(visit.timing.receivedAt).toLocaleString();
+
+  return (visit.timing.basis === 'capture' ? 'Captured ' : '') + source + ' · Received by Memory ' + received;
 }
 
 export function toHeading(item: Visit): VisitHeading {
