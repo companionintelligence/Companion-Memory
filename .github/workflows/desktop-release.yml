@@ -97,6 +97,11 @@
 #   production                 CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-prod only
 #   dev                        CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-dev only
 #
+# Homebrew and Scoop (the `package-managers` job), on the `production` Environment:
+#   CI_PACKAGE_MANAGERS_TOKEN   fine-grained token, Contents: Write on
+#                               companionintelligence/homebrew-tap and scoop-bucket.
+#                               Missing, the job skips with a notice.
+#
 # The six Azure values live on the `production` Environment, the macOS values
 # are repository secrets, and APPLE_TEAM_ID is shared with the iOS lane. The
 # `signing` job checks both sets, seeing only whether each is set, and the
@@ -1490,6 +1495,51 @@ jobs:
           node scripts/release/release-notes.mjs "${VERSION}" --platforms "${RUNNER_TEMP}/platforms.md" --generated "${RUNNER_TEMP}/generated.md" --out "${RUNNER_TEMP}/notes.md"
           args=(--verify-tag --title "${TITLE}" --notes-file "${RUNNER_TEMP}/notes.md" --latest=false)
           gh release create "${TAG}" "${args[@]}" "${files[@]}"
+
+  # ── Homebrew and Scoop ──────────────────────────────────────────────────
+  # Once the Release is out, the cask in companionintelligence/homebrew-tap and the
+  # manifest in companionintelligence/scoop-bucket move to it, the way Companion
+  # Hub's release moves Hub's (scripts/release/update-package-managers.mjs). Both
+  # take the Release's universal .dmg and x64 setup .exe, with the SHA-256 GitHub
+  # keeps for each. They never move back to an older version.
+  #
+  # It needs CI_PACKAGE_MANAGERS_TOKEN on the `production` Environment: a
+  # fine-grained token with Contents: Write on those two repositories (Hub's
+  # production Environment has one by that name). Without it the job says so and
+  # changes nothing. The two files are then updated by hand as before. A failure
+  # here comes after the Release is out: re-run this job alone.
+  package-managers:
+    name: Update Homebrew and Scoop
+    needs: [verify-desktop-build-passed, version, release]
+    if: >-
+      !cancelled()
+      && needs.release.result == 'success'
+      && needs.verify-desktop-build-passed.outputs.live == 'true'
+      && needs.version.outputs.update_feed == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the release scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Point the cask and the Scoop manifest at ${{ needs.version.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE_MANAGERS_TOKEN: ${{ secrets.CI_PACKAGE_MANAGERS_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: node scripts/release/update-package-managers.mjs "${TAG}"
 
   # ── The update feed ─────────────────────────────────────────────────────
   # Memory Desktop updates itself from https://dl.ci.computer/memory/
