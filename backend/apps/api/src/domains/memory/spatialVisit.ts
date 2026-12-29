@@ -60,6 +60,22 @@ const visitMetadata = z
   })
   .strict();
 
+// The v1 file names the source time in the room label. Never promote a
+// legacy upload timestamp to a capture date, even after a later correction.
+export const uploadOnly = (visit: { roomName: string }) => visit.roomName.endsWith(' · upload times');
+
+export function visitTiming(visit: Pick<SpatialVisit, 'roomName' | 'observedAt'>, received: Date) {
+  const upload = uploadOnly(visit);
+
+  return {
+    basis: upload ? 'upload' : 'capture',
+    capturedAt: upload ? null : visit.observedAt,
+    uploadedAt: upload ? visit.observedAt : null,
+    // Receipt of this reviewed revision by Memory, not the raw frame upload.
+    receivedAt: received.toISOString(),
+  };
+}
+
 export const spatialVisitSummarySchema = visitMetadata.extend({
   objectCount: z.number().int().min(0).max(200),
 });

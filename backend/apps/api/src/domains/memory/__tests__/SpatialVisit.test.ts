@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 
-import { compareSpatialVisits, type SpatialVisit, spatialVisitSchema } from '../spatialVisit';
+import { visitTiming, compareSpatialVisits, type SpatialVisit, spatialVisitSchema } from '../spatialVisit';
 
 const observation: SpatialVisit['objects'][number] = {
   objectId: 'a'.repeat(32),
@@ -121,4 +121,20 @@ describe('evidence-based visit comparison', () => {
       expect(compareSpatialVisits(before, right).changes[0]).toMatchObject({ status, distanceM: delta });
     },
   );
+});
+
+it('keeps source time distinct from receipt by Memory, even after late offline uploads', () => {
+  const received = new Date('2026-04-05T00:00:00Z');
+  expect(visitTiming(before, received)).toEqual({
+    basis: 'capture',
+    capturedAt: before.observedAt,
+    uploadedAt: null,
+    receivedAt: received.toISOString(),
+  });
+  expect(visitTiming({ ...before, roomName: 'Studio · upload times' }, received)).toEqual({
+    basis: 'upload',
+    capturedAt: null,
+    uploadedAt: before.observedAt,
+    receivedAt: received.toISOString(),
+  });
 });
