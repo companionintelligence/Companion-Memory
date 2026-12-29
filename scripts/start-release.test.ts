@@ -253,7 +253,7 @@ interface Job {
 
 const workflow = (file: string) =>
   parse(readFileSync(join(ROOT, '.github', 'workflows', file), 'utf8')) as {
-    on: Record<string, { inputs: Record<string, { options?: string[] }> }>;
+    on: Record<string, { inputs: Record<string, { options?: string[]; default?: unknown }> }>;
     permissions: Record<string, string>;
     jobs: Record<string, Job>;
   };
@@ -277,6 +277,12 @@ test('the tag is made only after the tests, by the one job that may write', () =
     on.workflow_dispatch.inputs.phones.options,
     workflow('release.yml').on.workflow_dispatch.inputs.phones.options,
   );
+});
+
+test('it is a dry run unless dispatched with dry_run=false, like release.yml', () => {
+  const { inputs } = workflow('start-release.yml').on.workflow_dispatch;
+  assert.equal(inputs.dry_run.default, true);
+  assert.equal(workflow('release.yml').on.workflow_dispatch.inputs.dry_run.default, true);
 });
 
 test('a release runs on main only', () => {

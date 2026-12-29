@@ -4,6 +4,9 @@
 #   3. It tags the commit they passed at.
 #   4. It runs release.yml on the tag, which does everything else.
 #
+# Like release.yml it is a dry run unless dispatched with dry_run=false (on the Actions page,
+# untick "dry_run"). A dry run only checks the version and the release notes.
+#
 # docs/release-notes/<version>.md has to be merged first, and the Play notes when the
 # phone apps are built. The first job checks both, so nothing is tagged without them.
 #
@@ -31,9 +34,9 @@ on:
           - skip
         default: auto
       dry_run:
-        description: 'Only check the version and the release notes. Runs no tests and releases nothing.'
+        description: 'Only check the version and the release notes. Untick to run the tests and release.'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
