@@ -65,7 +65,7 @@ export function FirstQuestion({
           value={term}
           placeholder="Something you remember"
           onChange={(event) => setTerm(event.target.value)}
-          className="h-10 w-full rounded-md border border-border bg-background px-3 text-base"
+          className="h-10 w-full rounded-md border border-input bg-background px-3 text-base"
         />
       </label>
       <Button type="submit" disabled={!term.trim()} className="h-10">

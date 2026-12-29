@@ -118,8 +118,8 @@ function sharingLineForScopes(scopes: string[]): string {
  * (`.actions{display:flex}`), the layout this consent page has always used.
  */
 const CONSENT_STYLES = /* css */ `
-    :root{color-scheme:dark;--bg:#041620;--card:#0c323c;--border:#073038;--fg:#e8f2f4;--fg-dim:#a3babf;--brand-grad:linear-gradient(135deg,#0e766a 0%,#064741 100%);--on-accent:#f0fdf4;--shadow:0 6px 24px rgba(4,22,32,.22)}
-    @media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f3faf7;--card:#f0f9f5;--border:#dfece6;--fg:#0a222e;--fg-dim:#3a524b;--shadow:0 6px 24px rgba(4,22,32,.12)}}
+    :root{color-scheme:dark;--bg:#020f18;--card:#051f26;--border:#00080c;--edge:#658986;--fg:#e8f2f4;--fg-dim:#b6ced3;--brand-grad:linear-gradient(135deg,#0e766a 0%,#064741 100%);--on-accent:#f0fdf4;--shadow:0 6px 24px rgba(4,22,32,.22)}
+    @media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#e1e8e5;--card:#f6f8f7;--border:#dfe6e3;--edge:#76877f;--fg:#0a222e;--fg-dim:#3a524b;--shadow:0 6px 24px rgba(4,22,32,.12)}}
     *{box-sizing:border-box}
     body{font-family:"Manrope",system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);padding:40px 20px}
     .card{width:100%;max-width:440px;text-align:center;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:36px 28px;box-shadow:var(--shadow)}
@@ -144,7 +144,7 @@ const CONSENT_STYLES = /* css */ `
     .btn{display:block;width:100%;padding:12px 20px;border-radius:999px;border:0;font-size:15px;font-weight:600;line-height:1.2;cursor:pointer;text-align:center;text-decoration:none;font-family:inherit}
     .primary{background:var(--brand-grad);color:var(--on-accent)}
     .primary:hover{filter:brightness(1.06)}
-    .secondary{background:transparent;color:var(--fg-dim);border:1px solid var(--border)}
+    .secondary{background:transparent;color:var(--fg-dim);border:1px solid var(--edge)}
     .secondary:hover{color:var(--fg);border-color:var(--fg-dim)}`;
 
 /**
@@ -264,8 +264,8 @@ export function renderConnectRedirectPage(hubUrl: string): string {
     * { box-sizing: border-box; }
     body { font-family: "Manrope", system-ui, -apple-system, "Segoe UI", sans-serif;
       margin: 0; min-height: 100vh; display: grid; place-items: center;
-      background: #041620; color: #e8f2f4; padding: 40px 20px; }
-    @media (prefers-color-scheme: light) { body { background: #f3faf7; color: #0a222e; } }
+      background: #020f18; color: #e8f2f4; padding: 40px 20px; }
+    @media (prefers-color-scheme: light) { body { background: #e1e8e5; color: #0a222e; } }
     .wrap { display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center; }
     .spinner { width: 34px; height: 34px; border-radius: 50%;
       border: 3px solid rgba(163, 186, 191, .25); border-top-color: #0a6358;

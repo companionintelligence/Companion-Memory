@@ -406,6 +406,7 @@ function ChatInput(
 
               outline-none
               border
+              border-input
               shadow-xs
               rounded-xl
 

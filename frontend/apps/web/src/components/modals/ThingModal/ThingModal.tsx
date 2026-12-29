@@ -689,7 +689,7 @@ export function ThingModal({ open, onClose, item, create = false, detailPagePath
                       <input
                         aria-label="Pick the dominant colour"
                         type="color"
-                        className="h-9 w-10 shrink-0 cursor-pointer rounded border bg-transparent p-1"
+                        className="h-9 w-10 shrink-0 cursor-pointer rounded border border-input bg-transparent p-1"
                         value={/^#[0-9a-fA-F]{6}$/.test(formData.colorHex) ? formData.colorHex : '#888888'}
                         onChange={(e) => set('colorHex', e.target.value)}
                       />

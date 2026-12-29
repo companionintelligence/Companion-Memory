@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 
 import { render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -71,7 +72,7 @@ function stripCssComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
-function primaryIn(css: string, selector: string): string {
+function declarationIn(css: string, selector: string, name: string): string {
   const cleaned = stripCssComments(css);
   const blocks = [
     ...cleaned.matchAll(
@@ -83,14 +84,16 @@ function primaryIn(css: string, selector: string): string {
   }
 
   for (const block of blocks) {
-    const decl = /--primary\s*:\s*([^;]+);/.exec(block[1]);
+    const decl = new RegExp(`(?<![\\w-])${name}\\s*:\\s*([^;]+);`).exec(block[1]);
     if (decl) {
       return decl[1].trim();
     }
   }
 
-  throw new Error(`--primary not found in ${selector} block`);
+  throw new Error(`${name} not found in ${selector} block`);
 }
+
+const primaryIn = (css: string, selector: string) => declarationIn(css, selector, '--primary');
 
 describe('canonical --primary token (source of truth)', () => {
   const css = readFileSync(TOKENS_CSS, 'utf8');
@@ -103,6 +106,40 @@ describe('canonical --primary token (source of truth)', () => {
   it('.dark --primary resolves to aqua #3ae7ba', () => {
     const rgb = parseColor(primaryIn(css, '.dark'));
     expect(dist(rgb, CANON.dark)).toBeLessThanOrEqual(TOLERANCE);
+  });
+});
+
+// Text fields once took --input, the border token, as their fill. Tokens 1.8 darkened it to a mid grey
+// and every field on a light page turned into a dark slab, the sign-in form included.
+describe('text field fill on a light page', () => {
+  const luminance = (rgb: number[]) => {
+    const [r, g, b] = rgb.map((c) =>
+      c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4,
+    );
+
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  const contrast = (a: number[], b: number[]) => {
+    const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+
+    return (light + 0.05) / (dark + 0.05);
+  };
+
+  const css = readFileSync(TOKENS_CSS, 'utf8');
+  const token = (name: string) => parseColor(declarationIn(css, ':root', name));
+
+  it.each([
+    ['the app', 'src/styles/index.css'],
+    ['@ci/shadcn', '../../packages/shadcn/src/styles/globals.css'],
+  ])('leaves typed text, placeholders and the edge easy to see in %s', (_name, file) => {
+    const fill = declarationIn(readFileSync(resolve(process.cwd(), file), 'utf8'), ':root', '--input-fill');
+    const reference = /^var\((--[\w-]+)\)$/.exec(fill);
+    const color = reference ? token(reference[1]) : parseColor(fill);
+
+    expect(contrast(color, token('--foreground'))).toBeGreaterThanOrEqual(7);
+    expect(contrast(color, token('--muted-foreground'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color, token('--input'))).toBeGreaterThanOrEqual(3);
   });
 });
 

@@ -31,3 +31,11 @@ export const Default: Story = {
       'Lorem ipsum dolor sit amet, consectetur adipiscing elit.\n\nSed dignissim at nibh eget viverra.\n\nFusce sed mi risus. Nullam ut sem sit amet turpis lacinia laoreet non non erat. Suspendisse viverra, magna accursus volutpat, tellus ipsum finibus eros, a commodo purus erat a neque. Etiam eget egestas orci.',
   },
 };
+
+export const Formatted: Story = {
+  args: {
+    content:
+      'Which restaurant did I like **best** in Lisbon?\n\n- near [the hotel](https://example.com)\n- not `Time Out Market`\n\n> The one with the tiles',
+    createdAt: '2026-01-15T10:00:00Z',
+  },
+};

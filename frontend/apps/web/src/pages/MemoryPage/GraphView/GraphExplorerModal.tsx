@@ -987,7 +987,7 @@ export function GraphTabPanel({ variant }: GraphTabPanelProps) {
           aria-label={is3D ? 'Switch to 2D graph' : 'Switch to 3D graph'}
           title={is3D ? 'Switch to 2D' : 'Switch to 3D'}
           onClick={() => handleDimensionChange(!is3D)}
-          className="pointer-events-auto rounded border bg-background/90 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-muted-foreground shadow-sm transition-colors hover:text-foreground"
+          className="pointer-events-auto rounded border border-input bg-background/90 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-muted-foreground shadow-sm transition-colors hover:text-foreground"
         >
           {is3D ? '2D' : '3D'}
         </button>

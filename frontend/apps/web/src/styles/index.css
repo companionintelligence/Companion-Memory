@@ -49,8 +49,10 @@
 :root {
   /* Browser-drawn control chrome follows color-scheme, not our tokens. */
   color-scheme: light;
-  /* --input is the input border token; --input-fill is the opaque fill counterpart. */
-  --input-fill: var(--input);
+  /* --input is the input border token; --input-fill is the opaque fill counterpart. Not --input
+     itself: since tokens 1.8 that is a mid grey (3:1 against the page, so the edge shows), and
+     typed text on it is hard to read. */
+  --input-fill: var(--popover);
   --safe-area-top: env(safe-area-inset-top, 0px);
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
   /* Keyboard overlap. `usePreventOverscroll` updates these from visualViewport. */
@@ -91,6 +93,26 @@
   --activity-6: #008300;
   --activity-7: #9085e9;
   --activity-none: oklch(0.676 0.019 253.397);
+}
+
+/* `prose` in the colour of the text around it, for text on a coloured ground such as a chat bubble.
+   Code blocks keep their own colours: they bring their own ground. */
+@utility prose-current {
+  --tw-prose-body: currentColor;
+  --tw-prose-headings: currentColor;
+  --tw-prose-lead: currentColor;
+  --tw-prose-links: currentColor;
+  --tw-prose-bold: currentColor;
+  --tw-prose-counters: currentColor;
+  --tw-prose-bullets: currentColor;
+  --tw-prose-hr: currentColor;
+  --tw-prose-quotes: currentColor;
+  --tw-prose-quote-borders: currentColor;
+  --tw-prose-captions: currentColor;
+  --tw-prose-kbd: currentColor;
+  --tw-prose-code: currentColor;
+  --tw-prose-th-borders: currentColor;
+  --tw-prose-td-borders: currentColor;
 }
 
 /*
@@ -297,7 +319,7 @@ html.ci-native #root {
      as a disc with an edge. The colour is the app's own primary, not a literal,
      so a theme change moves the glow with it. */
   /* `color-mix`, not `hsl(var(--primary) / …)`: these tokens are hex literals
-     (`--primary: #c5e8dc`), so the hsl() form parses as invalid and drops the
+     (`--primary: #3ae7ba`), so the hsl() form parses as invalid and drops the
      whole gradient to `none` — silently, since an invalid background-image is
      simply not painted. The light is neutral and faint: the page is quiet, and
      the one bright thing on a screen is the content itself. */

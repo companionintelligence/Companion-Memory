@@ -79,7 +79,7 @@ function ReviewPermission({
               <label>
                 Start with
                 <select
-                  className="min-h-11 w-full rounded-md border bg-background p-2"
+                  className="min-h-11 w-full rounded-md border border-input bg-background p-2"
                   disabled={pending}
                   value={guide}
                   onChange={(e) => setGuide(e.target.value as Guide)}
@@ -289,7 +289,7 @@ export function VisitWorkspace({ comparison, load, canDialogue = false }: Props)
                 maxLength={220}
                 aria-label="Ask Oscar about these visits"
                 placeholder="Ask about a landmark"
-                className="min-w-0 flex-1 rounded-md border bg-background px-2 text-base"
+                className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-base"
                 value={question}
                 onChange={(e) => ask(e.target.value)}
               />
@@ -302,7 +302,7 @@ export function VisitWorkspace({ comparison, load, canDialogue = false }: Props)
               <select
                 value={change.objectId}
                 onChange={(e) => choose(e.target.value)}
-                className="min-h-11 w-full min-w-0 rounded-md border bg-background p-2"
+                className="min-h-11 w-full min-w-0 rounded-md border border-input bg-background p-2"
               >
                 {changes.map((c) => (
                   <option key={c.objectId} value={c.objectId}>

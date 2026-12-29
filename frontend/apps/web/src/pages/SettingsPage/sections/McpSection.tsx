@@ -1304,7 +1304,7 @@ export function McpSection() {
                           <button
                             type="button"
                             onClick={() => toggleToolsExpanded(server.id)}
-                            className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-md border border-input px-2 py-0.5 text-xs font-medium text-foreground hover:bg-accent cursor-pointer"
                           >
                             {expanded ? (
                               <ChevronDown className="h-3 w-3" />
