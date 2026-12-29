@@ -1,4 +1,4 @@
-import { FetchJsonError, fetchJson } from '@ci/common';
+import { applianceWritesBlocked, FetchJsonError, fetchJson, requestConnectionRefresh } from '@ci/common';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -6,6 +6,7 @@ import { comparableRooms, compareEvidence, verifyComparison, type Comparison } f
 import { RoomGuide } from './RoomGuide';
 import SpatialVisits, { FileOnly, VisitInbox } from './SpatialVisits';
 import { VisitComparison } from './VisitComparison';
+import * as handoff from './visitHandoff';
 import { headings, isUploadTime, visitFile, toHeading, type Visit } from './visitImport';
 import * as pending from './visitPending';
 import { VisitWorkspace } from './VisitWorkspace';
@@ -27,6 +28,8 @@ vi.mock('@ci/common/src/utils/speech', async (original) => ({
 vi.mock('@ci/common', async (original) => ({
   ...(await original<typeof import('@ci/common')>()),
   fetchJson: vi.fn(),
+  applianceWritesBlocked: vi.fn(() => false),
+  requestConnectionRefresh: vi.fn(),
   getApiBaseUrl: () => '',
   outboxOwnerStamp: () => device.owner,
 }));
@@ -659,6 +662,7 @@ describe('foreground synchronization', () => {
     expect(launch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Allow Iris' }));
     expect(launch).toHaveBeenCalledOnce();
+    expect(screen.getByText('Confirm this Memory site in Avatar to continue with Iris.')).toBeVisible();
     expect(share).toBeDisabled();
     expect(request).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByRole('button', { name: 'End access' }));
@@ -666,6 +670,43 @@ describe('foreground synchronization', () => {
     expect(screen.getByRole('button', { name: 'Allow Oscar' })).toBeEnabled();
     launch.mockRestore();
   });
+  it('rechecks a stale offline verdict only for review reads and revocation, keeping writes guarded', async () => {
+    const request = vi
+      .mocked(fetchJson)
+      .mockReset()
+      .mockResolvedValueOnce({ ...auth, canDialogue: true })
+      .mockResolvedValueOnce(list)
+      .mockResolvedValueOnce(pair);
+    const open = vi.spyOn(handoff, 'openVisitReview').mockReturnValue(() => {});
+    try {
+      render(<VisitInbox server="" bearer="one" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Compare visits' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Open visit workspace' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Save conversations with my guides in Memory' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Allow Oscar' }));
+      const load = open.mock.calls[0]![2];
+      vi.mocked(applianceWritesBlocked).mockReturnValue(true);
+      vi.mocked(requestConnectionRefresh).mockClear();
+      const safe = ['review/check', 'dialogue/read', 'review/close'];
+      for (const path of [...safe, 'review', 'dialogue/append', 'dialogue/plans', 'dialogue/clear']) {
+        request.mockResolvedValueOnce({});
+        await load(path, new AbortController().signal, { method: 'POST', body: '{}' });
+        expect(request).toHaveBeenLastCalledWith(
+          '/api/v1/spatial/' + path,
+          expect.objectContaining({
+            allowOffline: safe.includes(path),
+            headers: expect.objectContaining({ 'X-Spatial-Account': 'owner', Authorization: 'Bearer one' }),
+          }),
+        );
+      }
+
+      expect(requestConnectionRefresh).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.mocked(applianceWritesBlocked).mockReturnValue(false);
+      open.mockRestore();
+    }
+  });
+
   it('refreshes arrivals and withdrawals without disturbing a still valid selection', async () => {
     const request = vi
       .mocked(fetchJson)

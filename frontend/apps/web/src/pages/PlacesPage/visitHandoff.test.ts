@@ -181,7 +181,7 @@ describe('private guide conversations', () => {
   it('binds every operation to one opted-in grant and returns only the validated thread', async () => {
     const { port, load, stop, result, launch } = await connect('oscar', 'june');
     expect(launch.mock.calls[0]?.[0]).toBe(
-      destinations.oscar + '#spatial-review?from=' + encodeURIComponent(location.origin),
+      destinations.oscar + '&voiceReview=1#spatial-review?from=' + encodeURIComponent(location.origin),
     );
     expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({ ...pairKey, viewer: 'oscar', dialogue: true });
     expect(port.postMessage).toHaveBeenLastCalledWith({
@@ -213,7 +213,10 @@ describe('private guide conversations', () => {
 
   it('never accepts dialogue from a default review, Compass or Atlas', async () => {
     for (const viewer of ['oscar', 'compass', 'atlas'] as const) {
-      const { port, load, result } = await connect(viewer, viewer === 'oscar' ? undefined : 'iris');
+      const { port, load, result, launch } = await connect(viewer, viewer === 'oscar' ? undefined : 'iris');
+      expect(launch.mock.lastCall?.[0]).toBe(
+        destinations[viewer] + '#spatial-review?from=' + encodeURIComponent(location.origin),
+      );
       expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({ ...pairKey, viewer });
       expect(port.postMessage).toHaveBeenCalledWith({
         type: 'companion.review.open.v1',
@@ -224,6 +227,123 @@ describe('private guide conversations', () => {
       expect(load.mock.calls.map((args) => args[0])).toEqual(['review', 'review/close']);
       expect(port.close).toHaveBeenCalledOnce();
     }
+  });
+
+  it('waits for confirmation, never accepts late readiness, and only grants access once', async () => {
+    vi.useFakeTimers();
+    const first = open('oscar', 'june');
+    first.load.mockResolvedValueOnce(first.result).mockResolvedValue({ closed: true });
+    await vi.advanceTimersByTimeAsync(74000);
+    expect(first.load).not.toHaveBeenCalled();
+    first.ready();
+    first.ready();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(first.load).toHaveBeenCalledTimes(1);
+    expect(first.log).toHaveBeenLastCalledWith('active');
+    first.stop();
+
+    const second = open('oscar', 'iris');
+    vi.setSystemTime(Date.now() + 75001);
+    second.ready();
+    expect(second.load).not.toHaveBeenCalled();
+    expect(second.log).toHaveBeenLastCalledWith('unavailable');
+  });
+
+  it('revokes a grant returned after the launch deadline even when background timers were suspended', async () => {
+    vi.useFakeTimers();
+    const { ready, port, log, load, result } = open('oscar', 'iris');
+    load.mockResolvedValueOnce(result).mockResolvedValue({ closed: true });
+    ready();
+    vi.setSystemTime(Date.now() + 75001);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(log).toHaveBeenLastCalledWith('unavailable');
+    expect(load.mock.calls.map(([path]) => path)).toEqual(['review', 'review/close']);
+    expect(port.postMessage).toHaveBeenCalledExactlyOnceWith('companion.review.close.v1');
+  });
+
+  it.each([
+    new TypeError('Failed to fetch'),
+    new DOMException('Network', 'NetworkError'),
+    new DOMException('Timed out', 'TimeoutError'),
+    new FetchJsonError(503, 'Unavailable'),
+  ])(
+    'rechecks a temporary failure within the same grant without re-opening or replaying a write (%s)',
+    async (error) => {
+      const { port, load, stop } = await connect('oscar', 'iris');
+      load.mockRejectedValueOnce(error).mockResolvedValueOnce({ valid: true });
+      await vi.advanceTimersByTimeAsync(20000);
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(998);
+      expect(port.postMessage).toHaveBeenCalledTimes(1);
+      expect(load).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(load.mock.calls.map(([path]) => path)).toEqual(['review', 'review/check', 'review/check']);
+      expect(load.mock.calls[1]?.[2].body).toBe(load.mock.calls[2]?.[2].body);
+      expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.renew.v1');
+      stop();
+    },
+  );
+
+  it.each([400, 401, 403, 404, 408, 409, 429])('never retries rejected access (%i)', async (status) => {
+    const { port, load } = await connect('oscar', 'june');
+    load.mockRejectedValueOnce(new FetchJsonError(status, 'Denied'));
+    await vi.advanceTimersByTimeAsync(70000);
+    expect(load.mock.calls.map(([path]) => path)).toEqual(['review', 'review/check', 'review/close']);
+    expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+  });
+
+  it('fails closed on malformed replies, even during a retry', async () => {
+    const { port, load } = await connect('oscar', 'oscar');
+    load.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce({ valid: true, extra: true });
+    await vi.advanceTimersByTimeAsync(22000);
+    expect(load.mock.calls.map(([path]) => path)).toEqual([
+      'review',
+      'review/check',
+      'review/check',
+      'review/close',
+    ]);
+    expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+  });
+
+  it('drops queued retries when access ends and never retries an unrelated abort', async () => {
+    for (const e of [new TypeError('offline'), new DOMException('cancelled', 'AbortError')]) {
+      const { port, load, stop } = await connect('oscar', 'oscar');
+      load.mockRejectedValueOnce(e);
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(port.close).toHaveBeenCalledTimes(e instanceof TypeError ? 0 : 1);
+      stop();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(load.mock.calls.map(([path]) => path)).toEqual(['review', 'review/check', 'review/close']);
+    }
+  });
+
+  it('bounds retries and closes a stuck check at the last verified lease deadline', async () => {
+    const { port, load } = await connect('oscar', 'iris');
+    const error = new FetchJsonError(502, 'Gateway error');
+    load
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(error)
+      .mockImplementationOnce(() => new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(59000);
+    expect(load).toHaveBeenCalledTimes(4);
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(load.mock.calls[3]?.[1].aborted).toBe(true);
+    expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+  });
+
+  it('caps the absolute lifetime at ten minutes even with a later server clock and successful checks', async () => {
+    vi.useFakeTimers();
+    const { load, port, ready, result } = open('oscar', 'iris');
+    load
+      .mockResolvedValueOnce({ ...result, expiresAt: Date.now() + 650000 })
+      .mockResolvedValue({ valid: true });
+    ready();
+    await vi.advanceTimersByTimeAsync(599999);
+    expect(port.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.close).toHaveBeenCalledExactlyOnceWith();
+    expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
   });
 
   it('refuses other pairs, unapproved points, unbounded text and requests past the renewal deadline', async () => {

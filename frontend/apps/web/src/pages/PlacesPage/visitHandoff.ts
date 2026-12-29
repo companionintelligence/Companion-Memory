@@ -69,6 +69,25 @@ const dialogueState = z
   .strictObject({ version, turns: z.array(turn).max(24), plans: plans.optional() })
   .refine(({ turns }) => new Set(turns.map((t) => t.id)).size === turns.length);
 
+const leaseMs = 60000;
+const checkBackoffMs = [1000, 2000];
+const renewed = z.strictObject({ valid: z.literal(true) });
+
+// A check is read-only. Never replay a grant or a conversation write.
+function transientCheckError(error: unknown, timeout: AbortSignal) {
+  if (error instanceof FetchJsonError) {
+    return [500, 502, 503, 504].includes(error.status);
+  }
+
+  return (
+    error instanceof TypeError ||
+    (error instanceof DOMException &&
+      (error.name === 'TimeoutError' ||
+        error.name === 'NetworkError' ||
+        (timeout.aborted && error.name === 'AbortError')))
+  );
+}
+
 export function localPair({ before, after }: Comparison) {
   const local = (v: Visit) => ({
     ...v,
@@ -98,9 +117,16 @@ export function openVisitReview(
   };
   const dialogue = viewer === 'oscar' && startWith ? { guide: startWith } : undefined;
   const destination = new URL(destinations[viewer]);
+  if (dialogue) {
+    // Let Avatar confirm the Memory origin before requesting the pair.
+    // Older clients still use the same single ready message and private port.
+    destination.search += '&voiceReview=1';
+  }
+
   destination.hash = 'spatial-review?' + new URLSearchParams({ from: location.origin }).toString();
   const lifetime = new AbortController();
   const { signal } = lifetime;
+  const launchDeadline = Date.now() + 75000;
   let popup: Window | null = null;
   let port: MessagePort | undefined;
   let grant: string | undefined;
@@ -109,6 +135,8 @@ export function openVisitReview(
   let lastVerified = 0;
   let timer: number | undefined;
   let deadline: number | undefined;
+  let retry: number | undefined;
+  let failures = 0;
   const post = (path: string, data: unknown, abort: AbortSignal) =>
     load(path, abort, { method: 'POST', body: JSON.stringify(data) });
   const revoke = (id: string) =>
@@ -121,6 +149,7 @@ export function openVisitReview(
     lifetime.abort();
     window.clearInterval(timer);
     window.clearTimeout(deadline);
+    window.clearTimeout(retry);
     port?.postMessage('companion.review.close.v1');
     port?.close();
     if (grant) {
@@ -131,7 +160,14 @@ export function openVisitReview(
   }
 
   const stop = () => close();
-  const expired = () => popup?.closed || Date.now() >= expires || Date.now() - lastVerified >= 60000;
+  const expired = () => popup?.closed || Date.now() >= expires || Date.now() - lastVerified >= leaseMs;
+
+  function verified() {
+    failures = 0;
+    lastVerified = Date.now();
+    window.clearTimeout(deadline);
+    deadline = window.setTimeout(stop, Math.min(expires - lastVerified, leaseMs));
+  }
 
   // Only an explicitly authorized Avatar port can ask Memory for this thread.
   // The viewer supplies neither endpoint paths nor visit, account or grant IDs.
@@ -202,30 +238,43 @@ export function openVisitReview(
       return;
     }
 
-    if (checking) {
+    if (checking || retry !== undefined) {
       return;
     }
 
     checking = true;
+    const timeout = AbortSignal.timeout(12000);
+    let result: unknown;
     try {
-      const result = await post(
-        'review/check',
-        { grant, viewer },
-        AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-      );
-      z.strictObject({ valid: z.literal(true) }).parse(result);
-      if (expired()) {
-        throw new Error('Review expired');
+      result = await post('review/check', { grant, viewer }, AbortSignal.any([signal, timeout]));
+    } catch (error) {
+      // Hold the existing deadline through network jitter. A denied or invalid
+      // check, navigation, or an expired lease must always end access.
+      const delay = checkBackoffMs[failures];
+      if (signal.aborted || expired() || delay === undefined || !transientCheckError(error, timeout)) {
+        return close('unavailable');
       }
 
-      if (!signal.aborted) {
-        lastVerified = Date.now();
-        port?.postMessage('companion.review.renew.v1');
-      }
-    } catch {
-      close('unavailable');
+      failures++;
+      retry = window.setTimeout(() => {
+        retry = undefined;
+        void renew();
+      }, delay);
+
+      return;
     } finally {
       checking = false;
+    }
+
+    if (signal.aborted || expired() || !renewed.safeParse(result).success) {
+      return close('unavailable');
+    }
+
+    try {
+      verified();
+      port?.postMessage('companion.review.renew.v1');
+    } catch {
+      close('unavailable');
     }
   }
 
@@ -250,6 +299,7 @@ export function openVisitReview(
       if (
         !popup ||
         popup.closed ||
+        Date.now() >= launchDeadline ||
         remaining <= 0 ||
         remaining > 660000 ||
         JSON.stringify(reply.pair) !== JSON.stringify(localPair(comparison))
@@ -257,9 +307,8 @@ export function openVisitReview(
         throw new Error('Selection changed');
       }
 
-      window.clearTimeout(deadline);
-      deadline = window.setTimeout(stop, Math.min(remaining, 600000));
-      lastVerified = Date.now();
+      expires = Math.min(expires, Date.now() + 600000);
+      verified();
       if (dialogue) {
         port!.onmessage = (event) => void receive(event);
       }
@@ -291,6 +340,10 @@ export function openVisitReview(
       return;
     }
 
+    if (Date.now() >= launchDeadline) {
+      return close('unavailable');
+    }
+
     port = event.ports[0]!;
     port.onmessage = stop;
     port.onmessageerror = stop;
@@ -300,7 +353,7 @@ export function openVisitReview(
   status('opening');
   window.addEventListener('message', ready, { signal });
   window.addEventListener('pagehide', stop, { signal });
-  deadline = window.setTimeout(() => close('unavailable'), 75000);
+  deadline = window.setTimeout(() => close('unavailable'), launchDeadline - Date.now());
   try {
     popup = window.open(destination.href, '_blank');
   } catch {
