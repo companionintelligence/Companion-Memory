@@ -173,6 +173,7 @@ function SessionVisits({
   const [visits, setVisits] = useState<VisitHeading[]>([]);
   const [compact, setCompact] = useState(false);
   const [canAsk, setCanAsk] = useState(false);
+  const [canDialogue, setCanDialogue] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<VisitHeading | null>(null);
@@ -196,6 +197,7 @@ function SessionVisits({
     setBusy(false);
     setAccount('');
     setCanAsk(false);
+    setCanDialogue(false);
     setReview(null);
     setRemoving(null);
     setVisits([]);
@@ -265,6 +267,7 @@ function SessionVisits({
         accountId,
         canSummarize = false,
         canAsk: allowQuestions = false,
+        canDialogue: allowDialogue = false,
       } = session.parse(await request('session', '', signal));
       if (signal.aborted) {
         return;
@@ -375,6 +378,7 @@ function SessionVisits({
 
       setCompact(canSummarize);
       setCanAsk(allowQuestions);
+      setCanDialogue(allowDialogue);
       setVisits(page.visits);
       setCursor(page.nextCursor);
       setAccount(accountId);
@@ -455,6 +459,7 @@ function SessionVisits({
         signal.aborted ||
         next.accountId !== account ||
         !!next.canAsk !== canAsk ||
+        !!next.canDialogue !== canDialogue ||
         !!next.canSummarize !== compact
       ) {
         throw new Error('Visit access changed');
@@ -472,7 +477,7 @@ function SessionVisits({
     });
 
     return () => check.abort();
-  }, [account, subject, server, bearer, canAsk, compact, refresh]);
+  }, [account, subject, server, bearer, canAsk, canDialogue, compact, refresh]);
 
   useEffect(() => {
     if (retryStart) {
@@ -837,6 +842,7 @@ function SessionVisits({
               key={JSON.stringify([account, refresh])}
               visits={visits}
               canAsk={canAsk}
+              canDialogue={canDialogue}
               load={(path, signal, init) => request(path, account, signal, init)}
             />
           )}

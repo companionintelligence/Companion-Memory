@@ -97,6 +97,7 @@ function Results({ comparison, scoped }: { comparison: Comparison; scoped: boole
 interface Props {
   visits: Choice[];
   canAsk?: boolean;
+  canDialogue?: boolean;
   load: (path: string, signal: AbortSignal, init?: RequestInit) => Promise<unknown>;
 }
 
@@ -126,7 +127,7 @@ function downloadPair(reviewed: Comparison, fresh: Comparison) {
   }
 }
 
-export function VisitComparison({ visits, load, canAsk = false }: Props) {
+export function VisitComparison({ visits, load, canAsk = false, canDialogue = false }: Props) {
   const rooms = useMemo(() => comparableRooms(visits), [visits]);
   const [roomKey, setRoom] = useState('');
   const [first, setFirst] = useState('');
@@ -296,7 +297,7 @@ export function VisitComparison({ visits, load, canAsk = false }: Props) {
                 }
               />
             )}
-            {canAsk && <VisitWorkspace comparison={result} load={load} />}
+            {canAsk && <VisitWorkspace comparison={result} load={load} canDialogue={canDialogue} />}
             <Results comparison={result} scoped={canAsk} />
             <div className="flex flex-col items-start gap-2 rounded-md border p-3 text-sm">
               <p>

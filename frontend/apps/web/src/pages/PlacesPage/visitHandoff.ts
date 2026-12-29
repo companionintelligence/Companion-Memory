@@ -1,3 +1,4 @@
+import { FetchJsonError } from '@ci/common';
 import { z } from 'zod';
 
 import type { Comparison } from './comparisonEvidence';
@@ -18,6 +19,56 @@ const permission = z.strictObject({
   pair: visitFile,
 });
 
+const guide = z.enum(['oscar', 'june', 'iris']);
+export type Guide = z.infer<typeof guide>;
+const text = (max: number) =>
+  z
+    .string()
+    .min(1)
+    .max(max)
+    .refine((value) => value.trim().length > 0 && !/[\p{Cc}\u202a-\u202e\u2066-\u2069]|\p{Cs}/u.test(value));
+// z.uuid() also admits nil and max UUIDs that the storage and Avatar contracts reject.
+const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
+const turn = z.strictObject({
+  id: uuid,
+  guide,
+  question: text(500),
+  answer: text(2000),
+  objectId: z
+    .string()
+    .regex(/^[a-f0-9]{32}$/)
+    .nullable(),
+  record: z.enum(['a', 'b']),
+});
+const version = z.int().nonnegative().max(2147483647);
+// Room-local geometry only. No file names, photos, map positions or extra attributes.
+const metres = z.number().min(-500).max(500);
+const edge = z.tuple([metres, metres, metres, metres]);
+const floorPlan = z.strictObject({
+  outlines: z
+    .array(
+      z
+        .array(z.tuple([metres, metres]))
+        .min(3)
+        .max(128),
+    )
+    .min(1)
+    .max(12),
+  walls: z.array(edge).max(256),
+  openings: z.array(edge).max(128),
+});
+const plans = z.tuple([floorPlan, floorPlan]);
+const envelope = { type: z.literal('companion.dialogue.request.v1'), id: uuid };
+const dialogueRequest = z.discriminatedUnion('action', [
+  z.strictObject({ ...envelope, action: z.literal('read') }),
+  z.strictObject({ ...envelope, action: z.literal('append'), version, turn }),
+  z.strictObject({ ...envelope, action: z.literal('clear'), version }),
+  z.strictObject({ ...envelope, action: z.literal('plans'), version, plans: plans.nullable() }),
+]);
+const dialogueState = z
+  .strictObject({ version, turns: z.array(turn).max(24), plans: plans.optional() })
+  .refine(({ turns }) => new Set(turns.map((t) => t.id)).size === turns.length);
+
 export function localPair({ before, after }: Comparison) {
   const local = (v: Visit) => ({
     ...v,
@@ -36,8 +87,16 @@ export function openVisitReview(
   load: VisitRequest,
   status: (phase: Phase) => void,
   selection: { objectId: string; record: 'a' | 'b' },
+  startWith?: Guide,
 ) {
   const { before, after } = comparison;
+  const pairKey = {
+    before: before.visitId,
+    after: after.visitId,
+    beforeRevision: before.revision,
+    afterRevision: after.revision,
+  };
+  const dialogue = viewer === 'oscar' && startWith ? { guide: startWith } : undefined;
   const destination = new URL(destinations[viewer]);
   destination.hash = 'spatial-review?' + new URLSearchParams({ from: location.origin }).toString();
   const lifetime = new AbortController();
@@ -72,12 +131,72 @@ export function openVisitReview(
   }
 
   const stop = () => close();
+  const expired = () => popup?.closed || Date.now() >= expires || Date.now() - lastVerified >= 60000;
+
+  // Only an explicitly authorized Avatar port can ask Memory for this thread.
+  // The viewer supplies neither endpoint paths nor visit, account or grant IDs.
+  const pending = new Set<string>();
+  async function receive({ data }: MessageEvent<unknown>) {
+    if (!dialogue || !grant || signal.aborted || expired()) {
+      return close();
+    }
+
+    const request = dialogueRequest.safeParse(data);
+    if (!request.success || pending.has(request.data.id) || pending.size >= 4) {
+      return close();
+    }
+
+    const input = request.data;
+    const permitted = ({ objectId }: z.infer<typeof turn>) =>
+      objectId === null ||
+      [before, after].some((v) => v.objects.some((o) => o.confirmed && o.objectId === objectId));
+    if (input.action === 'append' && !permitted(input.turn)) {
+      return close();
+    }
+
+    const response = { type: 'companion.dialogue.response.v1', id: input.id };
+    pending.add(input.id);
+    try {
+      const result = await post(
+        'dialogue/' + input.action,
+        {
+          ...pairKey,
+          grant,
+          ...(input.action !== 'read' && { version: input.version }),
+          ...(input.action === 'append' && { turn: input.turn }),
+          ...(input.action === 'plans' && { plans: input.plans }),
+        },
+        AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+      );
+      const state = dialogueState.safeParse(result);
+      if (signal.aborted || expired() || !state.success || !state.data.turns.every(permitted)) {
+        return close('unavailable');
+      }
+
+      port?.postMessage({ ...response, state: state.data });
+    } catch (error) {
+      if (
+        signal.aborted ||
+        expired() ||
+        (error instanceof FetchJsonError && [401, 403, 404].includes(error.status))
+      ) {
+        return close('unavailable');
+      }
+
+      // A conflict requires a fresh read. Never overwrite a newer turn or
+      // reveal an API error body to another origin.
+      port?.postMessage({ ...response, error: true });
+    } finally {
+      pending.delete(input.id);
+    }
+  }
+
   async function renew() {
     if (signal.aborted || !grant) {
       return;
     }
 
-    if (popup?.closed || Date.now() >= expires || Date.now() - lastVerified >= 60000) {
+    if (expired()) {
       close();
 
       return;
@@ -95,7 +214,7 @@ export function openVisitReview(
         AbortSignal.any([signal, AbortSignal.timeout(12000)]),
       );
       z.strictObject({ valid: z.literal(true) }).parse(result);
-      if (Date.now() >= expires || Date.now() - lastVerified >= 60000) {
+      if (expired()) {
         throw new Error('Review expired');
       }
 
@@ -115,13 +234,7 @@ export function openVisitReview(
       const reply = permission.parse(
         await post(
           'review',
-          {
-            before: before.visitId,
-            after: after.visitId,
-            beforeRevision: before.revision,
-            afterRevision: after.revision,
-            viewer,
-          },
+          { ...pairKey, viewer, ...(dialogue && { dialogue: true }) },
           AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         ),
       );
@@ -147,7 +260,16 @@ export function openVisitReview(
       window.clearTimeout(deadline);
       deadline = window.setTimeout(stop, Math.min(remaining, 600000));
       lastVerified = Date.now();
-      port!.postMessage({ type: 'companion.review.open.v1', pair: reply.pair, selection });
+      if (dialogue) {
+        port!.onmessage = (event) => void receive(event);
+      }
+
+      port!.postMessage({
+        type: 'companion.review.open.v1',
+        pair: reply.pair,
+        selection,
+        ...(dialogue && { dialogue }),
+      });
       status('active');
       timer = window.setInterval(() => void renew(), 20000);
       window.addEventListener('focus', () => void renew(), { signal });

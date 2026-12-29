@@ -328,6 +328,365 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
     },
   );
 
+  describe('consented dialogue across devices', () => {
+    const read = base + '/dialogue/read';
+    const append = base + '/dialogue/append';
+    const clear = base + '/dialogue/clear';
+    const attach = base + '/dialogue/plans';
+    const plan = {
+      outlines: [
+        [
+          [0, 0],
+          [3, 0],
+          [3, 4],
+          [0, 4],
+        ],
+      ],
+      walls: [[0, 0, 3, 0]],
+      openings: [[0, 1, 0, 2]],
+    };
+    const plans = [plan, { ...plan, openings: [] }];
+    const turn = {
+      id: randomUUID(),
+      guide: 'oscar',
+      question: 'Where is this?',
+      answer: 'The marked point is here.',
+      objectId: object.objectId,
+      record: 'b',
+    };
+    const start = async (auth = a, revision = 1) => {
+      const { body } = await http()
+        .post(review)
+        .set(auth)
+        .send({
+          ...selection,
+          dialogue: true,
+          beforeRevision: revision,
+        })
+        .expect(200);
+
+      return {
+        grant: body.grant as string,
+        before: before.visitId,
+        after: after.visitId,
+        beforeRevision: revision,
+        afterRevision: 1,
+      };
+    };
+
+    beforeEach(async () => {
+      await http()
+        .post(base + '/pair')
+        .set(a)
+        .send(pair)
+        .expect(200);
+    });
+
+    it('requires a full session and explicit consent bound to that owner, revision and viewer', async () => {
+      await http()
+        .post(base + '/pair')
+        .set(b)
+        .send(pair)
+        .expect(200);
+      const handle = await start();
+      const regular = await http().post(review).set(a).send(selection).expect(200);
+      for (const viewer of ['compass', 'atlas']) {
+        await http()
+          .post(review)
+          .set(a)
+          .send({ ...selection, viewer, dialogue: true })
+          .expect(400);
+      }
+
+      for (const [path, body] of [
+        [read, handle],
+        [append, { ...handle, version: 0, turn }],
+        [clear, { ...handle, version: 0 }],
+        [attach, { ...handle, version: 0, plans }],
+      ] as const) {
+        await http().post(path).send(body).expect(401);
+        for (const auth of [history, capture, { ...a, 'X-Spatial-Account': other }]) {
+          await http().post(path).set(auth).send(body).expect(403);
+        }
+
+        await http().post(path).set(b).send(body).expect(404);
+        await http()
+          .post(path)
+          .set(a)
+          .send({ ...body, grant: regular.body.grant })
+          .expect(404);
+        await http()
+          .post(path)
+          .set(a)
+          .send({ ...body, afterRevision: 2 })
+          .expect(404);
+        await http()
+          .post(path)
+          .set(a)
+          .send({ ...body, after: 'f'.repeat(32) })
+          .expect(404);
+      }
+
+      await http()
+        .post(read)
+        .set(a)
+        .send({ ...handle, turn })
+        .expect(400);
+      for (const bad of [
+        { objectId: 'e'.repeat(32) },
+        { guide: 'other' },
+        { question: ' ' },
+        { question: 'x'.repeat(501) },
+        { answer: 'x'.repeat(2001) },
+        { answer: '\u0000' },
+        { answer: 'line\nbreak' },
+        { question: 'C1\u0085line' },
+        { answer: 'label\u2069' },
+        { question: '\u202ehidden' },
+        { question: '\ud800' },
+        { id: 'not uuid' },
+        { record: 'c' },
+        { photo: 'private' },
+      ]) {
+        await http()
+          .post(append)
+          .set(a)
+          .send({ ...handle, version: 0, turn: { ...turn, ...bad } })
+          .expect(400);
+      }
+
+      await http().post(read).set(a).send(handle).expect(200, { version: 0, turns: [] });
+    });
+
+    it('shares a versioned pair of local floor plans independently of the saved conversation', async () => {
+      const phone = await start();
+      const desktop = await start();
+      const save = { ...phone, version: 0, plans };
+      for (const malformed of [
+        [],
+        [plan],
+        [plan, plan, plan],
+        ...[
+          { photo: 'private' },
+          { outlines: [] },
+          {
+            outlines: [
+              [
+                [1, 1],
+                [2, 2],
+              ],
+            ],
+          },
+          { outlines: Array(13).fill(plan.outlines[0]) },
+          { outlines: [Array(129).fill([1, 1])] },
+          { walls: Array(257).fill(plan.walls[0]) },
+          { openings: Array(129).fill(plan.openings[0]) },
+          { walls: [[1, 0, 2]] },
+          { openings: [[0, 0, 0, 501]] },
+          { walls: [[-501, 0, 0, 0]] },
+          { walls: [[0, '1', 2, 3]] },
+        ].map((change) => [plan, { ...plan, ...change }]),
+      ]) {
+        await http()
+          .post(attach)
+          .set(a)
+          .send({ ...save, plans: malformed })
+          .expect(400);
+      }
+
+      await http()
+        .post(append)
+        .set(a)
+        .send({ ...save, turn })
+        .expect(400);
+      const saved = { version: 1, turns: [], plans };
+      await http()
+        .post(attach)
+        .set(a)
+        .send(save)
+        .expect('cache-control', 'private, no-store')
+        .expect(200, saved);
+      await http().post(attach).set(a).send(save).expect(200, saved);
+      await http().post(read).set(a).send(desktop).expect(200, saved);
+      await http()
+        .post(append)
+        .set(a)
+        .send({ ...desktop, version: 1, turn })
+        .expect(200, { version: 2, turns: [turn], plans });
+      await http()
+        .post(clear)
+        .set(a)
+        .send({ ...phone, version: 2 })
+        .expect(200, { version: 3, turns: [], plans });
+      await http()
+        .post(attach)
+        .set(a)
+        .send({ ...desktop, version: 1, plans: null })
+        .expect(409);
+      await http()
+        .post(append)
+        .set(a)
+        .send({ ...phone, version: 3, turn })
+        .expect(200);
+      await http()
+        .post(attach)
+        .set(a)
+        .send({ ...desktop, version: 4, plans: null })
+        .expect(200, { version: 5, turns: [turn] });
+      await http().post(attach).set(a).send(save).expect(409);
+      await http()
+        .post(read)
+        .set(a)
+        .send(phone)
+        .expect(200, { version: 5, turns: [turn] });
+    });
+
+    it('resumes on another login, handles retries, and prevents old sends from undoing clear', async () => {
+      const phone = await start();
+      const desktop = await start(headers(jwt.sign({ sub: owner, jti: randomUUID() })));
+      await http()
+        .post(base + '/pair')
+        .set(b)
+        .send(pair)
+        .expect(200);
+      const unrelated = await start(b);
+      const first = { ...phone, version: 0, turn };
+      await http()
+        .post(append)
+        .set(a)
+        .send(first)
+        .expect('cache-control', 'private, no-store')
+        .expect(200, { version: 1, turns: [turn] });
+      await http().post(read).set(b).send(unrelated).expect(200, { version: 0, turns: [] });
+      await http()
+        .post(read)
+        .set(a)
+        .send(desktop)
+        .expect('cache-control', 'private, no-store')
+        .expect(200, { version: 1, turns: [turn] });
+      await http()
+        .post(append)
+        .set(a)
+        .send({ ...first, turn: { ...turn, answer: 'Changed' } })
+        .expect(409);
+
+      const next = { ...turn, id: randomUUID(), guide: 'june', question: 'And the other record?' };
+      const both = { version: 2, turns: [turn, next] };
+      await http()
+        .post(append)
+        .set(a)
+        .send({ ...desktop, version: 1, turn: next })
+        .expect(200, both);
+      await http().post(append).set(a).send(first).expect(200, both);
+      await http()
+        .post(clear)
+        .set(a)
+        .send({ ...phone, version: 1 })
+        .expect(409);
+      for (let i = 0; i < 2; i++) {
+        await http()
+          .post(clear)
+          .set(a)
+          .send({ ...desktop, version: 2 })
+          .expect('cache-control', 'private, no-store')
+          .expect(200, { version: 3, turns: [] });
+      }
+
+      await http().post(append).set(a).send(first).expect(409);
+      await http()
+        .post(review + '/close')
+        .set(a)
+        .send({ viewer: 'oscar', grant: phone.grant })
+        .expect(200);
+      await http()
+        .post(append)
+        .set(a)
+        .send({ ...first, version: 3 })
+        .expect(404);
+      await http()
+        .post(read)
+        .set(a)
+        .send(await start())
+        .expect(200, { version: 3, turns: [] });
+    });
+
+    it('serializes competing first writes and bounds cross-device history to the latest 24 replies', async () => {
+      const phone = await start();
+      const desktop = await start();
+      const writes = await Promise.all(
+        [phone, desktop].map((handle) =>
+          http()
+            .post(append)
+            .set(a)
+            .send({ ...handle, version: 0, turn: { ...turn, id: randomUUID() } }),
+        ),
+      );
+      expect(writes.map((res) => res.status).sort()).toEqual([200, 409]);
+      const turns = Array.from({ length: 24 }, (_, i) => ({
+        ...turn,
+        id: randomUUID(),
+        guide: 'iris',
+        objectId: null,
+        question: 'Point ' + i,
+      }));
+      for (const [i, message] of turns.entries()) {
+        await http()
+          .post(append)
+          .set(a)
+          .send({ ...phone, version: i + 1, turn: message })
+          .expect(200);
+      }
+
+      await http().post(read).set(a).send(desktop).expect(200, { version: 25, turns });
+    });
+
+    it('preserves dialogue on identical uploads and erases it on revision or withdrawal', async () => {
+      const handle = await start();
+      await http()
+        .post(append)
+        .set(a)
+        .send({ ...handle, version: 0, turn })
+        .expect(200);
+      await http()
+        .post(base + '/pair')
+        .set(a)
+        .send(pair)
+        .expect(200);
+      await http()
+        .post(read)
+        .set(a)
+        .send(handle)
+        .expect(200, { version: 1, turns: [turn] });
+      const persisted = () =>
+        db.query('SELECT version FROM ci.spatial_dialogues WHERE review_owner = $1', [owner]);
+      expect(await persisted()).toHaveLength(1);
+      await http()
+        .post(base + '/visits')
+        .set(a)
+        .send({ ...before, revision: 2 })
+        .expect(200);
+      await http().post(read).set(a).send(handle).expect(404);
+      expect(await persisted()).toEqual([]);
+      const revised = await start(a, 2);
+      await http()
+        .post(attach)
+        .set(a)
+        .send({ ...revised, version: 0, plans })
+        .expect(200);
+      await http()
+        .post(append)
+        .set(a)
+        .send({ ...revised, version: 1, turn })
+        .expect(200);
+      await http()
+        .delete(base + '/visits/' + after.visitId + '?revision=1')
+        .set(a)
+        .expect(200);
+      await http().post(read).set(a).send(revised).expect(404);
+      expect(await persisted()).toEqual([]);
+    });
+  });
+
   it('keeps a review on the pinned owner and never authorizes with the handle alone', async () => {
     for (const auth of [a, b]) {
       await http()
@@ -566,6 +925,7 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
         canWrite: true,
         canSummarize: true,
         canAsk: true,
+        canDialogue: true,
       });
     await http()
       .post(base + '/pair')

@@ -1,7 +1,8 @@
+import { FetchJsonError } from '@ci/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { compareEvidence } from './comparisonEvidence';
-import { localPair, openVisitReview } from './visitHandoff';
+import { destinations, localPair, openVisitReview, type Guide, type Viewer } from './visitHandoff';
 import { toHeading, type Visit } from './visitImport';
 import { visitWindow } from './visitSync';
 
@@ -30,14 +31,14 @@ const comparison = compareEvidence(visit(1), visit(2));
 const selection = { objectId: id(6), record: 'b' as const };
 const grant = 'a'.repeat(64);
 const origin = 'https://atlas.ci.computer';
-const open = () => {
+const open = (viewer: Viewer = 'atlas', guide?: Guide) => {
   const popup = {} as Window;
   const launch = vi.spyOn(window, 'open').mockReturnValue(popup);
   const log = vi.fn();
   const load = vi.fn();
   const port = { postMessage: vi.fn(), close: vi.fn() } as unknown as MessagePort;
-  const stop = openVisitReview('atlas', comparison, load, log, selection);
-  function ready(source: Window = popup, from = origin) {
+  const stop = openVisitReview(viewer, comparison, load, log, selection, guide);
+  function ready(source: Window = popup, from = new URL(destinations[viewer]).origin) {
     window.dispatchEvent(
       new MessageEvent('message', { source, origin: from, data: 'companion.review.ready.v1', ports: [port] }),
     );
@@ -136,5 +137,173 @@ describe('direct visit reviews', () => {
     expect((await visitWindow(read, 60)).visits).toEqual([...first.visits, ...second.visits]);
     expect(read.mock.calls[1]![0]).toMatch(/cursor=next/);
     await expect(visitWindow(async () => first, 60)).rejects.toThrow();
+  });
+});
+
+describe('private guide conversations', () => {
+  const pairKey = { before: id(1), after: id(2), beforeRevision: 1, afterRevision: 1 };
+  const turn = {
+    id: '5ec772b2-8789-4bc0-be07-67ec36e013fe',
+    guide: 'iris',
+    question: 'How far apart are they?',
+    answer: 'The two markers overlap.',
+    objectId: id(6),
+    record: 'a',
+  };
+  const saved = { version: 1, turns: [turn] };
+  const plan = {
+    outlines: [
+      [
+        [0, 0],
+        [1, 0],
+        [1, 2],
+      ],
+    ],
+    walls: [[0, 0, 1, 0]],
+    openings: [[1, 0, 1, 1]],
+  };
+  const plans = [plan, plan];
+  const request = { type: 'companion.dialogue.request.v1', id: '3bf4625c-cda1-428e-8f7d-0a2773c0f77e' };
+  const reply = { type: 'companion.dialogue.response.v1', id: request.id };
+  const send = (port: MessagePort, data: object) =>
+    port.onmessage!.call(port, new MessageEvent('message', { data: { ...request, ...data } }));
+
+  async function connect(viewer: Viewer, guide?: Guide) {
+    vi.useFakeTimers();
+    const review = open(viewer, guide);
+    review.load.mockResolvedValueOnce(review.result).mockResolvedValue({ closed: true });
+    review.ready();
+    await vi.advanceTimersByTimeAsync(1);
+
+    return review;
+  }
+
+  it('binds every operation to one opted-in grant and returns only the validated thread', async () => {
+    const { port, load, stop, result, launch } = await connect('oscar', 'june');
+    expect(launch.mock.calls[0]?.[0]).toBe(
+      destinations.oscar + '#spatial-review?from=' + encodeURIComponent(location.origin),
+    );
+    expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({ ...pairKey, viewer: 'oscar', dialogue: true });
+    expect(port.postMessage).toHaveBeenLastCalledWith({
+      type: 'companion.review.open.v1',
+      pair: result.pair,
+      selection,
+      dialogue: { guide: 'june' },
+    });
+    for (const [action, body, state] of [
+      ['append', { version: 0, turn }, saved],
+      ['read', {}, saved],
+      ['plans', { version: 1, plans }, { version: 2, turns: [turn], plans }],
+      ['read', {}, { version: 2, turns: [turn], plans }],
+      ['clear', { version: 2 }, { version: 3, turns: [], plans }],
+      ['plans', { version: 3, plans: null }, { version: 4, turns: [] }],
+    ] as const) {
+      load.mockResolvedValueOnce(state);
+      send(port, { action, ...body });
+      await vi.advanceTimersByTimeAsync(1);
+      const [path, , init] = load.mock.lastCall!;
+      expect(path).toBe('dialogue/' + action);
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body)).toEqual({ ...pairKey, grant, ...body });
+      expect(port.postMessage).toHaveBeenLastCalledWith({ ...reply, state });
+    }
+
+    stop();
+  });
+
+  it('never accepts dialogue from a default review, Compass or Atlas', async () => {
+    for (const viewer of ['oscar', 'compass', 'atlas'] as const) {
+      const { port, load, result } = await connect(viewer, viewer === 'oscar' ? undefined : 'iris');
+      expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({ ...pairKey, viewer });
+      expect(port.postMessage).toHaveBeenCalledWith({
+        type: 'companion.review.open.v1',
+        pair: result.pair,
+        selection,
+      });
+      send(port, { action: 'read' });
+      expect(load.mock.calls.map((args) => args[0])).toEqual(['review', 'review/close']);
+      expect(port.close).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('refuses other pairs, unapproved points, unbounded text and requests past the renewal deadline', async () => {
+    for (const data of [
+      { action: 'read', before: id(7) },
+      { action: 'clear', grant, version: 1 },
+      { action: 'clear' },
+      { action: 'append', version: 1, turn: { ...turn, objectId: id(7) } },
+      { action: 'append', version: 1, turn: { ...turn, question: 'a'.repeat(501) } },
+      { action: 'append', version: 1, turn: { ...turn, answer: '  ' } },
+      { action: 'append', version: 1, turn: { ...turn, answer: 'one\ntwo' } },
+      { action: 'append', version: 1, turn: { ...turn, question: '\u202eunsafe' } },
+      { action: 'append', version: 1, turn: { ...turn, question: 'one\u0085two' } },
+      { action: 'append', version: 1, turn: { ...turn, id: '00000000-0000-0000-0000-000000000000' } },
+      { action: 'plans', version: 1, plans: [plan] },
+      { action: 'plans', version: 1, plans: [plan, { ...plan, photo: 'not allowed' }] },
+      { action: 'plans', version: 1, plans: [plan, { ...plan, walls: [[9000, 1, 2, 3]] }] },
+      { action: 'plans', version: 1, plans: [plan, { ...plan, outlines: Array(13).fill(plan.outlines[0]) }] },
+      { action: 'read' },
+    ]) {
+      const { port, load } = await connect('oscar', 'june');
+      if (Object.keys(data).length === 1 && data.action === 'read') {
+        vi.setSystemTime(Date.now() + 60001);
+      }
+
+      send(port, data);
+      expect(load.mock.calls.map((args) => args[0])).toEqual(['review', 'review/close']);
+      expect(port.close).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('does not forward unapproved or unexpected fields from the server', async () => {
+    for (const result of [
+      { ...saved, grant },
+      { ...saved, turns: [{ ...turn, objectId: id(7) }] },
+      { ...saved, turns: [turn, turn] },
+      { ...saved, plans: [plan, { ...plan, earth: { lat: 30, lng: 40 } }] },
+      { ...saved, plans: [plan, { ...plan, openings: Array(129).fill(plan.openings[0]) }] },
+    ]) {
+      const { port, load } = await connect('oscar', 'iris');
+      load.mockResolvedValueOnce(result);
+      send(port, { action: 'read' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(port.postMessage).toHaveBeenCalledTimes(2);
+      expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+    }
+  });
+
+  it('hides conflict details, allows a fresh read and ends access when a visit is withdrawn', async () => {
+    const { port, load } = await connect('oscar', 'oscar');
+    load
+      .mockRejectedValueOnce(new FetchJsonError(409, grant))
+      .mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(new FetchJsonError(404, grant));
+    send(port, { action: 'append', version: 0, turn });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.postMessage).toHaveBeenLastCalledWith({ ...reply, error: true });
+    send(port, { action: 'read' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.postMessage).toHaveBeenLastCalledWith({ ...reply, state: saved });
+    send(port, { action: 'read' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+  });
+
+  it('cancels an in-flight read and drops the response when the account or selection changes', async () => {
+    const { port, load, stop } = await connect('oscar', 'iris');
+    let finish!: (state: unknown) => void;
+    load.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    send(port, { action: 'read' });
+    stop();
+    expect(load.mock.calls[1]![1].aborted).toBe(true);
+    finish(saved);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.postMessage).toHaveBeenCalledTimes(2);
+    expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
   });
 });

@@ -5,23 +5,29 @@ import { Button } from '@ci/shadcn';
 import { compareEvidence, type Comparison } from './comparisonEvidence';
 import { describeGap, gapSummary, PositionDifferences } from './PositionDifferences';
 import { analyzeAlignment } from './visitAlignment';
-import { localPair, openVisitReview, type Viewer, type VisitRequest } from './visitHandoff';
+import { localPair, openVisitReview, type Guide, type Viewer, type VisitRequest } from './visitHandoff';
 import { isUploadTime, visitDate } from './visitImport';
 
 const VisitScene = lazy(() => import('./VisitScene'));
 const apps = { oscar: 'Oscar', compass: 'Compass', atlas: 'Atlas' } as const;
+const guides = { oscar: 'Oscar', june: 'June', iris: 'Iris' } as const;
 const views: Viewer[] = ['oscar', 'compass', 'atlas'];
 
-type Props = { comparison: Comparison; load: VisitRequest };
+type Props = { comparison: Comparison; load: VisitRequest; canDialogue?: boolean };
 
 function ReviewPermission({
   comparison,
   load,
   objectId,
   record,
+  canDialogue,
 }: { objectId: string; record: 'a' | 'b' } & Props) {
   const stop = useRef<(() => void) | null>(null);
   const [viewer, setViewer] = useState<Viewer | null>(null);
+  const [share, setShare] = useState(false);
+  const [guide, setGuide] = useState<Guide>('oscar');
+  const dialogue = canDialogue && share ? guide : undefined;
+  const viewerName = (v: Viewer) => (v === 'oscar' && dialogue ? guides[dialogue] : apps[v]);
   const [phase, setPhase] = useState<'opening' | 'active' | 'ended' | 'unavailable'>('ended');
   const pending = phase === 'opening' || phase === 'active';
   useEffect(() => () => stop.current?.(), []);
@@ -31,8 +37,44 @@ function ReviewPermission({
       <h4 className="font-semibold">Open a private review</h4>
       <p>
         Allow one app to read just these two revisions for up to 10 minutes. It gets room names, dates, IDs
-        and confirmed local points. No photos, GPS, history or account access. Keep Memory open.
+        and confirmed local points. Photos, GPS and account credentials stay private. Keep Memory open.
       </p>
+      {canDialogue && (
+        <div className="flex flex-col gap-2 rounded-md bg-muted p-3">
+          <label className="flex min-h-11 items-center gap-2 font-medium">
+            <input
+              type="checkbox"
+              disabled={pending}
+              checked={share}
+              onChange={(e) => setShare(e.target.checked)}
+            />
+            Save conversations with my guides in Memory
+          </label>
+          <p>
+            If enabled, Oscar, June and Iris can read and update the last 24 exchanges for these two visits
+            and any floor plans you attach. Sign in to this account and allow a guide again to resume on
+            another device. Ending access keeps both. Clear the conversation and remove plans separately in
+            Avatar. Compass and Atlas never receive them.
+          </p>
+          {dialogue && (
+            <label>
+              Start with
+              <select
+                className="min-h-11 w-full rounded-md border bg-background p-2"
+                disabled={pending}
+                value={guide}
+                onChange={(e) => setGuide(e.target.value as Guide)}
+              >
+                {Object.entries(guides).map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {views.map((v) => (
           <Button
@@ -42,10 +84,22 @@ function ReviewPermission({
             disabled={pending}
             onClick={() => {
               setViewer(v);
-              stop.current = openVisitReview(v, comparison, load, setPhase, { objectId, record });
+              stop.current = openVisitReview(
+                v,
+                comparison,
+                load,
+                (next) => {
+                  setPhase(next);
+                  if (next === 'ended' || next === 'unavailable') {
+                    setShare(false);
+                  }
+                },
+                { objectId, record },
+                v === 'oscar' ? dialogue : undefined,
+              );
             }}
           >
-            Allow {apps[v]}
+            Allow {viewerName(v)}
           </Button>
         ))}
       </div>
@@ -53,7 +107,7 @@ function ReviewPermission({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p role="status">
             {phase === 'opening' ? 'Connecting to ' : 'Review open in '}
-            {apps[viewer]}…
+            {viewerName(viewer)}…
           </p>
           <Button type="button" onClick={() => stop.current?.()}>
             End access
@@ -86,7 +140,7 @@ function details(change: Comparison['changes'][number]) {
   }
 }
 
-export function VisitWorkspace({ comparison, load }: Props) {
+export function VisitWorkspace({ comparison, load, canDialogue = false }: Props) {
   const [open, setOpen] = useState(false);
   const [selected, pick] = useState('');
   const [record, show] = useState<'a' | 'b'>('a');
@@ -375,7 +429,13 @@ export function VisitWorkspace({ comparison, load }: Props) {
             </p>
           </div>
           <PositionDifferences analysis={analysis} selected={change.objectId} onSelect={choose} />
-          <ReviewPermission comparison={comparison} load={load} objectId={change.objectId} record={record} />
+          <ReviewPermission
+            comparison={comparison}
+            load={load}
+            objectId={change.objectId}
+            record={record}
+            canDialogue={canDialogue}
+          />
         </>
       )}
     </div>

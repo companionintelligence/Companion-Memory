@@ -6,7 +6,8 @@ import { z } from 'zod/v3';
 import type { UserServiceContext } from '@ci/common/context';
 
 import type { SpatialVisitService } from './services/SpatialVisitService';
-import { spatialId, spatialRevision, type SpatialVisit } from './spatialVisit';
+import type { DialogueRequest } from './spatialDialogue';
+import { spatialId, spatialReviewGrant, spatialRevision, type SpatialVisit } from './spatialVisit';
 
 const viewer = z.enum(['oscar', 'compass', 'atlas']);
 export const reviewSelection = z
@@ -16,9 +17,11 @@ export const reviewSelection = z
     after: spatialId,
     beforeRevision: spatialRevision,
     afterRevision: spatialRevision,
+    dialogue: z.literal(true).optional(),
   })
-  .strict();
-export const reviewHandle = z.object({ viewer, grant: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+  .strict()
+  .refine((input) => !input.dialogue || input.viewer === 'oscar');
+export const reviewHandle = z.object({ viewer, grant: spatialReviewGrant }).strict();
 type Selection = z.infer<typeof reviewSelection>;
 type Handle = z.infer<typeof reviewHandle>;
 
@@ -51,6 +54,12 @@ function project(visit: SpatialVisit): SpatialVisit {
 }
 
 const lifetime = 10 * 60 * 1000;
+function fingerprintOf(before: SpatialVisit, after: SpatialVisit) {
+  return createHash('sha256')
+    .update(JSON.stringify([before, after]))
+    .digest('hex');
+}
+
 type Review = {
   owner: string;
   selection: Selection;
@@ -84,9 +93,7 @@ export class SpatialReviews {
 
     // Bind the original stored rows, including both frames, without retaining
     // a copy of any names, coordinates or other observations in the registry.
-    const fingerprint = createHash('sha256')
-      .update(JSON.stringify([before, after]))
-      .digest('hex');
+    const fingerprint = fingerprintOf(before, after);
 
     return { before, after, fingerprint };
   }
@@ -116,6 +123,33 @@ export class SpatialReviews {
     const entry = this.active.get(grant);
 
     return entry?.owner === context.userId && entry.selection.viewer === viewer ? entry : undefined;
+  }
+
+  /** Only the Memory tab can use the handle. Existing viewer approvals
+   * never confer permission to share a conversation. */
+  dialogueAccess(context: UserServiceContext, input: DialogueRequest) {
+    const review = this.lookup(context, { grant: input.grant, viewer: 'oscar' });
+    if (
+      !review?.selection.dialogue ||
+      review.selection.before !== input.before ||
+      review.selection.after !== input.after ||
+      review.selection.beforeRevision !== input.beforeRevision ||
+      review.selection.afterRevision !== input.afterRevision ||
+      Date.now() >= review.expiresAt
+    ) {
+      throw new NotFoundException();
+    }
+
+    // A close or expiry can race a database lock, a write or its commit.
+    return (pair?: { before: SpatialVisit; after: SpatialVisit }) => {
+      if (
+        this.active.get(input.grant) !== review ||
+        Date.now() >= review.expiresAt ||
+        (pair && fingerprintOf(pair.before, pair.after) !== review.fingerprint)
+      ) {
+        throw new NotFoundException();
+      }
+    };
   }
 
   async check(context: UserServiceContext, handle: Handle) {
