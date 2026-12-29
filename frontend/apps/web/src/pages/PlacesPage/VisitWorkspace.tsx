@@ -25,6 +25,7 @@ function ReviewPermission({
   const stop = useRef<(() => void) | null>(null);
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [share, setShare] = useState(false);
+  const [room, setRoom] = useState(false);
   const [guide, setGuide] = useState<Guide>('oscar');
   const dialogue = canDialogue && share ? guide : undefined;
   const viewerName = (v: Viewer) =>
@@ -47,7 +48,10 @@ function ReviewPermission({
               type="checkbox"
               disabled={pending}
               checked={share}
-              onChange={(e) => setShare(e.target.checked)}
+              onChange={(e) => {
+                setShare(e.target.checked);
+                setRoom(false);
+              }}
             />
             Save conversations with my guides in Memory
           </label>
@@ -57,21 +61,37 @@ function ReviewPermission({
             Memory on another device and choose these visits to resume. Compass and Atlas never receive them.
           </p>
           {dialogue && (
-            <label>
-              Start with
-              <select
-                className="min-h-11 w-full rounded-md border bg-background p-2"
-                disabled={pending}
-                value={guide}
-                onChange={(e) => setGuide(e.target.value as Guide)}
-              >
-                {Object.entries(guides).map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <label className="flex min-h-11 items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  disabled={pending}
+                  checked={room}
+                  onChange={(e) => setRoom(e.target.checked)}
+                />
+                Save 3D rooms and guide placement in Memory
+              </label>
+              <p>
+                Allow Scan to open and update the room surfaces, three floor marks and guide position for each
+                visit. The guides share a spot. Headset anchor handles stay on that device. On a new device,
+                match the floor marks again. Nothing here shares your photos or live camera.
+              </p>
+              <label>
+                Start with
+                <select
+                  className="min-h-11 w-full rounded-md border bg-background p-2"
+                  disabled={pending}
+                  value={guide}
+                  onChange={(e) => setGuide(e.target.value as Guide)}
+                >
+                  {Object.entries(guides).map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
           )}
         </div>
       )}
@@ -92,10 +112,12 @@ function ReviewPermission({
                   setPhase(next);
                   if (next === 'ended' || next === 'unavailable') {
                     setShare(false);
+                    setRoom(false);
                   }
                 },
                 { objectId, record },
                 v === 'scan' ? dialogue : undefined,
+                v === 'scan' && !!dialogue && room,
               );
             }}
           >

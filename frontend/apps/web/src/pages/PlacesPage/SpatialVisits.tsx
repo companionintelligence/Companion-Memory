@@ -236,7 +236,11 @@ function SessionVisits({
     // A failed background probe can outlive a brief outage. These POSTs only
     // read an existing grant or revoke it. Let the server check them directly
     // and refresh the probe without bypassing the guard for grants or edits.
-    const allowOffline = path === 'review/check' || path === 'dialogue/read' || path === 'review/close';
+    const allowOffline =
+      path === 'review/check' ||
+      path === 'dialogue/read' ||
+      path === 'dialogue/room-read' ||
+      path === 'review/close';
     if (allowOffline && applianceWritesBlocked()) {
       requestConnectionRefresh();
     }

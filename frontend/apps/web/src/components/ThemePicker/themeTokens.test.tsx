@@ -4,9 +4,8 @@ import { createRequire } from 'node:module';
 import { render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-// Guards the canonical design-system token from @companionintelligence/tokens:
-// `--primary` must resolve to #0a6358 in light and, since tokens 1.8.0 (CI-Common #486,
-// the contrast fixes), to the mark's light mint #3ae7ba in dark.
+// Guards the canonical design-system token from @companionintelligence/tokens v1.8:
+// `--primary` must resolve to #0a6358 in light mode and #3ae7ba in dark mode.
 // We assert against the shared token CSS and in jsdom after mounting under those tokens.
 
 const require = createRequire(import.meta.url);
@@ -101,7 +100,7 @@ describe('canonical --primary token (source of truth)', () => {
     expect(dist(rgb, CANON.light)).toBeLessThanOrEqual(TOLERANCE);
   });
 
-  it('.dark --primary resolves to mint #3ae7ba', () => {
+  it('.dark --primary resolves to aqua #3ae7ba', () => {
     const rgb = parseColor(primaryIn(css, '.dark'));
     expect(dist(rgb, CANON.dark)).toBeLessThanOrEqual(TOLERANCE);
   });

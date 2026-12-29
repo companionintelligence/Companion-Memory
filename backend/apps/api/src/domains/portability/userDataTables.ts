@@ -40,6 +40,9 @@ import type { UserColumn, UserScopedTable } from './types';
  * - `ci.reviewed_spatial_visits`: the owner's publication decisions and
  *   permanent withdrawals. Only the spatial API may disclose or change them.
  *   An account archive could otherwise replace newer evidence or undo consent;
+ * - `ci.spatial_rooms`: private per-record geometry and guide placements.
+ *   Never restore an old generation or device namespace from an archive.
+ *
  * - `ci.spatial_dialogues`: owner-only conversations, bound to specific
  *   reviewed revisions. An archive must never restore cleared messages;
  * - `ci.bluebubbles_config`: BlueBubbles' own server password in plain text (full
@@ -72,6 +75,7 @@ export const EXCLUDED_TABLES = new Set([
   'ci.account_purges',
   'ci.reviewed_spatial_visits',
   'ci.spatial_dialogues',
+  'ci.spatial_rooms',
   'ci.bluebubbles_config',
 ]);
 

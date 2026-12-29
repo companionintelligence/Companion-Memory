@@ -58,9 +58,41 @@ const floorPlan = z.strictObject({
   openings: z.array(edge).max(128),
 });
 const plans = z.tuple([floorPlan, floorPlan]);
+// The bridge only accepts bounded metric geometry, never asset URLs or model attachments.
+const roomCoord = z.number().min(-100).max(100);
+const floorPoint = z.tuple([roomCoord, roomCoord]);
+const roomMesh = z
+  .strictObject({
+    origin: z.enum(['headset', 'import']),
+    source: z.enum(['mesh', 'planes', 'depth']),
+    xyz: z.array(z.int().min(-100000).max(100000)).min(9).max(60000),
+    indices: z.array(z.int().nonnegative().lt(20000)).min(3).max(90000),
+  })
+  .refine(
+    (m) =>
+      m.xyz.length % 3 === 0 && m.indices.length % 3 === 0 && m.indices.every((i) => 3 * i < m.xyz.length),
+  );
+const roomState = z
+  .strictObject({
+    marks: z.tuple([floorPoint, floorPoint, floorPoint]).nullable(),
+    position: floorPoint.nullable(),
+    mesh: roomMesh.nullable(),
+  })
+  .refine((r) => !!r.marks || (!r.position && !!r.mesh))
+  .nullable();
+const roomResponse = z.strictObject({ version, scope: uuid, room: roomState });
+const recordKey = z.enum(['a', 'b']);
 const envelope = { type: z.literal('companion.dialogue.request.v1'), id: uuid };
 const dialogueRequest = z.discriminatedUnion('action', [
   z.strictObject({ ...envelope, action: z.literal('read') }),
+  z.strictObject({ ...envelope, action: z.literal('room-read'), record: recordKey }),
+  z.strictObject({
+    ...envelope,
+    action: z.literal('room-save'),
+    record: recordKey,
+    version,
+    room: roomState,
+  }),
   z.strictObject({ ...envelope, action: z.literal('append'), version, turn }),
   z.strictObject({ ...envelope, action: z.literal('clear'), version }),
   z.strictObject({ ...envelope, action: z.literal('plans'), version, plans: plans.nullable() }),
@@ -107,6 +139,7 @@ export function openVisitReview(
   status: (phase: Phase) => void,
   selection: { objectId: string; record: 'a' | 'b' },
   startWith?: Guide,
+  allowRoom = false,
 ) {
   const { before, after } = comparison;
   const pairKey = {
@@ -119,9 +152,13 @@ export function openVisitReview(
   // the receiving origin. Only the Scan editor can open a conversation.
   const viewer = app === 'scan' ? 'oscar' : app;
   const dialogue = app === 'scan' && startWith ? { guide: startWith } : undefined;
+  const room = !!dialogue && allowRoom;
   const destination = new URL(destinations[app]);
   if (dialogue) {
     destination.searchParams.set('voiceReview', '1');
+    if (room) {
+      destination.searchParams.set('roomReview', '1');
+    }
   }
 
   destination.hash = 'spatial-review?' + new URLSearchParams({ from: location.origin }).toString();
@@ -184,6 +221,11 @@ export function openVisitReview(
     }
 
     const input = request.data;
+    const forRoom = input.action === 'room-read' || input.action === 'room-save';
+    if (forRoom && !room) {
+      return close();
+    }
+
     const permitted = ({ objectId }: z.infer<typeof turn>) =>
       objectId === null ||
       [before, after].some((v) => v.objects.some((o) => o.confirmed && o.objectId === objectId));
@@ -199,12 +241,25 @@ export function openVisitReview(
         {
           ...pairKey,
           grant,
-          ...(input.action !== 'read' && { version: input.version }),
+          ...('version' in input && { version: input.version }),
+          ...(forRoom && { record: input.record }),
+          ...(input.action === 'room-save' && { room: input.room }),
           ...(input.action === 'append' && { turn: input.turn }),
           ...(input.action === 'plans' && { plans: input.plans }),
         },
         AbortSignal.any([signal, AbortSignal.timeout(12000)]),
       );
+      if (forRoom) {
+        const saved = roomResponse.safeParse(result);
+        if (signal.aborted || expired() || !saved.success) {
+          return close('unavailable');
+        }
+
+        port?.postMessage({ ...response, state: saved.data });
+
+        return;
+      }
+
       const state = dialogueState.safeParse(result);
       if (signal.aborted || expired() || !state.success || !state.data.turns.every(permitted)) {
         return close('unavailable');
@@ -284,7 +339,7 @@ export function openVisitReview(
       const reply = permission.parse(
         await post(
           'review',
-          { ...pairKey, viewer, ...(dialogue && { dialogue: true }) },
+          { ...pairKey, viewer, ...(dialogue && { dialogue: true }), ...(room && { room: true }) },
           AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         ),
       );
@@ -318,7 +373,7 @@ export function openVisitReview(
         type: 'companion.review.open.v1',
         pair: reply.pair,
         selection,
-        ...(dialogue && { dialogue }),
+        ...(dialogue && { dialogue: { ...dialogue, ...(room && { room: true }) } }),
       });
       status('active');
       timer = window.setInterval(() => void renew(), 20000);

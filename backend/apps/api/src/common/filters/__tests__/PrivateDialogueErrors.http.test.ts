@@ -45,6 +45,11 @@ class FailureFixture {
     throw new BadRequestException({ message: 'Validation failed', errors: [{ key: marker }] });
   }
 
+  @Post('v1/spatial/dialogue/room-save')
+  room() {
+    throw new ConflictException(marker);
+  }
+
   @Post('other')
   other() {
     throw new ConflictException('Other conflict');
@@ -110,6 +115,21 @@ describe('private dialogue failures', () => {
     expect(reply.text).not.toContain(marker);
     expect(Sentry.captureException).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith('Private dialogue request failed', { status: 413 });
+  });
+
+  it('limits private meshes to one MiB on the same route without disclosing the body', async () => {
+    for (const [bytes, status] of [
+      [900000, 409],
+      [1048576, 413],
+    ] as const) {
+      const reply = await request(app.getHttpServer())
+        .post('/v1/spatial/dialogue/ROOM-SAVE/?v=1')
+        .send({ private: marker, pad: 'x'.repeat(bytes) })
+        .expect(status);
+      expect(reply.text).not.toContain(marker);
+      expect(reply.headers['cache-control']).toBe('private, no-store');
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+    }
   });
 
   it('retains diagnostics on unrelated requests', async () => {

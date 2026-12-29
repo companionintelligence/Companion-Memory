@@ -31,13 +31,13 @@ const comparison = compareEvidence(visit(1), visit(2));
 const selection = { objectId: id(6), record: 'b' as const };
 const grant = 'a'.repeat(64);
 const origin = 'https://atlas.ci.computer';
-const open = (viewer: Viewer = 'atlas', guide?: Guide) => {
+const open = (viewer: Viewer = 'atlas', guide?: Guide, room = false) => {
   const popup = {} as Window;
   const launch = vi.spyOn(window, 'open').mockReturnValue(popup);
   const log = vi.fn();
   const load = vi.fn();
   const port = { postMessage: vi.fn(), close: vi.fn() } as unknown as MessagePort;
-  const stop = openVisitReview(viewer, comparison, load, log, selection, guide);
+  const stop = openVisitReview(viewer, comparison, load, log, selection, guide, room);
   function ready(source: Window = popup, from = new URL(destinations[viewer]).origin) {
     window.dispatchEvent(
       new MessageEvent('message', { source, origin: from, data: 'companion.review.ready.v1', ports: [port] }),
@@ -168,15 +168,102 @@ describe('private guide conversations', () => {
   const send = (port: MessagePort, data: object) =>
     port.onmessage!.call(port, new MessageEvent('message', { data: { ...request, ...data } }));
 
-  async function connect(viewer: Viewer, guide?: Guide) {
+  async function connect(viewer: Viewer, guide?: Guide, room = false) {
     vi.useFakeTimers();
-    const review = open(viewer, guide);
+    const review = open(viewer, guide, room);
     review.load.mockResolvedValueOnce(review.result).mockResolvedValue({ closed: true });
     review.ready();
     await vi.advanceTimersByTimeAsync(1);
 
     return review;
   }
+
+  it('keeps room grants separate and never sends guide scope to maps', async () => {
+    const { load, port } = await connect('scan', 'june');
+    send(port, { action: 'room-read', record: 'a' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(load.mock.calls.map((c) => c[0])).toEqual(['review', 'review/close']);
+    expect(port.close).toHaveBeenCalledOnce();
+    const atlas = await connect('atlas', 'june', true);
+    expect(JSON.parse(atlas.load.mock.calls[0]![2].body)).toEqual({ ...pairKey, viewer: 'atlas' });
+    send(atlas.port, { action: 'room-read', record: 'b' });
+    expect(atlas.port.close).toHaveBeenCalledOnce();
+    expect(atlas.load.mock.calls.map((c) => c[0])).toEqual(['review', 'review/close']);
+    atlas.stop();
+  });
+  it('reads and writes a room only on the explicitly enabled exact pair, with no server grant crossing the port', async () => {
+    const { load, launch, port, stop } = await connect('scan', 'iris', true);
+    expect(launch.mock.calls[0]?.[0]).toContain('/editor?voiceReview=1&roomReview=1#spatial-review?from=');
+    expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({
+      ...pairKey,
+      viewer: 'oscar',
+      dialogue: true,
+      room: true,
+    });
+    expect(port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ dialogue: { guide: 'iris', room: true } }),
+    );
+    const scope = turn.id;
+    const room = {
+      marks: [
+        [0, 0],
+        [2, 0],
+        [1, 3],
+      ],
+      position: [1, 1],
+      mesh: {
+        origin: 'headset',
+        source: 'planes',
+        xyz: [0, 0, 0, 4000, 0, 0, 0, 0, 4000, 4000, 0, 4000, 0, 2400, 0],
+        indices: [0, 2, 1, 1, 2, 3, 0, 1, 4],
+      },
+    };
+    for (const [cmd, state] of [
+      [
+        { action: 'room-read', record: 'b' },
+        { scope, version: 0, room: null },
+      ],
+      [
+        { action: 'room-save', record: 'b', version: 0, room },
+        { scope, version: 1, room },
+      ],
+    ] as const) {
+      load.mockResolvedValueOnce(state);
+      send(port, cmd);
+      await vi.advanceTimersByTimeAsync(1);
+      const [path, , init] = load.mock.lastCall!;
+      expect(path).toBe('dialogue/' + cmd.action);
+      expect(JSON.parse(init.body)).toEqual({
+        ...pairKey,
+        grant,
+        record: 'b',
+        ...(cmd.action === 'room-save' && { room, version: 0 }),
+      });
+      expect(port.postMessage).toHaveBeenLastCalledWith({ ...reply, state });
+    }
+
+    stop();
+  });
+  it('closes on an out of bounds mesh or extra data in a room receipt', async () => {
+    const a = await connect('scan', 'oscar', true);
+    send(a.port, {
+      action: 'room-save',
+      version: 0,
+      record: 'a',
+      room: {
+        marks: null,
+        position: null,
+        mesh: { origin: 'import', source: 'mesh', xyz: [0, 0, 0, 0, 0, 1, 1, 0, 1], indices: [0, 1, 3] },
+      },
+    });
+    expect(a.port.close).toHaveBeenCalledOnce();
+    const b = await connect('scan', 'oscar', true);
+    b.load.mockResolvedValueOnce({ version: 0, scope: turn.id, room: null, secret: grant });
+    send(b.port, { action: 'room-read', record: 'b' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(b.port.close).toHaveBeenCalledOnce();
+    expect(b.port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+  });
 
   it('binds every operation to one opted-in grant and returns only the validated thread', async () => {
     const { port, load, stop, result, launch } = await connect('scan', 'june');
