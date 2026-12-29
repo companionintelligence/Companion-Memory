@@ -1,0 +1,6 @@
+- Chat says that it is an AI and shows where to get help.
+- Places: compare two reviewed visits to the same room and open them in 3D.
+- Map: route lines are drawn on your phone instead of by Google.
+- A person you chose to forget stays out of syncs and imports.
+- Dark mode has a brighter mint accent.
+- Updated the libraries the app is built with, including security fixes.
