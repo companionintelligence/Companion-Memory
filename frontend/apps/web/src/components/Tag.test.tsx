@@ -30,6 +30,13 @@ describe('Tag', () => {
     expect(paletteClass(container)).toMatch(PALETTE_RE);
   });
 
+  it('puts white on teal, which our tokens make darker than Tailwind does', () => {
+    const { container } = render(<Tag text="colleague" />);
+
+    expect(paletteClass(container)).toBe('bg-teal-600');
+    expect(container.firstElementChild).toHaveClass('text-white');
+  });
+
   it('is deterministic and case-insensitive for the same text', () => {
     const upper = render(<Tag text="Coffee" />);
     const lower = render(<Tag text="coffee" />);

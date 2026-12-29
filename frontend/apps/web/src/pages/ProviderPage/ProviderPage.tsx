@@ -277,7 +277,7 @@ export function ProviderPage() {
                                   href={provider.openidKeyLink}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="underline text-blue-500"
+                                  className="underline text-blue-600 dark:text-blue-400"
                                 >
                                   {provider.openidKeyLink}
                                 </a>
