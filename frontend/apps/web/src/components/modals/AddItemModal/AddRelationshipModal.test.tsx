@@ -8,7 +8,7 @@
  */
 import type { MockedResponse } from '@apollo/client/testing';
 import { GlobalUID } from '@ci/common';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { gql } from '@/graphql';
@@ -99,7 +99,7 @@ describe('AddRelationshipModal — picking the related entity', () => {
     await selectAlice();
     openRelationshipType();
 
-    const options = await screen.findAllByRole('option');
+    const options = within(await screen.findByRole('listbox')).getAllByRole('option');
     // Sorted case-sensitively (localeCompare) and each underscore/case
     // normalized into a readable label — this is AddRelationshipModal's own
     // formatting, not a passthrough of the raw enum value.
