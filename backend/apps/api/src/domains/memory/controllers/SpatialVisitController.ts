@@ -35,6 +35,7 @@ import {
   type DialogueRequest,
 } from '../spatialDialogue';
 import { reviewHandle, reviewSelection, SpatialReviews } from '../spatialReview';
+import { roomRead, roomSave, type RoomRequest } from '../spatialRoom';
 import { spatialId, spatialRevision, spatialVisitSchema, type SpatialVisit } from '../spatialVisit';
 
 const pair = z
@@ -244,6 +245,36 @@ export class SpatialVisitController {
     @Body(new ValidationPipe(dialoguePlans)) input: z.infer<typeof dialoguePlans>,
   ) {
     return this.dialogue(context, request, input);
+  }
+
+  private room(context: RequestContext, request: SpatialRequest, input: RoomRequest) {
+    const owner = reviewOwner(context, request);
+
+    return this.visits.room(owner, input, this.reviews.dialogueAccess(owner, input));
+  }
+
+  @Post('dialogue/room-read')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  readRoom(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(roomRead)) input: z.infer<typeof roomRead>,
+  ) {
+    return this.room(context, request, input);
+  }
+
+  @Post('dialogue/room-save')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  saveRoom(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(roomSave)) input: z.infer<typeof roomSave>,
+  ) {
+    return this.room(context, request, input);
   }
 
   @Post('ask')

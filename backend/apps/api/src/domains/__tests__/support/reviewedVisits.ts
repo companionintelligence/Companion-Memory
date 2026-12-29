@@ -65,5 +65,25 @@ export async function seedReviewedVisits(db: DataSource, userId: string) {
     [userId, active.visit_id, second.visit_id, JSON.stringify(dialogue.turns)],
   );
 
+  await db.query(
+    `INSERT INTO ci.spatial_rooms (review_owner,before_id,after_id,before_revision,after_revision,record,version,room)
+      VALUES ($1,$2,$3,2,2,'a',1,$4::jsonb)`,
+    [
+      userId,
+      active.visit_id,
+      second.visit_id,
+      JSON.stringify({
+        mesh: {
+          origin: 'import',
+          source: 'mesh',
+          xyz: [0, 0, 0, 1000, 0, 0, 0, 0, 1000],
+          indices: [0, 1, 2],
+        },
+        marks: null,
+        position: null,
+      }),
+    ],
+  );
+
   return { active, withdrawn, dialogue };
 }

@@ -4,6 +4,7 @@ import { DataSource, type EntityManager } from 'typeorm';
 import type { UserServiceContext } from '@ci/common/context';
 
 import { dialogueState, nextDialogue, type DialogueRequest } from '../spatialDialogue';
+import { nextRoom, roomState, type RoomRequest } from '../spatialRoom';
 import {
   compareSpatialVisits,
   observationTime,
@@ -13,6 +14,7 @@ import {
   type SpatialVisit,
 } from '../spatialVisit';
 
+type Authorize = (pair?: { before: SpatialVisit; after: SpatialVisit }) => void;
 type SnapshotRow = { snapshot: unknown };
 type Receipt = Pick<SpatialVisit, 'visitId' | 'revision'>;
 
@@ -49,10 +51,16 @@ function decodeCursor(cursor: string) {
 export class SpatialVisitService {
   constructor(private readonly dataSource: DataSource) {}
 
-  async dialogue(
+  private async inReview<T>(
     context: UserServiceContext,
-    input: DialogueRequest,
-    authorize: (pair?: { before: SpatialVisit; after: SpatialVisit }) => void,
+    input: DialogueRequest | RoomRequest,
+    authorize: Authorize,
+    run: (
+      manager: EntityManager,
+      key: (string | number)[],
+      before: SpatialVisit,
+      after: SpatialVisit,
+    ) => Promise<T>,
   ) {
     const key = [context.userId, input.before, input.after, input.beforeRevision, input.afterRevision];
     const result = await this.dataSource.transaction('READ COMMITTED', async (manager) => {
@@ -73,6 +81,18 @@ export class SpatialVisitService {
 
       authorize({ before, after });
 
+      const result = await run(manager, key, before, after);
+      authorize();
+
+      return result;
+    });
+    authorize();
+
+    return result;
+  }
+
+  async dialogue(context: UserServiceContext, input: DialogueRequest, authorize: Authorize) {
+    return this.inReview(context, input, authorize, async (manager, key, before, after) => {
       const [current] = await manager.query<Array<{ version: unknown; turns: unknown; plans: unknown }>>(
         `SELECT version, turns, plans FROM ci.spatial_dialogues
           WHERE review_owner = $1 AND before_id = $2 AND after_id = $3
@@ -100,13 +120,56 @@ export class SpatialVisitService {
         );
       }
 
-      authorize();
+      return next;
+    });
+  }
+
+  async room(context: UserServiceContext, input: RoomRequest, authorize: Authorize) {
+    return this.inReview(context, input, authorize, async (manager, key) => {
+      const params = [...key, input.record];
+      // The locked pair serializes first reads on different devices. A
+      // namespace has no authority and is never accepted in a request.
+      await manager.query(
+        `INSERT INTO ci.spatial_rooms
+           (review_owner, before_id, after_id, before_revision, after_revision, record)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (review_owner, before_id, after_id, record) DO NOTHING`,
+        params,
+      );
+      const [stored] = await manager.query<
+        Array<{ version: unknown; scope: unknown; room: unknown; planned: boolean }>
+      >(
+        `SELECT r.version, r.scope, r.room, d.plans IS NOT NULL AS planned
+           FROM ci.spatial_rooms r
+           LEFT JOIN ci.spatial_dialogues d
+             USING (review_owner, before_id, after_id, before_revision, after_revision)
+          WHERE r.review_owner = $1 AND r.before_id = $2 AND r.after_id = $3
+            AND r.before_revision = $4 AND r.after_revision = $5 AND r.record = $6`,
+        params,
+      );
+      if (!stored) {
+        throw new NotFoundException();
+      }
+
+      const { planned, ...state } = stored;
+      const parsed = roomState.safeParse(state);
+      if (!parsed.success || (parsed.data.room && !parsed.data.room.mesh && !planned)) {
+        throw new NotFoundException();
+      }
+
+      const next = nextRoom(parsed.data, input, planned);
+      if (next !== parsed.data) {
+        await manager.query(
+          `UPDATE ci.spatial_rooms
+              SET version = $7, room = $8::jsonb
+            WHERE review_owner = $1 AND before_id = $2 AND after_id = $3
+              AND before_revision = $4 AND after_revision = $5 AND record = $6`,
+          [...params, next.version, next.room ? JSON.stringify(next.room) : null],
+        );
+      }
 
       return next;
     });
-    authorize();
-
-    return result;
   }
 
   private async save(

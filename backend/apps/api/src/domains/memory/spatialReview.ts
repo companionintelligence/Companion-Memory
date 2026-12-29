@@ -7,6 +7,7 @@ import type { UserServiceContext } from '@ci/common/context';
 
 import type { SpatialVisitService } from './services/SpatialVisitService';
 import type { DialogueRequest } from './spatialDialogue';
+import type { RoomRequest } from './spatialRoom';
 import { spatialId, spatialReviewGrant, spatialRevision, type SpatialVisit } from './spatialVisit';
 
 const viewer = z.enum(['oscar', 'compass', 'atlas']);
@@ -18,9 +19,12 @@ export const reviewSelection = z
     beforeRevision: spatialRevision,
     afterRevision: spatialRevision,
     dialogue: z.literal(true).optional(),
+    room: z.literal(true).optional(),
   })
   .strict()
-  .refine((input) => !input.dialogue || input.viewer === 'oscar');
+  .refine(
+    (input) => (!input.dialogue || input.viewer === 'oscar') && (!input.room || input.dialogue === true),
+  );
 export const reviewHandle = z.object({ viewer, grant: spatialReviewGrant }).strict();
 type Selection = z.infer<typeof reviewSelection>;
 type Handle = z.infer<typeof reviewHandle>;
@@ -126,11 +130,13 @@ export class SpatialReviews {
   }
 
   /** Only the Memory tab can use the handle. Existing viewer approvals
-   * never confer permission to share a conversation. */
-  dialogueAccess(context: UserServiceContext, input: DialogueRequest) {
+   * never confer permission to share a conversation. All room requests
+   * require a record key and the additional grant for 3D data. */
+  dialogueAccess(context: UserServiceContext, input: DialogueRequest | RoomRequest) {
     const review = this.lookup(context, { grant: input.grant, viewer: 'oscar' });
     if (
       !review?.selection.dialogue ||
+      ('record' in input && !review.selection.room) ||
       review.selection.before !== input.before ||
       review.selection.after !== input.after ||
       review.selection.beforeRevision !== input.beforeRevision ||
