@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import { FetchJsonError, fetchJson, getApiBaseUrl, subscribeApiKey, outboxOwnerStamp } from '@ci/common';
+import {
+  applianceWritesBlocked,
+  FetchJsonError,
+  fetchJson,
+  getApiBaseUrl,
+  requestConnectionRefresh,
+  subscribeApiKey,
+  outboxOwnerStamp,
+} from '@ci/common';
 import { Button, Card } from '@ci/shadcn';
 
 import { useAuth } from '@/hooks/useAuth';
@@ -225,8 +233,17 @@ function SessionVisits({
       headers['Content-Type'] = 'application/json';
     }
 
+    // A failed background probe can outlive a brief outage. These POSTs only
+    // read an existing grant or revoke it. Let the server check them directly
+    // and refresh the probe without bypassing the guard for grants or edits.
+    const allowOffline = path === 'review/check' || path === 'dialogue/read' || path === 'review/close';
+    if (allowOffline && applianceWritesBlocked()) {
+      requestConnectionRefresh();
+    }
+
     return fetchJson<unknown>('/api/v1/spatial/' + path, {
       ...init,
+      allowOffline,
       headers,
       signal,
       cache: 'no-store',
