@@ -1849,16 +1849,20 @@ if (!parsed.geocoding.apiKey && process.env.GOOGLE_MAPS_KEY) {
   parsed.geocoding.apiKey = process.env.GOOGLE_MAPS_KEY;
 }
 
+/** Where place lookups go on a box that names no Portal at all. */
+const PRODUCTION_PORTAL_URL = 'https://hub.ci.computer';
+
 /**
  * The geocoding proxy follows the Portal URL the box already uses unless an
  * explicit base URL is configured (GEOCODING_PORTAL_BASE_URL), so routing
  * geocoding via the hub host instead of Portal directly is a one-variable
- * change. Exported as a pure function (rather than inlined as an `if`) so the
+ * change. It has to be the same Portal: a device key works only at the Portal
+ * that issued it, so `config/default.json` must leave this empty. Exported as a pure function (rather than inlined as an `if`) so the
  * fallback is unit-testable without re-parsing the whole config module under
  * different env vars.
  */
 export function resolveGeocodingPortalBaseUrl(configured: string, ciPortalUrl: string | undefined): string {
-  return configured || ciPortalUrl || '';
+  return configured || ciPortalUrl || PRODUCTION_PORTAL_URL;
 }
 
 parsed.geocoding.portalBaseUrl = resolveGeocodingPortalBaseUrl(

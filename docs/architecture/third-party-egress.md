@@ -82,8 +82,8 @@ key merely warned rather than refused, making the geocoder *accidentally* opt-in
 was absent, not because anyone consented.
 
 What it does **not** close is the egress. An appliance with a Portal device key posts to CI-Portal
-by default (`POST /api/geocode`, `POST /api/geocode/reverse` under `config.geocoding.portalBaseUrl`, default
-`https://hub.ci.computer`) in batches of up to 100 items, each address truncated at 512 characters
+by default (`POST /api/geocode`, `POST /api/geocode/reverse` under `config.geocoding.portalBaseUrl`, by
+default the Portal the appliance is paired with, `https://hub.ci.computer` when it names none) in batches of up to 100 items, each address truncated at 512 characters
 to mirror Portal's own ceiling. The strings are still **derived from user records**; what changed is
 who receives them and that the appliance no longer has to hold a provider key. State it that way in
 any disclosure: where the appliance has a Portal device key, geocoding leaves the box by default,
