@@ -2636,7 +2636,7 @@ __metadata:
     openai: "npm:^7.82.1"
     oxlint: "npm:^1.99.0"
     p-limit: "npm:^7.1.1"
-    parse-duration: "npm:^2.2.1"
+    parse-duration: "npm:^2.3.0"
     passport: "npm:^0.7.0"
     passport-jwt: "npm:^4.0.1"
     passport-local: "npm:^1.0.0"
@@ -22832,10 +22832,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"parse-duration@npm:^2.2.1":
-  version: 2.2.1
-  resolution: "parse-duration@npm:2.2.1"
-  checksum: 10c0/749269d8763352c210fe737ac1941cf8e3c592fdcb794256bde0d64e71abc8e8b0212734b91b9bfa325a045f0eb6136a2db02821ed9f4bc8651b723ee37a3389
+"parse-duration@npm:^2.3.0":
+  version: 2.3.0
+  resolution: "parse-duration@npm:2.3.0"
+  checksum: 10c0/0faffe0fc7cd8b9708d63dc2054a5e01c3d874952c8d0e18177ea819d36e26abe745ae7b0ce0665d5fac31ad26bd775e3a07c4dcc672510942cef131989b3d9c
   languageName: node
   linkType: hard
 
