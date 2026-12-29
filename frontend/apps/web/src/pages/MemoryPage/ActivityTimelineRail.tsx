@@ -185,11 +185,11 @@ function RailContent() {
             required
             min={HISTORY_START}
             max={endKey}
-            className="h-9 min-w-0 rounded-md border bg-background px-2"
+            className="h-9 min-w-0 rounded-md border border-input bg-background px-2"
           />
         </label>
         <button
-          className="h-9 rounded-md border px-2 font-medium hover:bg-muted"
+          className="h-9 rounded-md border border-input px-2 font-medium hover:bg-muted"
           type="submit"
           aria-label="Go to day"
         >

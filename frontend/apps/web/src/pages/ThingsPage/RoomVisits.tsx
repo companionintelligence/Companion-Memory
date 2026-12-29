@@ -184,7 +184,7 @@ function VisitPicker({
           <label className="max-w-full text-sm">
             <span className="sr-only">Choose a room</span>
             <select
-              className="max-w-full rounded-lg border bg-background p-2"
+              className="max-w-full rounded-lg border border-input bg-background p-2"
               value={roomIndex}
               onChange={(e) => {
                 clear();

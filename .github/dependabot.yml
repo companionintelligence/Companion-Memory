@@ -52,8 +52,10 @@ updates:
       - "frontend/apps/ios/**"
       - "frontend/apps/desktop/**"
     ignore:
-      # Our design packages: versions after 1.0 change the web app's colours and logos (#4095). Take
-      # them on purpose, with `sync-brand.mjs` and a look at the app, then drop this rule.
+      # Our design packages: a minor version changes the web app's colours and logos (#4095). Take
+      # them on purpose, with `sync-brand.mjs` and a look at the app. 1.8 came in without the look
+      # (#4100, most likely from a run that read this file seconds before the rule landed) and left
+      # every light text field too dark to read.
       - dependency-name: "@companionintelligence/*"
         versions: [">=1.1.0"]
       # TypeScript 7 removed `moduleResolution: node` and `baseUrl`, which these

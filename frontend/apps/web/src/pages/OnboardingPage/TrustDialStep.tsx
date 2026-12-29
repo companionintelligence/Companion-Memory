@@ -51,7 +51,7 @@ export function TrustDialStep({ value, onChange }: TrustDialStepProps) {
             // faintly). aria-pressed exposes the same state non-visually.
             aria-pressed={selected === opt.value}
             className={cn(
-              'cursor-pointer rounded-xl border border-border px-4 py-3 text-left transition-colors hover:border-teal-600/60 device:px-5 device:py-4',
+              'cursor-pointer rounded-xl border border-input px-4 py-3 text-left transition-colors hover:border-teal-600/60 device:px-5 device:py-4',
               selected === opt.value && 'border-teal-600 bg-teal-500/10',
             )}
             onClick={() => onChange(opt.value)}

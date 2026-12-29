@@ -309,7 +309,7 @@ function GuideBody({ comparison: { changes, before, after }, preview }: Props) {
       <label>
         Recorded object
         <select
-          className="min-h-11 w-full min-w-0 rounded-md border bg-background px-2"
+          className="min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-2"
           value={item.objectId}
           onChange={(e) => choose(e.target.value)}
         >

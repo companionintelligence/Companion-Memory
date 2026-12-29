@@ -84,6 +84,7 @@ function SearchInput(
 
                 outline-none
                 border
+                border-input
                 shadow-xs
                 rounded-md
 

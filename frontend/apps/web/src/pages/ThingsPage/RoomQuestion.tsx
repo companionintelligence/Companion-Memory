@@ -111,7 +111,7 @@ export function RoomQuestion({
       <label className="block font-medium">
         Ask Memory about these visits
         <input
-          className="mt-2 block w-full rounded-lg border bg-background px-3 py-2 font-normal"
+          className="mt-2 block w-full rounded-lg border border-input bg-background px-3 py-2 font-normal"
           placeholder="What moved between visits?"
           value={question}
           disabled={busy}

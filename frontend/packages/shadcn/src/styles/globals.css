@@ -20,7 +20,7 @@
 }
 
 :root {
-  --input-fill: var(--input);
+  --input-fill: var(--popover);
 }
 
 .dark {
