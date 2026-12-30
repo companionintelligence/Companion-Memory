@@ -266,7 +266,6 @@ jobs:
       packages: write
       actions: read
     secrets:
-      DEV_STORE_ADMIN_API_KEY: ${{ secrets.DEV_STORE_ADMIN_API_KEY }}
       GHPR_READ_TOKEN: ${{ secrets.GHPR_READ_TOKEN }}
     with:
       skip_test_gate: ${{ inputs.skip_test_gate }}
