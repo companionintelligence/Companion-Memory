@@ -49,6 +49,9 @@ that directory to `PATH`.
 > the ref.
 >
 > What the generated block cannot tell you is which gates must be green first.
+> This applies to a `publish.yml` dispatched on its own. `release.yml` runs any
+> required gate that has no green run itself, before it calls `publish.yml`
+> (see "The tests run inside the release" below).
 > `verify-ci-passed` loops over a `GATED_WORKFLOWS` list in `publish.yml`, and a
 > REQUIRED entry with no green run **at that commit** fails the job. Three are
 > required today (`ci.yml`, `migration-integrity-check.yml`,
@@ -86,10 +89,11 @@ images (`publish.yml`), the GitHub Release, Memory Desktop
 once for Android; the iOS run also gives the build to the TestFlight testers) and,
 last, a check of every platform. It runs the same workflows you can still
 dispatch one at a time. It is a dry run unless dispatched with
-`-f dry_run=false`: a dry run only checks the tag, `xcode_version`, the test runs
-and the phone decision and, when the phones are to be built, that Play has release
-notes to show and that their iOS runner has that Xcode. A release checks both too,
-before it publishes anything. iOS and
+`-f dry_run=false`: a dry run only checks the tag, `xcode_version`, the release
+notes, which test workflows it would run and the phone decision and, when the
+phones are to be built, that Play has release notes to show and that their iOS
+runner has that Xcode. A dry run runs no tests. A release checks all of it too,
+before it builds anything. iOS and
 Android are separate steps, so an iOS build reaches TestFlight testers even when
 the Play upload fails. Memory Desktop runs as a dispatched run of its own, linked
 from the release run's summary, which waits for it: its Windows lane signs with
@@ -97,7 +101,7 @@ the `production` Environment's Azure secrets, and a called workflow's jobs did
 not receive them (v2026.11.19 shipped Windows from a second run for that reason).
 
 **Everything builds at once, and the apps go out last.** The images, the desktop
-app and the phone apps start together. Each app's run has a `Wait for the server
+app and the phone apps start together, once the tests have passed. Each app's run has a `Wait for the server
 images` job in front of its publishing steps (the desktop Release and update feed,
 the TestFlight and Play uploads). It runs
 `scripts/release/wait-for-server-images.mjs`, which follows this release run and
@@ -129,26 +133,76 @@ command to push it by hand (`git tag <tag> <sha> && git push origin
 refs/tags/<tag>`); push it and re-run the failed job. A missing `mobile-v` tag
 only warns, and the next `phones=auto` run then rebuilds the phones.
 
+**The one-button way: `start-release.yml`.** Merge the release notes, then run
+**Start a release** on `main`, from the Actions page or with:
+
 ```bash
-# 0. If the release builds the phone apps, merge scripts/release/play-notes/<version>.txt
-#    first (see "Play release notes" below).
-# 1. Test the commit you will tag and wait for these to pass: the gates that
-#    publish.yml's GATED_WORKFLOWS marks required (ci.yml,
-#    migration-integrity-check.yml and product-safety.yml today) plus
-#    desktop-build.yml. The gates match runs by commit, so main works as long
-#    as it hasn't moved.
-gh workflow run ci.yml --repo companionintelligence/CI-Server --ref main
-gh workflow run migration-integrity-check.yml --repo companionintelligence/CI-Server --ref main
-gh workflow run product-safety.yml --repo companionintelligence/CI-Server --ref main
-gh workflow run desktop-build.yml --repo companionintelligence/CI-Server --ref main
-# 2. Tag that commit, then run the release on the tag.
-git tag v2026.11.17 <sha> && git push origin v2026.11.17
-gh workflow run release.yml --repo companionintelligence/CI-Server --ref v2026.11.17 -f dry_run=false
+gh workflow run start-release.yml --repo companionintelligence/Companion-Memory --ref main -f dry_run=false
 ```
 
-Its first job reads the required list from `GATED_WORKFLOWS`, looks for those
-runs and `desktop-build.yml`, and stops in a minute if one is missing. If a lane fails, "Re-run failed jobs" retries it and keeps the lanes
-that passed.
+It releases the commit `main` is at when you start it:
+
+1. It picks the version, which is today's date in UTC. When that date is taken it
+   is the next re-cut (2026.11.17.1). `-f version=2026.11.18` sets it yourself.
+   The run stops here when the release notes, or the Play notes a phone build
+   needs, aren't merged.
+2. It runs the required gates and `desktop-build.yml` as runs of their own on
+   `main`, side by side, and waits for them: about 11 minutes. One that is green at
+   this commit already is used as it is, and so is one that is still running.
+3. It tags the commit once they have all passed. A failed test leaves no tag, so
+   it doesn't use up a version. `main` can move meanwhile.
+4. It runs `release.yml` on the tag and links that run in its summary.
+
+Like `release.yml` it is a dry run unless dispatched with `-f dry_run=false` (on
+the Actions page, untick "dry_run"). A dry run only checks the version and the
+notes. After a failed test, re-run the failed jobs of that
+test's own run, then "Re-run failed jobs" here. If GitHub refuses the tag (see
+"Tags the run makes"), push it with the command the job prints and re-run the job.
+Tests: `scripts/start-release.test.ts`.
+
+**By hand.** Tag and run `release.yml` yourself for a release without the desktop
+app, with another Xcode, from an older commit or past a failed test:
+
+```bash
+# 0. Merge docs/release-notes/<version>.md (see "Release notes" below) and, if the
+#    release builds the phone apps, scripts/release/play-notes/<version>.txt.
+#    The run stops in its first job without them, in a dry run too.
+# 1. Tag the commit, then run the release on the tag. Without -f dry_run=false
+#    it is a dry run.
+git tag v2026.11.17 <sha> && git push origin v2026.11.17
+gh workflow run release.yml --repo companionintelligence/Companion-Memory --ref v2026.11.17 -f dry_run=false
+```
+
+If a lane fails, "Re-run failed jobs" retries it and keeps the lanes that passed.
+
+**The tests run inside the release.** The first job reads the required gates
+from `publish.yml`'s `GATED_WORKFLOWS` (`ci.yml`, `migration-integrity-check.yml`
+and `product-safety.yml` today) and adds `desktop-build.yml` when the desktop app
+is built. It looks for a green run of each at the tagged commit. The ones it
+doesn't find run in the release itself, as the `Tests: CI`, `Tests: Migrations`,
+`Tests: Product safety` and `Tests: Desktop build` jobs. Nothing is built
+until they pass. `publish.yml` and `desktop-release.yml` then accept a gate that
+passed in that run: `scripts/release/tests-in-run.mjs` checks every job the
+release ran for it (`release.yml` passes its run id as `tests_run`). A gate added
+to `GATED_WORKFLOWS` with no Tests job in `release.yml` still has to be
+dispatched first. The first job stops when it's missing. Dispatching the
+gates on `main` before you tag still works and saves their time in the release:
+the run then skips them. The four workflows take `workflow_call` for this, and
+their concurrency groups start with their own name (`ci-`, `migrations-`,
+`product-safety-`, `desktop-build-`), because a called workflow sees the
+caller's name in `github.workflow` and the three in one release would otherwise
+cancel each other. Tests: `scripts/release-tests.test.ts`.
+
+**Release notes.** Every release needs `docs/release-notes/<version>.md`,
+written for the people who use Memory and merged before the tag:
+`docs/release-notes/README.md` says what goes in it. Both GitHub Releases open
+with it, the server's and Memory Desktop's. GitHub's list of merged pull requests
+follows, folded under a `<details>` line. The desktop Release lists its
+platforms in between. The first job stops without the file, in a dry run too,
+and `desktop-release.yml` checks it again before it builds. A re-cut such as
+2026.11.17.1 uses 2026.11.17's file. Check one with
+`node scripts/release/release-notes.mjs 2026.11.17`. Tests:
+`scripts/release-notes.test.ts`.
 
 **Version numbers.** The desktop and phone apps take the server's version.
 Server 2026.11.17 ships Memory Desktop 2026.11.17 (Release
@@ -186,11 +240,29 @@ promoted to production already has its notes. A re-cut such as 2026.11.17.1 uses
 2026.11.17's file. Check one with
 `node scripts/release/play-notes.mjs 2026.11.17`.
 
+**Homebrew and Scoop.** Once the desktop Release is out, `desktop-release.yml`'s
+`package-managers` job opens a PR in `homebrew-tap` for `Casks/companion-memory.rb`
+and one in `scoop-bucket` for `companion-memory.json`, with the SHA-256 GitHub
+keeps for the universal `.dmg` and the x64 setup `.exe`
+(`scripts/release/update-package-managers.mjs`). Each PR comes from a branch
+`companion-memory-<version>` and is titled `companion-memory <version>`. The job
+never merges them. Its step summary links both for whoever runs the release to
+merge. `brew upgrade` and `scoop update` see the new version once they're merged.
+A re-run updates an open PR when the Release changed and otherwise leaves it as
+it is. It never opens a second one. It never moves either file back to an older
+version. It also skips a version older than one with a PR still open. A re-cut
+such as `desktop-v2026.11.17.1` gets version 2026.11.17.1 and a PR of its own so
+that `brew upgrade` and `scoop update` see it. It spells out the cask's address
+because its files are named 2026.11.17. It needs `CI_PACKAGE_MANAGERS_TOKEN` on
+the `production` Environment, a fine-grained token with Contents: Write and Pull
+requests: Write on both repositories. Without it the job prints a notice and
+changes nothing. The two files are then updated by hand. Tests:
+`scripts/package-managers.test.ts`.
+
 **Not in the run:** the CI-Marketplace pin bump and its `deploy.yml` per
-environment (another repository), the Homebrew cask and Scoop manifest for the
-desktop app (updated by hand in `homebrew-tap` and `scoop-bucket`), the
-ci.computer download page, App Store review and Play's production track. The
-last job's table shows which of these still have an older version.
+environment (another repository), the ci.computer download page, App Store
+review and Play's production track. The last job's table shows which of these
+still have an older version.
 
 **Checking a release by hand.** `node scripts/release/release-check.mjs` asks
 each of those places which version it has and prints one table; add
@@ -280,16 +352,17 @@ section below the second `---`; this is what a trigger alone doesn't tell you):
 | Workflow | Note |
 |---|---|
 | `codeql.yml` | Added in [#2261](https://github.com/companionintelligence/CI-Server/pull/2261) as push/PR/cron; that failed every run while the repo was private, because it had no GitHub Code Security (`SARIF` upload 403). Dispatch with `gh workflow run codeql.yml --ref <branch>`. Restore PR/push only after Code Security is enabled. |
+| `start-release.yml` | Starts a release from `main`: tests, tag, then `release.yml`. A dry run unless `dry_run=false`. See "Release in one run" above. |
 | `ci.yml` | The backend suite runs as eight jobs and the frontend suite as four, because one machine takes over an hour. The planning coverage floor is checked on the eight added together. `Check the phone apps install` runs the installs `mobile-release.yml` starts with, so an out-of-date phone lockfile fails here and not halfway through a release. |
 | `benchmark-unit.yml` | Runs `pytest`, then a pinned `ruff==0.16.1` `check` + `format --check` — the pin matches what the root `uv.lock` resolves, so this lane and `ci.yml`'s `python` lane agree on what a violation is. |
 | `mobile-release.yml` | TestFlight / Play internal lane. `dry_run` defaults `true` (see the dispatch command above): the run builds, stores the artifacts and uploads nothing. `sign=true` also signs, and validates the iOS build with App Store Connect; `dry_run=false` signs and uploads. Without signing secrets it builds an `UNSIGNED` iOS `.xcarchive` and a `THROWAWAY-SIGNED` `.aab`. `xcode_version` picks the Xcode (default 26.6; 27.x runs on the `xcode-27` label); from April 2027 App Store Connect takes only iOS 27 SDK builds. The Android lane checks the built `.aab` with `scripts/check-android-16kb.mjs` (Play's 16 KB page-size rule: ELF `p_align` of at least `0x4000` and RELRO placement in every `arm64-v8a` / `x86_64` library) and checks that its bundle config asks for 16 KB zip alignment, straight after `bundleRelease`, so a failure stops the lane before the artifact upload and before Play sees a version code. Locally: `node scripts/check-android-16kb.mjs <file.aab>`. A direct run doesn't give testers the iOS build: dispatch `testflight-distribute.yml` with its build number (`release.yml` does that itself). Production on Play and App Store review stay manual. |
 | `testflight-distribute.yml` | `mobile-release.yml` calls it after every iOS upload. To retry or resend by hand, dispatch it with an uploaded iOS build number. It waits for App Store Connect to process the build, then adds it to the existing internal TestFlight groups; external groups are left untouched. |
-| `desktop-release.yml` | A dry run unless `dry_run=false`. **Gated by a test gate inside the workflow since 2026-09-07**: a releasing run's first job `verify-desktop-build-passed` refuses to build or publish unless a successful `desktop-build.yml` run exists for the same commit SHA (that is the only place `cargo test` runs). So the order is `gh workflow run desktop-build.yml --ref <branch>`, wait for green, *then* dispatch `desktop-release.yml` on the tag. Emergency bypass is `skip_test_gate=true` plus a non-blank `bypass_reason`. Without its signing secrets, macOS or Windows builds unsigned and a release leaves it out. The macOS job prints the Developer ID certificate's issuer and warns unless it is Apple's G2 authority (the previous one expires on 2027-02-01). Windows is signed in a separate `windows-sign` job, the only one that is handed the Azure values and has `id-token: write`. The `signing` check, on every run, and `update-feed`, for the production feed, use the `production` Environment too. See that workflow's header comment. |
+| `desktop-release.yml` | A dry run unless `dry_run=false`. **Gated by a test gate inside the workflow since 2026-09-07**: a releasing run's first job `verify-desktop-build-passed` refuses to build or publish unless a successful `desktop-build.yml` run exists for the same commit SHA (that is the only place `cargo test` runs). So the order is `gh workflow run desktop-build.yml --ref <branch>`, wait for green, *then* dispatch `desktop-release.yml` on the tag. When `release.yml` ran `desktop-build.yml` itself, it passes its run id as `tests_run`. The gate then accepts the passed `Tests: Desktop build` jobs of that run instead. A releasing run's `version` job checks `docs/release-notes/<version>.md` before the builds. Its `package-managers` job opens the Homebrew and Scoop PRs after the Release. Emergency bypass is `skip_test_gate=true` plus a non-blank `bypass_reason`. Without its signing secrets, macOS or Windows builds unsigned and a release leaves it out. The macOS job prints the Developer ID certificate's issuer and warns unless it is Apple's G2 authority (the previous one expires on 2027-02-01). Windows is signed in a separate `windows-sign` job, the only one that is handed the Azure values and has `id-token: write`. The `signing` check, on every run, and `update-feed`, for the production feed, use the `production` Environment too. See that workflow's header comment. |
 | `consent-path-gate.yml` | The merge gate for the federated-ask consent path. `gh workflow run "Consent path gate" --ref <branch>`. Ships dispatch-only on purpose - see [`asks-system-guide.md` §7.3](asks-system-guide.md). |
 | `mobile-build.yml` | Debug APK + iOS Simulator `.app`, the latter with the Safari extension built from the pinned public source (`frontend/apps/ios/safari-extension.env`) and the `xcode_version` Xcode. The Android job checks the APK against Play's 16 KB page-size rule with `scripts/check-android-16kb.mjs` (ELF `p_align`, RELRO and 16 KiB zip offsets of every `arm64-v8a` / `x86_64` library) and with the SDK's `zipalign -c -P 16 -v 4`, straight after `assembleDebug` and before anything is uploaded. Then it also runs the Android JVM unit tests (`./gradlew testDebugUnitTest` — `:app` plus the three `:ci-capacitor-*` plugin modules; Robolectric, no emulator), and uploads the HTML/XML reports as `android-unit-test-reports` on failure only. Locally: `make test-android`, and `node scripts/check-android-16kb.mjs <file.apk>`. |
 | `desktop-build.yml` | Unsigned dmg/deb/rpm/AppImage/msi — the desktop local-orchestrator app (`frontend/apps/desktop`). Each host-native matrix entry also runs `cargo test` before bundling (skipped for `x86_64-apple-darwin`, the one cross-compiled entry — `macos-latest` is arm64), uploading the captured log on failure only. This workflow is `desktop-release.yml`'s test gate — deleting or permanently `if:`-disabling that test step turns the desktop release gate into a rubber stamp. `-f arm=true` adds experimental Linux ARM64 (deb, rpm) and Windows ARM64 (nsis) legs; they aren't released, and their failure leaves the run green. Locally: `make test-desktop`. |
 | `desktop-e2e.yml` | Playwright against the desktop appliance: published images, empty database, no seeded account (`tests/desktop`). The deliberate opposite of `e2e.yml` (locally built, migrated, seeded), so neither substitutes for the other. A release gate to dispatch before a `v*` tag, not a merge gate. |
-| `product-safety.yml` | Restore, erasure and delivery checks that need real services: a Docker restore drill that brings a database record, an uploaded file and the master key back in disposable projects (`make test-recovery-docker`), and the account-erasure, reminder-delivery, recovery-code and memory-compaction suites against a throwaway Postgres (`make test-db`, which fails instead of skipping). `gh workflow run product-safety.yml --ref <branch>`. A **required** release gate: `publish.yml` lists it, so a release needs a successful run at its commit. |
+| `product-safety.yml` | Restore, erasure and delivery checks that need real services: a Docker restore drill that brings a database record, an uploaded file and the master key back in disposable projects (`make test-recovery-docker`), and the account-erasure, reminder-delivery, recovery-code and memory-compaction suites against a throwaway Postgres (`make test-db`, which fails instead of skipping). `gh workflow run product-safety.yml --ref <branch>`. A **required** release gate: `publish.yml` lists it, so a release needs a successful run at its commit. `release.yml` runs it itself when there is none. |
 | `ios-podfile-lock.yml` | Dependabot updates the iOS app's `package.json` and `yarn.lock` but not `Podfile.lock`. On its iOS PRs this runs `pod install` (on Linux, no Mac needed) and commits the new lock to the PR. GitHub then holds the PR's other checks until someone selects **Approve workflows to run**. For any other branch: `gh workflow run ios-podfile-lock.yml --ref <branch>`. It refuses `main`. |
 | `phone-yarn-locks.yml` | The iOS and Android apps have their own `yarn.lock` files, which copy the dependency ranges of the plugins in `frontend/packages/capacitor-*`. Dependabot raises those ranges in its root PRs and leaves both locks behind, which stops the phone builds and fails `scripts/phone-lockfiles.test.ts`. On those PRs this runs `yarn install --mode=update-lockfile` in both apps and commits the result to the PR. GitHub then holds the PR's other checks until someone selects **Approve workflows to run**. For any other branch: `gh workflow run phone-yarn-locks.yml --ref <branch>`. It refuses `main`. |
 | `spec-check.yml` | The frozen spec check from [CI Agent Sync](https://github.com/companionintelligence/CI-Agent-Sync): `agentctl spec check --repo . --frozen` against `.agent-configs/specs.toml` and the literate specs in `spec/`. It installs the pinned Quint (`make install-quint` installs the same Quint locally, reading the pins from this workflow), Java 21, Dafny, LemmaScript and Bombadil, and this repo's Yarn lockfile with install scripts off; for the `@companionintelligence` packages it asks for `packages: read` and gives the job's token to the install step alone. It fails when a required registry entry fails, when a literate stage fails or is skipped for want of Quint, or when a spec change is not signed off in `spec/lock.json`; an advisory entry that fails only reports. Its three LemmaScript entries do not run here yet: they look for `lemmascript` under `spec/lemmascript/node_modules`, and the workflow installs only a top-level `spec/package-lock.json`. `agentctl ci init` wrote it and records it in `.agent-configs/managed.json`, so `agentctl ci init --apply` upgrades it while it is unedited. It runs on every pull request and on pushes to `main` (`agentctl ci init --repo . --triggers pr --apply` wrote those triggers), free because the repository is public; `gh workflow run spec-check.yml --ref <branch>` runs it by hand. |

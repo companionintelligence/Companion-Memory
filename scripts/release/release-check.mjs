@@ -591,7 +591,12 @@ async function checkMemory(requested) {
   if (desktop) {
     await rows.try('Desktop: Homebrew', async () => {
       const cask = parseCaskVersion(ghFileText(TAP_REPO, 'Casks/companion-memory.rb', 'HEAD'));
-      rows.version('Desktop: Homebrew', desktop, cask, 'homebrew-tap companion-memory, updated by hand');
+      rows.version(
+        'Desktop: Homebrew',
+        desktop,
+        cask,
+        'homebrew-tap companion-memory, from the PR desktop-release.yml opens',
+      );
     });
     await rows.try('Desktop: Scoop', async () => {
       const manifest = JSON.parse(ghFileText(BUCKET_REPO, 'companion-memory.json', 'HEAD'));
@@ -599,7 +604,7 @@ async function checkMemory(requested) {
         'Desktop: Scoop',
         desktop,
         manifest.version,
-        'scoop-bucket companion-memory, updated by hand',
+        'scoop-bucket companion-memory, from the PR desktop-release.yml opens',
       );
     });
     await rows.try('Desktop: ci.computer/download', async () => {

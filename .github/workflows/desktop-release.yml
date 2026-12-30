@@ -31,6 +31,12 @@
 # is always:
 #   gh workflow run desktop-build.yml --ref <branch>   # wait for green
 #   git tag -a desktop-v0.1.0 -m "Desktop 0.1.0" && git push origin desktop-v0.1.0
+# release.yml runs desktop-build.yml itself when the server tag has no green
+# run of it. It passes its own run id as tests_run, so the gate accepts the
+# passed "Tests: Desktop build" jobs of that run (scripts/release/tests-in-run.mjs).
+#
+# A releasing run also needs docs/release-notes/<version>.md: the `version` job
+# checks it before the builds. The Release opens with it.
 # Modelled deliberately on publish.yml's `verify-ci-passed`, down to the
 # skip_test_gate + bypass_reason pair (a bypass with no stated cause is
 # refused there and here), so the server and desktop release lanes are read
@@ -90,6 +96,12 @@
 #   The app needs a manifest signed with both (Companion Hub's docs/adr/003-post-quantum-update-signing.md).
 #   production                 CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-prod only
 #   dev                        CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-dev only
+#
+# Homebrew and Scoop (the `package-managers` job), on the `production` Environment:
+#   CI_PACKAGE_MANAGERS_TOKEN   fine-grained token, Contents: Write and
+#                               Pull requests: Write on
+#                               companionintelligence/homebrew-tap and scoop-bucket.
+#                               Missing, the job skips with a notice.
 #
 # The six Azure values live on the `production` Environment, the macOS values
 # are repository secrets, and APPLE_TEAM_ID is shared with the iOS lane. The
@@ -203,6 +215,12 @@ on:
         description: 'Set by release.yml: the id of the release run that is building the server images. Nothing is published before that run has published them. Needs server_image_tag.'
         type: string
         required: false
+      # release.yml runs desktop-build.yml itself when it finds no green run of it at the
+      # commit. The test gate then checks that run's own jobs for it.
+      tests_run:
+        description: 'Set by release.yml: the release run that ran desktop-build.yml, if it did. The test gate accepts it there when it passed.'
+        type: string
+        required: false
       # Which update feed this release goes on. Its builds read the same one
       # (CI_MEMORY_ENVIRONMENT, see the `version` job). release.yml leaves it at
       # production. A dev run updates only desktops built by another dev run,
@@ -282,7 +300,8 @@ jobs:
   # Actions API is asked whether a successful desktop-build.yml run exists for
   # GITHUB_SHA. Structure, wording and the skip_test_gate bypass are lifted
   # from publish.yml's `verify-ci-passed` on purpose; the two release lanes
-  # should read identically. Cost: one ubuntu-latest minute.
+  # should read identically. Cost: one ubuntu-latest minute. When release.yml
+  # ran desktop-build.yml itself (tests_run), the gate asks that run instead.
   verify-desktop-build-passed:
     name: Require a green desktop-build.yml run for this commit
     runs-on: ubuntu-latest
@@ -322,13 +341,28 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # Only with tests_run, to ask that release run whether desktop-build.yml passed in it.
+      - name: Checkout the release scripts
+        if: steps.mode.outputs.live == 'true' && inputs.tests_run != ''
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        if: steps.mode.outputs.live == 'true' && inputs.tests_run != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
       - name: Check for a successful desktop-build.yml run at ${{ github.sha }}
         if: steps.mode.outputs.live == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # No checkout in this job, so gh cannot infer the repo from a git
-          # remote — name it explicitly.
+          # gh may have no checkout to infer the repo from a git remote, so
+          # name it explicitly.
           GH_REPO: ${{ github.repository }}
+          TESTS_RUN: ${{ inputs.tests_run }}
           # Used to read as an empty string on a tag push (no `inputs`
           # context there), which was the enforcing path — the bypass was
           # dispatch-only. Every run is a dispatch now, so `inputs` is always
@@ -379,6 +413,13 @@ jobs:
             --limit 1 \
             --json databaseId \
             --jq 'length')
+
+          # release.yml ran desktop-build.yml itself when it found no run of it.
+          if [[ "${count}" == "0" && -n "${TESTS_RUN}" ]] \
+            && node scripts/release/tests-in-run.mjs check "${TESTS_RUN}" desktop-build.yml; then
+            echo "desktop-build.yml passed in release run ${TESTS_RUN} for ${GITHUB_SHA}, proceeding."
+            exit 0
+          fi
 
           if [[ "${count}" == "0" ]]; then
             echo "::error::No successful desktop-build.yml run for ${GITHUB_SHA}. Run 'gh workflow run desktop-build.yml --ref ${GITHUB_REF#refs/*/}', wait for it to pass, then re-push the tag (or re-dispatch this workflow). In an emergency, dispatch this workflow with skip_test_gate=true and a bypass_reason."
@@ -458,6 +499,14 @@ jobs:
           case "$feed" in production|dev) ;; *) echo "::error::update_feed must be production or dev, not $feed"; exit 1 ;; esac
           echo "update_feed=$feed" >> "$GITHUB_OUTPUT"
           echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # The Release opens with docs/release-notes/<version>.md, so a release without it
+      # stops here, before an hour of builds. A dev run makes no Release.
+      - name: Check the release notes
+        if: needs.verify-desktop-build-passed.outputs.live == 'true' && steps.stamp.outputs.update_feed == 'production'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: node scripts/release/release-notes.mjs "${VERSION}"
 
       # The app installs updates only from a manifest signed by keys it pins (update_signature.rs),
       # one of each kind. A build with an empty list for its feed could never update again, so fail
@@ -1294,10 +1343,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout the release scripts
+      - name: Checkout the release scripts and notes
         uses: actions/checkout@v7
         with:
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            docs/release-notes
+            scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
 
       # release.yml already created the tag in its first job, so this usually
       # finds it. A standalone dispatch may not have one yet. The workflow token
@@ -1399,14 +1455,17 @@ jobs:
       #
       # --latest=false: the desktop app's releases share this repo with the
       # server's date-tagged releases, and Latest belongs to the server, or
-      # /releases/latest stops pointing at it. The platform inventory goes first
-      # and GitHub's generated notes follow it, from the previous desktop
-      # release. A re-run on a Release that already exists replaces its files.
+      # /releases/latest stops pointing at it. The release notes written for
+      # this version go first (docs/release-notes, checked in the version job),
+      # then the platform inventory, then GitHub's generated notes from the
+      # previous desktop release, folded. A re-run on a Release that already
+      # exists replaces its files.
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
           TITLE: Desktop ${{ needs.version.outputs.version }} (${{ steps.platforms.outputs.names }})
           BODY: ${{ steps.platforms.outputs.body }}
         run: |
@@ -1428,12 +1487,65 @@ jobs:
           previous=$(gh release list --limit 200 --exclude-drafts --exclude-pre-releases \
             --json tagName --jq '.[].tagName' | grep -E '^desktop-v' | grep -vxF "${TAG}" \
             | { cat; echo "${TAG}"; } | sort -V | grep -B1 -xF "${TAG}" | grep -vxF "${TAG}" || true)
-          printf '%s\n' "${BODY}" > "${RUNNER_TEMP}/notes.md"
-          args=(--verify-tag --title "${TITLE}" --notes-file "${RUNNER_TEMP}/notes.md" --generate-notes --latest=false)
+          printf '%s\n' "${BODY}" > "${RUNNER_TEMP}/platforms.md"
+          generate=(-f tag_name="${TAG}")
           if [[ -n "${previous}" ]]; then
-            args+=(--notes-start-tag "${previous}")
+            generate+=(-f previous_tag_name="${previous}")
           fi
+          gh api "repos/${GH_REPO}/releases/generate-notes" "${generate[@]}" --jq .body > "${RUNNER_TEMP}/generated.md"
+          node scripts/release/release-notes.mjs "${VERSION}" --platforms "${RUNNER_TEMP}/platforms.md" --generated "${RUNNER_TEMP}/generated.md" --out "${RUNNER_TEMP}/notes.md"
+          args=(--verify-tag --title "${TITLE}" --notes-file "${RUNNER_TEMP}/notes.md" --latest=false)
           gh release create "${TAG}" "${args[@]}" "${files[@]}"
+
+  # ── Homebrew and Scoop ──────────────────────────────────────────────────
+  # Once the Release is out, this job opens a PR in companionintelligence/homebrew-tap
+  # and one in companionintelligence/scoop-bucket that move the cask and the
+  # manifest to it (scripts/release/update-package-managers.mjs). Each comes from a
+  # branch companion-memory-<version> and is titled `companion-memory <version>`,
+  # like the ones made by hand before. Both take the Release's universal .dmg and
+  # x64 setup .exe, with the SHA-256 GitHub keeps for each. They never move back to
+  # an older version. The job never merges them. Its step summary links both for
+  # whoever runs the release to merge. A re-run updates PRs that are open or leaves
+  # them alone. It never opens a second one.
+  #
+  # It needs CI_PACKAGE_MANAGERS_TOKEN on the `production` Environment: a
+  # fine-grained token with Contents: Write and Pull requests: Write on those two
+  # repositories. Hub's production Environment has one by that name for its own
+  # direct commits, which has no Pull requests: Write. Without it the job says so
+  # and changes nothing. The two files are then updated by hand as before. A
+  # failure here comes after the Release is out: re-run this job alone.
+  package-managers:
+    name: Open the Homebrew and Scoop PRs
+    needs: [verify-desktop-build-passed, version, release]
+    if: >-
+      !cancelled()
+      && needs.release.result == 'success'
+      && needs.verify-desktop-build-passed.outputs.live == 'true'
+      && needs.version.outputs.update_feed == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the release scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Open the cask and Scoop manifest PRs for ${{ needs.version.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE_MANAGERS_TOKEN: ${{ secrets.CI_PACKAGE_MANAGERS_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: node scripts/release/update-package-managers.mjs "${TAG}"
 
   # ── The update feed ─────────────────────────────────────────────────────
   # Memory Desktop updates itself from https://dl.ci.computer/memory/
