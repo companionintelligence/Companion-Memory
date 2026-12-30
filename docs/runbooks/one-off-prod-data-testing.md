@@ -45,8 +45,9 @@ Hub injects configuration through **two compose `--env-file` layers**, mirrored 
 deploy script:
 
 1. **`app.env`** (required) — Hub-generated per install  
-   Host path: `{ROOT_FOLDER_HOST}/app-data/ci-marketplace/ci-memory/app.env`  
-   Inside Hub container: `/app-data/ci-marketplace/ci-memory/app.env`
+   Host path: `{ROOT_FOLDER_HOST}/state/app-env/ci-marketplace/ci-memory/app.env`  
+   Inside Hub container: `/data/state/app-env/ci-marketplace/ci-memory/app.env`  
+   Hubs up to v0.3.30 keep it in `app-data/ci-marketplace/ci-memory/` instead. The scripts look in both.
 
    Contains everything compose variable substitution needs, including:
    - `APP_DATA_DIR`, `APP_PORT`, `APP_URL`, public hostname / OIDC URLs
@@ -64,7 +65,7 @@ Each service in `docker-compose.yml` also declares:
 
 ```yaml
 env_file:
-  - /app-data/ci-marketplace/ci-memory/app.env
+  - /data/state/app-env/ci-marketplace/ci-memory/app.env
 ```
 
 Those paths are read by the **compose CLI inside the Hub container** (where `/app-data`
