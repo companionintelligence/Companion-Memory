@@ -7,7 +7,7 @@ import { parserFailure } from '@ci/common/sidecar/parserFailure';
 import { parserAuthHeaders } from '@ci/common/sidecar/sidecarAuth';
 import config from '@ci/configuration';
 
-import { type ParsedDocument } from '../types';
+import { type ParsedDocument, PPTX_MIME_TYPE } from '../types';
 
 import {
   type DocumentExtractor,
@@ -21,7 +21,7 @@ const MIME_BY_EXTENSION = new Map([
   ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
   ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
   ['.xls', 'application/vnd.ms-excel'],
-  ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  ['.pptx', PPTX_MIME_TYPE],
   ['.doc', 'application/msword'],
   ['.csv', 'text/csv'],
   ['.txt', 'text/plain'],

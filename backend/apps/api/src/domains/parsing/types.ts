@@ -7,6 +7,11 @@ export enum ParseStatus {
 
 export const CHUNKER_VERSION = '1.2.0';
 
+/** The queue uploaded documents are parsed on. Only the parse listener reads it. */
+export const DOCUMENT_PARSING_QUEUE = 'document-parsing';
+
+export const PPTX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
 /** Target chunk size in characters (~1000 tokens at ~4 chars/token) */
 export const CHUNK_TARGET_CHARS = 4000;
 /** Overlap between consecutive chunks in characters (~15%) */
