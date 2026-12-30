@@ -1,12 +1,13 @@
 //! Orchestrates CI-Server's own Docker Compose stack locally. This binary
 //! runs natively on the host (not inside a container), so — unlike a backend
 //! that must reach the host's docker.sock from inside its own container —
-//! it just shells out to the `docker` CLI directly. No secret material is
-//! ever generated or touched here: `generate-secrets` (image
+//! it just shells out to the `docker` CLI directly. None of Memory's own
+//! secrets is generated or touched here: `generate-secrets` (image
 //! `ci/setup-secrets` / `companion/setup-secrets`) creates every auth/DB
 //! secret into a shared Docker volume on first boot, exactly as it does for
 //! `make production` — see infrastructure/setup-secrets/entrypoint.sh at the
-//! repo root.
+//! repo root. The one secret this file makes is the app's own, the key its
+//! Memory proves itself with (see PROOF_KEY_FILE).
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -251,8 +252,12 @@ pub fn initialize_stack(resource_dir: &Path, data_dir: &Path) -> Result<StackPat
             .map_err(|e| format!("Failed to copy bundled resource {name} ({}): {e}", src.display()))?;
     }
 
+    // The last version's digests. The next start writes this one's.
+    crate::image_pins::remove(&compose_dir)?;
+
     let image_tag = read_bundled_image_tag(&bundled_resources)?;
-    write_env_file(&compose_dir.join(".env"), &image_tag, &import_work_dir)?;
+    let proof_key = ensure_proof_key(data_dir)?;
+    write_env_file(&compose_dir.join(".env"), &image_tag, &import_work_dir, &proof_key)?;
 
     Ok(StackPaths {
         data_dir: data_dir.to_path_buf(),
@@ -343,8 +348,65 @@ fn read_bundled_image_tag(bundled_resources: &Path) -> Result<String, String> {
     Ok(tag)
 }
 
-fn write_env_file(env_path: &Path, image_tag: &str, import_work_dir: &Path) -> Result<(), String> {
-    // No secrets here — see the module doc comment. COMPOSE_PROJECT_NAME is a
+/// The key this app's own Memory proves itself with before the app sends it the
+/// device key (device_key.rs). Compose hands it to the api container alone, as
+/// DESKTOP_APP_PROOF_KEY, so another program that answers on GATEWAY_PORT does
+/// not have it. It opens nothing by itself.
+///
+/// Made once and kept: a new one would recreate the api container on each launch.
+const PROOF_KEY_FILE: &str = "gateway-proof-key";
+
+fn is_proof_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The key [`PROOF_KEY_FILE`] holds, or None when there is no usable one.
+pub fn gateway_proof_key(data_dir: &Path) -> Option<String> {
+    fs::read_to_string(data_dir.join(PROOF_KEY_FILE))
+        .ok()
+        .map(|key| key.trim().to_string())
+        .filter(|key| is_proof_key(key))
+}
+
+fn ensure_proof_key(data_dir: &Path) -> Result<String, String> {
+    if let Some(key) = gateway_proof_key(data_dir) {
+        return Ok(key);
+    }
+    let bytes: [u8; 32] = ring::rand::generate(&ring::rand::SystemRandom::new())
+        .map_err(|_| "This computer gave no random numbers to make a key from".to_string())?
+        .expose();
+    let key = crate::update_signature::hex(&bytes);
+    let path = data_dir.join(PROOF_KEY_FILE);
+    write_private(&path, &key).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+
+    Ok(key)
+}
+
+/// Writes a file only this user can read. On Windows the user's own data
+/// folder already sees to that.
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    // The mode above is for a file it creates. One an older version left keeps its own.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    file.write_all(contents.as_bytes())
+}
+
+fn write_env_file(
+    env_path: &Path,
+    image_tag: &str,
+    import_work_dir: &Path,
+    proof_key: &str,
+) -> Result<(), String> {
+    // None of Memory's own secrets here — see the module doc comment.
+    // DESKTOP_APP_PROOF_KEY is the app's (see PROOF_KEY_FILE), and the reason
+    // only this user may read the file. COMPOSE_PROJECT_NAME is a
     // fixed constant, never changed across versions: it names the volumes
     // (${COMPOSE_PROJECT_NAME}-production-db-data etc.) holding the user's
     // actual data and generated secrets, so changing it would orphan them.
@@ -398,10 +460,11 @@ fn write_env_file(env_path: &Path, image_tag: &str, import_work_dir: &Path) -> R
          CI_LOCAL_ONLY=true\n\
          LLM_DEFAULT_CHAT_MODEL={chat_model}\n\
          OIDC_ISSUER_URL={portal_url}\n\
-         APP_BASE_URL=http://127.0.0.1:{GATEWAY_PORT}\n",
+         APP_BASE_URL=http://127.0.0.1:{GATEWAY_PORT}\n\
+         DESKTOP_APP_PROOF_KEY={proof_key}\n",
         import_work_dir.display(),
     );
-    fs::write(env_path, contents).map_err(|e| format!("Failed to write {}: {e}", env_path.display()))
+    write_private(env_path, &contents).map_err(|e| format!("Failed to write {}: {e}", env_path.display()))
 }
 
 /// Appends the LLM_API_BASE/LLM_API_KEY override
@@ -490,7 +553,7 @@ fn set_env_lines(paths: &StackPaths, remove: &[&str], add: &[(&str, String)]) ->
     if next == current {
         return Ok(false);
     }
-    fs::write(&staged, next)
+    write_private(&staged, &next)
         .and_then(|()| fs::rename(&staged, &env_path))
         .map_err(|e| format!("Failed to write {}: {e}", env_path.display()))?;
 
@@ -879,10 +942,20 @@ pub(crate) fn docker_command() -> Command {
 }
 
 fn compose_command(paths: &StackPaths) -> Command {
+    // Last, so its images win over every other file's. Absent until the first
+    // start has written it (pin_images) and in builds that are no release.
+    let pins = paths.compose_dir.join(crate::image_pins::PINS_FILE);
+    let pins = pins.exists().then_some(crate::image_pins::PINS_FILE);
+
+    compose_command_with(paths, pins)
+}
+
+/// [`compose_command`] with `extra` as one more compose file after [`COMPOSE_FILES`].
+fn compose_command_with(paths: &StackPaths, extra: Option<&str>) -> Command {
     let mut cmd = docker_command();
     cmd.current_dir(&paths.compose_dir);
     cmd.args(["compose", "--env-file", ".env", "--project-name", PROJECT_NAME]);
-    for name in COMPOSE_FILES {
+    for name in COMPOSE_FILES.into_iter().chain(extra) {
         cmd.args(["-f", name]);
     }
     cmd.args(["--profile", "production"]);
@@ -1062,6 +1135,8 @@ fn start_stack_inner(paths: &StackPaths, progress: Option<&ProgressHandle>) -> R
     #[cfg(target_os = "windows")]
     point_env_at_engine_folders(paths)?;
 
+    pin_images(paths, progress)?;
+
     if let Some(progress) = progress {
         return start_stack_streaming(paths, progress);
     }
@@ -1070,6 +1145,47 @@ fn start_stack_inner(paths: &StackPaths, progress: Option<&ProgressHandle>) -> R
     // same self-heal as the splash: before this, a stale container left the
     // menu item permanently dead while the splash could recover from it.
     with_stale_container_retry(paths, None, || compose_up_blocking(paths))
+}
+
+/// Holds the `up` that follows to the images this version's release signed (see
+/// image_pins.rs). A released app that cannot tell which those are does not
+/// start any. A build that is no release runs whatever its tag names.
+fn pin_images(paths: &StackPaths, progress: Option<&ProgressHandle>) -> Result<(), String> {
+    let Some(version) = crate::updater::released_version() else {
+        log::info!("This build is no release, so its server images are not checked against one");
+        return crate::image_pins::remove(&paths.compose_dir);
+    };
+    if let Some(progress) = progress {
+        set_progress(progress, "preflight", "Checking the server images for this version…");
+    }
+
+    let manifest_dir = paths.data_dir.join("release-manifest");
+    let pinned = crate::updater::server_images_of(&version, &manifest_dir)
+        .and_then(|server| pin_images_to(paths, &server));
+    pinned.map_err(|e| {
+        append_desktop_log(paths, "images", &e);
+        format!(
+            "Companion Memory could not confirm which server images belong to version {version}, so it did not start them. \
+             Check the internet connection and try again. ({e})"
+        )
+    })
+}
+
+fn pin_images_to(paths: &StackPaths, server: &crate::updater::images::ServerImages) -> Result<(), String> {
+    // Without an earlier pins file, so what is matched is what the bundled files name.
+    let output = compose_command_with(paths, None)
+        .args(["config", "--format", "json"])
+        .output()
+        .map_err(|e| format!("Failed to run docker compose config: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "docker compose config failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let overlay = crate::image_pins::overlay(&output.stdout, server)?;
+    crate::image_pins::write(&paths.compose_dir, &overlay)
 }
 
 fn compose_up_blocking(paths: &StackPaths) -> Result<(), String> {
@@ -1613,11 +1729,13 @@ fn status_from(stopping: bool, healthy: bool, starting: bool, user_stopped: bool
 /// check_stack_status_command) and by the tray's background status loop.
 /// Proxied through `gateway` to `api`'s own `/health` — see
 /// infrastructure/gateway/nginx.conf's `location /api/` block.
-/// The tag of an image reference — `ghcr.io/x/gateway:2026.9.10` -> `2026.9.10`.
+/// The tag of an image reference — `ghcr.io/x/gateway:2026.9.10` -> `2026.9.10`,
+/// with or without a digest after it (`…:2026.9.10@sha256:…`).
 /// None when the last path segment carries no tag, so a registry port
 /// (`localhost:5000/x/gateway`) is never mistaken for one.
 pub fn image_tag_of(image_ref: &str) -> Option<&str> {
-    let last_segment = image_ref.rsplit('/').next().unwrap_or(image_ref);
+    let tagged = image_ref.split_once('@').map_or(image_ref, |(tagged, _)| tagged);
+    let last_segment = tagged.rsplit('/').next().unwrap_or(tagged);
 
     last_segment.split_once(':').map(|(_, tag)| tag).filter(|tag| !tag.is_empty())
 }
@@ -1876,6 +1994,8 @@ pub fn read_desktop_logs(paths: &StackPaths, max_lines: usize) -> String {
 mod tests {
     use super::*;
 
+    const PROOF_KEY: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
+
     /// Docker's rootless installer puts `docker` in ~/bin, and a GUI launch's
     /// PATH contains neither ~/bin nor ~/.local/bin — so searching only /usr
     /// reported "Docker was not found" on machines where it was installed and
@@ -1920,12 +2040,12 @@ mod tests {
     }
 
     #[test]
-    fn writes_env_file_with_no_secrets() {
+    fn writes_env_file_with_none_of_memorys_secrets() {
         let dir = tempfile::tempdir().unwrap();
         let env_path = dir.path().join(".env");
         let import_work_dir = dir.path().join("import-work");
 
-        write_env_file(&env_path, "2026.8.25", &import_work_dir).unwrap();
+        write_env_file(&env_path, "2026.8.25", &import_work_dir, PROOF_KEY).unwrap();
 
         let contents = fs::read_to_string(&env_path).unwrap();
         assert!(contents.contains("COMPOSE_PROJECT_NAME=ci-server-desktop"));
@@ -1946,8 +2066,70 @@ mod tests {
         // whatever else cargo test is running in parallel) — just that the
         // key is present with *some* value.
         assert!(contents.contains("OIDC_ISSUER_URL="));
+        assert!(contents.contains(&format!("DESKTOP_APP_PROOF_KEY={PROOF_KEY}")));
         assert!(!contents.to_lowercase().contains("secret"));
         assert!(!contents.to_lowercase().contains("password"));
+    }
+
+    #[test]
+    fn the_proof_key_is_made_once_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(gateway_proof_key(dir.path()), None);
+
+        let key = ensure_proof_key(dir.path()).unwrap();
+        assert!(is_proof_key(&key), "{key}");
+        assert_eq!(ensure_proof_key(dir.path()).unwrap(), key);
+        assert_eq!(gateway_proof_key(dir.path()).as_deref(), Some(key.as_str()));
+
+        let other = tempfile::tempdir().unwrap();
+        assert_ne!(ensure_proof_key(other.path()).unwrap(), key);
+
+        // A damaged file is replaced, not used.
+        fs::write(dir.path().join(PROOF_KEY_FILE), "short").unwrap();
+        assert_eq!(gateway_proof_key(dir.path()), None);
+        assert!(is_proof_key(&ensure_proof_key(dir.path()).unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_user_can_read_the_proof_key_and_the_env_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = scratch_paths(&dir);
+        fs::create_dir_all(&paths.compose_dir).unwrap();
+        let env_path = paths.compose_dir.join(".env");
+        // As an older version left it.
+        fs::write(&env_path, "OLD=1\n").unwrap();
+        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        ensure_proof_key(dir.path()).unwrap();
+        assert_eq!(mode(&dir.path().join(PROOF_KEY_FILE)), 0o600);
+        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir, PROOF_KEY).unwrap();
+        assert_eq!(mode(&env_path), 0o600);
+        // A rewrite replaces the file, so it must not come back readable.
+        set_env_chat_model(&paths, "other:1b").unwrap();
+        assert_eq!(mode(&env_path), 0o600);
+    }
+
+    /// The key reaches the api container and no other.
+    #[test]
+    fn only_the_api_service_is_given_the_proof_key() {
+        let desktop = include_str!("../resources/docker-compose.desktop.yml");
+        let lines: Vec<&str> =
+            desktop.lines().filter(|line| line.contains("PROOF_KEY") && !line.starts_with('#')).collect();
+        assert_eq!(lines, ["      DESKTOP_APP_PROOF_KEY: ${DESKTOP_APP_PROOF_KEY:-}"]);
+        let api = desktop.find("\n  api:\n").unwrap();
+        let worker = desktop.find("\n  worker:\n").unwrap();
+        assert!((api..worker).contains(&desktop.find(lines[0]).unwrap()));
+        for other in [
+            include_str!("../resources/docker-compose.yml"),
+            include_str!("../resources/docker-compose.production.yml"),
+            include_str!("../resources/docker-compose.desktop-windows.yml"),
+        ] {
+            assert!(!other.contains("PROOF_KEY"));
+        }
     }
 
     /// With a user's own Ollama that lacks the default model, the app names one
@@ -1961,7 +2143,7 @@ mod tests {
         let paths = scratch_paths(&dir);
         fs::create_dir_all(&paths.compose_dir).unwrap();
         let env_path = paths.compose_dir.join(".env");
-        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir).unwrap();
+        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir, PROOF_KEY).unwrap();
         let before = fs::read_to_string(&env_path).unwrap();
 
         let llm_env = crate::local_model::LlmEnvOverride {
@@ -2008,7 +2190,7 @@ mod tests {
 
         fs::create_dir_all(&paths.compose_dir).unwrap();
         let env_path = paths.compose_dir.join(".env");
-        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir).unwrap();
+        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir, PROOF_KEY).unwrap();
         let as_written = fs::read_to_string(&env_path).unwrap();
         assert_eq!(env_chat_model(&paths).as_deref(), Some(DEFAULT_CHAT_MODEL));
 
@@ -2086,7 +2268,7 @@ mod tests {
     /// update desktop-e2e.yml's heredoc (or its comment saying why the key is
     /// deliberately absent) in the same change. Otherwise the E2E suite quietly
     /// exercises a stack the app never produces.
-    const EXPECTED_ENV_KEYS: [&str; 8] = [
+    const EXPECTED_ENV_KEYS: [&str; 9] = [
         "COMPOSE_PROJECT_NAME",
         "CI_SERVER_IMAGE_TAG",
         "APP_PUBLIC_HOSTNAME",
@@ -2095,19 +2277,20 @@ mod tests {
         "LLM_DEFAULT_CHAT_MODEL",
         "OIDC_ISSUER_URL",
         "APP_BASE_URL",
+        "DESKTOP_APP_PROOF_KEY",
     ];
 
     /// Pins the key SET, not the values or the line order: compose does not
     /// care what order `.env` lines arrive in, and the values that can be
     /// asserted without racing the process environment already are, in
-    /// writes_env_file_with_no_secrets above. What nothing else checks is
+    /// writes_env_file_with_none_of_memorys_secrets above. What nothing else checks is
     /// *which keys exist* — see EXPECTED_ENV_KEYS for who mirrors this file.
     #[test]
     fn the_generated_env_file_holds_exactly_the_keys_desktop_e2e_yml_mirrors() {
         let dir = tempfile::tempdir().unwrap();
         let env_path = dir.path().join(".env");
 
-        write_env_file(&env_path, "2026.8.25", &dir.path().join("import-work")).unwrap();
+        write_env_file(&env_path, "2026.8.25", &dir.path().join("import-work"), PROOF_KEY).unwrap();
         let contents = fs::read_to_string(&env_path).unwrap();
 
         // split_once, not split: only the FIRST `=` separates the key, so a
@@ -2205,8 +2388,17 @@ mod tests {
         if cfg!(target_os = "windows") {
             expected.extend(["-f", "docker-compose.desktop-windows.yml"]);
         }
+        let mut pinned = expected.clone();
         expected.extend(["--profile", "production"]);
         assert_eq!(args, expected);
+
+        // A released app adds the file with its images' digests, last so it wins.
+        fs::create_dir_all(&paths.compose_dir).unwrap();
+        crate::image_pins::write(&paths.compose_dir, "{}").unwrap();
+        let cmd = compose_command(&paths);
+        let args: Vec<String> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        pinned.extend(["-f", "docker-compose.image-pins.json", "--profile", "production"]);
+        assert_eq!(args, pinned);
 
         // The tail both start paths append, and the reason `--scale` is spelled
         // out rather than expressed as a profile override, are documented at
@@ -2530,6 +2722,10 @@ mod tests {
         assert_eq!(image_tag_of("localhost:5000/companion/gateway"), None, "a registry port is not a tag");
         assert_eq!(image_tag_of("ghcr.io/x/gateway:"), None, "an empty tag is no tag");
         assert_eq!(image_tag_of("ghcr.io/x/gateway"), None);
+        // What a released app starts its containers from.
+        let digest = "a".repeat(64);
+        assert_eq!(image_tag_of(&format!("ghcr.io/x/gateway:2026.9.10@sha256:{digest}")), Some("2026.9.10"));
+        assert_eq!(image_tag_of(&format!("ghcr.io/x/gateway@sha256:{digest}")), None, "a digest is not a tag");
     }
 
     /// The other half of the same contract: a failure a teardown cannot fix
@@ -2559,6 +2755,29 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(attempts.get(), 1, "a non-stale failure must not be retried");
         assert_eq!(teardowns.get(), 0, "and must not tear the project down");
+    }
+
+    /// The pins an earlier version left name its images, and maybe services this one lacks.
+    #[test]
+    fn initialize_stack_takes_away_the_last_versions_image_pins() {
+        let resource_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let bundled = resource_dir.path().join("resources");
+        fs::create_dir_all(&bundled).unwrap();
+        for name in COMPOSE_FILES {
+            fs::write(bundled.join(name), "services: {}\n").unwrap();
+        }
+        fs::write(bundled.join("image-tag.txt"), "2026.8.25\n").unwrap();
+        let compose_dir = data_dir.path().join("compose");
+        fs::create_dir_all(&compose_dir).unwrap();
+        crate::image_pins::write(&compose_dir, "{}").unwrap();
+
+        let paths = initialize_stack(resource_dir.path(), data_dir.path()).unwrap();
+
+        assert!(!paths.compose_dir.join(crate::image_pins::PINS_FILE).exists());
+        let env = fs::read_to_string(paths.compose_dir.join(".env")).unwrap();
+        let key = gateway_proof_key(data_dir.path()).unwrap();
+        assert!(env.contains(&format!("DESKTOP_APP_PROOF_KEY={key}\n")));
     }
 
     #[test]
@@ -3066,7 +3285,7 @@ mod tests {
         let paths = scratch_paths(&dir);
         fs::create_dir_all(&paths.compose_dir).unwrap();
         let env_path = paths.compose_dir.join(".env");
-        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir).unwrap();
+        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir, PROOF_KEY).unwrap();
         let before = fs::read_to_string(&env_path).unwrap();
 
         for bad in ["qwen\nCI_LOCAL_ONLY=false", "qwen\r\nAUTH_TOKEN_SECRET=x", "a=b", "has space", ""] {
@@ -3086,7 +3305,7 @@ mod tests {
         let paths = scratch_paths(&dir);
         fs::create_dir_all(&paths.compose_dir).unwrap();
         let env_path = paths.compose_dir.join(".env");
-        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir).unwrap();
+        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir, PROOF_KEY).unwrap();
         let before = fs::read_to_string(&env_path).unwrap();
 
         let injected = crate::local_model::LlmEnvOverride {
@@ -3276,7 +3495,7 @@ mod tests {
         let paths = scratch_paths(&dir);
         fs::create_dir_all(&paths.compose_dir).unwrap();
         let env_path = paths.compose_dir.join(".env");
-        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir).unwrap();
+        write_env_file(&env_path, "2026.8.25", &paths.import_work_dir, PROOF_KEY).unwrap();
         set_env_chat_model(&paths, "qwen3.5:122b").unwrap();
         let as_written = fs::read_to_string(&env_path).unwrap();
 

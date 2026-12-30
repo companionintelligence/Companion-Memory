@@ -74,6 +74,15 @@
 # compose turns `./desktop-app` into a `C:\…` path there, which that engine
 # refuses, so the app writes the folder as `/mnt/c/…` instead
 # (stack_manager.rs, host_folder_env).
+#
+# DESKTOP_APP_PROOF_KEY is how this Memory shows the app that it is the one the
+# app started, before the app sends it the signed-in device's key
+# (src-tauri/src/device_key.rs). The app makes the key and writes it to .env. It
+# goes to the api and to no other container.
+#
+# The images below are named by tag. A released app passes one more file after
+# this one, docker-compose.image-pins.json, that adds the digest its release
+# signed to each of them (src-tauri/src/image_pins.rs).
 services:
   api:
     image: ghcr.io/companionintelligence/companion/api:${CI_SERVER_IMAGE_TAG}
@@ -85,6 +94,7 @@ services:
       OAUTH_CALLBACK_URL: ${APP_BASE_URL:+${APP_BASE_URL}/oauth/callback}
       OPENID_CALLBACK_URL: ${APP_BASE_URL:+${APP_BASE_URL}/openid/callback}
       DESKTOP_APP_PRESENCE_FILE: /run/ci-desktop-app/presence.json
+      DESKTOP_APP_PROOF_KEY: ${DESKTOP_APP_PROOF_KEY:-}
   worker:
     image: ghcr.io/companionintelligence/companion/api:${CI_SERVER_IMAGE_TAG}
   migrate-database:

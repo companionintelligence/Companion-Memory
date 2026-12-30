@@ -4,6 +4,7 @@ import {
   Controller,
   forwardRef,
   Get,
+  Header,
   HttpCode,
   Inject,
   NotFoundException,
@@ -51,6 +52,10 @@ const promptSchema = z.object({
   enableThinking: z.boolean().default(true),
   fileIds: z.array(z.string()).optional(),
   actionId: z.string().uuid().optional(),
+});
+/** 32 random bytes in hex, new for every question (device_key.rs). */
+const proofChallengeSchema = z.object({
+  challenge: z.string().regex(/^[0-9a-f]{64}$/),
 });
 const modelCapabilitiesSchema = z.object({
   model: z.string().min(1),
@@ -126,6 +131,25 @@ export class OllamaController {
       closed,
       message: closed ? DESKTOP_APP_CLOSED_MESSAGE : null,
     };
+  }
+
+  /**
+   * Shows Memory Desktop that this is the Memory it started (DesktopAppService.prove). No sign-in: the
+   * app asks before it sends a credential. The answer says nothing about this Memory or anyone in it,
+   * and off Desktop there is nothing here.
+   */
+  @Get('desktop-app/proof')
+  @Header('Cache-Control', 'no-store')
+  proveToDesktopApp(
+    @Query(new ValidationPipe(proofChallengeSchema)) query: z.infer<typeof proofChallengeSchema>,
+  ): { proof: string } {
+    const proof = this.desktopAppService.prove(query.challenge);
+
+    if (!proof) {
+      throw new NotFoundException();
+    }
+
+    return { proof };
   }
 
   @UseGuards(JwtOrApiKeyAuthGuard)

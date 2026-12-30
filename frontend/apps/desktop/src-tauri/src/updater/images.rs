@@ -29,7 +29,9 @@ pub(crate) struct ServerImages {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ServerImage {
-    /// The full reference compose pulls, such as `ghcr.io/companionintelligence/companion/api:2026.11.26`.
+    /// The full reference compose pulls with the digest of what the release was tested with, such as
+    /// `ghcr.io/companionintelligence/companion/api:2026.11.26@sha256:…`. The digest is the
+    /// multi-platform index's, so it is the same on every computer.
     #[serde(rename = "ref")]
     pub reference: String,
     /// Download size per platform (`linux/amd64`, `linux/arm64`): the compressed layers.
@@ -52,9 +54,9 @@ pub(crate) struct ImageLayer {
 
 impl ServerImages {
     /// Refuses a list this app would not pull: empty, or with a reference that isn't a plain image
-    /// reference with a tag or digest. The manifest is signed, so this guards against a release
-    /// script's mistake more than an attacker and it keeps a reference from ever reading as a
-    /// `docker pull` option.
+    /// reference with a digest. A tag alone can be moved to another image after the release, and the
+    /// signature on the manifest would still hold. The plainness guards against a release script's
+    /// mistake and keeps a reference from ever reading as a `docker pull` option.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.images.is_empty() {
             return Err("The release manifest lists no Memory server images.".to_string());
@@ -62,7 +64,7 @@ impl ServerImages {
         if let Some(bad) = self
             .images
             .iter()
-            .find(|image| !is_valid_image_reference(&image.reference))
+            .find(|image| !is_pinned_image_reference(&image.reference))
         {
             return Err(format!(
                 "The release manifest names an image this app won't pull: {:?}",
@@ -101,6 +103,17 @@ impl ServerImages {
             .map(|image| image.platforms.get(platform).map(|p| p.size))
             .sum()
     }
+}
+
+/// A valid image reference that ends in a full SHA-256 digest, so it can only ever be one image.
+pub(crate) fn is_pinned_image_reference(reference: &str) -> bool {
+    is_valid_image_reference(reference)
+        && reference.split_once('@').is_some_and(|(name, digest)| {
+            !name.is_empty()
+                && digest.strip_prefix("sha256:").is_some_and(|hex| {
+                    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
+        })
 }
 
 /// A Docker image reference with an explicit tag or digest: `registry/name:tag` or `name@sha256:…`.
@@ -349,6 +362,11 @@ impl ImageEngine for DockerCli {
 mod tests {
     use super::*;
 
+    const API: &str = "ghcr.io/companionintelligence/companion/api:2026.11.26@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const GATEWAY: &str =
+        "ghcr.io/companionintelligence/companion/gateway:2026.11.26@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const POWERSYNC: &str = "journeyapps/powersync-service:1.23.0@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
     fn layer(digest_start: &str, size: u64) -> ImageLayer {
         ImageLayer {
             digest: format!(
@@ -381,22 +399,16 @@ mod tests {
             image_tag: "2026.11.26".to_string(),
             images: vec![
                 image(
-                    "ghcr.io/companionintelligence/companion/api:2026.11.26",
+                    API,
                     Some(vec![layer("aaaaaaaaaaaa", 100), layer("bbbbbbbbbbbb", 300)]),
                 ),
-                image(
-                    "ghcr.io/companionintelligence/companion/gateway:2026.11.26",
-                    Some(vec![layer("cccccccccccc", 50)]),
-                ),
+                image(GATEWAY, Some(vec![layer("cccccccccccc", 50)])),
                 // Compose names the api image for three services: one pull.
                 image(
-                    "ghcr.io/companionintelligence/companion/api:2026.11.26",
+                    API,
                     Some(vec![layer("aaaaaaaaaaaa", 100), layer("bbbbbbbbbbbb", 300)]),
                 ),
-                image(
-                    "journeyapps/powersync-service:1.23.0",
-                    Some(vec![layer("dddddddddddd", 25)]),
-                ),
+                image(POWERSYNC, Some(vec![layer("dddddddddddd", 25)])),
             ],
         }
     }
@@ -443,14 +455,10 @@ mod tests {
         let mut docker = FakeDocker::default();
         assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(475));
 
-        docker.present = vec!["ghcr.io/companionintelligence/companion/api:2026.11.26"];
+        docker.present = vec![API];
         assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(75));
 
-        docker.present = vec![
-            "ghcr.io/companionintelligence/companion/api:2026.11.26",
-            "ghcr.io/companionintelligence/companion/gateway:2026.11.26",
-            "journeyapps/powersync-service:1.23.0",
-        ];
+        docker.present = vec![API, GATEWAY, POWERSYNC];
         assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(0));
         // Nothing missing, so no size is unknown either.
         assert_eq!(server.missing_size("linux/arm64", &mut docker), Some(0));
@@ -464,9 +472,9 @@ mod tests {
     fn pulls_only_the_missing_images_and_counts_finished_layers() {
         let server = release();
         let mut docker = FakeDocker {
-            present: vec!["ghcr.io/companionintelligence/companion/gateway:2026.11.26"],
+            present: vec![GATEWAY],
             lines: HashMap::from([(
-                "ghcr.io/companionintelligence/companion/api:2026.11.26",
+                API,
                 vec![
                     "2026.11.26: Pulling from companionintelligence/companion/api",
                     "aaaaaaaaaaaa: Pulling fs layer",
@@ -483,13 +491,7 @@ mod tests {
         let mut seen = Vec::new();
         pull_images(&server, "linux/amd64", &mut docker, &mut |p| seen.push(p)).expect("pulls");
 
-        assert_eq!(
-            docker.pulled,
-            [
-                "ghcr.io/companionintelligence/companion/api:2026.11.26",
-                "journeyapps/powersync-service:1.23.0"
-            ]
-        );
+        assert_eq!(docker.pulled, [API, POWERSYNC]);
         let done: Vec<u64> = seen.iter().map(|p| p.done_bytes).collect();
         // 100 then 400 from the api layers and 425 at the end. The gateway is here already, so its
         // 50 are in neither the total nor the bytes done.
@@ -507,11 +509,7 @@ mod tests {
     fn with_every_image_here_there_is_nothing_to_download() {
         let server = release();
         let mut docker = FakeDocker {
-            present: vec![
-                "ghcr.io/companionintelligence/companion/api:2026.11.26",
-                "ghcr.io/companionintelligence/companion/gateway:2026.11.26",
-                "journeyapps/powersync-service:1.23.0",
-            ],
+            present: vec![API, GATEWAY, POWERSYNC],
             ..FakeDocker::default()
         };
         let mut seen = Vec::new();
@@ -527,7 +525,7 @@ mod tests {
     fn a_failed_pull_stops_the_rest() {
         let server = release();
         let mut docker = FakeDocker {
-            failing: Some("ghcr.io/companionintelligence/companion/gateway:2026.11.26"),
+            failing: Some(GATEWAY),
             ..FakeDocker::default()
         };
         let error = pull_images(&server, "linux/amd64", &mut docker, &mut |_| {}).unwrap_err();
@@ -610,6 +608,32 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    /// A tag can be moved to another image after the release was signed.
+    #[test]
+    fn a_reference_without_its_whole_digest_is_refused() {
+        for good in [
+            API.to_string(),
+            format!("localhost:5000/ci/api@sha256:{}", "0".repeat(64)),
+        ] {
+            assert!(is_pinned_image_reference(&good), "{good}");
+        }
+        for bad in [
+            "ghcr.io/companionintelligence/companion/api:2026.11.26".to_string(),
+            "ghcr.io/companionintelligence/companion/api:2026.11.26@sha256:0123abcd".to_string(),
+            format!("api:1@sha512:{}", "a".repeat(64)),
+            format!("api:1@sha256:{}", "A".repeat(64)),
+            format!("api:1@sha256:{}@sha256:{}", "a".repeat(64), "b".repeat(64)),
+            format!("@sha256:{}", "a".repeat(64)),
+        ] {
+            assert!(!is_pinned_image_reference(&bad), "{bad}");
+            let server = ServerImages {
+                image_tag: "2026.11.26".to_string(),
+                images: vec![image(API, None), image(&bad, None)],
+            };
+            assert!(server.validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

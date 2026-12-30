@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
@@ -35,6 +36,12 @@ const STATUS_TTL_MS = 5_000;
 
 /** Short on purpose: a closed app leaves nothing listening, which refuses at once. */
 const MODEL_PROBE_TIMEOUT_MS = 1_500;
+
+/**
+ * What a proof is made over, before the app's challenge. The app has the same line
+ * (frontend/apps/desktop/src-tauri/src/device_key.rs), so a proof is never a signature for anything else.
+ */
+const PROOF_PREFIX = 'companion-memory desktop gateway proof v1\n';
 
 export type DesktopAppPresence = 'running' | 'closed' | 'unknown';
 
@@ -85,6 +92,20 @@ export class DesktopAppService {
   /** This is a Memory Desktop install: its compose overlay configures the presence file. */
   isDesktop(): boolean {
     return config.desktopApp.presenceFile !== '';
+  }
+
+  /**
+   * Answers the app's challenge with the key only this container was given, so the app knows it is
+   * talking to its own Memory before it sends the signed-in device's key. Null when there is no key.
+   */
+  prove(challenge: string): string | null {
+    const { proofKey } = config.desktopApp;
+
+    return proofKey
+      ? createHmac('sha256', proofKey)
+          .update(PROOF_PREFIX + challenge)
+          .digest('hex')
+      : null;
   }
 
   /**

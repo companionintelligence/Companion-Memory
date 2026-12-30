@@ -52,14 +52,19 @@ function seededKey(seedByte: number) {
   return crypto.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
 }
 
+const DIGEST = `sha256:${'a'.repeat(64)}`;
+
 const SERVER = {
   imageTag: '2026.11.26',
   images: [
     {
-      ref: 'ghcr.io/companionintelligence/companion/api:2026.11.26',
+      ref: `ghcr.io/companionintelligence/companion/api:2026.11.26@${DIGEST}`,
       platforms: { 'linux/amd64': { size: 10, layers: [{ digest: 'sha256:aa', size: 10 }] } },
     },
-    { ref: 'journeyapps/powersync-service:1.23.0', platforms: { 'linux/amd64': { size: 5, layers: [] } } },
+    {
+      ref: `journeyapps/powersync-service:1.23.0@${DIGEST}`,
+      platforms: { 'linux/amd64': { size: 5, layers: [] } },
+    },
   ],
 };
 
@@ -208,6 +213,21 @@ describe('build-desktop-manifest.mjs', () => {
         }),
       /server images/,
     );
+    for (const ref of [
+      'ghcr.io/companionintelligence/companion/api:2026.11.26',
+      'ghcr.io/companionintelligence/companion/api:2026.11.26@sha256:abc',
+    ]) {
+      assert.throws(
+        () =>
+          buildManifest({
+            artifactsDir: path.join(dir, 'artifacts'),
+            version: '2026.11.26',
+            baseUrl: BASE,
+            server: { images: [SERVER.images[0], { ref, platforms: {} }] },
+          }),
+        /digest/,
+      );
+    }
     assert.throws(
       () =>
         buildManifest({
@@ -275,36 +295,52 @@ describe('desktop-server-images.mjs', () => {
     assert.deepEqual(Object.keys(platformsFromVerboseManifest(verbose[2])), ['linux/arm64']);
   });
 
-  test("fails when an image isn't in its registry, so the release stays off the feed", () => {
-    const list = () => [
-      'ghcr.io/companionintelligence/companion/api:2026.11.26',
-      'journeyapps/powersync-service:1.23.0',
-    ];
+  test('lists each image by the digest its tag names, and reads its sizes from that digest', () => {
+    const digests: Record<string, string> = {
+      'ghcr.io/companionintelligence/companion/api:2026.11.26': `sha256:${'1'.repeat(64)}`,
+      'journeyapps/powersync-service:1.23.0': `sha256:${'2'.repeat(64)}`,
+    };
+    const lookedUp: string[] = [];
     const result = serverImages('resources', '2026.11.26', {
-      list,
-      lookUp: () => ({ 'linux/amd64': { size: 1, layers: [] } }),
+      list: () => Object.keys(digests),
+      digest: (ref: string) => digests[ref],
+      lookUp: (ref: string) => {
+        lookedUp.push(ref);
+
+        return { 'linux/amd64': { size: 1, layers: [] } };
+      },
     });
+
+    const pinned = Object.entries(digests).map(([ref, digest]) => `${ref}@${digest}`);
     assert.equal(result.imageTag, '2026.11.26');
     assert.deepEqual(
       result.images.map((image: { ref: string }) => image.ref),
-      list(),
+      pinned,
     );
-    assert.throws(
-      () =>
-        serverImages('resources', '2026.11.26', {
-          list,
-          lookUp: (ref: string) => {
-            if (ref.startsWith('journeyapps')) {
-              throw new Error('manifest unknown');
-            }
+    assert.deepEqual(lookedUp, pinned);
+  });
 
-            return { 'linux/amd64': { size: 1, layers: [] } };
-          },
-        }),
-      /powersync-service:1.23.0 is not in its registry/,
-    );
+  test("fails when an image isn't in its registry or has no digest, so the release does not go out", () => {
+    const list = () => ['journeyapps/powersync-service:1.23.0'];
+    const lookUp = () => ({ 'linux/amd64': { size: 1, layers: [] } });
+    const missing = () => {
+      throw new Error('manifest unknown');
+    };
+
+    for (const options of [
+      { list, digest: missing, lookUp },
+      { list, digest: () => DIGEST, lookUp: missing },
+      { list, digest: () => '', lookUp },
+      { list, digest: () => '<no value>', lookUp },
+    ]) {
+      assert.throws(
+        () => serverImages('resources', '2026.11.26', options),
+        /powersync-service:1.23.0 is not in its registry/,
+      );
+    }
+
     assert.throws(
-      () => serverImages('resources', 'x', { list: () => [], lookUp: () => ({}) }),
+      () => serverImages('resources', 'x', { list: () => [], digest: () => DIGEST, lookUp }),
       /named no images/,
     );
   });
@@ -532,7 +568,7 @@ echo '{}'
   test("leaves latest.json alone when a server image isn't in its registry", () => {
     signedRelease();
 
-    const { result, paths } = upload({}, { missingImage: 'journeyapps/powersync-service:1.23.0' });
+    const { result, paths } = upload({}, { missingImage: SERVER.images[1].ref });
 
     assert.equal(result.status, 1);
     assert.match(result.stdout, /powersync-service:1.23.0/);

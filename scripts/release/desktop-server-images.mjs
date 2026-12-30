@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Lists the server images one Memory Desktop release runs, with each image's download size per
-// platform, for its update manifest (build-desktop-manifest.mjs).
+// Lists the server images one Memory Desktop release runs, each with its digest and its download
+// size per platform, for its update manifest (build-desktop-manifest.mjs).
 //
 // Memory Desktop pulls these before it installs an update, while the old version keeps running
 // (frontend/apps/desktop/src-tauri/src/updater/images.rs), so the list must be exactly what the
@@ -12,8 +12,11 @@
 // `--scale powersync=0` doesn't stop compose from pulling powersync's image, so that one is listed
 // too.
 //
-// Each image is looked up in its registry (`docker manifest inspect --verbose`). An image that
-// isn't there fails the run: a release whose images are missing must not reach the update feed.
+// Each image is listed as `<name>:<tag>@sha256:<digest>`. The app runs exactly that image, on a first
+// install and after an update (src-tauri/src/image_pins.rs), so a tag that is moved later changes
+// nothing for it. The digest is the multi-platform index's (`docker buildx imagetools inspect`), the
+// same on every computer. The sizes are read from that digest (`docker manifest inspect --verbose`).
+// An image that isn't in its registry fails the run: a release whose images are missing must not go out.
 //
 // Usage: desktop-server-images.mjs <resources dir> <image tag> <output.json>
 import { execFileSync } from 'node:child_process';
@@ -89,6 +92,15 @@ function composeImages(resourcesDir, imageTag) {
   );
 }
 
+/** The digest a tag names now: the index of a multi-platform image, the manifest of any other. */
+function digestOf(reference) {
+  return execFileSync(
+    'docker',
+    ['buildx', 'imagetools', 'inspect', '--format', '{{.Manifest.Digest}}', reference],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  ).trim();
+}
+
 function inspect(reference) {
   const text = execFileSync('docker', ['manifest', 'inspect', '--verbose', reference], {
     encoding: 'utf8',
@@ -99,21 +111,31 @@ function inspect(reference) {
   return platformsFromVerboseManifest(JSON.parse(text));
 }
 
-export function serverImages(resourcesDir, imageTag, { list = composeImages, lookUp = inspect } = {}) {
+export function serverImages(
+  resourcesDir,
+  imageTag,
+  { list = composeImages, digest = digestOf, lookUp = inspect } = {},
+) {
   const references = list(resourcesDir, imageTag);
   if (references.length === 0) {
     throw new Error(`docker compose named no images in ${resourcesDir}`);
   }
 
-  const images = references.map((ref) => {
+  const images = references.map((tagged) => {
+    let ref;
     let platforms;
     try {
+      const found = digest(tagged);
+      if (!/^sha256:[0-9a-f]{64}$/.test(found)) {
+        throw new Error(`the registry gave no digest for it (${JSON.stringify(found)})`);
+      }
+
+      ref = `${tagged}@${found}`;
       platforms = lookUp(ref);
     } catch (error) {
-      throw new Error(
-        `${ref} is not in its registry, so this release can't go on the update feed: ${error.message}`,
-        { cause: error },
-      );
+      throw new Error(`${tagged} is not in its registry, so this release can't go out: ${error.message}`, {
+        cause: error,
+      });
     }
 
     if (Object.keys(platforms).length === 0) {

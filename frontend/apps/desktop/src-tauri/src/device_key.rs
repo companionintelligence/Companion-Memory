@@ -13,8 +13,11 @@
 //!   from Memory (`POST /api/keys/access-token`), and the page sends only that.
 //!
 //! The token is asked for at the fixed gateway address ([`stack_manager::GATEWAY_PORT`] on
-//! loopback), never at an address the page names, and redirects are not followed, so the key is
-//! only ever sent to the Memory this app runs.
+//! loopback), never at an address the page names, and redirects are not followed.
+//!
+//! An address is not enough to know who answers, though: any program on this computer can listen on
+//! that port while Memory is stopped. So before the key or a token goes out, whatever answers must
+//! prove it is the Memory this app started ([`DeviceTokens::is_our_memory`]).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -142,33 +145,74 @@ struct CachedToken {
     expires_at: i64,
 }
 
+/// What the proof is made over, before the challenge. The api has the same line
+/// (DesktopAppService.ts), so a proof is never a signature for anything else.
+const PROOF_PREFIX: &str = "companion-memory desktop gateway proof v1\n";
+/// The most of a proof answer this reads.
+const MAX_PROOF_BYTES: usize = 1024;
+
+/// What the program on the gateway port answered to a challenge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proof {
+    /// It has the key only this app's api container was given.
+    Ours,
+    /// 404: a server image from before proofs, or something that is not Memory at all.
+    Unknown,
+    /// No answer, or a wrong one.
+    Failed,
+}
+
 /// The app's token state: one HTTP client and the token last handed out. Managed by Tauri.
 pub struct DeviceTokens {
     client: reqwest::Client,
     url: String,
+    proof_url: String,
+    /// The key this app's own api container was started with (stack_manager.rs, PROOF_KEY_FILE).
+    proof_key: Option<String>,
+    /// Whether this project's gateway container is what holds the port.
+    gateway_holds_port: fn() -> bool,
+    /// Whether an image without the proof route may be trusted on `gateway_holds_port` alone. Only in a
+    /// local build, which may run a server image older than itself. A release runs its own version's.
+    accepts_older_images: bool,
     /// Held across a request, so calls that arrive together share one answer.
     cache: Mutex<Option<CachedToken>>,
 }
 
 impl DeviceTokens {
     /// Tokens from this app's own Memory, at the fixed gateway port.
-    pub fn for_gateway() -> Self {
-        Self::with_url(format!(
-            "http://127.0.0.1:{}/api/keys/access-token",
-            stack_manager::GATEWAY_PORT
-        ))
+    ///
+    /// `proof_key` is [`stack_manager::gateway_proof_key`]. Without one nothing can prove itself, so
+    /// no token is ever asked for.
+    pub fn for_gateway(proof_key: Option<String>) -> Self {
+        Self::at(
+            &format!("http://127.0.0.1:{}", stack_manager::GATEWAY_PORT),
+            proof_key,
+            stack_manager::gateway_serves_port,
+            crate::updater::released_version().is_none(),
+        )
     }
 
-    fn with_url(url: String) -> Self {
+    fn at(
+        origin: &str,
+        proof_key: Option<String>,
+        gateway_holds_port: fn() -> bool,
+        accepts_older_images: bool,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
+            // Straight to loopback: a proxy from the environment would be sent the key.
+            .no_proxy()
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
         Self {
             client,
-            url,
+            url: format!("{origin}/api/keys/access-token"),
+            proof_url: format!("{origin}/api/llm/desktop-app/proof"),
+            proof_key,
+            gateway_holds_port,
+            accepts_older_images,
             cache: Mutex::new(None),
         }
     }
@@ -203,6 +247,14 @@ impl DeviceTokens {
         let key_hash: [u8; 32] = Sha256::digest(key.as_bytes()).into();
 
         let mut cache = self.cache.lock().await;
+
+        // Asked for a cached token too: the page it goes to came from this same port.
+        if !self.is_our_memory().await {
+            log::warn!(
+                "[device-key] what answers on the gateway port has not shown it is this app's Memory; sent it nothing"
+            );
+            return DeviceAccessToken::without_token(TokenStatus::Unreachable, key_id, owner_stamp);
+        }
 
         if !refresh {
             if let Some(cached) = cache.as_ref() {
@@ -247,6 +299,79 @@ impl DeviceTokens {
             MintOutcome::Unreachable => {
                 DeviceAccessToken::without_token(TokenStatus::Unreachable, key_id, owner_stamp)
             }
+        }
+    }
+
+    /// Whether the Memory this app started is what answers on the gateway port.
+    ///
+    /// It must answer a fresh challenge with the key only this app's api container was given, and this
+    /// project's own gateway container must be the one holding the port. The key alone would let a
+    /// program on the port pass the question on to the real api. The container alone is not enough
+    /// where Docker runs in a VM: there it can start while a program outside holds the port.
+    async fn is_our_memory(&self) -> bool {
+        let proven = match self.proof().await {
+            Proof::Ours => true,
+            Proof::Unknown => self.accepts_older_images,
+            Proof::Failed => false,
+        };
+        if !proven {
+            return false;
+        }
+
+        let gateway_holds_port = self.gateway_holds_port;
+        tauri::async_runtime::spawn_blocking(gateway_holds_port)
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn proof(&self) -> Proof {
+        let Some(key) = &self.proof_key else {
+            return Proof::Failed;
+        };
+        let Ok(challenge) = ring::rand::generate::<[u8; 32]>(&ring::rand::SystemRandom::new())
+        else {
+            return Proof::Failed;
+        };
+        let challenge = crate::update_signature::hex(&challenge.expose());
+
+        let mut response = match self
+            .client
+            .get(format!("{}?challenge={challenge}", self.proof_url))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                log::info!("[device-key] Memory did not answer: {error}");
+                return Proof::Failed;
+            }
+        };
+        match response.status().as_u16() {
+            200 => {}
+            404 => return Proof::Unknown,
+            status => {
+                log::info!("[device-key] the proof request answered {status}");
+                return Proof::Failed;
+            }
+        }
+
+        // Piece by piece: nobody knows yet who is answering, or how much they mean to send.
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(piece)) if body.len() + piece.len() <= MAX_PROOF_BYTES => {
+                    body.extend_from_slice(&piece)
+                }
+                Ok(None) => break,
+                _ => return Proof::Failed,
+            }
+        }
+
+        if proves(key, &challenge, &body) {
+            Proof::Ours
+        } else {
+            Proof::Failed
         }
     }
 
@@ -298,6 +423,29 @@ impl DeviceTokens {
             _ => MintOutcome::Unreachable,
         }
     }
+}
+
+#[derive(Deserialize)]
+struct ProofBody {
+    proof: String,
+}
+
+/// Whether `body` holds the HMAC-SHA256 of `challenge` under `key`.
+fn proves(key: &str, challenge: &str, body: &[u8]) -> bool {
+    let Ok(ProofBody { proof }) = serde_json::from_slice(body) else {
+        return false;
+    };
+    let Some(proof) = crate::update_signature::decode_hex(&proof) else {
+        return false;
+    };
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
+
+    ring::hmac::verify(
+        &key,
+        format!("{PROOF_PREFIX}{challenge}").as_bytes(),
+        &proof,
+    )
+    .is_ok()
 }
 
 /// The API origin the desktop page has: `''`. `initApiBaseUrl` (@ci/common apiBase.ts) returns at once
@@ -364,16 +512,50 @@ mod tests {
         Arc::new(state)
     }
 
-    /// A one-route HTTP server answering every request with `status` and `body`, and the requests it saw.
+    const PROOF_KEY: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
+
+    /// How a test server answers a challenge.
+    #[derive(Clone, Copy)]
+    enum Answers {
+        /// As the api does, with this key.
+        WithKey(&'static str),
+        /// With this body, whatever the challenge.
+        With(&'static str),
+        /// 404: it has no such route.
+        NotFound,
+    }
+
+    /// The api's answer to the challenge in `request`.
+    fn proof_for(request: &str, key: &str) -> String {
+        let challenge = request
+            .split_once("challenge=")
+            .and_then(|(_, rest)| rest.split(' ').next())
+            .expect("a challenge");
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
+        let message = format!("companion-memory desktop gateway proof v1\n{challenge}");
+        let tag = ring::hmac::sign(&key, message.as_bytes());
+        format!(
+            r#"{{"proof":"{}"}}"#,
+            crate::update_signature::hex(tag.as_ref())
+        )
+    }
+
+    /// This app's Memory: proves itself, and answers everything else with `status` and `body`. Returns
+    /// its origin and the requests it saw besides the proofs.
     async fn server(
         status: u16,
         body: &'static str,
     ) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        server_that(Answers::WithKey(PROOF_KEY), status, body).await
+    }
+
+    async fn server_that(
+        answers: Answers,
+        status: u16,
+        body: &'static str,
+    ) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let url = format!(
-            "http://{}/api/keys/access-token",
-            listener.local_addr().expect("addr")
-        );
+        let origin = format!("http://{}", listener.local_addr().expect("addr"));
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
 
@@ -381,9 +563,19 @@ mod tests {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let mut buf = vec![0u8; 8192];
                 let read = socket.read(&mut buf).await.unwrap_or(0);
-                log.lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&buf[..read]).into_owned());
+                let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+                let (status, body) =
+                    if request.starts_with("GET /api/llm/desktop-app/proof?challenge=") {
+                        assert!(!request.contains(KEY), "a challenge carries no key");
+                        match answers {
+                            Answers::WithKey(key) => (200, proof_for(&request, key)),
+                            Answers::With(body) => (200, body.to_string()),
+                            Answers::NotFound => (404, "{}".to_string()),
+                        }
+                    } else {
+                        log.lock().unwrap().push(request);
+                        (status, body.to_string())
+                    };
                 let reason = match status {
                     200 => "OK",
                     302 => "Found",
@@ -402,7 +594,12 @@ mod tests {
             }
         });
 
-        (url, seen)
+        (origin, seen)
+    }
+
+    /// A release's tokens from `origin`, with this app's gateway container on the port.
+    fn tokens_from(origin: &str) -> DeviceTokens {
+        DeviceTokens::at(origin, Some(PROOF_KEY.to_string()), || true, false)
     }
 
     #[test]
@@ -469,7 +666,7 @@ mod tests {
     #[tokio::test]
     async fn is_none_without_a_key_and_asks_nothing() {
         let (url, seen) = server(200, r#"{"token":"t","expiresIn":300}"#).await;
-        let tokens = DeviceTokens::with_url(url);
+        let tokens = tokens_from(&url);
 
         let result = tokens.resolve(auth_with(&[]), false, 1_000).await;
 
@@ -487,7 +684,7 @@ mod tests {
             r#"{"token":"aaa.bbb.ccc","expiresAt":"x","expiresIn":300}"#,
         )
         .await;
-        let tokens = DeviceTokens::with_url(url);
+        let tokens = tokens_from(&url);
         let auth = auth_with(&[(DEVICE_KEY_ENTRY, KEY), (DEVICE_KEY_ID_ENTRY, "key-1")]);
 
         let first = tokens.resolve(Arc::clone(&auth), false, 1_000_000).await;
@@ -526,7 +723,7 @@ mod tests {
     #[tokio::test]
     async fn does_not_hand_out_a_token_cached_for_another_key() {
         let (url, seen) = server(200, r#"{"token":"aaa.bbb.ccc","expiresIn":300}"#).await;
-        let tokens = DeviceTokens::with_url(url);
+        let tokens = tokens_from(&url);
 
         tokens
             .resolve(auth_with(&[(DEVICE_KEY_ENTRY, KEY)]), false, 0)
@@ -541,7 +738,7 @@ mod tests {
     #[tokio::test]
     async fn caps_a_lifetime_memory_overstates() {
         let (url, _) = server(200, r#"{"token":"aaa.bbb.ccc","expiresIn":999999}"#).await;
-        let result = DeviceTokens::with_url(url)
+        let result = tokens_from(&url)
             .resolve(auth_with(&[(DEVICE_KEY_ENTRY, KEY)]), false, 0)
             .await;
 
@@ -575,7 +772,7 @@ mod tests {
             ),
         ] {
             let (url, _) = server(status, body).await;
-            let result = DeviceTokens::with_url(url).resolve(auth(), false, 0).await;
+            let result = tokens_from(&url).resolve(auth(), false, 0).await;
             assert_eq!(result.status, expected, "{status} {body}");
             assert_eq!(result.token, None, "{status} {body}");
             assert_eq!(result.key_id.as_deref(), Some("key-1"));
@@ -585,7 +782,7 @@ mod tests {
     #[tokio::test]
     async fn hands_the_page_no_token_and_never_the_key_for_a_memory_too_old_for_tokens() {
         let (url, _) = server(404, "{}").await;
-        let result = DeviceTokens::with_url(url)
+        let result = tokens_from(&url)
             .resolve(auth_with(&[(DEVICE_KEY_ENTRY, KEY)]), false, 0)
             .await;
 
@@ -597,13 +794,13 @@ mod tests {
     #[tokio::test]
     async fn forgets_the_cached_token_once_memory_refuses_the_key() {
         let (url, seen) = server(200, r#"{"token":"aaa.bbb.ccc","expiresIn":300}"#).await;
-        let tokens = DeviceTokens::with_url(url);
+        let tokens = tokens_from(&url);
         let auth = auth_with(&[(DEVICE_KEY_ENTRY, KEY)]);
         tokens.resolve(Arc::clone(&auth), false, 0).await;
 
         let (refusing, _) = server(401, "{}").await;
         let tokens = DeviceTokens {
-            url: refusing,
+            url: format!("{refusing}/api/keys/access-token"),
             ..tokens
         };
         assert_eq!(
@@ -617,13 +814,10 @@ mod tests {
     #[tokio::test]
     async fn is_unreachable_when_nothing_listens() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let url = format!(
-            "http://{}/api/keys/access-token",
-            listener.local_addr().expect("addr")
-        );
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
         drop(listener);
 
-        let result = DeviceTokens::with_url(url)
+        let result = tokens_from(&url)
             .resolve(auth_with(&[(DEVICE_KEY_ENTRY, KEY)]), false, 0)
             .await;
 
@@ -633,13 +827,112 @@ mod tests {
 
     #[test]
     fn asks_only_this_apps_gateway() {
+        let tokens = DeviceTokens::for_gateway(None);
+        let origin = format!("http://127.0.0.1:{}", stack_manager::GATEWAY_PORT);
+        assert_eq!(tokens.url, format!("{origin}/api/keys/access-token"));
         assert_eq!(
-            DeviceTokens::for_gateway().url,
-            format!(
-                "http://127.0.0.1:{}/api/keys/access-token",
-                stack_manager::GATEWAY_PORT
-            )
+            tokens.proof_url,
+            format!("{origin}/api/llm/desktop-app/proof")
         );
+    }
+
+    /// The value DesktopAppService.test.ts pins too, so the two sides cannot drift apart.
+    #[test]
+    fn reads_the_proof_the_api_makes() {
+        let challenge = "c".repeat(64);
+        let body =
+            br#"{"proof":"46f01adec875a71a2b47a2383e1a853ebde4f5eeaf90a69c42d9d67f734b2bab"}"#;
+        assert!(proves(PROOF_KEY, &challenge, body));
+        assert!(!proves(PROOF_KEY, &"d".repeat(64), body));
+        assert!(!proves(&"0".repeat(64), &challenge, body));
+        for bad in [
+            &b"{}"[..],
+            b"not json",
+            br#"{"proof":""}"#,
+            br#"{"proof":"zz"}"#,
+        ] {
+            assert!(!proves(PROOF_KEY, &challenge, bad));
+        }
+    }
+
+    /// Whatever listens on the port while Memory is stopped gets a challenge and nothing else.
+    #[tokio::test]
+    async fn sends_nothing_to_a_program_that_cannot_prove_it_is_this_apps_memory() {
+        const MINTS: &str = r#"{"token":"aaa.bbb.ccc","expiresIn":300}"#;
+        let auth = || auth_with(&[(DEVICE_KEY_ENTRY, KEY), (DEVICE_KEY_ID_ENTRY, "key-1")]);
+
+        for (what, answers) in [
+            ("another key", Answers::WithKey("0000")),
+            ("a fixed answer", Answers::With(r#"{"proof":"00"}"#)),
+            ("not a proof", Answers::With("<html></html>")),
+            ("no such route", Answers::NotFound),
+        ] {
+            let (origin, seen) = server_that(answers, 200, MINTS).await;
+            let result = tokens_from(&origin).resolve(auth(), false, 0).await;
+
+            assert_eq!(result.status, TokenStatus::Unreachable, "{what}");
+            assert_eq!(result.token, None, "{what}");
+            // Still signed in: the page keeps what it has and asks again later.
+            assert_eq!(result.key_id.as_deref(), Some("key-1"), "{what}");
+            assert!(seen.lock().unwrap().is_empty(), "{what}");
+        }
+
+        // The right answers from a port this app's own gateway does not hold: someone passing them on.
+        let (origin, seen) = server(200, MINTS).await;
+        let relayed = DeviceTokens::at(&origin, Some(PROOF_KEY.to_string()), || false, true);
+        assert_eq!(
+            relayed.resolve(auth(), false, 0).await.status,
+            TokenStatus::Unreachable
+        );
+        // No key to check a proof with.
+        let keyless = DeviceTokens::at(&origin, None, || true, true);
+        assert_eq!(
+            keyless.resolve(auth(), false, 0).await.status,
+            TokenStatus::Unreachable
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn keeps_a_cached_token_from_whatever_took_the_port_over() {
+        let (origin, _) = server(200, r#"{"token":"aaa.bbb.ccc","expiresIn":300}"#).await;
+        let tokens = tokens_from(&origin);
+        let auth = auth_with(&[(DEVICE_KEY_ENTRY, KEY)]);
+        assert_eq!(
+            tokens.resolve(Arc::clone(&auth), false, 0).await.status,
+            TokenStatus::Ok
+        );
+
+        let (other, _) = server_that(Answers::NotFound, 200, "{}").await;
+        let tokens = DeviceTokens {
+            proof_url: format!("{other}/api/llm/desktop-app/proof"),
+            ..tokens
+        };
+        let result = tokens.resolve(auth, false, 1).await;
+        assert_eq!(result.status, TokenStatus::Unreachable);
+        assert_eq!(result.token, None);
+    }
+
+    /// `yarn dev` runs the newest released server image, which may be older than this checkout.
+    #[tokio::test]
+    async fn a_local_build_takes_an_older_image_on_its_container_alone() {
+        let (origin, seen) = server_that(
+            Answers::NotFound,
+            200,
+            r#"{"token":"aaa.bbb.ccc","expiresIn":300}"#,
+        )
+        .await;
+        let auth = auth_with(&[(DEVICE_KEY_ENTRY, KEY)]);
+
+        for (ours, expected) in [
+            ((|| false) as fn() -> bool, TokenStatus::Unreachable),
+            (|| true, TokenStatus::Ok),
+        ] {
+            let tokens = DeviceTokens::at(&origin, Some(PROOF_KEY.to_string()), ours, true);
+            let result = tokens.resolve(Arc::clone(&auth), false, 0).await;
+            assert_eq!(result.status, expected);
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]

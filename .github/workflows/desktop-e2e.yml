@@ -47,7 +47,7 @@ name: Desktop E2E
 #
 # The copies HAVE ALREADY DRIFTED. Known divergences, all believed deliberate
 # today. Only 1 and 2 are written down on the Rust side as well (in
-# EXPECTED_ENV_KEYS' doc comment); 3 to 5 are recorded nowhere but here:
+# EXPECTED_ENV_KEYS' doc comment); 3 to 6 are recorded nowhere but here:
 #   1. This file ADDS `CI_REPO_DIR`, which write_env_file never writes —
 #      docker-compose.production.yml defaults the api's read-only archive
 #      mount to `~/Downloads`, which exists on a desktop and not on a runner.
@@ -62,7 +62,10 @@ name: Desktop E2E
 #   4. GATEWAY_URL hard-codes port 8642 where stack_manager.rs has
 #      `GATEWAY_PORT`, and COMPOSE_PROJECT_NAME hard-codes what `PROJECT_NAME`
 #      defines.
-#   5. Nothing here exercises `apply_llm_env_override()`'s appended
+#   5. A released app also passes docker-compose.image-pins.json, with the
+#      digests its signed manifest lists (image_pins.rs). There is no manifest
+#      here, so this runs the image tag as it is, like a local build.
+#   6. Nothing here exercises `apply_llm_env_override()`'s appended
 #      LLM_API_BASE/LLM_API_KEY (the Apple-on-device-chat branch), so that
 #      shape of `.env` is untested by this suite.
 # THESE MUST BE RECONCILED, not left to rot: every divergence is a way for
@@ -261,6 +264,7 @@ jobs:
           CI_LOCAL_ONLY=true
           OIDC_ISSUER_URL=https://hub.ci.computer
           APP_BASE_URL=$GATEWAY_URL
+          DESKTOP_APP_PROOF_KEY=$(openssl rand -hex 32)
           EOF
 
       # Byte-for-byte the invocation stack_manager.rs::compose_command +
