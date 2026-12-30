@@ -32,6 +32,7 @@ import { IngestLifecycleController } from '../../../domains/ingest/controllers/I
 import { MaintenanceController } from '../../../domains/maintenance/controllers/MaintenanceController';
 import { McpController } from '../../../domains/mcp/controllers/McpController';
 import { DESTRUCTIVE_MUTATION_PREFIXES } from '../../../domains/mcp/services/GraphQLToolAdapter';
+import { SpaceController } from '../../../domains/memory/spaces/SpaceController';
 import { PersonaIntelligenceController } from '../../../domains/persona/controllers/PersonaIntelligenceController';
 import { PrivacyController } from '../../../domains/privacy/controllers/PrivacyController';
 import { PendingActionsController } from '../../../domains/tools/controllers/PendingActionsController';
@@ -73,6 +74,8 @@ const SCOPED_CONTROLLERS = [
   DeviceController,
   IngestLifecycleController,
   PendingActionsController,
+  // Publishing a reviewed Place is the one route here a capture key may reach.
+  SpaceController,
   // Added by #2558; every route already declared a capability, only this
   // hand-maintained mirror had not caught up.
   AgentJobsController,

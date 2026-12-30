@@ -67,6 +67,7 @@ const ConnectionPage = lazy(() => import('@/pages/ConnectionPage'));
 const ContentPage = lazy(() => import('@/pages/ContentPage'));
 const EventPage = lazy(() => import('@/pages/EventPage'));
 const FeedPage = lazy(() => import('@/pages/FeedPage'));
+const SpacesPage = lazy(() => import('@/pages/SpacesPage'));
 const AsksPage = lazy(() => import('@/pages/AsksPage'));
 const ForecastPage = lazy(() => import('@/pages/ForecastPage'));
 const ItemPage = lazy(() => import('@/pages/ItemPage'));
@@ -741,6 +742,14 @@ function AppRoutes() {
             />
           )}
 
+          <Route
+            path="/spaces"
+            element={
+              <ProtectedRoute>
+                <SpacesPage />
+              </ProtectedRoute>
+            }
+          />
           {/* Asks — interpersonal questions between Companions. Gated on `ask`,
               the same flag the backend resolvers check: with it off every ask
               mutation returns `success: false`, so a registered route would be

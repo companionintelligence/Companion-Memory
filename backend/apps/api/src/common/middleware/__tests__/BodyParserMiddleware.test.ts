@@ -97,6 +97,16 @@ describe('BodyParserMiddleware limits', () => {
     }
   });
 
+  it('allows larger Place snapshots only at publication', () => {
+    for (const path of ['/spaces/publish', '/spaces/publish/', '/spaces/publish?test=1']) {
+      expect(runMiddleware(path)).toMatchObject({ jsonLimit: '4mb', urlencodedLimit: '4mb' });
+    }
+
+    for (const path of ['/spaces/publish/extra', '/spaces/id/ask', '/spaces/id/share', '/spaces/mcp']) {
+      expect(runMiddleware(path)).toMatchObject({ jsonLimit: '100kb', urlencodedLimit: '100kb' });
+    }
+  });
+
   it('keeps the 10mb limit on /graphql', () => {
     expect(runMiddleware('/graphql')).toEqual({
       jsonLimit: '10mb',

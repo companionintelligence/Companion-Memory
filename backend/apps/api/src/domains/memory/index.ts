@@ -114,6 +114,7 @@ import { ReceiptService } from './services/ReceiptService';
 import { SourceSystemService } from './services/SourceSystemService';
 import { SpatialVisitService } from './services/SpatialVisitService';
 import { UserContextService } from './services/UserContextService';
+import { SpaceController } from './spaces/SpaceController';
 
 /**
  * @internal
@@ -206,7 +207,7 @@ import { UserContextService } from './services/UserContextService';
     ObjectMergeService,
     ObjectDuplicateService,
   ],
-  controllers: [GraphController, SpatialVisitController, RoomVisitsController],
+  controllers: [GraphController, SpaceController, SpatialVisitController, RoomVisitsController],
   exports: [
     CommunicationService,
     ContentService,

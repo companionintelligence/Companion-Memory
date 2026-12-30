@@ -233,10 +233,10 @@ export class BodyParserMiddleware implements NestMiddleware {
       path.toLowerCase(),
     );
 
-    // Use the route's own limit, then the GraphQL / v1 bulk-ingest limits,
-    // else default to 100kb.
-    const bodyLimit =
-      limit || (isGraphql ? GRAPHQL_BODY_LIMIT : isBulkIngest ? BULK_INGEST_BODY_LIMIT : '100kb');
+    // Keep the snapshot limit in sync with the gateway. Questions and grants stay small.
+    const isPublication = requestPaths.some((path) => /^\/spaces\/publish\/?$/.test(path));
+    const defaultLimit = isGraphql ? GRAPHQL_BODY_LIMIT : isBulkIngest ? BULK_INGEST_BODY_LIMIT : '100kb';
+    const bodyLimit = limit || (isPublication ? '4mb' : defaultLimit);
 
     // Retain the exact bytes for the signed peer surface only. `verify` runs
     // before parsing and receives the raw buffer, which is the only hook that

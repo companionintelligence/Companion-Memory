@@ -615,6 +615,10 @@ jobs:
             exit 1
           fi
 
+      - name: Check Scanned Places access, migration and MCP
+        timeout-minutes: 3
+        run: bash scripts/scanned-places/check.sh
+
   # Memory Desktop's update manifest is signed with SLH-DSA as well as Ed25519. The signer's tests
   # that make an SLH-DSA signature are in a file of their own, plain JavaScript run without Yarn on
   # Node 26, the version desktop-release.yml's update-manifest job signs with. They were split out

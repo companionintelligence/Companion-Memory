@@ -16,6 +16,7 @@ import { UserModule } from '@ci/domains/user';
 
 import { PeerAskController } from './controllers/PeerAskController';
 import { PeerExchangeController } from './controllers/PeerExchangeController';
+import { PeerSpacesController } from './controllers/PeerSpacesController';
 import { PeerAnswerCollectionCron } from './cron/PeerAnswerCollectionCron';
 import { PeerAskCorrelationEntity } from './entities/PeerAskCorrelationEntity';
 import { PeerIdentityKeyEntity } from './entities/PeerIdentityKeyEntity';
@@ -55,7 +56,7 @@ import { PeerSignatureService } from './services/PeerSignatureService';
     // `OutboundAskService` reads the sender's name for `askerHandle`.
     UserModule,
   ],
-  controllers: [PeerAskController, PeerExchangeController],
+  controllers: [PeerAskController, PeerExchangeController, PeerSpacesController],
   providers: [
     PeerLinkService,
     PeerDirectoryService,

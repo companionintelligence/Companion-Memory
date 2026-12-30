@@ -2,7 +2,9 @@ import {
   BadRequestException,
   Controller,
   Get,
+  Header,
   Headers,
+  Optional,
   Inject,
   Param,
   Post,
@@ -10,6 +12,9 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { z } from 'zod/v3';
 
 import { FeatureService } from '@ci/common/feature';
 import { PORTAL_TOKEN_VERIFIER, type PortalTokenVerifier } from '@ci/common/guards/PortalTokenVerifier';
@@ -17,6 +22,7 @@ import { LoggerService } from '@ci/common/logging';
 import { type RawBodyRequest, transportHasBody } from '@ci/common/middleware/BodyParserMiddleware';
 import config from '@ci/configuration';
 import type { AskChannelProvenance } from '@ci/domains/asks';
+import { SpaceStore, SpaceError } from '@ci/domains/memory/spaces/SpaceStore';
 
 import { SignatureFormatError, parseKeySetSignature } from '../httpSignature';
 import { isKeySetId } from '../keySet';
@@ -66,8 +72,38 @@ export class PeerAskController {
     private readonly rateLimitService: PeerRateLimitService,
     private readonly featureService: FeatureService,
     private readonly logger: LoggerService,
+    @Optional() @InjectDataSource() private readonly spaceDatabase?: DataSource,
   ) {
     this.logger.setContext(PeerAskController.name);
+  }
+
+  @Post('scanned-places')
+  @Header('Cache-Control', 'private, no-store')
+  async scannedPlaces(
+    @Headers('authorization') authorization: string | undefined,
+    @Req() request: RawBodyRequest,
+  ) {
+    const identity = await this.authenticate(authorization, request);
+    const channel = await this.assertSignature(request, identity);
+    // Only the per-person key set exchanged by Memory invites. In
+    // particular a Portal bearer alone or an appliance-wide key is insufficient.
+    if (!channel || identity.issuer !== KEY_SET_ISSUER || !this.spaceDatabase) {
+      throw new UnauthorizedException(SIGNATURE_REFUSED);
+    }
+
+    await this.rateLimitService.consume(identity);
+    try {
+      return await new SpaceStore(this.spaceDatabase).peerQuery(
+        identity.subject,
+        parseRawJson(request.rawBody),
+      );
+    } catch (error) {
+      if (error instanceof SpaceError || error instanceof z.ZodError) {
+        throw new BadRequestException('Place unavailable');
+      }
+
+      throw error;
+    }
   }
 
   @Post('ask')
