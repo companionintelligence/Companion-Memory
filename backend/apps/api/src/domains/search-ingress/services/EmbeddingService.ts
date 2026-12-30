@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, Repository } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
-import { type ServiceContext, type UserServiceContext } from '@ci/common/context';
+import { SYSTEM_USER, type ServiceContext, type UserServiceContext } from '@ci/common/context';
 import { searchDocumentHash } from '@ci/common/embeddings';
 
 import { type Embedding, EmbeddingEntity } from '../entities/EmbeddingEntity';
@@ -119,10 +119,15 @@ export class EmbeddingService {
     return new Set(rows.map((row) => row.entity_id));
   }
 
+  /**
+   * Delete one entity's embedding. A user context deletes only that user's row;
+   * `SYSTEM_USER` deletes whoever's it is.
+   */
   async remove(context: ServiceContext, data: RemoveEmbeddingDto): Promise<boolean> {
     const result = await this.embeddingRepo.delete({
       entityType: data.entityType,
       entityId: data.entityId,
+      ...(context.userId !== SYSTEM_USER && { userId: context.userId }),
     });
 
     return result.affected ? result.affected > 0 : false;

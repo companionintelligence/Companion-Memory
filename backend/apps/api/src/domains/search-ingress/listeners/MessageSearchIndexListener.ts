@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 
-import { SYSTEM_USER } from '@ci/common/context';
 import { EmbeddingGenerationService, embedSkipReason, shouldEmbedType } from '@ci/common/embeddings';
 import { LoggerService } from '@ci/common/logging';
 import {
@@ -91,9 +90,10 @@ export class MessageSearchIndexListener {
 
     // The 'message' channel writes a dense embedding only — no tsvector/vector
     // row — so reap the embedding alone; there is nothing for vectorService to
-    // remove (this listener does not even inject it).
+    // remove (this listener does not even inject it). Only the owner the event
+    // names has their row removed.
     await this.embeddingService.remove(
-      { userId: SYSTEM_USER },
+      { userId: payload.userId },
       {
         entityType: 'message',
         entityId: payload.memoryId,
