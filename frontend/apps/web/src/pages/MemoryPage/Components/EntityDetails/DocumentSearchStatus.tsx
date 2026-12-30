@@ -66,7 +66,7 @@ function failureNote(reason: string | null | undefined): string {
     case 'size_limit':
       return 'The document exceeds a conversion limit. Try a smaller copy.';
     case 'unsupported_type':
-      return 'Memory cannot read this format. For older Word documents, save a copy as DOCX and import the copy.';
+      return 'Memory cannot read this format. For older Word or PowerPoint files, save a copy as DOCX or PPTX and import the copy.';
     case 'conversion_failed':
       return 'Memory could not convert this document. Check that the original opens, then try importing a copy as DOCX or plain text.';
     case 'no_original':

@@ -155,6 +155,7 @@ SUPPORTED_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",  # docx
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",  # xlsx
     "application/vnd.ms-excel",  # xls
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",  # pptx
     "text/csv",
     "text/plain",
     "text/markdown",
@@ -373,6 +374,7 @@ def _extension_for_mime(mime_type: str) -> str:
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
         "application/vnd.ms-excel": ".xls",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
         "application/msword": ".doc",
         "text/csv": ".csv",
         "text/plain": ".txt",

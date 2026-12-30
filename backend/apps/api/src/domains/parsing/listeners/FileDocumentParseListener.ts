@@ -20,7 +20,7 @@ import {
 } from '../services/DocumentChunkService';
 import { MAX_PARSE_BYTES, UnparseableDocumentError } from '../services/DocumentExtractor';
 import { DocumentParserService } from '../services/DocumentParserService';
-import { ParseStatus } from '../types';
+import { DOCUMENT_PARSING_QUEUE, ParseStatus } from '../types';
 
 /**
  * The document-parsing queue's retries: long enough to outlast a parser restart.
@@ -64,7 +64,7 @@ export class FileDocumentParseListener {
     this.logger.setContext(FileDocumentParseListener.name);
   }
 
-  @OnEvent(FileUploadedEvent, { queue: 'document-parsing', queueOptions: DOCUMENT_PARSING_RETRY })
+  @OnEvent(FileUploadedEvent, { queue: DOCUMENT_PARSING_QUEUE, queueOptions: DOCUMENT_PARSING_RETRY })
   async parseDocument(payload: FileUploadedPayload) {
     if (!payload.userId || !payload.fileId) {
       return;

@@ -49,6 +49,8 @@ dependencies = [
 
     # Document parsing
     "markitdown[all]",
+    # Imported by name for PowerPoint decks (pptx_converter.py).
+    "python-pptx",
 ]
 
 # The test runner and linters come from the root workspace dev group, so

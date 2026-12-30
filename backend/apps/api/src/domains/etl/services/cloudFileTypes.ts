@@ -15,7 +15,8 @@ export function isZipArchive(mimeType: string | null | undefined, fileName: stri
 /**
  * Document formats whose real content the import pipeline can read once it has
  * the bytes. (Drive's native Docs/Sheets/Slides are not here: they have no
- * bytes to download, only an export, and Drive's transform handles them.)
+ * bytes to download, only an export, and Drive's transform handles them. Nor
+ * is pre-2007 PowerPoint, `application/vnd.ms-powerpoint`: nothing reads it.)
  */
 const DOWNLOADABLE_DOCUMENT_TYPES: ReadonlySet<string> = new Set([
   'application/pdf',
@@ -23,7 +24,6 @@ const DOWNLOADABLE_DOCUMENT_TYPES: ReadonlySet<string> = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.ms-excel',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   'text/plain',
   'text/html',

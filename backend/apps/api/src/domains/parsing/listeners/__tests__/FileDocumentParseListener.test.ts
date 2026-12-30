@@ -5,6 +5,9 @@ import { type Acknowledgement, EventListenerRegistry } from '@ci/domains/events'
 import type { FileUploadedPayload } from '@ci/domains/files/events';
 
 import { MAX_PARSE_BYTES, UnparseableDocumentError } from '../../services/DocumentExtractor';
+import { DocumentParserRegistry } from '../../services/DocumentParserRegistry';
+import { DocumentParserService } from '../../services/DocumentParserService';
+import { MarkItDownExtractor } from '../../services/MarkItDownExtractor';
 import { type ParsedDocument, ParseStatus } from '../../types';
 import { DOCUMENT_PARSING_RETRY, FileDocumentParseListener } from '../FileDocumentParseListener';
 
@@ -16,7 +19,10 @@ function makeAck(): Acknowledgement {
   return { jobId: 'test-job', done: jest.fn(), fail: jest.fn(), defer: jest.fn() };
 }
 
-function makeListener(fileOverrides: Record<string, unknown> = {}) {
+function makeListener(
+  fileOverrides: Record<string, unknown> = {},
+  realParserService?: DocumentParserService,
+) {
   const queryCalls: unknown[][] = [];
   const chunkRepository = {
     manager: {
@@ -94,7 +100,7 @@ function makeListener(fileOverrides: Record<string, unknown> = {}) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     fileService as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    parserService as any,
+    realParserService ?? (parserService as any),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     chunkerService as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -545,6 +551,61 @@ describe('FileDocumentParseListener', () => {
     const factors = /^MAX_UPLOAD_BYTES = ([\d* ]+)$/m.exec(worker)?.[1].split('*').map(Number);
 
     expect(factors?.reduce((product, factor) => product * factor, 1)).toBe(MAX_PARSE_BYTES);
+  });
+});
+
+// The listener with the real parser chain behind it, so a type no extractor takes shows up as `skipped`.
+describe('PowerPoint files', () => {
+  const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  const realFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  function parserChain(): DocumentParserService {
+    const logger = makeLogger() as never;
+
+    return new DocumentParserService(
+      new DocumentParserRegistry([new MarkItDownExtractor(logger)], logger),
+      logger,
+    );
+  }
+
+  it.each([
+    // What a browser sends with an upload, and what a cloud import derives from the file name.
+    [PPTX, 'deck.pptx'],
+    // A client or source that does not know the type.
+    ['application/octet-stream', 'Q3 REVIEW.PPTX'],
+  ])('sends a %s file named %s to the parser', async (contentType, filename) => {
+    const fetchMock = jest.fn(
+      async (_url: unknown, _init?: RequestInit) =>
+        new Response(
+          JSON.stringify({ parser: { name: 'markitdown', version: '1' }, sections: [], warnings: [] }),
+        ),
+    );
+    global.fetch = fetchMock;
+    const { call, queryCalls, chunkService } = makeListener({ contentType, filename }, parserChain());
+
+    await call({ userId: 'user-1', fileId: 'file-1', thingCapture: false }, makeAck());
+
+    expect(queryCalls[0][0]).toBe(ParseStatus.PROCESSING);
+    const form = fetchMock.mock.calls[0][1]?.body as FormData;
+    expect(form.get('mime_type')).toBe(PPTX);
+    expect(chunkService.replaceForFile).toHaveBeenCalled();
+  });
+
+  it('skips a pre-2007 .ppt, which nothing here can read', async () => {
+    global.fetch = jest.fn();
+    const { call, queryCalls } = makeListener(
+      { contentType: 'application/vnd.ms-powerpoint', filename: 'old.ppt' },
+      parserChain(),
+    );
+
+    await call({ userId: 'user-1', fileId: 'file-1', thingCapture: false }, makeAck());
+
+    expect(queryCalls[0][0]).toBe(ParseStatus.SKIPPED);
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });
 
