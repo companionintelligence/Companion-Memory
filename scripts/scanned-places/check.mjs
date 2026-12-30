@@ -309,7 +309,11 @@ async function exerciseScan(store, owner, user) {
     console.log('Verified', env.name, list.matched);
   };
   try {
-    const envs = JSON.parse(await readFile(S + '/public/simulation/environments.json', 'utf8'));
+    const catalog = JSON.parse(await readFile(S + '/public/simulation/environments.json', 'utf8'));
+    const envs = process.env.SCAN_RECOGNITION_SCENES
+      ? JSON.parse(await readFile(process.env.SCAN_RECOGNITION_SCENES, 'utf8'))
+      : catalog;
+    assert.deepEqual(envs.map((e) => e.name), catalog.map((e) => e.name));
     await withServer(
       async (check) => {
         for (const env of envs) {
