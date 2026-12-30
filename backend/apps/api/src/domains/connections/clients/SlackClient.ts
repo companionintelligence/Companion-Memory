@@ -70,7 +70,8 @@ export class SlackClient extends BaseOAuth2Client {
     default: ['users:read'],
   };
 
-  protected readonly scopes: string[] = [];
+  /** What the setup steps list for the person's own Slack app: every scope a sync can ask for. */
+  protected readonly scopes: string[] = [...new Set(Object.values(this.endpointScopeMap).flat())];
 
   protected readonly extraAuthParams = {};
 

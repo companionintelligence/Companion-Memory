@@ -1,4 +1,15 @@
-import { getSlackScopesFromActiveEndpoints } from '@ci/domains/connections/clients/SlackClient';
+import type { LoggerService } from '@ci/common/logging';
+import { getSlackScopesFromActiveEndpoints, SlackClient } from '@ci/domains/connections/clients/SlackClient';
+
+describe('SlackClient setup steps', () => {
+  // The person creates the Slack app, so it has to carry whatever a connect goes on to ask for.
+  it('lists every scope a connect can ask for', () => {
+    const client = new SlackClient({ setContext: () => undefined } as unknown as LoggerService);
+    const asked = client.getScopesFromActiveEndpoints(['Messages', 'Channels']).split(',');
+
+    expect([...client.getScopes()].sort()).toEqual(asked.sort());
+  });
+});
 
 describe('getSlackScopesFromActiveEndpoints', () => {
   const endpointScopeMap = {

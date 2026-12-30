@@ -239,6 +239,20 @@ describe('ServiceIntegrationsSection provider cards', () => {
     );
   });
 
+  it('tells someone setting up Slack to add its permissions as user token scopes', () => {
+    h.providers = [
+      { ...provider('019e3c66-b5d2-7f03-c9e5-1a4f6b9d0c08', 'Slack', 'oauth2'), scopes: ['im:history'] },
+    ];
+    renderCards();
+
+    fireEvent.click(screen.getByRole('button', { name: /Slack/ }));
+
+    const steps = screen.getByRole('dialog');
+    expect(steps).toHaveTextContent('Under OAuth & Permissions, add these as User Token Scopes.');
+    expect(steps).toHaveTextContent('im:history');
+    expect(steps).not.toHaveTextContent('Enable these permissions if prompted.');
+  });
+
   it('sends an api_key provider to its own page, not to OAuth app setup', () => {
     h.providers = [provider(SIGNAL_ID, 'Signal', 'api_key')];
     renderCards();

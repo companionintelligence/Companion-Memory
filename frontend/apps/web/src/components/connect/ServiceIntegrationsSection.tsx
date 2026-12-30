@@ -100,6 +100,8 @@ export interface ServiceProviderConfig {
   /** Offered data types, independent of which ones an account has selected. */
   tracks: TrackedObject[];
   disabled?: boolean;
+  /** Says where the listed permissions go in the person's own app, when that is not obvious. */
+  permissionsStep?: string;
 }
 
 /** Connection GraphQL historically returned raw UUIDs; accept encoded or raw provider ids. */
@@ -192,6 +194,8 @@ export const SERVICE_PROVIDERS: ServiceProviderConfig[] = [
       { icon: MessageSquare, label: 'Messages' },
       { icon: Hash, label: 'Channels' },
     ],
+    // Slack keeps bot and user permissions apart, and the sign-in asks for the user ones.
+    permissionsStep: 'Under OAuth & Permissions, add these as User Token Scopes.',
   },
   {
     rawId: '019e2b55-a4c1-7f02-b8d4-0c3e5a8f6b07',
@@ -449,6 +453,7 @@ interface SetupProviderState {
   name: string;
   appSetupUrl: string | null;
   scopes: string[] | null;
+  permissionsStep?: string;
 }
 
 interface ServiceIntegrationsSectionProps {
@@ -512,6 +517,7 @@ export function ServiceIntegrationsSection({
           name: provider.name ?? config.name,
           appSetupUrl: provider.appSetupUrl,
           scopes: provider.scopes,
+          permissionsStep: config.permissionsStep,
         });
       } else if (onProviderSelect) {
         onProviderSelect(config.rawId);
@@ -598,7 +604,7 @@ export function ServiceIntegrationsSection({
             </li>
             {setupProvider?.scopes && setupProvider.scopes.length > 0 && (
               <li>
-                Enable these permissions if prompted.
+                {setupProvider.permissionsStep ?? 'Enable these permissions if prompted.'}
                 <ul className="mt-1 space-y-1">
                   {setupProvider.scopes.map((scope) => (
                     <li key={scope}>
