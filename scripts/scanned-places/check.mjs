@@ -3,7 +3,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { serveSpaceMcp } from './SpaceMcp.ts';
 import { scratch, restoreCheck } from './scratch.mjs';
-import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 const M = process.env.MEMORY_CHECKOUT;
@@ -257,7 +258,7 @@ async function exerciseScan(store, owner, user) {
     }
   });
   await new Promise((r) => bridge.listen(0, '127.0.0.1', r));
-  const verify = async ({ id, revision }, actual, env) => {
+  const verify = async ({ id, revision }, actual, env, thingIds) => {
     assert.equal(revision, 1);
     const link = await store.share(owner, id, {
       label: 'Compass',
@@ -283,6 +284,17 @@ async function exerciseScan(store, owner, user) {
       return { ...feature, properties };
     });
     assert.deepEqual(exported, actual.features);
+    // Replay only simulated points. Never write the share token or a working focus reference.
+    if (process.env.SCAN_COMPASS_FEEDS) {
+      assert.equal(points.simulated, true);
+      assert.match(env.name, /^[a-z0-9_-]+$/i);
+      assert.deepEqual(Object.values(thingIds).sort(), exported.map((f) => f.id).sort());
+      await writeFile(
+        join(process.env.SCAN_COMPASS_FEEDS, env.name + '.json'),
+        JSON.stringify({ thingIds, projection: { ...points, features: exported } }),
+        { mode: 0o600, flag: 'wx' },
+      );
+    }
     assert.deepEqual(
       list.rows.map((x) => x.id),
       actual.features.map((x) => x.id),
