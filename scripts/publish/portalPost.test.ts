@@ -71,13 +71,16 @@ test('portal-post asks a remote Portal for the hybrid key exchange only', () => 
   assert.match(source, /local \? \{\} : \{ ecdhCurve: 'X25519MLKEM768', minVersion: 'TLSv1\.3' \}/);
 });
 
-test('publish.sh sends the admin key only through portal-post, on a Node that can', () => {
+test('publish.sh sends the admin key only through portal-post', () => {
   const script = fs.readFileSync(path.join(__dirname, 'publish.sh'), 'utf8');
   assert.doesNotMatch(script, /x-admin-key/i);
+});
 
-  const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/publish.yml'), 'utf8');
-  const job = workflow.slice(workflow.indexOf('\n  merge-and-register:'));
-  const setup = job.indexOf("node-version-file: '.nvmrc'");
-  assert.ok(setup > 0 && setup < job.indexOf('run: scripts/publish/publish.sh'));
-  assert.ok(Number.parseInt(fs.readFileSync(path.join(ROOT, '.nvmrc'), 'utf8'), 10) >= 24);
+// CI-Marketplace signs every listing it deploys, and a Hub refuses files that are not in its list.
+test('no workflow writes to a store itself', () => {
+  const dir = path.join(ROOT, '.github/workflows');
+  const holders = fs
+    .readdirSync(dir)
+    .filter((name) => /STORE_ADMIN_API_KEY|PORTAL_API/.test(fs.readFileSync(path.join(dir, name), 'utf8')));
+  assert.deepEqual(holders, []);
 });

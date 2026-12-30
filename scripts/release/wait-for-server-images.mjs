@@ -19,7 +19,7 @@ import { pathToFileURL } from 'node:url';
 // release.yml's name for its publish job, and publish.yml's name for its last job. GitHub lists a
 // called workflow's jobs as "<caller> / <job>".
 export const CALLER = 'Server images';
-export const LAST_JOB = `${CALLER} / Merge manifests & publish to CI-Portal`;
+export const LAST_JOB = `${CALLER} / Merge manifests`;
 
 // Two requests a minute from each of three waiting jobs, against 1,000 an hour for the repository.
 const INTERVAL_MS = 60_000;

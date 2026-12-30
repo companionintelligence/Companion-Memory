@@ -49,8 +49,6 @@ on:
         required: false
     # The secrets this workflow reads, so a caller hands over exactly these.
     secrets:
-      DEV_STORE_ADMIN_API_KEY:
-        required: false
       GHPR_READ_TOKEN:
         required: false
 
@@ -491,8 +489,7 @@ jobs:
       - name: Push ${{ matrix.arch }} images
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Images only on this leg: the Portal ingest → publish registration
-          # happens once, in the merge job, after the manifest lists exist.
+          # Images only. The store's listing comes from CI-Marketplace, which signs it.
           SKIP_PORTAL: 'true'
           TAG_SUFFIX: '-${{ matrix.arch }}'
           DIGEST_FILE: ${{ runner.temp }}/digests/${{ matrix.arch }}.txt
@@ -514,9 +511,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # ── Manifest merge + Portal registration ───────────────────────────
-  merge-and-register:
-    name: Merge manifests & publish to CI-Portal
+  # ── Manifest merge ─────────────────────────────────────────────────
+  #
+  # A release writes to no store. Every listing goes through CI-Marketplace, whose deploys sign
+  # what they upload: a Hub refuses an app whose files are not in that signed list (CI-Hub,
+  # docs/adr/006-signed-catalog-and-install.md).
+  merge-manifests:
+    name: Merge manifests
     runs-on: ubuntu-latest
     needs: push
     # Deliberately NOT given a shared concurrency group to serialize releases.
@@ -532,14 +533,12 @@ jobs:
 
     env:
       REGISTRY: ${{ vars.REGISTRY || 'ghcr.io/companionintelligence' }}
-      PORTAL_API: ${{ vars.DEV_PORTAL_API }}
-      STORE_ADMIN_API_KEY: ${{ secrets.DEV_STORE_ADMIN_API_KEY }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
       # Same guard as `build` (and the gate job): kept here so this job can
-      # never register a `refs/heads/…` "version" with CI-Portal if it is ever
-      # re-run on its own, or reached by a future edit to `needs`.
+      # never tag a `refs/heads/…` "version" if it is ever re-run on its own,
+      # or reached by a future edit to `needs`.
       - name: Refuse to publish a non-release ref
         run: |
           tag="${GITHUB_REF#refs/tags/}"
@@ -594,7 +593,7 @@ jobs:
           #
           # Non-fatal on purpose: this fetch only refines the :latest decision,
           # and the step shell is `bash -e`, so an unguarded failure would fail
-          # the job and take the manifest merge and Portal registration with
+          # the job and take the manifest merge with
           # it. A stale tag list at worst leaves :latest for the next release.
           git fetch --tags --force --quiet origin \
             || echo "::warning::tag re-read failed — falling back to the checkout's tag list"
@@ -623,15 +622,3 @@ jobs:
         env:
           DIGESTS_DIR: ${{ runner.temp }}/digests
         run: scripts/publish/merge-manifests.sh
-
-      # publish.sh sends Portal's admin key with portal-post.mjs, which insists on a quantum-safe
-      # key exchange. The runner's own Node may not have one.
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: '.nvmrc'
-
-      - name: Register with CI-Portal (ingest → publish)
-        env:
-          SKIP_IMAGE_PUSH: 'true'
-        run: scripts/publish/publish.sh
