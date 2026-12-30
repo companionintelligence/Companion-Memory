@@ -1,10 +1,16 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { gql } from '@/graphql';
+import {
+  GET_CONTENT_DOCUMENT,
+  GET_FILE_TEXT_COVERAGE,
+} from '@/pages/MemoryPage/Components/EntityDetails/DocumentSearchStatus';
 import { renderWithProviders } from '@/test/renderWithProviders';
 
 import { ContentSheet } from './ContentSheet';
+
+vi.mock('@/hooks/useSessionAuth', () => ({ useSessionAuth: () => ({ ready: true }) }));
 
 vi.mock('@/components/ChatWithAgent', () => ({
   ChatWithAgentMenu: () => null,
@@ -92,6 +98,78 @@ describe('ContentSheet', () => {
 
     expect(external).toHaveAttribute('href', 'https://example.test/pier');
     expect(external).toHaveAttribute('target', '_blank');
+  });
+
+  it('uses the file linked to the open PDF, never the storage key or the content ID', async () => {
+    const externalId = '01a04136-0ced-7697-99d9-000000000001';
+    const fileId = btoa(`file:${externalId}`);
+    const mediaUrl = '/companion/01a04136-0ced-7697-99d9-000000000002?signature=sig';
+    const next = btoa('content:01a04136-0ced-7697-99d9-000000000003');
+    const sheet = (id: string) => <ContentSheet contentId={id} onClose={vi.fn()} onChanged={vi.fn()} />;
+    const pdf = {
+      ...contentMock.result.data.content,
+      title: 'Letter.pdf',
+      mimetype: 'application/pdf',
+      mediaUrl,
+    };
+    const { rerender } = renderWithProviders(sheet(CONTENT_GLOBAL_ID), {
+      mocks: [
+        { request: contentMock.request, result: { data: { content: pdf } } },
+        {
+          request: { query: GET_CONTENT_SHEET, variables: { id: next } },
+          result: { data: { content: { ...pdf, id: next, title: 'Next document' } } },
+        },
+        {
+          request: { query: GET_CONTENT_DOCUMENT, variables: { id: next } },
+          result: { data: { content: null } },
+        },
+        {
+          request: { query: GET_CONTENT_DOCUMENT, variables: { id: CONTENT_GLOBAL_ID } },
+          result: {
+            data: {
+              content: {
+                __typename: 'ContentType',
+                id: CONTENT_GLOBAL_ID,
+                externalId,
+                mediaUrl,
+                mimetype: 'application/pdf',
+              },
+            },
+          },
+        },
+        {
+          request: { query: GET_FILE_TEXT_COVERAGE, variables: { id: fileId } },
+          result: {
+            data: {
+              file: {
+                __typename: 'FileType',
+                id: fileId,
+                textCoverage: {
+                  __typename: 'FileTextCoverageType',
+                  status: 'completed',
+                  reason: null,
+                  chunks: 8,
+                  textIndexed: 7,
+                  withoutTerms: 1,
+                  embedded: 6,
+                  mobileIndexed: 5,
+                },
+              },
+            },
+          },
+        },
+      ],
+    });
+    expect(await screen.findByText('8 passages extracted')).toBeVisible();
+    expect(screen.getByText('7 of 8')).toBeVisible();
+    expect(screen.getByText('6 of 8')).toBeVisible();
+    expect(screen.getByText('5 of 8')).toBeVisible();
+
+    // Moving within the drawer must clear the previous file immediately.
+    rerender(sheet(next));
+    expect(screen.queryByText('8 passages extracted')).toBeNull();
+    expect(await screen.findByRole('heading', { name: 'Next document' })).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Document search' })).toBeNull());
   });
 
   it('renders nothing when no row is routed', () => {

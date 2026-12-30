@@ -70,8 +70,6 @@ export function useSearchAreas(): [Bbox[], (next: Bbox[]) => void] {
             // Not paired with `hasLocation`: the server ORs the rectangles
             // with the Where names, so a named place without coordinates is
             // still a match, and a forced located-only flag would drop it.
-            // The Map tab's own default (applyViewFilterDefaults) and the
-            // person's switch are the only writers of that flag.
           } else {
             params.delete(AREAS_PARAM);
           }

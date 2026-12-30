@@ -126,8 +126,7 @@ class B1Forecaster:
     """
     Per-(bucket, day-of-week) occupancy — the bar the D3 serve gate sets.
 
-    ``pipeline/serve.py`` benches the transformer unless it beats this on top-1
-    by a margin, so this row is the one a candidate forecaster has to clear.
+    The served-model comparison uses Brier and calibration. See pipeline/serve.py.
     """
 
     name = "b1"
@@ -164,10 +163,8 @@ class PersistenceForecaster:
     """
     Repeat the most recent earlier day sharing the target's weekday.
 
-    Not currently in the tree, and included because it is the baseline a
-    routine-driven corpus is most likely to lose to: "last Tuesday, again" uses
-    no aggregation at all.  A forecaster that cannot beat it is not modelling
-    routine, it is smoothing.
+    A routine-driven corpus can favour simply repeating last Tuesday.
+    Compare each candidate with this rule to measure what aggregation adds.
 
     Observed buckets become a lightly smoothed one-hot; buckets that day did
     not observe fall back to uniform rather than to B1, so the row measures
@@ -183,31 +180,38 @@ class PersistenceForecaster:
         fit: DayFit,
     ) -> np.ndarray:
         n_buckets = fit.b0.shape[0]
-        out = np.full((n_buckets, N_CLASSES), 1.0 / N_CLASSES, dtype=np.float64)
-
-        dow = target_date.weekday()
         candidates = [
-            d for d in {_as_date(r["date"]) for r in history} if d.weekday() == dow
+            d
+            for d in {_as_date(r["date"]) for r in history}
+            if d < target_date and d.weekday() == target_date.weekday()
         ]
-        if not candidates:
-            return out
-        source = max(candidates)
+        return repeat_day(history, max(candidates, default=None), n_buckets)
 
-        eps = PERSISTENCE_SMOOTHING
-        denom = 1.0 + N_CLASSES * eps
-        for row in history:
-            if _as_date(row["date"]) != source:
-                continue
-            idx = CLASS_INDEX.get(str(row.get("token_id") or ""))
-            if idx is None:
-                continue
-            bucket = int(row["bucket_idx"])
-            if bucket < 0 or bucket >= n_buckets:
-                continue
-            vec = np.full(N_CLASSES, eps / denom, dtype=np.float64)
-            vec[idx] = (1.0 + eps) / denom
-            out[bucket] = vec
+
+def repeat_day(
+    history: Sequence[dict],
+    source: datetime.date | None,
+    n_buckets: int = BUCKETS_PER_DAY,
+) -> np.ndarray:
+    """Repeat exactly one day, using uniform for any unobserved slots."""
+    out = np.full((n_buckets, N_CLASSES), 1.0 / N_CLASSES, dtype=np.float64)
+    if source is None:
         return out
+    eps = PERSISTENCE_SMOOTHING
+    denom = 1.0 + N_CLASSES * eps
+    for row in history:
+        if _as_date(row["date"]) != source:
+            continue
+        idx = CLASS_INDEX.get(str(row.get("token_id") or ""))
+        if idx is None:
+            continue
+        bucket = int(row["bucket_idx"])
+        if bucket < 0 or bucket >= n_buckets:
+            continue
+        vec = np.full(N_CLASSES, eps / denom, dtype=np.float64)
+        vec[idx] = (1.0 + eps) / denom
+        out[bucket] = vec
+    return out
 
 
 DEFAULT_FORECASTERS: tuple[Forecaster, ...] = (

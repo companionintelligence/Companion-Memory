@@ -126,9 +126,43 @@ describe('DropboxFilesTransformService', () => {
     expect(cloudFileIngestService.ingestDropboxDocument).toHaveBeenCalledWith({
       connection,
       userId: 'user-1',
-      file: { id: 'id:report.pdf', name: 'report.pdf', mimeType: 'application/pdf', rev: 'rev-1' },
+      file: {
+        id: 'id:report.pdf',
+        name: 'report.pdf',
+        mimeType: 'application/pdf',
+        rev: 'rev-1',
+        size: 2048,
+      },
     });
     expect(fileService.create).not.toHaveBeenCalled();
+  });
+
+  it('downloads a .pptx but only lists an old .ppt, which nothing here can read', async () => {
+    const { service, fileService, cloudFileIngestService } = build();
+    cloudFileIngestService.ingestDropboxDocument.mockResolvedValue({
+      outcome: 'downloaded',
+      dropId: 'd',
+      importRunId: 'r',
+      byteSize: 2048,
+    });
+
+    await service.transform({ connection, syncJob: job(entry('deck.pptx')) });
+    await service.transform({ connection, syncJob: job(entry('old.ppt')) });
+
+    expect(cloudFileIngestService.ingestDropboxDocument).toHaveBeenCalledTimes(1);
+    expect(cloudFileIngestService.ingestDropboxDocument).toHaveBeenCalledWith(
+      expect.objectContaining({
+        file: expect.objectContaining({
+          name: 'deck.pptx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        }),
+      }),
+    );
+    expect(fileService.create).toHaveBeenCalledTimes(1);
+    expect(fileService.create).toHaveBeenCalledWith(
+      { userId: 'user-1' },
+      expect.objectContaining({ filename: 'old.ppt' }),
+    );
   });
 
   it('falls back to a pointer when a document download fails', async () => {

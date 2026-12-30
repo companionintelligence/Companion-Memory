@@ -1,4 +1,6 @@
-import { createHash, createPublicKey, verify as nodeVerify, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+
+import { ed25519 } from '@noble/curves/ed25519.js';
 
 import { ORDER8_Y, ed25519FromSeed, isSmallOrderPoint, isUsableEd25519Key, verifyEd25519 } from './ed25519';
 
@@ -107,7 +109,7 @@ describe('Ed25519', () => {
     });
   });
 
-  describe('strict verification (what OpenSSL alone does not do)', () => {
+  describe('strict verification (what the plain equation alone does not do)', () => {
     it('refuses a signature whose S is not reduced, though the point equation still holds for it', () => {
       const { publicKey, sign } = ed25519FromSeed(hex(RFC8032[0].seed));
       const message = hex('72');
@@ -130,14 +132,13 @@ describe('Ed25519', () => {
       expect(isUsableEd25519Key(hex(encoded))).toBe(false);
     });
 
-    const rawKey = (publicKey: Uint8Array) =>
-      createPublicKey({
-        key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), publicKey]),
-        format: 'der',
-        type: 'spki',
-      });
+    // The plain verification equation, small-order points allowed (ZIP 215), to show that each forgery
+    // below satisfies it and only the strict checks refuse it. Not `node:crypto`: it accepted these until
+    // nodejs/node#64026 (Node 24.19.0 and 26.5.0) made it refuse small-order points itself.
+    const equationHolds = (publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean =>
+      ed25519.verify(signature, message, publicKey, { zip215: true });
 
-    it('refuses the universal forgery under the identity key, which OpenSSL ACCEPTS for any message', () => {
+    it('refuses the universal forgery under the identity key, which satisfies the equation for any message', () => {
       // With A = identity, [S]B = R + [k]A reduces to [S]B = R, whatever k (the message) is. So
       // R = B, S = 1 "signs" everything. Its R is the base point, NOT a small-order point: only the
       // check on the KEY stands between this and an identity anybody can speak for.
@@ -151,7 +152,7 @@ describe('Ed25519', () => {
       for (const text of ['pay the attacker', 'something else entirely']) {
         const bytes = new TextEncoder().encode(text);
 
-        expect(nodeVerify(null, bytes, rawKey(identity), universal)).toBe(true);
+        expect(equationHolds(identity, bytes, universal)).toBe(true);
         expect(verifyEd25519(identity, bytes, universal)).toBe(false);
       }
     });
@@ -161,8 +162,10 @@ describe('Ed25519', () => {
       const universal = new Uint8Array(64);
       universal.set(identity, 0);
 
-      expect(nodeVerify(null, Buffer.from('anything'), rawKey(identity), universal)).toBe(true);
-      expect(verifyEd25519(identity, new TextEncoder().encode('anything'), universal)).toBe(false);
+      const bytes = new TextEncoder().encode('anything');
+
+      expect(equationHolds(identity, bytes, universal)).toBe(true);
+      expect(verifyEd25519(identity, bytes, universal)).toBe(false);
     });
 
     it('refuses a small-order R even under an honest key, where the plain equation holds', () => {
@@ -183,7 +186,7 @@ describe('Ed25519', () => {
       weak.set(r, 0);
       weak.set(bigIntToLe((k * leToBigInt(clamped)) % L), 32);
 
-      expect(nodeVerify(null, message, rawKey(publicKey), weak)).toBe(true);
+      expect(equationHolds(publicKey, message, weak)).toBe(true);
       expect(verifyEd25519(publicKey, message, weak)).toBe(false);
     });
 

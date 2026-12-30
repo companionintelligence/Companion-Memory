@@ -71,7 +71,10 @@ const SpacesPage = lazy(() => import('@/pages/SpacesPage'));
 const AsksPage = lazy(() => import('@/pages/AsksPage'));
 const ForecastPage = lazy(() => import('@/pages/ForecastPage'));
 const ItemPage = lazy(() => import('@/pages/ItemPage'));
+const UncloudPage = lazy(() => import('@/pages/ScanPage/UncloudPage'));
+const ScanPage = lazy(() => import('@/pages/ScanPage'));
 const SourcesPage = lazy(() => import('@/pages/SourcesPage'));
+const LanternQuayPage = lazy(() => import('@/pages/LanternQuayPage'));
 const JobsPage = lazy(() => import('@/pages/JobsPage'));
 const ApprovalsPage = lazy(() => import('@/pages/ApprovalsPage'));
 const ActivityPage = lazy(() => import('@/pages/ActivityPage'));
@@ -322,6 +325,14 @@ function AppRoutes() {
         <Route path="/device-connect" element={<DeviceConnectPage />} />
 
         <Route element={<CenteredLayout />}>
+          <Route
+            path="/lantern-quay"
+            element={
+              <ProtectedRoute>
+                <LanternQuayPage />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/device-connect/advanced" element={<ServerSettingsPage />} />
           <Route path="/server" element={<Navigate to="/device-connect/advanced" replace />} />
 
@@ -755,6 +766,22 @@ function AppRoutes() {
             />
           )}
 
+          <Route
+            path="/uncloud"
+            element={
+              <ProtectedRoute>
+                <UncloudPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/scan"
+            element={
+              <ProtectedRoute>
+                <ScanPage />
+              </ProtectedRoute>
+            }
+          />
           {/* Getting data in — one page, two halves. `/sources` and any
               unrecognised half normalise to /sources/connect inside the page,
               which is also where /sources/import lands when `import.page` is

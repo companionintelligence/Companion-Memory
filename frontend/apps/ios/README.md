@@ -52,15 +52,16 @@ It depends on the web app only as a build artifact (`webDir`), never as an npm i
   `capacitor://localhost`, `http(s)://localhost`, plus the `X-API-Key` header);
   operators can extend it with `CORS_ALLOWED_ORIGINS`.
 
-## Supported devices — iPhone only
+## Supported devices — iPhone and iPad
 
-`TARGETED_DEVICE_FAMILY = 1` in every configuration of `App.xcodeproj` (the App,
-SafariWebExtension and CompanionWidgets targets, Debug and Release), and no `~ipad` keys
-in `Info.plist`. On iPad the app runs in Apple's iPhone-compatibility mode, so no iPad
-screenshots are needed. The 3-tier `compact`/`medium`/`expanded` layout classification in
-`@ci/common` (`useDeviceLayout`) and `@ci/fe-web` (`useDeviceBreakpoint`) stays in the code.
-Going universal again means restoring `"1,2"` and the `~ipad` orientations, adding a tablet
-layout tier, and shipping iPad screenshots; see `DELIVERY.md` §1a.
+`TARGETED_DEVICE_FAMILY = "1,2"` in the App, SafariWebExtension and CompanionWidgets targets,
+Debug and Release, with `UISupportedInterfaceOrientations~ipad` in `Info.plist` (all four
+orientations).
+
+**Don't make it iPhone-only again.** The App Store version supports iPad, and Apple refuses an
+update that drops a device (error 90101, at the "Validate with App Store Connect" step). That
+stopped the iOS builds of 2026.12.18 and 2026.12.22. `nativeAppConfig.node.test.ts` checks both
+settings. What iPad users get today, and what is missing: `DELIVERY.md` §1a.
 
 ## First-time setup
 
@@ -82,6 +83,8 @@ yarn sync          # copies web assets + installs native plugin code
 Podfile.lock"), and a lock that lags leaves every sync with a dirty tree. Likewise a Swift file added under
 `ios/App/App` has to be added to the `App` target in `App.xcodeproj` (the Xcode app does it; by hand, use the
 `xcodeproj` gem that ships with CocoaPods). `capacitorPluginContract.test.ts` fails when either drifts.
+Without a Mac, start `ios-podfile-lock.yml` on your branch: it runs `pod install` on GitHub and commits the lock.
+It does this by itself on Dependabot's pull requests.
 
 `yarn build` (= `build:web` + `cap sync`) rebuilds + syncs from this directory.
 Android is a separate package — build it from [`frontend/apps/android`](../android).
@@ -170,11 +173,11 @@ gh workflow run mobile-release.yml --ref main -f platform=ios
 # Rehearsal: sign, export and validate with App Store Connect. Uploads nothing.
 gh workflow run mobile-release.yml --ref main -f platform=ios -f sign=true
 
-# The real thing: tag the commit, then dispatch on the tag.
+# The real thing: tag the commit, then dispatch on the tag. It also gives the testers the build.
 git tag -a ios-v2026.12.1 -m "iOS 2026.12.1" && git push origin ios-v2026.12.1
 gh workflow run mobile-release.yml --ref ios-v2026.12.1 -f platform=ios -f dry_run=false
 
-# Then give the testers the build (release.yml does this itself).
+# Only if giving it to the testers failed and re-running that job didn't help:
 gh workflow run testflight-distribute.yml -f build_number=<build number from the run summary>
 ```
 

@@ -64,6 +64,7 @@ export type PlaceLookupResult =
       approximate: boolean;
     }
   | { status: 'none' }
+  | { status: 'disabled' }
   /** This appliance has no geocoding provider set up (see Places). */
   | { status: 'unconfigured' }
   | { status: 'error' };
@@ -90,6 +91,10 @@ export function usePlaceLookup(): PlaceLookup {
           return { status: 'error' };
         }
 
+        if (match.status === 'OUTBOUND_DISABLED') {
+          return { status: 'disabled' };
+        }
+
         if (data?.geocodingConfigured === false) {
           return { status: 'unconfigured' };
         }
@@ -100,11 +105,8 @@ export function usePlaceLookup(): PlaceLookup {
             latitude: match.latitude,
             longitude: match.longitude,
             address: match.normalizedAddress ?? null,
-            // An area is what was asked for when the name typed is the area found.
-            approximate:
-              match.confidence != null &&
-              match.confidence <= APPROXIMATE_CONFIDENCE &&
-              !namesTypedPlace(name, match.normalizedAddress ?? null),
+            // Same-name cities and streets can still be ambiguous.
+            approximate: match.confidence == null || match.confidence <= APPROXIMATE_CONFIDENCE,
           };
         }
 

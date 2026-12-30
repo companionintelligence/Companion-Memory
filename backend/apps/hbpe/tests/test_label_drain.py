@@ -1329,6 +1329,7 @@ _EMPTY_QUEUE = {
     "serialized": 0,
     "rows": 0,
     "settled": 0,
+    "consumed": 0,
     "deferred": 0,
     "failed": 0,
 }
@@ -1550,14 +1551,20 @@ def _stub_nightly(monkeypatch) -> list[str]:
     order: list[str] = []
 
     def _step(name: str, result: dict | None = None):
-        async def _fn(_user_id):
+        async def _fn(_user_id, *_args):
             order.append(name)
             return result if result is not None else {"step": name}
 
         return _fn
 
+    from contextlib import nullcontext
+
+    from ci.hbpe.model import checkpoints
     from ci.hbpe.pipeline import bootstrap, nightly_runner
 
+    monkeypatch.setattr(
+        checkpoints, "checkpoint_candidate", lambda _: nullcontext((None, lambda: {}))
+    )
     for name in (
         "serialize_token_stream",
         "train_hmt_model",

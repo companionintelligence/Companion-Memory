@@ -25,8 +25,15 @@ describe('resolveGeocodingPortalBaseUrl', () => {
     expect(resolveGeocodingPortalBaseUrl('', 'https://cloud.example.com')).toBe('https://cloud.example.com');
   });
 
-  it('resolves to an empty string when neither is configured', () => {
-    expect(resolveGeocodingPortalBaseUrl('', undefined)).toBe('');
+  it('uses the production Portal when neither is configured', () => {
+    expect(resolveGeocodingPortalBaseUrl('', undefined)).toBe('https://hub.ci.computer');
+    expect(resolveGeocodingPortalBaseUrl('', '')).toBe('https://hub.ci.computer');
+  });
+
+  it('is not overridden by the shipped defaults, which would send a dev Portal key to production', () => {
+    const defaults = JSON.parse(readFileSync(join(__dirname, '../config/default.json'), 'utf8'));
+
+    expect(defaults.geocoding.portalBaseUrl).toBe('');
   });
 
   it('does not fall back when ciPortal.url is undefined but portalBaseUrl is set', () => {
@@ -92,6 +99,19 @@ describe('isGeocodingConfigured', () => {
         geocoding: { provider: 'google', apiKey: 'google-key', portalBaseUrl: '' },
         ciPortal: { apiKey: '' },
       }),
+    ).toBe(true);
+  });
+
+  it('checks only the Photon server address when the provider is photon', () => {
+    const ciPortal = { apiKey: '' };
+    const portal = { provider: 'photon', portalBaseUrl: 'https://hub.ci.computer' };
+
+    expect(isGeocodingConfigured({ geocoding: { ...portal, photonBaseUrl: '' }, ciPortal })).toBe(false);
+    expect(isGeocodingConfigured({ geocoding: { ...portal, photonBaseUrl: 'photon:2322' }, ciPortal })).toBe(
+      false,
+    );
+    expect(
+      isGeocodingConfigured({ geocoding: { ...portal, photonBaseUrl: 'http://photon:2322' }, ciPortal }),
     ).toBe(true);
   });
 });

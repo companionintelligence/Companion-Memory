@@ -1,3 +1,4 @@
+import { oidcRequestTimeout } from '@ci/common/http/oidcCallbackUrl';
 import config from '@ci/configuration';
 
 import { OidcController } from '../OidcController';
@@ -73,6 +74,74 @@ describe('OidcController.initiate (GET /authenticate/oidc)', () => {
     expect(logger.error).toHaveBeenCalled();
   });
 
+  it('keeps the Hub listener on loopback and bounces unconfigured hosts to the public origin', () => {
+    const { controller } = makeController();
+    const original = { ...config.auth.oidc };
+    const local = '127.0.0.1:8642';
+    const publicUrl = 'https://memory.example.org';
+    const start = (headers: Record<string, string>) => {
+      const res = makeRes();
+      controller.initiate(
+        undefined,
+        '/events/one',
+        undefined,
+        undefined,
+        undefined,
+        makeReq({}, headers),
+        res as never,
+      );
+
+      return res;
+    };
+
+    try {
+      config.auth.oidc.publicBaseUrl = publicUrl;
+      config.auth.oidc.internalAuthority = local;
+      const success = start({ host: local, 'x-forwarded-host': local, 'x-forwarded-proto': 'http' });
+      const authorize = new URL(success.redirect.mock.calls[0][0]);
+
+      expect(authorize.origin).toBe(config.auth.oidc.issuerUrl);
+      expect(authorize.searchParams.get('redirect_uri')).toBe(
+        'http://' + local + '/api/authenticate/oidc/callback',
+      );
+      expect(cookieCall(success, 'oidc_state')).toBeDefined();
+
+      const vpn = 'studio.lab.ts.net:18442';
+      config.auth.oidc.internalAuthority = vpn;
+      const secure = { host: vpn, 'x-forwarded-host': vpn, 'x-forwarded-proto': 'https' };
+      const privateLogin = start(secure);
+      const destination = new URL(privateLogin.redirect.mock.calls[0][0]);
+      expect(destination.searchParams.get('redirect_uri')).toBe(
+        'https://' + vpn + '/api/authenticate/oidc/callback',
+      );
+      expect(cookieCall(privateLogin, 'oidc_state')).toBeDefined();
+      for (const headers of [
+        { ...secure, host: 'other.lab.ts.net:18442' },
+        { ...secure, 'x-forwarded-host': 'studio.lab.ts.net:8442' },
+        { ...secure, 'x-forwarded-proto': 'http' },
+      ]) {
+        const refused = start(headers);
+        expect(new URL(refused.redirect.mock.calls[0][0]).origin).toBe(publicUrl);
+        expect(refused.cookie).not.toHaveBeenCalled();
+      }
+
+      config.auth.oidc.internalAuthority = local;
+      for (const headers of [
+        { host: '127.0.0.1:9999' },
+        { host: 'localhost:8642' },
+        { host: 'untrusted.test', 'x-forwarded-host': local },
+        { host: local, 'x-forwarded-host': 'untrusted.test' },
+        { host: local, 'x-forwarded-proto': 'https' },
+      ] as Record<string, string>[]) {
+        const bounced = start(headers);
+        expect(new URL(bounced.redirect.mock.calls[0][0]).origin).toBe(publicUrl);
+        expect(bounced.cookie).not.toHaveBeenCalled();
+      }
+    } finally {
+      Object.assign(config.auth.oidc, original);
+    }
+  });
+
   it('mints state + PKCE cookies and redirects to the Portal authorize endpoint with the matching params', () => {
     const { controller } = makeController();
     const res = makeRes();
@@ -104,6 +173,30 @@ describe('OidcController.initiate (GET /authenticate/oidc)', () => {
     // PKCE: the challenge sent to the IdP is the SHA-256/base64url of the verifier
     // cookie, never the verifier itself.
     expect(url.searchParams.get('code_challenge')).not.toBe(pkceCall![1]);
+  });
+
+  it("starts sign-in at the Hub's http://127.0.0.1:<port> link instead of failing with a 500", () => {
+    // An app on This machine only has no APP_BASE_URL, so the callback comes from the Host the browser sent.
+    // 127.0.0.1 was not on the default callback allowlist, so getCallbackUrl threw before any redirect.
+    const { controller } = makeController();
+    const res = makeRes();
+
+    controller.initiate(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeReq({}, { host: '127.0.0.1:8642' }),
+      res as never,
+    );
+
+    expect(res.redirect).toHaveBeenCalledTimes(1);
+    const url = new URL((res.redirect.mock.calls[0] as [string])[0]);
+
+    expect(url.origin + url.pathname).toBe('http://localhost:8506/api/auth/oauth2/authorize');
+    expect(url.searchParams.get('redirect_uri')).toBe('http://127.0.0.1:8642/api/authenticate/oidc/callback');
+    expect(cookieCall(res, 'oidc_state')).toBeDefined();
   });
 
   it('does NOT set the native-client cookie for an ordinary (web) sign-in', () => {
@@ -313,5 +406,19 @@ describe('OidcController.initiate (GET /authenticate/oidc)', () => {
 
     expect(url.searchParams.get('client')).toBeNull();
     expect(url.searchParams.get('origin_bounced')).toBe('1');
+  });
+});
+
+describe('private OIDC exchange timeout', () => {
+  const internal = 'studio.demo.ts.net:18442';
+  const portal = 'https://studio.demo.ts.net:18443';
+  const callback = 'https://' + internal + '/api/authenticate/oidc/callback';
+  it('allows more time only for the exact configured Hub and co-hosted HTTPS issuer', () => {
+    expect(oidcRequestTimeout(portal, callback, internal)).toBe(30_000);
+    expect(oidcRequestTimeout(portal, callback)).toBe(10_000);
+    expect(oidcRequestTimeout(portal, callback, internal + '0')).toBe(10_000);
+    expect(oidcRequestTimeout('https://other.demo.ts.net', callback, internal)).toBe(10_000);
+    expect(oidcRequestTimeout('https://hub.ci.computer', callback, internal)).toBe(10_000);
+    expect(oidcRequestTimeout(portal.replace('https:', 'http:'), callback, internal)).toBe(10_000);
   });
 });

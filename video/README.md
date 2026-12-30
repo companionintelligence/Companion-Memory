@@ -202,7 +202,7 @@ a stack another agent is running. Run it from **your own worktree**, never a sha
 # 0. worktree + deps (yarn 4 PnP; the cache is shared, the install is seconds)
 git worktree add /tmp/ci-memory-corpus -b <branch> origin/main
 cd /tmp/ci-memory-corpus
-export PATH="$HOME/.nvm/versions/node/v22.15.1/bin:$PATH"      # .nvmrc is exact
+export PATH="$HOME/.nvm/versions/node/v26.15.1/bin:$PATH"      # .nvmrc is exact
 export YARN_CACHE_FOLDER=/Users/<you>/devel/ci/CI-Server/.yarn/cache
 YARN_ENABLE_IMMUTABLE_INSTALLS=false yarn install
 

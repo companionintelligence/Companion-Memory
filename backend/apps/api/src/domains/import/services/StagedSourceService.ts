@@ -180,6 +180,33 @@ export class StagedSourceService {
     return this.sources.findOne({ where: { userId: ctx.userId, dropId } });
   }
 
+  /**
+   * Record that files were added to an upload that still waits for its import,
+   * and give it its full time again: with a part of an export added every few
+   * minutes, the time runs from the last one. Null when it no longer waits,
+   * because a run has claimed it or the purge took it.
+   */
+  async extendUpload(
+    ctx: UserServiceContext,
+    dropId: string,
+    addedBytes: number,
+  ): Promise<StagedSource | null> {
+    const result = await this.sources
+      .createQueryBuilder()
+      .update(StagedSourceEntity)
+      .set({
+        sizeBytes: () => 'COALESCE(size_bytes, 0) + :addedBytes',
+        expiresAt: new Date(Date.now() + UPLOAD_TTL_MS),
+      })
+      .where({ userId: ctx.userId, dropId, origin: 'upload', status: 'staged' })
+      .setParameter('addedBytes', addedBytes)
+      .returning('*')
+      .execute();
+    const [row] = result.raw as StagedSourceRow[];
+
+    return row == null ? null : mapRow(row);
+  }
+
   /** Uploads still awaiting an import decision, newest first. */
   async listStagedUploads(ctx: UserServiceContext): Promise<StagedSource[]> {
     return this.sources.find({

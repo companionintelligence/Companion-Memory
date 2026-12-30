@@ -114,9 +114,10 @@ All routes require `Authorization: Bearer <token>` except the `OPTIONS` prefligh
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/outbox` | Enqueue one item. `201`, or `507` when full. |
-| `GET` | `/api/outbox` | List items oldest-first. Optional `?status=pending\|needs_attention\|all` (default `all`). |
+| `GET` | `/api/outbox` | List items oldest-first. Optional `?status=pending\|needs_attention\|all` (default `all`), `limit` and `after` (a `seq`) to page. |
 | `DELETE` | `/api/outbox` | Remove every item. Sign-out only. `200 {"deleted": n}`. |
 | `POST` | `/api/outbox/owner` | Re-stamp the rows of earlier owner stamps to the current one. `200 {"updated": n}`. |
+| `POST` | `/api/outbox/delete` | Remove an uploaded batch, `{"ids": […]}` (1 to 500), in one commit. `200 {"deleted": n}`. |
 | `GET` | `/api/outbox/{id}` | One item **including** `payload`. `404` if unknown. |
 | `DELETE` | `/api/outbox/{id}` | Remove one item (successful flush, or deliberate user discard). `204` / `404`. |
 | `POST` | `/api/outbox/{id}/attempt` | Record a flush outcome. `204` on success, `200` with the updated item on failure, `404` if unknown. |
@@ -163,8 +164,9 @@ All routes require `Authorization: Bearer <token>` except the `OPTIONS` prefligh
     { "id": "…", "kind": "note", "capturedAt": "…", "seq": 1,
       "status": "pending", "attempts": 0, "lastError": null, "owner": "…" }
   ],
-  "counts":   { "pending": 1, "needsAttention": 0, "total": 1 },
-  "capacity": { "max": 5000, "used": 1, "warnAt": 4000 }
+  "counts":   { "pending": 1, "needsAttention": 0, "total": 1, "pendingByKind": { "note": 1 } },
+  "capacity": { "max": 5000, "used": 1, "warnAt": 4000 },            // everything but fixes
+  "positionCapacity": { "max": 100000, "used": 0, "warnAt": 80000 }  // kind "positions"
 }
 ```
 
@@ -172,6 +174,8 @@ All routes require `Authorization: Bearer <token>` except the `OPTIONS` prefligh
   wall clock -- device clocks move backwards (NTP correction, manual change) and replay
   order must not. `seq` is also never reused after a delete (SQLite `AUTOINCREMENT`),
   so a new item can't sort ahead of one already queued.
+- **Page through a long queue** with `limit` and `after`, the last `seq` seen. `counts` and
+  both capacities always cover the whole queue, so `?limit=1` is a cheap queue-depth read.
 - **List responses deliberately omit `payload`** -- payloads can be large (media, long
   notes) and a queue-depth poll shouldn't stream them. Use `GET /api/outbox/{id}` for the
   full item.
@@ -225,10 +229,14 @@ These are the point of the feature, not incidental:
 - **The write is committed before the response is returned** -- never buffered in memory
   and flushed later. A force-quit or reboot immediately after the `201` cannot lose the
   item. (iOS additionally sets `PRAGMA synchronous = FULL`.)
-- **Capacity: hard cap of 5000 items, `warnAt` at 80% (4000).** At the cap, enqueue returns
+- **Capacity: hard caps of 100,000 location fixes and 5,000 of everything else, `warnAt` at
+  80% of each.** A moving phone queues a fix about every 150 m, so when fixes shared the 5,000
+  a trip out of reach of Memory filled it after some 750 km and the rest was refused. The web
+  app shows a banner from `warnAt` on, and Android also posts a notification, because the
+  recorder runs with the app closed. At the cap, enqueue returns
   `507` and the caller must surface it. The queue **never** silently drops or evicts user
   data to make room -- an older capture is also something nobody agreed to lose. Callers
-  see pressure coming via the `capacity` block on `GET /api/outbox` before hitting the wall.
+  see pressure coming via the capacity blocks on `GET /api/outbox` before hitting the wall.
 - **`MAX_ATTEMPTS = 5`** failed attempts before an item lands in `needs_attention`.
 - **Nothing is ever discarded silently.** Every terminal state is either an explicit
   `DELETE` (successful flush or deliberate user discard) or a visible `needs_attention`
@@ -550,7 +558,12 @@ work `ci-outbox-upload`, network required) sends the fixes on its own:
   A row goes out only when its owner stamp equals `OutboxOwnerStamp.of(origin, key)`, a port
   of `outboxOwnerStamp()` pinned to fixtures from the TypeScript, so nothing queued under one
   account is sent with another's key. Rows of other kinds are left to the web flusher.
-- **Failures.** `OutboxUploader` mirrors `flushOutbox`: a 2xx deletes the row, a 4xx outside
+- **Batches.** Up to 100 fixes to a request, on both platforms and in the web flusher. The
+  appliance answers 201 even for records it did not store and lists them in `rejected`, so only
+  rows absent from that list are deleted. Refused rows go again one at a time, and only a row
+  refused on its own spends an attempt (or is parked, for a 4xx); three refused in a row end
+  the run, since the appliance also answers this way while its database is away.
+- **Failures.** `OutboxUploader` mirrors `flushOutbox`: an accepted row is deleted, a 4xx outside
   the retryable set parks it in `needs_attention`, anything else ends the run with
   `Result.retry()` (exponential backoff from one minute, up to ten attempts) without spending
   the row's attempts. Then `POST /api/v1/ingest/finish` with `reverse_position` and

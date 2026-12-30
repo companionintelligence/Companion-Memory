@@ -59,6 +59,29 @@ export function isGraphExcluded(staged: StagedEntity): boolean {
   return GRAPH_EXCLUDED_TYPES.has((staged.type ?? '').trim().toLowerCase());
 }
 
+/**
+ * The sources whose people come from an address book. (Telegram's do too: its
+ * messages stage nobody.) The people of every other source are the ones its
+ * messages, calls and photos mention.
+ */
+const ADDRESS_BOOK_SOURCES: ReadonlySet<string> = new Set([
+  'apple_contacts',
+  'contact_list',
+  'linkedin',
+  'telegram',
+  'vcard',
+]);
+
+/**
+ * Whether this staged person is an entry of an address book, which an owner who
+ * imports it adds on purpose. Staging keeps one row per person and run, so
+ * somebody an archive has in its mail and in its contacts is what they were
+ * read as first.
+ */
+export function isAddressBookEntry(staged: StagedEntity): boolean {
+  return ADDRESS_BOOK_SOURCES.has(staged.dataSource ?? '');
+}
+
 export function entityTypeFor(staged: StagedEntity): string {
   const type = (staged.type ?? '').trim().toLowerCase();
 

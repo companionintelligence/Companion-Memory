@@ -318,8 +318,8 @@ export class SpaceStore {
     return { recipientId: user, spaces };
   }
 
-  // The recipient signs with their existing per-account Memory identity. Pin the owner's
-  // link and the key it named when shared. Replacing that key cannot inherit access.
+  // The recipient signs with their own Memory key set. Pin the owner's link and the key set
+  // it named when shared. Replacing that key set cannot inherit access.
   async peerQuery(subject: string, input: unknown) {
     const query = z
       .union([
@@ -331,7 +331,7 @@ export class SpaceStore {
       JOIN ci.scan_spaces s ON g.space_id=s.id
       JOIN ci.peer_links p ON p.id=g.peer_id AND p.owner_user_id=s.user_id
       JOIN ci.scan_space_versions v ON (v.space_id,v.revision)=(s.id,s.revision)
-      WHERE g.purpose='peer' AND p.peer_issuer='did:key' AND p.peer_subject=$1 AND g.peer_subject=p.peer_subject
+      WHERE g.purpose='peer' AND p.peer_issuer='ck1' AND p.peer_subject=$1 AND g.peer_subject=p.peer_subject
         AND p.status='active' AND p.revoked_at IS NULL AND g.revoked_at IS NULL AND g.expires_at>now()`;
     if (query.action === 'list') {
       const spaces = await this.db.query(
@@ -374,7 +374,7 @@ export class SpaceStore {
         `INSERT INTO ci.scan_space_grants(space_id,peer_id,peer_subject,purpose,scope,label,expires_at)
         SELECT s.id,p.id,p.peer_subject,'peer',$4,$5,now()+$6::integer*interval '1 day'
         FROM ci.scan_spaces s JOIN ci.peer_links p ON p.owner_user_id=s.user_id
-        WHERE s.user_id=$1 AND s.id=$2 AND p.id=$3 AND p.peer_issuer='did:key' AND p.peer_subject LIKE 'did:key:z6Mk%'
+        WHERE s.user_id=$1 AND s.id=$2 AND p.id=$3 AND p.peer_issuer='ck1'
           AND p.status='active' AND p.revoked_at IS NULL RETURNING id,expires_at AS "expiresAt"`,
         [user, z.string().uuid().parse(space), g.peerId, g.scope, g.label, g.days],
       );
@@ -446,7 +446,7 @@ export class SpaceStore {
     return this.db.query(
       `SELECT g.id,g.label,g.purpose,g.scope,g.revoked_at AS "revokedAt",
       (g.revoked_at IS NULL AND g.expires_at>now() AND (g.purpose <> 'peer' OR EXISTS (
-        SELECT 1 FROM ci.peer_links p WHERE p.id=g.peer_id AND p.owner_user_id=s.user_id AND p.peer_issuer='did:key'
+        SELECT 1 FROM ci.peer_links p WHERE p.id=g.peer_id AND p.owner_user_id=s.user_id AND p.peer_issuer='ck1'
           AND p.peer_subject=g.peer_subject AND p.status='active' AND p.revoked_at IS NULL))) AS active,g.expires_at AS "expiresAt",g.last_read_at AS "lastReadAt"
       FROM ci.scan_space_grants g JOIN ci.scan_spaces s ON s.id=g.space_id
       WHERE s.user_id=$1 AND s.id=$2 ORDER BY g.created_at DESC`,

@@ -28,7 +28,16 @@ export class CalibrationScoreType {
   @Field(() => Int, { nullable: true })
   nBuckets!: number | null;
 
-  @Field(() => String, { nullable: true, description: 'hmt / b0 / b1 / b2' })
+  @Field(() => String, { nullable: true })
+  scoringMethod?: string | null;
+
+  @Field(() => Int, { nullable: true })
+  issuedDecisionCount?: number | null;
+
+  @Field(() => Float, { nullable: true })
+  issuedDecisionAgreement?: number | null;
+
+  @Field(() => String, { nullable: true, description: 'hmt / logit / b0 / b1 / b2' })
   modelVersion!: string | null;
 }
 

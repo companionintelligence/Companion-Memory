@@ -9,6 +9,7 @@ import { OnEvent, EventService } from '@ci/domains/events';
 
 import type { ConnectionSyncJobEntity } from '../entities/ConnectionSyncJobEntity';
 import { ConnectionSyncJobExecuteEvent, ConnectionSyncJobTransformEvent } from '../events';
+import { CloudDownloadDeferred } from '../services/CloudDownloadBudget';
 import { ConnectionSyncJobService } from '../services/ConnectionSyncJobService';
 import { EndpointServiceMap } from '../services/EndpointServiceMap';
 import { LIVE_JOB_STATUSES } from '../types';
@@ -735,12 +736,27 @@ export class SyncOrchestrator {
 
       await this.connectionSyncJobService.update({ userId: SYSTEM_USER }, syncJob.id, {
         lastTransformed: new Date(),
+        ...(syncJob.error?.transformDeferred === true && { error: {} }),
       });
 
       await this.logger.log('Successfully transformed sync job', {
         connectionSyncJobId: syncJob.id,
       });
     } catch (err) {
+      if (err instanceof CloudDownloadDeferred) {
+        // Keep the fetched payload and its hour-long transform claim. The normal
+        // sweep retries it only after that claim expires and the source is active.
+        await this.connectionSyncJobService.update({ userId: SYSTEM_USER }, syncJob.id, {
+          error: { transformDeferred: true },
+        });
+        this.logger.warn('Cloud sync page deferred', {
+          connectionSyncJobId: syncJob.id,
+          reason: err.message,
+        });
+
+        return;
+      }
+
       this.logger.error('Error transforming sync job', {
         connectionSyncJobId: syncJob.id,
         error: err instanceof Error ? err.message : 'Unknown error',

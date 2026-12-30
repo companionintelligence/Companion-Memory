@@ -277,7 +277,6 @@ describeWithDb(
       );
       transform = new OutlookCalendarTransformService(
         events,
-        {} as never, // ConnectionService — the transform never calls it
         promote as never,
         logger as unknown as LoggerService,
       );

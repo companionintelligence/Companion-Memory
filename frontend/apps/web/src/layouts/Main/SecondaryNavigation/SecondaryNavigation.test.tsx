@@ -9,7 +9,7 @@ import { type ReactNode } from 'react';
 
 import { DeviceLayoutProvider } from '@ci/common';
 import { Tooltip } from '@ci/shadcn';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -285,6 +285,30 @@ describe('SecondaryNavigation', () => {
     fireEvent.click(confirm);
 
     expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  // The phone spends up to 5 s on a last upload first. The question used to close on the tap and
+  // leave nothing on screen for that long.
+  it('keeps the question up and says it is logging out until that is done', async () => {
+    let settle = () => {};
+
+    logout.mockReturnValueOnce(new Promise<void>((resolve) => (settle = resolve)));
+    renderRail('/feed', { expanded: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Self sections' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Log out' }));
+
+    const dialog = screen.getByRole('alertdialog');
+
+    expect(within(dialog).getByRole('button', { name: 'Logging out…' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+
+    settle();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
   });
 
   // Appearance is a setting, not a peer of the places you work.

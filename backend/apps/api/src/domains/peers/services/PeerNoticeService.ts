@@ -4,8 +4,8 @@ import { type UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 
 import { type PeerLink } from '../entities/PeerLinkEntity';
-import { KEY_ROTATION_PATH, UNLINK_PATH, rotationNotice } from '../keyNotices';
-import { DID_KEY_ISSUER } from '../selfCertifyingKeyId';
+import { type KeyRotationNotice, KEY_ROTATION_PATH, UNLINK_PATH, rotationNotice } from '../keyNotices';
+import { KEY_SET_ISSUER, isKeySetLink } from '../selfCertifyingKeyId';
 
 import { PeerExchangeClient } from './PeerExchangeClient';
 import { type PeerIdentity, PeerIdentityService } from './PeerIdentityService';
@@ -42,7 +42,7 @@ export class PeerNoticeService {
     this.logger.setContext(PeerNoticeService.name);
   }
 
-  /** Give this person a new key and tell everyone they are linked to by key. */
+  /** Give this person a new key set and tell everyone they are linked to by key set. */
   async rotateKey(context: UserServiceContext): Promise<NoticeOutcome> {
     const { previous, current } = await this.identityService.rotate(context.userId);
 
@@ -69,7 +69,7 @@ export class PeerNoticeService {
 
   /** Tell the other side `link` was ended. True when their box took the notice. */
   async announceUnlink(context: UserServiceContext, link: PeerLink): Promise<boolean> {
-    if (link.peerIssuer !== DID_KEY_ISSUER || link.peerSubject == null) {
+    if (!isKeySetLink(link)) {
       return false;
     }
 
@@ -77,7 +77,7 @@ export class PeerNoticeService {
     const result = await this.exchangeClient.postSigned(
       link.memoryEndpoint,
       UNLINK_PATH,
-      { v: 1, recipient: link.peerSubject },
+      { v: 2, keys: me.publicKeys, recipient: link.peerSubject },
       me.signer,
     );
 
@@ -86,19 +86,20 @@ export class PeerNoticeService {
 
   /**
    * An arriving rotation notice, already verified: the request was signed by
-   * `oldDidKey` and the proof by `newDidKey`. Moves the recipient's link from
-   * the old key to the new one, keeping its tier, name and grants.
+   * the old key set (`oldKeyId`) and the proof by the new one (`newKeyId`).
+   * Moves the recipient's link from the old key set to the new one, with the
+   * new public keys, keeping its tier, name and grants.
    */
-  async applyRotation(oldDidKey: string, newDidKey: string, recipient: string): Promise<void> {
-    const owner = await this.identityService.findActiveByDidKey(recipient);
+  async applyRotation(notice: KeyRotationNotice): Promise<void> {
+    const owner = await this.identityService.findActiveByKeyId(notice.recipient);
     if (owner == null) {
       return;
     }
 
     const link = await this.peerLinkService.findActiveByIssuerSubject(
       owner.userId,
-      DID_KEY_ISSUER,
-      oldDidKey,
+      KEY_SET_ISSUER,
+      notice.oldKeyId,
     );
     if (link == null) {
       return;
@@ -110,12 +111,13 @@ export class PeerNoticeService {
         {
           peerHandle: link.peerHandle,
           memoryEndpoint: link.memoryEndpoint,
-          peerIssuer: DID_KEY_ISSUER,
-          peerSubject: newDidKey,
+          peerIssuer: KEY_SET_ISSUER,
+          peerSubject: notice.newKeyId,
+          peerKeySet: notice.newKeys,
           expectedLinkId: link.id,
         },
       );
-      this.logger.log(`peer ${link.peerHandle} moved to a new key`);
+      this.logger.log(`peer ${link.peerHandle} moved to a new key set`);
     } catch (error) {
       // Most likely the owner already has a link naming the new key. Leave both as they are.
       this.logger.warn(
@@ -124,17 +126,17 @@ export class PeerNoticeService {
     }
   }
 
-  /** An arriving unlink notice, signed by `senderDidKey`: end the recipient's link to them. */
-  async applyUnlink(senderDidKey: string, recipient: string): Promise<void> {
-    const owner = await this.identityService.findActiveByDidKey(recipient);
+  /** An arriving unlink notice, signed by the key set `senderKeyId`: end the recipient's link to them. */
+  async applyUnlink(senderKeyId: string, recipient: string): Promise<void> {
+    const owner = await this.identityService.findActiveByKeyId(recipient);
     if (owner == null) {
       return;
     }
 
     const link = await this.peerLinkService.findActiveByIssuerSubject(
       owner.userId,
-      DID_KEY_ISSUER,
-      senderDidKey,
+      KEY_SET_ISSUER,
+      senderKeyId,
     );
     if (link == null) {
       return;
@@ -150,19 +152,14 @@ export class PeerNoticeService {
     current: PeerIdentity,
   ): Promise<NoticeOutcome> {
     const links = (await this.peerLinkService.findAll(context)).filter(
-      (link) =>
-        link.status === 'active' &&
-        link.revokedAt == null &&
-        link.peerIssuer === DID_KEY_ISSUER &&
-        link.peerSubject != null,
+      (link) => link.status === 'active' && link.revokedAt == null && isKeySetLink(link),
     );
     const outcome: NoticeOutcome = { notified: [], unreachable: [] };
 
     for (const link of links) {
       const notice = rotationNotice({
-        oldDidKey: previous.didKey,
-        newDidKey: current.didKey,
-        newKey: current.signer.key,
+        previous,
+        current: current.signer,
         recipient: link.peerSubject as string,
       });
       const result = await this.exchangeClient.postSigned(

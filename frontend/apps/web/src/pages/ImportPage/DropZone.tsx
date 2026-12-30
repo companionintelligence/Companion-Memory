@@ -4,6 +4,7 @@ import { Button, Card, cn } from '@ci/shadcn';
 import { Upload } from '@ci/shadcn/icons';
 
 import { collectDroppedFiles } from './collectDroppedFiles';
+import { leftOutMessage } from './leftOutMessage';
 
 export interface DropZoneProps {
   onFiles: (files: File[]) => void;
@@ -89,9 +90,17 @@ export function DropZone({ onFiles, onCollectStart, disabled, hint, label, compa
         return;
       }
 
+      const unreadable: string[] = [];
+
       onCollectStart?.();
-      void collectDroppedFiles(event.dataTransfer)
-        .then(emitFiles)
+      void collectDroppedFiles(event.dataTransfer, (path) => unreadable.push(path))
+        .then((files) => {
+          emitFiles(files);
+
+          if (files.length > 0 && unreadable.length > 0) {
+            setDropError(leftOutMessage(unreadable));
+          }
+        })
         .catch(() => {
           setDropError('Could not read that folder. Choose folder, or drop the .zip.');
         });

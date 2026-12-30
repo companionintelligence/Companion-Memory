@@ -1,26 +1,27 @@
-import { createPrivateKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
-
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Not, Repository } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import { LoggerService } from '@ci/common/logging';
 
-import { didKeyIdFor } from '../didKeyId';
 import { PeerIdentityKeyEntity } from '../entities/PeerIdentityKeyEntity';
+import {
+  type PeerKeySetSigner,
+  type PeerPublicKeySet,
+  generateKeySet,
+  isKeySetId,
+  signerFromSeeds,
+} from '../keySet';
 
-/** What signs a peer request on one person's behalf. `keyid` is their `did:key`. */
-export interface PeerSigner {
-  key: KeyObject;
-  keyid: string;
-}
+/** What signs a peer request on one person's behalf: both keys of their key set. */
+export type PeerSigner = PeerKeySetSigner;
 
-/** One person's peer identity: their `did:key` and a signer for it. */
+/** One person's peer identity: their key set's `ck1:` id, its public keys, and a signer for it. */
 export interface PeerIdentity {
   userId: string;
-  didKey: string;
-  publicJwk: Record<string, unknown>;
+  keyId: string;
+  publicKeys: PeerPublicKeySet;
   signer: PeerSigner;
 }
 
@@ -28,21 +29,26 @@ export interface PeerIdentity {
 const ACTIVE_CONSTRAINT = 'peer_identity_keys_user_active_uniq';
 
 /**
- * Each person's own peer signing key, made the first time it is needed.
+ * Each person's own peer key set, made the first time it is needed.
  *
  * ═══ WHY PER PERSON, NOT PER BOX ═══
  *
  * The box key (`peers.signingKeyJwk`) speaks for the whole box, so a peer that
  * verified it learnt only "someone on that box", and `OutboundAskService` had to
  * restrict sending with it to the administrator. A key per person makes the
- * signature say WHO asked: the other side links that person's `did:key`, and
+ * signature say WHO asked: the other side links that person's key set, and
  * every household member can link and ask as themselves.
  *
  * The box key is left alone. It still signs Trust Task responses, which are the
  * box's own statements.
  *
- * The private half is stored encrypted (`encryptedColumnTransformer`) and never
- * leaves this service as anything but a `KeyObject`.
+ * ═══ KEY SETS (ADR 005) ═══
+ *
+ * A person's identity is a key set, Ed25519 and ML-DSA-65, named `ck1:<hash>`
+ * (`keySet.ts`). The seeds are stored encrypted (`encryptedColumnTransformer`)
+ * and never leave this service as anything but a signer. Rows from before key
+ * sets were retired by the migration that brought them, with their private keys
+ * dropped, so every lookup here asks for a key set and never finds one of them.
  */
 @Injectable()
 export class PeerIdentityService {
@@ -78,15 +84,15 @@ export class PeerIdentityService {
   }
 
   /**
-   * The person a LIVE `did:key` belongs to on this box, or null. A retired key
-   * answers null: it is nobody's identity any more.
+   * The person a LIVE key set belongs to on this box, or null. A retired key
+   * set answers null: it is nobody's identity any more.
    */
-  async findActiveByDidKey(didKey: string): Promise<PeerIdentity | null> {
-    if (!didKey.startsWith('did:key:')) {
+  async findActiveByKeyId(keyId: string): Promise<PeerIdentity | null> {
+    if (!isKeySetId(keyId)) {
       return null;
     }
 
-    const row = await this.repository.findOne({ where: { didKey, status: 'active' } });
+    const row = await this.repository.findOne({ where: { keyId, status: 'active' } });
 
     return row == null ? null : toIdentity(row);
   }
@@ -121,56 +127,55 @@ export class PeerIdentityService {
     });
   }
 
-  /** The key this person retired most recently, for re-sending a rotation notice signed by it. */
+  /**
+   * The key set this person retired most recently, for re-sending a rotation
+   * notice signed by it. A key from before key sets does not count: nothing
+   * can sign with it any more, and no link pins it that would still be used.
+   */
   async latestRetiredFor(userId: string): Promise<PeerIdentity | null> {
     const row = await this.repository.findOne({
-      where: { userId, status: 'retired' },
+      where: { userId, status: 'retired', keyId: Not(IsNull()) },
       order: { retiredAt: 'DESC' },
     });
 
     return row == null ? null : toIdentity(row);
   }
 
-  /** This person's live `did:key`, or null when they have never needed one. Makes nothing. */
-  async existingDidKeyFor(userId: string): Promise<string | null> {
+  /** This person's live `ck1:` id, or null when they have never needed one. Makes nothing. */
+  async existingKeyIdFor(userId: string): Promise<string | null> {
     const row = await this.repository.findOne({ where: { userId, status: 'active' } });
 
-    return row?.didKey ?? null;
+    return row?.keyId ?? null;
   }
 }
 
-/** A fresh key row for `userId`. Loops only in the astronomically unlikely case the key has no did:key. */
+/** A fresh key-set row for `userId`. */
 export function newKeyRow(userId: string): PeerIdentityKeyEntity {
-  for (;;) {
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    const publicJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
-    const didKey = didKeyIdFor(publicJwk);
-    if (didKey == null) {
-      continue;
-    }
+  const { seeds, publicKeys, keyId } = generateKeySet();
+  const row = new PeerIdentityKeyEntity();
+  row.id = uuidv7();
+  row.userId = userId;
+  row.keyId = keyId;
+  row.publicKeys = publicKeys;
+  row.privateSeeds = JSON.stringify(seeds);
+  row.didKey = null;
+  row.status = 'active';
+  row.retiredAt = null;
 
-    const row = new PeerIdentityKeyEntity();
-    row.id = uuidv7();
-    row.userId = userId;
-    row.didKey = didKey;
-    row.publicJwk = { crv: publicJwk.crv, kty: publicJwk.kty, x: publicJwk.x };
-    row.privateJwk = JSON.stringify(privateKey.export({ format: 'jwk' }));
-    row.status = 'active';
-    row.retiredAt = null;
-
-    return row;
-  }
+  return row;
 }
 
+/**
+ * The identity a key-set row holds. Throws for a row that is not one, which a
+ * caller reaches only by reading a pre-key-set row it should have filtered out.
+ */
 export function toIdentity(row: PeerIdentityKeyEntity): PeerIdentity {
-  const key = createPrivateKey({ key: JSON.parse(row.privateJwk) as never, format: 'jwk' });
+  const signer = row.privateSeeds == null ? null : signerFromSeeds(JSON.parse(row.privateSeeds));
+  if (signer == null || row.keyId == null || signer.keyid !== row.keyId) {
+    throw new Error(`peer identity key ${row.id} is not a usable key set`);
+  }
 
-  return {
-    userId: row.userId,
-    didKey: row.didKey,
-    publicJwk: row.publicJwk,
-    signer: { key, keyid: row.didKey },
-  };
+  return { userId: row.userId, keyId: row.keyId, publicKeys: signer.publicKeys, signer };
 }
 
 function constraintOf(error: unknown): unknown {

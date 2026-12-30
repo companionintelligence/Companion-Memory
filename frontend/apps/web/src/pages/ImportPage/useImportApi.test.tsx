@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { enterNativeShell, NATIVE_MEMORY_ORIGIN } from '@/test/nativeShell';
@@ -37,6 +37,42 @@ beforeEach(() => {
 });
 
 describe('useImportApi', () => {
+  it.each([0, 200, 425])('gets an exact count of %i without downloading history', async (count) => {
+    const request = vi.mocked(fetch).mockResolvedValueOnce(Response.json({ count }));
+    const { result } = renderHook(useImportApi);
+
+    await expect(result.current.countRuns()).resolves.toEqual({ count, lowerBound: false });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][0]).toBe('/api/import/run-count');
+  });
+
+  it.each([0, 19, 200])('falls back to a page of %i runs on an older API', async (count) => {
+    const request = vi
+      .mocked(fetch)
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(Array.from({ length: count }, (_, id) => ({ id }))));
+    const { result } = renderHook(useImportApi);
+
+    await expect(result.current.countRuns()).resolves.toEqual({ count, lowerBound: count === 200 });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toBe('/api/import/runs?limit=200');
+  });
+
+  it.each([403, 500])('leaves errors visible when the count request fails with %i', async (status) => {
+    const request = vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }));
+    const { result } = renderHook(useImportApi);
+
+    await expect(result.current.countRuns()).rejects.toMatchObject({ status });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an invalid count instead of showing an empty history', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ count: null }));
+    const { result } = renderHook(useImportApi);
+
+    await expect(result.current.countRuns()).rejects.toThrow('Invalid import run count');
+  });
+
   it('returns the same object across renders', () => {
     const seen: unknown[] = [];
 
@@ -97,6 +133,31 @@ describe('useRunProgress', () => {
 
     return <span data-testid="run">{run == null ? 'none' : run.id}</span>;
   }
+
+  it('never attaches old run details to another run’s controls', async () => {
+    let finish!: (response: Response) => void;
+    const response = (id: string) => Response.json({ id, status: 'completed', stages: [], percent: 100 });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response('run-1'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(response('run-3'));
+
+    const { rerender } = render(<Probe runId="run-1" />);
+    await screen.findByText('run-1');
+    rerender(<Probe runId="run-2" />);
+    expect(screen.getByTestId('run')).toHaveTextContent('none');
+    rerender(<Probe runId="run-3" />);
+    await screen.findByText('run-3');
+    await act(async () => {
+      finish(response('run-2'));
+    });
+    expect(screen.getByTestId('run')).toHaveTextContent('run-3');
+  });
 
   it('drops the run when the id goes null', async () => {
     vi.stubGlobal(
@@ -206,6 +267,21 @@ describe('useImportApi uploadFile', () => {
     expect(xhr.url).toBe('/api/import/uploads');
     expect(xhr.headers.Authorization).toBe('Bearer test-token');
     expect(xhr.sentBody?.get('files')).toBe(file);
+  });
+
+  it('names the folder and the upload a file belongs in', () => {
+    const api = useProbeApi();
+    const file = new File(['bytes'], 'takeout-20260406T202814Z-9-001.zip');
+
+    void api.uploadFile(file, undefined, { folder: 'takeout-20260406T202814Z' });
+    void api.uploadFile(file, undefined, { folder: 'takeout-20260406T202814Z', dropId: 'drop-1' });
+
+    const [first, next] = FakeXHR.instances.map(({ sentBody }) => sentBody);
+
+    expect(first?.get('paths')).toBe(`takeout-20260406T202814Z/${file.name}`);
+    expect(first?.has('dropId')).toBe(false);
+    expect(next?.get('dropId')).toBe('drop-1');
+    expect(next?.get('files')).toBe(file);
   });
 
   it('rejects with a network-error message when the request errors out', async () => {

@@ -251,8 +251,8 @@ describe('PeerAskClient — a refusal and an outage are different facts', () => 
 });
 
 /**
- * A signer with no key configured, which is every box until an operator sets
- * `peers.signingKeyJwk`. These suites are about the call, not the signature.
+ * A signature service these suites never reach: they pass no key set, so
+ * `PeerAskClient` sends unsigned. They are about the call, not the signature.
  */
 function unsignedSigner() {
   return { signOutbound: () => null };

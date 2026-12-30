@@ -4,14 +4,17 @@ import { v7 as uuidv7 } from 'uuid';
 import type { UserServiceContext } from '@ci/common/context';
 import type { LoggerService } from '@ci/common/logging';
 import type { ActionService } from '@ci/domains/intelligence';
+import {
+  GraphDeltaWriter,
+  type KnownPlaceCandidate,
+  KnownPlacesService,
+  PlaceEntity,
+  PlaceService,
+} from '@ci/domains/memory';
 import { UserEntity } from '@ci/domains/user';
 
 import { databaseAvailability, dataSourceConnection } from '../../../__tests__/support/databaseConnection';
 import { acquireSchemaWriteLock, type SchemaLock } from '../../../__tests__/support/schemaLock';
-import { PlaceEntity } from '../../../memory/entities/PlaceEntity';
-import { GraphDeltaWriter } from '../../../memory/services/GraphDeltaWriter';
-import { type KnownPlaceCandidate, KnownPlacesService } from '../../../memory/services/KnownPlacesService';
-import { PlaceService } from '../../../memory/services/PlaceService';
 import { HomeConfirmService } from '../HomeConfirmService';
 
 /**

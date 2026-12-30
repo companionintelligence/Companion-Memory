@@ -1,4 +1,6 @@
 import { createHash } from 'crypto';
+import fs from 'node:fs';
+import { Readable } from 'node:stream';
 
 import { CreateMultipartUploadCommand, HeadBucketCommand, UploadPartCommand } from '@aws-sdk/client-s3';
 import { NotFoundException } from '@nestjs/common';
@@ -703,6 +705,79 @@ describe('FileService.openObjectWriter writes an object a piece at a time', () =
   }
 
   const bodySize = (input: Record<string, unknown>) => (input.Body as Buffer).length;
+
+  describe('camera originals larger than one PUT', () => {
+    const singlePutLimit = 5 * 1024 * MiB;
+    const video = { path: 'synthetic.mov', size: singlePutLimit + 1, contentType: 'video/quicktime' };
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    function largeSource(pieces: number) {
+      const harness = makeService(makeRepo());
+      jest.spyOn(harness.service, 'getFileHash').mockResolvedValue('synthetic-hash');
+      // Reuse a single part so the full logical transfer costs only 5 MiB.
+      const repeated = Buffer.alloc(5 * MiB);
+      const stream = Readable.from([...Array<Buffer>(pieces).fill(repeated), Buffer.from('!')]);
+      jest.spyOn(fs, 'createReadStream').mockReturnValueOnce(stream as fs.ReadStream);
+
+      return harness;
+    }
+
+    it('keeps the MIME type, sends the short tail and completes before saving', async () => {
+      const { service, s3Send, repo } = largeSource(1024);
+      const sent = storeAnswering(s3Send);
+      await service.create(ownerCtx, video);
+      expect(sent[0].name).toBe('CreateMultipartUploadCommand');
+      expect(sent[0].input.ContentType).toBe(video.contentType);
+      expect(sent.filter((c) => c.name === 'UploadPartCommand')).toHaveLength(1025);
+      expect(bodySize(sent[1025].input)).toBe(1);
+      expect(sent[1026].name).toBe('CompleteMultipartUploadCommand');
+      expect(s3Send.mock.invocationCallOrder[1026]).toBeLessThan(repo.save.mock.invocationCallOrder[0]);
+      expect(repo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ size: video.size, key: sent[0].input.Key }),
+      );
+    });
+
+    it('aborts truncated input without saving a phantom file', async () => {
+      const { service, s3Send, repo } = largeSource(1);
+      const sent = storeAnswering(s3Send);
+      await expect(service.create(ownerCtx, video)).rejects.toThrow('ended early');
+      expect(sent.map((c) => c.name)).toEqual([
+        'CreateMultipartUploadCommand',
+        'UploadPartCommand',
+        'AbortMultipartUploadCommand',
+      ]);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+
+    it('refuses to finish when the stream outgrows the size captured at staging', async () => {
+      const { service, s3Send, repo } = largeSource(1024);
+      const sent = storeAnswering(s3Send);
+      await expect(service.create(ownerCtx, { ...video, size: singlePutLimit })).rejects.toThrow('grew');
+      expect(sent.at(-1)?.name).toBe('AbortMultipartUploadCommand');
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+
+    it('aborts on a rejected part and propagates the cause', async () => {
+      const { service, s3Send, repo } = largeSource(1);
+      s3Send.mockResolvedValueOnce({ UploadId: 'id' }).mockRejectedValueOnce(new Error('store down'));
+      await expect(service.create(ownerCtx, video)).rejects.toThrow('store down');
+      expect(s3Send.mock.calls[2][0].constructor.name).toBe('AbortMultipartUploadCommand');
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+
+    it('rejects impossible sizes before starting an upload', async () => {
+      const { service, s3Send, repo } = makeService(makeRepo());
+      jest.spyOn(service, 'getFileHash').mockResolvedValue('synthetic-hash');
+      await expect(service.create(ownerCtx, { ...video, size: 10_000 * 64 * MiB + 1 })).rejects.toThrow(
+        'exceeds',
+      );
+      expect(s3Send).not.toHaveBeenCalled();
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+  });
 
   it('stores an object smaller than one part with a single PutObject', async () => {
     const { service, s3Send } = makeService(makeRepo());

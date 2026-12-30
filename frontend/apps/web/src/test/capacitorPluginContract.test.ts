@@ -739,7 +739,7 @@ describe('LocalHub outbox — owner stamp and sign-out clear on both platforms',
 
     expect(store).toMatch(/\$COLUMN_LAST_ERROR TEXT,\s*\$COLUMN_OWNER TEXT/);
     expect(store).toContain('ALTER TABLE $TABLE_NAME ADD COLUMN $COLUMN_OWNER TEXT');
-    expect(store).toContain('DATABASE_VERSION = 2');
+    expect(store).toContain('DATABASE_VERSION = 3');
     expect(between(store, 'MIGRATION_COLUMNS = arrayOf(', ')')).not.toContain('COLUMN_OWNER');
   });
 
@@ -748,6 +748,16 @@ describe('LocalHub outbox — owner stamp and sign-out clear on both platforms',
 
     expect(store).toMatch(/last_error TEXT,\s*owner TEXT/);
     expect(store).toContain('ALTER TABLE outbox ADD COLUMN owner TEXT;');
+  });
+
+  it('holds the same caps on both platforms, with location fixes apart from the rest', () => {
+    const android = read(join(androidDir, 'OutboxStore.kt'));
+    const ios = read(join(iosDir, 'OutboxStore.swift'));
+
+    expect(android).toContain('const val MAX_ITEMS = 5000');
+    expect(ios).toContain('static let defaultMaxItems = 5000');
+    expect(android).toContain('const val MAX_POSITIONS = 100_000');
+    expect(ios).toContain('static let defaultMaxPositions = 100_000');
   });
 
   it('both servers take owner on enqueue, return it on items, and clear the collection on DELETE', () => {
@@ -1079,6 +1089,28 @@ describe('the committed iOS project matches its sources', () => {
       paths.filter((path) => !existsSync(join(IOS, path))),
       'Sources entries for files that no longer exist',
     ).toEqual([]);
+  });
+
+  it('locks native Capacitor pods at the versions resolved by the iOS Yarn project', () => {
+    const yarn = read(join(ROOT, 'frontend/apps/ios/yarn.lock'));
+    const podfile = read(join(IOS, 'Podfile'));
+    const lock = read(join(IOS, 'Podfile.lock'));
+    const native = [
+      ...podfile.matchAll(/^\s*pod '([^']+)', :path => '\.\.\/\.\.\/node_modules\/(@capacitor[^']+)'/gm),
+    ];
+
+    expect(native.map(([, name]) => name)).toEqual(
+      expect.arrayContaining(['Capacitor', 'CapacitorCordova', 'CapacitorCamera']),
+    );
+
+    for (const [, pod, pkg] of native) {
+      const versions = yarn.split('\n').filter((line) => line.startsWith(`  resolution: "${pkg}@npm:`));
+      expect(versions, `one iOS resolution for ${pkg}`).toHaveLength(1);
+      const version = versions[0].split('@npm:')[1].split('"')[0];
+      expect(lock, `run pod install and commit Podfile.lock for ${pkg}`).toContain(
+        `\n  - ${pod} (${version})`,
+      );
+    }
   });
 
   it('Podfile.lock covers every pod the Podfile declares', () => {

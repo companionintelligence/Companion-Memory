@@ -8,12 +8,18 @@ import { useNavigate, useParams, Link } from 'react-router-dom';
 
 import { ChatWithAgentMenu } from '@/components/ChatWithAgent';
 import { EntityEvolutionPanel } from '@/components/EntityEvolution/EntityEvolutionPanel';
-import { EntityFieldsCard, formatEntityLabel, formatEntityTimestamp } from '@/components/EntityFields';
+import {
+  EntityFieldsCard,
+  formatEntityLabel,
+  formatEntityTimestamp,
+  formatEventType,
+} from '@/components/EntityFields';
 import { EntityEditToggle, EntityTagsDescriptionCard } from '@/components/EntityTagsDescriptionCard';
 import { ErrorState } from '@/components/ErrorState';
 import { EventIcon, PlaceIcon } from '@/components/icons';
 import { PageContent } from '@/components/layout';
 import { Map } from '@/components/Map';
+import { SpatialPhotoActions } from '@/components/SpatialPhotoActions';
 import { Tag } from '@/components/Tag';
 import { gql } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
@@ -40,6 +46,8 @@ export const GET_EVENT = gql(`
       endTime
       eventType
       sourceSystem
+      sourceId
+      metadata
 
       # A photo/video event's own binary, resolved server-side from its linked
       # file (null for non-media events), plus the content rows attached to it.
@@ -180,7 +188,7 @@ export function EventPage() {
               metaItems={[
                 { label: 'Starts', value: formatEntityTimestamp(event.startTime, fmt) },
                 { label: 'Ends', value: formatEntityTimestamp(event.endTime, fmt) },
-                { label: 'Type', value: formatEntityLabel(event.eventType) ?? 'Event' },
+                { label: 'Type', value: formatEventType(event.eventType) },
                 { label: 'Source', value: formatEntityLabel(event.sourceSystem) },
               ]}
               onSave={async (values) => {
@@ -214,6 +222,7 @@ export function EventPage() {
                   }
                 />
               </MediaRefreshProvider>
+              <SpatialPhotoActions event={event} />
             </EntityFieldsCard>
 
             <EventContentGrid contents={event.contents.edges.map((edge) => edge.node)} />

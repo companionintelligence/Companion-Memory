@@ -1,9 +1,9 @@
 import { Field, GraphQLISODateTime, ID, InputType, ObjectType, registerEnumType } from '@nestjs/graphql';
 
 import {
-  DID_KEY_ISSUER,
   PEER_TRUST_TIERS,
-  isSelfCertifyingIssuer,
+  isKeySetLink,
+  pinsEd25519Alone,
   safetyCodeFor,
   type PeerLink,
   type PeerLinkStatus,
@@ -111,10 +111,10 @@ export class PeerLinkType {
   avatarUrl?: string | null;
 
   /**
-   * Whether this link names the peer by their own key (`did:key`, or
-   * `did:keri:D<x>`), as an invite makes it. Only such a peer can be asked
-   * from this box today: every ask is signed with the sender's key, and the
-   * other side answers it only through a link made for the sender's key.
+   * Whether this link names the peer by their own key set (`ck1:`), as an
+   * invite makes it. Only such a peer can be asked from this box today: every
+   * ask is signed with the sender's key set, and the other side answers it only
+   * through a link made for the sender's key set.
    *
    * A yes/no about the KIND of identity, not the identity: the identifier
    * itself stays off the wire for the reason given on {@link toType}.
@@ -123,10 +123,20 @@ export class PeerLinkType {
   linkedByKey!: boolean;
 
   /**
+   * Whether this link was made before key sets and names the peer by an
+   * Ed25519 key alone (`did:key`, `did:keri`, or a recorded JWK). Such a link
+   * is kept so the owner can see and end it, but nothing is answered or sent
+   * over it: the owner links the person again with a new invite code (ADR 005
+   * in CI-Hub, decision 4).
+   */
+  @Field(() => Boolean)
+  needsRelink!: boolean;
+
+  /**
    * Twelve digits the owner and the peer can read to each other to check this
    * link (see `safetyCode.ts`): both sides compute the same number from their
    * own links, and a swapped invite gives different ones. Null for a link that
-   * does not name the peer by `did:key`, or before the owner has a key.
+   * does not name the peer by a key set, or before the owner has one.
    */
   @Field(() => String, { nullable: true })
   safetyCode?: string | null;
@@ -147,8 +157,8 @@ export class PeerLinkType {
    * `PeerLinkResolver.test.ts` pins this: a projected link has neither property
    * and its JSON never contains the subject.
    */
-  static toType(link: PeerLink, ownerDidKey?: string | null): PeerLinkType {
-    const byDidKey = link.peerIssuer === DID_KEY_ISSUER && link.peerSubject != null;
+  static toType(link: PeerLink, ownerKeyId?: string | null): PeerLinkType {
+    const byKeySet = isKeySetLink(link);
 
     return {
       id: GlobalUID.encode('peer-link', link.id),
@@ -161,8 +171,9 @@ export class PeerLinkType {
       createdAt: link.createdAt,
       updatedAt: link.updatedAt,
       revokedAt: link.revokedAt,
-      linkedByKey: isSelfCertifyingIssuer(link.peerIssuer) && link.peerSubject != null,
-      safetyCode: byDidKey && ownerDidKey ? safetyCodeFor(ownerDidKey, link.peerSubject as string) : null,
+      linkedByKey: byKeySet,
+      needsRelink: pinsEd25519Alone(link),
+      safetyCode: byKeySet && ownerKeyId ? safetyCodeFor(ownerKeyId, link.peerSubject as string) : null,
     };
   }
 }
@@ -225,11 +236,11 @@ export class CreatePeerLinkInput {
    *   3. **One LIVE link per (owner, identity).** Enforced by
    *      `peer_links_owner_identity_live_uniq`, not by a read-time check —
    *      see the migration and `PeerLinkService.upsert` for the full argument.
-   *   4. **A self-certifying subject (`did:key`, `did:keri:D<x>`) is bound
-   *      under its own issuer, and a `did:key` link names a valid `did:key`**,
-   *      and an owner holds one live link per KEY across the two spellings
-   *      (a check made in front of the write, not by the database; see
-   *      `PeerLinkService.upsert`). They run when a write changes the binding.
+   *   4. **No link by key is typed in here.** A key-set (`ck1`) link is made
+   *      only by an invite, which brings the keys its id names, and no new
+   *      link names an Ed25519 key alone (`did:key`, `did:keri:D<x>`; ADR 005).
+   *      `PeerLinkService.upsert` refuses both when a write changes the
+   *      binding; a Portal identity is bound here as before.
    */
   @Field(() => String, { nullable: true })
   peerIssuer?: string | null;

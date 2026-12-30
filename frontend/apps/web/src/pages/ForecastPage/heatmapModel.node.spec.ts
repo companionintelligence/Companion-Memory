@@ -40,6 +40,8 @@ function bucket(over: Partial<HistoryBucketLike> = {}): HistoryBucketLike {
     bucketIndex: 36, // 09:00Z
     predictedL0: probs(['WORK', 0.8], ['LEISURE', 0.2]),
     actualL0: 'WORK',
+    issuedL0: 'WORK',
+    decisionPolicy: 'argmax-v1',
     ...over,
   };
 }
@@ -113,13 +115,42 @@ describe('buildHistoryCells', () => {
     });
   });
 
-  it('flags divergence when the actual disagrees with the predicted dominant', () => {
+  it('flags divergence when the actual disagrees with the issued choice', () => {
     expect(buildHistoryCells(day({ buckets: [bucket({ actualL0: 'LEISURE' })] }))[36]).toMatchObject({
       kind: 'actual',
       colorLabel: 'LEISURE',
       predictedDominant: 'WORK',
       divergent: true,
     });
+  });
+
+  it('keeps the prior-corrected choice separate from the highest raw probability', () => {
+    const corrected = bucket({
+      issuedL0: 'LEISURE',
+      decisionPolicy: 'prior-corrected-v1',
+      actualL0: 'LEISURE',
+    });
+    const past = buildHeatmapRows(
+      [
+        day({
+          buckets: [
+            corrected,
+            { ...corrected, bucketIndex: 37, actualL0: 'WORK' },
+            { ...corrected, bucketIndex: 38, actualL0: null },
+            { ...corrected, bucketIndex: 39, issuedL0: null, decisionPolicy: null },
+            { ...corrected, bucketIndex: 40, decisionPolicy: 'future-rule' },
+            { ...corrected, bucketIndex: 41, issuedL0: 'missing' },
+          ],
+        }),
+      ],
+      [],
+    );
+    const cells = past[0].cells;
+    expect(cells[36]).toMatchObject({ predictedDominant: 'WORK', issuedL0: 'LEISURE', divergent: false });
+    expect(cells[37]?.divergent).toBe(true);
+    expect(cells[38]).toMatchObject({ colorLabel: 'LEISURE', opacity: 0.2 });
+    expect(cells[39]).toMatchObject({ issuedL0: null, divergent: false });
+    expect(tallyDivergence(past)).toEqual({ scored: 2, missed: 1 });
   });
 
   it('does not flag a case-or-whitespace difference as a miss', () => {
@@ -129,7 +160,9 @@ describe('buildHistoryCells', () => {
   it('flags a miss between two labels the palette does not recognise', () => {
     // normalizeClass would fold both into UNKNOWN and hide this.
     const cells = buildHistoryCells(
-      day({ buckets: [bucket({ predictedL0: probs(['CHORES', 0.9]), actualL0: 'GAMING' })] }),
+      day({
+        buckets: [bucket({ issuedL0: 'CHORES', predictedL0: probs(['CHORES', 0.9]), actualL0: 'GAMING' })],
+      }),
     );
 
     expect(cells[36]?.divergent).toBe(true);
@@ -146,7 +179,9 @@ describe('buildHistoryCells', () => {
 
   it('clamps a barely-confident prediction into the visible range', () => {
     const cells = buildHistoryCells(
-      day({ buckets: [bucket({ actualL0: null, predictedL0: probs(['ERRAND', 0.02]) })] }),
+      day({
+        buckets: [bucket({ issuedL0: 'ERRAND', actualL0: null, predictedL0: probs(['ERRAND', 0.02]) })],
+      }),
     );
 
     expect(cells[36]?.opacity).toBe(0.2);
@@ -191,6 +226,16 @@ describe('buildForecastRow', () => {
     expect(row?.cells[0]).toMatchObject({ colorLabel: 'SLEEP', opacity: 0.9, kind: 'predicted' });
     expect(row?.cells[60]).toMatchObject({ colorLabel: 'WORK', opacity: 0.6 });
     expect(row?.cells.filter(Boolean)).toHaveLength(2);
+  });
+
+  it('uses the explicit live choice and its probability for color and opacity', () => {
+    const row = buildForecastRow([{ ...forecastBuckets[1], predictedL0: 'SOCIAL' }]);
+    expect(row?.cells[60]).toMatchObject({
+      colorLabel: 'SOCIAL',
+      opacity: 0.4,
+      predictedDominant: 'WORK',
+      issuedL0: 'SOCIAL',
+    });
   });
 
   it('still keys by the horizon start when the local day differs', () => {

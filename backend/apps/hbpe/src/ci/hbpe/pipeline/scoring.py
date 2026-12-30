@@ -1,13 +1,13 @@
 """
 Forecast scoring — Phase 5b (live forecast-vs-actual accuracy loop).
 
-The histogram endpoint logs every issued 48-bucket forecast to
+The histogram endpoint logs each issued 96-bucket forecast to
 ``hbpe.prediction_log`` and the Phase 5a backfill (``actuals_backfill.py``) later
-fills ``actual_l0/l1/l2`` once each forecast window has elapsed.  Until now
-nothing turned those (prediction, actual) pairs into an accuracy number — the
-``drift_detection`` nightly step was a stub and ``model/evaluator.py`` only scores
-an *offline* leave-one-out split, never the live predictions the user actually
-saw.
+fills ``actual_l0/l1/l2`` once each forecast window has elapsed. The nightly
+job scores HMT and logit separately. Logit can adjust its displayed label
+after computing probabilities. Top-1, calibration and drift measure the
+raw distribution. Decision accuracy uses only the explicit, versioned label
+returned with a logged issuance. A legacy probability vector cannot recover it.
 
 This module closes that loop.  Over a window of ``prediction_log`` rows that have
 been backfilled (``actual_l0 IS NOT NULL``) it computes:
@@ -27,14 +27,15 @@ been backfilled (``actual_l0 IS NOT NULL``) it computes:
   * **Per-class recall** — support + recall for each of the 8 L0 classes, stored
     inside ``reliability_json`` next to the ECE bins so SLEEP/WORK cannot hide
     in the average top-1. No extra column (this table has no ``properties`` JSONB).
-  * **Coverage** — fraction of buckets in the window that carry an actual (i.e.
-    have been backfilled), the same signal the §6 success metric tracks.
+  * **Coverage** — fraction of this model's distinct elapsed target slots
+    that carry a backfilled actual.
   * **Drift** — a rolling-window signal: L0 top-1 accuracy over the scored window
     vs. an equal-length *trailing baseline* window immediately before it.  Flags
     True when the recent accuracy has dropped more than ``DRIFT_THRESHOLD`` below
     baseline (both windows must clear ``DRIFT_MIN_SAMPLES``).
 
-Results are persisted to ``hbpe.prediction_score`` (one row per scoring run).
+Results are persisted to ``hbpe.prediction_score`` (one row per scored family
+in each run).
 
 Schema note
 -----------
@@ -74,13 +75,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ci.hbpe.database import get_conn
+from ci.hbpe.pipeline.actuals_backfill import ACTUAL_DAY_ELIGIBLE
+from ci.hbpe.pipeline.forecast_receipts import KNOWN_POLICIES, supports_receipts
 from ci.hbpe.tokenizer.vocab_registry import L0_CLASSES
 
 log = logging.getLogger(__name__)
 
 # ── Tunables ────────────────────────────────────────────────────────────────────
 
-# Default scoring window: reconsider forecasts issued in the last N days.  Rows
+# Delimit these rows from historical per-request scoring in reliability_json.
+SCORING_METHOD = "first-eligible-utc-day-completion-v1"
+
+# Default scoring window: reconsider target days completed in the last N days.  Rows
 # are only scored once their actuals have been backfilled, so this comfortably
 # covers the 14-day backfill lookback.
 DEFAULT_WINDOW_DAYS = 14
@@ -276,6 +282,7 @@ class ScoreResult:
     l1_top3_acc: float | None = None
     ece: float | None = None
     reliability: list[dict] = field(default_factory=list)
+    issued_decision: dict = field(default_factory=dict)
     per_class: dict[str, dict[str, float | int | None]] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -287,6 +294,7 @@ class ScoreResult:
             "l1_top3_acc": self.l1_top3_acc,
             "ece": self.ece,
             "reliability": self.reliability,
+            "issued_decision": self.issued_decision,
             "per_class": self.per_class,
         }
 
@@ -306,6 +314,7 @@ def score_predictions(
     ``l1_actual_keys`` before the top-3 comparison.  Rows with no ``actual_l0``
     are skipped defensively (the caller's query already filters them).
     """
+    policies: dict[str, dict[str, int]] = {}
     brier_sum = 0.0
     top1_correct = 0
     n_l0 = 0
@@ -329,6 +338,23 @@ def score_predictions(
         pred = argmax_class(l0_probs, classes)
         is_correct = pred == actual_l0
         top1_correct += 1 if is_correct else 0
+
+        # No inferred decisions for old logs or replayed baselines. Never
+        # substitute a later receipt when the first issuance lacks one.
+        policy = row.get("decision_policy")
+        decision = row.get("predicted_l0")
+        if (
+            row.get("forecast_id")
+            and policy in KNOWN_POLICIES
+            and decision in class_support
+            and actual_l0 in class_support
+        ):
+            counts = policies.setdefault(
+                policy, {"n": 0, "correct": 0, "different_from_argmax": 0}
+            )
+            counts["n"] += 1
+            counts["correct"] += int(decision == actual_l0)
+            counts["different_from_argmax"] += int(decision != pred)
 
         confidences.append(top1_confidence(l0_probs, classes))
         correct_flags.append(is_correct)
@@ -356,7 +382,14 @@ def score_predictions(
         for c in classes
     }
 
+    decisions = sum(counts["n"] for counts in policies.values())
+    hits = sum(counts["correct"] for counts in policies.values())
     return ScoreResult(
+        issued_decision={
+            "n": decisions,
+            "accuracy": hits / decisions if decisions else None,
+            "by_policy": policies,
+        },
         n_l0=n_l0,
         n_l1=l1_total,
         brier=(brier_sum / n_l0) if n_l0 else None,
@@ -425,44 +458,59 @@ _ENSURE_TABLE_SQL = """
         ON hbpe.prediction_score (user_id, model_version, scored_at DESC);
 """
 
+# The endpoint issues the following UTC day's 96 slots. Anchor each window
+# to the end of that target day, so adjacent drift windows cannot both count
+# one slot. Bound predicted_at too for Timescale chunk pruning. Pick the first
+# pre-day forecast BEFORE checking labels, even if a later refresh was labeled.
+# A NULL family requests the union of slots for walk-forward baseline replay.
+FIRST_ISSUES_SQL = f"""
+    SELECT DISTINCT ON (p.horizon_start, p.bucket_index) p.*,
+           {ACTUAL_DAY_ELIGIBLE} AS actual_eligible
+    FROM hbpe.prediction_log p
+    WHERE p.user_id = %(user_id)s
+      AND p.predicted_at > %(start)s - INTERVAL '48 hours'
+      AND p.predicted_at < %(end)s
+      AND p.horizon_start > %(start)s - INTERVAL '24 hours'
+      AND p.horizon_start <= %(end)s - INTERVAL '24 hours'
+      AND p.predicted_at >= p.horizon_start - INTERVAL '24 hours'
+      AND p.predicted_at < p.horizon_start
+      AND (
+            %(model_version)s IS NULL
+            OR COALESCE(
+                substring(lower(btrim(p.model_version)) FROM '^(hmt|logit|b[012])($|[-_@.])'),
+                CASE WHEN lower(btrim(p.model_version)) ~ '[.](onnx|pt)(@|$)' THEN 'hmt' END
+            ) = %(model_version)s
+          )
+    ORDER BY p.horizon_start, p.bucket_index, p.predicted_at, p.id
+"""
+
 # actual_l1 is a cluster UUID while l1_probs is keyed by display name, so carry
 # the cluster's label along (LEFT JOIN — the row may have been deleted) for the
 # display-name translation in ``l1_actual_keys``.  Text-cast join: actual_l1 is
 # TEXT and not guaranteed to parse as a UUID.
-_FETCH_ROWS_SQL = """
-    SELECT p.l0_probs, p.l1_probs, p.actual_l0, p.actual_l1,
-           c.label AS actual_l1_label
-    FROM hbpe.prediction_log p
+_ROW_SOURCE_SQL = f"""
+    FROM ({FIRST_ISSUES_SQL}) p
     LEFT JOIN hbpe.l1_clusters c
-      ON c.cluster_id::text = p.actual_l1
-    WHERE p.user_id = %(user_id)s
-      AND p.predicted_at >= %(start)s
-      AND p.predicted_at <  %(end)s
-      AND p.actual_l0 IS NOT NULL
-      AND (
-            (
-                %(model_version)s = 'hmt'
-                AND (
-                    p.model_version IS NULL
-                    OR p.model_version = 'hmt'
-                    OR p.model_version LIKE 'hmt%%'
-                    OR p.model_version LIKE '%%.onnx%%'
-                    OR p.model_version LIKE '%%.pt%%'
-                    OR p.model_version = 'unknown'
-                )
-            )
-            OR p.model_version = %(model_version)s
-          )
+      ON c.user_id = %(user_id)s AND c.cluster_id::text = p.actual_l1
+    WHERE p.actual_eligible AND p.actual_l0 IS NOT NULL
 """
 
-_COVERAGE_SQL = """
+_LEGACY_PROJECTION = """
+    SELECT p.l0_probs, p.l1_probs, p.actual_l0, p.actual_l1,
+           c.label AS actual_l1_label
+"""
+_FETCH_LEGACY_ROWS_SQL = _LEGACY_PROJECTION + _ROW_SOURCE_SQL
+_FETCH_ROWS_SQL = (
+    _LEGACY_PROJECTION
+    + ", p.forecast_id, p.predicted_l0, p.decision_policy"
+    + _ROW_SOURCE_SQL
+)
+
+_COVERAGE_SQL = f"""
     SELECT
-        COUNT(*)                                       AS total,
-        COUNT(*) FILTER (WHERE actual_l0 IS NOT NULL)  AS filled
-    FROM hbpe.prediction_log
-    WHERE user_id = %(user_id)s
-      AND predicted_at >= %(start)s
-      AND predicted_at <  %(end)s
+        COUNT(*)                                        AS total,
+        COUNT(*) FILTER (WHERE p.actual_eligible AND p.actual_l0 IS NOT NULL) AS filled
+    FROM ({FIRST_ISSUES_SQL}) p
 """
 
 _INSERT_SCORE_SQL = """
@@ -492,7 +540,7 @@ def _fetch_scored_rows(
 ) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute(
-            _FETCH_ROWS_SQL,
+            _FETCH_ROWS_SQL if supports_receipts(cur) else _FETCH_LEGACY_ROWS_SQL,
             {
                 "user_id": user_id,
                 "start": start,
@@ -504,9 +552,19 @@ def _fetch_scored_rows(
         return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
 
 
-def _fetch_coverage(conn, user_id: str, start, end) -> tuple[int, int]:
+def _fetch_coverage(
+    conn, user_id: str, start, end, model_version: str
+) -> tuple[int, int]:
     with conn.cursor() as cur:
-        cur.execute(_COVERAGE_SQL, {"user_id": user_id, "start": start, "end": end})
+        cur.execute(
+            _COVERAGE_SQL,
+            {
+                "user_id": user_id,
+                "start": start,
+                "end": end,
+                "model_version": model_version,
+            },
+        )
         total, filled = cur.fetchone()
     return int(total or 0), int(filled or 0)
 
@@ -523,7 +581,12 @@ def insert_score_row(
     model_version: str,
 ) -> tuple:
     reliability_json = json.dumps(
-        {"bins": result.reliability, "per_class": result.per_class}
+        {
+            "bins": result.reliability,
+            "per_class": result.per_class,
+            "scoring_method": SCORING_METHOD,
+            "issued_decision": result.issued_decision,
+        }
     )
     with conn.cursor() as cur:
         cur.execute(
@@ -558,11 +621,12 @@ def score_and_store(
 
     Args:
         user_id:      User UUID string.
-        window_start: Start of the scoring window (``predicted_at`` lower bound,
-                      inclusive).  Defaults to ``window_end - window_days``.
-        window_end:   End of the window (exclusive).  Defaults to now (UTC).
+        window_start: Exclusive lower bound on UTC target day completion.
+                      Defaults to ``window_end - window_days``.
+        window_end:   Inclusive upper bound on completion. Defaults to now (UTC).
         window_days:  Width of the default window in days.
         n_bins:       Reliability/ECE bin count.
+        model_version: Forecast family for the recent and trailing windows.
 
     Returns:
         The persisted metrics as a dict, including ``drift_flag`` and ``coverage``.
@@ -576,16 +640,15 @@ def score_and_store(
     base_end = start
 
     with get_conn() as conn:
-        ensure_score_table(conn)
-
         rows = _fetch_scored_rows(conn, user_id, start, end, model_version)
-        total, filled = _fetch_coverage(conn, user_id, start, end)
+        total, filled = _fetch_coverage(conn, user_id, start, end, model_version)
 
         result = score_predictions(rows, n_bins=n_bins)
 
         if result.n_l0 == 0:
             log.info(
-                "scoring user=%s window=[%s,%s) — no backfilled buckets, skipping",
+                "scoring model=%s user=%s window=[%s,%s) — no backfilled buckets, skipping",
+                model_version,
                 (user_id or "?")[:8],
                 start.isoformat(),
                 end.isoformat(),
@@ -612,6 +675,7 @@ def score_and_store(
         )
 
         coverage = (filled / total) if total else 0.0
+        ensure_score_table(conn)
         score_id, scored_at = insert_score_row(
             conn,
             user_id=user_id,
@@ -644,6 +708,8 @@ def score_and_store(
         "drift_flag": drift_flag,
         "model_version": model_version,
         "per_class": result.per_class,
+        "scoring_method": SCORING_METHOD,
+        "issued_decision": result.issued_decision,
         "baseline_top1_acc": (
             round(base_result.l0_top1_acc, 6)
             if base_result.l0_top1_acc is not None
@@ -653,7 +719,8 @@ def score_and_store(
     }
 
     log.info(
-        "scoring user=%s n=%d brier=%.4f l0_top1=%.3f ece=%.4f coverage=%.3f drift=%s",
+        "scoring model=%s user=%s n=%d brier=%.4f l0_top1=%.3f ece=%.4f coverage=%.3f drift=%s",
+        model_version,
         (user_id or "?")[:8],
         result.n_l0,
         result.brier or 0.0,
@@ -664,8 +731,9 @@ def score_and_store(
     )
     if drift_flag:
         log.warning(
-            "forecast drift for user=%s: recent L0 top-1 %.3f vs baseline %.3f "
+            "forecast drift for model=%s user=%s: recent L0 top-1 %.3f vs baseline %.3f "
             "(delta=%.3f > %.2f threshold)",
+            model_version,
             (user_id or "?")[:8],
             result.l0_top1_acc or 0.0,
             base_result.l0_top1_acc or 0.0,
@@ -678,19 +746,21 @@ def score_and_store(
 
 def fetch_latest_by_version(user_id: str) -> dict[str, dict]:
     """Latest ``prediction_score`` row per short ``model_version`` for the D3 gate."""
-    from ci.hbpe.pipeline.serve import normalize_logged_version
+    from ci.hbpe.pipeline.serve import MODEL_LOGIT, normalize_logged_version
 
+    # Logit diagnostics do not compete in this gate. Filter before LIMIT so
+    # they cannot evict a candidate or baseline from the existing lookback.
     sql = """
         SELECT model_version, brier, l0_top1_acc, l1_top3_acc, ece, n_buckets, scored_at
         FROM hbpe.prediction_score
-        WHERE user_id = %s
+        WHERE user_id = %s AND model_version IS DISTINCT FROM %s
         ORDER BY scored_at DESC
         LIMIT 40
     """
     try:
         with get_conn() as conn:
             with conn.cursor() as cur:
-                cur.execute(sql, (user_id,))
+                cur.execute(sql, (user_id, MODEL_LOGIT))
                 cols = [d[0] for d in cur.description]
                 rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
         out: dict[str, dict] = {}

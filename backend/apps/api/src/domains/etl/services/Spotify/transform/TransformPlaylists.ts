@@ -7,7 +7,39 @@ import { ContentService, SOURCE_NATIVE_EXTERNAL_ID_KIND } from '@ci/domains/memo
 
 import { ConnectionSyncJob } from '../../../types';
 
-import type { SpotifyPlaylist } from './types';
+import type { SpotifyPlaylist, SpotifyPlaylistEntry, SpotifyPlaylistItems } from './types';
+
+// Preserve the existing source_data.tracks[].track format for both API versions.
+function normalizeEntry(entry: SpotifyPlaylistEntry | null) {
+  if (entry && 'item' in entry) {
+    const { item, ...details } = entry;
+
+    return { ...details, track: item };
+  }
+
+  return entry;
+}
+
+function playlistStatus(collection?: SpotifyPlaylistItems) {
+  if (collection?.accessError === 403) {
+    return 'forbidden';
+  }
+
+  if (collection?.accessError === 404) {
+    return 'unavailable';
+  }
+
+  // Older sync jobs could swallow an error and save only the first few pages.
+  if (!collection?.items) {
+    return collection?.href ? 'incomplete' : 'metadata_only';
+  }
+
+  if (collection.next || (collection.total != null && collection.items.length !== collection.total)) {
+    return 'incomplete';
+  }
+
+  return 'complete';
+}
 
 @Injectable()
 export class SpotifyPlaylistsTransformService {
@@ -25,164 +57,157 @@ export class SpotifyPlaylistsTransformService {
     connection: Connection;
     syncJob: ConnectionSyncJob;
   }): Promise<void> {
-    const { userId, data } = syncJob;
+    const context = toServiceContext({ userId: syncJob.userId });
+    const playlists = syncJob.data?.playlists as SpotifyPlaylist[];
+    if (!Array.isArray(playlists)) {
+      throw new Error('Missing Spotify playlist data');
+    }
 
-    this.logger.log('Starting Spotify Playlists transformation', {
-      userId,
-      connectionId: connection.id,
-    });
+    let createdCount = 0;
+    let tracksCreatedCount = 0;
+    let metadataOnlyCount = 0;
+    let unavailableItems = 0;
+    let forbiddenCount = 0;
+    let incompleteCount = 0;
+    let failedCount = 0;
+    const knownTracks = new Set<string>();
 
-    try {
-      const context = toServiceContext({ userId });
-      const playlists = (data?.playlists as SpotifyPlaylist[]) || [];
+    for (const playlist of playlists) {
+      try {
+        if (!playlist.id) {
+          failedCount++;
+          continue;
+        }
 
-      if (playlists.length === 0) {
-        this.logger.log('No Spotify playlists found to transform', {
-          userId,
-          connectionId: connection.id,
+        const collection = playlist.items ?? playlist.tracks;
+        const status = playlistStatus(collection);
+        if (status === 'incomplete') {
+          incompleteCount++;
+          continue;
+        }
+
+        if (status === 'forbidden') {
+          forbiddenCount++;
+        } else if (status !== 'complete') {
+          metadataOnlyCount++;
+        }
+
+        const tracks = status === 'complete' ? collection?.items?.map(normalizeEntry) : null;
+        const music = (tracks ?? []).flatMap((entry) => {
+          const track = entry?.track;
+
+          return track?.id && !entry?.is_local && !track.is_local && (!track.type || track.type === 'track')
+            ? [track]
+            : [];
         });
+        const skippedItems = (tracks?.length ?? 0) - music.length;
+        unavailableItems += skippedItems;
 
-        return;
-      }
+        const existingContent = await this.contentService.search(context, {
+          type: 'Playlist',
+          external_id: playlist.id,
+        });
+        // Older rows could be metadata-only. Skip the per-track lookups only
+        // when this connection already imported the same complete snapshot.
+        if (
+          playlist.snapshot_id &&
+          existingContent.some(
+            (row) =>
+              row.connectionId === connection.id &&
+              row.sourceData?.snapshot_id === playlist.snapshot_id &&
+              row.sourceData?.tracks_status === 'complete',
+          )
+        ) {
+          continue;
+        }
 
-      let createdCount = 0;
-      let skippedCount = 0;
-      let tracksCreatedCount = 0;
-      let tracksSkippedCount = 0;
-
-      for (const playlist of playlists) {
-        try {
-          // Search for existing content with same type and external_id
-          const existingContent = await this.contentService.search(context, {
-            type: 'Playlist',
-            external_id: playlist.id,
-          });
-
-          if (existingContent.length > 0) {
-            this.logger.debug('Playlist already exists, skipping', {
-              playlistId: playlist.id,
-              playlistName: playlist.name,
-            });
-            skippedCount++;
+        for (const track of music) {
+          if (knownTracks.has(track.id)) {
             continue;
           }
 
-          // Process tracks first
-          const tracks = playlist.tracks?.items || [];
-          for (const trackItem of tracks) {
-            if (!trackItem.track || !trackItem.track.id) {
-              continue;
-            }
-
-            const track = trackItem.track;
-
-            try {
-              // Search for existing track with same type and external_id
-              const existingTrack = await this.contentService.search(context, {
-                type: 'Music',
-                external_id: track.id,
-              });
-
-              if (existingTrack.length > 0) {
-                this.logger.debug('Track already exists, skipping', {
-                  trackId: track.id,
-                  trackName: track.name,
-                });
-                tracksSkippedCount++;
-                continue;
-              }
-
-              // Create new content entry for the track
-              await this.contentService.create(context, {
-                connection_id: connection.id,
-                title: track.name,
-                type: 'Music',
-                url: track.external_urls?.spotify || '',
-                external_id: track.id,
-                external_id_kind: SOURCE_NATIVE_EXTERNAL_ID_KIND,
-                source_url: track.external_urls?.spotify || '',
-                source_data: {
-                  album: track.album,
-                  artists: track.artists,
-                  duration_ms: track.duration_ms,
-                  explicit: track.explicit,
-                  popularity: track.popularity,
-                  preview_url: track.preview_url,
-                  uri: track.uri,
-                },
-              });
-
-              tracksCreatedCount++;
-
-              this.logger.debug('Track transformed and stored', {
-                trackId: track.id,
-                trackName: track.name,
-              });
-            } catch (error) {
-              this.logger.error('Failed to transform individual track', {
-                trackId: track.id,
-                trackName: track.name,
-                error: error instanceof Error ? error.message : 'Unknown error',
-              });
-              // Continue processing other tracks
-            }
+          const existingTrack = await this.contentService.search(context, {
+            type: 'Music',
+            external_id: track.id,
+          });
+          if (existingTrack.length > 0) {
+            knownTracks.add(track.id);
+            continue;
           }
 
-          // Create new content entry for the playlist
           await this.contentService.create(context, {
             connection_id: connection.id,
-            type: 'Playlist',
-            title: playlist.name,
-            text: playlist.description || '',
-            url: playlist.external_urls?.spotify || '',
-            external_id: playlist.id,
+            title: track.name,
+            type: 'Music',
+            url: track.external_urls?.spotify || '',
+            external_id: track.id,
             external_id_kind: SOURCE_NATIVE_EXTERNAL_ID_KIND,
-            source_url: playlist.external_urls?.spotify || '',
+            source_url: track.external_urls?.spotify || '',
             source_data: {
-              collaborative: playlist.collaborative,
-              owner: playlist.owner,
-              public: playlist.public,
-              snapshot_id: playlist.snapshot_id,
-              total_tracks: playlist.tracks?.total || 0,
-              images: playlist.images,
-              uri: playlist.uri,
-              tracks: playlist.tracks?.items || [],
+              album: track.album,
+              artists: track.artists,
+              duration_ms: track.duration_ms,
+              explicit: track.explicit,
+              popularity: track.popularity,
+              preview_url: track.preview_url,
+              uri: track.uri,
             },
           });
-
-          createdCount++;
-
-          this.logger.debug('Playlist transformed and stored', {
-            playlistId: playlist.id,
-            playlistName: playlist.name,
-          });
-        } catch (error) {
-          this.logger.error('Failed to transform individual playlist', {
-            playlistId: playlist.id,
-            playlistName: playlist.name,
-            error: error instanceof Error ? error.message : 'Unknown error',
-          });
-          // Continue processing other playlists
+          knownTracks.add(track.id);
+          tracksCreatedCount++;
         }
+
+        if (existingContent.length > 0) {
+          continue;
+        }
+
+        await this.contentService.create(context, {
+          connection_id: connection.id,
+          type: 'Playlist',
+          title: playlist.name,
+          text: playlist.description || '',
+          url: playlist.external_urls?.spotify || '',
+          external_id: playlist.id,
+          external_id_kind: SOURCE_NATIVE_EXTERNAL_ID_KIND,
+          source_url: playlist.external_urls?.spotify || '',
+          source_data: {
+            collaborative: playlist.collaborative,
+            owner: playlist.owner,
+            public: playlist.public,
+            snapshot_id: playlist.snapshot_id,
+            total_tracks: collection?.total ?? tracks?.length ?? null,
+            tracks_status: skippedItems ? 'partial' : status,
+            images: playlist.images,
+            uri: playlist.uri,
+            tracks,
+          },
+        });
+        createdCount++;
+      } catch {
+        // Continue with independent playlists, then signal failure to the orchestrator.
+        failedCount++;
       }
-
-      this.logger.log('Spotify Playlists transformation completed', {
-        userId,
-        connectionId: connection.id,
-        totalPlaylists: playlists.length,
-        playlistsCreated: createdCount,
-        playlistsSkipped: skippedCount,
-        tracksCreated: tracksCreatedCount,
-        tracksSkipped: tracksSkippedCount,
-      });
-    } catch (error) {
-      this.logger.error('Failed to transform Spotify Playlists', {
-        userId,
-        connectionId: connection.id,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-
-      throw error;
     }
+
+    if (metadataOnlyCount || unavailableItems) {
+      this.logger.warn('Spotify playlist contents have limited availability', {
+        connectionId: connection.id,
+        metadataOnlyCount,
+        unavailableItems,
+      });
+    }
+
+    if (forbiddenCount || incompleteCount || failedCount) {
+      throw new Error(
+        `Spotify playlists import failed (${forbiddenCount} forbidden, ${incompleteCount} incomplete, ${failedCount} failed)`,
+      );
+    }
+
+    this.logger.log('Spotify Playlists transformation completed', {
+      connectionId: connection.id,
+      totalPlaylists: playlists.length,
+      playlistsCreated: createdCount,
+      tracksCreated: tracksCreatedCount,
+    });
   }
 }

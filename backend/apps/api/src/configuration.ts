@@ -187,8 +187,16 @@ export const ConfigSchema = z.object({
        */
       captureClients: z.string().default(''),
       /**
+       * Comma-separated capture clients (each also in `captureClients`) whose Ed25519 Portal tokens
+       * are refused: only an ML-DSA-65 one is taken from them (Companion Hub's
+       * docs/adr/004-post-quantum-login-tokens.md, decision 6). The shipped config lists every
+       * capture client, so this is a requirement, not a rollout. Setting it empty takes Ed25519 again:
+       * for a Portal that signs no ML-DSA-65 (one without its key), or a test setup.
+       */
+      mlDsaCaptureClients: z.string().default(''),
+      /**
        * Comma-separated client ids that are Companion's apps for headsets, glasses and phones
-       * (companion-unity: Compass, Scan, Avatar; Companion-Compass-iOS: Compass Native). They sign in
+       * (companion-unity: Compass, Avatar; Companion-Compass-iOS: Compass Native). They sign in
        * with the Portal's device grant, and the person picks the Memory each one may read. A token of
        * theirs is accepted only when it is addressed to this appliance, and then only with the
        * `history` scope at `read`: history, places, the location trail and photos, never the
@@ -299,9 +307,11 @@ export const ConfigSchema = z.object({
       // this stable origin instead of the inbound request host — so reaching the app at its
       // local *.localhost route still yields a publicly-reachable callback for CI-Portal.
       publicBaseUrl: z.string().optional().default(''),
+      // CI-Hub's exact local listener, independent of public DNS availability.
+      internalAuthority: z.string().optional().default(''),
       // Extra hostnames the OIDC callback may use, on top of the defaults (`*.ts.net`,
-      // localhost), the APP_BASE_URL host and the CI_HUB_ORIGINS hosts. For custom domains
-      // CI-Portal sets. See `buildCallbackHostAllowlist`.
+      // localhost, 127.0.0.1, [::1]), the APP_BASE_URL host and the CI_HUB_ORIGINS hosts.
+      // For custom domains CI-Portal sets. See `buildCallbackHostAllowlist`.
       callbackHostAllowlist: z.string().optional().default(''),
       // Custom URL scheme the native (Capacitor) app registers so the OIDC callback
       // can deep-link the sign-in result back into the app. Must match the scheme in
@@ -1605,8 +1615,10 @@ export const ConfigSchema = z.object({
      *   portal (default) — proxy through CI-Portal; no provider key on the box.
      *   google           — call Google directly with `apiKey`; kept as a fallback
      *                      for deployments with no Portal reachability.
+     *   photon           — call our own Photon server at `photonBaseUrl`; no key,
+     *                      no per-lookup cost (infrastructure/photon).
      */
-    provider: z.enum(['portal', 'google']).default('portal'),
+    provider: z.enum(['portal', 'google', 'photon']).default('portal'),
     /**
      * Base origin of the geocoding proxy — CI-Portal itself, or the hub host
      * that fronts it. WHICH of the two a deployment uses is still undecided, so
@@ -1616,6 +1628,10 @@ export const ConfigSchema = z.object({
      * GEOCODING_PORTAL_BASE_URL to route via the hub instead.
      */
     portalBaseUrl: z.string().default(''),
+    /** Origin of the Photon server, e.g. http://photon.internal:2322. Read only when `provider` is photon. */
+    photonBaseUrl: z.string().default(''),
+    /** Only a worldwide index can use a distant road as a hint about the town. */
+    photonCoverage: z.enum(['regional', 'planet']).default('regional'),
   }),
   // Web Push (VAPID) for planning reminders — see docs/architecture/planning-roadmap.md
   // M5 and WebPushService. Deliberately config-only, not a stored/generated
@@ -1833,16 +1849,20 @@ if (!parsed.geocoding.apiKey && process.env.GOOGLE_MAPS_KEY) {
   parsed.geocoding.apiKey = process.env.GOOGLE_MAPS_KEY;
 }
 
+/** Where place lookups go on a box that names no Portal at all. */
+const PRODUCTION_PORTAL_URL = 'https://hub.ci.computer';
+
 /**
  * The geocoding proxy follows the Portal URL the box already uses unless an
  * explicit base URL is configured (GEOCODING_PORTAL_BASE_URL), so routing
  * geocoding via the hub host instead of Portal directly is a one-variable
- * change. Exported as a pure function (rather than inlined as an `if`) so the
+ * change. It has to be the same Portal: a device key works only at the Portal
+ * that issued it, so `config/default.json` must leave this empty. Exported as a pure function (rather than inlined as an `if`) so the
  * fallback is unit-testable without re-parsing the whole config module under
  * different env vars.
  */
 export function resolveGeocodingPortalBaseUrl(configured: string, ciPortalUrl: string | undefined): string {
-  return configured || ciPortalUrl || '';
+  return configured || ciPortalUrl || PRODUCTION_PORTAL_URL;
 }
 
 parsed.geocoding.portalBaseUrl = resolveGeocodingPortalBaseUrl(
@@ -1854,7 +1874,8 @@ parsed.geocoding.portalBaseUrl = resolveGeocodingPortalBaseUrl(
  * Whether the SELECTED geocoding provider actually has what it needs to make a
  * request, mirroring exactly what each provider's own postBatch/geocode check
  * already gates on (PortalGeocodeProvider's `!this.baseUrl || !this.deviceKey`,
- * GoogleGeocodeProvider's `!this.apiKey`) — kept as ONE function, here rather
+ * GoogleGeocodeProvider's `!this.apiKey`, PhotonGeocodeProvider's
+ * `!this.baseUrl`) — kept as ONE function, here rather
  * than in the geocode domain, so a domain that cannot depend on geocode (the
  * geocode domain itself depends on MemoryModule, so PlaceService importing
  * back from geocode would be circular) can still ask the same question a
@@ -1869,13 +1890,29 @@ parsed.geocoding.portalBaseUrl = resolveGeocodingPortalBaseUrl(
  */
 export function isGeocodingConfigured(
   cfg: {
-    geocoding: { provider: string; apiKey?: string; portalBaseUrl?: string };
+    geocoding: { provider: string; apiKey?: string; portalBaseUrl?: string; photonBaseUrl?: string };
     ciPortal: { apiKey?: string };
   } = parsed,
 ): boolean {
-  return cfg.geocoding.provider === 'google'
-    ? Boolean(cfg.geocoding.apiKey)
-    : Boolean(cfg.geocoding.portalBaseUrl) && Boolean(cfg.ciPortal.apiKey);
+  switch (cfg.geocoding.provider) {
+    case 'google':
+      return Boolean(cfg.geocoding.apiKey);
+    case 'photon':
+      return isHttpUrl(cfg.geocoding.photonBaseUrl);
+    default:
+      return Boolean(cfg.geocoding.portalBaseUrl) && Boolean(cfg.ciPortal.apiKey);
+  }
+}
+
+/** "host:2322" is an easy slip, and fetch refuses it on every lookup. */
+function isHttpUrl(value: string | undefined): boolean {
+  if (!value || !/^https?:\/\//i.test(value) || !URL.canParse(value)) {
+    return false;
+  }
+
+  const url = new URL(value);
+
+  return !url.username && !url.password && !url.search && !url.hash;
 }
 
 // Warn (don't throw) on a geocoding misconfiguration: the server must still
@@ -1885,6 +1922,13 @@ if (parsed.geocoding.provider === 'google' && !parsed.geocoding.apiKey) {
   console.warn(
     '[configuration] geocoding.provider is "google" but no API key is configured ' +
       '(GEOCODING_API_KEY / GOOGLE_MAPS_KEY). Geocode backfills will be skipped until one is set.',
+  );
+}
+
+if (parsed.geocoding.provider === 'photon' && !isHttpUrl(parsed.geocoding.photonBaseUrl)) {
+  console.warn(
+    '[configuration] geocoding.provider is "photon" but GEOCODING_PHOTON_BASE_URL is not an address ' +
+      'like http://host:2322. Geocode backfills will report a transient failure until one is set.',
   );
 }
 

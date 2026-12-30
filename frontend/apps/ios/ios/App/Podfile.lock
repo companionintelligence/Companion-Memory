@@ -1,30 +1,30 @@
 PODS:
-  - Capacitor (8.6.2):
+  - Capacitor (8.7.2):
     - CapacitorCordova
-  - CapacitorApp (8.1.2):
+  - CapacitorApp (8.1.3):
     - Capacitor
-  - CapacitorBrowser (8.0.5):
+  - CapacitorBrowser (8.0.6):
     - Capacitor
-  - CapacitorCamera (8.2.6):
+  - CapacitorCamera (8.2.10):
     - Capacitor
     - IONCameraLib (~> 2.0.0)
   - CapacitorCommunitySqlite (8.1.1):
     - Capacitor
     - SQLCipher
     - ZIPFoundation
-  - CapacitorCordova (8.6.2)
-  - CapacitorLocalNotifications (8.3.1):
+  - CapacitorCordova (8.7.2)
+  - CapacitorLocalNotifications (8.3.2):
     - Capacitor
   - CapacitorMlkitBarcodeScanning (8.2.2):
     - Capacitor
     - GoogleMLKit/BarcodeScanning (~> 8.0.0)
-  - CapacitorPushNotifications (8.1.3):
+  - CapacitorPushNotifications (8.1.4):
     - Capacitor
   - CapacitorSecureStoragePlugin (0.14.2):
     - Capacitor
-  - CapacitorSplashScreen (8.0.2):
+  - CapacitorSplashScreen (8.0.3):
     - Capacitor
-  - CapacitorStatusBar (8.0.4):
+  - CapacitorStatusBar (8.0.5):
     - Capacitor
   - CiCapacitorAppLock (0.0.0):
     - Capacitor
@@ -169,18 +169,18 @@ EXTERNAL SOURCES:
     :path: "../../node_modules/@powersync/capacitor"
 
 SPEC CHECKSUMS:
-  Capacitor: 0a406b8a50b1ddcfe49fbc5795515918d5294708
-  CapacitorApp: 7b7e43debe505bc61beedb83796aa1368c86078b
-  CapacitorBrowser: f94f92654e92a97981bf346b3681af76527dace0
-  CapacitorCamera: 09e51f52c079eaf731a5528a1c3455c074ccc24c
+  Capacitor: 756f613756c20a647389107138cfcfa797224cb0
+  CapacitorApp: 028b948ac1334d15d330606014253adee91c10b4
+  CapacitorBrowser: 890f0e94978555ea9e1047847b2a4b554b786334
+  CapacitorCamera: ebf316059e48e207ea73f5c3ccdf4e0ce4c3e0d7
   CapacitorCommunitySqlite: 785553c54e52da62d058238d4571db5692c022c4
-  CapacitorCordova: 8e68a712e47128cf5b97e88b9c2b406b9b956b22
-  CapacitorLocalNotifications: e0747a329ddde3074d52dc74a003688af90e42be
+  CapacitorCordova: 2fb63c8d99489b99c7ffd547d8ed2274a3ea47e1
+  CapacitorLocalNotifications: 9c0f1fc7a2390ddd853d1d3052fe2ae9e6db096b
   CapacitorMlkitBarcodeScanning: 43ac9fce0c369f823f364e3cc0f8012024cf6f6a
-  CapacitorPushNotifications: a31b62e18764ab855537dfcdade1e6ecf5aba29f
+  CapacitorPushNotifications: ca46cab259f9e92e1f7caa863929b64e3c333641
   CapacitorSecureStoragePlugin: 2906a5fe9d33fdf2cb8dd5313bde457851020c0c
-  CapacitorSplashScreen: 7bf61c2001557ff9e195e601c6b87344480d3c65
-  CapacitorStatusBar: ff844df1f126da6c4fbc4028272425fa3a91e7e3
+  CapacitorSplashScreen: 61d597b5e1adf3674dd0951ef7236d47e166a380
+  CapacitorStatusBar: 111816ac592abad38ee462226c04f0956ff133f8
   CiCapacitorAppLock: 211fa139fd3f62f16380b3ad55e60ec755dfd11a
   CiCapacitorLocalHub: 958616888ffc9906263af12ef447450871c80408
   CiCapacitorSpeech: c186847fc27adaf0d5f574734cfe0423357e6ece

@@ -31,6 +31,12 @@
 # is always:
 #   gh workflow run desktop-build.yml --ref <branch>   # wait for green
 #   git tag -a desktop-v0.1.0 -m "Desktop 0.1.0" && git push origin desktop-v0.1.0
+# release.yml runs desktop-build.yml itself when the server tag has no green
+# run of it. It passes its own run id as tests_run, so the gate accepts the
+# passed "Tests: Desktop build" jobs of that run (scripts/release/tests-in-run.mjs).
+#
+# A releasing run also needs docs/release-notes/<version>.md: the `version` job
+# checks it before the builds. The Release opens with it.
 # Modelled deliberately on publish.yml's `verify-ci-passed`, down to the
 # skip_test_gate + bypass_reason pair (a bypass with no stated cause is
 # refused there and here), so the server and desktop release lanes are read
@@ -58,6 +64,11 @@
 # `version` job, by frontend/apps/desktop/scripts/sync-compose-resources.cjs;
 # server_image_tag pins them, and release.yml always sets it.
 #
+# release.yml starts this run while those images are still building. It passes its
+# own run id as server_images_run: the platform builds then take the tag as given,
+# and the `server-images` job waits for that run to publish the images and checks
+# the tag. Nothing is published before that job has passed.
+#
 # ── Required secrets ────────────────────────────────────────────────────
 # macOS (Developer ID signing + notarization — names match what CI-Hub's own
 # desktop-release.yml already uses, for consistency across the org):
@@ -78,10 +89,19 @@
 # Companion-Hub's are, so a run only ever reaches its own feed's key and bucket. When one is
 # missing, the `update-manifest` / `update-feed` jobs skip with a warning and the GitHub Release
 # goes out as before:
-#   production-update-signing  MEMORY_DESKTOP_UPDATE_SIGNING_KEY      Ed25519 private key (PKCS#8 PEM)
-#   dev-update-signing         MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV  the same for update_feed=dev
+#   production-update-signing  MEMORY_DESKTOP_UPDATE_SIGNING_KEY              Ed25519 private key (PKCS#8 PEM)
+#                              MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA      SLH-DSA-SHA2-128s private key (PKCS#8 PEM)
+#   dev-update-signing         MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV          the Ed25519 one for update_feed=dev
+#                              MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV  the SLH-DSA one for update_feed=dev
+#   The app needs a manifest signed with both (Companion Hub's docs/adr/003-post-quantum-update-signing.md).
 #   production                 CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-prod only
 #   dev                        CF_R2_DL_API_TOKEN, CF_ACCOUNT_ID      R2 object write on dl-dev only
+#
+# Homebrew and Scoop (the `package-managers` job), on the `production` Environment:
+#   CI_PACKAGE_MANAGERS_TOKEN   fine-grained token, Contents: Write and
+#                               Pull requests: Write on
+#                               companionintelligence/homebrew-tap and scoop-bucket.
+#                               Missing, the job skips with a notice.
 #
 # The six Azure values live on the `production` Environment, the macOS values
 # are repository secrets, and APPLE_TEAM_ID is shared with the iOS lane. The
@@ -191,6 +211,16 @@ on:
         description: 'Optional: pin the bundled CI-Server image tag (e.g. 2026.9.5). Leave blank to let sync-compose-resources.cjs resolve a verified, fully-published release.'
         type: string
         required: false
+      server_images_run:
+        description: 'Set by release.yml: the id of the release run that is building the server images. Nothing is published before that run has published them. Needs server_image_tag.'
+        type: string
+        required: false
+      # release.yml runs desktop-build.yml itself when it finds no green run of it at the
+      # commit. The test gate then checks that run's own jobs for it.
+      tests_run:
+        description: 'Set by release.yml: the release run that ran desktop-build.yml, if it did. The test gate accepts it there when it passed.'
+        type: string
+        required: false
       # Which update feed this release goes on. Its builds read the same one
       # (CI_MEMORY_ENVIRONMENT, see the `version` job). release.yml leaves it at
       # production. A dev run updates only desktops built by another dev run,
@@ -270,7 +300,8 @@ jobs:
   # Actions API is asked whether a successful desktop-build.yml run exists for
   # GITHUB_SHA. Structure, wording and the skip_test_gate bypass are lifted
   # from publish.yml's `verify-ci-passed` on purpose; the two release lanes
-  # should read identically. Cost: one ubuntu-latest minute.
+  # should read identically. Cost: one ubuntu-latest minute. When release.yml
+  # ran desktop-build.yml itself (tests_run), the gate asks that run instead.
   verify-desktop-build-passed:
     name: Require a green desktop-build.yml run for this commit
     runs-on: ubuntu-latest
@@ -310,13 +341,28 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # Only with tests_run, to ask that release run whether desktop-build.yml passed in it.
+      - name: Checkout the release scripts
+        if: steps.mode.outputs.live == 'true' && inputs.tests_run != ''
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        if: steps.mode.outputs.live == 'true' && inputs.tests_run != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
       - name: Check for a successful desktop-build.yml run at ${{ github.sha }}
         if: steps.mode.outputs.live == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # No checkout in this job, so gh cannot infer the repo from a git
-          # remote — name it explicitly.
+          # gh may have no checkout to infer the repo from a git remote, so
+          # name it explicitly.
           GH_REPO: ${{ github.repository }}
+          TESTS_RUN: ${{ inputs.tests_run }}
           # Used to read as an empty string on a tag push (no `inputs`
           # context there), which was the enforcing path — the bypass was
           # dispatch-only. Every run is a dispatch now, so `inputs` is always
@@ -368,6 +414,13 @@ jobs:
             --json databaseId \
             --jq 'length')
 
+          # release.yml ran desktop-build.yml itself when it found no run of it.
+          if [[ "${count}" == "0" && -n "${TESTS_RUN}" ]] \
+            && node scripts/release/tests-in-run.mjs check "${TESTS_RUN}" desktop-build.yml; then
+            echo "desktop-build.yml passed in release run ${TESTS_RUN} for ${GITHUB_SHA}, proceeding."
+            exit 0
+          fi
+
           if [[ "${count}" == "0" ]]; then
             echo "::error::No successful desktop-build.yml run for ${GITHUB_SHA}. Run 'gh workflow run desktop-build.yml --ref ${GITHUB_REF#refs/*/}', wait for it to pass, then re-push the tag (or re-dispatch this workflow). In an emergency, dispatch this workflow with skip_test_gate=true and a bypass_reason."
             exit 1
@@ -405,7 +458,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # name: what Tauri builds with; tag: the Release's tag; windows_version:
       # the MSI version when `name` doesn't fit one (empty otherwise);
@@ -447,6 +500,35 @@ jobs:
           echo "update_feed=$feed" >> "$GITHUB_OUTPUT"
           echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
+      # The Release opens with docs/release-notes/<version>.md, so a release without it
+      # stops here, before an hour of builds. A dev run makes no Release.
+      - name: Check the release notes
+        if: needs.verify-desktop-build-passed.outputs.live == 'true' && steps.stamp.outputs.update_feed == 'production'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: node scripts/release/release-notes.mjs "${VERSION}"
+
+      # The app installs updates only from a manifest signed by keys it pins (update_signature.rs),
+      # one of each kind. A build with an empty list for its feed could never update again, so fail
+      # here, before the platform builds.
+      - name: Require update signing keys in the app
+        env:
+          FEED: ${{ steps.stamp.outputs.update_feed }}
+        run: |
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            import { listedKeys } from './scripts/release/sign-desktop-manifest.mjs';
+            const lists = process.argv[1] === 'production'
+              ? ['PRODUCTION_UPDATE_KEYS', 'PRODUCTION_UPDATE_KEYS_SLH_DSA']
+              : ['DEV_UPDATE_KEYS', 'DEV_UPDATE_KEYS_SLH_DSA'];
+            const source = fs.readFileSync('frontend/apps/desktop/src-tauri/src/update_signature.rs', 'utf8');
+            const empty = lists.filter((list) => listedKeys(source, list).length === 0);
+            if (empty.length > 0) {
+              console.error('::error::' + empty.join(' and ') + ' in update_signature.rs ' + (empty.length > 1 ? 'are' : 'is') + ' empty: this build would refuse every update. See frontend/apps/desktop/SELF-UPDATE.md.');
+              process.exit(1);
+            }
+          " "$FEED"
+
       # THE SERVER IMAGE TAG IS RESOLVED HERE, ONCE, AND ONLY HERE.
       #
       # Each platform job used to run sync-compose-resources.cjs itself, which
@@ -472,11 +554,15 @@ jobs:
       # place: the script treats it as a pin that always wins, and here —
       # docker present — still verifies it against GHCR, so a typo'd pin fails
       # in this one-minute job instead of shipping.
+      #
+      # With server_images_run the images don't exist yet. The script then takes
+      # the pin unchecked, and the `server-images` job checks it later.
       - name: Resolve the CI-Server image tag
         id: image
         working-directory: frontend/apps/desktop
         env:
           CI_SERVER_IMAGE_TAG: ${{ inputs.server_image_tag }}
+          CI_SERVER_IMAGES_PENDING: ${{ inputs.server_images_run != '' && '1' || '' }}
         run: |
           set -euo pipefail
           node scripts/sync-compose-resources.cjs
@@ -591,7 +677,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # The Tauri CLI comes from frontend/apps/desktop/yarn.lock, the version
       # someone reviewed, not from whatever `npx @tauri-apps/cli@2` found newest
@@ -601,6 +687,7 @@ jobs:
         working-directory: frontend/apps/desktop
         run: |
           set -euo pipefail
+          npm install --global corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version
@@ -653,6 +740,7 @@ jobs:
           node scripts/sync-compose-resources.cjs
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+          CI_SERVER_IMAGES_PENDING: ${{ inputs.server_images_run != '' && '1' || '' }}
 
       - name: Bump version
         working-directory: frontend/apps/desktop/src-tauri
@@ -824,7 +912,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # See the macOS job: the CLI comes from the desktop lockfile, and what it builds gets signed.
       - name: Install the locked Tauri CLI
@@ -832,6 +920,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # --force: GitHub's Windows machines come with a `yarn` where npm puts Corepack's,
+          # and npm won't replace a file it didn't install.
+          npm install --global --force corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version
@@ -857,6 +948,7 @@ jobs:
           node scripts/sync-compose-resources.cjs
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+          CI_SERVER_IMAGES_PENDING: ${{ inputs.server_images_run != '' && '1' || '' }}
 
       # Same bump as the macOS job, and it must exist in every platform job:
       # tauri.conf.json/Cargo.toml are checked in at 0.1.0, so without this the
@@ -952,7 +1044,7 @@ jobs:
           printf '%s\n' "${msi[@]}" "${setup[@]}"
 
       - name: Azure login for Artifact Signing
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -1033,13 +1125,14 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # See the macOS job: the CLI comes from the desktop lockfile.
       - name: Install the locked Tauri CLI
         working-directory: frontend/apps/desktop
         run: |
           set -euo pipefail
+          npm install --global corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version
@@ -1073,6 +1166,7 @@ jobs:
           node scripts/sync-compose-resources.cjs
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+          CI_SERVER_IMAGES_PENDING: ${{ inputs.server_images_run != '' && '1' || '' }}
 
       # Same bump as the macOS job. This lane matters most: every release carries
       # these packages, even one that leaves out macOS or Windows for want of
@@ -1154,9 +1248,53 @@ jobs:
             frontend/apps/desktop/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/rpm/*.rpm
           if-no-files-found: error
 
+  # ── The server images the installers pull ─────────────────────────────
+  # An installer whose images don't exist fails at its first launch, so nothing is
+  # published before this job. With server_images_run it first waits for that run
+  # to publish them. Then, as in every run, it checks the tag against GHCR.
+  server-images:
+    name: Wait for the server images
+    needs: [verify-desktop-build-passed, version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Wait for the release run to publish them
+        if: inputs.server_images_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SERVER_IMAGES_RUN: ${{ inputs.server_images_run }}
+        run: node scripts/release/wait-for-server-images.mjs "${SERVER_IMAGES_RUN}"
+
+      - name: Check that every image exists at this tag
+        working-directory: frontend/apps/desktop
+        env:
+          CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CI_SERVER_IMAGE_TAG}" ]; then
+            echo "::error::The version job produced no server_image_tag."
+            exit 1
+          fi
+          node scripts/sync-compose-resources.cjs
+
   release:
     name: Publish GitHub Release
-    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux]
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, server-images]
     # The old gate was `always() && needs.linux.result == 'success'` alone,
     # which published a release even when macOS or Windows genuinely FAILED
     # (compile error, signing failure, notarization rejection). Nothing else
@@ -1182,6 +1320,9 @@ jobs:
     # documented skip_test_gate bypass exited 0 after printing its warning.) So
     # is `live`: only a run dispatched with dry_run=false publishes.
     #
+    # `server-images` for the same reason as `signing`: the installers pull those
+    # images at first launch.
+    #
     # Production feed only. A dev run's installers follow dl-dev and trust only
     # the dev key, so they never go on the public desktop-v<version> Release
     # (see the update_feed input).
@@ -1189,6 +1330,7 @@ jobs:
       !cancelled()
       && needs.verify-desktop-build-passed.result == 'success'
       && needs.verify-desktop-build-passed.outputs.live == 'true'
+      && needs.server-images.result == 'success'
       && needs.signing.result == 'success'
       && needs.linux.result == 'success'
       && (needs.macos.result != 'failure' || needs.signing.outputs.macos != 'true')
@@ -1201,10 +1343,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Checkout the release scripts
+      - name: Checkout the release scripts and notes
         uses: actions/checkout@v7
         with:
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            docs/release-notes
+            scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
 
       # release.yml already created the tag in its first job, so this usually
       # finds it. A standalone dispatch may not have one yet. The workflow token
@@ -1306,14 +1455,17 @@ jobs:
       #
       # --latest=false: the desktop app's releases share this repo with the
       # server's date-tagged releases, and Latest belongs to the server, or
-      # /releases/latest stops pointing at it. The platform inventory goes first
-      # and GitHub's generated notes follow it, from the previous desktop
-      # release. A re-run on a Release that already exists replaces its files.
+      # /releases/latest stops pointing at it. The release notes written for
+      # this version go first (docs/release-notes, checked in the version job),
+      # then the platform inventory, then GitHub's generated notes from the
+      # previous desktop release, folded. A re-run on a Release that already
+      # exists replaces its files.
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
           TITLE: Desktop ${{ needs.version.outputs.version }} (${{ steps.platforms.outputs.names }})
           BODY: ${{ steps.platforms.outputs.body }}
         run: |
@@ -1335,12 +1487,65 @@ jobs:
           previous=$(gh release list --limit 200 --exclude-drafts --exclude-pre-releases \
             --json tagName --jq '.[].tagName' | grep -E '^desktop-v' | grep -vxF "${TAG}" \
             | { cat; echo "${TAG}"; } | sort -V | grep -B1 -xF "${TAG}" | grep -vxF "${TAG}" || true)
-          printf '%s\n' "${BODY}" > "${RUNNER_TEMP}/notes.md"
-          args=(--verify-tag --title "${TITLE}" --notes-file "${RUNNER_TEMP}/notes.md" --generate-notes --latest=false)
+          printf '%s\n' "${BODY}" > "${RUNNER_TEMP}/platforms.md"
+          generate=(-f tag_name="${TAG}")
           if [[ -n "${previous}" ]]; then
-            args+=(--notes-start-tag "${previous}")
+            generate+=(-f previous_tag_name="${previous}")
           fi
+          gh api "repos/${GH_REPO}/releases/generate-notes" "${generate[@]}" --jq .body > "${RUNNER_TEMP}/generated.md"
+          node scripts/release/release-notes.mjs "${VERSION}" --platforms "${RUNNER_TEMP}/platforms.md" --generated "${RUNNER_TEMP}/generated.md" --out "${RUNNER_TEMP}/notes.md"
+          args=(--verify-tag --title "${TITLE}" --notes-file "${RUNNER_TEMP}/notes.md" --latest=false)
           gh release create "${TAG}" "${args[@]}" "${files[@]}"
+
+  # ── Homebrew and Scoop ──────────────────────────────────────────────────
+  # Once the Release is out, this job opens a PR in companionintelligence/homebrew-tap
+  # and one in companionintelligence/scoop-bucket that move the cask and the
+  # manifest to it (scripts/release/update-package-managers.mjs). Each comes from a
+  # branch companion-memory-<version> and is titled `companion-memory <version>`,
+  # like the ones made by hand before. Both take the Release's universal .dmg and
+  # x64 setup .exe, with the SHA-256 GitHub keeps for each. They never move back to
+  # an older version. The job never merges them. Its step summary links both for
+  # whoever runs the release to merge. A re-run updates PRs that are open or leaves
+  # them alone. It never opens a second one.
+  #
+  # It needs CI_PACKAGE_MANAGERS_TOKEN on the `production` Environment: a
+  # fine-grained token with Contents: Write and Pull requests: Write on those two
+  # repositories. Hub's production Environment has one by that name for its own
+  # direct commits, which has no Pull requests: Write. Without it the job says so
+  # and changes nothing. The two files are then updated by hand as before. A
+  # failure here comes after the Release is out: re-run this job alone.
+  package-managers:
+    name: Open the Homebrew and Scoop PRs
+    needs: [verify-desktop-build-passed, version, release]
+    if: >-
+      !cancelled()
+      && needs.release.result == 'success'
+      && needs.verify-desktop-build-passed.outputs.live == 'true'
+      && needs.version.outputs.update_feed == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the release scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Open the cask and Scoop manifest PRs for ${{ needs.version.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE_MANAGERS_TOKEN: ${{ secrets.CI_PACKAGE_MANAGERS_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: node scripts/release/update-package-managers.mjs "${TAG}"
 
   # ── The update feed ─────────────────────────────────────────────────────
   # Memory Desktop updates itself from https://dl.ci.computer/memory/
@@ -1358,10 +1563,11 @@ jobs:
     name: Build and sign the update manifest
     # Production: once the GitHub Release is out. Dev: there is none (see the
     # release job), so after the same build gate the release job applies.
-    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, release]
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, server-images, release]
     if: >-
       !cancelled()
       && needs.verify-desktop-build-passed.outputs.live == 'true'
+      && needs.server-images.result == 'success'
       && (
         needs.release.result == 'success'
         || (
@@ -1388,20 +1594,29 @@ jobs:
       macos_artifact: ${{ needs.macos.outputs.release_artifact }}
       windows_artifact: ${{ needs.windows-sign.outputs.release_artifact }}
     steps:
-      # One step per feed, so a run only ever asks about its own feed's key. Neither receives it.
-      - name: Check the production signing key
+      # One step per feed, so a run only ever asks about its own feed's keys. Neither receives them.
+      # The feed needs both: the app refuses a manifest with one signature.
+      - name: Check the production signing keys
         if: needs.version.outputs.update_feed == 'production'
         id: production_key
         env:
           HAS_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY != '' }}
-        run: echo "ready=${HAS_KEY}" >> "$GITHUB_OUTPUT"
+          HAS_SLH_DSA_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA != '' }}
+        run: |
+          ready=false
+          if [ "${HAS_KEY}" = "true" ] && [ "${HAS_SLH_DSA_KEY}" = "true" ]; then ready=true; fi
+          echo "ready=${ready}" >> "$GITHUB_OUTPUT"
 
-      - name: Check the dev signing key
+      - name: Check the dev signing keys
         if: needs.version.outputs.update_feed == 'dev'
         id: dev_key
         env:
           HAS_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV != '' }}
-        run: echo "ready=${HAS_KEY}" >> "$GITHUB_OUTPUT"
+          HAS_SLH_DSA_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV != '' }}
+        run: |
+          ready=false
+          if [ "${HAS_KEY}" = "true" ] && [ "${HAS_SLH_DSA_KEY}" = "true" ]; then ready=true; fi
+          echo "ready=${ready}" >> "$GITHUB_OUTPUT"
 
       - name: Decide
         id: key
@@ -1414,14 +1629,14 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          secret=MEMORY_DESKTOP_UPDATE_SIGNING_KEY
-          if [ "${FEED}" = "dev" ]; then secret=MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV; fi
+          secret="MEMORY_DESKTOP_UPDATE_SIGNING_KEY and MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA"
+          if [ "${FEED}" = "dev" ]; then secret="MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV and MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV"; fi
           echo "ready=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::${secret} is not set on the ${FEED}-update-signing Environment, so this release is not on the ${FEED} update feed. Installed Memory Desktops won't offer it; the GitHub Release is unaffected. See frontend/apps/desktop/SELF-UPDATE.md."
+          echo "::warning::${secret} are not both set on the ${FEED}-update-signing Environment, so this release is not on the ${FEED} update feed. Installed Memory Desktops won't offer it; the GitHub Release is unaffected. See frontend/apps/desktop/SELF-UPDATE.md."
           {
             echo "## Update feed skipped"
             echo
-            echo "\`${secret}\` is not set on the \`${FEED}-update-signing\` Environment, so Memory Desktop ${VERSION} is not on the ${FEED} update feed."
+            echo "${secret} are not both set on the \`${FEED}-update-signing\` Environment, so Memory Desktop ${VERSION} is not on the ${FEED} update feed."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Tags: sync-compose-resources.cjs takes the compose files from the
@@ -1437,7 +1652,8 @@ jobs:
         if: steps.key.outputs.ready == 'true'
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          # The first Node that makes SLH-DSA signatures (sign-desktop-manifest.mjs).
+          node-version: '26'
 
       # The same compose files and tag the installers bundle, so the image list
       # is what the new version's `docker compose up` pulls. The empty-string
@@ -1498,12 +1714,14 @@ jobs:
         if: steps.key.outputs.ready == 'true' && needs.version.outputs.update_feed == 'production'
         env:
           MEMORY_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY }}
+          MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA }}
         run: node scripts/release/sign-desktop-manifest.mjs update-manifest/manifest.json production
 
       - name: Sign the manifest (dev)
         if: steps.key.outputs.ready == 'true' && needs.version.outputs.update_feed == 'dev'
         env:
           MEMORY_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV }}
+          MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV }}
         run: node scripts/release/sign-desktop-manifest.mjs update-manifest/manifest.json dev
 
       - name: Keep the signed manifest for the upload

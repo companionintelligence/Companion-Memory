@@ -12,6 +12,10 @@ export function formatEntityLabel(value?: string | null): string | null {
     .replace(/\w\S*/g, (word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase());
 }
 
+export function formatEventType(value?: string | null): string {
+  return value === 'spatial.postcard' ? 'Spatial photo' : (formatEntityLabel(value) ?? 'Event');
+}
+
 /**
  * Render a stored timestamp for a detail view. Mirrors the memory drawer's
  * metadata rows so an entity reads the same on its full page as in the drawer.

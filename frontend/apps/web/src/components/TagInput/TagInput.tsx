@@ -180,7 +180,7 @@ export function TagInput({
           className={cn(
             'w-full flex flex-col p-2',
             'placeholder:text-muted-foreground/60',
-            'outline-none border shadow-xs rounded-md bg-background text-base',
+            'outline-none border border-input shadow-xs rounded-md bg-background text-base',
             'aria-[invalid=true]:ring-destructive/20 dark:aria-[invalid=true]:ring-destructive/40 aria-[invalid=true]:border-destructive',
             'transition-[color,box-shadow]',
             'focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px]',

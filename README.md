@@ -291,14 +291,24 @@ node --version
 
 Note that `nvm` uses the `.nvmrc` file to define the version of NodeJS to use.
 
+##### Corepack
+
+Yarn comes through [Corepack](https://github.com/nodejs/corepack), which Node 25 and later no longer include. `make init` installs it if it is missing. To do it yourself, once for each NodeJS version:
+
+```sh
+npm install --global corepack
+corepack enable
+```
+
 #### uv (Python)
 
 The HBPE and Summary sidecars are Python, managed as a [uv](https://docs.astral.sh/uv/)
 workspace: one `uv.lock` at the repo root covers every member. `make health` fails
 without `uv` on your `PATH`, and `make install`, `make lint` and `make test` all run
-their Python half through it. The version is pinned exactly by `required-version` in
-the root `pyproject.toml`; the interpreter is pinned by `.python-version` and uv
-downloads it on demand, so Python itself is not in `.tool-versions`.
+their Python half through it. CI and the images use the version `required-version` names
+in the root `pyproject.toml`, and a newer one works locally; the interpreter is pinned
+by `.python-version` and uv downloads it on demand, so Python itself is not in
+`.tool-versions`.
 
 ```bash
 brew install uv
@@ -485,12 +495,9 @@ Two guards back this up:
   with an unrelated-looking missing relation. Set `CI_SKIP_SCHEMA_CHECK=1` to
   boot anyway.
 
-A database that is *ahead* of the branch cannot be migrated back — recreate the
-volume:
-
-```bash
-make dbdestroy && make migrate
-```
+A database that is *ahead* of the branch cannot be migrated back. Its data is
+intact: check out a branch or release that has those migrations. Do not delete
+the database or its volume to get past the message.
 
 ### OAuth in a worktree
 

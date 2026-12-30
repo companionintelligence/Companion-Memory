@@ -4,6 +4,7 @@ import { PassThrough } from 'node:stream';
 import { DataSource } from 'typeorm';
 
 import { databaseAvailability, resolveConnection } from '../../../__tests__/support/databaseConnection';
+import { seedReviewedVisits } from '../../../__tests__/support/reviewedVisits';
 import type { UserDataArchive } from '../../types';
 import { UserDataPortabilityService } from '../UserDataPortabilityService';
 
@@ -113,6 +114,9 @@ describeWithDatabase(
       const users = [testUserId, otherUserId];
 
       await dataSource.query('DELETE FROM ci.notes WHERE user_id = ANY($1::uuid[])', [users]);
+      await dataSource.query('DELETE FROM ci.reviewed_spatial_visits WHERE user_id = ANY($1::uuid[])', [
+        users,
+      ]);
       await dataSource.query('DELETE FROM ci.position WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.objects WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.receipts WHERE user_id = ANY($1::uuid[])', [users]);
@@ -539,6 +543,68 @@ describeWithDatabase(
       expect(positions).toHaveLength(1100);
     });
 
+    it('keeps spatial snapshots and withdrawals out of both account export formats', async () => {
+      await seedReviewedVisits(dataSource, testUserId);
+      const stream = await exportRecords();
+      const archive = await service.exportArchive({ userId: testUserId } as never);
+      expect(stream.some((row) => row.table === 'ci.reviewed_spatial_visits')).toBe(false);
+      expect(archive.tables['ci.reviewed_spatial_visits']).toBeUndefined();
+      expect(stream.some((row) => row.table === 'ci.spatial_dialogues')).toBe(false);
+      expect(archive.tables['ci.spatial_dialogues']).toBeUndefined();
+      expect(stream.some((row) => row.table === 'ci.spatial_rooms')).toBe(false);
+      expect(archive.tables['ci.spatial_rooms']).toBeUndefined();
+      expect(JSON.stringify([stream, archive])).not.toContain('Private test flat');
+      expect(JSON.stringify([stream, archive])).not.toContain('Private test question');
+    });
+
+    it('cannot overwrite a reviewed snapshot or revive a withdrawn visit from either archive format', async () => {
+      const { active, withdrawn, dialogue } = await seedReviewedVisits(dataSource, testUserId);
+      const table = 'ci.reviewed_spatial_visits';
+      const roomTable = 'ci.spatial_rooms';
+      const dialogueTable = 'ci.spatial_dialogues';
+      const replaced = { ...dialogue, version: 2, turns: [] };
+      const context = { userId: testUserId } as never;
+      const rows = [
+        { ...active, revision: 1, snapshot: { ...active.snapshot, revision: 1, roomName: 'Old room' } },
+        withdrawn,
+      ];
+      const current = () =>
+        Promise.all([
+          dataSource.query('SELECT * FROM ci.reviewed_spatial_visits WHERE user_id = $1 ORDER BY visit_id', [
+            testUserId,
+          ]),
+          dataSource.query('SELECT * FROM ci.spatial_dialogues WHERE review_owner = $1', [testUserId]),
+          dataSource.query('SELECT * FROM ci.spatial_rooms WHERE review_owner = $1', [testUserId]),
+        ]);
+      const expected = await current();
+      expect(expected[0]).toHaveLength(3);
+      expect(expected[1]).toEqual([dialogue]);
+      expect(expected[2]).toHaveLength(1);
+      const staleRoom = { ...expected[2][0], room: null, version: 2 };
+      noopServices.userService.findById = jest.fn().mockResolvedValue({ email: 'jane@example.com' });
+      await service.importNdjsonStream(
+        context,
+        streamOf([
+          manifest(),
+          ...rows.map((row) => ({ type: 'row', table, row })),
+          { type: 'row', table: dialogueTable, row: replaced },
+          { type: 'row', table: roomTable, row: staleRoom },
+        ]),
+        'jane@example.com',
+      );
+      expect(await current()).toEqual(expected);
+
+      await service.importArchive(context, {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        userId: testUserId,
+        profile: null,
+        tables: { [table]: rows, [dialogueTable]: [replaced], [roomTable]: [staleRoom] },
+        fileBlobs: [],
+      });
+      expect(await current()).toEqual(expected);
+    });
+
     it("neither exports BlueBubbles' password nor restores a BlueBubbles connection from an archive", async () => {
       await dataSource.query(
         `INSERT INTO ci.bluebubbles_config (host, port, password, webhook_secret, owner_user_id)
@@ -599,7 +665,7 @@ describeWithDatabase(
     // Rows that let someone into the account, or speak for it. Only their own screens make them.
     describe('recovery codes, peer invites and peer signing keys', () => {
       const secret = () => randomBytes(32).toString('base64url');
-      const didKey = () => `did:key:z6Mk${randomBytes(24).toString('hex').replace(/0/g, 'x')}`;
+      const keyId = () => `ck1:${secret()}`;
       const tables = ['ci.account_recovery_codes', 'ci.peer_invites', 'ci.peer_identity_keys'];
 
       // One code still good and one used, a waiting invite, and a live key.
@@ -607,14 +673,14 @@ describeWithDatabase(
       let usedCodeId: string;
       let usedDigest: string;
       let inviteHash: string;
-      let privateJwk: string;
+      let privateSeeds: string;
 
       beforeEach(async () => {
         unusedDigest = secret();
         usedCodeId = randomUUID();
         usedDigest = secret();
         inviteHash = secret();
-        privateJwk = `enc:v1:${secret()}`;
+        privateSeeds = `enc:v1:${secret()}`;
 
         await dataSource.query(
           `INSERT INTO ci.account_recovery_codes (id, user_id, code_digest, consumed_at)
@@ -622,14 +688,14 @@ describeWithDatabase(
           [testUserId, unusedDigest, usedCodeId, usedDigest],
         );
         await dataSource.query(
-          `INSERT INTO ci.peer_invites (owner_user_id, secret_hash, inviter_did_key, inviter_name, expires_at)
+          `INSERT INTO ci.peer_invites (owner_user_id, secret_hash, inviter_key_id, inviter_name, expires_at)
                 VALUES ($1::uuid, $2, $3, 'Jane', now() + interval '1 day')`,
-          [testUserId, inviteHash, didKey()],
+          [testUserId, inviteHash, keyId()],
         );
         await dataSource.query(
-          `INSERT INTO ci.peer_identity_keys (user_id, did_key, public_jwk, private_jwk)
+          `INSERT INTO ci.peer_identity_keys (user_id, key_id, public_keys, private_seeds)
                 VALUES ($1::uuid, $2, '{}', $3)`,
-          [testUserId, didKey(), privateJwk],
+          [testUserId, keyId(), privateSeeds],
         );
       });
 
@@ -644,7 +710,7 @@ describeWithDatabase(
           [testUserId],
         )) as unknown[],
         keys: (await dataSource.query(
-          'SELECT private_jwk, status FROM ci.peer_identity_keys WHERE user_id = $1::uuid',
+          'SELECT private_seeds, status FROM ci.peer_identity_keys WHERE user_id = $1::uuid',
           [testUserId],
         )) as unknown[],
       });
@@ -663,7 +729,7 @@ describeWithDatabase(
         const json = await service.exportArchive({ userId: testUserId } as never);
         const text = `${streamed}\n${JSON.stringify(json)}`;
 
-        for (const absent of [...tables, unusedDigest, usedDigest, inviteHash, privateJwk]) {
+        for (const absent of [...tables, unusedDigest, usedDigest, inviteHash, privateSeeds]) {
           expect(text).not.toContain(absent);
         }
       });
@@ -683,7 +749,7 @@ describeWithDatabase(
               id: randomUUID(),
               owner_user_id: testUserId,
               secret_hash: secret(),
-              inviter_did_key: didKey(),
+              inviter_key_id: keyId(),
               inviter_name: 'Someone else',
               expires_at: '2999-01-01T00:00:00Z',
             },
@@ -692,9 +758,9 @@ describeWithDatabase(
             {
               id: randomUUID(),
               user_id: testUserId,
-              did_key: didKey(),
-              public_jwk: {},
-              private_jwk: `enc:v1:${secret()}`,
+              key_id: keyId(),
+              public_keys: {},
+              private_seeds: `enc:v1:${secret()}`,
               status: 'active',
             },
           ],

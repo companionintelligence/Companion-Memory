@@ -4,6 +4,7 @@ import { AlertTriangle, Check, ChevronUp, RefreshCcw, X } from '@ci/shadcn/icons
 import {
   DESTINATION_LABELS,
   compactNumber,
+  missingDetailsNote,
   runStatusLabel,
   serviceLabels,
   stageLabel,
@@ -60,15 +61,17 @@ export function RunPipeline({
 
   return (
     <Card className="gap-0 space-y-2 p-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
+      {/* On a phone the badge moves under the name. "Read, not in your memory
+          yet" beside it left the name a few letters. */}
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 grow basis-40 space-y-1">
           <h3 className="truncate font-medium">{run.label ?? 'Import'}</h3>
-          <p className="text-sm text-muted-foreground">{runStatusLabel(run.status)}</p>
+          <p className="text-sm text-muted-foreground">{runStatusLabel(run)}</p>
           <ServiceBadges services={services} expandable />
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <RunStatusBadge status={run.status} />
+        <div className="flex min-w-0 items-center gap-2">
+          <RunStatusBadge run={run} />
           {!finished && onCancel ? (
             <Button variant="ghost" size="sm" onClick={onCancel}>
               <X className="mr-1 h-3 w-3" />
@@ -188,6 +191,10 @@ function StageDetail({
 }) {
   const detail = stage.detail ?? {};
 
+  if (stage.kind === 'media') {
+    return stage.status === 'completed' ? <MediaOutcome detail={detail} /> : null;
+  }
+
   const recognized = Array.isArray(detail.recognized) ? (detail.recognized as string[]) : [];
   const rejected = Array.isArray(detail.rejected)
     ? (detail.rejected as Array<{ archive?: string; reason?: string }>)
@@ -216,21 +223,39 @@ function StageDetail({
   const unresolvedExamples = Array.isArray(unresolved?.examples)
     ? (unresolved.examples as unknown[]).filter((value): value is string => typeof value === 'string')
     : [];
+  const forgottenPeople = count(entities?.forgotten);
   // Whatever is left is the by-design half — an album, a place, a gmail thread.
-  const excludedEntities = Math.max(skippedEntities - unresolvedCount, 0);
-  const deduped = typeof detail.deduped === 'number' ? detail.deduped : 0;
+  const excludedEntities = Math.max(skippedEntities - unresolvedCount - forgottenPeople, 0);
+  const pushed = stage.kind === 'push' && typeof detail.pushed === 'number' ? detail.pushed : null;
+  const skipped = typeof detail.deduped === 'number' ? detail.deduped : 0;
+  // PushStage historically grouped all three reasons under `deduped`.
+  const drops = isRecord(detail.summary) && isRecord(detail.summary.drops) ? detail.summary.drops : null;
+  const duplicates = drops ? count(drops.already_in_destination) : skipped;
+  const elsewhere = count(drops?.represented_elsewhere);
+  const unrouted = count(drops?.no_destination);
   const failed = typeof detail.failed === 'number' ? detail.failed : 0;
+  // Counted by the parse for each source it read. Only Google photos have it.
+  const withoutDetails = missingDetailsNote(
+    Array.isArray(detail.sources)
+      ? (detail.sources as Array<{ keeps?: Record<string, unknown> }>).reduce(
+          (total, source) => total + count(source.keeps?.kept_without_sidecar),
+          0,
+        )
+      : 0,
+  );
   // UnpackStage's note that it copied the inbox unit but could not delete it.
   const leftInInbox = isRecord(detail.leftInInbox) ? detail.leftInInbox : null;
 
   if (
     !leftInInbox &&
+    !withoutDetails &&
     !recognized.length &&
     !rejected.length &&
     !destinations &&
     !skippedEntities &&
     !unresolvedCount &&
-    !deduped &&
+    pushed == null &&
+    !skipped &&
     !failed &&
     !parserFailures.length
   ) {
@@ -253,6 +278,15 @@ function StageDetail({
           in the catalogue's words. */}
       {recognized.length ? <p>Found: {serviceLabels(recognized, sources).join(', ')}</p> : null}
 
+      {withoutDetails ? <p>{withoutDetails}</p> : null}
+
+      {pushed != null && (
+        <p className="text-sm font-medium text-foreground">
+          {pushed.toLocaleString()} {pushed === 1 ? 'record' : 'records'} pushed
+          {skipped ? ` · ${skipped.toLocaleString()} skipped` : null}
+        </p>
+      )}
+
       {destinations ? (
         <p>
           Saved:{' '}
@@ -270,9 +304,11 @@ function StageDetail({
           occurrence, so fifty listens of one audiobook are fifty events and a
           single document. A first Amazon archive deduped 4,985 of 10,808 rows
           that way. */}
-      {deduped ? (
-        <p>{compactNumber(deduped)} already in your memory (repeat references to the same thing)</p>
+      {duplicates ? (
+        <p>{compactNumber(duplicates)} already in your memory (repeat references to the same thing)</p>
       ) : null}
+      {elsewhere ? <p>{elsewhere.toLocaleString()} represented elsewhere</p> : null}
+      {unrouted ? <p className="text-destructive">{unrouted.toLocaleString()} had no destination</p> : null}
 
       {/* The only route back for these rows. The push reads `pending` and these
           are `failed`, Sync skips a run that already has a push stage, and the
@@ -293,6 +329,7 @@ function StageDetail({
 
       {/* Surfaced rather than swallowed: these are records that did NOT arrive. */}
       {excludedEntities ? <p>{excludedEntities} groups skipped (albums, threads and places)</p> : null}
+      {forgottenPeople ? <p>People you asked Memory to forget were left out.</p> : null}
 
       {/* The reason was always recorded on the staged row and was reachable
           only by hand-writing SQL against ci_import; the run said `partial` and
@@ -348,12 +385,76 @@ function StageStatusIcon({ status }: { status: string }) {
   );
 }
 
-function RunStatusBadge({ status }: { status: string }) {
+function RunStatusBadge({ run }: { run: ImportRunDetail }) {
   // `partial` is a terminal SUCCESS — some of the archive imported and some did
   // not. Rendering it as a failure is what sends people back to re-upload 40GB.
-  const variant = status === 'failed' ? 'destructive' : status === 'partial' ? 'secondary' : 'outline';
+  const variant =
+    run.status === 'failed' ? 'destructive' : run.status === 'partial' ? 'secondary' : 'outline';
 
-  return <Badge variant={variant}>{runStatusLabel(status)}</Badge>;
+  return (
+    <Badge variant={variant} className="shrink whitespace-normal">
+      {runStatusLabel(run)}
+    </Badge>
+  );
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+/** File outcomes belong to media items, independently of the record push.
+ * Whole-run counts include previous attempts. Legacy counts cover this attempt only.
+ */
+function MediaOutcome({ detail }: { detail: Record<string, unknown> }) {
+  const summary = isRecord(detail.summary) ? detail.summary : null;
+  const units = Array.isArray(summary?.units) ? summary.units.filter(isRecord) : [];
+  const media = units.find((unit) => unit.unit === 'object_store');
+  const attachments = units.find((unit) => unit.unit === 'communication_attachments');
+  const legacy = isRecord(detail.attachments) ? detail.attachments : null;
+  const stored = media ? count(media.produced) : count(detail.uploaded) + count(detail.deduped);
+  const missing = count(media?.dropped ?? detail.failed);
+  const attached = count(attachments?.produced ?? legacy?.files);
+  const declined = count(attachments?.dropped ?? legacy?.declined);
+
+  if (!stored && !missing && !attached && !declined) {
+    return null;
+  }
+
+  return (
+    <div className="space-y-1 pt-1 text-sm">
+      {!media && count(detail.carriedOver) > 0 && <p className="text-muted-foreground">This attempt only</p>}
+      {stored > 0 && (
+        <p>
+          {stored.toLocaleString()} {stored === 1 ? 'media item has a file' : 'media items have files'}
+        </p>
+      )}
+      {attached > 0 && (
+        <p>
+          {attached.toLocaleString()} {attached === 1 ? 'attachment stored' : 'attachments stored'}
+        </p>
+      )}
+      {missing > 0 || declined > 0 ? (
+        <div role="alert" className="rounded-md border border-destructive/40 p-2">
+          {missing > 0 && (
+            <p className="font-medium text-destructive">
+              {missing.toLocaleString()}{' '}
+              {missing === 1 ? 'media item is missing its file' : 'media items are missing files'}
+            </p>
+          )}
+          {declined > 0 && (
+            <p className="font-medium text-destructive">
+              {declined.toLocaleString()}{' '}
+              {declined === 1 ? 'attachment could not be saved' : 'attachments could not be saved'}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            A saved record can still lack its file. Keep the original export and recover only the affected
+            files. Retrying record writes cannot restore them.
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

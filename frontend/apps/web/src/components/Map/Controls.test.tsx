@@ -15,6 +15,10 @@ const h = vi.hoisted(() => ({
     off: vi.fn(),
     getBounds: vi.fn(),
     getZoom: vi.fn(),
+    getMinZoom: () => 3,
+    getSize: () => L.point(1042, 414),
+    getPixelWorldBounds: (zoom: number) => L.CRS.EPSG3857.getProjectedBounds(zoom),
+    setView: vi.fn(),
     project: vi.fn(),
     unproject: vi.fn(),
     fitBounds: vi.fn(),
@@ -106,6 +110,22 @@ describe('Center visible pins', () => {
     });
   });
 
+  it('leaves additional room for the actual desktop route and zoom buttons', () => {
+    const host = eventsMapContainer();
+    const tools = document.createElement('div');
+
+    tools.setAttribute('data-map-controls', 'top-right');
+    tools.getBoundingClientRect = () => DOMRect.fromRect({ x: 1054, width: 38, height: 160 });
+    host.append(tools);
+    h.map.getContainer.mockReturnValue(host);
+    renderControls(300);
+
+    expect(h.map.fitBounds).toHaveBeenCalledWith(
+      expect.any(L.LatLngBounds),
+      expect.objectContaining({ paddingBottomRight: [96, 124] }),
+    );
+  });
+
   // The group marker sits at the middle of its pins. Framing that point let the pins spread past
   // the frame once the fit zoomed in and the group split up.
   it('frames the pins of a group rather than the group marker', () => {
@@ -151,6 +171,57 @@ describe('Center visible pins', () => {
       expect.any(L.LatLngBounds),
       expect.objectContaining({ maxZoom: 18 }),
     );
+  });
+
+  it('keeps the larger group reachable when a full fit is wider than the uncovered map at minimum zoom', () => {
+    const west = L.marker([30, -85]);
+    const east = L.marker([30, 80]);
+
+    setGroupedPoints(
+      west,
+      Array.from({ length: 9045 }, () => [30, -85]),
+    );
+    setGroupedPoints(east, [
+      [30, 80],
+      [30, 80],
+    ]);
+    h.map.getBounds.mockReturnValue(L.latLngBounds([-45, -90], [55, 90]));
+    h.map.eachLayer.mockImplementation((visit: (layer: L.Layer) => void) => [east, west].forEach(visit));
+    h.map.getContainer.mockReturnValue(eventsMapContainer());
+    renderControls(300);
+
+    expect(h.map.setView).toHaveBeenCalledTimes(1);
+    const [center, zoom] = h.map.setView.mock.calls[0] as [L.LatLng, number];
+    const marker = h.map
+      .project(west.getLatLng(), zoom)
+      .subtract(h.map.project(center, zoom))
+      .add([521, 207]);
+
+    expect(zoom).toBe(3);
+    expect(marker.x).toBeGreaterThan(350);
+    expect(marker.x).toBeLessThan(992);
+    expect(marker.y).toBeGreaterThan(130);
+    expect(marker.y).toBeLessThan(290);
+  });
+
+  it('counts neighbours across the date line together when choosing a reachable group', () => {
+    const all = [L.marker([0, 175]), L.marker([0, -175]), L.marker([0, 0])];
+
+    for (const [index, marker] of all.entries()) {
+      setGroupedPoints(
+        marker,
+        Array.from({ length: index === 2 ? 7 : 5 }, () => marker.getLatLng()),
+      );
+    }
+
+    h.map.eachLayer.mockImplementation((visit: (layer: L.Layer) => void) => all.forEach(visit));
+    h.map.getBounds.mockReturnValue(L.latLngBounds([-60, -180], [60, 180]));
+    renderControls(300);
+
+    const [center, zoom] = h.map.setView.mock.calls[0] as [L.LatLng, number];
+    const focus = h.map.project(center, zoom).add([150, 0]);
+
+    expect(focus.x).toBeCloseTo(h.map.project([0, 180], zoom).x);
   });
 
   it('centres a single visible pin on the map when nothing covers it', () => {

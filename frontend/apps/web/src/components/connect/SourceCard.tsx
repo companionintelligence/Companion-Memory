@@ -18,6 +18,8 @@ export interface SourceCardProps {
   name: string;
   /** What adding it actually puts in your memory. */
   tracks: readonly TrackedObject[];
+  /** What someone has to arrange before this source can connect, when there is anything. */
+  requirement?: string;
   /** Recognised but not implemented — inert, and says why. */
   comingSoon?: boolean;
   /** Already added, and this host allows only one (onboarding). */
@@ -85,6 +87,7 @@ export function SourceCard({
   icon,
   name,
   tracks,
+  requirement,
   comingSoon = false,
   locked = false,
   count = 0,
@@ -129,7 +132,12 @@ export function SourceCard({
         {/* `break-words`, not `truncate`: a service name is short, but a
             device names itself ("Liam's MacBook Pro") and a card that clips it
             to "Liam's MacBo…" cannot be told apart from the next one. */}
-        <span className="min-w-0 flex-1 font-semibold break-words">{name}</span>
+        <span className="min-w-0 flex-1 font-semibold break-words">
+          {name}{' '}
+          {requirement && (
+            <span className="block text-xs font-normal text-muted-foreground">{requirement}</span>
+          )}
+        </span>
 
         {inUse ? (
           <span className="ml-auto flex shrink-0 items-center gap-1 text-xs font-medium text-green-700 dark:text-green-400">

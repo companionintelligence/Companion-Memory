@@ -4,6 +4,7 @@ import type { RequestContext } from '@ci/common/context';
 import { ValidationPipe } from '@ci/common/pipes';
 import type { MaintenanceOrchestratorService, SearchIndexBackfillService } from '@ci/domains/maintenance';
 
+import { stagesForFinish } from '../../owedStages';
 import type { IngestStatusService } from '../../services/IngestStatusService';
 import { ingestFinishSchema } from '../../types';
 import { IngestLifecycleController } from '../IngestLifecycleController';
@@ -48,7 +49,7 @@ describe('IngestLifecycleController', () => {
       const res = await controller.finish(ctx, {});
 
       expect(res).toBe(orchestrateSummary);
-      expect(orchestrator.orchestrate).toHaveBeenCalledWith('user-1', { stages: undefined });
+      expect(orchestrator.orchestrate).toHaveBeenCalledWith('user-1', { stages: stagesForFinish() });
       expect(backfill.backfill).not.toHaveBeenCalled();
     });
 
@@ -60,6 +61,16 @@ describe('IngestLifecycleController', () => {
       expect(orchestrator.orchestrate).toHaveBeenCalledWith('user-1', {
         stages: ['link_communications', 'search_index'],
       });
+    });
+
+    it('runs nothing, rather than everything, when only the GPS naming leg was named', async () => {
+      // `orchestrate` reads an empty list as "all stages".
+      const { controller, orchestrator } = makeController();
+
+      const res = await controller.finish(ctx, { stages: ['reverse_position'] });
+
+      expect(res).toEqual({ ok: true, legs: [], totalDurationMs: 0 });
+      expect(orchestrator.orchestrate).not.toHaveBeenCalled();
     });
 
     it('searchIndexOnly runs just the embed backfill sweep, bypassing the orchestrator', async () => {

@@ -20,7 +20,6 @@ import { Context, type RequestContext, toServiceContext } from '@ci/common/conte
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { LoggerService } from '@ci/common/logging';
 import { ValidationPipe } from '@ci/common/pipes';
-import { EventService } from '@ci/domains/events';
 
 import { Question } from '../entities/QuestionEntity';
 import { QuestionService, type QuestionCataloguePage } from '../services/QuestionService';
@@ -41,7 +40,6 @@ type SkipFeedQuestionInput = z.infer<typeof skipFeedQuestionSchema>;
 @Controller('questions')
 export class QuestionsController {
   constructor(
-    private readonly eventService: EventService,
     private readonly questionService: QuestionService,
     private readonly logger: LoggerService,
   ) {

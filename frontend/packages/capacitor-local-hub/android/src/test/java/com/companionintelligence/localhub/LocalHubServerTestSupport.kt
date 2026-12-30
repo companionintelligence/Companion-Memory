@@ -79,6 +79,8 @@ internal class FakeSession(
 internal class FakeOutbox(
     override val maxItems: Int = 100,
     override val warnAt: Int = 80,
+    override val maxPositions: Int = 1_000,
+    override val warnPositionsAt: Int = 800,
 ) : OutboxQueue {
 
     /** When set, every queue call throws it. */
@@ -100,6 +102,9 @@ internal class FakeOutbox(
     /** The `owner` each accepted enqueue carried, in the same order as [enqueueCalls]. */
     val enqueueOwners = mutableListOf<String?>()
     val listFilters = mutableListOf<String?>()
+
+    /** `limit` to `afterSeq` per list, in the same order as [listFilters]. */
+    val listPages = mutableListOf<Pair<Int?, Long>>()
     val fetchedIds = mutableListOf<String>()
     val deletedIds = mutableListOf<String>()
     var deleteAllCalls: Int = 0
@@ -129,9 +134,10 @@ internal class FakeOutbox(
         return nextEnqueueOutcome
     }
 
-    override fun list(statusFilter: String?): List<OutboxItem> {
+    override fun list(statusFilter: String?, limit: Int?, afterSeq: Long): List<OutboxItem> {
         thrown?.let { throw it }
         listFilters += statusFilter
+        listPages += limit to afterSeq
         return listResult
     }
 
@@ -145,6 +151,13 @@ internal class FakeOutbox(
         thrown?.let { throw it }
         deletedIds += id
         return deleteResult
+    }
+
+    val deletedBatches = mutableListOf<List<String>>()
+    override fun deleteMany(ids: List<String>): Int {
+        thrown?.let { throw it }
+        deletedBatches += ids
+        return ids.size
     }
 
     override fun deleteAll(): Int {

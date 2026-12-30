@@ -10,7 +10,6 @@ import { GraphNodeEntity } from '../entities/GraphNodeEntity';
 import { RelationshipEntity } from '../entities/RelationshipEntity';
 import { graphNodeSourceRef, graphTypesToExclude } from '../graph.types';
 import { CalendarEventService } from '../services/CalendarEventService';
-import { GraphEventService } from '../services/GraphEventService';
 import { GraphQueryService } from '../services/GraphQueryService';
 import { GraphUtilityService } from '../services/GraphUtilityService';
 import { parseStatsBound } from '../services/lifeStats';
@@ -273,7 +272,6 @@ function intersectActiveMatches(matches: FilterMatch[]): Set<string> | null {
 @UseGuards(JwtOrApiKeyAuthGuard)
 export class GraphController {
   constructor(
-    private readonly graphEvents: GraphEventService,
     private readonly graphQuery: GraphQueryService,
     private readonly graphUtility: GraphUtilityService,
     private readonly userContext: UserContextService,

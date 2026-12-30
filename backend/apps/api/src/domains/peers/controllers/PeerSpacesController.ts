@@ -122,7 +122,7 @@ export class PeerSpacesController {
     return this.db.query(
       `SELECT id,coalesce(nullif(display_name,''),peer_handle) AS name,peer_handle AS handle
       FROM ci.peer_links WHERE owner_user_id=$1 AND status='active' AND revoked_at IS NULL
-      AND peer_issuer='did:key' AND peer_subject LIKE 'did:key:z6Mk%' ORDER BY peer_handle`,
+      AND peer_issuer='ck1' ORDER BY peer_handle`,
       [user],
     );
   }
@@ -140,7 +140,7 @@ export class PeerSpacesController {
     const [peer] = await this.db.query(
       `SELECT memory_endpoint FROM ci.peer_links
       WHERE owner_user_id=$1 AND id=$2 AND status='active' AND revoked_at IS NULL
-      AND peer_issuer='did:key' AND peer_subject LIKE 'did:key:z6Mk%'`,
+      AND peer_issuer='ck1'`,
       [user, peerId],
     );
     if (!peer) {

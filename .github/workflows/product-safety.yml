@@ -20,17 +20,22 @@ name: Product safety
 #
 # This is a REQUIRED release gate: publish.yml's GATED_WORKFLOWS list names it,
 # so a release stops unless a run of this workflow succeeded at the commit being
-# released. Dispatch it there first, on main before it moves or on the tag.
+# released. release.yml runs it itself when it finds none; dispatching it first,
+# on main before it moves or on the tag, saves that time in the release.
 
 on:
   workflow_dispatch:
+  # release.yml runs this itself, as its "Tests: Product safety" job, when the commit it
+  # releases has no green run of it. Called, `github.workflow` is the caller's
+  # name, hence the literal prefix on the concurrency group below.
+  workflow_call:
 
 permissions:
   contents: read
   packages: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: product-safety-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -65,10 +70,10 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22.15.1'
+          node-version: '26.15.1'
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Cache Yarn artifacts
         uses: actions/cache@v6

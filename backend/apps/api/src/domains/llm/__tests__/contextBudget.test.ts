@@ -232,7 +232,11 @@ describe('toolsFitWindow', () => {
   });
 
   it('says yes for the window a tools turn grows to', () => {
-    const grown = resolveContextBudget({ env: {}, measuredContextTokens: 4096, toolDefinitionBytes: TOOL_BYTES });
+    const grown = resolveContextBudget({
+      env: {},
+      measuredContextTokens: 4096,
+      toolDefinitionBytes: TOOL_BYTES,
+    });
 
     expect(grown.maxContextTokens).toBe(32_768);
     expect(toolsFitWindow(grown.maxContextTokens, TOOL_BYTES)).toBe(true);

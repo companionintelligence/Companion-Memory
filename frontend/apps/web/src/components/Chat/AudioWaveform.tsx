@@ -18,7 +18,7 @@ export function AudioWaveform({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const animationRef = useRef<number | undefined>(undefined);
   const analyserRef = useRef<AnalyserNode | undefined>(undefined);
-  const dataArrayRef = useRef<Uint8Array | undefined>(undefined);
+  const dataArrayRef = useRef<Uint8Array<ArrayBuffer> | undefined>(undefined);
   const [isInitialized, setIsInitialized] = useState(false);
 
   const barCount = 20; // Reduced for compact view

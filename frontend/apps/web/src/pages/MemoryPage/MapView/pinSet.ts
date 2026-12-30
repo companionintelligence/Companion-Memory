@@ -67,9 +67,8 @@ export function pinsInBounds<T extends PinPoint>(pins: T[], bounds: BoundsLike):
 /**
  * The last `max` pins as [lat, lng] pairs, for the route line.
  *
- * `pins` is time-ascending, so this is the most recent stretch. The cap is not
- * cosmetic: the route layer issues one billed Google Directions request per
- * consecutive pair, so an uncapped set would fire one per pin on every load.
+ * `pins` is time-ascending, so this is the most recent stretch. The cap keeps
+ * the line readable: through every pin it would cover the map.
  */
 export function routePoints(pins: PinPoint[], max: number): Array<[number, number]> {
   return pins.slice(-Math.max(max, 0)).map((pin) => [pin.coords.lat, pin.coords.lng]);

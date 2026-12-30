@@ -12,6 +12,9 @@ import {
   parseExifSafe,
 } from '@ci/common/media/exif';
 
+import { SIDECAR_NAME_LENGTH, sidecarNames, splitNumber } from '../archive/takeoutParts';
+import { KEPT_WITHOUT_SIDECAR } from '../constants';
+
 import type { FileImporter, Recognition, DirEntry } from './registry';
 import { registerDataSource } from './registry';
 import type { ImportParams, Graph, Item } from './timeline';
@@ -102,10 +105,11 @@ const MIN_PLAUSIBLE_CAPTURE_MS = Date.parse('1990-01-01T00:00:00Z');
 /**
  * Timestamp fallback chain for media whose sidecar didn't supply one — the
  * media's own metadata first, file time last. This matters because Takeout
- * splits media and their JSON sidecars across the export's zip archives (an
- * import of a subset of the zips leaves most media sidecar-less), and motion-
- * photo clips NEVER have a sidecar of their own — the file-time fallback then
- * stamps them all with the ARCHIVE-creation mtime.
+ * splits media and their JSON sidecars across the export's zip archives (the
+ * parts given together are one tree by now, but an import without one of them
+ * leaves media sidecar-less), and motion-photo clips NEVER have a sidecar of
+ * their own — the file-time fallback then stamps them all with the
+ * ARCHIVE-creation mtime.
  *
  *  - Images: EXIF DateTimeOriginal (the caller already parsed the binary for
  *    camera fields — its bag is reused via `exif`).
@@ -152,6 +156,20 @@ async function applyTimestampFallback(item: Item, fpath: string, exif: unknown):
 }
 
 /**
+ * An edited copy and a motion clip were taken when their photo was. If its
+ * time is not from a .json, neither is theirs, and they say so as it does.
+ */
+function takeTimeOf(photo: Item, item: Item): void {
+  const source = photo.metadata?.['Timestamp Source'];
+
+  item.timestamp = photo.timestamp;
+
+  if (source != null) {
+    item.metadata = { ...item.metadata, 'Timestamp Source': source };
+  }
+}
+
+/**
  * Resolve a media file's Google Takeout metadata sidecar, covering Takeout's
  * several sidecar-naming quirks:
  *
@@ -165,33 +183,42 @@ async function applyTimestampFallback(item: Item, fpath: string, exif: unknown):
  *    before `.json`, attached to the ORIGINAL name
  *    (`IMG_0001.jpg.supplemental-metadata(1).json`, or legacy
  *    `IMG_0001.jpg(1).json`). The naive `<file>.json` lookup misses these.
+ *  - A filename of more than 46 characters is itself cut in the sidecar's name.
  *  - `-edited` derivatives carry no sidecar of their own; they share the base
  *    file's metadata.
  *
+ * `folder` is the names in the file's folder, for a caller that has read them:
+ * a year of photos can be tens of thousands, too many to read again for each.
  * Returns the sidecar path or null.
  */
-function resolveSidecarPath(fpath: string): string | null {
+function resolveSidecarPath(fpath: string, folder?: ReadonlySet<string>): string | null {
   const dir = path.dirname(fpath);
   const base = path.basename(fpath);
 
   // Lazily-read, cached directory listing for the scan-based fallbacks.
-  let cachedDir: string[] | null = null;
-  const dirFiles = (): string[] => {
-    if (cachedDir === null) {
+  let listing: Iterable<string> | undefined = folder;
+  const findName = (matches: (name: string) => boolean): string | null => {
+    if (listing == null) {
       try {
-        cachedDir = fs.readdirSync(dir);
+        listing = fs.readdirSync(dir);
       } catch {
-        cachedDir = [];
+        listing = [];
       }
     }
 
-    return cachedDir;
+    for (const name of listing) {
+      if (matches(name)) {
+        return name;
+      }
+    }
+
+    return null;
   };
 
   const exists = (name: string): string | null => {
     const full = path.join(dir, name);
 
-    return fs.existsSync(full) ? full : null;
+    return (folder?.has(name) ?? fs.existsSync(full)) ? full : null;
   };
 
   // 1. Plain, non-duplicate sidecar (modern + legacy names).
@@ -200,7 +227,21 @@ function resolveSidecarPath(fpath: string): string | null {
     return exact;
   }
 
-  // 2. Duplicate-counter media name `name(N).ext`: the sidecar keeps the counter
+  // 2. A long name, cut where Takeout cuts it. A cut in the file's own name can
+  //    leave one that also fits another photo here, and the wrong details are
+  //    worse than none. Its own `-edited` copy and motion clip are no other photo.
+  const { name: ownName } = splitNumber(base);
+  const cut = sidecarNames(base).map(exists).find(Boolean);
+  if (cut) {
+    const start = ownName.slice(0, SIDECAR_NAME_LENGTH);
+    const stem = path.parse(ownName).name;
+    const other = (f: string): boolean => f.startsWith(start) && !f.startsWith(stem) && !f.endsWith('.json');
+    if (ownName.length <= SIDECAR_NAME_LENGTH || findName(other) == null) {
+      return cut;
+    }
+  }
+
+  // 3. Duplicate-counter media name `name(N).ext`: the sidecar keeps the counter
   //    before `.json`, attached to the original `name.ext`.
   const dup = base.match(/^(.+)\((\d+)\)(\.[^.]+)$/);
   if (dup) {
@@ -213,28 +254,50 @@ function resolveSidecarPath(fpath: string): string | null {
     }
 
     // Truncated supplemental suffix that still carries the trailing counter.
-    const hit = dirFiles().find((f) => f.startsWith(`${original}.`) && f.endsWith(`(${n}).json`));
+    const hit = findName((f) => f.startsWith(`${original}.`) && f.endsWith(`(${n}).json`));
     if (hit) {
       return path.join(dir, hit);
     }
   }
 
-  // 3. Truncated supplemental suffix on the plain name.
-  const prefixHit = dirFiles().find((f) => f.startsWith(`${base}.`) && f.endsWith('.json'));
+  // 4. Truncated supplemental suffix on the plain name. One that ends in a
+  //    counter is that of `name(N).ext`, also when this file's own is missing.
+  const prefixHit = findName(
+    (f) => f.startsWith(`${base}.`) && f.endsWith('.json') && !/\(\d+\)\.json$/.test(f),
+  );
   if (prefixHit) {
     return path.join(dir, prefixHit);
   }
 
-  // 4. `-edited` derivative: fall back to the base file's sidecar.
+  // 5. `-edited` derivative: fall back to the base file's sidecar.
   const edited = base.match(/^(.+)-edited(\.[^.]+)$/i);
   if (edited) {
-    const viaBase = resolveSidecarPath(path.join(dir, `${edited[1]}${edited[2]}`));
+    const viaBase = resolveSidecarPath(path.join(dir, `${edited[1]}${edited[2]}`), folder);
     if (viaBase) {
       return viaBase;
     }
   }
 
   return null;
+}
+
+/**
+ * Whether Takeout never gives this file a sidecar of its own: the clip of a
+ * motion photo, and an edited copy. The word after the dash is in the language
+ * of the account (`IMG_0001-edited.jpg`, `IMG_0001-bearbeitet.jpg`).
+ */
+function belongsToAnother(filename: string, folder: ReadonlySet<string>): boolean {
+  const { name: stem, ext } = path.parse(filename);
+  if (/^\.(mp4|mov)$/i.test(ext)) {
+    return ['.jpg', '.jpeg', '.heic', '.png'].some(
+      (still) => folder.has(stem + still) || folder.has(stem + still.toUpperCase()),
+    );
+  }
+
+  const { name } = splitNumber(filename);
+  const original = name.replace(/-[^-]+(\.[^.]+)$/, '$1');
+
+  return original !== name && folder.has(original);
 }
 
 /** The lat/lon/altitude block Takeout writes in a media sidecar. */
@@ -512,8 +575,8 @@ class GooglePhotosFileImporter implements FileImporter {
         continue;
       }
 
-      // Real names in this folder. Motion clips are matched against these, not
-      // with existsSync, which is case-insensitive on macOS.
+      // Real names in this folder. Sidecars and motion clips are matched against
+      // these, not with existsSync, which is case-insensitive on macOS.
       const albumNames = new Set(files.map((x) => x.name));
 
       for (const f of files) {
@@ -538,7 +601,7 @@ class GooglePhotosFileImporter implements FileImporter {
         item.metadata.Source = 'Google Photos';
 
         let meta: TakeoutSidecar | null = null;
-        const sidecarPath = resolveSidecarPath(mediaPath);
+        const sidecarPath = resolveSidecarPath(mediaPath, albumNames);
         if (sidecarPath) {
           try {
             meta = JSON.parse(await fs.promises.readFile(sidecarPath, 'utf8')) as TakeoutSidecar;
@@ -660,7 +723,7 @@ class GooglePhotosFileImporter implements FileImporter {
           // when the original was, so it takes the original's time, like the
           // motion clip below. Without it the copy was stored undated.
           const editedItem = mediaItemFromFile(editedCandidate);
-          editedItem.timestamp = item.timestamp;
+          takeTimeOf(item, editedItem);
           graph.edges!.push({ relation: 'edit', to: { item: editedItem } });
         }
 
@@ -671,7 +734,7 @@ class GooglePhotosFileImporter implements FileImporter {
             const motionPath = path.join(albumPath, baseName + mExt);
             if (albumNames.has(baseName + mExt)) {
               const motionItem = mediaItemFromFile(motionPath);
-              motionItem.timestamp = item.timestamp;
+              takeTimeOf(item, motionItem);
               graph.edges!.push({ relation: 'motion_photo', to: { item: motionItem } });
               break;
             }
@@ -680,6 +743,12 @@ class GooglePhotosFileImporter implements FileImporter {
 
         if (!timeframeContains(params.timeframe, item.timestamp)) {
           continue;
+        }
+
+        // Imported, but without what only the sidecar knows. The run says how
+        // many, because a part of the export may be missing.
+        if (sidecarPath == null && !belongsToAnother(f.name, albumNames)) {
+          params.pipeline.keep?.(KEPT_WITHOUT_SIDECAR);
         }
 
         item.metadata.RetrievalKey = this.retrievalKeyFor(mediaPath);

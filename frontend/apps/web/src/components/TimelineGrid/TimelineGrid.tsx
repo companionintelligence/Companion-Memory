@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 
 import { cn } from '@ci/shadcn';
 
@@ -99,6 +99,15 @@ function addDays(date: Date, days: number): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 }
 
+/** Whole weeks from the newest row. Round away local DST shifts. */
+function weeksBefore(endKey: string, dayKey: string): number {
+  const end = fromKey(endKey);
+  const day = fromKey(dayKey);
+  const delta = addDays(end, -end.getDay()).getTime() - addDays(day, -day.getDay()).getTime();
+
+  return Math.round(delta / (DAYS_PER_WEEK * 86_400_000));
+}
+
 function orderRange(a: string, b: string): TimelineGridRange {
   return a <= b ? { start: a, end: b } : { start: b, end: a };
 }
@@ -133,6 +142,10 @@ interface GridCellProps {
   level: number;
   selected: boolean;
   endpoint: boolean;
+  tabStop: boolean;
+  disabled: boolean;
+  onCellKeyDown: (key: string, e: ReactKeyboardEvent<HTMLButtonElement>) => void;
+  onActivate: (key: string, extend: boolean) => void;
   onCellPointerDown: (key: string, e: ReactPointerEvent<HTMLButtonElement>) => void;
   onCellPointerEnter: (key: string, e: ReactPointerEvent<HTMLButtonElement>) => void;
 }
@@ -148,18 +161,33 @@ const GridCell = memo(function GridCell({
   level,
   selected,
   endpoint,
+  tabStop,
+  disabled,
+  onCellKeyDown,
+  onActivate,
   onCellPointerDown,
   onCellPointerEnter,
 }: GridCellProps) {
   return (
     <button
       type="button"
-      tabIndex={-1}
+      tabIndex={tabStop ? 0 : -1}
+      disabled={disabled}
+      data-day={dayKey}
+      aria-pressed={selected}
+      onKeyDown={(e) => onCellKeyDown(dayKey, e)}
+      onClick={(e) => {
+        // Pointer gestures commit on release. Keyboard and assistive clicks
+        // arrive without a pointer sequence and must work independently.
+        if (e.detail === 0) {
+          onActivate(dayKey, e.shiftKey);
+        }
+      }}
       aria-label={`${count} on ${formatDay(dayKey)}`}
       onPointerDown={(e) => onCellPointerDown(dayKey, e)}
       onPointerEnter={(e) => onCellPointerEnter(dayKey, e)}
       className={cn(
-        'rounded-[2px]',
+        'rounded-[2px] focus-visible:relative focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground disabled:opacity-30',
         (selected ? SELECTED_LEVEL_CLASSES : LEVEL_CLASSES)[level],
         // Endpoints ring in the theme's mid-grey ring token — neutral against
         // both the teal (unselected) and azure (selected) ramps, without the
@@ -234,15 +262,7 @@ export function TimelineGrid({
       return Number.POSITIVE_INFINITY;
     }
 
-    const endDate = fromKey(endKey);
-    const endWeekStart = addDays(endDate, -endDate.getDay());
-    const startDate = fromKey(start);
-    const startWeekStart = addDays(startDate, -startDate.getDay());
-    // Rounded because DST shifts make week spans slightly off 7×24h.
-    const totalWeeks =
-      Math.round((endWeekStart.getTime() - startWeekStart.getTime()) / (DAYS_PER_WEEK * 86_400_000)) + 1;
-
-    return Math.max(0, totalWeeks - fitWeeks);
+    return Math.max(0, weeksBefore(endKey, start) + 1 - fitWeeks);
   }, [start, endKey, fitWeeks]);
 
   const clampedBackWeeks = Math.min(backWeeks, maxBackWeeks);
@@ -337,6 +357,38 @@ export function TimelineGrid({
 
   const [{ selection }, { setSelection }] = useTimelineGridSelection();
 
+  const hintId = useId();
+  const [cursor, setCursor] = useState<string | null>(null);
+  const pendingFocus = useRef<string | null>(null);
+  const tabStop =
+    cursor && cursor >= visibleStartKey && cursor <= visibleEndKey && cursor <= endKey ? cursor : viewEndKey;
+
+  // Keep a date selected via the field or URL in view, without taking focus
+  // from the control that set it. Wheel scrolling remains independent.
+  const revealDay = useCallback(
+    (key: string) => {
+      const row = Math.max(0, weeksBefore(endKey, key));
+      setBackWeeks((prev) => Math.min(row, Math.max(row - fitWeeks + 1, prev)));
+      setCursor(key);
+    },
+    [endKey, fitWeeks],
+  );
+
+  useLayoutEffect(() => {
+    if (selection?.start) {
+      revealDay(selection.start);
+    }
+  }, [selection?.start, revealDay]);
+
+  useLayoutEffect(() => {
+    if (pendingFocus.current === tabStop) {
+      gridAreaRef.current
+        ?.querySelector<HTMLButtonElement>('button[tabindex="0"]')
+        ?.focus({ preventScroll: true });
+      pendingFocus.current = null;
+    }
+  }, [tabStop]);
+
   const [dragAnchor, setDragAnchor] = useState<string | null>(null);
   const [dragHead, setDragHead] = useState<string | null>(null);
 
@@ -353,7 +405,50 @@ export function TimelineGrid({
 
   const [hovered, setHovered] = useState<{ key: string; rect: DOMRect } | null>(null);
 
+  const activateDay = useCallback(
+    (key: string, extend: boolean) => {
+      const current = selectionRef.current;
+      const anchor = extend && current ? fartherEndpoint(current, key) : key;
+      setSelection(orderRange(anchor, key));
+    },
+    [setSelection],
+  );
+
+  const handleCellKeyDown = useCallback(
+    (key: string, event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      const day = fromKey(key);
+      const offset: Record<string, number> = {
+        ArrowLeft: -1,
+        ArrowRight: 1,
+        ArrowUp: DAYS_PER_WEEK,
+        ArrowDown: -DAYS_PER_WEEK,
+        Home: -day.getDay(),
+        End: DAYS_PER_WEEK - 1 - day.getDay(),
+      };
+
+      if (!Object.hasOwn(offset, event.key)) {
+        return;
+      }
+
+      event.preventDefault();
+      const next = toKey(addDays(day, offset[event.key]));
+      const target = next > endKey ? endKey : next;
+      if (target === key || (target < visibleStartKey && clampedBackWeeks >= maxBackWeeks)) {
+        return;
+      }
+
+      setHovered(null);
+      pendingFocus.current = target;
+      revealDay(target);
+    },
+    [clampedBackWeeks, endKey, maxBackWeeks, revealDay, visibleStartKey],
+  );
+
   const handleCellPointerDown = useCallback((key: string, e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) {
+      return;
+    }
+
     e.preventDefault();
     // Touch implicitly captures the pointer, which would keep pointerenter
     // from reaching sibling cells mid-drag.
@@ -380,16 +475,24 @@ export function TimelineGrid({
       return;
     }
 
-    const onPointerUp = () => {
-      setSelection(orderRange(dragAnchor, dragHead));
+    const resetDrag = () => {
       dragAnchorRef.current = null;
       setDragAnchor(null);
       setDragHead(null);
     };
 
-    window.addEventListener('pointerup', onPointerUp);
+    const onPointerUp = () => {
+      setSelection(orderRange(dragAnchor, dragHead));
+      resetDrag();
+    };
 
-    return () => window.removeEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', resetDrag);
+
+    return () => {
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', resetDrag);
+    };
   }, [dragAnchor, dragHead, setSelection]);
 
   // Native listener because React registers `onWheel` passively, which makes
@@ -446,6 +549,10 @@ export function TimelineGrid({
 
   return (
     <div className={cn('flex h-full min-h-0 w-fit select-none flex-col gap-2', className)}>
+      <span id={hintId} className="sr-only">
+        Use arrow keys to move by day or week. Newer weeks are above older weeks. Press Enter or Space to
+        select a day. Shift and Enter extends the selection.
+      </span>
       {/* Weekday header */}
       <div className="flex gap-1.5">
         <div className="w-4 shrink-0" />
@@ -489,6 +596,9 @@ export function TimelineGrid({
         </div>
 
         <div
+          role="group"
+          aria-label="Activity by day"
+          aria-describedby={hintId}
           className="grid touch-none self-start"
           style={{
             gridTemplateRows: `repeat(${rowCount}, ${cellSize}px)`,
@@ -510,6 +620,10 @@ export function TimelineGrid({
                 level={levelFor(count)}
                 selected={Boolean(inRange)}
                 endpoint={Boolean(isEndpoint)}
+                tabStop={dayKey === tabStop}
+                disabled={dayKey > endKey}
+                onCellKeyDown={handleCellKeyDown}
+                onActivate={activateDay}
                 onCellPointerDown={handleCellPointerDown}
                 onCellPointerEnter={handleCellPointerEnter}
               />

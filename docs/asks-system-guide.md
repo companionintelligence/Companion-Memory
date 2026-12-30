@@ -434,11 +434,11 @@ Whatever the outcome, the asker sees `answered` or `delivered` and nothing else
 ### 3.3 A federated ask, step by step
 
 Two boxes, one Portal-shaped OIDC issuer (the harness shape; a link made by
-`did:key` or `did:keri:D<x>` needs no token at all, see
-[`peer-federation.md`](peer-federation.md#keyids-that-name-themselves-didkey-and-didkeridx)).
+invite, for a key set's `ck1:` id, needs no token at all, see
+[`peer-federation.md`](peer-federation.md#linking-by-invite)).
 Two routes are reachable from another Companion for an ask: `POST /agent/v1/ask` and
 `GET /agent/v1/ask/:correlation`. From v2026.11.26 four more peer routes carry the invite
-and key-notice exchange (`/identity/<did:key>`, `/invites/accept`, `/key-rotation`,
+and key-notice exchange (`/identity/<ck1:id>`, `/invites/accept`, `/key-rotation`,
 `/unlink`; see [Linking by invite](peer-federation.md#linking-by-invite)). When the optional `trust.tasks` feature is on
 (off by default), `POST /agent/v1/trust-tasks` is a third, a second way to
 establish who is asking that ends in the same four gates
@@ -452,7 +452,7 @@ and that step can read the peer's links first. See "Inbound flooding is bounded"
 
 | Step | What happens | Tables |
 |---|---|---|
-| 1 | For a Portal-token ask, `PeerAskController` verifies the token with `verifyClaims()` against **this box's own `peers.audience`** — never the broad first-party list, and deliberately **not** `JwtOrApiKeyAuthGuard`, whose Portal path JIT-provisions a local user. Verify, never provision. A signed `did:key` / `did:keri:D<x>` ask carries no token and is identified by its signature; from v2026.11.26 that is what the app sends, signed with the sender's own key. | — |
+| 1 | For a Portal-token ask, `PeerAskController` verifies the token with `verifyClaims()` against **this box's own `peers.audience`** — never the broad first-party list, and deliberately **not** `JwtOrApiKeyAuthGuard`, whose Portal path JIT-provisions a local user. Verify, never provision. A signed key-set (`ck1:`) ask carries no token and is identified by its two signatures; that is what the app sends, signed with the sender's own key set (a `did:key` / `did:keri:D<x>` keyid is refused since key sets). | — |
 | 2 | Rate limit on `(iss,sub)` (see the note above for its order relative to step 3). | — |
 | 3 | `findActiveByPeerIdentity(iss, sub)` — `status='active' AND revoked_at IS NULL`. No link → refused without detail. | — |
 | 4 | Known `askId` for **this peer link**? Then **replay** the recorded outcome; decide nothing, execute nothing. A `request_digest` binds one key to one question, so a key reused for a different question is refused as malformed. | `ci.peer_ask_correlations` (read) |

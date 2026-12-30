@@ -39,8 +39,9 @@ backend/apps/*/LICENSE.md
 /playwright/.cache/
 /playwright/.auth/
 
-# Vitest coverage
+# Vitest coverage and saved reports
 coverage/
+.vitest/
 
 .beads/
 

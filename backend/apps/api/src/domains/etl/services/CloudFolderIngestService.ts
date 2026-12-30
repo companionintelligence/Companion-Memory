@@ -1,8 +1,5 @@
-import { createWriteStream } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 
 import { Injectable } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
@@ -21,6 +18,14 @@ import {
 
 import type { CloudFolderExport } from '../entities/CloudFolderExportEntity';
 
+import {
+  CloudDownloadBudget,
+  CloudDownloadDeferred,
+  type CloudReservation,
+  downloadSize,
+  downloadWorkers,
+  streamDownload,
+} from './CloudDownloadBudget';
 import { DROPBOX_PROVIDER, GOOGLE_DRIVE_PROVIDER } from './CloudFileIngestService';
 import { CloudFolderExportLedgerService } from './CloudFolderExportLedgerService';
 import { dropboxWebLink } from './Dropbox/dropboxWebLink';
@@ -235,6 +240,7 @@ export class CloudFolderIngestService {
     private readonly fileService: FileService,
     private readonly ledger: CloudFolderExportLedgerService,
     private readonly logger: LoggerService,
+    private readonly budget: CloudDownloadBudget,
   ) {
     this.logger.setContext(CloudFolderIngestService.name);
   }
@@ -773,6 +779,8 @@ export class CloudFolderIngestService {
     const claimedAt = new Date();
     const dropId = uuidv7();
     const dropDir = path.join(uploadsRoot(), dropId);
+    let reservation: CloudReservation | undefined;
+    let registered = false;
 
     try {
       await this.keepAuthorised(source.session);
@@ -829,29 +837,30 @@ export class CloudFolderIngestService {
         byteSize: files.reduce((sum, file) => sum + file.size, 0),
       });
 
+      const lease = await this.budget.reserve(
+        dropId,
+        userId,
+        folder.connectionId,
+        files.reduce((sum, file) => sum + downloadSize(file.size), 0),
+      );
+      reservation = lease;
       await mkdir(exportDir, { recursive: true });
 
       let byteSize = 0;
       let done = 0;
-      const queue = [...files];
+      await downloadWorkers(files, DOWNLOAD_CONCURRENCY, async (file) => {
+        // Not `byteSize += await …`: that reads the total BEFORE the await,
+        // and with several workers each would overwrite the others' sums.
+        const written = await this.downloadFile(source, exportDir, file, lease);
 
-      const worker = async (): Promise<void> => {
-        for (let file = queue.shift(); file; file = queue.shift()) {
-          // Not `byteSize += await …`: that reads the total BEFORE the await,
-          // and with several workers each would overwrite the others' sums.
-          const written = await this.downloadFile(source, exportDir, file);
+        byteSize += written;
+        done += 1;
 
-          byteSize += written;
-          done += 1;
-
-          if (done % HEARTBEAT_EVERY_FILES === 0) {
-            await this.ledger.heartbeat(folder.id);
-            await this.keepAuthorised(source.session);
-          }
+        if (done % HEARTBEAT_EVERY_FILES === 0) {
+          await this.ledger.heartbeat(folder.id);
+          await this.keepAuthorised(source.session);
         }
-      };
-
-      await Promise.all(Array.from({ length: DOWNLOAD_CONCURRENCY }, worker));
+      });
 
       await this.stagedSources.registerUpload(
         { userId },
@@ -865,6 +874,7 @@ export class CloudFolderIngestService {
         },
       );
 
+      registered = true;
       const { run } = await this.importRuns.startRun(
         { userId },
         {
@@ -904,13 +914,18 @@ export class CloudFolderIngestService {
     } catch (error) {
       const reason = errorMessage(error);
 
-      await rm(dropDir, { recursive: true, force: true }).catch(() => undefined);
+      if (!registered) {
+        await rm(dropDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+
       await this.ledger.markFailed(folder.id, reason).catch(() => undefined);
 
       this.logger.warn(`${source.label} export folder download failed; it will be retried`, {
         rootPath: folder.rootPath,
         error: reason,
       });
+    } finally {
+      await reservation?.release();
     }
   }
 
@@ -922,12 +937,17 @@ export class CloudFolderIngestService {
     source: CloudFolderSource,
     exportDir: string,
     file: FolderFile,
+    lease: CloudReservation,
   ): Promise<number> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.downloadFileOnce(source, exportDir, file);
+        return await this.downloadFileOnce(source, exportDir, file, lease);
       } catch (error) {
-        if (attempt >= FILE_DOWNLOAD_ATTEMPTS || error instanceof PermanentDownloadError) {
+        if (
+          attempt >= FILE_DOWNLOAD_ATTEMPTS ||
+          error instanceof PermanentDownloadError ||
+          error instanceof CloudDownloadDeferred
+        ) {
           throw error;
         }
 
@@ -941,6 +961,7 @@ export class CloudFolderIngestService {
     source: CloudFolderSource,
     exportDir: string,
     file: FolderFile,
+    lease: CloudReservation,
   ): Promise<number> {
     const target = path.resolve(exportDir, ...file.relativePath.split('/'));
 
@@ -952,37 +973,13 @@ export class CloudFolderIngestService {
 
     const response = await source.download(file.id);
 
-    if (!response.ok || response.body == null) {
-      const message = `${source.label} download of ${file.relativePath} failed: ${response.status} ${response.statusText}`;
-
-      // Asking again does not change a refusal (an expired token, a file that
-      // has gone); it can change a rate limit or a server error.
-      throw response.status >= 400 && response.status < 500 && response.status !== 429
-        ? new PermanentDownloadError(message)
-        : new Error(message);
+    if (response.status >= 400 && response.status < 500) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new PermanentDownloadError(source.label + ' download failed: ' + response.status);
     }
 
-    await mkdir(path.dirname(target), { recursive: true });
+    const result = await streamDownload(response, target, source.label, file.size, lease);
 
-    let written = 0;
-
-    await pipeline(
-      Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
-      new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          written += chunk.length;
-          callback(null, chunk);
-        },
-      }),
-      createWriteStream(target),
-    );
-
-    if (written !== file.size) {
-      throw new Error(
-        `${source.label} download of ${file.relativePath} ended at ${written} of ${file.size} bytes`,
-      );
-    }
-
-    return written;
+    return result.byteSize;
   }
 }

@@ -23,7 +23,13 @@ import logging
 import torch
 
 from ci.hbpe.model.calibration import _build_full_batch
-from ci.hbpe.model.checkpoints import HMT_CALIBRATED, HMT_CKPT, user_ckpt_dir
+from ci.hbpe.model.checkpoints import (
+    HMT_CALIBRATED,
+    HMT_CKPT,
+    bundle_vocab,
+    l1_vocab_fingerprint,
+    user_ckpt_dir,
+)
 from ci.hbpe.model.dataset import TokenStreamDataset
 from ci.hbpe.model.transformer import HMTModel
 from ci.hbpe.model.vocab import (
@@ -63,7 +69,7 @@ def evaluate(
         )
 
     l0_vocab = build_l0_vocab()
-    l1_vocab = build_l1_vocab(user_id)
+    l1_vocab = bundle_vocab(user_ckpt_dir(user_id)) or build_l1_vocab(user_id)
     model, temperature = _load_calibrated(user_id, l0_vocab, l1_vocab, device)
 
     log.info(
@@ -176,6 +182,10 @@ def _load_calibrated(
     path = cal_path if cal_path.exists() else src_path
 
     ckpt = torch.load(path, map_location=device, weights_only=True)
+    if ckpt.get("l1_vocab_fingerprint") and ckpt[
+        "l1_vocab_fingerprint"
+    ] != l1_vocab_fingerprint(l1_vocab):
+        raise ValueError("Checkpoint vocabulary does not match model inputs")
     T = float(ckpt.get("temperature", 1.0))
     model = HMTModel(l0_vocab_size=len(l0_vocab), l1_vocab_size=len(l1_vocab)).to(
         device

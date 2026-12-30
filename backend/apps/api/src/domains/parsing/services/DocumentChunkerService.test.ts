@@ -22,6 +22,22 @@ describe('DocumentChunkerService', () => {
     };
   }
 
+  it('separates NUL-delimited terms and makes nested source metadata safe for JSONB', () => {
+    const doc = createDocument('Å\u0000猫 🐈');
+    doc.sections[0].metadata = { 'p\u0000n': [4, null, { row: 'A\u0000B' }] };
+    doc.sections[0].title = 'top\u0000row';
+    doc.parser.version = '1\u00002';
+    const [chunk] = service.chunkDocument('file', 'owner', doc);
+    expect(chunk).toMatchObject({
+      content: 'Å 猫 🐈',
+      sourceLocator: { 'p n': [4, null, { row: 'A B' }] },
+      sectionTitle: 'top row',
+      parserVersion: '1 2',
+    });
+    expect(doc.sections[0].text).toBe('Å\u0000猫 🐈');
+    expect(service.chunkDocument('file', 'owner', createDocument('\u0000'))).toEqual([]);
+  });
+
   it('does not split words when hard-splitting long paragraphs', () => {
     const repeatedWord = 'electromagnetism';
     const text = Array.from({ length: 800 }, () => repeatedWord).join(' ');

@@ -379,22 +379,49 @@ def test_an_incomplete_read_stays_queued_and_is_never_written_partially(qdb):
 # ── Cap, order, convergence ───────────────────────────────────────────────────
 
 
-def test_the_drain_rewrites_newest_first_and_defers_past_its_cap(qdb):
-    """
-    Newest first, like the purge tier: recurrence reads the last 180 days of
-    hbpe.token_stream, so the stale days nearest the live window are the ones
-    a forecast reads. The rest wait, still queued.
-    """
+def test_a_backlog_reserves_space_for_the_longest_waiting_corrections(qdb):
+    recent = _days_back(FROZEN, 5)
+    older = _days_back(FROZEN - dt.timedelta(days=30), 2)
+    qdb.token_days[USER] = set(recent + older)
+    rq.enqueue(USER, older)
+    serializer = _Serializer(qdb)
+    # Each pass has enough new work to fill the entire budget by itself.
+    for i in range(2):
+        rq.enqueue(USER, recent)
+        stats = _drain(qdb, serializer, cap=2)
+        assert serializer.calls[-2:] == [(recent[0], True), (older[1 - i], True)]
+        assert stats["deferred"] == 5 - i
+        assert stats["consumed"] == 2
+    assert qdb.queued() == sorted(recent[1:])
+
+
+def test_wait_time_takes_priority_over_event_age_and_ties_are_stable(qdb):
+    frozen = _days_back(FROZEN, 100)
+    qdb.token_days[USER] = set(frozen)
+    rq.enqueue(USER, frozen)
+    # A single INSERT in PostgreSQL can give every row the same timestamp.
+    stamp = qdb.stamp(frozen[-1])
+    for row in qdb.rows.values():
+        row["queued_at"] = stamp
+    rq.enqueue(USER, [frozen[-1]])
+    serializer = _Serializer(qdb)
+    stats = _drain(qdb, serializer)
+    assert [d for d, _ in serializer.calls] == frozen[:82] + frozen[-2:-11:-1]
+    assert stats["consumed"] == 91
+    assert stats["deferred"] == 9
+    assert frozen[-1] in qdb.queued()
+
+
+@pytest.mark.parametrize("cap", [-1, 0, 1])
+def test_minimal_budgets_do_not_expand(qdb, cap):
     frozen = _days_back(FROZEN, 5)
     qdb.token_days[USER] = set(frozen)
     rq.enqueue(USER, frozen)
     serializer = _Serializer(qdb)
-
-    stats = _drain(qdb, serializer, cap=2)
-
-    assert [day for day, _ in serializer.calls] == frozen[:2]
-    assert qdb.queued() == sorted(frozen[2:])
-    assert stats["deferred"] == 3
+    stats = _drain(qdb, serializer, cap=cap)
+    assert [day for day, _ in serializer.calls] == frozen[: max(0, cap)]
+    assert stats["consumed"] == max(0, cap)
+    assert stats["deferred"] == len(qdb.queued())
 
 
 def test_a_backlog_converges_one_cap_a_night_and_each_day_is_rewritten_once(qdb):
@@ -446,7 +473,9 @@ def test_a_day_queued_again_during_its_rewrite_survives_for_the_next_night(qdb):
     def notified_mid_rewrite(day):
         rq.enqueue(USER, [day])
 
-    _drain(qdb, _Serializer(qdb, on_call=notified_mid_rewrite))
+    stats = _drain(qdb, _Serializer(qdb, on_call=notified_mid_rewrite))
+    assert stats["serialized"] == 1
+    assert stats["consumed"] == 0
 
     assert qdb.queued() == [FROZEN]
     assert qdb.stamp(FROZEN) > read_at
@@ -546,6 +575,7 @@ def test_the_queue_is_read_before_the_day_list_and_drained_before_the_rollups(
         "serialized": 1,
         "rows": 7,
         "settled": 0,
+        "consumed": 1,
         "deferred": 0,
         "failed": 0,
     }
@@ -605,6 +635,7 @@ def test_serialize_runs_unchanged_while_the_table_is_missing(monkeypatch):
     assert [day for day, _ in serializer.calls] == sorted(content)
     assert result["rows"] == 3 * 7
     assert result["reserialize_queue"] == {"status": "unavailable"}
+    assert result["rollup"]["reason"] == "eligibility_unavailable"
 
 
 def test_a_failing_drain_never_fails_the_serialize_step(monkeypatch, qdb):
@@ -640,3 +671,42 @@ def test_an_emptied_corpus_still_consumes_its_queue(monkeypatch, qdb):
     assert result["reason"] == "no_events"
     assert serializer.calls == []
     assert qdb.queued() == []
+
+
+@pytest.mark.parametrize("yielded", [0, 7])
+def test_incomplete_budget_read_cannot_unblock_preexisting_stale_tokens(
+    monkeypatch, qdb, yielded
+):
+    qdb.token_days[USER] = {TODAY}
+    rq.enqueue(USER, [TODAY])
+    serializer = _Serializer(qdb, incomplete=[TODAY], yields={TODAY: yielded})
+    result = _serialize(monkeypatch, qdb, serializer, content=[TODAY])
+    assert serializer.partial == []
+    assert result["rows"] == 0
+    assert result["reserialize_queue"]["failed"] == 1
+    assert qdb.queued() == [TODAY]
+    assert qdb.token_days[USER] == {TODAY}
+    # A later complete read sees the deleted event disappear.
+    clean = _Serializer(qdb, yields={TODAY: 0})
+    result = _serialize(monkeypatch, qdb, clean, content=[], purge=[TODAY])
+    assert result["reserialize_queue"]["settled"] == 1
+    assert qdb.queued() == []
+    assert qdb.token_days[USER] == set()
+
+
+def test_incomplete_pass_does_not_starve_older_queued_days(monkeypatch, qdb):
+    # A full 91-day pass is inconclusive. The additional 91-day allowance
+    # must still reach the other 40 held days in this 5,411-day queue.
+    queued = _days_back(TODAY, 5411)
+    content = queued[:91]
+    qdb.token_days[USER] = set(queued[:131])
+    rq.enqueue(USER, queued)
+    serializer = _Serializer(qdb, incomplete=content)
+    result = _serialize(monkeypatch, qdb, serializer, content=content)
+    drain = result["reserialize_queue"]
+    assert drain["serialized"] == 40
+    assert drain["failed"] == 91
+    assert drain["settled"] == 5280
+    assert drain["deferred"] == 0
+    assert qdb.queued() == sorted(content)
+    assert sorted(serializer.calls) == sorted((day, True) for day in queued[:131])

@@ -5,6 +5,7 @@ import type { NextFunction, Request, Response } from 'express';
 
 import { BODY_LIMIT_KEY } from '../decorators';
 import { FeatureService } from '../feature/services/FeatureService';
+import { SYNC_PATH } from '../http/lanternQuay';
 
 /** An express request carrying the unparsed body, for signature verification. */
 export interface RawBodyRequest extends Request {
@@ -194,6 +195,28 @@ export class BodyParserMiddleware implements NestMiddleware {
     // The /graphql endpoint is a single Apollo-mounted POST route (no Nest route
     // metadata), so it needs an explicit limit here rather than via @BodyLimit.
     const routePath = (req.originalUrl || req.url || req.path).split('?')[0];
+    // The six notebooks can exceed the standard 100 KB limit. The gateway
+    // caps this route at 1 MiB. Never forward parser errors carrying a copy
+    // of private conversations to the exception logger. Apply this smaller
+    // bound to room meshes instead of the usual 10 MiB bulk-ingest limit.
+    if (
+      routePath === SYNC_PATH ||
+      /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+dialogue\/+room-save\/*$/i.test(routePath)
+    ) {
+      json({ limit: '1mb', inflate: false })(req, res, (error?: { status?: number }) => {
+        if (error) {
+          res.setHeader('Cache-Control', 'private, no-store');
+          res.status(error.status === 413 ? 413 : 400).end();
+
+          return;
+        }
+
+        next();
+      });
+
+      return;
+    }
+
     const isGraphql = isGraphqlRequest(req);
     const isBulkIngest = routePath === BULK_INGEST_PREFIX || routePath.startsWith(`${BULK_INGEST_PREFIX}/`);
     const isPortabilityImport = routePath === PORTABILITY_IMPORT_PATH;

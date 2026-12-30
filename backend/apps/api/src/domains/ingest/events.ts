@@ -5,6 +5,8 @@ export const IngestCoalesceEvent = 'ingest.coalesce';
 
 export type IngestCoalescePayload = {
   userId: string;
+  /** A durable trailing sweep for positions deferred by ordinary coalesces. */
+  positionCatchUp?: true;
 };
 
 defineEvent<IngestCoalescePayload>(IngestCoalesceEvent);

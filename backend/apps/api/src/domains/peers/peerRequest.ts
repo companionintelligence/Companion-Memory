@@ -1,6 +1,6 @@
 import { type RawBodyRequest } from '@ci/common/middleware/BodyParserMiddleware';
 
-import { SignatureFormatError, parseSignatureHeaders } from './httpSignature';
+import { SignatureFormatError, parseKeySetSignature } from './httpSignature';
 
 /*
  * What every `/agent/v1` controller needs to read a peer request the same way:
@@ -101,7 +101,7 @@ export function claimedKeyId(request: RawBodyRequest): string | null {
   }
 
   try {
-    return parseSignatureHeaders(header(request, 'signature-input'), header(request, 'signature')).params
+    return parseKeySetSignature(header(request, 'signature-input'), header(request, 'signature')).params
       .keyid;
   } catch (error) {
     if (error instanceof SignatureFormatError) {

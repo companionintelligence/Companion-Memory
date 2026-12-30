@@ -1,6 +1,6 @@
 import type { MockedResponse } from '@apollo/client/testing';
 import { DeviceLocationError } from '@ci/common';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { gql } from '@/graphql';
@@ -98,6 +98,31 @@ describe('CurrentLocationField', () => {
       latitude: '37.7823456',
       longitude: '-122.4076123',
     });
+  });
+
+  it('labels typed coordinates without a device accuracy claim', () => {
+    renderField({ ...emptyPlaceDraft(), latitude: '1', longitude: '2' });
+    expect(screen.getByText('Typed coordinates')).toBeInTheDocument();
+    expect(screen.queryByText(/accuracy|Device location/)).not.toBeInTheDocument();
+  });
+
+  it('ignores a delayed device answer after edits, even if the fields return to the same text', async () => {
+    let answer!: (result: typeof FIX) => void;
+    location.getCurrentDeviceLocation.mockReturnValue(
+      new Promise<typeof FIX>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const draft = emptyPlaceDraft();
+    const onChange = vi.fn();
+    const render = (value: PlaceDraft) => <CurrentLocationField value={value} onChange={onChange} />;
+    const { rerender } = renderWithProviders(render(draft), { mocks: [reverseMock('First')] });
+    fireEvent.click(screen.getByRole('button', { name: /use my location/i }));
+    rerender(render({ ...draft, address: 'Typed' }));
+    rerender(render(draft));
+    await act(async () => answer(FIX));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /use my location/i })).toBeEnabled();
   });
 
   it('shows iOS Settings when location is denied', async () => {

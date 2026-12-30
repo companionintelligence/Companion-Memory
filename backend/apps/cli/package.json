@@ -23,16 +23,16 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },
-  "packageManager": "yarn@4.9.1",
+  "packageManager": "yarn@4.19.0",
   "dependencies": {
     "commander": "^15.1.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "rimraf": "^6.1.4",
+    "@types/node": "^26.6.12",
+    "rimraf": "^6.1.6",
     "tsup": "^9.0.0",
-    "tsx": "^4.7.0",
-    "typescript": "^5.8.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   }
 }

@@ -8,24 +8,26 @@ import type { RequestContext } from '@ci/common/context';
 import type { HbpeNotifyService } from '@ci/common/hbpe';
 import type { LoggerService } from '@ci/common/logging';
 import type { EventService } from '@ci/domains/events';
+import {
+  BaseEntity,
+  CommunicationBaseEntity,
+  CommunicationEntity,
+  CommunicationService,
+  ContentBaseEntity,
+  ContentEntity,
+  ContentService,
+  EventBaseEntity,
+  EventEntity,
+  GraphDeltaWriter,
+  ReceiptEntity,
+  ReceiptLineItemEntity,
+  ReceiptService,
+} from '@ci/domains/memory';
 import { UserEntity } from '@ci/domains/user';
 
 import { createSyntheticTestUser } from '../../../__tests__/support/applianceUser';
 import { databaseAvailability, dataSourceConnection } from '../../../__tests__/support/databaseConnection';
 import { acquireSchemaWriteLock, type SchemaLock } from '../../../__tests__/support/schemaLock';
-import { BaseEntity } from '../../../memory/entities/BaseEntity';
-import { CommunicationBaseEntity } from '../../../memory/entities/CommunicationBaseEntity';
-import { CommunicationEntity } from '../../../memory/entities/CommunicationEntity';
-import { ContentBaseEntity } from '../../../memory/entities/ContentBaseEntity';
-import { ContentEntity } from '../../../memory/entities/ContentEntity';
-import { EventBaseEntity } from '../../../memory/entities/EventBaseEntity';
-import { EventEntity } from '../../../memory/entities/EventEntity';
-import { ReceiptEntity } from '../../../memory/entities/ReceiptEntity';
-import { ReceiptLineItemEntity } from '../../../memory/entities/ReceiptLineItemEntity';
-import { CommunicationService } from '../../../memory/services/CommunicationService';
-import { ContentService } from '../../../memory/services/ContentService';
-import { GraphDeltaWriter } from '../../../memory/services/GraphDeltaWriter';
-import { ReceiptService } from '../../../memory/services/ReceiptService';
 import { BulkIngestController } from '../BulkIngestController';
 
 /**
@@ -195,6 +197,7 @@ describeWithDb(
         'DELETE FROM ci.communications WHERE user_id = $1',
       ]) {
         await dataSource.query(sql, [ownerId]);
+        await dataSource.query(sql, [otherId]);
       }
 
       await dataSource.query('DELETE FROM ci.entities WHERE owner_user_id = $1 AND entity_id <> $2', [
@@ -242,6 +245,41 @@ describeWithDb(
         message(3, { to_entity_ids: [myPerson, theirPerson] }),
         message(4, { from_entity_id: myPerson }),
       ];
+
+      it('recovers a capture after a lost acknowledgement exactly once per account', async () => {
+        const records = [message(2)];
+        const otherContext = { userId: otherId } as RequestContext;
+        // The caller loses the first reply after the server commits the capture.
+        await expect(controller.ingestCommunications(context, json, { records })).resolves.toEqual({
+          ingested: 1,
+          duplicate: 0,
+          rejected: [],
+        });
+        await expect(controller.ingestCommunications(context, json, { records })).resolves.toEqual({
+          ingested: 0,
+          duplicate: 1,
+          rejected: [],
+        });
+        await expect(controller.ingestCommunications(otherContext, json, { records })).resolves.toEqual({
+          ingested: 1,
+          duplicate: 0,
+          rejected: [],
+        });
+        await expect(controller.ingestCommunications(otherContext, json, { records })).resolves.toEqual({
+          ingested: 0,
+          duplicate: 1,
+          rejected: [],
+        });
+
+        for (const userId of [ownerId, otherId]) {
+          expect(
+            await dataSource.query('SELECT subject FROM ci.communications WHERE user_id = $1', [userId]),
+          ).toEqual([{ subject: 'message 2' }]);
+          expect(
+            await dataSource.query('SELECT source_id FROM ci.capture_events WHERE user_id = $1', [userId]),
+          ).toEqual([{ source_id: 'message-2' }]);
+        }
+      });
 
       it("writes the messages whose links are the account's own and refuses the others one by one", async () => {
         const res = await controller.ingestCommunications(context, json, { records: batch() });

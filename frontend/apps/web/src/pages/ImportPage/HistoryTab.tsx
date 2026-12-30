@@ -9,6 +9,7 @@ const RUNS_PAGE = 100;
 
 import { Alert, Button, Card, cn } from '@ci/shadcn';
 import { AlertTriangle } from '@ci/shadcn/icons';
+import { useSearchParams } from 'react-router-dom';
 
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 
@@ -30,19 +31,47 @@ export function HistoryTab() {
   const fmt = useDateTimeFormat();
   const [sources, setSources] = useState<readonly ImportSource[]>([]);
   const [runs, setRuns] = useState<readonly ImportRun[]>([]);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const selected = params.get('run');
+  // Never interpolate an arbitrary URL segment into a run request or a retry.
+  const selectedId =
+    selected && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(selected)
+      ? selected.toLowerCase()
+      : null;
+  // Only a fresh visit without an explicit selection should auto-open a live
+  // run. A delayed list response must not reopen one the user just closed.
+  const [followLive, setFollowLive] = useState(selectedId == null);
+  const activeRunId =
+    selectedId ?? (followLive ? runs.find((entry) => entry.finishedAt == null)?.id : null) ?? null;
+  const [listState, setListState] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  const [attempt, setAttempt] = useState(0);
   const [showAllRuns, setShowAllRuns] = useState(false);
   const [exhausted, setExhausted] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const { run, refresh } = useRunProgress(activeRunId);
+  const { run, refresh, error: detailError } = useRunProgress(activeRunId);
+
+  function setActiveRunId(id: string | null) {
+    const search = new URLSearchParams(params);
+    if (id) {
+      search.set('run', id);
+    } else {
+      search.delete('run');
+    }
+
+    setFollowLive(false);
+    setError(null);
+    setParams(search);
+  }
 
   useEffect(() => {
     if (!api.ready) {
       return;
     }
 
+    let current = true;
+    setListState('loading');
     void api
       .listSources()
       .then(setSources)
@@ -50,19 +79,24 @@ export function HistoryTab() {
     void api
       .listRuns(RUNS_PAGE)
       .then((loaded) => {
+        if (!current) {
+          return;
+        }
+
+        setListState('loaded');
         setRuns(loaded);
         setExhausted(loaded.length < RUNS_PAGE);
-
-        // Reattach to whatever is still going, so a reload mid-import does not
-        // look like nothing is happening.
-        const live = loaded.find((entry) => entry.finishedAt == null);
-
-        if (live) {
-          setActiveRunId((current) => current ?? live.id);
-        }
       })
-      .catch(() => setRuns([]));
-  }, [api]);
+      .catch(() => {
+        if (current) {
+          setListState('failed');
+        }
+      });
+
+    return () => {
+      current = false;
+    };
+  }, [api, attempt]);
 
   const handleCancel = useCallback(async () => {
     if (activeRunId == null) {
@@ -122,6 +156,24 @@ export function HistoryTab() {
         </Alert>
       ) : null}
 
+      {activeRunId && !run ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          {detailError ? (
+            <>
+              <span role="alert">Could not open this import.</span>
+              <Button variant="outline" size="sm" onClick={() => void refresh()}>
+                Try again
+              </Button>
+            </>
+          ) : (
+            <span role="status">Loading import…</span>
+          )}
+          <Button variant="ghost" size="sm" onClick={() => setActiveRunId(null)}>
+            Close
+          </Button>
+        </div>
+      ) : null}
+
       {run ? (
         <RunPipeline
           run={run}
@@ -134,14 +186,27 @@ export function HistoryTab() {
         />
       ) : null}
 
-      {runs.length > 0 ? (
+      {listState === 'loading' ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading history…
+        </p>
+      ) : listState === 'failed' ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span role="alert">Could not load import history.</span>
+          <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>
+            Try again
+          </Button>
+        </div>
+      ) : runs.length > 0 ? (
         <section className="space-y-2">
           <h2 className="text-lg font-medium">Earlier imports</h2>
           {/* A grid rather than full-width rows: one import's label and date
               need a column, not a screen. The server returns newest first and
               the grid flows by row, so the most recent sits top-left and the
-              oldest bottom-right without any sorting here. */}
-          <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              oldest bottom-right without any sorting here. The one column of
+              a phone is named, because without it a long file name made every
+              card wider than the screen and pushed View off it. */}
+          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {runs
               .filter((entry) => entry.id !== activeRunId)
               .slice(0, showAllRuns ? undefined : 10)
@@ -152,31 +217,47 @@ export function HistoryTab() {
                       <p className="truncate font-medium">{entry.label ?? 'Import'}</p>
                       <p className="truncate text-sm text-muted-foreground">
                         {fmt.dateTime(entry.createdAt)}
-                        {/* What the run actually yielded. This is the one place
-                            the number is true of the thing it is next to: a run
-                            has one record count, where a per-SOURCE figure could
-                            only be the archive's total misattributed to each
-                            service inside it. */}
-                        {entry.records != null && entry.records > 0 && (
-                          <> · {entry.records.toLocaleString()} records</>
-                        )}
                       </p>
+                      {entry.records != null && (entry.records > 0 || entry.skippedRecords != null) && (
+                        <p className="text-sm tabular-nums">
+                          {entry.records.toLocaleString()} {entry.records === 1 ? 'record' : 'records'} pushed
+                          {entry.skippedRecords
+                            ? ` · ${entry.skippedRecords.toLocaleString()} skipped`
+                            : null}
+                        </p>
+                      )}
+                      {entry.fileIssues ? (
+                        <p className="text-sm font-medium text-destructive">
+                          {entry.fileIssues.toLocaleString()}{' '}
+                          {entry.fileIssues === 1 ? 'file issue' : 'file issues'}
+                        </p>
+                      ) : null}
+                      {/* What to do about it is said where the run opens. */}
+                      {entry.photosWithoutDetails ? (
+                        <p className="text-sm text-muted-foreground">
+                          {entry.photosWithoutDetails.toLocaleString()}{' '}
+                          {entry.photosWithoutDetails === 1 ? 'photo or video' : 'photos and videos'} without
+                          details
+                        </p>
+                      ) : null}
                       {/* Whether it worked. The card carried a label, a date
                           and its services, so a run that FAILED looked exactly
                           like one that imported — on a surface whose whole job
                           is telling you what happened to your archives. The
                           status was on every entry the API returns and simply
                           was not rendered. Only non-success is coloured: a list
-                          where every row shouts is a list you stop reading. */}
+                          where every row shouts is a list you stop reading.
+                          It wraps rather than being cut short: the end of "Read,
+                          not in your memory yet" is the part that matters. */}
                       <p
                         className={cn(
-                          'truncate text-sm',
+                          'text-balance text-sm',
                           entry.status === 'failed' || entry.status === 'cancelled'
                             ? 'text-destructive'
                             : 'text-muted-foreground',
                         )}
                       >
-                        {runStatusLabel(entry.status)}
+                        {runStatusLabel(entry)}
                       </p>
                       <ServiceBadges services={serviceLabels(entry.dataSources, sources)} />
                     </div>
@@ -224,11 +305,11 @@ export function HistoryTab() {
             )}
           </div>
         </section>
-      ) : (
+      ) : !activeRunId ? (
         <p className="text-sm text-muted-foreground">
-          Nothing imported yet — Pick, Export and Sync above walk you through it.
+          Nothing imported yet. Choose Wizard to start your first import.
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

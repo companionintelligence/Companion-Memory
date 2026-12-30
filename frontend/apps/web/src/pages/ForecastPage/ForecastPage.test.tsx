@@ -73,7 +73,7 @@ describe('ForecastPage — off vs unreachable', () => {
         generatedAt: '2026-10-20T08:00:00Z',
         systemStatus: 'READY',
         stillLearning: false,
-        modelVersion: 'hmt',
+        modelVersion: 'hmt_int8.onnx@1234',
         pipelineEtaSeconds: null,
         pipelineDetail: null,
         buckets: [
@@ -110,9 +110,20 @@ describe('ForecastPage — off vs unreachable', () => {
           date: '2026-10-19',
           buckets: [
             {
+              modelFamily: 'hmt',
+              issuedL0: 'WORK',
+              decisionPolicy: 'argmax-v1',
               bucketIndex: 18,
               predictedL0: [{ label: 'WORK', probability: 0.8 }],
               actualL0: 'LEISURE',
+            },
+            {
+              modelFamily: 'logit',
+              bucketIndex: 20,
+              issuedL0: 'WORK',
+              decisionPolicy: 'argmax-v1',
+              predictedL0: [{ label: 'WORK', probability: 0.8 }],
+              actualL0: 'SLEEP',
             },
           ],
         },
@@ -121,10 +132,49 @@ describe('ForecastPage — off vs unreachable', () => {
 
     renderWithProviders(<ForecastPage />);
 
-    expect(screen.getByText('Forecast trust')).toBeInTheDocument();
-    expect(screen.getByText('Top-1 match: 82%')).toBeInTheDocument();
-    expect(screen.getByText('Where it was wrong')).toBeInTheDocument();
+    expect(screen.getByText('Forecast agreement')).toBeInTheDocument();
+    expect(screen.getByText('Highest probability match · 82%')).toBeInTheDocument();
+    expect(screen.getByText('Where forecasts and labels differ')).toBeInTheDocument();
+    expect(screen.getAllByTestId('heatmap-cell-divergent')).toHaveLength(1);
   });
+
+  it('withholds unknown scoring methods and drift even for a matching model', () => {
+    h.forecast.data = {
+      generatedAt: '2026-10-20T08:00:00Z',
+      systemStatus: 'READY',
+      modelVersion: 'logit',
+      buckets: [],
+    };
+    h.extras.calibration = {
+      latest: { modelVersion: 'logit', scoringMethod: 'v2', driftFlag: true, l0Top1Acc: 0.95 },
+    };
+    renderWithProviders(<ForecastPage />);
+    expect(screen.getByText(/cannot interpret the latest Logit score/)).toBeInTheDocument();
+    expect(screen.queryByText(/Highest probability match/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('off-script')).not.toBeInTheDocument();
+  });
+
+  it.each([null, 'b0', 'b1', 'b2', 'hmt'])(
+    'withholds other scores and drift while logit has no score (received %s)',
+    (modelVersion) => {
+      h.forecast.data = {
+        generatedAt: '2026-10-20T08:00:00Z',
+        systemStatus: 'READY',
+        modelVersion: 'logit',
+        buckets: [],
+      };
+      h.extras.calibration = {
+        basis: 'self-consistency-vs-qwen-labels',
+        latest: modelVersion ? { l0Top1Acc: 0.82, ece: 0.041, driftFlag: true, modelVersion } : null,
+      };
+
+      renderWithProviders(<ForecastPage />);
+
+      expect(screen.getByText(/No score is available for Logit yet/)).toBeInTheDocument();
+      expect(screen.queryByText(/Highest probability match/)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('off-script')).not.toBeInTheDocument();
+    },
+  );
 
   // Until the account has history the service serves its starter prior, one
   // class for every slot. The heatmap drew it as tomorrow's row on a new account.
@@ -159,6 +209,6 @@ describe('ForecastPage — off vs unreachable', () => {
     renderWithProviders(<ForecastPage />);
 
     expect(screen.getByText('Tomorrow’s Forecast')).toBeInTheDocument();
-    expect(screen.queryByText('Where it was wrong')).not.toBeInTheDocument();
+    expect(screen.queryByText('Where forecasts and labels differ')).not.toBeInTheDocument();
   });
 });

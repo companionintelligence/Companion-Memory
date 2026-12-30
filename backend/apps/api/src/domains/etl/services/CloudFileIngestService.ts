@@ -1,9 +1,5 @@
-import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 
 import { Injectable } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
@@ -19,7 +15,18 @@ import {
   uploadsRoot,
 } from '@ci/domains/import';
 
+import {
+  CloudDownloadBudget,
+  CloudDownloadDeferred,
+  CloudFileRefused,
+  type CloudReservation,
+  deferOnProviderError,
+  downloadSize,
+  downloadWorkers,
+  streamDownload,
+} from './CloudDownloadBudget';
 import { CloudFileIngestLedgerService } from './CloudFileIngestLedgerService';
+import { CloudFileRequest } from './CloudFileRequest';
 
 /** Ledger `provider` values; see CloudFileIngestEntity's docstring. */
 export const GOOGLE_DRIVE_PROVIDER = 'google_drive';
@@ -44,6 +51,7 @@ export interface DriveDocumentToIngest {
   id: string;
   name: string;
   mimeType: string;
+  size?: number | null;
   /**
    * Drive's `modifiedTime`, already requested by SyncDrive.ts's `fields`
    * list. Used as the ledger's revision signal; a file with no
@@ -61,6 +69,7 @@ export interface DropboxDocumentToIngest {
   id: string;
   name: string;
   mimeType: string;
+  size?: number | null;
   rev?: string | null;
 }
 
@@ -73,6 +82,7 @@ interface CloudFileToIngest {
   id: string;
   name: string;
   mimeType: string;
+  size?: number | null;
   /** The provider's change signal; without one the file cannot be skip-checked. */
   revision?: string | null;
 }
@@ -152,7 +162,7 @@ export type CloudFileIngestOutcome =
  * native Google Docs/Sheets/Slides (`/export?mimeType=` needs an export-mime
  * mapping table that does not exist yet — GoogleDriveTransformService keeps
  * today's placeholder behavior for those three types and never calls this),
- * concurrency limits across many files in one sync, and real backoff.
+ * or a provider-specific scheduler.
  */
 @Injectable()
 export class CloudFileIngestService {
@@ -163,6 +173,8 @@ export class CloudFileIngestService {
     private readonly importRuns: ImportRunService,
     private readonly ledger: CloudFileIngestLedgerService,
     private readonly logger: LoggerService,
+    private readonly budget: CloudDownloadBudget,
+    private readonly requests: CloudFileRequest,
   ) {
     this.logger.setContext(CloudFileIngestService.name);
   }
@@ -306,52 +318,61 @@ export class CloudFileIngestService {
       contentSha256: string;
       attempts: number;
     }> = [];
-    const queue = [...pending];
+    const reservation = await this.budget.reserve(
+      dropId,
+      userId,
+      connection.id,
+      pending.reduce((sum, file) => sum + downloadSize(file.size), 0),
+    );
+    let registered = false;
 
-    const worker = async (): Promise<void> => {
-      for (let file = queue.shift(); file; file = queue.shift()) {
-        const source = sourceFor(file.id);
-        let lastError = 'Unknown error';
-        let done = false;
+    const worker = async (file: CloudMediaFile): Promise<void> => {
+      const source = sourceFor(file.id);
+      let lastError = 'Unknown error';
+      let done = false;
+      let attempts = 0;
 
-        for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS && !done; attempt++) {
-          try {
-            const result = await this.streamToFile(source, batchDir, file);
+      for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS && !done; attempt++) {
+        try {
+          attempts = attempt;
+          const result = await this.streamToFile(source, batchDir, file, reservation);
 
-            fetched.push({ file, ...result, attempts: attempt });
-            done = true;
-          } catch (error) {
-            lastError = error instanceof Error ? error.message : String(error);
+          fetched.push({ file, ...result, attempts: attempt });
+          done = true;
+        } catch (error) {
+          if (error instanceof CloudDownloadDeferred) {
+            throw error;
+          }
+
+          lastError = error instanceof Error ? error.message : String(error);
+          if (error instanceof CloudFileRefused) {
+            break;
           }
         }
+      }
 
-        if (!done) {
-          outcome.failed.push({ id: file.id, reason: lastError });
-          await this.ledger.recordFailure(
-            { userId },
-            {
-              ...keyFor(file),
-              revision: file.revision ?? 'unknown',
-              attemptCount: MAX_DOWNLOAD_ATTEMPTS,
-              lastError,
-            },
-          );
-        }
+      if (!done) {
+        outcome.failed.push({ id: file.id, reason: lastError });
+        await this.ledger.recordFailure(
+          { userId },
+          {
+            ...keyFor(file),
+            revision: file.revision ?? 'unknown',
+            attemptCount: attempts,
+            lastError,
+          },
+        );
       }
     };
 
-    await mkdir(batchDir, { recursive: true });
-    await Promise.all(Array.from({ length: MEDIA_DOWNLOAD_CONCURRENCY }, worker));
-
-    if (fetched.length === 0) {
-      await rm(dropDir, { recursive: true, force: true }).catch(() => undefined);
-
-      return outcome;
-    }
-
-    const byteSize = fetched.reduce((sum, entry) => sum + entry.byteSize, 0);
-
     try {
+      await mkdir(batchDir, { recursive: true });
+      await downloadWorkers(pending, MEDIA_DOWNLOAD_CONCURRENCY, worker);
+      if (fetched.length === 0) {
+        return outcome;
+      }
+
+      const byteSize = fetched.reduce((sum, entry) => sum + entry.byteSize, 0);
       await this.stagedSources.registerUpload(
         { userId },
         {
@@ -364,6 +385,7 @@ export class CloudFileIngestService {
         },
       );
 
+      registered = true;
       const { run } = await this.importRuns.startRun(
         { userId },
         {
@@ -404,11 +426,16 @@ export class CloudFileIngestService {
         runId: run.id,
       });
     } catch (error) {
-      // The bytes arrived but could not be handed over. Nothing was imported,
-      // so every file is a failure the next listing retries.
-      const reason = error instanceof Error ? error.message : String(error);
+      // The registry owns a registered drop even if a later call fails.
+      if (error instanceof CloudDownloadDeferred) {
+        throw error;
+      }
 
-      await rm(dropDir, { recursive: true, force: true }).catch(() => undefined);
+      if (registered) {
+        throw new CloudDownloadDeferred('Could not confirm cloud import handoff', { cause: error });
+      }
+
+      const reason = error instanceof Error ? error.message : String(error);
 
       for (const entry of fetched) {
         outcome.failed.push({ id: entry.file.id, reason });
@@ -429,6 +456,12 @@ export class CloudFileIngestService {
         connectionId: connection.id,
         error: reason,
       });
+    } finally {
+      if (!registered) {
+        await rm(dropDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+
+      await reservation.release();
     }
 
     return outcome;
@@ -439,6 +472,7 @@ export class CloudFileIngestService {
     source: CloudFileSource,
     dir: string,
     file: CloudMediaFile,
+    reservation: CloudReservation,
   ): Promise<{ byteSize: number; contentSha256: string }> {
     // Names are kept exactly as the provider has them — "2012-07-15 14.50.57.jpg"
     // is the photo's name, and rewriting it would both mislabel the import and
@@ -457,40 +491,7 @@ export class CloudFileIngestService {
       throw new Error(`refusing to write outside the batch folder: ${file.relativePath}`);
     }
 
-    const response = await source.fetch();
-
-    if (!response.ok || response.body == null) {
-      throw new Error(`${source.label} content download failed: ${response.status} ${response.statusText}`);
-    }
-
-    const hash = createHash('sha256');
-    let byteSize = 0;
-
-    await mkdir(path.dirname(target), { recursive: true });
-
-    try {
-      await pipeline(
-        Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
-        new Transform({
-          transform(chunk: Buffer, _encoding, callback) {
-            hash.update(chunk);
-            byteSize += chunk.length;
-            callback(null, chunk);
-          },
-        }),
-        createWriteStream(target),
-      );
-
-      if (file.size != null && byteSize !== file.size) {
-        throw new Error(`${source.label} download ended at ${byteSize} of ${file.size} bytes`);
-      }
-    } catch (error) {
-      // A partial file must not be imported as if it were the photo.
-      await rm(target, { force: true }).catch(() => undefined);
-      throw error;
-    }
-
-    return { byteSize, contentSha256: hash.digest('hex') };
+    return streamDownload(await source.fetch(), target, source.label, file.size, reservation);
   }
 
   private driveSource(connection: Connection, fileId: string): CloudFileSource {
@@ -500,11 +501,13 @@ export class CloudFileIngestService {
       provider: GOOGLE_DRIVE_PROVIDER,
       label: 'Drive',
       fetch: (range) =>
-        range
-          ? this.googleClient.requestRaw(connection, endpoint, {
-              headers: { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` },
-            })
-          : this.googleClient.requestRaw(connection, endpoint),
+        this.requests.fetch(connection, this.googleClient, (account) =>
+          range
+            ? this.googleClient.requestRaw(account, endpoint, {
+                headers: { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` },
+              })
+            : this.googleClient.requestRaw(account, endpoint),
+        ),
     };
   }
 
@@ -512,7 +515,10 @@ export class CloudFileIngestService {
     return {
       provider: DROPBOX_PROVIDER,
       label: 'Dropbox',
-      fetch: (range) => this.dropboxClient.download(connection, fileId, range),
+      fetch: (range) =>
+        this.requests.fetch(connection, this.dropboxClient, (account) =>
+          this.dropboxClient.download(account, fileId, range),
+        ),
     };
   }
 
@@ -547,100 +553,95 @@ export class CloudFileIngestService {
       }
     }
 
+    return this.downloadAndStart(source, connection, userId, file);
+  }
+
+  private async downloadAndStart(
+    source: CloudFileSource,
+    connection: Connection,
+    userId: string,
+    file: CloudFileToIngest,
+    importers?: string[],
+  ): Promise<CloudFileIngestOutcome> {
+    const key = { connectionId: connection.id, provider: source.provider, externalFileId: file.id };
     const revision = file.revision ?? 'unknown';
+    const dropId = uuidv7();
+    const dropDir = path.join(uploadsRoot(), dropId);
+    const sourcePath = path.join(dropDir, sanitizeFilename(file.name));
+    const reservation = await this.budget.reserve(dropId, userId, connection.id, downloadSize(file.size));
+    let registered = false;
     let lastError = 'Unknown error';
-
-    for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt++) {
-      try {
-        const response = await source.fetch();
-
-        if (!response.ok) {
-          throw new Error(
-            `${source.label} content download failed: ${response.status} ${response.statusText}`,
-          );
-        }
-
-        const bytes = Buffer.from(await response.arrayBuffer());
-        const dropId = uuidv7();
-        const dropDir = path.join(uploadsRoot(), dropId);
-        const sourcePath = path.join(dropDir, sanitizeFilename(file.name));
-
-        // Same order ImportPathTool uses: bytes on disk BEFORE the registry
-        // hears about them, so a crash between the two leaves an orphaned
-        // staged copy (the upload TTL sweep's job) rather than a registry row
-        // whose bytes were never actually written.
-        await mkdir(dropDir, { recursive: true });
-        await writeFile(sourcePath, bytes);
-
-        await this.stagedSources.registerUpload(
-          { userId },
-          {
-            dropId,
+    let attempts = 0;
+    try {
+      for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt++) {
+        try {
+          attempts = attempt;
+          const { byteSize, contentSha256 } = await streamDownload(
+            await source.fetch(),
             sourcePath,
-            originalFilename: file.name,
-            contentType: file.mimeType,
-            sizeBytes: bytes.length,
-          },
-        );
+            source.label,
+            file.size,
+            reservation,
+          );
+          await this.stagedSources.registerUpload(
+            { userId },
+            {
+              dropId,
+              sourcePath,
+              originalFilename: file.name,
+              contentType: file.mimeType,
+              sizeBytes: byteSize,
+            },
+          );
+          registered = true;
+          const { run } = await this.importRuns.startRun(
+            { userId },
+            {
+              dropId,
+              label: file.name,
+              source: 'connections',
+              ...(importers ? { declaredSources: importers } : {}),
+              originPlatform: source.provider,
+              originConnectionId: connection.id,
+            },
+          );
+          await this.ledger.recordSuccess(
+            { userId },
+            { ...key, revision, contentSha256, byteSize, dropId, importRunId: run.id, attemptCount: attempt },
+          );
 
-        const { run } = await this.importRuns.startRun(
-          { userId },
-          {
-            dropId,
-            label: file.name,
-            source: 'connections',
-            originPlatform: source.provider,
-            originConnectionId: connection.id,
-          },
-        );
+          return { outcome: 'downloaded', dropId, importRunId: run.id, byteSize };
+        } catch (error) {
+          if (error instanceof CloudDownloadDeferred) {
+            throw error;
+          }
 
-        const contentSha256 = createHash('sha256').update(bytes).digest('hex');
+          if (registered) {
+            throw new CloudDownloadDeferred('Could not confirm cloud import handoff', { cause: error });
+          }
 
-        await this.ledger.recordSuccess(
-          { userId },
-          {
-            ...key,
-            revision,
-            contentSha256,
-            byteSize: bytes.length,
-            dropId,
-            importRunId: run.id,
-            attemptCount: attempt,
-          },
-        );
-
-        this.logger.log(`Downloaded a ${source.label} document and started an import run for it`, {
-          fileId: file.id,
-          dropId,
-          runId: run.id,
-          byteSize: bytes.length,
-          attempt,
-        });
-
-        return { outcome: 'downloaded', dropId, importRunId: run.id, byteSize: bytes.length };
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : 'Unknown error';
-
-        this.logger.warn(`${source.label} content download attempt failed`, {
-          fileId: file.id,
-          attempt,
-          maxAttempts: MAX_DOWNLOAD_ATTEMPTS,
-          error: lastError,
-        });
+          lastError = error instanceof Error ? error.message : 'Unknown error';
+          this.logger.warn(source.label + ' download attempt failed', {
+            fileId: file.id,
+            attempt,
+            error: lastError,
+          });
+          if (error instanceof CloudFileRefused) {
+            break;
+          }
+        }
       }
+
+      await this.ledger.recordFailure({ userId }, { ...key, revision, attemptCount: attempts, lastError });
+
+      return { outcome: 'failed', reason: lastError, attempts };
+    } finally {
+      if (!registered) {
+        await rm(dropDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+
+      await reservation.release();
     }
-
-    // Every attempt failed. Logged above per-attempt and recorded here — the
-    // "don't throw, continue processing other files" contract
-    // processDriveFile already has for the rest of the file loop — but
-    // unlike today's silent catch, this leaves a 'failed' row a person or the
-    // next sync tick can actually see and act on.
-    await this.ledger.recordFailure(
-      { userId },
-      { ...key, revision, attemptCount: MAX_DOWNLOAD_ATTEMPTS, lastError },
-    );
-
-    return { outcome: 'failed', reason: lastError, attempts: MAX_DOWNLOAD_ATTEMPTS };
   }
 
   /**
@@ -718,6 +719,7 @@ export class CloudFileIngestService {
       const entries = await listRemoteZipEntries(file.size, async (offset, length) => {
         const response = await source.fetch({ offset, length });
 
+        deferOnProviderError(response);
         if (response.status !== 206) {
           throw new Error(`${source.label} range read failed: ${response.status} ${response.statusText}`);
         }
@@ -733,6 +735,10 @@ export class CloudFileIngestService {
 
       importers = entries ? await recognizeArchiveListing(entries) : [];
     } catch (error) {
+      if (error instanceof CloudDownloadDeferred) {
+        throw error;
+      }
+
       const reason = error instanceof Error ? error.message : 'Unknown error';
 
       this.logger.warn(`Could not read a ${source.label} archive listing`, {
@@ -750,112 +756,8 @@ export class CloudFileIngestService {
       return { outcome: 'not_an_export' };
     }
 
-    let lastError = 'Unknown error';
+    const result = await this.downloadAndStart(source, connection, userId, file, importers);
 
-    for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt++) {
-      const dropId = uuidv7();
-      const dropDir = path.join(uploadsRoot(), dropId);
-      const sourcePath = path.join(dropDir, sanitizeFilename(file.name));
-
-      try {
-        const response = await source.fetch();
-
-        if (!response.ok || response.body == null) {
-          throw new Error(
-            `${source.label} content download failed: ${response.status} ${response.statusText}`,
-          );
-        }
-
-        const hash = createHash('sha256');
-        let byteSize = 0;
-
-        await mkdir(dropDir, { recursive: true });
-        await pipeline(
-          Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
-          new Transform({
-            transform(chunk: Buffer, _encoding, callback) {
-              hash.update(chunk);
-              byteSize += chunk.length;
-              callback(null, chunk);
-            },
-          }),
-          createWriteStream(sourcePath),
-        );
-
-        if (byteSize !== file.size) {
-          throw new Error(`${source.label} download ended at ${byteSize} of ${file.size} bytes`);
-        }
-
-        await this.stagedSources.registerUpload(
-          { userId },
-          {
-            dropId,
-            sourcePath,
-            originalFilename: file.name,
-            contentType: file.mimeType,
-            sizeBytes: byteSize,
-          },
-        );
-
-        // The importers that claimed the listing are this run's declared
-        // intent — what a wizard card or an inbox service folder would have
-        // said — so the run is credited to Facebook, not to "a Drive file".
-        const { run } = await this.importRuns.startRun(
-          { userId },
-          {
-            dropId,
-            label: file.name,
-            source: 'connections',
-            declaredSources: importers,
-            originPlatform: source.provider,
-            originConnectionId: connection.id,
-          },
-        );
-
-        await this.ledger.recordSuccess(
-          { userId },
-          {
-            ...key,
-            revision,
-            contentSha256: hash.digest('hex'),
-            byteSize,
-            dropId,
-            importRunId: run.id,
-            attemptCount: attempt,
-          },
-        );
-
-        this.logger.log(`Downloaded a ${source.label} export archive and started an import run for it`, {
-          fileId: file.id,
-          dropId,
-          runId: run.id,
-          byteSize,
-          importers,
-          attempt,
-        });
-
-        return { outcome: 'downloaded', dropId, importRunId: run.id, byteSize, importers };
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : 'Unknown error';
-
-        // A partial multi-gigabyte file must not sit in uploads until the TTL
-        // sweep; the retry writes to a fresh drop.
-        await rm(dropDir, { recursive: true, force: true }).catch(() => undefined);
-
-        this.logger.warn(`${source.label} archive download attempt failed`, {
-          fileId: file.id,
-          attempt,
-          maxAttempts: MAX_DOWNLOAD_ATTEMPTS,
-          error: lastError,
-        });
-      }
-    }
-
-    await this.ledger.recordFailure(
-      { userId },
-      { ...key, revision, attemptCount: MAX_DOWNLOAD_ATTEMPTS, lastError },
-    );
-
-    return { outcome: 'failed', reason: lastError, attempts: MAX_DOWNLOAD_ATTEMPTS };
+    return result.outcome === 'downloaded' ? { ...result, importers } : result;
   }
 }

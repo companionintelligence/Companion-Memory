@@ -5,6 +5,7 @@ import type { ForecastBucket } from '@/api/useForecastService';
 
 import {
   BranchTexturePanel,
+  CalibrationPanel,
   DivergenceHeatmapPanel,
   OccupancyHonestyPanel,
   SaccadePanel,
@@ -27,14 +28,40 @@ const history = [
   {
     date: '2026-07-13',
     buckets: [
-      { bucketIndex: 18, predictedL0: probs(['WORK', 0.8]), actualL0: 'WORK' },
-      { bucketIndex: 20, predictedL0: probs(['WORK', 0.7]), actualL0: 'LEISURE' },
-      { bucketIndex: 22, predictedL0: probs(['WORK', 0.6]), actualL0: null },
+      {
+        bucketIndex: 18,
+        issuedL0: 'WORK',
+        decisionPolicy: 'argmax-v1',
+        predictedL0: probs(['WORK', 0.8]),
+        actualL0: 'WORK',
+      },
+      {
+        bucketIndex: 20,
+        issuedL0: 'WORK',
+        decisionPolicy: 'argmax-v1',
+        predictedL0: probs(['WORK', 0.7]),
+        actualL0: 'LEISURE',
+      },
+      {
+        bucketIndex: 22,
+        issuedL0: 'WORK',
+        decisionPolicy: 'argmax-v1',
+        predictedL0: probs(['WORK', 0.6]),
+        actualL0: null,
+      },
     ],
   },
   {
     date: '2026-07-14',
-    buckets: [{ bucketIndex: 18, predictedL0: probs(['SLEEP', 0.9]), actualL0: 'SOCIAL' }],
+    buckets: [
+      {
+        bucketIndex: 18,
+        issuedL0: 'SLEEP',
+        decisionPolicy: 'argmax-v1',
+        predictedL0: probs(['SLEEP', 0.9]),
+        actualL0: 'SOCIAL',
+      },
+    ],
   },
 ];
 
@@ -112,20 +139,126 @@ describe('SaccadePanel', () => {
   });
 });
 
+describe('CalibrationPanel', () => {
+  const score = { l0Top1Acc: 0.65, ece: 0.015, driftFlag: false };
+
+  it('explains that a logit score compares inferred labels', () => {
+    render(<CalibrationPanel family="logit" score={score} />);
+
+    expect(screen.getByText(/most recently logged forecast used Logit/)).toBeInTheDocument();
+    expect(screen.getByText(/label inferred later/)).toBeInTheDocument();
+    expect(screen.queryByText(/baseline/)).not.toBeInTheDocument();
+  });
+
+  it('separates issued choice agreement from raw top-1 agreement, including zero', () => {
+    render(
+      <CalibrationPanel
+        family="logit"
+        score={{
+          ...score,
+          scoringMethod: 'first-eligible-utc-day-completion-v1',
+          nBuckets: 9,
+          issuedDecisionCount: 4,
+          issuedDecisionAgreement: 0,
+        }}
+      />,
+    );
+    expect(screen.getByText('Issued activity match · 0% across 4 slots')).toBeInTheDocument();
+    expect(screen.getByText('Highest probability match · 65% across 9 slots')).toBeInTheDocument();
+  });
+
+  it('never attributes decision evidence to an unversioned score', () => {
+    render(
+      <CalibrationPanel
+        family="logit"
+        score={{ ...score, issuedDecisionCount: 4, issuedDecisionAgreement: 0.5 }}
+      />,
+    );
+    expect(screen.getByText(/Earlier score/)).toBeInTheDocument();
+    expect(screen.queryByText(/Issued activity match/)).not.toBeInTheDocument();
+  });
+
+  it('reports a missing issued denominator without treating it as zero accuracy', () => {
+    render(
+      <CalibrationPanel
+        family="hmt"
+        score={{
+          ...score,
+          scoringMethod: 'first-eligible-utc-day-completion-v1',
+          nBuckets: 9,
+          issuedDecisionCount: 0,
+          issuedDecisionAgreement: null,
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/No recorded choices are available/)).toBeInTheDocument();
+    expect(screen.getByText('Highest probability match · 65% across 9 slots')).toBeInTheDocument();
+    expect(screen.queryByText(/Issued activity match/)).not.toBeInTheDocument();
+  });
+
+  it('identifies a baseline score as a replay', () => {
+    render(<CalibrationPanel family="b1" score={score} />);
+
+    expect(screen.getByText(/replays the B1 baseline/)).toBeInTheDocument();
+  });
+});
+
 describe('DivergenceHeatmapPanel', () => {
-  it('rings only the half-hours the model got wrong', () => {
+  it('rings only the quarter-hours when the labels and forecasts differ', () => {
     render(<DivergenceHeatmapPanel historyDays={history} buckets={forecastBuckets} />);
 
     expect(screen.getAllByTestId('heatmap-cell-divergent')).toHaveLength(2);
-    expect(screen.getByText('Missed 2 of 3 scored slots (67%).')).toBeInTheDocument();
+    expect(
+      screen.getByText('Forecasts and inferred labels differed in 2 of 3 slots (67%).'),
+    ).toBeInTheDocument();
   });
 
-  it('names the miss in the cell title so hovering explains it', () => {
+  it('distinguishes forecast and inferred label in the cell title', () => {
     render(<DivergenceHeatmapPanel historyDays={history} buckets={[]} />);
 
     const [miss] = screen.getAllByTestId('heatmap-cell-divergent');
 
-    expect(miss.getAttribute('title')).toContain('predicted WORK (70%), actually LEISURE — missed');
+    expect(miss.getAttribute('title')).toContain('predicted WORK (70%), inferred LEISURE');
+  });
+
+  it('explains corrected choices and exclusions without turning probability-only history into misses', () => {
+    render(
+      <DivergenceHeatmapPanel
+        family="logit"
+        historyDays={[
+          {
+            date: '2026-07-14',
+            buckets: [
+              {
+                bucketIndex: 0,
+                issuedL0: 'WORK',
+                decisionPolicy: 'prior-corrected-v1',
+                predictedL0: probs(['SLEEP', 0.7], ['WORK', 0.3]),
+                actualL0: 'WORK',
+              },
+              { bucketIndex: 1, predictedL0: probs(['SLEEP', 0.7]), actualL0: 'WORK' },
+              {
+                bucketIndex: 2,
+                issuedL0: 'WORK',
+                decisionPolicy: 'argmax-v1',
+                predictedL0: probs(['WORK', 0.7]),
+                actualL0: null,
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByTitle(/predicted WORK \(30%\), highest probability SLEEP \(70%\), inferred WORK/),
+    ).toBeInTheDocument();
+    expect(screen.getByTitle(/choice unavailable, highest probability SLEEP/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/1 past slot has no verified choice. 1 choice has no usable inferred label/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/differed in 0 of 1 slot/)).toBeInTheDocument();
+    expect(screen.queryByTestId('heatmap-cell-divergent')).not.toBeInTheDocument();
   });
 
   it('draws a row per logged day plus the day ahead, with a seam between them', () => {
@@ -155,9 +288,7 @@ describe('DivergenceHeatmapPanel', () => {
     );
 
     expect(screen.queryAllByTestId('heatmap-cell-divergent')).toHaveLength(0);
-    expect(
-      screen.getByText(/No slots scored yet — rings appear once the nightly actuals backfill/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/No comparisons yet. Each slot needs a recorded choice/)).toBeInTheDocument();
   });
 
   it('renders nothing at all before the engine has logged anything', () => {

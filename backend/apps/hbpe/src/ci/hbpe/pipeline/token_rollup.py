@@ -15,6 +15,7 @@ import psycopg2.extras
 
 from ci.hbpe.buckets import BUCKETS_PER_DAY
 from ci.hbpe.database import get_conn
+from ci.hbpe.model.training_inputs import ELIGIBLE_DAY
 
 log = logging.getLogger(__name__)
 
@@ -108,16 +109,19 @@ def _archetype_rows(
     return out
 
 
+_LOAD_TOKENS_SQL = f"""
+    SELECT date, bucket_idx, level, token_id
+    FROM hbpe.token_stream AS ts
+    WHERE user_id = %s AND date >= %s AND date < %s
+      AND level IN ('L0', 'L1', 'L2') AND {ELIGIBLE_DAY}
+    ORDER BY date, seq_order, id
+"""
+
+
 def _load_tokens(user_id: str, start: datetime.date, end: datetime.date) -> list[dict]:
-    sql = """
-        SELECT date, bucket_idx, level, token_id
-        FROM hbpe.token_stream
-        WHERE user_id = %s AND date >= %s AND date < %s
-          AND level IN ('L0', 'L1', 'L2')
-    """
     with get_conn() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(sql, (str(user_id), start, end))
+            cur.execute(_LOAD_TOKENS_SQL, (str(user_id), start, end))
             return [dict(r) for r in cur.fetchall()]
 
 
@@ -142,26 +146,22 @@ def _replace_rows(user_id: str, rows: list[tuple]) -> None:
 
 
 def fetch_rollup_days(user_id: str) -> list[dict]:
-    """Sequences keyed by (period_start, tier) for the trainer."""
-    sql = """
-        SELECT period_start::text, tier, weight, seq_order, bucket_idx, level, token_id, soft_prob
-        FROM hbpe.token_stream_rollup
-        WHERE user_id = %s
-        ORDER BY period_start, tier, seq_order
-    """
-    with get_conn() as conn:
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(sql, (str(user_id),))
-            rows = [dict(r) for r in cur.fetchall()]
+    """Build fresh trainer sequences. The cache has no source revisions."""
+    today = datetime.datetime.now(datetime.UTC).date()
+    rows = _build_weekly(user_id, today) + _build_prior_year(user_id, today)
     grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
-    for row in rows:
-        grouped[(row["period_start"], row["tier"])].append(row)
+    for _, period, tier, seq, bucket, level, token, prob, weight in rows:
+        grouped[(period.isoformat(), tier)].append(
+            {
+                "seq_order": seq,
+                "bucket_idx": bucket,
+                "level": level,
+                "token_id": token,
+                "soft_prob": prob,
+                "weight": weight,
+            }
+        )
     return [
-        {
-            "date": period,
-            "tier": tier,
-            "weight": tokens[0]["weight"] if tokens else 1.0,
-            "tokens": tokens,
-        }
-        for (period, tier), tokens in grouped.items()
+        {"date": period, "tier": tier, "weight": tokens[0]["weight"], "tokens": tokens}
+        for (period, tier), tokens in sorted(grouped.items())
     ]

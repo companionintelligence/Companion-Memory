@@ -126,6 +126,7 @@ const OUTSIDE_THE_PURGE: ReadonlyMap<string, string> = new Map([
   ['ci.outbound_settings', 'appliance-wide; updated_by is nulled'],
   ['ci.providers', 'the connector catalog'],
   ['ci.cron_runs', 'scheduler bookkeeping'],
+  ['ci.hub_portal_token_requirement', "appliance-wide: which token signature this Memory's Hub requires"],
   ['ci.job_metrics', 'queue depth samples, no ids'],
   ['ci.job_category_metrics', 'queue depth samples, no ids'],
   ['ci.retrieval_policy', 'appliance-wide ranking settings'],

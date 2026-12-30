@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import uuid
 from collections.abc import Callable, Iterator, Sequence
@@ -176,42 +177,123 @@ def test_omitted_manifest_fields_take_the_runner_defaults(tmp_path: Path) -> Non
     assert manifest["dataset"]["valFraction"] == 0.15
 
 
-# The keys the Hub's training-job manifest requires: trainingJobManifestSchema in
-# Companion Hub packages/backend/src/modules/training-jobs/training-job.manifest.ts.
-# That schema is not wired to this exporter. Keep this list in step with it.
-HUB_REQUIRED_MANIFEST_KEYS = ("version", "kind", "subject", "steps")
-
-
-@pytest.mark.skip(
-    reason=(
-        "Schema gap: write_training_export never writes version, kind, subject or steps "
-        "(_complete_manifest fills only hyperparameters, resourcePolicy and dataset). The "
-        "Hub training-job manifest requires them and is not wired to this exporter. "
-        "Unskip once the exporter writes them."
-    )
+# Generic training-jobs v1, independent of Hub's live submission API.
+# Exact nesting and values matter: checking just the four identity fields
+# would miss a writable mount or unsupported placement.
+@pytest.mark.parametrize(
+    ("device", "placement", "images"),
+    [
+        ("auto", "any", ["cpu", "cuda", "rocm"]),
+        ("cpu", "cpu", ["cpu"]),
+        ("cuda", "gpu", ["cuda"]),
+        ("cuda:1", "gpu", ["cuda"]),
+    ],
 )
-def test_exported_manifest_has_the_keys_the_hub_manifest_requires(
-    tmp_path: Path,
-) -> None:
-    export = write_training_export(_days(4), tmp_path / "export", _fields())
-    manifest = _load_json(export.manifest_path)
-
-    missing = [key for key in HUB_REQUIRED_MANIFEST_KEYS if key not in manifest]
-    assert missing == []
-
-
-@pytest.mark.parametrize("device", ["auto", "cpu", "mps", "cuda", "cuda:1"])
-def test_writer_accepts_each_device_preference_the_runner_knows(
-    tmp_path: Path, device: str
+def test_exported_manifest_matches_hub_training_job_contract(
+    tmp_path: Path, device: str, placement: str, images: list[str]
 ) -> None:
     export = write_training_export(
         _days(4),
         tmp_path / "export",
         _fields(resourcePolicy={"devicePreference": device}),
     )
-    assert _load_json(export.manifest_path)["resourcePolicy"] == {
-        "devicePreference": device
+    manifest = _load_json(export.manifest_path)
+    assert manifest["userId"] == USER_ID
+    assert manifest["resourcePolicy"]["devicePreference"] == device
+    expected = {
+        "version": 1,
+        "kind": "hbpe.train",
+        "subject": USER_ID,
+        "steps": [{"name": "train", "onFailure": "stop", "etaSeconds": 2700}],
+        "resources": {
+            "device": placement,
+            "images": images,
+            "minMemoryMb": 4096,
+            "framework": "pytorch",
+        },
+        "trigger": {"onEvent": "hbpe.train.requested"},
+        "yieldToInference": {"mode": "yield", "maxWaitSeconds": 600},
+        "data": {
+            "mounts": [
+                {
+                    "name": "token-stream",
+                    "path": f"/data/memory/hbpe/{USER_ID}",
+                    "mode": "ro",
+                }
+            ],
+            "network": "none",
+            "allowRemoteOffload": False,
+        },
+        "artifacts": {
+            "dir": f"/data/models/hmt/users/{USER_ID}/exports",
+            "compatibility": {"architecture": "256x6h8ff1024"},
+            "keepVersions": 3,
+        },
+        "timeoutSeconds": 14400,
     }
+    assert {key: manifest[key] for key in expected} == expected
+    assert "evalGate" not in manifest
+    assert "dataPath" not in manifest["dataset"]
+    assert str(tmp_path) not in json.dumps(manifest)
+    assert validate_training_export(export.manifest_path, export.dataset_path) == export
+
+
+def test_mps_is_runner_only_and_rejects_an_incompatible_declaration(
+    tmp_path: Path,
+) -> None:
+    fields = _fields(resourcePolicy={"devicePreference": "mps"})
+    export = write_training_export(_days(4), tmp_path / "export", fields)
+    manifest = _load_json(export.manifest_path)
+    assert manifest["resourcePolicy"]["devicePreference"] == "mps"
+    assert "resources" not in manifest
+    assert "kind" not in manifest
+    assert validate_training_export(export.manifest_path, export.dataset_path) == export
+    with pytest.raises(TrainingExportError, match="MPS"):
+        write_training_export(_days(4), tmp_path / "other", {**fields, "version": 1})
+    _assert_nothing_written(tmp_path / "other")
+
+
+OTHER_USER_ID = "a6f6e148-77c0-4ed8-852a-c9c33187c876"
+
+
+def test_overwrite_cannot_cross_subjects(tmp_path: Path) -> None:
+    out = tmp_path / "export"
+    first = write_training_export(_days(4), out, _fields())
+    with pytest.raises(TrainingExportError, match="different userId"):
+        write_training_export(
+            _days(5), out, _fields(userId=OTHER_USER_ID), overwrite=True
+        )
+    assert validate_training_export(first.manifest_path, first.dataset_path) == first
+    assert _staging_leftovers(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("key", "unsafe"),
+    [
+        ("subject", OTHER_USER_ID),
+        ("source", {"userId": OTHER_USER_ID}),
+        ("dataset", {"user_id": OTHER_USER_ID}),
+        ("dataset", {"dataPath": "/tmp/unscoped"}),
+        ("resourcePolicy", {"devicePreference": "cpu", "allowRemoteOffload": True}),
+        ("version", True),
+        ("kind", "hbpe.nightly"),
+        ("steps", []),
+        ("trigger", {"cron": "0 3 * * *"}),
+        ("resources", {"images": ["cuda"], "device": "gpu"}),
+        ("data", {"mounts": [{"name": "all", "path": "/", "mode": "ro"}]}),
+        ("artifacts", {"dir": f"/data/models/hmt/users/{OTHER_USER_ID}"}),
+        ("yieldToInference", {"mode": "ignore"}),
+        ("timeoutSeconds", 0),
+        ("evalGate", {"metric": "unsupported", "higherIsBetter": True}),
+    ],
+)
+def test_writer_refuses_conflicting_scope_or_declaration(
+    tmp_path: Path, key: str, unsafe: Any
+) -> None:
+    out = tmp_path / "export"
+    with pytest.raises(TrainingExportError, match=key):
+        write_training_export(_days(4), out, _fields(**{key: unsafe}))
+    _assert_nothing_written(out)
 
 
 # ── Manifest validation ───────────────────────────────────────────────────────
@@ -238,6 +320,63 @@ def _drop(*path: str) -> Callable[[dict[str, Any]], None]:
 
 
 MANIFEST_FAILURES = [
+    *[
+        pytest.param(_drop(key), key, id=f"missing-{key}")
+        for key in (
+            "version",
+            "kind",
+            "subject",
+            "steps",
+            "resources",
+            "trigger",
+            "data",
+            "artifacts",
+            "yieldToInference",
+            "timeoutSeconds",
+        )
+    ],
+    pytest.param(_set(("userId",), OTHER_USER_ID), "subject", id="owner-mismatch"),
+    pytest.param(_set(("subject",), OTHER_USER_ID), "subject", id="subject-mismatch"),
+    pytest.param(_set(("data", "network"), "bridge"), "data", id="network"),
+    pytest.param(_set(("data", "allowRemoteOffload"), True), "data", id="remote"),
+    pytest.param(_set(("data", "allowRemoteOffload"), 0), "data", id="remote-int"),
+    pytest.param(
+        _set(
+            ("data", "mounts"),
+            [
+                {
+                    "name": "token-stream",
+                    "path": f"/data/memory/hbpe/{USER_ID}",
+                    "mode": "rw",
+                }
+            ],
+        ),
+        "data",
+        id="mount-rw",
+    ),
+    pytest.param(
+        _set(
+            ("data", "mounts"),
+            [
+                {
+                    "name": "token-stream",
+                    "path": f"/data/memory/hbpe/{OTHER_USER_ID}",
+                    "mode": "ro",
+                }
+            ],
+        ),
+        "data",
+        id="mount-user",
+    ),
+    pytest.param(
+        _set(("artifacts", "dir"), f"/data/memory/hbpe/{USER_ID}/models"),
+        "artifacts",
+        id="write-into-input",
+    ),
+    pytest.param(_set(("resources", "device"), "gpu"), "resources", id="gpu-on-cpu"),
+    pytest.param(
+        _set(("resourcePolicy", "devicePreference"), "mps"), "MPS", id="mps-downgrade"
+    ),
     pytest.param(_drop("userId"), "userId", id="missing-userId"),
     pytest.param(_set(("userId",), USER_ID.upper()), "userId", id="uppercase-userId"),
     pytest.param(_set(("userId",), "headless-user"), "userId", id="non-uuid-userId"),
@@ -376,7 +515,8 @@ def test_writer_refuses_fewer_days_than_the_runner_needs(tmp_path: Path) -> None
     assert not out.exists()
 
 
-def _mutated(mutate: Callable[[list[list[dict[str, Any]]]], None]) -> list[Any]:
+def _mutated(mutate: Callable[[list[Any]], object]) -> list[Any]:
+    # Invalid shapes (including non-list days) are deliberate in these fixtures.
     days: list[Any] = _days(4)
     mutate(days)
     return days
@@ -573,7 +713,7 @@ def test_a_failed_publish_leaves_the_previous_export_whole(
 
     # Fail the second rename the writer makes. Two separate file replaces would
     # already have moved the new dataset over the old one by that point.
-    real_replace = export_mod.os.replace
+    real_replace = os.replace
     renames: list[tuple[str, str]] = []
 
     def fail_second_rename(src: str | Path, dst: str | Path) -> None:
@@ -582,7 +722,7 @@ def test_a_failed_publish_leaves_the_previous_export_whole(
             raise OSError("simulated failure during publish")
         real_replace(src, dst)
 
-    monkeypatch.setattr(export_mod.os, "replace", fail_second_rename)
+    monkeypatch.setattr(os, "replace", fail_second_rename)
     with pytest.raises(OSError, match="simulated failure"):
         write_training_export(_days(5), out, _fields(jobId="job-b"), overwrite=True)
 
@@ -658,8 +798,8 @@ class _FakeCursor:
     def __enter__(self) -> _FakeCursor:
         return self
 
-    def __exit__(self, *exc: object) -> bool:
-        return False
+    def __exit__(self, *exc: object) -> None:
+        return None
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
         days = self._store.get(params[0], {})
@@ -749,16 +889,33 @@ def _cli_args(out: Path, *extra: str) -> list[str]:
     ]
 
 
+@pytest.fixture
+def exported_days(monkeypatch):
+    from ci.hbpe.model import training_inputs
+
+    monkeypatch.setattr(
+        training_inputs, "_versions", lambda _, days: dict.fromkeys(days, b"v1")
+    )
+
+    def read(user_id, since, *, inputs):
+        inputs.pin(user_id, [f"2026-10-0{i}" for i in range(1, 5)])
+        return _days(4)
+
+    monkeypatch.setattr(export_mod, "read_user_sequences", read)
+    return read
+
+
 def test_cli_passes_each_flag_into_the_export(
+    exported_days,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     seen: list[tuple[str, date]] = []
 
-    def fake_read(user_id: str, since: date) -> list[list[dict[str, Any]]]:
+    def fake_read(user_id: str, since: date, *, inputs) -> list[list[dict[str, Any]]]:
         seen.append((user_id, since))
-        return _days(4)
+        return exported_days(user_id, since, inputs=inputs)
 
     monkeypatch.setattr(export_mod, "read_user_sequences", fake_read)
     out = tmp_path / "export"
@@ -804,9 +961,8 @@ def test_cli_passes_each_flag_into_the_export(
 
 
 def test_cli_generates_a_job_id_when_none_is_given(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, exported_days
 ) -> None:
-    monkeypatch.setattr(export_mod, "read_user_sequences", lambda u, s: _days(4))
     out = tmp_path / "export"
 
     assert main(_cli_args(out)) == 0
@@ -816,9 +972,8 @@ def test_cli_generates_a_job_id_when_none_is_given(
 
 
 def test_cli_replaces_an_export_only_with_overwrite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, exported_days
 ) -> None:
-    monkeypatch.setattr(export_mod, "read_user_sequences", lambda u, s: _days(4))
     out = tmp_path / "export"
     assert main(_cli_args(out, "--job-id", "job-a")) == 0
 
@@ -834,7 +989,9 @@ def test_cli_reports_too_few_days_with_exit_code_1(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(export_mod, "read_user_sequences", lambda u, s: _days(2))
+    monkeypatch.setattr(
+        export_mod, "read_user_sequences", lambda u, s, **kwargs: _days(2)
+    )
     out = tmp_path / "export"
 
     assert main(_cli_args(out)) == 1
@@ -869,7 +1026,7 @@ def test_cli_rejects_bad_arguments(args: list[str]) -> None:
 
 
 def _no_database() -> None:
-    raise RuntimeError("no database in the headless export test")
+    pytest.fail("Headless training cannot read the live database")
 
 
 def test_run_headless_job_accepts_the_export(
@@ -877,10 +1034,7 @@ def test_run_headless_job_accepts_the_export(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # The runner is unchanged. Two things stay off the test machine: its model
-    # cache, and PostgreSQL. With the database unavailable, the runner builds
-    # the L1 vocabulary from the dataset, which is the path it takes when
-    # decoupled from the database.
+    # Neither PostgreSQL nor the active model cache belongs to a portable job.
     monkeypatch.setattr(settings, "models_dir", str(tmp_path / "models"))
     monkeypatch.setattr(vocab_mod, "get_conn", _no_database)
 
@@ -903,3 +1057,99 @@ def test_run_headless_job_accepts_the_export(
     assert Path(summary["artifacts"]["maeCheckpoint"]).exists()
     assert Path(summary["artifacts"]["hmtCheckpoint"]).exists()
     assert "CI_TRAIN_COMPLETE" in capsys.readouterr().out
+    assert not (tmp_path / "models").exists()
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "missing",
+        "nil",
+        "owner",
+        "sha256",
+        "days",
+        "tokens",
+        "truncated",
+        "replaced",
+        "private",
+    ],
+)
+def test_headless_job_rejects_incomplete_or_mismatched_export_before_training(
+    tmp_path, monkeypatch, problem
+):
+    from ci.hbpe.model import train_runner
+
+    export = write_training_export(_days(4), tmp_path / "export", _fields())
+    manifest = _load_json(export.manifest_path)
+    if problem == "missing":
+        del manifest["userId"]
+    elif problem == "nil":
+        manifest["userId"] = str(uuid.UUID(int=0))
+    elif problem == "owner":
+        manifest["subject"] = OTHER_USER_ID
+    elif problem == "truncated":
+        export.dataset_path.write_bytes(b"[]")
+    elif problem == "replaced":
+        export.dataset_path.write_bytes(export.dataset_path.read_bytes() + b"\n")
+    elif problem == "private":
+        manifest["source"] = {"subject": "private-value"}
+    else:
+        del manifest["dataset"][problem]
+    _write_manifest(export.manifest_path, manifest)
+    monkeypatch.setattr(
+        train_runner,
+        "train_l0_mae_parallel",
+        lambda **kw: pytest.fail("started training"),
+    )
+    out = tmp_path / "artifacts"
+    with pytest.raises(TrainingExportError, match="Invalid HBPE export") as error:
+        run_headless_job(export.manifest_path, export.dataset_path, out)
+    assert "private-value" not in str(error.value)
+    assert not out.exists()
+
+
+def test_headless_job_refuses_to_reuse_older_artifacts(tmp_path):
+    export = write_training_export(_days(4), tmp_path / "export", _fields())
+    out = tmp_path / "artifacts"
+    out.mkdir()
+    prior = out / "l0_mae.pt"
+    prior.write_bytes(b"unrelated owner")
+    with pytest.raises(TrainingExportError, match="empty artifact"):
+        run_headless_job(export.manifest_path, export.dataset_path, out)
+    assert prior.read_bytes() == b"unrelated owner"
+
+
+def test_cli_rechecks_inputs_before_overwriting_previous_export(
+    tmp_path, monkeypatch, exported_days
+):
+    from ci.hbpe.model import training_inputs
+
+    out = tmp_path / "export"
+    assert main(_cli_args(out, "--job-id", "job-a")) == 0
+    versions = iter([{f"2026-10-0{i}": b"v1" for i in range(1, 5)}, {}])
+    monkeypatch.setattr(training_inputs, "_versions", lambda *_: next(versions))
+    assert main(_cli_args(out, "--job-id", "job-b", "--overwrite")) == 1
+    assert _load_json(out / MANIFEST_FILENAME)["jobId"] == "job-a"
+    assert _staging_leftovers(tmp_path) == []
+
+
+def test_export_rejects_rows_with_conflicting_owner_even_with_valid_digest(tmp_path):
+    days = _days(4)
+    days[-1][1]["user_id"] = OTHER_USER_ID
+    with pytest.raises(TrainingExportError, match="conflicts with userId"):
+        write_training_export(days, tmp_path / "export", _fields())
+    assert not list(tmp_path.iterdir())
+
+
+def test_mps_requires_original_dataset_owner(tmp_path):
+    export = write_training_export(
+        _days(4),
+        tmp_path / "export",
+        _fields(resourcePolicy={"devicePreference": "mps"}),
+    )
+    manifest = _load_json(export.manifest_path)
+    assert manifest["dataset"]["userId"] == USER_ID
+    manifest["userId"] = OTHER_USER_ID
+    _write_manifest(export.manifest_path, manifest)
+    with pytest.raises(TrainingExportError, match="conflicts with userId"):
+        validate_training_export(export.manifest_path, export.dataset_path)

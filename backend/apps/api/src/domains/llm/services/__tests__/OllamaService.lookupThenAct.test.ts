@@ -8,16 +8,24 @@
  * for the follow-up, and could only answer that it couldn't delete: no
  * `memory_forget`, no Approvals card.
  *
- * Now the second generation is offered tools too, but only while every call so
+ * Now later generations are offered tools too, but only while every call so
  * far was a read that succeeded and none repeated an earlier call (re-advertising
- * tools after a failed remember once had Qwen retrying for minutes), and a third generation
- * always answers in prose. These pin both halves: the act happens, and the
+ * tools after a failed remember once had Qwen retrying for minutes). Past the second, a round also
+ * needs room in the prompt and time, and there are at most MAX_TOOL_OFFER_ROUNDS. A generation
+ * without tools always follows. These pin both halves: the act happens, and the
  * loop stays bounded.
  */
 import { ModelTierRouter } from '@ci/domains/model-routing';
 import { ToolRegistry } from '@ci/domains/tools';
 
-import { OllamaService, TOOL_OFFER_ROUNDS, type ChatRequestContext } from '../OllamaService';
+import { toolResultByteBudget } from '../../toolResultBudget';
+import {
+  EXTRA_ROUNDS_WITHIN_MS,
+  MAX_TOOL_OFFER_ROUNDS,
+  OllamaService,
+  TOOL_OFFER_ROUNDS,
+  type ChatRequestContext,
+} from '../OllamaService';
 
 const MODEL = 'test-model';
 const READ = { access: 'read', sensitivity: 'personal', destructive: false, external: false };
@@ -221,12 +229,12 @@ describe('OllamaService.chatStream lookup, then act', () => {
     expect(invocationContext(remember)).not.toHaveProperty('followsLookup');
   });
 
-  it('answers in prose after the second tool round, whatever the model asks for', async () => {
+  it('answers in prose after a write, whatever the model asks for', async () => {
     const { service, driver, search, forget } = await setup([
       calls(SEARCH),
       calls(FORGET),
-      // A third round of calls: not offered tools, but the native engine can
-      // still parse them. They are dropped and the forced prose round follows.
+      // The delete ends the offer, but the native engine can still parse
+      // calls. They are dropped and the forced prose round follows.
       calls(call('knowledge_search', { query: 'something else' })),
       prose('All done.'),
     ]);
@@ -237,8 +245,110 @@ describe('OllamaService.chatStream lookup, then act', () => {
     expect(driver.requests.map((request) => request.tools !== undefined)).toEqual([true, true, false, false]);
     expect(search).toHaveBeenCalledTimes(1);
     expect(forget).toHaveBeenCalledTimes(1);
-    expect(systemPromptOf(driver.requests[3])).toContain('do not call any more tools');
+    expect(systemPromptOf(driver.requests[3])).toContain('You have no tools in this reply');
     expect(messages[messages.length - 1]).toMatchObject({ role: 'assistant', content: 'All done.' });
+  });
+
+  describe('a question that takes several lookups', () => {
+    const lookup = (query: string) => calls(call('knowledge_search', { query }));
+    const offered = (driver: { requests: any[] }) =>
+      driver.requests.map((request) => request.tools !== undefined);
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('gets more than two rounds while each finds something new', async () => {
+      const { service, driver, search } = await setup([
+        lookup('Lisbon'),
+        lookup('Oslo'),
+        lookup('Kyoto'),
+        lookup('Lima'),
+        prose('Lisbon was the best of the four.'),
+      ]);
+      const messages = await turn(service);
+
+      expect(search).toHaveBeenCalledTimes(4);
+      expect(offered(driver)).toEqual([true, true, true, true, true]);
+      expect(messages[messages.length - 1]).toMatchObject({ content: 'Lisbon was the best of the four.' });
+    });
+
+    it('can still act after three lookups, and the gate is told the write follows a lookup', async () => {
+      const { service, forget } = await setup([
+        lookup('Test Café'),
+        lookup('Café Delete'),
+        lookup('Test Café Delete'),
+        calls(FORGET),
+        prose('Forgotten.'),
+      ]);
+      await turn(service);
+
+      expect(forget).toHaveBeenCalledTimes(1);
+      expect(invocationContext(forget)).toMatchObject({ followsLookup: true });
+    });
+
+    it('stops at the most rounds a turn may have', async () => {
+      const queries = Array.from({ length: MAX_TOOL_OFFER_ROUNDS + 1 }, (_, index) => `place ${index}`);
+      const { service, driver, search } = await setup([
+        ...queries.map(lookup),
+        prose('Here is what I found.'),
+      ]);
+      await turn(service);
+
+      expect(search).toHaveBeenCalledTimes(MAX_TOOL_OFFER_ROUNDS);
+      expect(offered(driver)).toEqual([...Array(MAX_TOOL_OFFER_ROUNDS).fill(true), false, false]);
+    });
+
+    it('stops after an extra lookup that repeats an earlier one', async () => {
+      const { service, driver } = await setup([
+        lookup('Lisbon'),
+        lookup('Oslo'),
+        lookup('Lisbon'),
+        prose('Lisbon.'),
+      ]);
+      await turn(service);
+
+      expect(offered(driver)).toEqual([true, true, true, false]);
+    });
+
+    it('never adds more results to the prompt than two full rounds would', async () => {
+      const { service, driver, search } = await setup([
+        lookup('Lisbon'),
+        lookup('Oslo'),
+        lookup('Kyoto'),
+        lookup('Lima'),
+        prose('Lisbon.'),
+      ]);
+      const rows = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({ id: index, text: 'x'.repeat(80) }));
+
+      // Two rounds that leave room for a third, which then has more to say than is left.
+      search
+        .mockResolvedValueOnce({ success: true, data: rows(5), executionTimeMs: 1 } as any)
+        .mockResolvedValue({ success: true, data: rows(400), executionTimeMs: 1 } as any);
+      const messages = await turn(service);
+      const added = messages
+        .filter((message: any) => message.role === 'tool')
+        .reduce((bytes: number, message: any) => bytes + Buffer.byteLength(message.content), 0);
+
+      expect(offered(driver)).toEqual([true, true, true, false, false]);
+      expect(added).toBeLessThanOrEqual(2 * toolResultByteBudget(undefined));
+    });
+
+    it('starts no extra round once the turn has taken its time', async () => {
+      const { service, driver, search } = await setup([lookup('Lisbon'), lookup('Oslo'), prose('Lisbon.')]);
+      let now = 1_000_000;
+
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+      search.mockImplementation(async () => {
+        now += EXTRA_ROUNDS_WITHIN_MS / 2;
+
+        return { success: true, data: { items: [] }, executionTimeMs: 1 };
+      });
+      await turn(service);
+
+      expect(offered(driver)).toEqual([true, true, false]);
+    });
   });
 
   it('does not offer tools again after a call failed', async () => {

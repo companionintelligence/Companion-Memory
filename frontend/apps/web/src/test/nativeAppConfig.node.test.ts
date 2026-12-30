@@ -218,6 +218,28 @@ describe('native app config — store-required settings are not silently reverte
     expect(declared).not.toContain('armv7');
   });
 
+  // The App Store version supports iPad, and Apple refuses an update that drops a device (error
+  // 90101, seen on 2026.12.18 and 2026.12.22). Nothing says so before a release build is validated.
+  it('supports iPhone and iPad in every target', () => {
+    const pbxproj = read('frontend/apps/ios/ios/App/App.xcodeproj/project.pbxproj');
+    const configurations = pbxproj.split('isa = XCBuildConfiguration;').slice(1);
+    const targets = configurations.filter((block) => block.includes('PRODUCT_BUNDLE_IDENTIFIER'));
+
+    // The app, the Safari extension and the widgets, each in Debug and Release.
+    expect(targets).toHaveLength(6);
+
+    for (const target of targets) {
+      expect(target).toContain('TARGETED_DEVICE_FAMILY = "1,2";');
+    }
+
+    const plist = infoPlist();
+    const ipad = plist.slice(plist.indexOf('<key>UISupportedInterfaceOrientations~ipad</key>'));
+
+    expect(plist).toContain('<key>UISupportedInterfaceOrientations~ipad</key>');
+    // Apple also needs all four orientations of an iPad app that can share the screen.
+    expect(ipad.slice(0, ipad.indexOf('</array>')).match(/<string>UIInterfaceOrientation/g)).toHaveLength(4);
+  });
+
   it('disables Android backup so a private memory app is not copied to cloud/adb backup', () => {
     expect(androidManifest()).toContain('android:allowBackup="false"');
   });

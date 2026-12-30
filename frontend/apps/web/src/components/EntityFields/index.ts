@@ -1,5 +1,5 @@
 export { EntityFieldsCard } from './EntityFieldsCard';
-export { formatEntityLabel, formatEntityTimestamp } from './format';
+export { formatEntityLabel, formatEntityTimestamp, formatEventType } from './format';
 export {
   EntityFields,
   EntityMetaList,

@@ -12,6 +12,7 @@ import { UserService } from '@ci/domains/user';
 
 import { ApiKeyService } from '../services/ApiKeyService';
 import { ApiKeyStrategy } from '../services/ApiKeyStrategy';
+import { AuthService } from '../services/AuthService';
 import { JwtStrategy } from '../services/JwtStrategy';
 import type { ValidatedApiKey } from '../types';
 
@@ -53,6 +54,7 @@ class ProbeController {
   imports: [PassportModule],
   providers: [
     { provide: ApiKeyService, useValue: mockApiKeyService },
+    { provide: AuthService, useValue: { isSessionLive: jest.fn().mockResolvedValue(true) } },
     { provide: UserService, useValue: mockUserService },
     {
       provide: PORTAL_TOKEN_VERIFIER,

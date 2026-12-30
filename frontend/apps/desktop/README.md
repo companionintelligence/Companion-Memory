@@ -18,7 +18,11 @@ for them to become healthy, then shows the real web UI.
 2. It runs `docker compose --profile production up -d` against those files.
 3. A splash page (`bootstrap/`) polls a Rust-backed health check
    (`gateway`'s `/api/health`, which proxies to `api`'s own health endpoint)
-   every second.
+   every second. It sets no time limit on a start that is still under way: the
+   first one downloads the images and often a local model, which can take hours
+   on a slow connection. After a few minutes it says so. It reports a failure
+   when the app does, or when the start is over and Memory has not answered for
+   about 5 minutes.
 4. Once healthy, the window navigates (`window.location.replace()`) to
    `http://127.0.0.1:8642/` — from that point on it's the real CI-Server web
    app, served by the `gateway` container, on a normal same-origin browser
@@ -281,6 +285,17 @@ it the browser's "Open Companion Memory" starts the app with no URL and sign-in
 never finishes. A test in `src/main.rs` checks both the template and the config
 that points at it.
 
+## Connecting Google, Microsoft and other services
+
+Signing in with CI-Portal does not connect these. Their shared sign-in needs the
+CI Portal credentials that a paired Hub gives Memory (`HUB_DEVICE_ID`,
+`HUB_API_KEY`), and this app has none. Google, Microsoft, Meta, Spotify, GitHub,
+Slack, Reddit and Dropbox therefore connect only through a developer app that
+the person creates with that service. First-run setup and Sources > Services
+mark them "Needs your own developer app". Choosing one shows the steps, and its
+details are saved in Settings > OAuth credentials. Importing files needs no such
+app.
+
 ## A note on the `!override` compose tag
 
 `docker-compose.desktop.yml` uses the Compose Specification's `!override` tag
@@ -338,5 +353,6 @@ Not silently missing — just out of scope for this first pass:
   the GitHub Release it puts the release on the update feed
   (`update-manifest` and `update-feed`, see [SELF-UPDATE.md](SELF-UPDATE.md)).
   Those two jobs skip with a warning when their secrets
-  (`MEMORY_DESKTOP_UPDATE_SIGNING_KEY`, `CF_R2_DL_API_TOKEN`, `CF_ACCOUNT_ID`)
+  (`MEMORY_DESKTOP_UPDATE_SIGNING_KEY`, `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA`,
+  `CF_R2_DL_API_TOKEN`, `CF_ACCOUNT_ID`)
   are missing.

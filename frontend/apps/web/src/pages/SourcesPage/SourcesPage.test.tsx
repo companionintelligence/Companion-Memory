@@ -5,7 +5,7 @@
  * empty state guides instead of reporting `Total Connections: 0`, and that the
  * import half stays hidden when the appliance has importing turned off.
  */
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { renderWithProviders } from '@/test/renderWithProviders';
@@ -15,6 +15,7 @@ import { SourcesPage } from './SourcesPage';
 const h = vi.hoisted(() => ({
   connections: 0,
   imports: 0,
+  importsLowerBound: false,
   devices: 0,
   importEnabled: true,
 }));
@@ -34,6 +35,7 @@ vi.mock('./useSourceCounts', () => ({
   useSourceCounts: () => ({
     connections: h.connections,
     imports: h.imports,
+    importsLowerBound: h.importsLowerBound,
     devices: h.devices,
     isFirstRun: h.connections === 0 && h.imports === 0 && h.devices === 0,
     loading: false,
@@ -51,6 +53,7 @@ vi.mock('@/pages/ImportPage/ImportPage', () => ({
 beforeEach(() => {
   h.connections = 0;
   h.imports = 0;
+  h.importsLowerBound = false;
   h.devices = 0;
   h.importEnabled = true;
 });
@@ -137,6 +140,13 @@ describe('SourcesPage', () => {
       await waitFor(() => expect(screen.getByText('3 connected')).toBeInTheDocument());
       expect(screen.getByText('2 imports')).toBeInTheDocument();
       expect(screen.getByText('1 device')).toBeInTheDocument();
+    });
+
+    it('distinguishes a capped page on an older server from an exact count', async () => {
+      h.imports = 200;
+      h.importsLowerBound = true;
+      renderAt('/sources/connect');
+      expect(await screen.findByText('200+ imports')).toBeInTheDocument();
     });
 
     it('counts a single import in the singular', async () => {
@@ -241,7 +251,11 @@ describe('SourcesPage on a phone', () => {
     expect(row).toHaveClass('flex');
     expect(row?.className).not.toMatch(/grid-cols/);
 
-    for (const link of screen.getAllByRole('link')) {
+    const segments = within(screen.getByRole('region', { name: 'Ways to add data' })).getAllByRole('link');
+    expect(segments).toHaveLength(3);
+    expect(screen.getByRole('link', { name: /Uncloud and organize/ })).toHaveAttribute('href', '/uncloud');
+
+    for (const link of segments) {
       expect(link).toHaveClass('flex-auto');
     }
   });

@@ -55,7 +55,7 @@ function makeService(
     storedAnswer?: unknown;
     /** The status the persisted ask row starts at (a replay reads it). */
     askStatus?: string;
-    /** Live did:keys on this box, by owner: what a named `recipient` is looked up in. */
+    /** Live key set ids (`ck1:`) on this box, by owner: what a named `recipient` is looked up in. */
     keys?: Record<string, string>;
   } = {},
 ) {
@@ -157,8 +157,8 @@ function makeService(
     save: jest.fn().mockImplementation((row: unknown) => Promise.resolve(row)),
   };
   const identityKeyRepository = {
-    findOne: jest.fn().mockImplementation(({ where }: { where: { didKey: string; status: string } }) => {
-      const owner = Object.entries(opts.keys ?? {}).find(([, didKey]) => didKey === where.didKey)?.[0];
+    findOne: jest.fn().mockImplementation(({ where }: { where: { keyId: string; status: string } }) => {
+      const owner = Object.entries(opts.keys ?? {}).find(([, keyId]) => keyId === where.keyId)?.[0];
 
       return Promise.resolve(owner != null && where.status === 'active' ? { userId: owner } : null);
     }),
@@ -231,8 +231,8 @@ function makeService(
 }
 
 describe('PeerAskService — two people here linked to the same asker', () => {
-  const BOB = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK';
-  const CAROL = 'did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH';
+  const BOB = `ck1:${'B'.repeat(43)}`;
+  const CAROL = `ck1:${'C'.repeat(43)}`;
   const household = () => [
     link({ id: 'link-bob', ownerUserId: 'bob' }),
     link({ id: 'link-carol', ownerUserId: 'carol' }),

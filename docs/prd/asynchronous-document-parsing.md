@@ -19,6 +19,10 @@
 >   inside the **summary** container; the API reaches it via `services.parser.host`). It
 >   accepts `application/pdf`, the Word/Excel MIME types, `text/csv`, `text/plain` and
 >   `text/markdown`, plus the extensions `.csv .doc .docx .md .pdf .txt .xls .xlsx`.
+> - **PowerPoint** (added 2026-12-29). The parser reads `.pptx`, one section per slide with
+>   its text, tables and speaker notes (`backend/apps/summary/tests/test_parser_pptx.py`).
+>   Decks passed over before that are queued again when a worker starts
+>   (`SkippedDeckBackfillService.integration.spec.ts`). The old binary `.ppt` is not read.
 > - **Persistence.** `ci.file_chunks` (migration `20260406000002_create_file_chunks.sql`),
 >   mapped by `FileChunkEntity`: `file_id`, `user_id`, `chunk_index`, `content`,
 >   `section_title`, `source_locator` JSONB, plus `parser_name` / `parser_version` /

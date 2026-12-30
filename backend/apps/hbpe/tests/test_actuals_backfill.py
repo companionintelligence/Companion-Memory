@@ -3,8 +3,8 @@ Unit tests for the Phase 5a actuals backfill (ci.hbpe.pipeline.actuals_backfill)
 
 These test the coverage arithmetic, the return-dict contract, and that the
 backfill issues the UPDATE then the coverage SELECT with the user_id/lookback
-parameters — without needing a live Postgres. A DB-backed integration test that
-asserts the join against seeded token_stream rows is a follow-up (see PR body).
+parameters — without needing a live Postgres. The disposable PostgreSQL fixture in
+test_forecast_receipts.py covers the real join, queue and issuance guard.
 """
 
 from __future__ import annotations

@@ -24,6 +24,9 @@ export class ConnectionEntity {
   @Column({ type: 'boolean', default: false })
   active!: boolean;
 
+  @Column({ type: 'timestamptz', nullable: true, name: 'sync_paused_at' })
+  syncPausedAt!: Date | null;
+
   @Column({ type: 'text', nullable: true })
   schedule!: string | null;
 
@@ -105,7 +108,7 @@ export class ConnectionEntity {
   }
 }
 
-export type Connection = Readonly<Omit<ConnectionEntity, 'user' | 'provider'>> & {
+export type Connection = Readonly<Omit<ConnectionEntity, 'user' | 'provider' | 'syncPausedAt'>> & {
   user?: User;
   provider?: Provider;
 };

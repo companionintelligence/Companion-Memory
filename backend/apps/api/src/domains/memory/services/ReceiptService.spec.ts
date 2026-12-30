@@ -415,6 +415,7 @@ function makeQueryBuilderHarness(rows: Array<{ id: string; purchasedAt: Date | n
   };
 
   qb.getMany = async () => rows;
+  qb.getCount = async () => 41;
 
   const receiptRepository = { createQueryBuilder: () => qb };
   const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -433,6 +434,40 @@ function makeQueryBuilderHarness(rows: Array<{ id: string; purchasedAt: Date | n
 }
 
 describe('ReceiptService.find', () => {
+  it('counts every match for the same owner and filters without including the page boundary', async () => {
+    const filters = {
+      merchantName: 'tea',
+      merchantEntityId: 'merchant',
+      placeEntityId: 'place',
+      extractionState: 'manual' as const,
+      purchasedFrom: new Date('2026-01-01T00:00:00Z'),
+      purchasedTo: new Date('2026-02-01T00:00:00Z'),
+    };
+    const page = makeQueryBuilderHarness([]);
+    const count = makeQueryBuilderHarness([]);
+    await page.service.find(CONTEXT, filters);
+    const total = await count.service.countMatching(CONTEXT, {
+      ...filters,
+      afterPurchasedAt: new Date('2026-01-15T00:00:00Z'),
+      afterId: RECEIPT,
+      limit: 1,
+    });
+
+    expect(total).toBe(41);
+    expect(count.wheres).toEqual(page.wheres);
+    expect(count.wheres.map(({ params }) => params)).toEqual([
+      { userId: USER },
+      { merchantPattern: '%tea%' },
+      { merchantEntityId: 'merchant' },
+      { placeEntityId: 'place' },
+      { extractionState: 'manual' },
+      { purchasedFrom: filters.purchasedFrom },
+      { purchasedTo: filters.purchasedTo },
+    ]);
+    expect(count.orders).toHaveLength(0);
+    expect(count.getLimit()).toBe(0);
+  });
+
   it('orders by the index the migration added, NULLS LAST', async () => {
     const harness = makeQueryBuilderHarness([]);
 

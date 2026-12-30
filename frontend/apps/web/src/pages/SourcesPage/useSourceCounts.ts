@@ -9,24 +9,18 @@ import { useImportApi } from '@/pages/ImportPage/useImportApi';
 
 import { useDevices } from './useDevices';
 
-/**
- * `GET /import/runs` caps at 200 and defaults to 50, and returns rows rather
- * than a total — so the count below is "runs on the first page", and asking for
- * the cap is what keeps that honest for any realistic appliance rather than
- * quietly meaning 50.
- */
-const RUN_PAGE = 200;
-
 export interface SourceCounts {
   readonly connections: number;
-  /** Runs on the first page of {@link RUN_PAGE}; see the note there. */
+  /** All import runs in the signed-in user's history. */
   readonly imports: number;
+  /** An older server returned a full page and cannot report an exact count. */
+  readonly importsLowerBound?: boolean;
   /** Browsers and machines that have registered with this appliance. */
   readonly devices: number;
   /**
    * Nothing has ever fed this appliance — no connection, no import, no device.
    *
-   * Deliberately false until both counts have actually come back. A page that
+   * Deliberately false until all counts have actually come back. A page that
    * renders its first-run state during the first paint and then swaps it for a
    * populated one flashes "you have nothing" at someone who has plenty.
    */
@@ -35,12 +29,7 @@ export interface SourceCounts {
 }
 
 /**
- * How much data is already coming in, for the two path tiles to report.
- *
- * The two halves of the page answer to two different backends — connections
- * are GraphQL, import runs are the REST import API (`GET /import/runs`; the API
- * has no global prefix, and the hook's own `/api` is stripped by the dev
- * proxy) — so the counts are gathered here rather than in either half.
+ * Gather the counts for the three source tiles across GraphQL and REST.
  */
 export function useSourceCounts(): SourceCounts {
   const { isFeatureEnabled } = useFeatures();
@@ -50,7 +39,7 @@ export function useSourceCounts(): SourceCounts {
   const { data, loading: connectionsLoading } = useQuery(GET_CONNECTIONS);
   const { devices, loading: devicesLoading } = useDevices();
 
-  const [imports, setImports] = useState<number | null>(null);
+  const [imports, setImports] = useState<{ count: number; lowerBound: boolean } | null>(null);
 
   // `/sources/:half?` is ONE route, so crossing between paths does not remount
   // this page. Without a reason to re-ask, the count fetched on arrival would
@@ -61,7 +50,7 @@ export function useSourceCounts(): SourceCounts {
 
   useEffect(() => {
     if (!importEnabled) {
-      setImports(0);
+      setImports({ count: 0, lowerBound: false });
 
       return;
     }
@@ -73,10 +62,10 @@ export function useSourceCounts(): SourceCounts {
     let cancelled = false;
 
     void api
-      .listRuns(RUN_PAGE)
-      .then((runs) => {
+      .countRuns()
+      .then((result) => {
         if (!cancelled) {
-          setImports(runs.length);
+          setImports(result);
         }
       })
       .catch(() => {
@@ -99,9 +88,10 @@ export function useSourceCounts(): SourceCounts {
 
   return {
     connections,
-    imports: imports ?? 0,
+    imports: imports?.count ?? 0,
+    importsLowerBound: imports?.lowerBound ?? false,
     devices: devices.length,
-    isFirstRun: !loading && connections === 0 && imports === 0 && devices.length === 0,
+    isFirstRun: !loading && connections === 0 && imports?.count === 0 && devices.length === 0,
     loading,
   };
 }

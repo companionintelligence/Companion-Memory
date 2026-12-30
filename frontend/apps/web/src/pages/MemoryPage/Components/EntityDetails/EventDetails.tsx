@@ -1,6 +1,8 @@
 import { useMutation, useQuery } from '@apollo/client/react';
 import { MapPin } from '@ci/shadcn/icons';
 
+import { formatEntityLabel, formatEventType } from '@/components/EntityFields';
+import { SpatialPhotoActions } from '@/components/SpatialPhotoActions';
 import { gql, useFragment } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
@@ -31,6 +33,8 @@ export const GET_EVENT_DRAWER_EXTRAS = gql(`
         # The connector's catch-all for what has no column — for a social.like
         # event that is the liked Page's URL, which the drawer offers as a link.
         metadata
+        eventType
+        sourceId
         # What the event is about, for events that ARE a watch/listen/read: the
         # first linked content rows, with their resolved preview and player.
         contents(first: 3) {
@@ -79,17 +83,6 @@ interface Props {
   entity: MemoryEntityOf<'EventType'>;
 }
 
-function formatTitleCase(value?: string | null): string | null {
-  if (!value) {
-    return null;
-  }
-
-  return value
-    .replace(/[_-]+/g, ' ')
-    .trim()
-    .replace(/\w\S*/g, (word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase());
-}
-
 function formatDateTime(value: string | null | undefined, fmt: DateTimeFormatter): string | null {
   if (!value) {
     return null;
@@ -135,6 +128,30 @@ function formatCoordinates(coords: { lat: number; lng: number } | null): string 
   return coords ? `${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}` : null;
 }
 
+/** Only describe the source on the actual event point. Metadata is connector-controlled. */
+function pinSource(metadata: unknown): string {
+  if (!metadata || typeof metadata !== 'object' || !('location_source' in metadata)) {
+    return '';
+  }
+
+  switch (metadata.location_source) {
+    case 'approximate':
+      return 'Estimated area from place lookup. Check the original location before relying on this pin.';
+    case 'estimated':
+      return 'Estimated from nearby activity. Check the original location before relying on this pin.';
+    case 'geocoded':
+      return 'Place lookup';
+    case 'manual':
+      return 'Typed coordinates';
+    case 'user_matched':
+      return 'Saved place lookup';
+    case 'user_approximate':
+      return 'Saved area estimate';
+    default:
+      return '';
+  }
+}
+
 function DetailSection({ title, items }: { title: string; items: DetailItem[] }) {
   if (items.length === 0) {
     return null;
@@ -176,14 +193,16 @@ export function EventDetails({ entity }: Props) {
 
   const props = (data.location?.properties ?? {}) as LocationProperties;
   const eventFields = entity as EventLocationFields;
+  const eventType = extras?.eventType ?? eventFields.eventType;
   // The event's own point first (a photo's GPS fix), then the linked place's,
   // which is the order the map pin uses. An event can be linked to a place
   // without a point of its own. The place's typed latitude/longitude come from
   // its location_point at full precision. The `lat`/`lng` in its properties
   // are snapped to 3 decimals for geocoded places and missing for hand-made
   // ones, so they are only the last resort (as in PlaceDetails).
+  const point = readGeoJsonPoint(eventFields.mapCoordinates);
   const coordinates =
-    readGeoJsonPoint(eventFields.mapCoordinates) ??
+    point ??
     readCoordinates({ latitude: data.location?.latitude, longitude: data.location?.longitude }) ??
     readCoordinates(props);
   const locationItems: DetailItem[] = [
@@ -191,6 +210,7 @@ export function EventDetails({ entity }: Props) {
     // The bag is free-form JSON. An object here would crash the render.
     { label: 'Address', value: typeof props.address === 'string' ? props.address : '' },
     { label: 'Coordinates', value: formatCoordinates(coordinates) ?? '' },
+    { label: 'Pin source', value: point ? pinSource(extras?.metadata) : coordinates ? 'Linked place' : '' },
     // Nothing else from the place's properties. The rest of that bag is the
     // pipeline's bookkeeping (`promote`, `source`, `place_id`, `type`) and
     // listing it printed raw JSON in the drawer.
@@ -269,11 +289,11 @@ export function EventDetails({ entity }: Props) {
         });
       }}
       metaItems={[
-        { label: 'Source', value: formatTitleCase(data.sourceSystem) },
+        { label: 'Source', value: formatEntityLabel(data.sourceSystem) },
         { label: 'Starts', value: formatDateTime(data.startTime, fmt) },
         { label: 'Ends', value: formatDateTime(data.endTime, fmt) },
         { label: 'Duration', value: formatDuration(data.startTime, data.endTime) },
-        { label: 'Type', value: formatTitleCase(eventFields.eventType) ?? 'Event' },
+        { label: 'Type', value: formatEventType(eventType) },
         {
           label: 'Link',
           value: pageUrl ? (
@@ -291,7 +311,19 @@ export function EventDetails({ entity }: Props) {
         { label: 'Dimensions', value: dimensions },
         { label: 'Size', value: data.mediaSize != null ? formatBytes(data.mediaSize) : null },
       ]}
-      detailSections={<DetailSection title="Location" items={locationItems} />}
+      detailSections={
+        <>
+          <SpatialPhotoActions
+            event={{
+              ...data,
+              eventType,
+              sourceId: extras?.sourceId,
+              metadata: extras?.metadata,
+            }}
+          />
+          <DetailSection title="Location" items={locationItems} />
+        </>
+      }
       rawData={data}
     />
   );

@@ -242,9 +242,7 @@ export class SerializerService {
 
   private serializeItem(entity: Item) {
     const condition = entity.condition ? str(entity.condition) : '';
-    const parts = [clip(entity.description, 80), condition ? `condition: ${condition}` : ''].filter(
-      Boolean,
-    );
+    const parts = [clip(entity.description, 80), condition ? `condition: ${condition}` : ''].filter(Boolean);
 
     return join(`[Item] ${entity.name ?? 'Unknown item'}`, ...parts);
   }

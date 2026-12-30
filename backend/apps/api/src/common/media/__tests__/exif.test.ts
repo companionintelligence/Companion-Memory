@@ -4,6 +4,15 @@
 jest.mock('exifr', () => ({ __esModule: true, default: { parse: jest.fn() } }));
 import exifr from 'exifr';
 
+// The metadata tests use invented paths. Give them a short, readable file.
+// A separate suite parses actual JPEG bytes from disk with the real reader.
+jest.mock('node:fs', () => {
+  const real = jest.requireActual<typeof import('node:fs')>('node:fs');
+
+  return { ...real, promises: { ...real.promises, open: jest.fn() } };
+});
+import fs from 'node:fs';
+
 // Stub child_process.execFile so the ffprobe call is deterministic without
 // requiring the binary on the test host. jest.mock is hoisted above local
 // `const`s, so the referenced mock must be named `mock*` for the hoist check
@@ -58,6 +67,20 @@ function mockFfprobeMissing() {
   });
 }
 
+const file = {
+  stat: jest.fn(),
+  read: jest.fn(),
+  close: jest.fn(),
+};
+const openFile = fs.promises.open as unknown as jest.Mock;
+beforeEach(() => {
+  parseMock.mockReset();
+  openFile.mockReset().mockResolvedValue(file);
+  file.stat.mockReset().mockResolvedValue({ size: 4, isFile: () => true });
+  file.read.mockReset().mockResolvedValue({ bytesRead: 4 });
+  file.close.mockReset().mockResolvedValue(undefined);
+});
+
 describe('exifWallClockToUtc', () => {
   it('re-interprets a local wall-clock as the same wall-clock in UTC (host-TZ-independent)', () => {
     const local = new Date(2021, 4, 1, 12, 30, 15);
@@ -94,6 +117,52 @@ describe('parseExifOffsetMinutes', () => {
 });
 
 describe('parseExifSafe', () => {
+  it('closes the handle before parsing and supplies only a buffer', async () => {
+    parseMock.mockImplementation(async (input) => {
+      expect(file.close).toHaveBeenCalledTimes(1);
+      expect(Buffer.isBuffer(input)).toBe(true);
+
+      return { Make: 'Example' };
+    });
+    expect(await parseExifSafe('image.jpg')).toEqual({ Make: 'Example' });
+    expect(file.stat).toHaveBeenCalledWith();
+  });
+
+  it('skips oversized metadata without reading the file or handing off its path', async () => {
+    file.stat.mockResolvedValueOnce({ size: 256 * 1024 * 1024 + 1, isFile: () => true });
+    expect(await extractImageExif('oversized.tif')).toEqual({ metadata: {} });
+    expect(file.read).not.toHaveBeenCalled();
+    expect(parseMock).not.toHaveBeenCalled();
+    expect(file.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['stat', 'read'] as const)(
+    'closes the handle on %s failure without falling back to a path',
+    async (op) => {
+      file[op].mockRejectedValueOnce(new Error('read failed'));
+      expect(await extractImageExif('broken.tif')).toEqual({ metadata: {} });
+      expect(file.close).toHaveBeenCalledTimes(1);
+      expect(parseMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not retry a missing file through the library', async () => {
+    openFile.mockRejectedValueOnce(new Error('gone'));
+    expect(await extractImageExif('missing.jpg')).toEqual({ metadata: {} });
+    expect(parseMock).not.toHaveBeenCalled();
+  });
+
+  it('handles short reads and ignores files truncated while being read', async () => {
+    file.read.mockResolvedValueOnce({ bytesRead: 2 }).mockResolvedValueOnce({ bytesRead: 2 });
+    await parseExifSafe('short.jpg');
+    expect(file.read).toHaveBeenCalledTimes(2);
+    expect(parseMock).toHaveBeenCalledTimes(1);
+    file.read.mockResolvedValueOnce({ bytesRead: 0 });
+    await extractImageExif('truncated.jpg');
+    expect(parseMock).toHaveBeenCalledTimes(1);
+    expect(file.close).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects after the timeout when exifr hangs — so one corrupt HEIC cannot wedge the walk', async () => {
     parseMock.mockReturnValue(new Promise(() => {}));
     await expect(parseExifSafe('bad.heic', { gps: true }, 50)).rejects.toThrow('exif-timeout');

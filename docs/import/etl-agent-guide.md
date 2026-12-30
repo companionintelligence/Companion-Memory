@@ -118,6 +118,7 @@ way round.
 | Stage runners | `.../import/stages/{UnpackStage,ParseStage,MediaStage,PushStage}.ts` |
 | Archive extraction, zip-slip and cap enforcement | `.../import/archive/{extract,unpack,repairEntryNames,systemExtract}.ts` |
 | Recognition + the 71 parsers | `.../import/datasources/` (`registry.ts`, `index.ts`, one file per source) |
+| The parts of one Google Takeout export: which files they are, and putting them back into one tree | `.../import/archive/takeoutParts.ts` |
 | Staging writer, within-run dedupe, drop **and keep** ledgers | `.../import/staging/{StagedWriter,identity,contentDigest}.ts` |
 | Staging writer, within-run dedupe, drop ledger | `.../import/staging/{StagedWriter,identity,contentDigest}.ts` |
 | **Per-stage telemetry**: the closed drop vocabulary, the `consumed = produced + dropped` summary, the failure context | `.../import/telemetry/{dropReasons,stageSummary,stageError}.ts` |
@@ -141,7 +142,7 @@ way round.
 
 | Stage | Weight | Does | Loses, if anything, at |
 |---|---|---|---|
-| `unpack` | 20 | Acquires the source **by rename**, expands through the guarded extractor (zip-slip, entry/byte caps), recursively expands nested archives, flattens the `Takeout/` wrapper, strips symlinks | `detail.rejected[]`, `detail.extractionLoss`, `detail.symlinksRemoved` |
+| `unpack` | 20 | Acquires the source **by rename**, expands through the guarded extractor (zip-slip, entry/byte caps), recursively expands nested archives, flattens the `Takeout/` wrapper, puts the parts of one Takeout export back into one tree, strips symlinks | `detail.rejected[]`, `detail.extractionLoss`, `detail.symlinksRemoved` |
 | `parse` | 35 | Recognises data sources under the tree, then runs one parser per match into `StagedWriter` | `detail.failures[]` (a parser that threw), `detail.sources[N].drops` (records a parser deliberately discarded), `detail.sources[N].itemsDeduped`. Its opposite, `detail.sources[N].keeps`, counts records a gate would have discarded and the parser rescued — deliberately NOT folded into `drops` |
 | `media` | 30 | Uploads every staged row's bytes to the object store and stamps `metadata.FileId` | `detail.failed`; a row whose bytes could not be read gets `metadata.FileMediaError` and is skipped by the resume query |
 | `push` | 15 | Fans each staged row through `destinationsFor` into the in-process `ci.*` services | `staged_items.push_status='failed'` + `.push_error`; `detail.entities.unresolved` |
@@ -166,6 +167,17 @@ deliberate and load-bearing: reporting five-of-six-sources as a failure is what
 teaches people to re-upload 40GB because one parser met a file it disliked.
 `partial` runs stay eligible for a later `push` (see `PUSH_ELIGIBLE_WHERE` in
 `ImportRunService.ts`); `cancelled` ones do not.
+
+**`completed` does not mean "in memory".** It means that every stage the run was
+asked for is over. A wizard upload is asked for `unpack`, `parse` and `media` only,
+so it ends `completed` (or `partial`) with its rows staged and not in `ci.*`, apart
+from the files and attachments that `media` has already stored. Sync adds the `push`
+stage later, and `'push'` to `requested_stages` with it (`ImportRunService.startPush`).
+So read `requestedStages` beside `status` before you tell anyone that something was
+imported. The web UI does that in `savesToMemory` (`runFormat.ts`): such a run says
+"Read, not in your memory yet" until it has been synced. If the parse staged nothing,
+the run's `dataSources` list is empty, Sync does not offer it, and the web UI says
+"Read, nothing found to save".
 
 ### 1.4 One queue per stage KIND, and what that costs
 
@@ -1172,7 +1184,7 @@ variable, where it used to skip as "no database".
 ### 4.4 The commands
 
 ```bash
-export PATH="$HOME/.nvm/versions/node/v22.15.1/bin:$PATH"   # the repo pins 22.15.1 (.nvmrc)
+export PATH="$HOME/.nvm/versions/node/v26.15.1/bin:$PATH"   # the repo pins 26.15.1 (.nvmrc)
 
 yarn workspace @ci/be-api typecheck
 yarn workspace @ci/fe-web typecheck
@@ -1243,7 +1255,7 @@ per-kind stage queues (§1.5) — and it is verifiable in one statement:
 route: the compose services (`database`, `object-store`, `hbpe-service`,
 `summary-service`, `powersync`) plus the three `Procfile` processes — `api`
 (`CI_ROLE=web`), `worker` (`CI_ROLE=worker`) and `web`. It requires `overmind`,
-`caddy` with its admin API reachable on `:2019`, Docker, and Node 22.15.1.
+`caddy` with its admin API reachable on `:2019`, Docker, and Node 26.15.1.
 
 Useful targets: `make dbshell`, `make dburl`, `make url`, `make urls`,
 `make testuser` (creates a local user and prints a fresh API key), `make migrate`.
@@ -1335,6 +1347,29 @@ and keeps the dominant-source behaviour. Folders are only ever created, never
 removed, so an appliance that has been through several releases may show a
 superset of the 54.
 
+**The parts of one Takeout export are one run.** Google splits a larger export into
+several zips (`takeout-20260406T202814Z-9-001.zip`,
+`takeout-20260406T202814Z-11-001.zip`), and it can put a photo in one of them and
+the `.json` with its date, place, title and people in another. A run for every zip
+leaves those photos without details. So parts that are started together become one
+unit: the inbox moves them into one folder first, the import page and `ci import`
+put them into one upload (`paths` and `dropId` on `POST /import/uploads`), and
+`unpack` merges them into one tree (`archive/takeoutParts.ts`). Parts belong
+together when the time in their names is the same to the second, so two exports
+are never mixed. Such a run needs room for the whole export and one zip: a zip is
+deleted once it is unpacked, and the working copy of a photo once it is stored. A
+part that did not come out whole is named in `detail.rejected[]`, and the run is
+`partial`.
+
+A photo that still came without its `.json` counts as `kept_without_sidecar` in
+`detail.sources[N].keeps`, and the runs API returns the sum as
+`photosWithoutDetails`, which the import page shows. When a later run has the
+`.json`, `push` finds the photo by its file and completes the event an earlier run
+saved, instead of writing a second one (`push/savedPhotos.ts`). A photo that a
+person deleted stays deleted, unless it lacked those details at the time.
+`__tests__/takeoutParts.integration.spec.ts` runs all of this on a made-up export
+in three parts.
+
 **And it consumes.** `UnpackStage` acquires by **rename** (`sources/localAcquire.ts`;
 an EXDEV copy falls back to copy-then-delete, and both routes are crash-recoverable
 through a deterministic temp name). The unit leaves the inbox when the run starts;
@@ -1378,7 +1413,7 @@ yarn workspace @ci/cli dev <command>          # or `ci <command>` once installed
 |---|---|
 | `datasources [--catalog]` | The 71 registered importers, or the authored services list |
 | `recognize <path>` | Asks every parser what it makes of a path, importing nothing. Confined to `CI_IMPORT_ROOTS` + the caller's inbox subtree |
-| `import <path…> [--stages] [--wait]` | Uploads archives and runs `unpack → parse → media → push` |
+| `import <path…> [--stages] [--wait]` | Uploads archives and runs `unpack → parse → media → push`. One run per archive; the parts of one Takeout export share one |
 | `inbox [--start] [--only] [--skip] [--units]` | Scans the caller's inbox subtree; `--start` imports it, smallest unit first. `~3.0GB` / `49788+` mark a size the walk stopped measuring, and a unit listed with **no parsers** ran out of recognition budget — it will not match `--only` |
 | `runs [runId] [--wait]` | Runs and their stage bars |
 | `push [--run <id>] [--dry-run]` | Appends a `push` stage to every run whose rows are staged and uncommitted |
@@ -1887,7 +1922,9 @@ the record is in `ci.*`, it just arrived earlier.
 
 `entities.skipped` never made a run partial: it also counts bookkeeping-type
 exclusions (`isGraphExcluded` — an `email_thread` per thread on every ordinary
-gmail import), which is the stage working as designed.
+gmail import), which is the stage working as designed. So are the people the
+owner asked `memory.forget` to erase, who are left out of the import. When there
+are any, `entities.forgotten` counts them on their own as well.
 
 `detail.summary` (§6.2) is the additive part of this JSON, and the only place
 `deduped`'s three constituent outcomes are told apart — already present in the

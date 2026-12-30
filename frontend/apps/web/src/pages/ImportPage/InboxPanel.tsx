@@ -4,8 +4,9 @@ import { DECIMAL_UNITS, formatBytes as formatSharedBytes } from '@ci/common';
 import { Alert, Button, Card } from '@ci/shadcn';
 import { FileArchive, Folder, Inbox, Loader2, RefreshCcw } from '@ci/shadcn/icons';
 
+import { takeoutExportOf } from './groupImportFiles';
 import { ServiceBadges } from './ServiceBadges';
-import { useImportApi, type InboxScan, type InboxUnitResult } from './useImportApi';
+import { useImportApi, type InboxScan, type InboxUnit, type InboxUnitResult } from './useImportApi';
 
 /**
  * The inbox folder: batch import without the per-archive drag-and-drop.
@@ -147,6 +148,13 @@ export function InboxPanel() {
   // Both absent from a server older than this screen.
   const unreadable = scan.unreadable ?? [];
   const unmovable = scan.unmovable ?? [];
+  const byImport = new Map<string, string[]>();
+
+  for (const unit of scan.units) {
+    if (!unit.claimed) {
+      byImport.set(importOf(unit), [...(byImport.get(importOf(unit)) ?? []), unit.path]);
+    }
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -240,6 +248,7 @@ export function InboxPanel() {
         <ul className="flex flex-col gap-2">
           {scan.units.map((unit) => {
             const result = results.get(unit.path);
+            const importedWith = byImport.get(importOf(unit)) ?? [];
 
             return (
               <li key={unit.path}>
@@ -257,6 +266,11 @@ export function InboxPanel() {
                         {formatBytes(unit.sizeBytes)}
                         {unit.kind === 'directory' ? ` · ${unit.fileCount} files` : ''}
                       </p>
+                      {importedWith.length > 1 && !unit.claimed ? (
+                        <p className="text-muted-foreground text-xs">
+                          Imported together with the other parts of this export.
+                        </p>
+                      ) : null}
                       {result?.error == null ? null : (
                         <p className="text-destructive text-xs">{result.error}</p>
                       )}
@@ -290,7 +304,7 @@ export function InboxPanel() {
                         size="sm"
                         className="shrink-0"
                         disabled={busy}
-                        onClick={() => void startUnits([unit.path])}
+                        onClick={() => void startUnits(importedWith)}
                       >
                         Import
                       </Button>
@@ -341,6 +355,18 @@ function forgetEndedRuns(
   }
 
   return next;
+}
+
+/**
+ * The path a unit is imported as. All parts of one Takeout export in a folder
+ * have the same one, because the server puts them together: the details of a
+ * photo can be in another part than the photo.
+ */
+function importOf(unit: InboxUnit): string {
+  const name = unit.path.slice(unit.path.lastIndexOf('/') + 1);
+  const folder = unit.kind === 'file' ? takeoutExportOf(name) : null;
+
+  return folder == null ? unit.path : `${unit.path.slice(0, -name.length)}${folder}`;
 }
 
 /** Paths in the inbox the server has a problem with, each with why. */

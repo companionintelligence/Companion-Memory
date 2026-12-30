@@ -1,5 +1,6 @@
 import { DeviceLayoutProvider, isNativePlatform } from '@ci/common';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { captureFromCamera, chooseAudioFiles, chooseFiles, chooseFromLibrary } from '@/lib/captureMedia';
@@ -70,9 +71,11 @@ function setViewport(mobile: boolean) {
 
 function renderCapture() {
   return render(
-    <DeviceLayoutProvider args={[]}>
-      <CaptureModal open onClose={() => undefined} />
-    </DeviceLayoutProvider>,
+    <MemoryRouter>
+      <DeviceLayoutProvider args={[]}>
+        <CaptureModal open onClose={() => undefined} />
+      </DeviceLayoutProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -97,6 +100,7 @@ describe('CaptureModal', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Photo' })).toBeInTheDocument());
     expect(screen.getByText('Save to Memory')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Scan document' })).toHaveAttribute('href', '/scan');
     expect(screen.getByRole('button', { name: 'Video' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Audio' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Files' })).toBeInTheDocument();
@@ -305,12 +309,14 @@ describe('CaptureModal', () => {
 
   it('portals the mobile shell to document.body so header tooltips cannot paint over it', async () => {
     render(
-      <DeviceLayoutProvider args={[]}>
-        <header className="z-20">
-          <button type="button">Add</button>
-          <CaptureModal open onClose={() => undefined} />
-        </header>
-      </DeviceLayoutProvider>,
+      <MemoryRouter>
+        <DeviceLayoutProvider args={[]}>
+          <header className="z-20">
+            <button type="button">Add</button>
+            <CaptureModal open onClose={() => undefined} />
+          </header>
+        </DeviceLayoutProvider>
+      </MemoryRouter>,
     );
 
     const shell = await screen.findByTestId('capture-shell');

@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { renderHook, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 
-import { creditedSources } from './useSourceUsage';
+import type { ImportRun } from '../useImportApi';
+
+import { creditedSources, useSourceUsage } from './useSourceUsage';
+
+const api = vi.hoisted(() => ({ ready: true, listRuns: vi.fn() }));
+
+vi.mock('../useImportApi', () => ({ useImportApi: () => api }));
 
 /**
  * The crediting rules behind the picker's "imported ✓" — born from a real
@@ -45,5 +52,35 @@ describe('creditedSources', () => {
 
   it('credits nothing for an undeclared run that detected nothing', () => {
     expect(creditedSources({ dataSources: [], declaredSources: null })).toEqual([]);
+  });
+});
+
+describe('useSourceUsage', () => {
+  function finished(overrides: Partial<ImportRun>): Partial<ImportRun> {
+    return { status: 'completed', declaredSources: null, finishedAt: '2026-12-20T10:00:00Z', ...overrides };
+  }
+
+  it('dates a source from the runs that saved it, not from an upload that waits for Sync', async () => {
+    // The tile says "imported" beside this date. The records of an upload that
+    // was only read are not in memory, however it ended.
+    api.listRuns.mockResolvedValue([
+      finished({ dataSources: ['spotify'], requestedStages: ['unpack', 'parse', 'media', 'push'] }),
+      finished({
+        status: 'partial',
+        dataSources: ['facebook'],
+        requestedStages: ['unpack', 'parse', 'media', 'push'],
+      }),
+      finished({ dataSources: ['strava'], requestedStages: ['unpack', 'parse', 'media'] }),
+      finished({
+        status: 'partial',
+        dataSources: ['instagram'],
+        requestedStages: ['unpack', 'parse', 'media'],
+      }),
+    ]);
+
+    const { result } = renderHook(() => useSourceUsage());
+
+    await waitFor(() => expect(result.current.size).toBeGreaterThan(0));
+    expect([...result.current.keys()].sort()).toEqual(['facebook', 'spotify']);
   });
 });

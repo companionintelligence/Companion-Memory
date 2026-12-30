@@ -604,6 +604,8 @@ health: ## Check the repository for prerequisites
 init: ## Initialize repository after checkout
 	@printf "$(call task_icon,init,🏗️) Initializing repository...\n\n"
 
+	@# Node 25 and later do not come with Corepack.
+	@command -v corepack >/dev/null || npm install --global corepack@0.36.0
 	@corepack enable
 	@corepack prepare yarn@$$(grep '"packageManager"' package.json | cut -d@ -f2 | tr -d '", ') --activate
 	@which asdf >/dev/null && asdf reshim nodejs || printf "\n$(YELLOW)•$(RESET) asdf binary not found, skipping reshim step...\n\n"
@@ -716,6 +718,13 @@ docs-check: ## Verify normative markdown links and CI workflow references
 	@printf "$(call task_icon,docs-check,📚) Checking documentation integrity...\n\n"
 	@node scripts/docs-check.mjs
 	@printf "$(GREEN)✓$(RESET) Documentation integrity verified.\n\n"
+
+# Quint is not a dependency of any workspace, so `make install` never brings it. CI's
+# spec-check.yml installs it itself; this does the same here, at the versions and checksums
+# that workflow pins (the script reads them out of it).
+.PHONY: install-quint
+install-quint: ## Install Quint for the spec checks, at the version spec-check.yml pins
+	@scripts/spec/install-quint.sh
 
 .PHONY: pr-gate
 pr-gate: ## Run the fast local PR gate (docs-check, depcheck ratchet, typecheck, changed unit tests)

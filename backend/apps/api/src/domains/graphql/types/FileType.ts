@@ -80,9 +80,11 @@ export class FileType implements Node, Taggable {
       externalId: file.externalId,
       sourceUrl: file.url,
       tags: [], // Hydrated by resolver
-      parseStatus: file.parseStatus,
-      parseError: file.parseError,
-      parsedAt: file.parsedAt,
+      // Only FileResolver can authorize these diagnostics, including on a
+      // file nested under a shared item or a search result.
+      parseStatus: null,
+      parseError: null,
+      parsedAt: null,
       createdAt: file.createdAt,
       updatedAt: file.updatedAt,
     };

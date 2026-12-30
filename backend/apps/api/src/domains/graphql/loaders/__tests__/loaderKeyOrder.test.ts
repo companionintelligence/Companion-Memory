@@ -11,6 +11,7 @@ import { EventContentsLoader } from '../EventContentsLoader';
 import { EventLoader } from '../EventLoader';
 import { EventMediaLoader } from '../EventMediaLoader';
 import { FileItemsLoader } from '../FileItemsLoader';
+import { FileTextCoverageLoader } from '../FileTextCoverageLoader';
 import { ItemAcquisitionLoader, ReceiptLineItemsLoader } from '../ItemAcquisitionLoader';
 import { ItemFileLoader } from '../ItemFileLoader';
 import { ItemIdentifierLoader, ProductIdentifierLoader } from '../ItemIdentifierLoader';
@@ -489,6 +490,22 @@ const CASES: readonly LoaderCase[] = [
       return (id) => loader.load(CTX, id);
     },
     probe: (value) => (value as { parentId: string } | null)?.parentId ?? null,
+    empty: null,
+  },
+  {
+    name: 'FileTextCoverageLoader',
+    build: (present) => {
+      const loader = new FileTextCoverageLoader(
+        stub({
+          findTextCoverage: async (_ctx: unknown, ids: string[]) =>
+            planner(ids, present, (id) => ({ fileId: id, chunks: 3 })),
+        }),
+        stub(LOGGER),
+      );
+
+      return (id) => loader.load(CTX, id);
+    },
+    probe: (value) => (value as { fileId: string } | null)?.fileId ?? null,
     empty: null,
   },
   {

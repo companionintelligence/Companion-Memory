@@ -23,11 +23,22 @@ import math
 import torch
 import torch.nn.functional as F
 
-from ci.hbpe.model.checkpoints import HMT_CALIBRATED, HMT_CKPT, user_ckpt_dir
-from ci.hbpe.model.dataset import TokenStreamDataset
+from ci.hbpe.model.checkpoints import (
+    HMT_CALIBRATED,
+    HMT_CKPT,
+    bundle_vocab,
+    user_ckpt_dir,
+)
+from ci.hbpe.model.dataset import (
+    InsufficientTrainingData,
+    TokenStreamDataset,
+    checkpoint_splits,
+)
+from ci.hbpe.model.train_io import atomic_torch_save
 from ci.hbpe.model.transformer import HMTModel
 from ci.hbpe.model.vocab import (
     EOD_IDX,
+    MASK_IDX,
     PAD_IDX,
     SOD_IDX,
     Vocab,
@@ -43,7 +54,7 @@ T_SEARCH_MIN = 0.1
 T_SEARCH_MAX = 5.0
 T_SEARCH_STEPS = 100
 
-_SPECIAL_IDX = {PAD_IDX, SOD_IDX, EOD_IDX}
+_SPECIAL_IDX = {PAD_IDX, MASK_IDX, SOD_IDX, EOD_IDX}
 
 
 def calibrate(
@@ -63,10 +74,21 @@ def calibrate(
             else ("mps" if torch.backends.mps.is_available() else "cpu")
         )
 
-    l0_vocab = build_l0_vocab()
-    l1_vocab = build_l1_vocab(user_id)
+    # Read the weights and manifest together. The checkpoint path can be
+    # replaced during the temperature search, so never reload it at save time.
+    ckpt_dir = user_ckpt_dir(user_id)
+    src_ckpt = torch.load(ckpt_dir / HMT_CKPT, map_location="cpu", weights_only=True)
+    if "split_manifest" in src_ckpt:
+        dates = checkpoint_splits(src_ckpt)["val"]
+        if val_ds.user_id != user_id or val_ds.dates != dates or val_ds.extra_sequences:
+            raise ValueError(
+                "Calibration data does not match the checkpoint validation split"
+            )
 
-    model = _load_hmt(user_id, l0_vocab, l1_vocab, device)
+    l0_vocab = build_l0_vocab()
+    l1_vocab = bundle_vocab(ckpt_dir) or build_l1_vocab(user_id)
+
+    model = _load_hmt(src_ckpt, l0_vocab, l1_vocab, device)
 
     # Measure ECE before scaling
     ece_before = _measure_ece(
@@ -89,11 +111,9 @@ def calibrate(
     )
 
     # Save calibrated checkpoint (same weights + fingerprint, add temperature)
-    ckpt_dir = user_ckpt_dir(user_id, create=True)
-    src_ckpt = torch.load(ckpt_dir / HMT_CKPT, map_location=device, weights_only=True)
     src_ckpt["temperature"] = best_T
     cal_path = ckpt_dir / HMT_CALIBRATED
-    torch.save(src_ckpt, cal_path)
+    atomic_torch_save(src_ckpt, cal_path)
     log.info("Saved calibrated checkpoint → %s", cal_path)
 
     report = {
@@ -115,9 +135,7 @@ def calibrate(
 # ── Internals ─────────────────────────────────────────────────────────────────
 
 
-def _load_hmt(user_id: str, l0_vocab: Vocab, l1_vocab: Vocab, device: str) -> HMTModel:
-    ckpt_path = user_ckpt_dir(user_id) / HMT_CKPT
-    ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
+def _load_hmt(ckpt: dict, l0_vocab: Vocab, l1_vocab: Vocab, device: str) -> HMTModel:
     model = HMTModel(l0_vocab_size=len(l0_vocab), l1_vocab_size=len(l1_vocab)).to(
         device
     )
@@ -148,6 +166,8 @@ def _find_temperature(
             best_nll = nll
             best_T = T
 
+    if not math.isfinite(best_nll):
+        raise FloatingPointError("No finite calibration loss")
     return best_T, best_nll
 
 
@@ -202,7 +222,9 @@ def _compute_nll(
                     total_nll += nll1.item()
                     n_tokens += valid1.sum().item()
 
-    return total_nll / max(n_tokens, 1)
+    if not n_tokens:
+        raise InsufficientTrainingData("No calibration targets")
+    return total_nll / n_tokens
 
 
 def _measure_ece(
@@ -276,7 +298,7 @@ def _accumulate_ece_bins(logits, targets, level_ids, level, bins, temperature, d
 def _ece_from_bins(bins: list[dict]) -> float:
     total_n = sum(b["n"] for b in bins)
     if total_n == 0:
-        return 0.0
+        raise InsufficientTrainingData("No calibration observations for this level")
     ece = sum(
         (b["n"] / total_n) * abs(b["conf"] / b["n"] - b["acc"] / b["n"])
         for b in bins

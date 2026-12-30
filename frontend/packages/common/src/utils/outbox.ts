@@ -11,8 +11,9 @@
  * | Route                          | Meaning                                                |
  * | ------------------------------ | ------------------------------------------------------ |
  * | `POST   /api/outbox`           | enqueue one item; 201 with `{id,status,capturedAt,seq}` |
- * | `GET    /api/outbox`           | list oldest-first, plus `counts` and `capacity`         |
+ * | `GET    /api/outbox`           | list oldest-first, paged, plus `counts` and capacities  |
  * | `DELETE /api/outbox`           | drop every item (sign-out); 200 with `{deleted}`        |
+ * | `POST   /api/outbox/delete`    | drop an uploaded batch in one commit                    |
  * | `GET    /api/outbox/{id}`      | one item, including its `payload`                       |
  * | `DELETE /api/outbox/{id}`      | drop one item (flushed, or user-discarded); 204         |
  * | `POST   /api/outbox/{id}/attempt` | record a flush outcome                              |
@@ -46,7 +47,8 @@ import { FetchJsonError, fetchJson } from './fetchJson';
 import { localHubHeaders, localHubSession } from './localHub';
 
 /**
- * Hard cap on queued items. Mirrors the sidecar's own constant; the sidecar is the
+ * Hard cap on queued items other than location fixes, which have a larger one of their own
+ * (`positionCapacity` on {@link listOutbox}). Mirrors the sidecar's own constant; the sidecar is the
  * authority (it is what returns 507), and the live numbers always come back in the
  * `capacity` block of {@link listOutbox}. Exported so UI can reason about pressure
  * before a list round-trip.
@@ -100,6 +102,8 @@ export interface OutboxCounts {
   pending: number;
   needsAttention: number;
   total: number;
+  /** The pending rows by `kind`. Absent from a sidecar that predates it. */
+  pendingByKind?: Record<string, number>;
 }
 
 /** Live capacity, so callers can surface pressure before an enqueue is refused. */
@@ -113,7 +117,18 @@ export interface OutboxListing {
   /** Oldest-first (ascending `seq`). */
   items: OutboxItem[];
   counts: OutboxCounts;
+  /** Room for everything but location fixes (for everything, on a sidecar that predates the split). */
   capacity: OutboxCapacity;
+  /** Room for location fixes. Absent from a sidecar that predates the split. */
+  positionCapacity?: OutboxCapacity;
+}
+
+/** Which rows {@link listOutbox} returns. The counts and capacities always cover the whole queue. */
+export interface OutboxPage {
+  /** At most this many rows. A sidecar that predates paging ignores it and returns them all. */
+  limit?: number;
+  /** Only rows with a higher `seq`: the last one seen, to get the next page. */
+  after?: number;
 }
 
 /** 201 body of a successful enqueue. */
@@ -356,11 +371,32 @@ export async function enqueueOutboxItem(input: OutboxEnqueueInput): Promise<Outb
   return requireBody(await callOutbox<OutboxEnqueueAck>(OUTBOX_PATH, { method: 'POST', body }), 'enqueue');
 }
 
-/** List queued items oldest-first, with queue-wide `counts` and `capacity`. */
-export async function listOutbox(status: OutboxStatusFilter = 'all'): Promise<OutboxResult<OutboxListing>> {
-  const query = status === 'all' ? '' : `?status=${encodeURIComponent(status)}`;
+/** List queued items oldest-first, with queue-wide `counts` and capacities. */
+export async function listOutbox(
+  status: OutboxStatusFilter = 'all',
+  page: OutboxPage = {},
+): Promise<OutboxResult<OutboxListing>> {
+  const params = new URLSearchParams();
 
-  return requireBody(await callOutbox<OutboxListing>(`${OUTBOX_PATH}${query}`, { method: 'GET' }), 'list');
+  if (status !== 'all') {
+    params.set('status', status);
+  }
+
+  if (page.limit !== undefined) {
+    params.set('limit', String(page.limit));
+  }
+
+  if (page.after !== undefined) {
+    params.set('after', String(page.after));
+  }
+
+  // Not `params.size`, which the older WebViews the phone apps still support do not have.
+  const query = params.toString();
+
+  return requireBody(
+    await callOutbox<OutboxListing>(`${OUTBOX_PATH}${query && `?${query}`}`, { method: 'GET' }),
+    'list',
+  );
 }
 
 /** One item **including its payload** — the only route that returns it. */
@@ -379,6 +415,31 @@ export async function removeOutboxItem(id: string): Promise<OutboxResult<void>> 
   const result = await callOutbox<never>(`${OUTBOX_PATH}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
   return result.ok ? { ok: true, value: undefined } : result;
+}
+
+/**
+ * Remove an uploaded batch in one commit. A sidecar that predates the route has them removed
+ * one by one. Rows already gone are fine; an error means some may still be queued.
+ */
+export async function removeOutboxItems(ids: readonly string[]): Promise<OutboxResult<void>> {
+  const result = await callOutbox<{ deleted?: number }>(`${OUTBOX_PATH}/delete`, {
+    method: 'POST',
+    body: { ids },
+  });
+
+  if (result.ok) {
+    return { ok: true, value: undefined };
+  }
+
+  for (const id of ids) {
+    const removed = await removeOutboxItem(id);
+
+    if (!removed.ok && removed.reason !== 'not_found') {
+      return removed;
+    }
+  }
+
+  return { ok: true, value: undefined };
 }
 
 /**

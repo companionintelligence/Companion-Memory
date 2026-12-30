@@ -522,8 +522,12 @@ describe('MaintenanceOrchestratorService', () => {
       { leg: 'promote_observation', ok: true, result: { jobId: null, status: 'noop' } },
       { leg: 'search_index' },
     ]);
-    expect(ORCHESTRATE_STAGES.indexOf('promote_observation')).toBeGreaterThan(ORCHESTRATE_STAGES.indexOf('media_dimensions'));
-    expect(ORCHESTRATE_STAGES.indexOf('promote_observation')).toBeLessThan(ORCHESTRATE_STAGES.indexOf('search_index'));
+    expect(ORCHESTRATE_STAGES.indexOf('promote_observation')).toBeGreaterThan(
+      ORCHESTRATE_STAGES.indexOf('media_dimensions'),
+    );
+    expect(ORCHESTRATE_STAGES.indexOf('promote_observation')).toBeLessThan(
+      ORCHESTRATE_STAGES.indexOf('search_index'),
+    );
   });
 
   it('reverse_geocode does not count estimated coordinates, which the listener refuses to name', async () => {

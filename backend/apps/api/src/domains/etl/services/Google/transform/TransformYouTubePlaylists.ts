@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { LoggerService } from '@ci/common/logging';
-import { type Connection, ConnectionService } from '@ci/domains/connections';
+import { type Connection } from '@ci/domains/connections';
 import {
   type CreateContentDto,
   ContentService,
@@ -32,7 +32,6 @@ interface YouTubePlaylist {
 export class YouTubePlaylistsTransformService {
   constructor(
     private readonly contentService: ContentService,
-    private readonly connectionService: ConnectionService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(YouTubePlaylistsTransformService.name);

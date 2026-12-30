@@ -1,0 +1,4 @@
+- Long trips out of reach of Memory: the phone now keeps up to 100,000 waiting locations instead of 5,000, warns you before it runs out of room, and uploads them in batches.
+- A capture that Memory couldn't store stays on the phone to try again.
+- Log out shows it's working while your last captures upload.
+- Signing in with your Companion account now uses post-quantum signatures.

@@ -669,7 +669,7 @@ function hoistSystemMessages(messages: ChatCompletionMessageParam[]): ChatComple
 }
 
 /** Whether `content` opens any tool-call markup the salvager reads, finished or not. */
-function hasToolMarkup(content: string): boolean {
+export function hasToolMarkup(content: string): boolean {
   return /<tool_?call\b|<function=/i.test(content);
 }
 

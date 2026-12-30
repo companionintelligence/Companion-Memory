@@ -77,6 +77,7 @@ function stageWith(rows: StagedRow[], legacyRowName: string | null, mergedFrom: 
     rekeyImportedEntities: jest.fn(async (_ctx: unknown, moves: Array<Record<string, string>>) =>
       moves.map((move) => ({ ...move, entityId: 'collapsed-row' })),
     ),
+    findForgottenPeople: jest.fn(async () => new Set<string>()),
     ingest: jest.fn(async (_ctx: unknown, input: { entities: Array<{ key: string }> }) => ({
       entities: input.entities.map((e, i) => ({ key: e.key, entityId: `entity-${i}` })),
       relationships: [],

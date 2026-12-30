@@ -1,5 +1,13 @@
+# The current Node.js 24 release; the PowerSync image below carries an older one.
+# Drop this stage once a stable PowerSync release has Node 24.24.0 or later.
+FROM node:24.24.0-slim AS node
+
 # Keep in step with the `powersync` service image in docker-compose.yml.
 FROM journeyapps/powersync-service:1.23.0
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+# The base image's variable names the Node it came with.
+ENV NODE_VERSION=24.24.0
 
 COPY LICENSE.md /LICENSE.md
 COPY powersync.yaml sync-rules.yaml /config/

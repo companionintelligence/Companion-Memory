@@ -12,8 +12,17 @@ export class PeerInviteEntity {
   @Column({ type: 'text', name: 'secret_hash' })
   secretHash!: string;
 
-  @Column({ type: 'text', name: 'inviter_did_key' })
-  inviterDidKey!: string;
+  /**
+   * The inviter's key set (`ck1:`) when the invite was made. An invite whose
+   * inviter has since rotated is not honoured. Null only on invites from before
+   * key sets, which the key-set migration withdrew.
+   */
+  @Column({ type: 'text', name: 'inviter_key_id', nullable: true })
+  inviterKeyId!: string | null;
+
+  /** The inviter's `did:key`, on invites from before key sets only. */
+  @Column({ type: 'text', name: 'inviter_did_key', nullable: true })
+  inviterDidKey!: string | null;
 
   @Column({ type: 'text', name: 'inviter_name' })
   inviterName!: string;

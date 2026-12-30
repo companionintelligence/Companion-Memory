@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import type { UserServiceContext } from '@ci/common/context';
@@ -174,15 +174,19 @@ export class CorrelationEngine {
     return [];
   }
 
-  async decayNoveltyForMetric(userId: string, metric: string): Promise<void> {
-    const rows = await this.repository.find({ where: { userId } });
+  async decayNoveltyForMetric(userId: string, metric: string, manager?: EntityManager): Promise<void> {
+    const repository = manager?.getRepository(MetricCorrelationEntity) ?? this.repository;
+    const rows = await repository.find({
+      where: [
+        { userId, metricA: metric },
+        { userId, metricB: metric },
+      ],
+      order: { id: 'ASC' },
+      lock: manager ? { mode: 'pessimistic_write' } : undefined,
+    });
     for (const row of rows) {
-      if (row.metricA !== metric && row.metricB !== metric) {
-        continue;
-      }
-
       row.novelty = decayNovelty(row.novelty);
-      await this.repository.save(row);
+      await repository.save(row);
     }
   }
 

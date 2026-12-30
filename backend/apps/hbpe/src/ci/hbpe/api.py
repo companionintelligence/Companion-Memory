@@ -147,8 +147,10 @@ async def histogram(
     """
     Return a 96-bucket (15-minute) 24-hour behavioral forecast.
 
-    Response: { horizon, generated_at, buckets: [...96 items...] }
-    Each bucket: { bucket_index, start_time, l0_probs, l1_probs, l2_probs, q10, q50, q90 }
+    Response: { horizon, generated_at, forecast_id, buckets: [...96 items...] }
+    forecast_id is null if this issuance could not be logged in full.
+    Each bucket includes predicted_l0 and decision_policy alongside the raw
+    probabilities, start time, slot index and confidence quantiles.
     """
     user_id = require_user_id(user_id)
 

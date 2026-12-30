@@ -2,12 +2,13 @@ import { Dirent } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath, rename } from 'node:fs/promises';
 import path from 'node:path';
 
-import { BadRequestException, Injectable, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, type OnModuleInit } from '@nestjs/common';
 
 import type { UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { UserService } from '@ci/domains/user';
 
+import { takeoutExportOf } from '../archive/takeoutParts';
 import { JUNK_NAMES } from '../datasources/fsWalk';
 import { allDataSources, dataSourcesRecognize, type DirEntry } from '../datasources/registry';
 import type { ImportRunSource } from '../entities/ImportRunEntity';
@@ -273,6 +274,33 @@ export interface InboxUnitResult {
 
 export interface InboxBatchResult {
   results: InboxUnitResult[];
+}
+
+/** A unit of a batch that was looked at and can become a run. */
+interface PreparedUnit {
+  unit: string;
+  resolved: string;
+  kind: 'file' | 'directory';
+  sizeBytes: number;
+}
+
+/**
+ * The units of a batch by the run they make: one each, but the parts of one
+ * Takeout export make one together. Google puts the details of a photo in any
+ * of the parts, so a run for every part would import photos without them. The
+ * key of those is the folder the parts are to be put in.
+ */
+function groupTakeoutParts(prepared: readonly PreparedUnit[]): Map<string, PreparedUnit[]> {
+  const groups = new Map<string, PreparedUnit[]>();
+
+  for (const unit of prepared) {
+    const name = unit.kind === 'file' ? takeoutExportOf(path.basename(unit.resolved)) : null;
+    const key = name == null ? unit.resolved : path.join(path.dirname(unit.resolved), name);
+
+    groups.set(key, [...(groups.get(key) ?? []), unit]);
+  }
+
+  return groups;
 }
 
 export interface StartInboxBatchInput {
@@ -622,9 +650,13 @@ export class ImportInboxService implements OnModuleInit {
       requested = input.units;
     }
 
-    if (requested.length > MAX_INBOX_BATCH_UNITS) {
+    // The parts of one Takeout export are one import, and refusing a large one
+    // would make its owner split what belongs together.
+    const imports = new Set(requested.map((unit) => takeoutExportOf(path.basename(unit)) ?? unit)).size;
+
+    if (imports > MAX_INBOX_BATCH_UNITS) {
       throw new BadRequestException(
-        `A batch starts at most ${MAX_INBOX_BATCH_UNITS} imports; this one names ${requested.length}. ` +
+        `A batch starts at most ${MAX_INBOX_BATCH_UNITS} imports; this one names ${imports}. ` +
           `Import a subset, then the rest.`,
       );
     }
@@ -640,12 +672,7 @@ export class ImportInboxService implements OnModuleInit {
     // finite-slot; in request (alphabetical) order one 350GB archive that
     // sorts early holds its slot while twenty near-instant units wait behind
     // it. Size-ascending, every quick win lands before the monster starts.
-    const prepared: Array<{
-      unit: string;
-      resolved: string;
-      kind: 'file' | 'directory';
-      sizeBytes: number;
-    }> = [];
+    const prepared: PreparedUnit[] = [];
 
     for (const unit of requested) {
       try {
@@ -671,10 +698,18 @@ export class ImportInboxService implements OnModuleInit {
       }
     }
 
-    prepared.sort((a, b) => a.sizeBytes - b.sizeBytes || a.unit.localeCompare(b.unit));
+    const groups = [...groupTakeoutParts(prepared)].map(([folder, units]) => ({
+      folder,
+      units,
+      sizeBytes: units.reduce((sum, unit) => sum + unit.sizeBytes, 0),
+    }));
 
-    for (const { unit, resolved, kind, sizeBytes } of prepared) {
+    groups.sort((a, b) => a.sizeBytes - b.sizeBytes || a.units[0].unit.localeCompare(b.units[0].unit));
+
+    for (const { folder, units, sizeBytes } of groups) {
       try {
+        const { resolved, kind } = units.length === 1 ? units[0] : await this.joinParts(folder, units);
+
         // A unit inside a service folder declares that service's importers,
         // exactly as the wizard card would have — the usage roll-up then
         // credits declared ∩ detected instead of dominant-only. Computed from
@@ -702,9 +737,13 @@ export class ImportInboxService implements OnModuleInit {
           declaredSources: declared ?? undefined,
         });
 
-        resultByUnit.set(unit, { unit, runId: run.id, label: run.label ?? undefined });
+        for (const { unit } of units) {
+          resultByUnit.set(unit, { unit, runId: run.id, label: run.label ?? undefined });
+        }
       } catch (err: unknown) {
-        resultByUnit.set(unit, { unit, error: (err as Error).message });
+        for (const { unit } of units) {
+          resultByUnit.set(unit, { unit, error: (err as Error).message });
+        }
       }
     }
 
@@ -722,6 +761,47 @@ export class ImportInboxService implements OnModuleInit {
     });
 
     return { results };
+  }
+
+  /**
+   * Move the parts of one Takeout export into one folder of the inbox, so that
+   * they are one unit. Into the folder that is among them, when an earlier try
+   * made it and could not start its run.
+   */
+  private async joinParts(
+    folder: string,
+    parts: readonly PreparedUnit[],
+  ): Promise<{ resolved: string; kind: 'directory' }> {
+    // A run that has claimed a part and still has to fetch it must find it there.
+    const claims = await this.stagedSources.findActiveByPaths(parts.map((part) => part.resolved));
+    const waitedFor = claims.find(({ status }) => status === 'claimed');
+
+    if (waitedFor != null) {
+      throw new ConflictException(
+        `${path.basename(waitedFor.sourcePath)} is already being imported by another run`,
+      );
+    }
+
+    let resolved = parts.find(({ kind }) => kind === 'directory')?.resolved;
+
+    // A folder of that name that is not in this batch can be another run's.
+    for (let n = 1; resolved == null; n += 1) {
+      const candidate = n === 1 ? folder : `${folder} (${n})`;
+
+      if ((await lstat(candidate).catch(() => null)) == null) {
+        resolved = candidate;
+      }
+    }
+
+    await this.ensureDir(resolved);
+
+    for (const part of parts) {
+      if (part.kind === 'file') {
+        await rename(part.resolved, path.join(resolved, path.basename(part.resolved)));
+      }
+    }
+
+    return { resolved, kind: 'directory' };
   }
 
   /**

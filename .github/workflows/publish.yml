@@ -34,9 +34,9 @@ on:
         type: string
         default: ''
         required: false
-  # release.yml calls this as its first lane. A called workflow runs on the caller's ref, so the
-  # tag guard below works the same way, and the gate still looks for standalone runs of the
-  # workflows in GATED_WORKFLOWS at the tagged commit.
+  # release.yml calls this once its tests have passed. A called workflow runs on the caller's
+  # ref, so the tag guard below works the same way. The gate still looks for standalone runs
+  # of the workflows in GATED_WORKFLOWS at the tagged commit.
   workflow_call:
     inputs:
       skip_test_gate:
@@ -47,10 +47,16 @@ on:
         type: string
         default: ''
         required: false
+      # The release run that called this. A required gate with no standalone run at the commit
+      # also counts as green when that run ran it itself and it passed there
+      # (scripts/release/tests-in-run.mjs checks the run's own jobs). Not a dispatch input: a
+      # dispatched run has only standalone runs to find.
+      tests_run:
+        type: string
+        default: ''
+        required: false
     # The secrets this workflow reads, so a caller hands over exactly these.
     secrets:
-      DEV_STORE_ADMIN_API_KEY:
-        required: false
       GHPR_READ_TOKEN:
         required: false
 
@@ -103,12 +109,27 @@ jobs:
           fi
           echo "Release tag ${tag} accepted."
 
+      # Only when release.yml called this, to ask it which tests it ran itself.
+      - name: Checkout the release scripts
+        if: inputs.tests_run != ''
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Node.js
+        if: inputs.tests_run != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
       - name: Check for green release-gate runs at ${{ github.sha }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # No checkout in this job, so gh cannot infer the repo from a git
-          # remote — name it explicitly.
+          # gh may have no checkout to infer the repo from a git remote, so
+          # name it explicitly.
           GH_REPO: ${{ github.repository }}
+          TESTS_RUN: ${{ inputs.tests_run }}
           SKIP_TEST_GATE: ${{ inputs.skip_test_gate }}
           # Read through env, never interpolated into the script body: this is
           # free-text a dispatcher typed, and `${{ }}` inside `run:` would
@@ -224,6 +245,14 @@ jobs:
               continue
             fi
 
+            # release.yml runs a required gate itself when it finds no run of it, before
+            # it calls this. Its own jobs for that workflow have to have passed.
+            if [[ "${policy}" == "required" && -n "${TESTS_RUN}" ]] \
+              && node scripts/release/tests-in-run.mjs check "${TESTS_RUN}" "${workflow}" </dev/null; then
+              echo "| \`${workflow}\` | ${policy} | :white_check_mark: green in release run ${TESTS_RUN} |" >> "${GITHUB_STEP_SUMMARY}"
+              continue
+            fi
+
             if [[ "${policy}" == "required" ]]; then
               echo "::error::No successful ${workflow} run for ${GITHUB_SHA}. Run 'gh workflow run ${workflow} --ref ${GITHUB_REF#refs/*/}', wait for it to pass, then re-dispatch this workflow."
               echo "| \`${workflow}\` | required | :x: no green run |" >> "${GITHUB_STEP_SUMMARY}"
@@ -302,29 +331,12 @@ jobs:
           # so the token is not left in .git/config for install scripts.
           persist-credentials: false
 
-      - name: Free disk space on runner
+      # The rest of the space comes free while the next steps run.
+      - name: Start freeing disk space
         run: |
-          # GitHub-hosted runners ship with ~14 GB free, which is not enough
-          # for `make production` to build every CI service image. Drop the
-          # large pre-installed toolchains we don't need so the build doesn't
-          # run out of space. (Paths that don't exist on the arm image are
-          # covered by the trailing || true.)
-          echo "Disk space before cleanup:"
-          df -h /
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/local/share/powershell \
-            /usr/local/share/chromium \
-            /usr/local/lib/node_modules \
-            "$AGENT_TOOLSDIRECTORY" || true
+          scripts/publish/free-disk.sh start
           sudo apt-get clean
           docker system prune -af --volumes || true
-          echo "Disk space after cleanup:"
-          df -h /
 
       - name: Resolve VERSION from tag
         run: |
@@ -342,6 +354,7 @@ jobs:
 
       - name: Enable Corepack (installs yarn from package.json packageManager)
         run: |
+          npm install --global corepack@0.36.0
           corepack enable
           corepack prepare --activate
           yarn --version
@@ -358,6 +371,11 @@ jobs:
             sudo apt-get install -y "${missing[@]}"
           fi
 
+      # ubuntu-24.04-arm's Docker keeps layers unpacked, and the push job would
+      # upload them like that, at three times the size.
+      - name: Keep image layers compressed
+        run: scripts/publish/compressed-layers.sh keep
+
       # `make publish-build` runs `init`, which since the uv adoption ends in
       # `uv sync --all-packages` — without uv on PATH the target dies with
       # `make: uv: No such file or directory` (exit 127) before a single image
@@ -367,6 +385,11 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          # The floor in pyproject.toml is the version the images use.
+          resolution-strategy: lowest
+
+      - name: Wait for 25 GB of free disk space
+        run: scripts/publish/free-disk.sh wait 25
 
       - name: Build and smoke-test ${{ matrix.arch }} images
         env:
@@ -413,19 +436,21 @@ jobs:
   # no dependency code: it loads the images the build leg saved and runs
   # scripts/publish/publish.sh, which tags and pushes them. It records the
   # digest of every push so the merge job can name exactly these images.
+  #
+  # Both legs run on x64. Nothing here runs an image, so the arm64 images need
+  # no arm64 machine. From ubuntu-24.04-arm, GHCR kept answering "unknown blob":
+  # for v2026.12.22 that leg failed at least 8 pushes, waited 10 minutes between
+  # retries, and got two images through only on the third and last attempt.
+  # The x64 leg took under a minute.
   push:
     name: Push (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: build
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        arch: [amd64, arm64]
     permissions:
       contents: read
       packages: write
@@ -458,26 +483,14 @@ jobs:
           echo "VERSION=${version}" >> "$GITHUB_ENV"
 
       # `docker load` needs room for every image uncompressed, about three
-      # times the artifact, on a runner that starts with ~14 GB free. Same
-      # cleanup as the build leg.
-      - name: Free disk space on runner
+      # times the artifact, on a runner that starts with ~14 GB free. It comes
+      # free while the artifact downloads.
+      - name: Start freeing disk space
         run: |
-          df -h /
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/local/share/powershell \
-            /usr/local/share/chromium \
-            /usr/local/lib/node_modules \
-            "$AGENT_TOOLSDIRECTORY" || true
+          scripts/publish/free-disk.sh start
           docker system prune -af --volumes || true
-          df -h /
 
-      # zstd packs and unpacks the image artifact. The x64 runner image ships
-      # it; ubuntu-24.04-arm does not list it.
+      # zstd unpacks the image artifact. The x64 runner image ships both today.
       - name: Install jq and zstd
         run: |
           missing=()
@@ -494,6 +507,9 @@ jobs:
           name: images-${{ matrix.arch }}
           path: ${{ runner.temp }}/images
 
+      - name: Wait for 25 GB of free disk space
+        run: scripts/publish/free-disk.sh wait 25
+
       - name: Load ${{ matrix.arch }} images
         run: |
           set -euo pipefail
@@ -504,8 +520,7 @@ jobs:
       - name: Push ${{ matrix.arch }} images
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Images only on this leg: the Portal ingest → publish registration
-          # happens once, in the merge job, after the manifest lists exist.
+          # Images only. The store's listing comes from CI-Marketplace, which signs it.
           SKIP_PORTAL: 'true'
           TAG_SUFFIX: '-${{ matrix.arch }}'
           DIGEST_FILE: ${{ runner.temp }}/digests/${{ matrix.arch }}.txt
@@ -513,6 +528,10 @@ jobs:
           mkdir -p "$(dirname "${DIGEST_FILE}")"
           scripts/publish/publish.sh
           cat "${DIGEST_FILE}"
+
+      # Stops here, before the merge job writes the version's own tag.
+      - name: Check that the pushed ${{ matrix.arch }} layers are compressed
+        run: scripts/publish/compressed-layers.sh check "${RUNNER_TEMP}/digests/${{ matrix.arch }}.txt"
 
       - name: Upload ${{ matrix.arch }} digests
         uses: actions/upload-artifact@v7
@@ -523,9 +542,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # ── Manifest merge + Portal registration ───────────────────────────
-  merge-and-register:
-    name: Merge manifests & publish to CI-Portal
+  # ── Manifest merge ─────────────────────────────────────────────────
+  #
+  # A release writes to no store. Every listing goes through CI-Marketplace, whose deploys sign
+  # what they upload: a Hub refuses an app whose files are not in that signed list (CI-Hub,
+  # docs/adr/006-signed-catalog-and-install.md).
+  merge-manifests:
+    name: Merge manifests
     runs-on: ubuntu-latest
     needs: push
     # Deliberately NOT given a shared concurrency group to serialize releases.
@@ -541,14 +564,12 @@ jobs:
 
     env:
       REGISTRY: ${{ vars.REGISTRY || 'ghcr.io/companionintelligence' }}
-      PORTAL_API: ${{ vars.DEV_PORTAL_API }}
-      STORE_ADMIN_API_KEY: ${{ secrets.DEV_STORE_ADMIN_API_KEY }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
       # Same guard as `build` (and the gate job): kept here so this job can
-      # never register a `refs/heads/…` "version" with CI-Portal if it is ever
-      # re-run on its own, or reached by a future edit to `needs`.
+      # never tag a `refs/heads/…` "version" if it is ever re-run on its own,
+      # or reached by a future edit to `needs`.
       - name: Refuse to publish a non-release ref
         run: |
           tag="${GITHUB_REF#refs/tags/}"
@@ -603,7 +624,7 @@ jobs:
           #
           # Non-fatal on purpose: this fetch only refines the :latest decision,
           # and the step shell is `bash -e`, so an unguarded failure would fail
-          # the job and take the manifest merge and Portal registration with
+          # the job and take the manifest merge with
           # it. A stale tag list at worst leaves :latest for the next release.
           git fetch --tags --force --quiet origin \
             || echo "::warning::tag re-read failed — falling back to the checkout's tag list"
@@ -632,8 +653,3 @@ jobs:
         env:
           DIGESTS_DIR: ${{ runner.temp }}/digests
         run: scripts/publish/merge-manifests.sh
-
-      - name: Register with CI-Portal (ingest → publish)
-        env:
-          SKIP_IMAGE_PUSH: 'true'
-        run: scripts/publish/publish.sh

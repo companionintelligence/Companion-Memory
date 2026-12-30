@@ -1,3 +1,4 @@
+import { scopesForApp } from '../services/ConnectService';
 import { renderConnectConsentPage, type ConnectConsentParams } from '../utils/connectConsentPage';
 
 /**
@@ -54,6 +55,43 @@ describe('renderConnectConsentPage capability disclosure', () => {
     // It must not understate the grant as memory-only.
     expect(html).not.toContain('Read your intent catalog');
   });
+});
+
+/**
+ * The Hub runs an app with one key for everyone on it, so whoever connects the app
+ * shares their Memory with everyone who can use it (companionintelligence/Companion-Hub#2108).
+ * The scopes come from `scopesForApp`, so the sentence follows an app that changes tier.
+ */
+describe('renderConnectConsentPage sharing disclosure', () => {
+  const READS =
+    'Everyone who can use this app on your Hub will be able to use what is in your Companion Memory through it.';
+  const ONLY_ADDS =
+    'What anyone on your Hub sends to Memory from this app is saved in your Companion Memory.';
+
+  it.each([
+    ['a chat agent', 'ci-openclaw:ci-marketplace'],
+    ['an app that only uses /memory/*', 'ci-mentra:ci-marketplace'],
+    ['an app the server has no entry for', 'some-app:some-store'],
+  ])('says before Allow that everyone who can use %s shares this Memory', (_kind, appUrn) => {
+    const html = render(scopesForApp(appUrn));
+    expect(html).toContain(READS);
+    expect(html.indexOf(READS)).toBeLessThan(html.indexOf('>Allow</button>'));
+    expect(html).not.toContain(ONLY_ADDS);
+  });
+
+  it('says it for a full-access key too, which carries no scopes', () => {
+    expect(render([])).toContain(READS);
+  });
+
+  it.each(['ci-web-xr-scan:ci-marketplace', 'ci-capture:ci-marketplace'])(
+    'says for %s, whose key reads nothing back, only that what others send lands here',
+    (appUrn) => {
+      const html = render(scopesForApp(appUrn));
+      expect(html).toContain(ONLY_ADDS);
+      expect(html.indexOf(ONLY_ADDS)).toBeLessThan(html.indexOf('>Allow</button>'));
+      expect(html).not.toContain(READS);
+    },
+  );
 });
 
 /**

@@ -92,6 +92,12 @@ export class ReceiptResolver {
     };
 
     const page = await this.receiptService.find(serviceContext, filter);
+    // A complete first page already has every match. Even an empty page after a
+    // cursor still needs the total from the beginning of this filtered set.
+    const totalCount =
+      cursor == null && !page.hasMore
+        ? page.receipts.length
+        : await this.receiptService.countMatching(serviceContext, filter);
 
     const edges: ReceiptEdge[] = page.receipts.map((receipt) => ({
       node: ReceiptType.toType(receipt),
@@ -106,7 +112,7 @@ export class ReceiptResolver {
         startCursor: edges[0]?.cursor ?? null,
         endCursor: edges[edges.length - 1]?.cursor ?? null,
       },
-      totalCount: edges.length,
+      totalCount,
     };
   }
 

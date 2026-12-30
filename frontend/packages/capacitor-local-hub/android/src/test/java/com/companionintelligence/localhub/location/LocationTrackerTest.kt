@@ -53,6 +53,10 @@ private class FakePlatform : LocationPlatform {
     override fun hasBackgroundLocationGrant(): Boolean = backgroundGranted
     override fun showGrantLapsedNudge(config: LocationTrackingConfig) { calls += "nudge" }
     override fun clearNudge() { calls += "clearNudge" }
+    /** Queue notices in order; apart from [calls] for the same reason as [uploadRequests]. */
+    val queueNotices = mutableListOf<String>()
+    override fun showQueueNotice(full: Boolean) { queueNotices += if (full) "full" else "nearly" }
+    override fun clearQueueNotice() { queueNotices += "clear" }
     override fun nowMs(): Long = now
     /** Kept apart from [calls] so the OS-footprint assertions stay about location. `true` = soon. */
     val uploadRequests = mutableListOf<Boolean>()
@@ -676,6 +680,36 @@ class LocationTrackerTest {
         outbox.nextEnqueueOutcome = EnqueueOutcome.Created(outboxItem())
         // Same spot a second later: with the gate not advanced this is still the first fix.
         assertTrue(tracker.onFix(fix(33.6767, -117.7972, 2_000L)) is LocationTracker.FixOutcome.Queued)
+    }
+
+    @Test
+    fun `each queue notice is posted once, survives a re-arm, and comes down once there is room`() {
+        tracker.arm(config)
+        var at = 0L
+        fun nextFix(outcome: EnqueueOutcome) {
+            outbox.nextEnqueueOutcome = outcome
+            at += config.minIntervalMs
+            platform.now = at
+            tracker.onFix(fix(33.6767 + at / 1e8, -117.7972, at))
+        }
+
+        nextFix(EnqueueOutcome.Created(outboxItem()))
+        assertTrue(platform.queueNotices.isEmpty())
+
+        nextFix(EnqueueOutcome.Created(outboxItem(), nearlyFull = true))
+        nextFix(EnqueueOutcome.Created(outboxItem(), nearlyFull = true))
+        assertEquals(listOf("nearly"), platform.queueNotices)
+
+        nextFix(EnqueueOutcome.AtCapacity)
+        tracker.arm(config)
+        nextFix(EnqueueOutcome.AtCapacity)
+        // One slot freed at the cap is not worth a second notice, nor a third when it refills.
+        nextFix(EnqueueOutcome.Created(outboxItem(), nearlyFull = true))
+        nextFix(EnqueueOutcome.AtCapacity)
+        assertEquals(listOf("nearly", "full"), platform.queueNotices)
+
+        nextFix(EnqueueOutcome.Created(outboxItem()))
+        assertEquals(listOf("nearly", "full", "clear"), platform.queueNotices)
     }
 
     @Test

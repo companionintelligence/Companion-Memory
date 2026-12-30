@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { groupImportFiles, PACK_LOOSE_FILES_MAX_BYTES, splitLooseFiles } from './groupImportFiles';
+import {
+  groupImportFiles,
+  isTakeoutExport,
+  PACK_LOOSE_FILES_MAX_BYTES,
+  splitLooseFiles,
+  takeoutExportOf,
+} from './groupImportFiles';
 
 function file(name: string, relativePath = ''): File {
   const blob = new File(['x'], name);
@@ -46,6 +52,29 @@ describe('groupImportFiles', () => {
       { kind: 'directory', name: 'chatgpt-export', files: [tree] },
       { kind: 'file', files: [zip] },
     ]);
+  });
+});
+
+describe('takeoutExportOf', () => {
+  // The same names as in the server's test of its copy of the rule.
+  it.each([
+    ['takeout-20260406T202814Z-001.zip', 'takeout-20260406T202814Z'],
+    ['takeout-20260406T202814Z-9-001.zip', 'takeout-20260406T202814Z'],
+    ['takeout-20260406T202814Z-11-002 (1).zip', 'takeout-20260406T202814Z'],
+    ['Takeout-20260406t202814z-3-001.ZIP', 'takeout-20260406T202814Z'],
+    ['takeout-20260406T202814Z-001.tgz', null],
+    ['takeout-20260406T202814Z.zip', null],
+    ['takeout.zip', null],
+    ['my takeout-20260406T202814Z-001.zip', null],
+  ])('%s is a part of %s', (name, folder) => {
+    expect(takeoutExportOf(name)).toBe(folder);
+  });
+
+  it('knows the folder it names', () => {
+    expect(isTakeoutExport('takeout-20260406T202814Z')).toBe(true);
+    expect(isTakeoutExport('takeout-20260406T202814Z-001.zip')).toBe(false);
+    expect(isTakeoutExport('takeout')).toBe(false);
+    expect(isTakeoutExport(null)).toBe(false);
   });
 });
 

@@ -4,6 +4,7 @@
 
 import { Module } from '@nestjs/common';
 
+import { EmbeddingModule } from '@ci/common/embeddings';
 import { BrowserActivityModule } from '@ci/domains/browser-activity';
 import { ConversationModule } from '@ci/domains/conversations';
 import { DailyMetricsModule } from '@ci/domains/daily-metrics';
@@ -48,6 +49,7 @@ import { VisionRenditionService } from './services/VisionRenditionService';
     BrowserActivityInsightPreferenceModule,
     ConversationModule,
     DailyMetricsModule,
+    EmbeddingModule,
     EventsModule,
     FilesModule,
     GeocodeModule,

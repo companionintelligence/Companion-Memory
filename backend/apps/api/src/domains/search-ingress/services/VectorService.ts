@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import { type ServiceContext, type UserServiceContext } from '@ci/common/context';
@@ -262,7 +262,11 @@ export class VectorService {
     private readonly vectorRepo: Repository<VectorEntity>,
   ) {}
 
-  async upsert(context: UserServiceContext, data: UpsertVectorDto): Promise<Vector | null> {
+  async upsert(
+    context: UserServiceContext,
+    data: UpsertVectorDto,
+    manager?: EntityManager,
+  ): Promise<Vector | null> {
     // Single-statement upsert on the (entity_type, entity_id) unique key. The
     // weighted tsvector is computed inline in the INSERT and copied via
     // EXCLUDED.vector on conflict. Replaces the previous SELECT-then-
@@ -283,7 +287,7 @@ export class VectorService {
       user_id: string;
       created_at: Date;
       updated_at: Date;
-    }> = await this.vectorRepo.query(sql, params);
+    }> = await (manager ?? this.vectorRepo).query(sql, params);
 
     const row = rows[0];
 

@@ -15,7 +15,7 @@ import { useEntityService } from '../MemoryPage/useEntityService';
 import { EntityDetails } from './Components';
 import { ExplorerToolbar } from './Components/ExplorerToolbar/ExplorerToolbar';
 import { hasWhenFilter } from './Components/ExplorerToolbar/filterParams';
-import { applyViewFilterDefaults, readMemoryView } from './Components/ExplorerToolbar/viewFilterSupport';
+import { paramsForMemoryView } from './Components/ExplorerToolbar/viewFilterSupport';
 import { LazyView, type ViewLoader } from './Components/LazyView';
 import { isEventsExplorer } from './explorerRoute';
 import { ExploreView } from './ExploreView';
@@ -61,16 +61,7 @@ export default function MobileMemoryPage() {
   // The active view lives in the URL (`?view=`) so a query is shareable and
   // restores in the same view; list is the mobile default.
   const activeTab = searchParams.get('view') ?? 'list';
-  // Switching view never changes the filter set behind the user's back — the
-  // one exception is the Map tab, which applies "Has a location" as a real,
-  // chipped, removable filter (see applyViewFilterDefaults).
-  const setActiveTab = (next: string) =>
-    setSearchParams((params) => {
-      const nextParams = new URLSearchParams(params);
-      nextParams.set('view', next);
-
-      return applyViewFilterDefaults(nextParams, readMemoryView(next));
-    });
+  const setActiveTab = (next: string) => setSearchParams((params) => paramsForMemoryView(params, next));
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   // Reflect the default view in the URL so the query is shareable/restorable.

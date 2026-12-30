@@ -232,9 +232,9 @@ Read it like this:
 
   | | `enrich.geocode` | `enrich.position_reverse` |
   |---|---|---|
-  | `minInterval` | 7 days | 7 days |
+  | `minInterval` | 7 days | 1 day |
   | `window` | `enrichment` | `enrichment` |
-  | `perRunCap` | 1,000 ids | 2,000 ids |
+  | `perRunCap` | 1,000 ids | 20,000 ids, most of them skipped as `passing_through` without a lookup |
   | `maxStaleness` | 30 days | 30 days |
 
   `METERED_STAGES` survives as the derived label set behind the `BILL` column —

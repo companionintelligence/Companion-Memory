@@ -249,6 +249,9 @@ step would abort before the image push and break the script's documented contrac
 `PORTAL_API` is defaulted with `:-` before any emptiness check can fire, so capture the pre-default
 value if you want to validate it.
 
+**Closed 2026-12-29:** a release no longer registers anything with a store. CI-Marketplace deploys every
+listing, and signs it. The job is now `merge-manifests`.
+
 **F10 — A partly-failed manifest merge repoints `:latest` for a subset of images.** `merge-manifests.sh`
 writes `:${VERSION}` and `:latest` together per image and `continue`s on failure, checking the tally
 only at the end — leaving api at the new release and database at the previous one.

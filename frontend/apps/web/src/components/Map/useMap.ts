@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createHookContext } from '@ci/common';
 import L, { type LatLngExpression } from 'leaflet';
 
-import { centerBesidePanel, coveredEdges, framedPoints, pinFitPadding } from './framing';
+import { fitPinSet } from './fitPinSet';
+import { centerBesidePanel, framedPoints } from './framing';
 import { useMap as useLeafletMap } from './reactLeaflet';
 
 /**
@@ -73,10 +74,7 @@ function useMap({ autoCenterMarkers = true }: MapOptions = {}): ReturnType {
       }
 
       // Never past CENTER_MAX_ZOOM, unless the map is already closer than that.
-      map.fitBounds(bounds, {
-        ...pinFitPadding(panelInset, 50, coveredEdges(map)),
-        maxZoom: Math.max(map.getZoom(), CENTER_MAX_ZOOM),
-      });
+      fitPinSet(map, points, panelInset, 50, Math.max(map.getZoom(), CENTER_MAX_ZOOM));
     },
     [map, markers],
   );

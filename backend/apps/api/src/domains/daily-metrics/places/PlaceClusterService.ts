@@ -5,6 +5,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
 import type { UserServiceContext } from '@ci/common/context';
+import { geocodeCacheScope } from '@ci/common/geocodeCacheScope';
 import { LoggerService } from '@ci/common/logging';
 
 import { PlaceClusterEntity } from '../entities/PlaceClusterEntity';
@@ -279,6 +280,7 @@ export class PlaceClusterService {
     const rows = (await this.clusterRepository.query(REVERSE_GEOCODE_LABEL_SQL, [
       toEwktPoint(cluster.lat, cluster.lng),
       Math.max(cluster.radiusM, DEFAULT_STAY_RADIUS_M),
+      geocodeCacheScope(),
     ])) as Array<Record<string, unknown>>;
 
     const label = rows[0]?.label;

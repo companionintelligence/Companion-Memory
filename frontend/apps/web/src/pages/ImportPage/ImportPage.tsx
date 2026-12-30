@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 
 import { cn } from '@ci/shadcn';
+import { useSearchParams } from 'react-router-dom';
 
 import { ImportActivity } from '@/components/ImportActivity';
 import { PathHeader } from '@/pages/SourcesPage/PathHeader';
@@ -52,7 +53,27 @@ export interface ImportSurfaceProps {
 type Surface = 'import' | 'inbox' | 'history';
 
 export function ImportSurface({ variant = 'page', onStageChange, nav = 'inline' }: ImportSurfaceProps) {
-  const [surface, setSurface] = useState<Surface>('import');
+  // The responsive shell remounts this page when it switches layouts. Keep the
+  // view and inspected run in the address so a resize or reload restores both.
+  const [params, setParams] = useSearchParams();
+  const view = variant === 'page' ? params.get('view') : null;
+  const surface = view === 'history' || view === 'inbox' ? view : 'import';
+  function setSurface(next: Surface) {
+    if (next === surface) {
+      return;
+    }
+
+    const search = new URLSearchParams(params);
+    search.delete('run');
+    if (next === 'import') {
+      search.delete('view');
+    } else {
+      search.set('view', next);
+    }
+
+    setParams(search);
+  }
+
   const [stage, setStage] = useState<ImportStage>('pick');
   const [canExport, setCanExport] = useState(false);
 

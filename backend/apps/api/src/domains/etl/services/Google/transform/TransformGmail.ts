@@ -1,13 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { LoggerService } from '@ci/common/logging';
-import {
-  type Connection,
-  ConnectionService,
-  GmailMessage,
-  GmailPart,
-  EmailParticipant,
-} from '@ci/domains/connections';
+import { type Connection, GmailMessage, GmailPart, EmailParticipant } from '@ci/domains/connections';
 import {
   emailDirection,
   headersFromGmailApi,
@@ -62,7 +56,6 @@ interface PreparedMessage {
 export class GmailTransformService {
   constructor(
     private readonly communicationService: CommunicationService,
-    private readonly connectionService: ConnectionService,
     private readonly promoteService: PromoteService,
     private readonly tagService: TagService,
     private readonly logger: LoggerService,

@@ -26,7 +26,6 @@ function makeService(geocodeStatus: 'OK' | 'ZERO_RESULTS' = 'ZERO_RESULTS') {
 
   const service = new GoogleCalendarTransformService(
     {} as never, // MemoryEventService — unused by transformToEventDto
-    {} as never, // ConnectionService — unused by transformToEventDto
     {} as never, // PromoteService — unused by transformToEventDto
     geocodeService as never,
     logger as never,

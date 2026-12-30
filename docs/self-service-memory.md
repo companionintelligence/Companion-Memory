@@ -100,6 +100,14 @@ lease, sends the notification, and records the outcome only after a push provide
 it. **Accepted by notification service** means provider acceptance; the app cannot prove
 that a person saw the notification. A stable notification tag coalesces duplicate retries.
 
+The push itself carries no reminder text, only which reminder is due. When it arrives, the
+browser fetches the text from Memory over the app's own connection and shows it. If Memory
+cannot be reached at that moment, or the push arrives more than a week late, the notification
+says only that a reminder is due. Push encryption uses a key exchange that quantum computers
+are expected to break, so a recording of push traffic would one day be readable; keeping the
+text out of it means there is nothing in it to read (ADR 005 in CI-Hub,
+`docs/adr/005-post-quantum-identity-keys.md`).
+
 Failed deliveries retry with backoff at one, two, four, and eight minutes, up to five
 attempts. A dead browser subscription is removed. No subscribed browser is a delivery
 failure, not a success: enable notifications, then use **Retry delivery**. The app does not

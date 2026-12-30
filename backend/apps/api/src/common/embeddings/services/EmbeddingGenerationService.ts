@@ -208,6 +208,41 @@ export class EmbeddingGenerationService {
   }
 
   /**
+   * Read the same routing state as resolveTarget without listing models, changing
+   * the cache or sending anything to a provider. A separate worker may have
+   * resolved its own route. Never serialize a target (it can hold a bearer).
+   */
+  peekDestination(): {
+    source: 'pinned' | 'chat' | 'ollama' | 'unresolved';
+    url: string | null;
+  } {
+    const driver = this.endpoint.getOpenAiDriver();
+    const ollamaHost = this.endpoint.getOllamaHost();
+
+    if (EMBED_HOST_EXPLICITLY_CONFIGURED && config.embedding.apiBase) {
+      return { source: 'pinned', url: config.embedding.apiBase };
+    }
+
+    if (!driver) {
+      return { source: 'ollama', url: ollamaHost };
+    }
+
+    if (this.target?.key !== this.targetKey(driver.baseUrl, ollamaHost)) {
+      return { source: 'unresolved', url: null };
+    }
+
+    const cached = this.target.value;
+
+    return cached.dialect === 'openai'
+      ? { source: 'chat', url: cached.baseUrl }
+      : { source: 'ollama', url: cached.host };
+  }
+
+  private targetKey(baseUrl: string | undefined, ollamaHost: string): string {
+    return `${baseUrl ?? ''}|${ollamaHost}`;
+  }
+
+  /**
    * Where the next batch goes. Public so the doctor / Settings can say where
    * embeddings run; the answer is memoised per chat endpoint.
    *
@@ -229,7 +264,7 @@ export class EmbeddingGenerationService {
   async resolveTarget(): Promise<EmbedTarget> {
     const driver = this.endpoint.getOpenAiDriver();
     const ollamaHost = this.endpoint.getOllamaHost();
-    const key = `${driver?.baseUrl ?? ''}|${ollamaHost}`;
+    const key = this.targetKey(driver?.baseUrl, ollamaHost);
 
     if (this.target?.key === key) {
       return this.target.value;

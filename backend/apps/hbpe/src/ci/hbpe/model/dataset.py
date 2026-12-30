@@ -3,11 +3,11 @@ HMT Dataset — loads token sequences from hbpe.token_stream for model training.
 
 Provides:
   • TokenStreamDataset   — PyTorch Dataset over one split (train/val/test)
-  • make_splits          — stratified day-of-week split with 14-day held-out test
+  • make_splits          — chronological split with 14 held-out observed dates
 
 Split strategy (CI-HBPE-SPEC-001 §T2.1):
-  1. Test  — the most recent 14 calendar days (chronologically held-out).
-  2. Val   — 15% of remaining days, sampled to preserve day-of-week distribution.
+  1. Test  — the most recent 14 observed days (chronologically held-out).
+  2. Val   — the latest 15% of the remaining dates, at least one date.
   3. Train — everything else.
 
 Each sample is one day's full token sequence as a list of dicts:
@@ -18,15 +18,13 @@ Implements T2.1 (CI-Server-oj3).
 
 from __future__ import annotations
 
-import logging
-from collections import defaultdict
+from datetime import date
 from typing import Literal
 
 import psycopg2.extras
 
 from ci.hbpe.database import get_conn
-
-log = logging.getLogger(__name__)
+from ci.hbpe.model.training_inputs import ELIGIBLE_DAY, TrainingInputsChanged
 
 Split = Literal["train", "val", "test"]
 
@@ -34,56 +32,72 @@ VAL_FRACTION = 0.15
 TEST_DAYS = 14
 
 
+class InsufficientTrainingData(ValueError):
+    """The current corpus cannot supply a usable split. Retry after new data."""
+
+
 def make_splits(user_id: str) -> dict[Split, list[str]]:
-    """
-    Return {"train": [...dates], "val": [...dates], "test": [...dates]}.
-
-    Dates are ISO strings (YYYY-MM-DD), sorted chronologically within each split.
-    Test is always the last TEST_DAYS dates.  Val is sampled from the remainder
-    to preserve day-of-week balance.
-    """
-    import random
-
-    dates = _fetch_dates(user_id)
+    """Split distinct observed dates once, before either training stage."""
+    dates = sorted(set(_fetch_dates(user_id)))
     if len(dates) < TEST_DAYS + 2:
-        raise ValueError(
-            f"Only {len(dates)} days in hbpe.token_stream for user {user_id}. "
+        raise InsufficientTrainingData(
+            f"Only {len(dates)} days in hbpe.token_stream. "
             f"Need at least {TEST_DAYS + 2}."
         )
 
-    # Chronological split: last TEST_DAYS → test
-    test_dates = dates[-TEST_DAYS:]
     remaining = dates[:-TEST_DAYS]
-
-    # Stratified val sample by day-of-week
-    from datetime import date as date_cls
-
-    by_dow: dict[int, list[str]] = defaultdict(list)
-    for d in remaining:
-        by_dow[date_cls.fromisoformat(d).weekday()].append(d)
-
-    val_dates: list[str] = []
-    for dow_dates in by_dow.values():
-        n_val = max(1, round(len(dow_dates) * VAL_FRACTION))
-        sampled = random.sample(dow_dates, min(n_val, len(dow_dates)))
-        val_dates.extend(sampled)
-
-    val_set = set(val_dates)
-    train_dates = [d for d in remaining if d not in val_set]
-
-    splits: dict[Split, list[str]] = {
-        "train": sorted(train_dates),
-        "val": sorted(val_dates),
-        "test": sorted(test_dates),
+    n_val = max(1, round(len(remaining) * VAL_FRACTION))
+    return {
+        "train": remaining[:-n_val],
+        "val": remaining[-n_val:],
+        "test": dates[-TEST_DAYS:],
     }
 
-    log.info(
-        "Dataset splits: train=%d val=%d test=%d days",
-        len(train_dates),
-        len(val_dates),
-        len(test_dates),
-    )
+
+def checkpoint_splits(checkpoint: dict) -> dict[Split, list[str]]:
+    """Read exactly the candidate's dates. Never infer a legacy model's holdout."""
+    manifest = checkpoint.get("split_manifest")
+    if not isinstance(manifest, dict) or manifest.get("version") != 1:
+        raise ValueError(
+            "Missing or unsupported split manifest. Retrain before calibration."
+        )
+    splits: dict[Split, list[str]] = {}
+    previous = ""
+    for name in ("train", "val", "test"):
+        days = manifest.get(name)
+        if not isinstance(days, list) or not days:
+            raise ValueError(f"Missing {name} dates in split manifest")
+        for day in days:
+            if (
+                not isinstance(day, str)
+                or date.fromisoformat(day).isoformat() != day
+                or day <= previous
+            ):
+                raise ValueError(
+                    "Expected strictly chronological, distinct split dates"
+                )
+            previous = day
+        splits[name] = days.copy()
+    if len(splits["test"]) != TEST_DAYS:
+        raise ValueError("Incomplete test partition in split manifest")
     return splits
+
+
+def load_checkpoint_splits(user_id: str, filename: str) -> dict[Split, list[str]]:
+    """Load only metadata, without allocating tensors or querying today's corpus."""
+    import torch
+
+    from ci.hbpe.model.checkpoints import (
+        HMT_CALIBRATED,
+        HMT_CKPT,
+        L0_MAE_CKPT,
+        user_ckpt_dir,
+    )
+
+    if filename not in (L0_MAE_CKPT, HMT_CKPT, HMT_CALIBRATED):
+        raise ValueError("Unknown checkpoint type")
+    path = user_ckpt_dir(user_id) / filename
+    return checkpoint_splits(torch.load(path, map_location="meta", weights_only=True))
 
 
 class TokenStreamDataset:
@@ -119,37 +133,61 @@ class TokenStreamDataset:
         return self.extra_sequences[idx - len(self.dates)]
 
     def __iter__(self):
-        for date in self.dates:
-            yield _fetch_day(self.user_id, date)
+        for day in self.dates:
+            yield _fetch_day(self.user_id, day)
         yield from self.extra_sequences
 
 
 # ── DB helpers ────────────────────────────────────────────────────────────────
 
 
+_DATES_SQL = f"""
+    SELECT DISTINCT date::text
+    FROM hbpe.token_stream AS ts
+    WHERE user_id = %s AND {ELIGIBLE_DAY}
+    ORDER BY date
+"""
+_DAY_SQL = f"""
+    SELECT level, token_id, soft_prob, bucket_idx
+    FROM hbpe.token_stream AS ts
+    WHERE user_id = %s AND date = %s AND {ELIGIBLE_DAY}
+    ORDER BY seq_order, id
+"""
+
+
 def _fetch_dates(user_id: str) -> list[str]:
-    """Return all dates in hbpe.token_stream for the user, sorted ascending."""
-    sql = """
-        SELECT DISTINCT date::text
-        FROM hbpe.token_stream
-        WHERE user_id = %s
-        ORDER BY date
-    """
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, (user_id,))
-            return [row[0] for row in cur.fetchall()]
+    """Return the owner's serialized dates with no pending rewrite."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(_DATES_SQL, (user_id,))
+        return [row[0] for row in cur.fetchall()]
 
 
 def _fetch_day(user_id: str, date: str) -> list[dict]:
-    """Return the full token sequence for one day, ordered by seq_order."""
-    sql = """
-        SELECT level, token_id, soft_prob, bucket_idx
-        FROM hbpe.token_stream
-        WHERE user_id = %s AND date = %s
-        ORDER BY seq_order
-    """
+    """Recheck eligibility at read time, even for previously pinned dates."""
     with get_conn() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(sql, (user_id, date))
-            return [dict(r) for r in cur.fetchall()]
+            cur.execute(_DAY_SQL, (user_id, date))
+            rows = [dict(r) for r in cur.fetchall()]
+    if not rows:
+        raise TrainingInputsChanged("Selected day missing or pending rewrite")
+    return rows
+
+
+def split_metadata(
+    train_ds: TokenStreamDataset,
+    val_ds: TokenStreamDataset,
+    test_dates: list[str] | None,
+) -> dict:
+    """Include a copy of all three date lists in each atomic checkpoint save."""
+    if test_dates is None:  # Keep standalone trainer calls backwards compatible.
+        return {}
+    metadata = {
+        "split_manifest": {
+            "version": 1,
+            "train": train_ds.dates.copy(),
+            "val": val_ds.dates.copy(),
+            "test": test_dates.copy(),
+        }
+    }
+    checkpoint_splits(metadata)
+    return metadata

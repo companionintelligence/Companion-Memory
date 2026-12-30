@@ -8,7 +8,7 @@
 # processes. Nothing from this stage reaches the
 # runtime image except dist/.
 # ──────────────────────────────────────────────────
-FROM node:26.14.0-slim AS builder
+FROM node:26.15.1-slim AS builder
 
 # Both .yarnrc.yml files in this repo pin `nodeLinker: pnp`, and a nested
 # rc file outranks the root one. A YARN_* environment variable outranks
@@ -18,7 +18,7 @@ ENV YARN_NODE_LINKER=node-modules
 
 RUN npm install --global corepack@0.36.0 \
     && corepack enable \
-    && corepack prepare yarn@4.9.1 --activate
+    && corepack prepare yarn@4.19.0 --activate
 
 WORKDIR /app
 
@@ -71,7 +71,7 @@ RUN yarn build && rm -f dist/scripts/pws-dev-server.js dist/scripts/pws-dev-serv
 # ──────────────────────────────────────────────────
 # Stage 2 — runtime
 # ──────────────────────────────────────────────────
-FROM node:26.14.0-slim AS runtime
+FROM node:26.15.1-slim AS runtime
 
 ENV YARN_NODE_LINKER=node-modules
 ENV NODE_ENV=production
@@ -140,7 +140,7 @@ ENV COREPACK_HOME=/usr/local/share/corepack
 
 RUN npm install --global corepack@0.36.0 \
     && corepack enable \
-    && corepack prepare yarn@4.9.1 --activate \
+    && corepack prepare yarn@4.19.0 --activate \
     && chmod -R a+rX "$COREPACK_HOME"
 
 # The folders Memory writes (config/default.json `import`), owned by the user it

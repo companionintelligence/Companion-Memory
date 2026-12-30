@@ -29,7 +29,7 @@ describe('usePlaceLookup', () => {
     [0.4, true],
     [0.8, false],
     [0.95, false],
-    [null, false],
+    [null, true],
   ])('at confidence %s, approximate is %s', async (confidence, approximate) => {
     run.mockResolvedValue({
       data: {
@@ -56,12 +56,17 @@ describe('usePlaceLookup', () => {
     expect(run).toHaveBeenCalledWith({ variables: { query: 'Blue Bottle Coffee, San Francisco' } });
   });
 
-  // A city looked up on purpose comes back APPROXIMATE too: the provider can only
-  // place a city at its centre. That is the place asked for, so it fills in.
+  it('distinguishes a privacy setting from a transient error', async () => {
+    run.mockResolvedValue({ data: { geocodingConfigured: true, geocode: { status: 'OUTBOUND_DISABLED' } } });
+    const { result } = renderHook(() => usePlaceLookup());
+    await expect(result.current('Paris')).resolves.toEqual({ status: 'disabled' });
+  });
+
+  // Same-name places still need confirmation when the provider reports uncertainty.
   it.each([
-    ['Tokyo', 'Tokyo, Japan', false],
-    ['tokyo', 'Tokyo, Japan', false],
-    ['San Francisco', 'San Francisco, CA, USA', false],
+    ['Tokyo', 'Tokyo, Japan', true],
+    ['tokyo', 'Tokyo, Japan', true],
+    ['San Francisco', 'San Francisco, CA, USA', true],
     ['Blue Bottle Coffee, San Francisco', 'San Francisco, CA, USA', true],
   ])('a lookup for %j that finds %j is approximate: %s', async (query, normalizedAddress, approximate) => {
     run.mockResolvedValue({

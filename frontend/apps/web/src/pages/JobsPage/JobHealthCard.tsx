@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import { Button, Card, Skeleton, cn } from '@ci/shadcn';
 import { AlertTriangle, CheckCircle2, Info, RefreshCcw } from '@ci/shadcn/icons';
+import { Link } from 'react-router-dom';
 
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 
@@ -166,6 +167,12 @@ export function JobHealthCard({
                 })}`
               : 'What the job system is doing, and whether any of it needs you.'}
           </Card.Description>
+          <p className="mt-1 text-xs text-muted-foreground">
+            These counts cover the whole appliance.{' '}
+            <Link className="underline underline-offset-2" to="/settings/status">
+              Check your account’s progress
+            </Link>
+          </p>
         </div>
         {/* Spins in place. The figures below stay exactly where they are — a
             refresh that blanked the card is what sent an operator to a page

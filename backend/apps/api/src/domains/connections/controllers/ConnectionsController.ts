@@ -6,10 +6,12 @@ import {
   Controller,
   Get,
   ForbiddenException,
+  Header,
   HttpCode,
   InternalServerErrorException,
   NotFoundException,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Req,
@@ -25,7 +27,6 @@ import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { LoggerService } from '@ci/common/logging';
 import { ValidationPipe } from '@ci/common/pipes';
 import { BaseOAuth2Client } from '@ci/domains/connections/clients/BaseOAuth2Client';
-import { EventService } from '@ci/domains/events';
 
 import { ClientFactory } from '../clients';
 import type { TokenExchange } from '../clients/types';
@@ -133,7 +134,6 @@ export class ConnectionsController {
     private readonly clientFactory: ClientFactory,
     private readonly cloudOAuthProxyService: CloudOAuthProxyService,
     private readonly connectionService: ConnectionService,
-    private readonly eventService: EventService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(ConnectionsController.name);
@@ -160,6 +160,38 @@ export class ConnectionsController {
     const connections = await this.connectionService.findAll(serviceContext);
 
     return connections.map(connectionResponse);
+  }
+
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @Get('coverage')
+  async coverage(@Context() context: RequestContext) {
+    const accounts = await this.connectionService.coverage(toServiceContext(context));
+
+    return { accounts };
+  }
+
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @Get('sync-controls')
+  async syncControls(@Context() context: RequestContext) {
+    return this.connectionService.syncControls(toServiceContext(context));
+  }
+
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @RequireCapability(WRITE_CAPABILITY)
+  @Post(':id/pause')
+  @HttpCode(200)
+  async pause(@Context() context: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.connectionService.setSyncPaused(toServiceContext(context), id, true);
+  }
+
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @RequireCapability(WRITE_CAPABILITY)
+  @Post(':id/resume')
+  @HttpCode(200)
+  async resume(@Context() context: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.connectionService.setSyncPaused(toServiceContext(context), id, false);
   }
 
   @UseGuards(JwtOrApiKeyAuthGuard)

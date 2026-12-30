@@ -498,6 +498,7 @@ export const MY_PEER_LINKS = gql(`
       revokedAt
       createdAt
       linkedByKey
+      needsRelink
       safetyCode
     }
   }

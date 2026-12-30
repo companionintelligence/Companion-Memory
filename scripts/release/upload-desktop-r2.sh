@@ -10,7 +10,8 @@
 #   R2_BUCKET             dl-prod or dl-dev
 #   DOWNLOAD_BASE_URL     the public folder, https://dl.ci.computer/memory or https://dl-dev.ci.computer/memory
 #   RELEASE_VERSION       2026.11.26 or 2026.11.26.1
-#   MANIFEST_DIR          manifest.json and manifest.json.sig from the update-manifest job
+#   MANIFEST_DIR          manifest.json, manifest.json.sig and manifest.json.slh-dsa.sig from the
+#                         update-manifest job
 #   ARTIFACTS_DIR         the release-* artifact folders the manifest was built from
 #   CLOUDFLARE_ACCOUNT_ID the account that owns R2_BUCKET
 #   CLOUDFLARE_API_TOKEN  a Cloudflare API token with Workers R2 Storage Bucket Item Write on R2_BUCKET
@@ -63,6 +64,7 @@ case "${DOWNLOAD_BASE_URL}" in
 esac
 [ -s "${MANIFEST}" ] || { echo "::error::${MANIFEST} is missing"; exit 1; }
 [ -s "${MANIFEST}.sig" ] || { echo "::error::${MANIFEST}.sig is missing: desktop apps refuse an unsigned manifest"; exit 1; }
+[ -s "${MANIFEST}.slh-dsa.sig" ] || { echo "::error::${MANIFEST}.slh-dsa.sig is missing: desktop apps need both signatures"; exit 1; }
 
 # The plan: each installer the manifest names, by its local file (matched by SHA-256 and size) and
 # the key its URL gives, one per line as "<file>\t<key>". The signed manifest must describe these
@@ -201,8 +203,9 @@ while IFS=$'\t' read -r file key; do
 done < "${PLAN}"
 rm -f "${PLAN}"
 
-# The signature first: a client that finds the manifest must find its signature too.
+# The signatures first: a client that finds the manifest must find its signatures too.
 upload "${R2_PREFIX}/v${VERSION}/manifest.json.sig" "${MANIFEST}.sig"
+upload "${R2_PREFIX}/v${VERSION}/manifest.json.slh-dsa.sig" "${MANIFEST}.slh-dsa.sig"
 upload "${R2_PREFIX}/v${VERSION}/manifest.json" "${MANIFEST}"
 
 # Every server image the manifest lists must be pullable before any app is told to update.

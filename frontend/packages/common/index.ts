@@ -260,6 +260,7 @@ export {
   outboxOwnerStamp,
   recordOutboxAttempt,
   removeOutboxItem,
+  removeOutboxItems,
   retryOutboxItem,
 } from './src/utils/outbox';
 export type {
@@ -271,6 +272,7 @@ export type {
   OutboxFailureReason,
   OutboxItem,
   OutboxListing,
+  OutboxPage,
   OutboxResult,
   OutboxStatus,
   OutboxStatusFilter,
@@ -332,6 +334,8 @@ export {
   openNativeLocationSettings,
   requestNativeLocationAuthorization,
   requestNotificationPermission,
+  canScanNativeDocument,
+  scanNativeDocument,
   scanQrCode,
   scheduleLocalNotification,
   cancelLocalNotification,
@@ -358,6 +362,7 @@ export type {
   DesktopUpdateStatus,
   NativeReplicaSyncOptions,
   NativeLocationError,
+  NativeDocumentScan,
   BarcodeScanErrorCode,
   DeviceLocationErrorCode,
   LocalNotification,

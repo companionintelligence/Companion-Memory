@@ -575,10 +575,16 @@ fn fetch_manifest(
     let manifest = fetch_bytes(client, &url, "release manifest")?;
     // Checked before anything in it is read: the hashes and images it gives come from the same
     // server as the installers (see update_signature).
-    let signature = fetch_bytes(client, &format!("{url}.sig"), "release manifest signature")?;
-    crate::update_signature::verify_manifest_signature(
+    let ed25519 = fetch_bytes(client, &format!("{url}.sig"), "release manifest signature")?;
+    let slh_dsa = fetch_bytes(
+        client,
+        &format!("{url}.slh-dsa.sig"),
+        "release manifest post-quantum signature",
+    )?;
+    crate::update_signature::verify_manifest_signatures(
         &manifest,
-        &String::from_utf8_lossy(&signature),
+        &String::from_utf8_lossy(&ed25519),
+        &String::from_utf8_lossy(&slh_dsa),
         &crate::update_signature::trusted_update_keys(),
     )?;
     let manifest: ManifestJson = serde_json::from_slice(&manifest)
@@ -1310,14 +1316,17 @@ mod tests {
         base
     }
 
-    /// Makes `manifest.json.sig` from the manifest's bytes.
+    /// Makes a signature file from the manifest's bytes.
     type Signer = Box<dyn Fn(&[u8]) -> String>;
 
     struct Release {
         version: &'static str,
         installer: Vec<u8>,
         server: bool,
+        /// Makes `manifest.json.sig`; `None` serves none.
         sign: Option<Signer>,
+        /// Makes `manifest.json.slh-dsa.sig`; `None` serves none.
+        sign_slh_dsa: Option<Signer>,
         date: Option<&'static str>,
     }
 
@@ -1328,6 +1337,7 @@ mod tests {
                 installer: b"fake-installer-bytes".to_vec(),
                 server: true,
                 sign: Some(Box::new(crate::update_signature::test_key::sign)),
+                sign_slh_dsa: Some(Box::new(crate::update_signature::test_key::sign_slh_dsa)),
                 date: Some("2026-11-26T12:00:00Z"),
             }
         }
@@ -1380,6 +1390,12 @@ mod tests {
                 if let Some(sign) = &self.sign {
                     files.insert(
                         format!("/memory/v{}/manifest.json.sig", self.version),
+                        sign(&manifest).into_bytes(),
+                    );
+                }
+                if let Some(sign) = &self.sign_slh_dsa {
+                    files.insert(
+                        format!("/memory/v{}/manifest.json.slh-dsa.sig", self.version),
                         sign(&manifest).into_bytes(),
                     );
                 }
@@ -1449,6 +1465,14 @@ mod tests {
     /// Whoever can write to the download server can change the manifest, but not sign it.
     #[test]
     fn an_update_is_refused_when_the_manifest_is_unsigned_or_signed_by_another_key() {
+        use crate::update_signature::test_key;
+        // A real SLH-DSA signature by the test key, over another manifest. Signing one takes seconds
+        // in a test build, so the cases that are not about it carry this one.
+        let slh_dsa_elsewhere = || -> Option<Signer> {
+            Some(Box::new(|_: &[u8]| {
+                include_str!("../../testdata/update-manifest-vector.slh-dsa.sig").to_string()
+            }))
+        };
         let other_key = |manifest: &[u8]| {
             use ring::signature::Ed25519KeyPair;
             let pair = Ed25519KeyPair::from_seed_unchecked(&[9u8; 32]).expect("seed");
@@ -1456,17 +1480,38 @@ mod tests {
             message.extend_from_slice(manifest);
             crate::update_signature::hex(pair.sign(&message).as_ref())
         };
-        let other_manifest = |_: &[u8]| {
-            crate::update_signature::test_key::sign(br#"{"version":"2026.11.27","platforms":{}}"#)
-        };
-        let cases: Vec<(&str, Option<Signer>)> = vec![
-            ("no signature", None),
-            ("another key", Some(Box::new(other_key))),
-            ("another manifest", Some(Box::new(other_manifest))),
+        let other_manifest =
+            |_: &[u8]| test_key::sign(br#"{"version":"2026.11.27","platforms":{}}"#);
+        let valid = || -> Option<Signer> { Some(Box::new(test_key::sign)) };
+        let cases: Vec<(&str, Option<Signer>, Option<Signer>)> = vec![
+            ("no signature", None, None),
+            (
+                "another key",
+                Some(Box::new(other_key)),
+                slh_dsa_elsewhere(),
+            ),
+            (
+                "another manifest",
+                Some(Box::new(other_manifest)),
+                slh_dsa_elsewhere(),
+            ),
+            // Stripping the post-quantum signature, or replacing it, must not leave Ed25519 enough.
+            ("Ed25519 alone", valid(), None),
+            (
+                "post-quantum signature over another manifest",
+                valid(),
+                slh_dsa_elsewhere(),
+            ),
+            (
+                "post-quantum alone",
+                None,
+                Some(Box::new(test_key::sign_slh_dsa)),
+            ),
         ];
-        for (case, sign) in cases {
+        for (case, sign, sign_slh_dsa) in cases {
             let mut release = Release::new("2026.11.27");
             release.sign = sign;
+            release.sign_slh_dsa = sign_slh_dsa;
             let source = UpdateSource::from_base(&release.serve()).expect("source");
             let result = check_for_update_with("2026.11.26", &source, linux_deb());
             assert!(result.is_err(), "{case}: {result:?}");

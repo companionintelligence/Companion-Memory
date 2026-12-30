@@ -1,8 +1,8 @@
 /**
  * RFC 8785 JSON Canonicalization Scheme (JCS).
  *
- * Shared deterministic JSON canonicalizer for SAID computation, ISO 27560 consent receipts,
- * and capability tokens. Enforces finite numbers, well-formed Unicode, plain objects, and
+ * Shared deterministic JSON canonicalizer for SAID computation and ISO 27560 consent
+ * receipts. Enforces finite numbers, well-formed Unicode, plain objects, and
  * bounded nesting depth so two implementations never disagree by a single byte.
  */
 

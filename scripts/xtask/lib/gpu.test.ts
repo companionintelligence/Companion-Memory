@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { test } from 'node:test';
 
 import {
@@ -15,6 +16,7 @@ import {
   readFlashAttnVersionPin,
   readLlamaCppPythonRefPin,
   readLlamaCppPythonVersionPin,
+  readMakefile,
 } from './gpu';
 
 // Fixture text mirrors the real backend/apps/hbpe/Dockerfile.cuda's shape —
@@ -106,20 +108,37 @@ test('gfxTag drops the "gfx" substrings then joins with underscores, re-prefixed
   assert.equal(gfxTag('gfx1030;gfx1100'), 'gfx1030_1100');
 });
 
-test('flashAttnWheelImageDefault composes the documented tag shape', () => {
-  const meta = parseHbpeCudaMeta(DOCKERFILE_CUDA);
+// Check the actual build inputs. A fixture alone missed a CUDA base-image bump
+// that left torch on cu129 and selected unpublished cu13 wheel images.
+const hbpeCuda = fs.readFileSync('backend/apps/hbpe/Dockerfile.cuda', 'utf8');
+const makefile = readMakefile(process.cwd());
+
+test('HBPE CUDA toolkit matches the PyTorch wheel index', () => {
+  const toolkit = hbpeCuda.match(/^FROM nvidia\/cuda:(\d+\.\d+)\./m)?.[1];
+  const index = hbpeCuda.match(/^\s*--index-url https:\/\/download\.pytorch\.org\/whl\/cu(\d+)\s*$/m)?.[1];
+
+  assert.ok(toolkit, 'missing CUDA toolkit version in Dockerfile.cuda');
+  assert.equal(index, toolkit.replace('.', ''), 'update the CUDA base and torch wheel index together');
+});
+
+test('HBPE CUDA defaults select the published flash-attn wheel image', () => {
+  const meta = parseHbpeCudaMeta(hbpeCuda);
 
   assert.equal(
-    flashAttnWheelImageDefault(meta, '2.8.3.post1'),
+    flashAttnWheelImageDefault(meta, readFlashAttnVersionPin(makefile)),
     'ghcr.io/companionintelligence/companion/flash-attn-wheel:2.8.3.post1-cu12torch2.13cxx11abitrue-cp311',
   );
 });
 
-test('llamaCppWheelImageDefault composes the documented tag shape', () => {
-  const meta = parseHbpeCudaMeta(DOCKERFILE_CUDA);
+test('HBPE CUDA defaults select the published llama.cpp wheel image', () => {
+  const meta = parseHbpeCudaMeta(hbpeCuda);
 
   assert.equal(
-    llamaCppWheelImageDefault(meta, '0.3.46', '81190b03f6d177988112dad5fc919491a77705d1'),
+    llamaCppWheelImageDefault(
+      meta,
+      readLlamaCppPythonVersionPin(makefile),
+      readLlamaCppPythonRefPin(makefile),
+    ),
     'ghcr.io/companionintelligence/companion/llama-cpp-wheel:0.3.46-81190b03f6d1-cu12-sm86_89_120-cp311',
   );
 });

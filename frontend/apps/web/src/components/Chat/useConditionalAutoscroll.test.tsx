@@ -9,21 +9,27 @@ type Autoscroll = ReturnType<typeof useConditionalAutoscroll<HTMLDivElement>>;
 
 /**
  * A scroller with a settable layout (jsdom has none): `height` is the content's scrollHeight in a 500 px view.
- * `scrollTo` only records the call, the way a smooth scroll starts and lands later.
+ * `scrollTo` only records the call, the way a smooth scroll starts and lands later. `keptAt` puts an element to keep
+ * in view that many px down the content.
  */
-function setup() {
+function setup({ keptAt }: { keptAt?: number } = {}) {
   let api: Autoscroll | null = null;
 
   function Harness() {
     const ref = useRef<HTMLDivElement>(null);
-    const autoscroll = useConditionalAutoscroll(ref, { threshold: 10 });
+    const kept = useRef<HTMLDivElement>(null);
+    const autoscroll = useConditionalAutoscroll(ref, { threshold: 10, keepInView: kept });
 
     api = autoscroll;
 
-    return <div ref={ref} data-testid="scroller" onScroll={autoscroll.onScroll} />;
+    return (
+      <div ref={ref} data-testid="scroller" onScroll={autoscroll.onScroll}>
+        {keptAt !== undefined && <div ref={kept} data-testid="kept" />}
+      </div>
+    );
   }
 
-  const { getByTestId } = render(<Harness />);
+  const { getByTestId, queryByTestId } = render(<Harness />);
   const el = getByTestId('scroller');
   const layout = { height: 1000, top: 500 };
 
@@ -36,6 +42,10 @@ function setup() {
       layout.top = value;
     },
   });
+  // Where the element to keep in view is on the screen, for a scroller whose own top is at 0.
+  vi.spyOn(queryByTestId('kept') ?? el, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(0, keptAt === undefined ? 0 : keptAt - layout.top, 300, 200),
+  );
   const scrollTo = vi.fn();
   el.scrollTo = scrollTo as unknown as typeof el.scrollTo;
 
@@ -151,5 +161,44 @@ describe('useConditionalAutoscroll', () => {
     // Still counted as following: the next chunk scrolls.
     chunk(1100);
     expect(lastTarget()).toBe(600);
+  });
+
+  describe('with an element to keep in view', () => {
+    it('follows the reply until that element is at the top, and stops there', () => {
+      const { scrollAt, chunk, scrollTo, lastTarget } = setup({ keptAt: 700 });
+
+      scrollAt(500); // at the bottom, the element a little below the top
+      chunk(1100);
+      expect(lastTarget()).toBe(600);
+      scrollAt(600);
+
+      chunk(1400); // the bottom is at 900 now, 200 px past the element
+      expect(lastTarget()).toBe(692);
+      scrollAt(692);
+
+      chunk(1700);
+      chunk(2400);
+      expect(scrollTo).toHaveBeenCalledTimes(2);
+    });
+
+    it('follows to the end again once the reader has scrolled on past it', () => {
+      const { scrollAt, chunk, lastTarget } = setup({ keptAt: 700 });
+
+      scrollAt(500);
+      chunk(1400);
+      scrollAt(692);
+
+      scrollAt(900); // the reader goes to the very bottom
+      chunk(1700);
+      expect(lastTarget()).toBe(1200);
+    });
+
+    it('does not move a view that shows it and has nothing new below', () => {
+      const { scrollAt, chunk, scrollTo } = setup({ keptAt: 700 });
+
+      scrollAt(500);
+      chunk(1000);
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
   });
 });

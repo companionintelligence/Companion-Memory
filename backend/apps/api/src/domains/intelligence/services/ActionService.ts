@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, MoreThanOrEqual, Repository } from 'typeorm';
+import { type EntityManager, In, MoreThanOrEqual, Repository } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import { SYSTEM_USER, type ServiceContext, type UserServiceContext } from '@ci/common/context';
@@ -207,8 +207,9 @@ export class ActionService {
   /**
    * Mark an action as seen.
    */
-  async markAsSeen(context: ServiceContext, id: string): Promise<Action | null> {
-    const entity = await this.actionRepository.findOne({
+  async markAsSeen(context: ServiceContext, id: string, manager?: EntityManager): Promise<Action | null> {
+    const repository = manager?.getRepository(ActionEntity) ?? this.actionRepository;
+    const entity = await repository.findOne({
       where: {
         ...(context.userId !== SYSTEM_USER && {
           user: {
@@ -230,7 +231,7 @@ export class ActionService {
     };
     entity.seen = true;
 
-    const updated = await this.actionRepository.save(entity);
+    const updated = await repository.save(entity);
 
     return ActionEntity.toEgressType(updated);
   }
@@ -275,8 +276,13 @@ export class ActionService {
   /**
    * Mark an action as dismissed.
    */
-  async markAsDismissed(context: ServiceContext, id: string): Promise<Action | null> {
-    const entity = await this.actionRepository.findOne({
+  async markAsDismissed(
+    context: ServiceContext,
+    id: string,
+    manager?: EntityManager,
+  ): Promise<Action | null> {
+    const repository = manager?.getRepository(ActionEntity) ?? this.actionRepository;
+    const entity = await repository.findOne({
       where: {
         ...(context.userId !== SYSTEM_USER && {
           user: {
@@ -293,7 +299,7 @@ export class ActionService {
 
     entity.dismissed = true;
 
-    const updated = await this.actionRepository.save(entity);
+    const updated = await repository.save(entity);
 
     return ActionEntity.toEgressType(updated);
   }

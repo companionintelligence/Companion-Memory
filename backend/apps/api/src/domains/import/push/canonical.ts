@@ -176,6 +176,11 @@ export interface CanonicalRecord {
    * record always means "the source said something".
    */
   identifiers?: CanonicalIdentifier[];
+  /**
+   * A Google photo that brings the details another import had to save it
+   * without. `sourceId` is then the id it was saved with (savedPhotos.ts).
+   */
+  completesSaved?: boolean;
 }
 
 /** One normalized object identifier as it rides on a canonical record. */

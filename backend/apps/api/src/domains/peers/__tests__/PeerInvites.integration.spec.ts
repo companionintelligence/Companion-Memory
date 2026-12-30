@@ -14,6 +14,7 @@ import { PeerInviteEntity } from '../entities/PeerInviteEntity';
 import { PeerLinkEntity } from '../entities/PeerLinkEntity';
 import { parseInviteCode } from '../inviteCode';
 import { KEY_ROTATION_PATH, UNLINK_PATH, readRotationNotice, readUnlinkNotice } from '../keyNotices';
+import { type PeerPublicKeySet, keySetId } from '../keySet';
 import type { ExchangeResult } from '../services/PeerExchangeClient';
 import { PeerIdentityService, type PeerSigner } from '../services/PeerIdentityService';
 import { INVITE_ACCEPT_PATH, PeerInviteService } from '../services/PeerInviteService';
@@ -26,9 +27,10 @@ import { PeerNoticeService } from '../services/PeerNoticeService';
  * Both "boxes" are this database: Alice and Bob are two users on it, which is
  * also a real case (two people on one Companion may link). The network between
  * the boxes is replaced by a fake `PeerExchangeClient` that answers an identity
- * check from the keys table and delivers a signed POST straight to
- * `PeerInviteService.receive`, as the controller would once it had verified the
- * signature. The HTTP and signature layers have their own suites.
+ * check from the keys table (returning the public keys, as a verified proof
+ * does) and delivers a signed POST straight to `PeerInviteService.receive`, as
+ * the controller would once it had checked the body's keys hash to the signer
+ * and verified both signatures. The HTTP and signature layers have their own suites.
  */
 const availability = databaseAvailability({ urlEnvVar: 'PEERS_TEST_DATABASE_URL' });
 const describeWithDatabase = availability.available ? describe : describe.skip;
@@ -56,7 +58,7 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
   let links: PeerLinkService;
   let invites: PeerInviteService;
   let notices: PeerNoticeService;
-  /** Did:keys whose identity check the fake should fail, as a box that cannot prove its key would. */
+  /** Key set ids whose identity check the fake should fail, as a box that cannot prove its keys would. */
   const unprovable = new Set<string>();
   const users: string[] = [];
   const previousEndpoint = config.peers.memoryEndpoint;
@@ -116,10 +118,13 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
     links = new PeerLinkService(dataSource.getRepository(PeerLinkEntity), noopLogger, grants);
 
     const exchange = {
-      verifyIdentity: async (_endpoint: string, didKey: string): Promise<ExchangeResult<void>> =>
-        !unprovable.has(didKey) && (await identities.findActiveByDidKey(didKey)) != null
-          ? { ok: true, value: undefined }
-          : { ok: false, reason: 'bad-proof' },
+      verifyIdentity: async (_endpoint: string, keyId: string): Promise<ExchangeResult<PeerPublicKeySet>> => {
+        const identity = unprovable.has(keyId) ? null : await identities.findActiveByKeyId(keyId);
+
+        return identity != null
+          ? { ok: true, value: identity.publicKeys }
+          : { ok: false, reason: 'bad-proof' };
+      },
       postSigned: async (
         _endpoint: string,
         path: string,
@@ -127,14 +132,22 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
         signer: PeerSigner,
       ): Promise<ExchangeResult<unknown>> => {
         try {
-          // What PeerExchangeController does once it has verified the request was signed by `signer`.
+          // What PeerExchangeController does once it has verified the request was signed by `signer`:
+          // the sender's keys in the body must be the ones the signature's keyid names.
+          const senderKeys = (body as Record<string, unknown>)[
+            path === KEY_ROTATION_PATH ? 'oldKeys' : 'keys'
+          ];
+          if (keySetId(senderKeys) !== signer.keyid) {
+            return { ok: false, reason: 'refused', status: 401 };
+          }
+
           if (path === KEY_ROTATION_PATH) {
             const notice = readRotationNotice(body);
-            if (notice == null || notice.oldDidKey !== signer.keyid) {
+            if (notice == null || notice.oldKeyId !== signer.keyid) {
               return { ok: false, reason: 'refused', status: 400 };
             }
 
-            await notices.applyRotation(notice.oldDidKey, notice.newDidKey, notice.recipient);
+            await notices.applyRotation(notice);
 
             return { ok: true, value: { ok: true } };
           }
@@ -190,7 +203,7 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
     }
   });
 
-  it('links both people by key, at stranger, and uses the invite up', async () => {
+  it('links both people by key set, at stranger, and uses the invite up', async () => {
     const alice = await user('Alice Example');
     const bob = await user('Bob Example');
 
@@ -200,19 +213,21 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
 
     const bobsLink = await invites.accept({ userId: bob }, code);
 
-    const aliceKey = await identities.existingDidKeyFor(alice);
-    const bobKey = await identities.existingDidKeyFor(bob);
+    const aliceKey = await identities.existingKeyIdFor(alice);
+    const bobKey = await identities.existingKeyIdFor(bob);
     expect(bobsLink).toMatchObject({
-      peerIssuer: 'did:key',
+      peerIssuer: 'ck1',
       peerSubject: aliceKey,
+      peerKeySet: (await identities.identityFor(alice)).publicKeys,
       memoryEndpoint: ENDPOINT,
       displayName: 'Alice Example',
       trustTier: 'stranger',
       status: 'active',
     });
 
-    const alicesLink = await links.findActiveByIssuerSubject(alice, 'did:key', bobKey as string);
+    const alicesLink = await links.findActiveByIssuerSubject(alice, 'ck1', bobKey as string);
     expect(alicesLink).toMatchObject({
+      peerKeySet: (await identities.identityFor(bob)).publicKeys,
       displayName: 'Bob Example',
       trustTier: 'stranger',
       peerHandle: 'bob-example',
@@ -271,7 +286,7 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
     const alice = await user('Alice Unproven');
     const bob = await user('Bob Unproven');
     const { code, invite } = await invites.create({ userId: alice });
-    unprovable.add(parseInviteCode(code)?.didKey as string);
+    unprovable.add(parseInviteCode(code)?.keyId as string);
 
     await expect(invites.accept({ userId: bob }, code)).rejects.toBeInstanceOf(BadRequestException);
 
@@ -283,7 +298,7 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
     const alice = await user('Alice Callback');
     const bob = await user('Bob Callback');
     const { code, invite } = await invites.create({ userId: alice });
-    unprovable.add((await identities.identityFor(bob)).didKey);
+    unprovable.add((await identities.identityFor(bob)).keyId);
 
     await expect(invites.accept({ userId: bob }, code)).rejects.toBeInstanceOf(BadRequestException);
 
@@ -304,8 +319,8 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
     const { code } = await invites.create({ userId: alice });
     await invites.accept({ userId: bob }, code);
 
-    const bobKey = await identities.existingDidKeyFor(bob);
-    expect((await links.findActiveByIssuerSubject(alice, 'did:key', bobKey as string))?.peerHandle).toBe(
+    const bobKey = await identities.existingKeyIdFor(bob);
+    expect((await links.findActiveByIssuerSubject(alice, 'ck1', bobKey as string))?.peerHandle).toBe(
       'dana-2',
     );
   });
@@ -323,16 +338,34 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
   it('refuses a code that is not one', async () => {
     const bob = await user('Bob Garbage');
 
-    await expect(invites.accept({ userId: bob }, 'cmi1.not-json')).rejects.toThrow(/not an invite code/);
+    await expect(invites.accept({ userId: bob }, 'cmi2.not-json')).rejects.toThrow(/not an invite code/);
   });
 
-  it('moves the other side’s link to a new key, keeping its tier and name', async () => {
+  it('refuses a code from before key sets, saying to ask for a new one', async () => {
+    const bob = await user('Bob Old Code');
+    const old = `cmi1.${Buffer.from(JSON.stringify({ e: ENDPOINT, k: 'did:key:z6Mk', s: 'x', n: 'A' })).toString('base64url')}`;
+
+    await expect(invites.accept({ userId: bob }, old)).rejects.toThrow(/older version.*new one/);
+  });
+
+  it('does not honour an invite made under a key set the inviter has since rotated away from', async () => {
+    const alice = await user('Alice Rotated First');
+    const bob = await user('Bob Late');
+    const { code } = await invites.create({ userId: alice });
+    await identities.rotate(alice);
+
+    // The old key set no longer proves itself, so Bob's box stops before sending anything.
+    await expect(invites.accept({ userId: bob }, code)).rejects.toBeInstanceOf(BadRequestException);
+    expect(await links.findAll({ userId: bob })).toEqual([]);
+  });
+
+  it('moves the other side’s link to a new key set, with its keys, keeping its tier and name', async () => {
     const alice = await user('Alice Rotates');
     const bob = await user('Bob Stays');
     await invites.accept({ userId: bob }, (await invites.create({ userId: alice })).code);
 
-    const before = await identities.existingDidKeyFor(alice);
-    const bobsLink = await links.findActiveByIssuerSubject(bob, 'did:key', before as string);
+    const before = await identities.existingKeyIdFor(alice);
+    const bobsLink = await links.findActiveByIssuerSubject(bob, 'ck1', before as string);
     await links.upsert(
       { userId: bob },
       {
@@ -345,17 +378,18 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
 
     const outcome = await notices.rotateKey({ userId: alice });
 
-    const after = await identities.existingDidKeyFor(alice);
+    const after = await identities.existingKeyIdFor(alice);
     expect(after).not.toBe(before);
     expect(outcome).toEqual({ notified: ['bob-stays'], unreachable: [] });
-    expect(await links.findActiveByIssuerSubject(bob, 'did:key', before as string)).toBeNull();
-    expect(await links.findActiveByIssuerSubject(bob, 'did:key', after as string)).toMatchObject({
+    expect(await links.findActiveByIssuerSubject(bob, 'ck1', before as string)).toBeNull();
+    expect(await links.findActiveByIssuerSubject(bob, 'ck1', after as string)).toMatchObject({
       id: bobsLink?.id,
       trustTier: 'trusted',
       displayName: 'Alice Rotates',
+      peerKeySet: (await identities.identityFor(alice)).publicKeys,
     });
-    // The retired key no longer proves anything here.
-    expect(await identities.findActiveByDidKey(before as string)).toBeNull();
+    // The retired key set no longer proves anything here.
+    expect(await identities.findActiveByKeyId(before as string)).toBeNull();
   });
 
   it('re-sending a rotation changes nothing for a peer that already moved', async () => {
@@ -369,11 +403,7 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
       unreachable: [],
     });
     expect(
-      await links.findActiveByIssuerSubject(
-        bob,
-        'did:key',
-        (await identities.existingDidKeyFor(alice)) as string,
-      ),
+      await links.findActiveByIssuerSubject(bob, 'ck1', (await identities.existingKeyIdFor(alice)) as string),
     ).not.toBeNull();
   });
 
@@ -384,14 +414,14 @@ describeWithDatabase(`linking by invite — against real Postgres (${availabilit
     await invites.accept({ userId: bob }, (await invites.create({ userId: alice })).code);
     await invites.accept({ userId: carol }, (await invites.create({ userId: alice })).code);
 
-    const aliceKey = (await identities.existingDidKeyFor(alice)) as string;
-    const bobKey = (await identities.existingDidKeyFor(bob)) as string;
-    const alicesLinkToBob = await links.findActiveByIssuerSubject(alice, 'did:key', bobKey);
+    const aliceKey = (await identities.existingKeyIdFor(alice)) as string;
+    const bobKey = (await identities.existingKeyIdFor(bob)) as string;
+    const alicesLinkToBob = await links.findActiveByIssuerSubject(alice, 'ck1', bobKey);
     const ended = await links.revoke({ userId: alice }, alicesLinkToBob?.peerHandle as string);
 
     await expect(notices.announceUnlink({ userId: alice }, ended)).resolves.toBe(true);
 
-    expect(await links.findActiveByIssuerSubject(bob, 'did:key', aliceKey)).toBeNull();
-    expect(await links.findActiveByIssuerSubject(carol, 'did:key', aliceKey)).not.toBeNull();
+    expect(await links.findActiveByIssuerSubject(bob, 'ck1', aliceKey)).toBeNull();
+    expect(await links.findActiveByIssuerSubject(carol, 'ck1', aliceKey)).not.toBeNull();
   });
 });

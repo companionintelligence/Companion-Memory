@@ -16,6 +16,35 @@ describe('MarkItDownExtractor', () => {
     jest.restoreAllMocks();
   });
 
+  it.each([
+    ['application/octet-stream', 'report.PDF', 'application/pdf'],
+    ['application', 'notes.md', 'text/markdown'],
+    ['text/plain; charset=UTF-8', 'unknown', 'text/plain'],
+  ])('sends the supported type for %s and %s in both form fields', async (mimeType, filename, expected) => {
+    const input = { ...request, mimeType, filename };
+    const fetchMock = jest.fn(
+      async (_url: unknown, _init?: RequestInit) =>
+        new Response(JSON.stringify({ sections: [], warnings: [] })),
+    );
+    global.fetch = fetchMock;
+    expect(extractor().supports(input)).toBe(true);
+    await extractor().parse(input);
+    const form = fetchMock.mock.calls[0][1]?.body as FormData;
+    expect(form.get('mime_type')).toBe(expected);
+    expect(form.get('file')).toMatchObject({ type: expected, name: filename });
+  });
+
+  it.each([
+    ['application/octet-stream', 'file.bin'],
+    ['image/png', 'file.pdf'],
+  ])('rejects %s and %s before sending any bytes', async (mimeType, filename) => {
+    const input = { ...request, mimeType, filename };
+    global.fetch = jest.fn();
+    expect(extractor().supports(input)).toBe(false);
+    await expect(extractor().parse(input)).rejects.toBeInstanceOf(UnparseableDocumentError);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it('bounds the whole request with a timeout', async () => {
     const timeout = jest.spyOn(AbortSignal, 'timeout');
     const fetchMock = jest.fn(async () => new Response(JSON.stringify({ sections: [], warnings: [] })));
@@ -33,6 +62,30 @@ describe('MarkItDownExtractor', () => {
     global.fetch = jest.fn(async () => new Response('no', { status })) as unknown as typeof fetch;
 
     await expect(extractor().parse(request)).rejects.toBeInstanceOf(UnparseableDocumentError);
+  });
+
+  it.each([
+    [422, 'memory_limit', 'memory_limit'],
+    [422, 'encoding', 'encoding'],
+    [422, 'encrypted', 'encrypted'],
+    [422, 'file name from upstream', 'conversion_failed'],
+    [422, 'no_text', 'conversion_failed'],
+    [413, 'archive_limit', 'archive_limit'],
+    [415, 'memory_limit', 'unsupported_type'],
+    [504, null, 'timeout'],
+    [503, 'memory_limit', 'service_error'],
+  ] as const)('keeps only an allowed reason for %i and %s', async (status, header, reason) => {
+    global.fetch = jest.fn(
+      async () =>
+        new Response('private words in a document', {
+          status,
+          headers: header ? { 'X-Parser-Reason': header } : {},
+        }),
+    ) as unknown as typeof fetch;
+
+    await expect(extractor().parse(request)).rejects.toThrow(
+      new Error(`Parser service returned ${status} (${reason})`),
+    );
   });
 
   it.each([500, 502, 503])('leaves a %i retryable', async (status) => {

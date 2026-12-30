@@ -273,6 +273,39 @@ const PERMANENT_STATUS_REASONS: Readonly<Record<string, string>> = {
  */
 const MAX_PROVIDER_CONCURRENCY = 4;
 
+/**
+ * What counts as a stay: fixes in at least {@link STAY_MIN_MINUTES} different
+ * minutes, in the same ~11 m cell, within {@link STAY_WINDOW} either side of one
+ * of them. A fix belongs to the stay if it is that one or within the same window
+ * of it, so the last fix of a stay counts as well as the middle one: when the
+ * earlier fixes were judged before the rest arrived, it is what names the cell.
+ *
+ * Minutes rather than fixes, because a phone recording once a second leaves
+ * eight fixes in a cell it walks across. Around ONE moment rather than over all
+ * history, because a street driven every day is not a place anybody stayed, and
+ * because it lets the lookup go by time: old fixes sit in compressed chunks,
+ * where the spatial index does not exist.
+ *
+ * Measured on a real history of 2.7M fixes: 374,049 cells were still unnamed,
+ * and 8,710 of them hold a stay.
+ */
+export const STAY_MIN_MINUTES = 5;
+const STAY_WINDOW = '1 hour';
+
+/**
+ * Half a cell in degrees: how far a fix may be from a cell's centre and still be
+ * in it. The 0.1 mm on top is for float rounding: without it a coordinate stored
+ * as 1.32355 falls outside the cell it rounds into.
+ */
+const HALF_CELL_DEGREES = 0.00005 + 1e-9;
+
+/** One distinct ~11 m square in a slice, with the fixes that fall in it. */
+interface Cell {
+  lat: number;
+  lng: number;
+  ids: string[];
+}
+
 /** A slice row: the identity, the chunk key, and the point to reverse. */
 interface CandidateRow {
   id: string;
@@ -300,7 +333,7 @@ interface CandidateRow {
  * Unlike `enrich.media_dimensions`, A SWEEP OF THIS STAGE IS A BILL. Reverse
  * geocoding is a metered external call, and `ci.position` is the largest table on
  * the appliance — an import running while this was written carries ~861k rows.
- * Three things hold the cost down, and only the first two are automatic:
+ * Three things hold the cost down:
  *
  *  1. `GeocodeService`'s cache keys reverse lookups on the coordinate rounded to
  *     4 decimals (~11 m), so every fix at a place already resolved is free. For
@@ -311,12 +344,14 @@ interface CandidateRow {
  *     room would all miss the cache in the same instant and fire 200 identical
  *     billed calls, because the cache row is only written after the first one
  *     returns.
- *  3. Nothing here bounds a full-history sweep. Motion produces a fresh cell
- *     every ~11 m, so a driven route genuinely costs one call per fix.
- *     Down-sampling a trace to its stops belongs in a `clean.*` stage, and until
- *     one exists this stage should be swept deliberately, not nightly. Get the
- *     candidate count before you get the bill — the query is in the pipeline
- *     README under "Blast radius".
+ *  3. It pays only for cells somebody STAYED in (see {@link STAY_MIN_MINUTES}).
+ *     Motion produces a fresh cell every ~11 m, so naming a driven route costs
+ *     one call per fix and tells nobody anything. A fix that was only passing
+ *     through is skipped, unless its cell is already cached, which is free.
+ *
+ * Portal bounds the bill as well, with a daily budget per appliance. Get the
+ * candidate count before a version bump all the same — the query is in the
+ * pipeline README under "Blast radius".
  *
  * ── Outcomes ───────────────────────────────────────────────────────────────
  *
@@ -341,6 +376,9 @@ interface CandidateRow {
  *  - `address_write_failed` — the answer arrived, the UPDATE did not. Failed, and
  *    recorded apart from a provider failure because the two have nothing in
  *    common but their timing.
+ *  - `passing_through` — nobody stayed in this cell and it is not cached, so the
+ *    provider was not asked. SKIPPED for good: a later stay in the same cell is
+ *    named from its own fixes, and the ones that drove past stay unnamed.
  *  - `source_row_missing` / `no_coordinates` / `invalid_coordinates` /
  *    `no_address_resolved` — skips: nothing to retry, and each says which.
  *
@@ -440,7 +478,7 @@ export class PositionReverseStage implements Stage {
     // Group by cache cell BEFORE calling anything. Ids sharing a cell share an
     // answer by construction — it is the same key `GeocodeService` would look up
     // — so this is a strict cost saving, not an approximation.
-    const cells = new Map<string, { lat: number; lng: number; ids: string[] }>();
+    const cells = new Map<string, Cell>();
 
     for (const row of rows) {
       const lat = Number(row.lat);
@@ -465,6 +503,18 @@ export class PositionReverseStage implements Stage {
         cells.set(key, { lat, lng, ids: [row.id] });
       } else {
         cell.ids.push(row.id);
+      }
+    }
+
+    const worthNaming = await this.cellsWorthNaming(ctx.userId, cells, byId);
+
+    for (const [key, cell] of cells) {
+      if (!worthNaming.has(key)) {
+        cells.delete(key);
+
+        for (const id of cell.ids) {
+          results.set(id, { outcome: 'skipped', reason: 'passing_through' });
+        }
       }
     }
 
@@ -522,6 +572,108 @@ export class PositionReverseStage implements Stage {
   }
 
   /**
+   * The cells to resolve: those already answered, which cost nothing, and those
+   * holding a stay (see {@link STAY_MIN_MINUTES}).
+   *
+   * Only usable entries count. A recent "nothing there" is just
+   * as free, and passing it on records the real reason.
+   *
+   * PERFORMANCE: the neighbours are found by `(time, user_id)`, never by
+   * location. About 4 s for a slice of 200 on a 2.7M-row table with 170
+   * compressed chunks, whether its fixes are hours or years apart.
+   */
+  private async cellsWorthNaming(
+    userId: string,
+    cells: Map<string, Cell>,
+    byId: Map<string, CandidateRow>,
+  ): Promise<Set<string>> {
+    const worthNaming = new Set<string>();
+
+    if (cells.size === 0) {
+      return worthNaming;
+    }
+
+    const keyByHash = new Map(
+      [...cells].map(([key, cell]) => [GeocodeService.hashReverseQuery(cell.lat, cell.lng), key]),
+    );
+
+    const cached = await this.dataSource.query<Array<{ query_hash: string }>>(
+      `SELECT c.query_hash
+         FROM ci.geocode_cache c
+        WHERE c.query_hash = ANY($1::text[])
+          AND ((c.status = 'OK' AND NULLIF(trim(c.normalized_address), '') IS NOT NULL
+                AND ((c.lat IS NULL AND c.lng IS NULL) OR
+                     (c.lat BETWEEN -90 AND 90 AND c.lng BETWEEN -180 AND 180)))
+            OR (c.status IN ('ZERO_RESULTS','INVALID_REQUEST','REQUEST_DENIED')
+                AND COALESCE(CASE WHEN jsonb_typeof(c.components->'_cachedAt') = 'number'
+                              THEN (c.components->>'_cachedAt')::numeric END,
+                             extract(epoch FROM c.created_at) * 1000)
+                    > extract(epoch FROM now() - interval '7 days') * 1000))`,
+      [[...keyByHash.keys()]],
+    );
+
+    for (const row of cached) {
+      worthNaming.add(keyByHash.get(row.query_hash)!);
+    }
+
+    const unanswered = [...cells].filter(([key]) => !worthNaming.has(key));
+
+    if (unanswered.length === 0) {
+      return worthNaming;
+    }
+
+    const fixes = unanswered.flatMap(([key, cell]) =>
+      cell.ids.map((id) => ({
+        key,
+        time: new Date(byId.get(id)!.time),
+        lat: Number(cell.lat.toFixed(4)),
+        lng: Number(cell.lng.toFixed(4)),
+      })),
+    );
+
+    const stays = await this.dataSource.query<Array<{ cell_key: string }>>(
+      `SELECT DISTINCT f.cell_key
+         FROM unnest($2::text[], $3::timestamptz[], $4::float8[], $5::float8[])
+              AS f(cell_key, fix_time, lat, lng)
+        CROSS JOIN LATERAL (
+              SELECT array_agg(DISTINCT date_trunc('second', n.time)) AS times
+                FROM ci.position n
+               WHERE n.user_id = $1::uuid
+                 AND n.time >= f.fix_time - 2 * $6::interval
+                 AND n.time <= f.fix_time + 2 * $6::interval
+                 AND n.location IS NOT NULL
+                 AND abs(ST_Y(n.location::geometry) - f.lat) <= $7::float8
+                 AND abs(ST_X(n.location::geometry) - f.lng) <= $7::float8
+              ) near
+        WHERE EXISTS (
+              SELECT 1
+                FROM unnest(near.times) AS c(at)
+               WHERE c.at BETWEEN date_trunc('second', f.fix_time) - $6::interval
+                              AND date_trunc('second', f.fix_time) + $6::interval
+                 AND (SELECT count(DISTINCT date_trunc('minute', t.at))
+                        FROM unnest(near.times) AS t(at)
+                       WHERE t.at BETWEEN c.at - $6::interval AND c.at + $6::interval) >= $8::int
+              )`,
+      [
+        userId,
+        fixes.map((fix) => fix.key),
+        fixes.map((fix) => fix.time),
+        fixes.map((fix) => fix.lat),
+        fixes.map((fix) => fix.lng),
+        STAY_WINDOW,
+        HALF_CELL_DEGREES,
+        STAY_MIN_MINUTES,
+      ],
+    );
+
+    for (const row of stays) {
+      worthNaming.add(row.cell_key);
+    }
+
+    return worthNaming;
+  }
+
+  /**
    * Resolve one coordinate cell.
    *
    * Returns either a `patch` (the fix resolved and is ready to write) or a
@@ -562,7 +714,7 @@ export class PositionReverseStage implements Stage {
       // the attempt instead of counting it toward quarantine. Renaming it here
       // without renaming it there silently restores the defect where fifteen
       // minutes of outage terminally parked a fifth of the corpus.
-      this.logger.warn('Reverse-geocode provider unavailable', { lat, lng, status: outcome.status });
+      this.logger.warn('Reverse-geocode provider unavailable', { status: outcome.status });
 
       return {
         result: {
@@ -589,8 +741,6 @@ export class PositionReverseStage implements Stage {
     // retries a bounded number of times and then quarantines visibly, rather than
     // being classed as permanent on a guess.
     this.logger.warn('Reverse-geocode returned an unrecognised status', {
-      lat,
-      lng,
       status: outcome.status,
     });
 

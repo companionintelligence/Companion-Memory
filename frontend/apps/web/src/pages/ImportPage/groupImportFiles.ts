@@ -54,6 +54,29 @@ export function groupImportFiles(files: readonly File[]): ImportBatch[] {
 export const ARCHIVE_NAME = /\.(zip|tar|tgz|gz|7z|rar)$/i;
 
 /**
+ * A part of a Google Takeout export: `takeout-20260406T202814Z-9-001.zip`. The
+ * server and the command line tool share no code with this app, so they have
+ * their own copy of this rule: `takeoutParts.ts` and `commands/import.ts`.
+ */
+const TAKEOUT_PART = /^takeout-(\d{8}T\d{6}Z)(?:-\d+)+(?: ?\(\d+\))?\.zip$/i;
+
+/**
+ * The export a file is a part of, as the name of the folder its parts are put
+ * in (`takeout-20260406T202814Z`), or null for any other file. The parts have
+ * the second the export was made in common, and only those of one export do.
+ */
+export function takeoutExportOf(name: string): string | null {
+  const madeAt = TAKEOUT_PART.exec(name)?.[1];
+
+  return madeAt == null ? null : `takeout-${madeAt.toUpperCase()}`;
+}
+
+/** Whether a folder on the server is the one {@link takeoutExportOf} names. */
+export function isTakeoutExport(folder: string | null): folder is string {
+  return folder != null && takeoutExportOf(`${folder}-001.zip`) === folder;
+}
+
+/**
  * The most loose files may add up to and still be packed into one archive.
  *
  * Packing reads every byte once in the tab before the upload starts, and the
@@ -69,9 +92,11 @@ export const PACK_LOOSE_FILES_MAX_BYTES = 4 * 1024 ** 3;
  * ones that stay a unit each.
  *
  * Archives stay on their own: every part of a multi-part export is a complete
- * archive and gets its own run. Everything else (photos, a contacts file, a
- * JSON export) is a piece of one export, so two or more of them travel as ONE
- * archive and make one run, instead of one run per photo.
+ * archive, and too large to pack again. Each gets its own run, but the parts of
+ * one Takeout export share one (see {@link takeoutExportOf}). Everything else
+ * (photos, a contacts file, a JSON export) is a piece of one export, so two or
+ * more of them travel as ONE archive and make one run, instead of one run per
+ * photo.
  *
  * A loose file's zip entry is its bare name, so two files with the same name
  * (picked from a Recents or search view, or a walked folder whose relative

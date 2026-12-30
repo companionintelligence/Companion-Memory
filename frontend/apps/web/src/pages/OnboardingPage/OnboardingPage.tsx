@@ -337,7 +337,7 @@ export function OnboardingPage() {
       case 'preferences-activity':
         return <ActivityPreferences />;
       case 'connect-source':
-        return <ConnectSourceStep />;
+        return <ConnectSourceStep importFollows={importEnabled} />;
       case 'import-archives':
         return <ImportArchivesStep />;
       case 'trust-dial':
@@ -347,7 +347,7 @@ export function OnboardingPage() {
       default:
         return <Intro />;
     }
-  }, [currentStepKey, setTrustMode, trustMode]);
+  }, [currentStepKey, importEnabled, setTrustMode, trustMode]);
 
   const contentMaxWidth =
     currentStepKey === 'connect-source' || currentStepKey === 'import-archives'

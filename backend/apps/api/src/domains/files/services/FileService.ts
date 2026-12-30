@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'stream/promises';
 
@@ -38,6 +39,12 @@ import { type FileKind, fileKindsPredicate } from '../fileKinds';
 import { FileVariant, type CreateFileDto, type UpdateFileDto, type UploadFileDto } from '../types';
 
 import { downloadResponseOverrides } from './downloadResponse';
+import {
+  FILE_TEXT_COVERAGE_SQL,
+  toFileTextCoverage,
+  type FileTextCoverage,
+  type FileTextCoverageRow,
+} from './fileTextCoverage';
 
 /** A uuid's shape, any version: what `ci.events.event_id` holds. */
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,6 +75,9 @@ const MAX_PARTS = 10_000;
  * these is 625 GiB.
  */
 const MAX_PART_BYTES = 64 * 1024 * 1024;
+// A single PUT cannot carry a large camera original. Keep small uploads on
+// the existing path, including the common case of thumbnails and previews.
+const MULTIPART_THRESHOLD = 5 * 1024 ** 3;
 
 /**
  * One object written a piece at a time, from {@link FileService.openObjectWriter}.
@@ -109,6 +119,7 @@ class MultipartObjectWriter implements ObjectWriter {
     private readonly bucket: string,
     private readonly key: string,
     private readonly partBytes: number,
+    private readonly contentType?: string,
   ) {}
 
   async write(piece: Buffer): Promise<void> {
@@ -138,6 +149,7 @@ class MultipartObjectWriter implements ObjectWriter {
           Bucket: this.bucket,
           Key: this.key,
           Body: this.takePending(),
+          ContentType: this.contentType,
         }),
       );
 
@@ -186,7 +198,11 @@ class MultipartObjectWriter implements ObjectWriter {
   private async uploadPart(): Promise<void> {
     if (this.uploadId === null) {
       const created = await this.s3.send(
-        new CreateMultipartUploadCommand({ Bucket: this.bucket, Key: this.key }),
+        new CreateMultipartUploadCommand({
+          Bucket: this.bucket,
+          Key: this.key,
+          ContentType: this.contentType,
+        }),
       );
 
       if (!created.UploadId) {
@@ -479,12 +495,17 @@ export class FileService implements OnModuleInit {
           }),
         );
       } else if (file.path) {
-        await this.s3.send(
-          new PutObjectCommand({
-            ...putOptions,
-            Body: createReadStream(file.path),
-          }),
-        );
+        const bytes = file.size ?? (await stat(file.path)).size;
+        if (bytes >= MULTIPART_THRESHOLD) {
+          await this.uploadLargeFile(file.path, bucket, key, entity.contentType, bytes);
+        } else {
+          await this.s3.send(
+            new PutObjectCommand({
+              ...putOptions,
+              Body: createReadStream(file.path),
+            }),
+          );
+        }
       }
     }
 
@@ -642,6 +663,19 @@ export class FileService implements OnModuleInit {
       totalCount,
       hasNextPage,
     };
+  }
+
+  async findTextCoverage(context: UserServiceContext, ids: readonly string[]): Promise<FileTextCoverage[]> {
+    if (!context.userId || ids.length === 0) {
+      return [];
+    }
+
+    const rows: FileTextCoverageRow[] = await this.fileRepository.manager.query(FILE_TEXT_COVERAGE_SQL, [
+      context.userId,
+      ids,
+    ]);
+
+    return rows.map(toFileTextCoverage);
   }
 
   async findById(context: ServiceContext, id: string): Promise<SignedFile | null> {
@@ -1045,6 +1079,46 @@ export class FileService implements OnModuleInit {
     });
 
     return { file: created, deduped: false };
+  }
+
+  private async uploadLargeFile(
+    path: string,
+    bucket: string,
+    key: string,
+    contentType: string,
+    bytes: number,
+  ): Promise<void> {
+    if (bytes > MAX_PARTS * MAX_PART_BYTES) {
+      throw new BadRequestException('File exceeds the supported multipart upload size');
+    }
+
+    const partBytes = Math.max(MIN_PART_BYTES, Math.ceil(bytes / MAX_PARTS));
+    const writer = new MultipartObjectWriter(this.s3, bucket, key, partBytes, contentType);
+    let transferred = 0;
+    try {
+      for await (const chunk of createReadStream(path)) {
+        transferred += chunk.length;
+        if (transferred > bytes) {
+          throw new Error('File grew during upload');
+        }
+
+        await writer.write(chunk);
+      }
+
+      if (transferred !== bytes) {
+        throw new Error('File ended early during upload');
+      }
+
+      await writer.finish();
+    } catch (error) {
+      try {
+        await writer.abort();
+      } catch {
+        this.logger.warn('Could not abort a failed multipart upload', { key });
+      }
+
+      throw error;
+    }
   }
 
   async putObject(_context: ServiceContext, bucket: string, key: string, body: Buffer): Promise<void> {

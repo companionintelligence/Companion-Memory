@@ -25,9 +25,10 @@ from torch.optim import AdamW
 
 from ci.hbpe.model.calibration import _build_full_batch
 from ci.hbpe.model.checkpoints import (
-    HMT_CALIBRATED,
-    architecture_fingerprint,
-    l1_vocab_fingerprint,
+    L1_VOCAB,
+    adapter_identity,
+    bundle_vocab,
+    checkpoint_snapshot,
     user_ckpt_dir,
 )
 from ci.hbpe.model.dataset import TokenStreamDataset
@@ -35,14 +36,13 @@ from ci.hbpe.model.evaluator import _load_calibrated
 from ci.hbpe.model.lora import apply_lora, load_adapter, save_adapter
 from ci.hbpe.model.train_io import (
     AdapterMismatch,
-    adapter_meta,
     archive_previous,
-    file_digest,
     is_finite,
     mean_step_loss,
     resolve_device,
     seed_everything,
 )
+from ci.hbpe.model.training_inputs import TrainingInputs, TrainingInputsChanged
 from ci.hbpe.model.vocab import (
     EOD_IDX,
     PAD_IDX,
@@ -70,12 +70,30 @@ def fine_tune_nightly(
     Returns a report dict with keys:
       date, n_days, n_l0_tokens, n_l1_tokens, loss, adapter_path
     """
+    # Keep the base, vocabulary, adapter digest and destination together even
+    # if another worker publishes while the optimizer is running.
+    with checkpoint_snapshot(user_id):
+        return _fine_tune(user_id, date, device)
+
+
+def _fine_tune(user_id: str, date: datetime.date, device: str | None) -> dict:
+    inputs = TrainingInputs(user_id)
+    try:
+        inputs.pin(user_id, [date.isoformat()])
+    except TrainingInputsChanged:
+        return {
+            "date": str(date),
+            "n_days": 0,
+            "saved": False,
+            "skipped": True,
+            "reason": "missing_or_pending_day",
+        }
     device = resolve_device(device)
     # Same user, same day, same data gives the same adapter.
     seed_everything(date.toordinal())
 
     l0_vocab = build_l0_vocab()
-    l1_vocab = build_l1_vocab(user_id)
+    l1_vocab = bundle_vocab(user_ckpt_dir(user_id)) or build_l1_vocab(user_id)
 
     # ── Load backbone ──────────────────────────────────────────────────────────
     model, _temperature = _load_calibrated(user_id, l0_vocab, l1_vocab, device)
@@ -88,14 +106,16 @@ def fine_tune_nightly(
     adapter_path = ckpt_dir / f"lora_{user_id}.pt"
     # An adapter is only valid against the base it was trained on. A retrained
     # base (bootstrap) or a grown model leaves the old adapter stale.
-    meta = adapter_meta(
-        architecture=architecture_fingerprint(),
-        l1_vocab_fingerprint=l1_vocab_fingerprint(l1_vocab),
-        base_digest=file_digest(ckpt_dir / HMT_CALIBRATED),
-    )
+    meta = adapter_identity(ckpt_dir, l1_vocab)
     if adapter_path.exists():
         try:
-            load_adapter(model, adapter_path, strict=True, expect=meta)
+            load_adapter(
+                model,
+                adapter_path,
+                strict=True,
+                expect=meta,
+                require_metadata=(ckpt_dir / L1_VOCAB).exists(),
+            )
             log.info("Resumed adapter from %s", adapter_path)
         except AdapterMismatch as exc:
             kept = archive_previous(adapter_path)
@@ -109,17 +129,7 @@ def fine_tune_nightly(
         log.info("No prior adapter found, starting from zero delta")
 
     # ── Dataset: single day ────────────────────────────────────────────────────
-    ds = TokenStreamDataset(user_id, [date])
-    if len(ds) == 0:
-        log.warning("No token data for %s on %s — skipping fine-tune", user_id, date)
-        return {
-            "date": str(date),
-            "n_days": 0,
-            "n_l0_tokens": 0,
-            "n_l1_tokens": 0,
-            "loss": None,
-            "adapter_path": str(adapter_path),
-        }
+    ds = TokenStreamDataset(user_id, [date.isoformat()])
 
     # ── Optimiser — only adapter params ───────────────────────────────────────
     adapter_params = [p for p in model.parameters() if p.requires_grad]
@@ -194,6 +204,7 @@ def fine_tune_nightly(
     model.eval()
     saved = False
     if n_steps > 0 and is_finite(mean_loss) and math.isfinite(total_loss):
+        inputs.verify(user_id)
         archive_previous(adapter_path)
         save_adapter(model, adapter_path, meta=meta)
         saved = True

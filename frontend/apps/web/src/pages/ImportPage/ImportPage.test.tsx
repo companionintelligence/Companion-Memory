@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ImportSurface } from './ImportPage';
@@ -28,12 +29,47 @@ vi.mock('./HistoryTab', () => ({ HistoryTab: () => <div>history surface</div> })
  * buttons over a hidden-not-unmounted wizard instead.
  */
 describe('ImportSurface', () => {
+  it('keeps the selected view over a remount and reload while retaining unrelated parameters', () => {
+    function Address() {
+      return <output>{useLocation().search}</output>;
+    }
+
+    const first = render(
+      <MemoryRouter initialEntries={['/sources/import?keep=1']}>
+        <ImportSurface />
+        <Address />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    const search = screen.getByRole('status').textContent;
+    expect(search).toBe('?keep=1&view=history');
+    first.rerender(
+      <MemoryRouter>
+        <ImportSurface key="phone" />
+        <Address />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('history surface')).toBeInTheDocument();
+    first.unmount();
+
+    render(
+      <MemoryRouter initialEntries={['/sources/import' + search + '&run=old']}>
+        <ImportSurface />
+        <Address />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('history surface')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox' }));
+    expect(screen.getByRole('status')).toHaveTextContent('?keep=1&view=inbox');
+    expect(screen.getByRole('status')).not.toHaveTextContent('run=');
+  });
+
   // The defect the pinned region exists for: /sources/import opens on Pick — a
   // service picker — and a 13-source import could run for an hour behind it
   // with nothing on screen saying so. It has to be present on EVERY surface,
   // not just the one that happened to start the run.
   it('pins live import progress outside every panel, on every surface', () => {
-    const { container } = render(<ImportSurface />);
+    const { container } = render(<ImportSurface />, { wrapper: MemoryRouter });
 
     const surface = container.firstElementChild;
     const activity = screen.getByText('import activity');
@@ -69,7 +105,7 @@ describe('ImportSurface', () => {
    * host — the Jobs page, whose own page scrolls, deliberately passes none.
    */
   it('does not cap live progress — the path column under the tiles scrolls', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     const activity = screen.getByText('import activity');
 
@@ -82,7 +118,7 @@ describe('ImportSurface', () => {
   });
 
   it('lets the host column be the only scroller', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     const wizard = screen.getByText(/wizard surface/);
     expect(wizard).toHaveTextContent('scroll:page');
@@ -90,7 +126,7 @@ describe('ImportSurface', () => {
   });
 
   it('lets the onboarding host be the only scroller', () => {
-    render(<ImportSurface variant="onboarding" />);
+    render(<ImportSurface variant="onboarding" />, { wrapper: MemoryRouter });
 
     const wizard = screen.getByText(/wizard surface/);
     expect(wizard).toHaveTextContent('scroll:page');
@@ -99,7 +135,7 @@ describe('ImportSurface', () => {
   });
 
   it('opens on the wizard', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     expect(screen.getByText(/wizard surface/)).toBeInTheDocument();
     expect(screen.queryByText('inbox surface')).not.toBeInTheDocument();
@@ -109,7 +145,7 @@ describe('ImportSurface', () => {
   // The surface renders its own path header, because the Inbox and History
   // controls sit on it and they belong to this component's state.
   it('introduces the path above its content', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     expect(screen.getByRole('heading', { name: 'Import' })).toBeInTheDocument();
     expect(screen.getByText('Effort')).toBeInTheDocument();
@@ -120,7 +156,7 @@ describe('ImportSurface', () => {
   // row — where they read as a fourth and fifth step of a sequence they are no
   // part of.
   it('puts Wizard, Inbox and History on the heading, not in the step row', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     const views = screen.getByRole('group', { name: /import views/i });
 
@@ -137,21 +173,21 @@ describe('ImportSurface', () => {
   });
 
   it('switches to the Inbox', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     fireEvent.click(screen.getByRole('button', { name: /inbox/i }));
     expect(screen.getByText('inbox surface')).toBeInTheDocument();
   });
 
   it('switches to History', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     fireEvent.click(screen.getByRole('button', { name: /history/i }));
     expect(screen.getByText('history surface')).toBeInTheDocument();
   });
 
   it('the Wizard button is the obvious way back', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     const wizard = screen.getByRole('button', { name: 'Wizard' });
 
@@ -168,7 +204,7 @@ describe('ImportSurface', () => {
   // These used to toggle: pressing the one you were on bounced you to the
   // wizard, so a second click on Inbox — to "make sure" — silently left it.
   it('pressing the surface you are on keeps you there', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     const inbox = screen.getByRole('button', { name: /inbox/i });
 
@@ -190,14 +226,14 @@ describe('ImportSurface', () => {
   // every panel `aria-labelledby` its trigger id, so the wizard's panel pointed
   // at an element that had been removed.
   it('is not a tablist at all', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     expect(screen.queryAllByRole('tab')).toHaveLength(0);
     expect(screen.queryAllByRole('tabpanel')).toHaveLength(0);
   });
 
   it('shows the step row only with the wizard', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     expect(screen.getByRole('button', { name: /Pick/ })).toHaveAttribute('aria-current', 'step');
 
@@ -220,7 +256,7 @@ describe('ImportSurface', () => {
   // to be UNMOUNTED on a trip to History, so coming back to the Export step
   // landed you on an Export screen with nothing in it.
   it('keeps the wizard mounted across a trip to History', () => {
-    render(<ImportSurface />);
+    render(<ImportSurface />, { wrapper: MemoryRouter });
 
     const wizard = screen.getByText(/wizard surface/);
 

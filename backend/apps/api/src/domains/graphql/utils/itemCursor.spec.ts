@@ -84,3 +84,25 @@ describe('encodeItemCursor / decodeItemCursor', () => {
     });
   });
 });
+
+describe('Recently seen item cursor', () => {
+  const createdAt = '2026-12-12T12:13:00.111456Z';
+
+  it.each([null, '2026-12-15T14:15:00.115123Z'])(
+    'round-trips %s without accepting another sort',
+    (lastSeenAt) => {
+      const position = { lastSeenAt, createdAt, id: ID };
+      const cursor = encodeItemCursor(position);
+
+      expect(decodeItemCursor(cursor, true)).toEqual(position);
+      expect(decodeItemCursor(cursor)).toBeNull();
+      expect(decodeItemCursor(encodeItemCursor({ createdAt, id: ID }), true)).toBeNull();
+    },
+  );
+
+  it('rejects invalid sightings, creation dates and ids before issuing SQL', () => {
+    expect(decodeItemCursor(wire(`seen|2026-02-31T00:00:00Z|${createdAt}|${ID}`), true)).toBeNull();
+    expect(decodeItemCursor(wire(`seen|unseen|invalid|${ID}`), true)).toBeNull();
+    expect(decodeItemCursor(wire(`seen|unseen|${createdAt}|not-a-uuid`), true)).toBeNull();
+  });
+});

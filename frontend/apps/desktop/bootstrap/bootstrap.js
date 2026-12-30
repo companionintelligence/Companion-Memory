@@ -1,6 +1,6 @@
 // Bootstrap splash state machine:
-//   docker checks -> starting (live progress) -> ready (redirect)
-//                                              -> failed / timeout
+//   docker checks -> starting (live progress, no time limit) -> ready (redirect)
+//                                                            -> failed
 //
 // This page only ever talks to the app through Tauri IPC commands — it never
 // makes an HTTP call itself (check_stack_status_command runs the health probe in
@@ -16,9 +16,24 @@
 // could be shown.
 
 const POLL_INTERVAL_MS = 1000;
-// The start reports its own progress now, so this only bounds a start that has
-// gone quiet: 30 minutes without either becoming healthy or reporting a failure.
-const MAX_ATTEMPTS = 1800;
+// The app says so when a start fails, so a start still under way gets no time
+// limit: its downloads can take hours on a slow connection. The limits below
+// count polls rather than read the clock, so a computer that slept for a while
+// has not used them up.
+//
+// About 3 minutes. An ordinary start is over by then, so say what takes long.
+const SLOW_START_POLLS = 180;
+const SLOW_START_NOTE =
+  'Still working on it. The first start downloads a lot, which can take a long time on a slow connection. ' +
+  'Keep Companion Memory open until it is done.';
+// About 30 minutes. From here on the page offers Retry beside the wait, because
+// not every start that ends tells it so (one made from the tray does not). Retry
+// is safe during a download: a second start stands down while one is running.
+const OFFER_RETRY_POLLS = 1800;
+// About 5 minutes for Memory to answer once the start is over. The gateway comes
+// up last, after the api is healthy, so this takes seconds. Nothing is running
+// any more that could still bring Memory up later.
+const MAX_SILENT_POLLS = 300;
 
 const statusEl = document.getElementById('status');
 const headlineEl = document.getElementById('headline');
@@ -34,7 +49,12 @@ function sleep(ms) {
 }
 
 function setStatus(message, { error = false } = {}) {
-  statusEl.textContent = message;
+  // Only when it changes: the page asks every second, and a screen reader can
+  // read the line out again each time it is set.
+  if (statusEl.textContent !== message) {
+    statusEl.textContent = message;
+  }
+
   statusEl.classList.toggle('error', error);
 }
 
@@ -105,8 +125,9 @@ function fail(message, buttons) {
 
 async function waitForReady() {
   const gatewayUrl = await invoke('get_gateway_url_command');
+  let silentPolls = 0;
 
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+  for (let poll = 0; silentPolls < MAX_SILENT_POLLS; poll++) {
     if (await invoke('check_stack_status_command')) {
       setStatus('Ready — loading…');
 
@@ -138,8 +159,20 @@ async function waitForReady() {
       ]);
     }
 
+    const startIsOver = progress?.phase === 'ready';
+    silentPolls = startIsOver ? silentPolls + 1 : 0;
+
     if (progress?.detail) {
-      setStatus(progress.detail);
+      const isSlow = !startIsOver && poll >= SLOW_START_POLLS;
+      setStatus(isSlow ? `${progress.detail}\n\n${SLOW_START_NOTE}` : progress.detail);
+    }
+
+    if (poll === OFFER_RETRY_POLLS) {
+      showActions([
+        // A fresh page rather than boot(), which would start a second wait beside this one.
+        { label: 'Retry', onClick: () => window.location.reload() },
+        { label: 'View Logs', onClick: () => invoke('open_logs_dir_command') },
+      ]);
     }
 
     await sleep(POLL_INTERVAL_MS);

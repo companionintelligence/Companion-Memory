@@ -1,0 +1,2 @@
+- Task reminders: a reminder no longer waits for you to wake the phone, so it's more likely to arrive on time.
+- Updated the libraries the app is built with.

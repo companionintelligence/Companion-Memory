@@ -16,11 +16,17 @@ export function reminderPushTag(reminderId: string): string {
   return `reminder:${reminderId}`;
 }
 
+/**
+ * What a reminder push carries: no reminder text (ADR 005 decision 5, see `../reminderNotice.ts`).
+ * Web Push encrypts with P-256, so the text is fetched over the app's own connection instead:
+ * `push-events.js` presents `notice` to `GET /reminders/:reminderId/notice` and shows what comes
+ * back, or only that a reminder is due when it cannot.
+ */
 export interface ReminderPushPayload {
-  title: string;
-  body: string;
-  /** Always `/` for now — no deep link to the specific task/block yet. */
-  url: string;
+  v: 2;
+  reminderId: string;
+  /** `signReminderNotice`'s token: fetches this reminder's text, and nothing else, for a week. */
+  notice: string;
   tag: string;
 }
 

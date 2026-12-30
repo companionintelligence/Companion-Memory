@@ -587,11 +587,11 @@ describe('GeocodeBatchListener Place linking — an event that did not happen', 
 });
 
 function retryableOutcome(): GeocodeOutcome {
-  return { status: 'OVER_QUERY_LIMIT', point: null, confidence: null, cached: false, retryable: true };
+  return { status: 'UNKNOWN_ERROR', point: null, confidence: null, cached: false, retryable: true };
 }
 
 function retryableReverse(): ReverseGeocodeOutcome {
-  return { status: 'OVER_QUERY_LIMIT', placeName: null, cached: false, retryable: true };
+  return { status: 'UNKNOWN_ERROR', placeName: null, cached: false, retryable: true };
 }
 
 /**
@@ -635,10 +635,9 @@ describe('GeocodeBatchListener retry loop (geocodeWithRetry)', () => {
     // 1 initial attempt + 3 backoff retries (BACKOFF_MS has 3 entries) = 4 total calls.
     expect(geocodeCalls).toHaveLength(4);
     expect(updates).toHaveLength(0);
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Geocode exhausted retries for location',
-      expect.objectContaining({ location: 'Cafe X' }),
-    );
+    expect(logger.warn).toHaveBeenCalledWith('Geocode exhausted retries for location', {
+      status: 'UNKNOWN_ERROR',
+    });
   });
 
   it('waits the documented backoff schedule (500ms, 1500ms, 4000ms) between attempts', async () => {
@@ -709,9 +708,28 @@ describe('GeocodeBatchListener retry loop (reverseGeocodeWithRetry)', () => {
 
     expect(reverseCalls).toHaveLength(4);
     expect(updates).toHaveLength(0);
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Reverse-geocode exhausted retries',
-      expect.objectContaining({ lat: 37.4, lng: -122.1 }),
-    );
+    expect(logger.warn).toHaveBeenCalledWith('Reverse-geocode exhausted retries', {
+      status: 'UNKNOWN_ERROR',
+    });
+  });
+});
+
+describe('GeocodeBatchListener when the lookup budget is spent', () => {
+  it('asks once, does not sleep and retry, and leaves the rest for the next run', async () => {
+    const rows = Array.from({ length: 30 }, (_, n) => ({
+      event_id: `evt-${n}`,
+      location_name: `${n} Main St`,
+    }));
+    const { listener, geocodeCalls, updates } = makeListener(rows, () => ({
+      ...retryableOutcome(),
+      status: 'OVER_QUERY_LIMIT',
+    }));
+
+    await listener.handleBatch({ userId: USER });
+
+    // Only the ones already in flight when the first refusal came back.
+    expect(geocodeCalls.length).toBeLessThan(rows.length);
+    expect(new Set(geocodeCalls.map((call) => call.location)).size).toBe(geocodeCalls.length);
+    expect(updates).toHaveLength(0);
   });
 });

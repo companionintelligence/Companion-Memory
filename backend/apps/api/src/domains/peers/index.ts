@@ -101,8 +101,8 @@ export { PeerRateLimitService } from './services/PeerRateLimitService';
 export { PeerSignatureService } from './services/PeerSignatureService';
 export type { SignatureFailure, VerificationResult } from './services/PeerSignatureService';
 export {
-  PEER_SIGNATURE_ALG,
-  PEER_SIGNATURE_LABEL,
+  ED25519_SIGNATURE_LABEL,
+  ML_DSA_SIGNATURE_LABEL,
   contentDigest,
   jwkThumbprint,
   publicKeyFromJwk,
@@ -141,5 +141,13 @@ export type {
   PeerDescriptor,
   BusyInterval,
 } from './protocol';
-export { DID_KEY_ISSUER, isSelfCertifyingIssuer } from './selfCertifyingKeyId';
+export {
+  DID_KEY_ISSUER,
+  KEY_SET_ISSUER,
+  isKeySetLink,
+  isSelfCertifyingIssuer,
+  pinsEd25519Alone,
+} from './selfCertifyingKeyId';
+export { generateKeySet, isKeySetId, keySetId } from './keySet';
+export type { PeerPublicKeySet } from './keySet';
 export { safetyCodeFor } from './safetyCode';

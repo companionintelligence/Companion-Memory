@@ -83,7 +83,6 @@ function build(
 
   const service = new GmailTransformService(
     communicationService as never,
-    {} as never, // ConnectionService — injected but unused by transformGmail
     promoteService as never,
     tagService as never,
     makeLogger() as never,

@@ -1,12 +1,6 @@
-import {
-  createHash,
-  createPublicKey,
-  sign as cryptoSign,
-  verify as cryptoVerify,
-  type KeyObject,
-} from 'node:crypto';
+import { createHash, createPublicKey, type KeyObject } from 'node:crypto';
 
-import { selfCertifyingIssuerOf } from './selfCertifyingKeyId';
+import { ED25519_ALG, ML_DSA_65_ALG, isKeySetId } from './keySet';
 
 /**
  * RFC 9421 HTTP Message Signatures, profiled for the peer-ask surface — plus
@@ -53,14 +47,26 @@ import { selfCertifyingIssuerOf } from './selfCertifyingKeyId';
  * clock-dependent and replay-dependent half lives in `PeerSignatureService`,
  * which is what makes the arithmetic below unit-testable without one.
  *
+ * ═══ TWO SIGNATURES, BOTH REQUIRED (ADR 005) ═══
+ *
+ * A request is signed by a person's KEY SET (`keySet.ts`): one signature from
+ * each key, over the same covered components, as two members of the one
+ * `Signature-Input` / `Signature` dictionary, labelled `sig-ed`
+ * (`alg="ed25519"`) and `sig-pq` (`alg="ml-dsa-65"`). RFC 9421 allows several
+ * signatures on a message; it has no registered ML-DSA algorithm, but its `alg`
+ * parameter is free-form. Both members must be present, with the same
+ * parameters except `alg`, and both must verify. A request with one signature,
+ * the single `ci` label this profile used before key sets, or a third member is
+ * refused.
+ *
  * CI-Server #1711 -> epic #1712.
  */
 
-/** The only algorithm this profile accepts. */
-export const PEER_SIGNATURE_ALG = 'ed25519';
+/** The label of the Ed25519 signature. */
+export const ED25519_SIGNATURE_LABEL = 'sig-ed';
 
-/** The signature label this box emits. Any label is accepted on the way in. */
-export const PEER_SIGNATURE_LABEL = 'ci';
+/** The label of the ML-DSA-65 signature. */
+export const ML_DSA_SIGNATURE_LABEL = 'sig-pq';
 
 /**
  * The components a peer-ask signature MUST cover.
@@ -84,22 +90,30 @@ export interface SignatureParams {
   created: number;
   /** Unix seconds. */
   expires: number;
-  /**
-   * RFC 7638 JWK thumbprint of the signing key, or a self-certifying DID that spells the key out
-   * (`did:keri:D<x>`, `did:key:z6Mk…`; see `selfCertifyingKeyId.ts`).
-   */
+  /** The `ck1:` id of the key set that signed (see `keySet.ts`). */
   keyid: string;
   alg: string;
   nonce: string;
 }
 
-/** A parsed signature: the params, the raw bytes, and the label they arrived under. */
+/** One parsed signature: the params, the raw bytes, and the label they arrived under. */
 export interface ParsedSignature {
   label: string;
   params: SignatureParams;
   signature: Buffer;
   /** The exact `Signature-Input` value for this label, needed to rebuild the base. */
   rawParams: string;
+}
+
+/**
+ * The two signatures of one request. `params` are the ones they share; each
+ * member keeps its own `rawParams`, which differ in `alg`, because each base
+ * ends with its own `@signature-params` line.
+ */
+export interface ParsedKeySetSignature {
+  params: Omit<SignatureParams, 'alg'>;
+  ed25519: ParsedSignature;
+  mlDsa65: ParsedSignature;
 }
 
 export class SignatureFormatError extends Error {
@@ -194,50 +208,108 @@ export function formatSignatureParams(params: SignatureParams): string {
 /** Exactly the parameters this profile understands. Anything else is a refusal. */
 const KNOWN_PARAMS: ReadonlySet<string> = new Set(['created', 'expires', 'keyid', 'alg', 'nonce']);
 
-const LABEL_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
-const KEYID_PATTERN = /^[A-Za-z0-9_-]{20,100}$/;
+
+/** The `alg` each label must carry. */
+const ALG_OF_LABEL: ReadonlyMap<string, string> = new Map([
+  [ED25519_SIGNATURE_LABEL, ED25519_ALG],
+  [ML_DSA_SIGNATURE_LABEL, ML_DSA_65_ALG],
+]);
 
 /**
- * Parse the `Signature-Input` and `Signature` header pair.
+ * Parse the `Signature-Input` and `Signature` headers of a key-set request.
  *
- * EXACTLY ONE LABEL is accepted. A request carrying two signatures forces a
- * choice about which one authorizes it, and every answer to that is a
- * vulnerability: taking the first lets a sender prepend a weak one, taking the
- * strongest means ranking them, and taking all of them means a request is
- * authorized by the union of two keys' permissions.
+ * EXACTLY the two labels `sig-ed` and `sig-pq` are accepted, on both headers,
+ * and nothing else. Two signatures are not a choice between two authorities
+ * here: they are one authority (one key set) that must sign twice, so the
+ * parser demands both and requires that they say the same thing. Any other
+ * member is refused rather than skipped, for the reason a single-signature
+ * profile refused a second one: a member nobody checks is a member an attacker
+ * can use.
+ *
+ * Neither header's grammar here allows a comma inside a member (the quoted
+ * values are a `ck1:` id, a base64url nonce and two fixed `alg` names, and a
+ * signature is base64), so splitting on commas is exact for every value this
+ * profile accepts; anything a split breaks is refused by the member parser.
  */
-export function parseSignatureHeaders(
+export function parseKeySetSignature(
   signatureInput: string | undefined,
   signature: string | undefined,
-): ParsedSignature {
+): ParsedKeySetSignature {
   if (!signatureInput || !signature) {
     throw new SignatureFormatError('missing Signature or Signature-Input');
   }
 
-  const inputMatch = /^([A-Za-z0-9_-]+)=(\(.*)$/.exec(signatureInput.trim());
-  if (!inputMatch) {
-    throw new SignatureFormatError('unparseable Signature-Input');
+  const inputs = dictionaryMembers(signatureInput, /^([A-Za-z0-9_-]+)=(\(.*)$/, 'Signature-Input');
+  const signatures = dictionaryMembers(signature, /^([A-Za-z0-9_-]+)=:([A-Za-z0-9+/=]+):$/, 'Signature');
+
+  const parsed = new Map<string, ParsedSignature>();
+  for (const [label, rawParams] of inputs) {
+    const alg = ALG_OF_LABEL.get(label);
+    const bytes = signatures.get(label);
+    if (alg == null || bytes == null) {
+      throw new SignatureFormatError(`unexpected signature label: ${label}`);
+    }
+
+    const params = parseParams(rawParams);
+    if (params.alg !== alg) {
+      throw new SignatureFormatError(`label ${label} must carry alg "${alg}"`);
+    }
+
+    parsed.set(label, { label, params, signature: Buffer.from(bytes, 'base64'), rawParams });
   }
 
-  const [, label, rawParams] = inputMatch;
-  if (!LABEL_PATTERN.test(label)) {
-    throw new SignatureFormatError('bad label');
+  const ed25519 = parsed.get(ED25519_SIGNATURE_LABEL);
+  const mlDsa65 = parsed.get(ML_DSA_SIGNATURE_LABEL);
+  if (ed25519 == null || mlDsa65 == null || signatures.size !== parsed.size) {
+    throw new SignatureFormatError('both sig-ed and sig-pq are required, and nothing else');
   }
 
-  const sigMatch = new RegExp(`^${escapeRegExp(label)}=:([A-Za-z0-9+/=]+):$`).exec(signature.trim());
-  if (!sigMatch) {
-    // Also the "two labels" case: the Signature header must name the SAME single
-    // label, so a second one cannot be smuggled in on either header.
-    throw new SignatureFormatError('unparseable Signature, or label mismatch');
+  // The two must sign the same request: same components in the same order,
+  // same window, same key set, same nonce. Otherwise one key could vouch for a
+  // window or a component list the other never saw.
+  const a = ed25519.params;
+  const b = mlDsa65.params;
+  if (
+    a.components.join(' ') !== b.components.join(' ') ||
+    a.created !== b.created ||
+    a.expires !== b.expires ||
+    a.keyid !== b.keyid ||
+    a.nonce !== b.nonce
+  ) {
+    throw new SignatureFormatError('sig-ed and sig-pq parameters differ');
   }
 
   return {
-    label,
-    params: parseParams(rawParams),
-    signature: Buffer.from(sigMatch[1], 'base64'),
-    rawParams,
+    params: {
+      components: a.components,
+      created: a.created,
+      expires: a.expires,
+      keyid: a.keyid,
+      nonce: a.nonce,
+    },
+    ed25519,
+    mlDsa65,
   };
+}
+
+/** The members of a header dictionary, by label. A repeated label is refused. */
+function dictionaryMembers(value: string, member: RegExp, name: string): Map<string, string> {
+  const members = new Map<string, string>();
+  for (const part of value.split(',')) {
+    const match = member.exec(part.trim());
+    if (!match) {
+      throw new SignatureFormatError(`unparseable ${name}`);
+    }
+
+    if (members.has(match[1])) {
+      throw new SignatureFormatError(`duplicate label in ${name}: ${match[1]}`);
+    }
+
+    members.set(match[1], match[2]);
+  }
+
+  return members;
 }
 
 function parseParams(raw: string): SignatureParams {
@@ -306,15 +378,10 @@ function parseParams(raw: string): SignatureParams {
   const alg = params.get('alg') ?? '';
   const nonce = params.get('nonce') ?? '';
 
-  // A JWK thumbprint, or one of the two self-certifying forms this box understands: the KERI-shaped
-  // `did:keri:D<x>` (see `sovereignKeyId.ts`) or the W3C `did:key:z6Mk…` (see `didKeyId.ts`). Any
-  // other `did:` keyid is refused here rather than half-understood later.
-  if (!KEYID_PATTERN.test(keyid) && selfCertifyingIssuerOf(keyid) == null) {
+  // Only a key set's `ck1:` id. A `did:key`, a `did:keri:D<x>` or a JWK thumbprint names an Ed25519
+  // key alone, which this profile no longer accepts (ADR 005, decision 4).
+  if (!isKeySetId(keyid)) {
     throw new SignatureFormatError('bad keyid');
-  }
-
-  if (alg !== PEER_SIGNATURE_ALG) {
-    throw new SignatureFormatError(`unsupported alg: ${alg}`);
   }
 
   if (!NONCE_PATTERN.test(nonce)) {
@@ -353,20 +420,6 @@ export function coversRequiredComponents(components: readonly string[], hasBody:
     REQUIRED_COMPONENTS.every((component) => covered.has(component)) &&
     (!hasBody || covered.has(BODY_COMPONENT))
   );
-}
-
-/** Verify an Ed25519 signature over `base`. Returns false rather than throwing. */
-export function verifySignatureBase(base: string, signature: Buffer, publicKey: KeyObject): boolean {
-  try {
-    return cryptoVerify(null, Buffer.from(base, 'utf8'), publicKey, signature);
-  } catch {
-    return false;
-  }
-}
-
-/** Sign a base with an Ed25519 private key. */
-export function signSignatureBase(base: string, privateKey: KeyObject): Buffer {
-  return cryptoSign(null, Buffer.from(base, 'utf8'), privateKey);
 }
 
 /**
@@ -427,8 +480,4 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   }
 
   return diff === 0;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

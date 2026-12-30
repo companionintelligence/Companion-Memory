@@ -172,7 +172,6 @@ package manager's own `licenses` command.
 163. [`@types/dlv`](https://github.com/DefinitelyTyped/DefinitelyTyped) `1.1.5` — dev
 164. [`@types/express`](https://github.com/DefinitelyTyped/DefinitelyTyped) `5.0.6` — dev
 165. [`@types/fluent-ffmpeg`](https://github.com/DefinitelyTyped/DefinitelyTyped) `2.1.28` — dev
-166. [`@types/google.maps`](https://github.com/DefinitelyTyped/DefinitelyTyped) `3.58.1` — dev
 167. [`@types/graphql-query-complexity`](https://github.com/slicknode/graphql-query-complexity) `0.2.1` — dev
 168. [`@types/jest`](https://github.com/DefinitelyTyped/DefinitelyTyped) `30.0.0` — dev
 169. [`@types/leaflet`](https://github.com/DefinitelyTyped/DefinitelyTyped) `1.9.22` — dev

@@ -102,6 +102,115 @@ describe('ci import', () => {
     expect(ctx.term.errorText()).toContain('missing.zip');
   });
 
+  describe('the parts of one Takeout export', () => {
+    const PART_1 = 'takeout-20260406T202814Z-9-001.zip';
+    const PART_2 = 'takeout-20260406T202814Z-11-001.zip';
+    const OTHER = 'takeout-20260407T090000Z-001.zip';
+    const FOLDER = 'takeout-20260406T202814Z';
+
+    /** An appliance that keeps the files of each upload, like the real one. */
+    function appliance({ addsToUploads = true } = {}) {
+      const uploads: Array<{ dropId: string; originalFilename: string; files: string[] }> = [];
+      const runs: Array<{ files: string[]; label?: string }> = [];
+
+      return {
+        uploads,
+        runs,
+        client: {
+          listUploads: async () => uploads.map((upload) => staged(upload)),
+          upload: async (file: string, into?: { folder: string; dropId?: string }) => {
+            const name = path.basename(file);
+            const waiting = uploads.find(({ dropId }) => addsToUploads && dropId === into?.dropId);
+
+            if (waiting != null) {
+              waiting.files.push(name);
+
+              return [staged(waiting)];
+            }
+
+            uploads.push({
+              dropId: `drop-${uploads.length + runs.length + 1}`,
+              originalFilename: into?.folder ?? name,
+              files: [name],
+            });
+
+            return [staged(uploads[uploads.length - 1])];
+          },
+          startRun: async ({ dropId, label }: { dropId: string; label?: string }) => {
+            const [{ files }] = uploads.splice(
+              uploads.findIndex((upload) => upload.dropId === dropId),
+              1,
+            );
+
+            runs.push({ files, label });
+
+            return runDetail(`run-${runs.length}`);
+          },
+        },
+      };
+    }
+
+    const staged = ({ dropId, originalFilename }: { dropId: string; originalFilename: string }) => ({
+      dropId,
+      originalFilename,
+      sizeBytes: 1,
+      status: 'staged',
+      expiresAt: null,
+    });
+
+    const at = (name: string) => path.join(dir, name);
+
+    beforeEach(async () => {
+      for (const name of [PART_1, PART_2, OTHER]) {
+        await writeFile(at(name), 'x');
+      }
+    });
+
+    it('go into one run, and another export into its own', async () => {
+      const { client, runs } = appliance();
+      const ctx = harness(client);
+
+      await importCommand(ctx, [at(PART_1), at(OTHER), at(PART_2)], { label: 'My photos' });
+
+      expect(runs).toEqual([
+        { files: [PART_1, PART_2], label: 'My photos' },
+        { files: [OTHER], label: 'My photos' },
+      ]);
+      expect(ctx.term.text()).toContain('2 run(s) started');
+    });
+
+    it('wait for the one that could not be uploaded, and go in with it', async () => {
+      const { client, runs, uploads } = appliance();
+      const ctx = harness(client);
+
+      await rm(at(PART_2));
+      await expect(importCommand(ctx, [at(PART_1), at(PART_2), at(OTHER)])).rejects.toMatchObject({
+        exitCode: 2,
+      });
+
+      expect(runs.map(({ files }) => files)).toEqual([[OTHER]]);
+      expect(uploads).toEqual([{ dropId: 'drop-1', originalFilename: FOLDER, files: [PART_1] }]);
+      expect(ctx.term.errorText()).toContain(
+        `${PART_1}: is uploaded and waits for ${PART_2}, a part of the same export.`,
+      );
+
+      await writeFile(at(PART_2), 'x');
+      await importCommand(harness(client), [at(PART_2)]);
+
+      expect(runs.map(({ files }) => files)).toEqual([[OTHER], [PART_1, PART_2]]);
+      expect(uploads).toEqual([]);
+    });
+
+    it('get a run each when the appliance cannot add to an upload', async () => {
+      const { client, runs, uploads } = appliance({ addsToUploads: false });
+
+      await importCommand(harness(client), [at(PART_1), at(PART_2)]);
+
+      expect(runs.map(({ files }) => files)).toEqual([[PART_1], [PART_2]]);
+      expect(uploads).toEqual([]);
+    });
+  });
+
   it('warns when --stages parses media without storing it', async () => {
     const archive = path.join(dir, 'photos.zip');
 

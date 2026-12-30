@@ -4,6 +4,7 @@ import { getDataSourceToken } from '@nestjs/typeorm';
 import request from 'supertest';
 
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
+import { NATIVE_APP_ORIGINS } from '@ci/common/http/nativeAppOrigins';
 import { OllamaService } from '@ci/domains/llm';
 
 import { HealthController } from '../HealthController';
@@ -88,6 +89,14 @@ describe('HealthController', () => {
       expect(res.body.minClientVersion).toBe(1);
     });
 
+    // A Hub reads this and reports it to Portal for the Memory it runs, so the tokens Portal addresses
+    // here can be signed with ML-DSA-65.
+    it('lists the signatures it checks on a Portal token', async () => {
+      const res = await request(app.getHttpServer()).get('/health');
+
+      expect(res.body.portalTokenAlgs).toEqual(['EdDSA', 'ML-DSA-65']);
+    });
+
     it('responds to repeated calls (liveness probe semantics)', async () => {
       // Sequential, not Promise.all: parallel supertest requests each spin up a
       // fresh ephemeral listener on the same un-listened server and race to bind,
@@ -126,8 +135,93 @@ describe('HealthController', () => {
         portalAuthEnabled: expect.any(Boolean),
         apiVersion: 1,
         minClientVersion: 1,
+        portalTokenAlgs: ['EdDSA', 'ML-DSA-65'],
       });
       expect(dataSource.query).not.toHaveBeenCalled();
+    });
+  });
+
+  // Atlas and Companion Scan Quest read portalTokenAlgs from the browser, on origins no operator
+  // listed (Companion Hub ADR 004, decision 6). Built with the same CORS options as main.ts.
+  describe('cross-site reads', () => {
+    let corsApp: INestApplication;
+
+    beforeEach(async () => {
+      const moduleRef = await Test.createTestingModule({ imports: [HealthTestModule] })
+        .overrideGuard(JwtOrApiKeyAuthGuard)
+        .useValue({ canActivate: () => true })
+        .compile();
+
+      corsApp = moduleRef.createNestApplication();
+      corsApp.enableCors({
+        origin: NATIVE_APP_ORIGINS,
+        credentials: true,
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key'],
+        exposedHeaders: ['X-Thread-Id'],
+        methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+      });
+      await corsApp.init();
+    });
+
+    afterEach(async () => {
+      await corsApp.close();
+    });
+
+    it('lets any page read GET /health, without credentials', async () => {
+      const res = await request(corsApp.getHttpServer())
+        .get('/health')
+        .set('Origin', 'https://atlas.ci.computer');
+
+      expect(res.status).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBe('*');
+      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+      expect(res.body.portalTokenAlgs).toEqual(['EdDSA', 'ML-DSA-65']);
+    });
+
+    it('keeps the credentialed answer for an origin the list allows', async () => {
+      const res = await request(corsApp.getHttpServer())
+        .get('/health')
+        .set('Origin', 'capacitor://localhost');
+
+      expect(res.headers['access-control-allow-origin']).toBe('capacitor://localhost');
+      expect(res.headers['access-control-allow-credentials']).toBe('true');
+    });
+
+    // The other routes: an installed app's webview may only use them if its preflight is answered.
+    it.each(['capacitor://localhost', 'https://localhost', 'tauri://localhost', 'http://tauri.localhost'])(
+      'answers the preflight of an installed app at %s',
+      async (origin) => {
+        const res = await request(corsApp.getHttpServer())
+          .options('/health/detailed')
+          .set('Origin', origin)
+          .set('Access-Control-Request-Method', 'GET')
+          .set('Access-Control-Request-Headers', 'authorization');
+
+        expect(res.headers['access-control-allow-origin']).toBe(origin);
+        expect(res.headers['access-control-allow-headers']).toContain('Authorization');
+      },
+    );
+
+    it.each(['tauri://example.com', 'http://tauri.localhost.example.com', 'http://other.localhost', 'null'])(
+      'refuses the preflight of a page at %s',
+      async (origin) => {
+        const res = await request(corsApp.getHttpServer())
+          .options('/health/detailed')
+          .set('Origin', origin)
+          .set('Access-Control-Request-Method', 'GET');
+
+        expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      },
+    );
+
+    it('does not open /health/detailed or /health/operations', async () => {
+      for (const path of ['/health/detailed', '/health/operations']) {
+        const res = await request(corsApp.getHttpServer())
+          .get(path)
+          .set('Origin', 'https://atlas.ci.computer');
+
+        expect(res.headers['access-control-allow-origin']).toBeUndefined();
+      }
     });
   });
 

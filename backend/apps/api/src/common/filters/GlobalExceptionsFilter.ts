@@ -1,7 +1,7 @@
 import { Catch, ArgumentsHost, HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import * as Sentry from '@sentry/nestjs';
-import { type Request } from 'express';
+import type { Request, Response } from 'express';
 
 import { LoggerService } from '@ci/common/logging';
 
@@ -28,6 +28,34 @@ export class GlobalExceptionsFilter extends BaseExceptionFilter {
 
   catch(caught: unknown, host: ArgumentsHost) {
     const contextType = host.getType<string>();
+    if (contextType === 'http') {
+      const http = host.switchToHttp();
+      const request = http.getRequest<Request>();
+      if (
+        /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+dialogue(?:[/?#]|$)/i.test(
+          request.originalUrl ?? request.url,
+        )
+      ) {
+        // Parser errors can retain the entire body and database errors can
+        // include every bound parameter. Keep both out of logs and telemetry,
+        // including Nest's own fallback logger for non-HTTP exceptions.
+        const status = dialogueStatus(caught);
+        const message = 'Private dialogue request failed';
+        const response = http.getResponse<Response>();
+        if (!response.headersSent) {
+          response.setHeader('Cache-Control', 'private, no-store');
+        }
+
+        if (status >= 500) {
+          this.logger.error(message, { status });
+        } else {
+          this.logger.warn(message, { status });
+        }
+
+        return super.catch(new HttpException(message, status), host);
+      }
+    }
+
     const exception = contextType === 'http' ? asMissingRoute(caught, host) : caught;
     const isHttpException = exception instanceof HttpException;
     const status = isHttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
@@ -55,6 +83,19 @@ export class GlobalExceptionsFilter extends BaseExceptionFilter {
 
     super.catch(exception, host);
   }
+}
+
+function dialogueStatus(error: unknown): number {
+  if (error instanceof HttpException) {
+    return error.getStatus();
+  }
+
+  // Express can pass a parser failure directly (e.g. payload too large).
+  const code = error instanceof Error && 'statusCode' in error ? error.statusCode : undefined;
+
+  return typeof code === 'number' && Number.isInteger(code) && code >= 400 && code < 500
+    ? code
+    : HttpStatus.INTERNAL_SERVER_ERROR;
 }
 
 /**

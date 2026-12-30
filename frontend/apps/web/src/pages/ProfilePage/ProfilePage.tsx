@@ -1,5 +1,7 @@
+import { useState } from 'react';
+
 import { useDeviceLayout, usePageTitle } from '@ci/common';
-import { Button } from '@ci/shadcn';
+import { LoadingButton } from '@ci/shadcn';
 import { ChevronLeft, ChevronRight, LogOut } from '@ci/shadcn/icons';
 import { Link, Navigate, Route, Routes, useParams } from 'react-router-dom';
 
@@ -52,6 +54,19 @@ export function ProfilePage() {
 function ProfileHub() {
   const { user } = useCurrentUser();
   const [, { logout }] = useAuth();
+  // On the phone, logging out first tries for a few seconds to upload what is queued, so the button
+  // says it is working. It comes back when logging out stops to ask about unsent captures.
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const logOut = async () => {
+    setLoggingOut(true);
+
+    try {
+      await logout();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   const name = user?.name || user?.email || 'User';
   const email = user?.email || '';
@@ -108,10 +123,15 @@ function ProfileHub() {
           })}
         </section>
 
-        <Button variant="destructive" className="justify-center" onClick={() => void logout()}>
-          <LogOut className="h-4 w-4" />
-          Log out
-        </Button>
+        <LoadingButton
+          variant="destructive"
+          className="justify-center"
+          loading={loggingOut}
+          onClick={() => void logOut()}
+        >
+          {loggingOut ? null : <LogOut className="h-4 w-4" />}
+          {loggingOut ? 'Logging out…' : 'Log out'}
+        </LoadingButton>
       </div>
     </PageContent>
   );

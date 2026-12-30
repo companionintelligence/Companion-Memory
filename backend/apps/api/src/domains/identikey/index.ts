@@ -74,6 +74,8 @@ export {
   type NonceStore,
 } from './identity/nonceStore';
 
+export { mlDsaFromSeed, verifyMlDsa } from './crypto/mlDsa';
+
 export { verifyClassical, verifyPq } from './identity/signatures';
 
 export {

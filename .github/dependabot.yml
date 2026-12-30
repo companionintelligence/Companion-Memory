@@ -4,7 +4,7 @@
 # Layout notes (re-verified against the repo, 2026-09-06 — an earlier revision of
 # this header claimed "ONE root lockfile" for JS, which was false and left three
 # shipping apps unscanned):
-#   - JS/TS is a Yarn Berry (yarn@4.9.1) workspaces monorepo whose ROOT lockfile
+#   - JS/TS is a Yarn Berry (yarn@4.19.0) workspaces monorepo whose ROOT lockfile
 #     (/yarn.lock) covers backend/apps/*, frontend/apps/web and frontend/packages/*.
 #     It is NOT the only one. frontend/apps/{ios,android,desktop} are deliberately
 #     EXCLUDED from the workspaces (root package.json carries "!frontend/apps/ios",
@@ -23,7 +23,8 @@
 #
 # STILL NOT MONITORED, and why:
 #   - frontend/apps/ios/ios/App/Podfile.lock — Dependabot has no CocoaPods
-#     ecosystem. Pod versions have to be reviewed by hand (`pod outdated`).
+#     ecosystem. ios-podfile-lock.yml updates it on the iOS entry's PRs. Pods that
+#     no npm package brings in have to be reviewed by hand (`pod outdated`).
 #   - frontend/apps/android/android/gradle/wrapper/ — Dependabot's gradle
 #     ecosystem updates declared dependencies, not the Gradle wrapper itself.
 #     Bump that with `./gradlew wrapper --gradle-version <x>`.
@@ -44,20 +45,42 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # These projects have dedicated npm entries and independent Yarn locks.
+    # The root updater edited both phone manifests without their locks in #3957.
+    exclude-paths:
+      - "frontend/apps/android/**"
+      - "frontend/apps/ios/**"
+      - "frontend/apps/desktop/**"
     ignore:
+      # Our design packages: a minor version changes the web app's colours and logos (#4095). Take
+      # them on purpose, with `sync-brand.mjs` and a look at the app. 1.8 came in without the look
+      # (#4100, most likely from a run that read this file seconds before the rule landed) and left
+      # every light text field too dark to read.
+      - dependency-name: "@companionintelligence/*"
+        versions: [">=1.1.0"]
+      # TypeScript 7 removed `moduleResolution: node` and `baseUrl`, which these
+      # tsconfigs use, and typescript-eslint 8.76 refuses to start on it. #4008, #4009
+      # and #4011 took it with only `Spec check` run on them: the API and web builds
+      # and `yarn lint` then failed on main. Its tsc also finds no packages under Yarn
+      # PnP, and `require("typescript")` returns only a version string, so ts-node cannot
+      # use it either. 6 is held as well: it needs `ignoreDeprecations` and explicit
+      # `types` in the tsconfigs, and two type errors fixed (tried with 6.0.3). Move all
+      # three npm entries together, on purpose, once typescript-eslint supports it.
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
       # Tailwind 4.3 calls module.registerHooks. Node then passes `conditions` on
-      # every require() and Yarn 4.9.1's PnP refuses it, so the web app can't
-      # build at all. Lift this with a Yarn upgrade or by preloading
-      # scripts/pnp-tsx-compat.cjs for vite.
+      # every require(), which Yarn 4.9.1's PnP refused, so the web app could not
+      # build at all. Yarn 4.19.0 accepts it, so this can probably be lifted; try
+      # the web build with 4.3 first.
       - dependency-name: "tailwindcss"
         versions: [">=4.3.0"]
       - dependency-name: "@tailwindcss/vite"
         versions: [">=4.3.0"]
       # config 5 and web-push 4 are ESM-only. The API is CommonJS under Jest and
-      # ts-node, and Jest cannot require() an ES module before Node 24.9, so on the
-      # pinned Node (.nvmrc) every API suite that loads config fails to start.
-      # 0d6de7ca5 held these back once; with no rule here #3680 brought them
-      # straight back. Lift with a Node 24.9+ pin, or an ESM API build.
+      # ts-node, and every API suite that loads config 5 fails to start under Jest,
+      # on Node 26 too (tried 2026-11-27 on 26.13.1). 0d6de7ca5 held these back
+      # once; with no rule here #3680 brought them straight back. Lift once Jest
+      # can load them, or with an ESM API build.
       - dependency-name: "config"
         versions: [">=5.0.0"]
       - dependency-name: "web-push"
@@ -73,6 +96,15 @@ updates:
         versions: [">=6.0.0"]
       - dependency-name: "@graphql-codegen/fragment-matcher"
         versions: [">=7.0.0"]
+      # Apollo Server 6 needs graphql 17 (held above), and @nestjs/apollo 14.2.2,
+      # the newest on 2026-12-21, accepts only @apollo/server 5 and
+      # @as-integrations/express5 1.x. #3970 took both anyway, and `make graphql`
+      # and ComplexityPlugin.test.ts failed on main. Lift these with the graphql
+      # rules above, once @nestjs/apollo supports Apollo Server 6.
+      - dependency-name: "@apollo/server"
+        versions: [">=6.0.0"]
+      - dependency-name: "@as-integrations/express5"
+        versions: [">=2.0.0"]
       # 0.6 and 0.7 need Capacitor 8 on the web app. 0.8+ also need @powersync/web
       # 2.x. frontend/apps/web/src/api/powersync/nativeDatabase.ts carries a copy of
       # 0.5.3's init(), so that upgrade has to be done on purpose, with that copy
@@ -90,6 +122,18 @@ updates:
         versions: [">=2.0.0"]
       - dependency-name: "@powersync/attachments"
         versions: [">=3.0.0"]
+      # Capacitor 9 needs Android 8 and iOS 16, and neither phone project has been moved to it:
+      # #3743 and #3744 raised the packages alone and no phone build worked afterwards. Stay on 8
+      # until that move is made on purpose.
+      - dependency-name: "@capacitor/*"
+        versions: [">=9.0.0"]
+      # Keep the same peer constraints if a phone plugin enters the root workspace.
+      - dependency-name: "@capacitor-community/sqlite"
+        versions: [">=9.0.0"]
+      - dependency-name: "@capacitor-mlkit/barcode-scanning"
+        versions: [">=9.0.0"]
+      - dependency-name: "capacitor-secure-storage-plugin"
+        versions: [">=0.15.0"]
     groups:
       minor-patch:
         update-types:
@@ -110,6 +154,9 @@ updates:
     schedule:
       interval: "weekly"
     ignore:
+      # Held with the root entry's TypeScript rule.
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
       # The web bundle runs @powersync/common 1.x (and @powersync/capacitor 0.5.3's
       # JS) on this native plugin, and the core extension the plugin bundles decides
       # the replica's schema. 0.8.1+ bundle core 0.5, which dropped
@@ -120,6 +167,21 @@ updates:
       # (frontend/apps/web/src/api/powersync/nativeCore.node.test.ts checks it).
       - dependency-name: "@powersync/capacitor"
         versions: [">=0.8.0"]
+      # Capacitor 9 needs Android 8 and iOS 16, and neither phone project has been moved to it:
+      # #3743 and #3744 raised the packages alone and no phone build worked afterwards. Stay on 8
+      # until that move is made on purpose. capacitor-secure-storage-plugin 0.15 needs Capacitor 9.
+      - dependency-name: "@capacitor/*"
+        versions: [">=9.0.0"]
+      # These two plugins are outside the @capacitor/* scope. Their v9 releases also require core 9.
+      - dependency-name: "@capacitor-community/sqlite"
+        versions: [">=9.0.0"]
+      - dependency-name: "@capacitor-mlkit/barcode-scanning"
+        versions: [">=9.0.0"]
+      - dependency-name: "capacitor-secure-storage-plugin"
+        versions: [">=0.15.0"]
+      # Our own plugins, taken from frontend/packages through `portal:`. They are on no registry, so
+      # looking them up fails the whole job.
+      - dependency-name: "@ci/*"
     groups:
       minor-patch:
         update-types:
@@ -139,6 +201,9 @@ updates:
     schedule:
       interval: "weekly"
     ignore:
+      # Held with the root entry's TypeScript rule.
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
       # The web bundle runs @powersync/common 1.x (and @powersync/capacitor 0.5.3's
       # JS) on this native plugin, and the core extension the plugin bundles decides
       # the replica's schema. 0.8.1+ bundle core 0.5, which dropped
@@ -149,6 +214,21 @@ updates:
       # (frontend/apps/web/src/api/powersync/nativeCore.node.test.ts checks it).
       - dependency-name: "@powersync/capacitor"
         versions: [">=0.8.0"]
+      # Capacitor 9 needs Android 8 and iOS 16, and neither phone project has been moved to it:
+      # #3743 and #3744 raised the packages alone and no phone build worked afterwards. Stay on 8
+      # until that move is made on purpose. capacitor-secure-storage-plugin 0.15 needs Capacitor 9.
+      - dependency-name: "@capacitor/*"
+        versions: [">=9.0.0"]
+      # These two plugins are outside the @capacitor/* scope. Their v9 releases also require core 9.
+      - dependency-name: "@capacitor-community/sqlite"
+        versions: [">=9.0.0"]
+      - dependency-name: "@capacitor-mlkit/barcode-scanning"
+        versions: [">=9.0.0"]
+      - dependency-name: "capacitor-secure-storage-plugin"
+        versions: [">=0.15.0"]
+      # Our own plugins, taken from frontend/packages through `portal:`. They are on no registry, so
+      # looking them up fails the whole job.
+      - dependency-name: "@ci/*"
     groups:
       minor-patch:
         update-types:
@@ -186,6 +266,13 @@ updates:
     directory: "/frontend/apps/desktop/src-tauri"
     schedule:
       interval: "weekly"
+    ignore:
+      # These have to be the versions the Tauri runtime is built on (Cargo.toml says why each is
+      # there). Raise them together with Tauri.
+      - dependency-name: "webview2-com"
+        versions: [">=0.40.0"]
+      - dependency-name: "windows-core"
+        versions: [">=0.63.0"]
     groups:
       minor-patch:
         update-types:
@@ -224,6 +311,20 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # The CUDA image installs torch itself, for CUDA 12.9, and 2.13 is the last release built
+      # for that. Move the lock, Dockerfile.cuda's base image and its two prebuilt wheels together.
+      - dependency-name: "torch"
+        versions: [">=2.14.0"]
+      # google-genai, which pydantic-ai needs, requires tenacity <9.2.0 (up to 2.34 and 3.12 at
+      # least). Lift this once it allows 9.2.
+      - dependency-name: "tenacity"
+        versions: [">=9.2.0"]
+      # 3.0 rejects four settings ci-telemetry passes, two of them for privacy. Its init then fails
+      # and both services stop reporting errors, without a test noticing. Move to `data_collection`
+      # on purpose: its defaults collect more than ours.
+      - dependency-name: "sentry-sdk"
+        versions: [">=3.0.0"]
     groups:
       minor-patch:
         update-types:
@@ -240,7 +341,7 @@ updates:
   # ── Docker base images ──
   # One entry per directory that contains a Dockerfile; Dependabot's docker
   # ecosystem is directory-scoped, so a missing directory here means those FROM
-  # pins (nginx:1.28.0-bookworm, postgres:18.4-bookworm, node:22.15.1-slim,
+  # pins (nginx:1.28.0-bookworm, postgres:18.4-bookworm, node:26.15.1-slim,
   # python:3.11.12-slim-bookworm, alpine:3.21, …) are never checked at all.
   # backend/apps/hbpe holds three: Dockerfile, Dockerfile.cuda, Dockerfile.rocm.
   - package-ecosystem: "docker"
@@ -264,6 +365,10 @@ updates:
     directory: "/backend/apps/hbpe"
     schedule:
       interval: "weekly"
+    ignore:
+      # Change the CUDA toolkit and PyTorch wheel index together. Keep patch updates enabled.
+      - dependency-name: "nvidia/cuda"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-patch:
         update-types:
@@ -298,6 +403,11 @@ updates:
     directory: "/infrastructure/database"
     schedule:
       interval: "weekly"
+    ignore:
+      # A new PostgreSQL major cannot open an existing data folder and needs its own
+      # extension packages, so it takes a migration. Keep minor updates enabled.
+      - dependency-name: "postgres"
+        versions: [">=19"]
     groups:
       minor-patch:
         update-types:

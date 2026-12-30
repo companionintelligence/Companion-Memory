@@ -141,7 +141,7 @@ is not its owner.* That framing is the whole risk.
 |---|---|---|
 | Local user on the same box | `JwtOrApiKeyAuthGuard` | ~~`household` — unconditionally (`AskResolver.ts:744-750`)~~ `household` unless the owner has set another tier for that account (#2414) |
 | Portal-brokered principal | `PortalTokenService.verifyAndProvision` (`JwtOrApiKeyAuthGuard.ts:35`) | `household` unless the owner has set another tier for that account — a JIT-provisioned local account is indistinguishable from a housemate |
-| Linked peer box | A Portal OIDC token attributed by `(iss,sub)`, or a signature under a `did:key` / `did:keri:D<x>` keyid ([`peer-federation.md`](peer-federation.md#keyids-that-name-themselves-didkey-and-didkeridx)) | The tier the owner assigned the link; a new link starts at `stranger` |
+| Linked peer box | A Portal OIDC token attributed by `(iss,sub)`, or two signatures (Ed25519 and ML-DSA-65) under a key set's `ck1:` keyid ([`peer-federation.md`](peer-federation.md#linking-by-invite); `did:key` / `did:keri:D<x>` keyids are refused since key sets) | The tier the owner assigned the link; a new link starts at `stranger` |
 | Unlinked caller | No link | Refused. The limiter runs after the signature step, which can read the peer's links first (`PeerAskController.ask`). See "Inbound flooding is bounded" in [`peer-federation.md`](peer-federation.md#security-properties) |
 
 **Boundaries.** Two: the process boundary (GraphQL, local users) and the box boundary

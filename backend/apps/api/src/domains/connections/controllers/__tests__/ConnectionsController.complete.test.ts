@@ -32,14 +32,12 @@ function makeController() {
     remove: jest.fn().mockResolvedValue(undefined),
     update: jest.fn().mockResolvedValue(CONNECTION),
   };
-  const eventService = {};
   const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
   const controller = new ConnectionsController(
     clientFactory as never,
     cloudOAuthProxyService as never,
     connectionService as never,
-    eventService as never,
     logger as never,
   );
 

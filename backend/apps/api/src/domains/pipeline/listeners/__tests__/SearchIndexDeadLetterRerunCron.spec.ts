@@ -2,7 +2,7 @@ import type { DataSource } from 'typeorm';
 
 import type { EmbeddingGenerationService } from '@ci/common/embeddings';
 import type { LoggerService } from '@ci/common/logging';
-import { SEARCH_INDEX_QUEUE } from '@ci/domains/search-ingress/constants';
+import { SEARCH_INDEX_QUEUE } from '@ci/domains/search-ingress/events';
 
 import { SEARCH_INDEX_RERUN_BATCH, SEARCH_INDEX_RERUN_LIMIT } from '../../constants';
 import type { PipelineRunService } from '../../services/PipelineRunService';

@@ -638,6 +638,7 @@ export function AsksPage() {
         void history.refetch();
         historyAnswers.refetch().catch(() => undefined);
       };
+
       content = <LoadFailure what="what you have shared" onRetry={retry} />;
     } else if (history.loading) {
       content = <LoadingPage />;

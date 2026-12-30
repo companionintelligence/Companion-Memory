@@ -12,6 +12,7 @@ export interface ForecastBucket {
    * older than that change does not send it.
    */
   predicted_l0?: string | null;
+  decision_policy?: string | null;
   l0_probs: Record<string, number>;
   l1_probs: Record<string, number>;
   l2_probs: Record<string, number> | null;
@@ -21,6 +22,7 @@ export interface ForecastBucket {
 }
 
 export interface ForecastResponse {
+  forecast_id?: string | null;
   horizon: string;
   generated_at: string;
   system_status: string;

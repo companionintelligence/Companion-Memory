@@ -735,6 +735,8 @@ export class ObjectObservationService {
     context: UserServiceContext,
     args: { sourceSystem: string; sourceType: string; keyPrefix: string; keep: readonly string[] },
   ): Promise<number> {
+    // The key column is `observation_id`. There is no `o.id`: naming it failed the whole statement. The promote
+    // stage, which retires before it writes, then wrote no sighting at all (the integration spec runs this one).
     const [result] = await this.dataSource.query<Array<{ deleted: number }>>(
       `WITH deleted AS (
          DELETE FROM ci.object_observations o
@@ -744,7 +746,7 @@ export class ObjectObservationService {
             AND o.metadata ->> 'source' = 'mesh_objects'
             AND starts_with(o.source_id, $4)
             AND NOT (o.source_id = ANY($5::text[]))
-         RETURNING o.id
+         RETURNING o.observation_id
        )
        SELECT count(*)::int AS deleted FROM deleted`,
       [context.userId, args.sourceType, args.sourceSystem, args.keyPrefix, [...args.keep]],

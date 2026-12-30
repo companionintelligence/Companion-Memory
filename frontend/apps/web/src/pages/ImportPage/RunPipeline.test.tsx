@@ -47,6 +47,85 @@ function runWith(detail: Record<string, unknown>): ImportRunDetail {
 }
 
 describe('RunPipeline stage detail', () => {
+  it('accounts for skipped records separately from missing media, including files lost on a previous attempt', () => {
+    const run = runWith({
+      pushed: 216,
+      deduped: 4,
+      failed: 0,
+      summary: { drops: { already_in_destination: 4 } },
+    });
+    const media = {
+      ...run.stages[0],
+      id: 'store',
+      kind: 'media',
+      seq: 1,
+      detail: {
+        uploaded: 1,
+        failed: 0,
+        carriedOver: 219,
+        summary: {
+          units: [
+            { unit: 'object_store', produced: 218, dropped: 2 },
+            { unit: 'communication_attachments', produced: 3, dropped: 1 },
+          ],
+        },
+      },
+    };
+    render(
+      <RunPipeline
+        run={{ ...run, stages: [media, ...run.stages] }}
+        onRetryFailedPush={vi.fn()}
+        onRetryStage={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('216 records pushed · 4 skipped')).toBeInTheDocument();
+    expect(screen.getByText('218 media items have files')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('2 media items are missing files');
+    expect(screen.getByRole('alert')).toHaveTextContent('1 attachment could not be saved');
+    expect(screen.queryByRole('button', { name: /try/i })).not.toBeInTheDocument();
+  });
+
+  it('does not label unsupported or differently routed records as duplicates', () => {
+    render(
+      <RunPipeline
+        run={runWith({
+          pushed: 2,
+          deduped: 3,
+          summary: { drops: { no_destination: 2, represented_elsewhere: 1 } },
+        })}
+      />,
+    );
+    expect(screen.getByText('2 had no destination')).toBeInTheDocument();
+    expect(screen.getByText('1 represented elsewhere')).toBeInTheDocument();
+    expect(screen.queryByText(/already in your memory/i)).toBeNull();
+  });
+
+  it('limits retry for an interrupted media upload to its failed stage', () => {
+    const run = runWith({ pushed: 216, failed: 0 });
+    const media = {
+      ...run.stages[0],
+      id: 'store',
+      kind: 'media',
+      status: 'failed',
+      seq: 1,
+      detail: {},
+      error: 'Interrupted',
+    };
+    const retry = vi.fn();
+    const retryPush = vi.fn();
+    render(
+      <RunPipeline
+        run={{ ...run, stages: [media, ...run.stages] }}
+        onRetryFailedPush={retryPush}
+        onRetryStage={retry}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledWith('store');
+    expect(retryPush).not.toHaveBeenCalled();
+  });
+
   it('explains the repeats without claiming a previous import', () => {
     // The common case is repeats WITHIN this run, so copy that says "from an
     // earlier import" would be wrong on most first imports.
@@ -121,6 +200,18 @@ describe('RunPipeline stage detail', () => {
     expect(screen.getByText(/Liam Broza and 4,926 others\.vcf/)).toBeInTheDocument();
   });
 
+  it('does not count a person the owner asked Memory to forget as a group', () => {
+    const entities = { resolved: 3, skipped: 1, unresolved: 0, failed: 0, forgotten: 1 };
+    const { rerender } = render(<RunPipeline run={runWith({ entities })} />);
+
+    expect(screen.getByText('People you asked Memory to forget were left out.')).toBeInTheDocument();
+    expect(screen.queryByText(/groups skipped/i)).not.toBeInTheDocument();
+
+    rerender(<RunPipeline run={runWith({ entities: { ...entities, skipped: 11 } })} />);
+
+    expect(screen.getByText(/10 groups skipped/i)).toBeInTheDocument();
+  });
+
   it('keeps the by-design skips apart from the ones that are a loss', () => {
     // `entities.skipped` counts both: an `email_thread` per gmail thread (by
     // design) and a record with nothing to key on (a gap). Rolled into one
@@ -147,6 +238,42 @@ describe('RunPipeline stage detail', () => {
 
     expect(screen.getByText(/10 groups skipped/i)).toBeInTheDocument();
     expect(screen.getByText(/1 record could not be identified/i)).toBeInTheDocument();
+  });
+
+  it('says how many Google photos came without their details', () => {
+    const { rerender } = render(
+      <RunPipeline
+        run={runWith({
+          sources: [
+            { dataSource: 'google_photos', written: 40, keeps: { kept_without_sidecar: 11 } },
+            { dataSource: 'google_photos', written: 2, keeps: { kept_without_sidecar: 1 } },
+            { dataSource: 'gmail', written: 7, keeps: {} },
+          ],
+        })}
+      />,
+    );
+
+    expect(screen.getByText(/^12 photos and videos came without details/)).toBeInTheDocument();
+
+    rerender(<RunPipeline run={runWith({ sources: [{ dataSource: 'google_photos', keeps: {} }] })} />);
+
+    expect(screen.queryByText(/without details/)).not.toBeInTheDocument();
+  });
+
+  it('does not call an upload imported while it still waits for Sync', () => {
+    const upload = {
+      ...runWith({}),
+      status: 'completed',
+      dataSources: ['spotify'],
+      requestedStages: ['unpack', 'parse', 'media'],
+      stages: [],
+    };
+
+    render(<RunPipeline run={upload} />);
+
+    // Under its name and on its badge.
+    expect(screen.getAllByText('Read, not in your memory yet')).toHaveLength(2);
+    expect(screen.queryByText(/Imported/)).not.toBeInTheDocument();
   });
 
   it('calls a partial run a success with gaps', () => {

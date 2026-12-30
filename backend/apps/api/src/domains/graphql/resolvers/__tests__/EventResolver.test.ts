@@ -421,3 +421,52 @@ describe('EventResolver links and coordinates', () => {
     );
   });
 });
+
+describe('Photo Time Machine event round trip', () => {
+  it('keeps the original reference and private scope when returning a saved scene to the viewer', async () => {
+    const { resolver, eventService } = makeResolver();
+    const original = GlobalUID.encode('event', 'd757497b-1a97-4ea1-bbce-a7850a911335');
+    const id = 'd131cbb3-b146-42d3-93a5-fe0e2da8a29b';
+    const sourceId = 'a_1234567890abcdef';
+    const metadata = {
+      asset_id: sourceId,
+      source_memory_refs: ['memory-event:' + original],
+      engine: 'depth-image',
+      engine_model: 'distill-any-depth-small',
+      formats: ['ply', 'glb', 'spz'],
+    };
+    const input = {
+      title: 'Spatial photo · Dinner',
+      startTime: new Date('2026-12-14T18:00:00Z'),
+      eventType: 'spatial.postcard',
+      sourceType: 'app',
+      sourceSystem: 'photo_time_machine',
+      sourceId,
+      metadata,
+      sharingLevel: 'private',
+    };
+    const row = makeEvent({ ...input, id });
+    eventService.create.mockResolvedValue([row]);
+    eventService.findById.mockResolvedValue(row);
+    const saved = await resolver.createEvent(viewerCtx, input);
+    expect(eventService.create).toHaveBeenCalledWith(
+      { userId: 'viewer-1' },
+      expect.objectContaining({
+        source_id: sourceId,
+        source_system: 'photo_time_machine',
+        event_type: 'spatial.postcard',
+        sharing_level: 'private',
+        metadata,
+      }),
+    );
+    expect(saved.id).toBe(GlobalUID.encode('event', id));
+    const reopened = await resolver.event(viewerCtx, saved.id);
+    expect(eventService.findById).toHaveBeenCalledWith({ userId: 'viewer-1' }, id);
+    expect(reopened).toMatchObject({
+      sourceId,
+      sourceSystem: 'photo_time_machine',
+      eventType: 'spatial.postcard',
+      metadata,
+    });
+  });
+});

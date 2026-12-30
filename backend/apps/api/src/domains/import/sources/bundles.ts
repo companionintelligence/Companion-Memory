@@ -73,8 +73,8 @@ export const WIZARD_BUNDLES: WizardBundle[] = [
       'Open Google Takeout and sign in.',
       'Click “Deselect all”, then tick the products you want: Mail, Google Photos, Location History, Calendar, Contacts, YouTube, Voice, My Activity, Maps, Keep, Fit, and Purchases & Reservations.',
       '“Next step” → “Export once” → “.zip” → “50 GB” → “Create export”.',
-      'You’ll get an email in 1–48 hours. Download the zip.',
-      'Upload the zip here — every product inside it gets imported.',
+      'You’ll get an email in 1–48 hours. Download the zip. A larger export comes as several zips, so download them all.',
+      'Upload the zip here. If there are several, upload them together. Every product inside gets imported.',
     ],
     notes: [
       'Takeout exports any single file larger than your chosen part size — a long video, typically — as a loose file NEXT TO the zip parts, not inside them. A handful of loose files upload fine; for a large Photos library with many of them, prefer the appliance’s import inbox: move the whole Takeout folder into the inbox directory and import it from the Inbox panel as one unit.',

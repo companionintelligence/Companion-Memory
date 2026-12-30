@@ -24,10 +24,9 @@ class HttpUploadTransport : UploadTransport {
             connection.setRequestProperty(API_KEY_HEADER, apiKey)
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val status = connection.responseCode
-            // Drained so the connection can be reused; the body itself is not needed.
+            // Read to the end either way, so the connection can be reused.
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            stream?.use { it.readBytes() }
-            UploadResponse(status)
+            UploadResponse(status, body = stream?.use { it.readBytes() }?.toString(Charsets.UTF_8))
         } catch (e: IOException) {
             UploadResponse(null, e.message ?: e.javaClass.simpleName)
         } finally {

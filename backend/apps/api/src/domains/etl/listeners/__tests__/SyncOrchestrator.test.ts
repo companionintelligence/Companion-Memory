@@ -3,6 +3,7 @@ import type { ClientFactory, Connection } from '@ci/domains/connections';
 import { EventListenerRegistry } from '@ci/domains/events';
 
 import { ConnectionSyncJobExecuteEvent, ConnectionSyncJobTransformEvent } from '../../events';
+import { CloudDownloadDeferred } from '../../services/CloudDownloadBudget';
 import { ConnectionSyncJobService } from '../../services/ConnectionSyncJobService';
 import type { EndpointServiceMap } from '../../services/EndpointServiceMap';
 import type { ConnectionSyncJob, SearchConnectionSyncJobDto } from '../../types';
@@ -613,6 +614,17 @@ describe('SyncOrchestrator.handleSyncJobTransformEvent — claim check and lifec
     // hour after the connection comes back.
     expect(connectionSyncJobService.claimTransform).not.toHaveBeenCalled();
     expect(connectionSyncJobService.update).not.toHaveBeenCalled();
+  });
+
+  it('preserves the claim and leaves deferred cloud pages eligible for a later retry', async () => {
+    const transformFn = jest.fn().mockRejectedValue(new CloudDownloadDeferred('disk reserve'));
+    const { orchestrator, connectionSyncJobService } = buildOrchestrator({
+      endpointServiceMap: { getTransformFunction: jest.fn().mockReturnValue(transformFn) },
+    });
+    await orchestrator.handleSyncJobTransformEvent({ connectionSyncJobId: 'job-1' });
+    expect(connectionSyncJobService.update).toHaveBeenCalledWith(expect.anything(), 'job-1', {
+      error: { transformDeferred: true },
+    });
   });
 
   it('marks lastTransformed on success', async () => {

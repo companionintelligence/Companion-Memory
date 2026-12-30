@@ -36,7 +36,7 @@ export default {
       comment: 'Application code must not import non-production dependencies',
       from: {
         path: '^(src|bin)',
-        pathNot: ['\\.test\\.ts$', '__tests__/'],
+        pathNot: ['\\.(test|spec)\\.ts$', '__tests__/'],
       },
       to: {
         dependencyTypes: ['npm-dev', 'npm-optional', 'npm-peer'],

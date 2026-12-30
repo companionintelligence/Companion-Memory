@@ -87,7 +87,7 @@ describe('pinsInBounds', () => {
 describe('routePoints', () => {
   const pins = Array.from({ length: 120 }, (_, index) => pin(`p${index}`, index, index));
 
-  it('caps the route at `max` points — one billed directions call per pair', () => {
+  it('caps the route at `max` points', () => {
     expect(routePoints(pins, 50)).toHaveLength(50);
   });
 

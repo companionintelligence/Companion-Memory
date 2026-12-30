@@ -78,6 +78,21 @@ describe('parseExifSafe on a real file path', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('leaves a sparse original over the metadata limit untouched and can still read the next image', async () => {
+    const overLimit = path.join(dir, 'large.tif');
+    const length = 256 * 1024 * 1024 + 1;
+    fs.writeFileSync(overLimit, Buffer.alloc(0));
+    fs.truncateSync(overLimit, length);
+    await expect(parseExifSafe(overLimit)).resolves.toBeUndefined();
+    expect(fs.statSync(overLimit).size).toBe(length);
+
+    const next = path.join(dir, 'next.jpg');
+    fs.writeFileSync(next, jpegWithDateTimeOriginal());
+    await expect(parseExifSafe(next, { tiff: true, exif: true })).resolves.toMatchObject({
+      DateTimeOriginal: expect.any(Date),
+    });
+  });
+
   it('reads DateTimeOriginal through the importer options', async () => {
     const fpath = path.join(dir, 'photo.jpg');
     fs.writeFileSync(fpath, jpegWithDateTimeOriginal());

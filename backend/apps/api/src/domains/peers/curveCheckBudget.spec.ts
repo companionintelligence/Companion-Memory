@@ -9,12 +9,8 @@ jest.mock('./ed25519Curve', () => {
 
 import { base58btcEncode, didKeyIdFor, didKeyPublicJwk, isDidKeyId, wellFormedDidKeyJwk } from './didKeyId';
 import { isEd25519CurvePoint } from './ed25519Curve';
-import {
-  BODY_COMPONENT,
-  PEER_SIGNATURE_ALG,
-  formatSignatureParams,
-  parseSignatureHeaders,
-} from './httpSignature';
+import { BODY_COMPONENT, formatSignatureParams, parseKeySetSignature } from './httpSignature';
+import { generateKeySet } from './keySet';
 import { candidateFromActor, parseLocalPubHandle } from './localPubProfile';
 import { selfCertifyingIssuerOf, selfCertifyingPublicJwk } from './selfCertifyingKeyId';
 
@@ -69,21 +65,28 @@ describe('reading a did:key keyid does not run the curve test', () => {
     expect(curve).not.toHaveBeenCalled();
   });
 
-  it('parsing the signature headers of a did:key request does not run it', () => {
-    const did = real();
+  it('parsing the signature headers of a key-set request does not run it', () => {
+    // A `ck1:` keyid is a hash, so parsing it reads no key at all; the curve test runs only where a
+    // key set is admitted (`readPublicKeySet`, `keySetId`).
+    const { keyId } = generateKeySet();
     curve.mockClear();
-    const rawParams = formatSignatureParams({
-      components: ['@method', '@target-uri', BODY_COMPONENT],
-      created: 1_800_000_000,
-      expires: 1_800_000_060,
-      keyid: did,
-      alg: PEER_SIGNATURE_ALG,
-      nonce: 'n'.repeat(22),
-    });
+    const member = (alg: string) =>
+      formatSignatureParams({
+        components: ['@method', '@target-uri', BODY_COMPONENT],
+        created: 1_800_000_000,
+        expires: 1_800_000_060,
+        keyid: keyId,
+        alg,
+        nonce: 'n'.repeat(22),
+      });
+    const sig = Buffer.alloc(64, 1).toString('base64');
 
-    const parsed = parseSignatureHeaders(`ci=${rawParams}`, `ci=:${Buffer.alloc(64, 1).toString('base64')}:`);
+    const parsed = parseKeySetSignature(
+      `sig-ed=${member('ed25519')}, sig-pq=${member('ml-dsa-65')}`,
+      `sig-ed=:${sig}:, sig-pq=:${sig}:`,
+    );
 
-    expect(parsed.params.keyid).toBe(did);
+    expect(parsed.params.keyid).toBe(keyId);
     expect(curve).not.toHaveBeenCalled();
   });
 

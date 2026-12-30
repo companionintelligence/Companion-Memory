@@ -32,4 +32,18 @@ export class PortalRegistrationEntity {
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at!: Date;
+
+  /**
+   * The signatures the Portal holds for this Memory, as its callback named them, or null when it named
+   * none (`PORTAL_ACCEPTED_TOKEN_ALGS`).
+   */
+  @Column({ type: 'text', array: true, nullable: true })
+  token_algs!: string[] | null;
+
+  /**
+   * Whether the Portal said it signs this Memory's tokens with ML-DSA-65, after which an Ed25519 token
+   * addressed to it is refused. Only ever set.
+   */
+  @Column({ type: 'boolean', default: false })
+  ml_dsa_required!: boolean;
 }

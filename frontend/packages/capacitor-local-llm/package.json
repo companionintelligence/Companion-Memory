@@ -8,7 +8,7 @@
   },
   "main": "src/index.ts",
   "types": "src/index.ts",
-  "packageManager": "yarn@4.9.1",
+  "packageManager": "yarn@4.19.0",
   "files": [
     "android/src/main/",
     "android/build.gradle",
@@ -22,11 +22,11 @@
     "litert-lm"
   ],
   "peerDependencies": {
-    "@capacitor/core": "^9.1.1"
+    "@capacitor/core": "^8.7.2"
   },
   "devDependencies": {
-    "@capacitor/core": "^9.1.1",
-    "typescript": "^5.8.3"
+    "@capacitor/core": "^8.7.2",
+    "typescript": "^5.9.3"
   },
   "capacitor": {
     "android": {

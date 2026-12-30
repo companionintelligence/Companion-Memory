@@ -24,6 +24,11 @@ export interface PeerRow {
   revokedAt?: string | null;
   /** Twelve digits both people can compare to check the link; only on links made by key. */
   safetyCode?: string | null;
+  /**
+   * A link made before Companion Memory's key sets, by an Ed25519 key alone.
+   * Nothing is sent or answered over it; the owner links the person again.
+   */
+  needsRelink?: boolean | null;
 }
 
 interface Props {
@@ -101,6 +106,17 @@ export function PeerManager({ peers, busy = false, onChangeTier, onRevoke, onAdd
 
             {peer.safetyCode && !revoked ? (
               <SafetyCode code={peer.safetyCode} name={peer.displayName || peer.peerHandle} />
+            ) : null}
+
+            {peer.needsRelink && !revoked ? (
+              <p
+                role="status"
+                className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200"
+              >
+                This link was made before Companion Memory&apos;s new keys, so nothing is sent or answered
+                over it any more. End it, then link with {peer.displayName || peer.peerHandle} again using a
+                new invite code.
+              </p>
             ) : null}
 
             {revoked ? (

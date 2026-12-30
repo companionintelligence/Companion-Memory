@@ -672,7 +672,7 @@ export class EventReverseStage implements Stage {
       // the attempt instead of counting it toward quarantine. Renaming it here
       // without renaming it there silently restores the defect where fifteen
       // minutes of outage terminally parked a fifth of a corpus.
-      this.logger.warn('Reverse-geocode provider unavailable', { lat, lng, status: outcome.status });
+      this.logger.warn('Reverse-geocode provider unavailable', { status: outcome.status });
 
       return {
         result: {
@@ -700,8 +700,6 @@ export class EventReverseStage implements Stage {
     // it retries a bounded number of times and then quarantines visibly, rather
     // than being classed as permanent on a guess.
     this.logger.warn('Reverse-geocode returned an unrecognised status', {
-      lat,
-      lng,
       status: outcome.status,
     });
 

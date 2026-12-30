@@ -283,6 +283,12 @@ export const IMPORT_STAGE_QUEUE_OPTIONS: Record<ImportStageKindName, QueueOption
 };
 
 /**
+ * The `keep` reason of a Google photo or video whose .json was not in the
+ * import. The parse counts it, and the run list reads that count.
+ */
+export const KEPT_WITHOUT_SIDECAR = 'kept_without_sidecar';
+
+/**
  * Options for the pre-split shared queue kept as a drain.
  *
  * Deliberately NO `policy: 'short'`: the deleted-stage fallback in

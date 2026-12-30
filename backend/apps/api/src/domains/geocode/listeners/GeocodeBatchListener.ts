@@ -37,6 +37,12 @@ const MAX_CONCURRENCY = 10;
 /** Exponential-backoff schedule (ms) for transient provider failures. */
 const BACKOFF_MS = [500, 1500, 4000];
 
+/** The provider, or Portal's daily budget, refuses further lookups for now. */
+const OVER_BUDGET_STATUS = 'OVER_QUERY_LIMIT';
+
+/** Retryable by a LATER run, but not by asking again a few seconds from now. */
+const NOT_WORTH_ASKING_AGAIN: ReadonlySet<string> = new Set([OUTBOUND_DISABLED_STATUS, OVER_BUDGET_STATUS]);
+
 interface CandidateRow {
   event_id: string;
   location_name: string;
@@ -152,11 +158,21 @@ export class GeocodeBatchListener {
     let virtual = 0;
     let failed = 0;
     let skipped = 0;
+    // Set by the first refusal; the candidates still queued are left for the next run.
+    let outOfBudget = false;
 
     await Promise.all(
       candidates.map((candidate) =>
         this.limiter(async () => {
+          if (outOfBudget) {
+            failed++;
+
+            return;
+          }
+
           const outcome = await this.geocodeWithRetry(candidate.location_name, retry);
+
+          outOfBudget ||= outcome.status === OVER_BUDGET_STATUS;
 
           if (outcome.status === 'OK' && outcome.point && outcome.confidence !== null) {
             // PostGIS Point.coordinates is [lng, lat] (GeoJSON order).
@@ -247,7 +263,7 @@ export class GeocodeBatchListener {
 
     for (
       let attempt = 0;
-      outcome.retryable && outcome.status !== OUTBOUND_DISABLED_STATUS && attempt < BACKOFF_MS.length;
+      outcome.retryable && !NOT_WORTH_ASKING_AGAIN.has(outcome.status) && attempt < BACKOFF_MS.length;
       attempt++
     ) {
       await new Promise((resolve) => setTimeout(resolve, BACKOFF_MS[attempt]));
@@ -258,7 +274,6 @@ export class GeocodeBatchListener {
 
     if (outcome.retryable && RETRYABLE_STATUSES.has(outcome.status)) {
       this.logger.warn('Geocode exhausted retries for location', {
-        location,
         status: outcome.status,
       });
     }
@@ -289,10 +304,18 @@ export class GeocodeBatchListener {
     let unlinked = 0;
     let failed = 0;
     let skipped = 0;
+    // Set by the first refusal; the candidates still queued are left for the next run.
+    let outOfBudget = false;
 
     await Promise.all(
       candidates.map((candidate) =>
         this.limiter(async () => {
+          if (outOfBudget) {
+            failed++;
+
+            return;
+          }
+
           // ST_Y/ST_X come back as doubles; coerce defensively in case the
           // driver hands them over as numeric strings.
           const outcome = await this.reverseGeocodeWithRetry(
@@ -300,6 +323,8 @@ export class GeocodeBatchListener {
             Number(candidate.lng),
             opts.retryNull,
           );
+
+          outOfBudget ||= outcome.status === OVER_BUDGET_STATUS;
 
           if (outcome.status === 'OK' && outcome.placeName) {
             const lat = Number(candidate.lat);
@@ -371,7 +396,7 @@ export class GeocodeBatchListener {
     // not change in six seconds — so it is excluded from the in-line backoff.
     for (
       let attempt = 0;
-      outcome.retryable && outcome.status !== OUTBOUND_DISABLED_STATUS && attempt < BACKOFF_MS.length;
+      outcome.retryable && !NOT_WORTH_ASKING_AGAIN.has(outcome.status) && attempt < BACKOFF_MS.length;
       attempt++
     ) {
       await new Promise((resolve) => setTimeout(resolve, BACKOFF_MS[attempt]));
@@ -379,7 +404,7 @@ export class GeocodeBatchListener {
     }
 
     if (outcome.retryable && RETRYABLE_STATUSES.has(outcome.status)) {
-      this.logger.warn('Reverse-geocode exhausted retries', { lat, lng, status: outcome.status });
+      this.logger.warn('Reverse-geocode exhausted retries', { status: outcome.status });
     }
 
     return outcome;
@@ -565,14 +590,8 @@ export class GeocodeBatchListener {
         components: resolution.components ?? null,
         bounds: resolution.bounds ?? null,
       });
-    } catch (error) {
-      this.logger.warn('Failed to find-or-create place for geocoded event', {
-        userId: context.userId,
-        name,
-        lat,
-        lng,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      this.logger.warn('Failed to find-or-create place for geocoded event');
 
       return null;
     }

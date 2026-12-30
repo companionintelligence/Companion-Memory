@@ -2,7 +2,7 @@
 # Manual changes might be lost - proceed with caution!
 
 __metadata:
-  version: 8
+  version: 10
   cacheKey: 10c0
 
 "@capacitor-community/sqlite@npm:^8.1.1":
@@ -25,60 +25,59 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/app@npm:^9.0.2":
-  version: 9.0.2
-  resolution: "@capacitor/app@npm:9.0.2"
+"@capacitor/app@npm:^8.1.3":
+  version: 8.1.3
+  resolution: "@capacitor/app@npm:8.1.3"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/06f918e9e12da95f9cf618f159023b7cf2203c1aa07ebd3526d59976bef6e0b014db514cc647d717e2cf99d32e2201b1154940d2f6463a8379488527e9e6a1f4
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/6fff0ec099121d914da8f5320e485e307fa010041c488dfdfa77e90220f89431a74388959dd2057d46a326474817c435d813e3c82c744b82944c904a6dd7242d
   languageName: node
   linkType: hard
 
-"@capacitor/browser@npm:^9.0.2":
-  version: 9.0.2
-  resolution: "@capacitor/browser@npm:9.0.2"
+"@capacitor/browser@npm:^8.0.6":
+  version: 8.0.6
+  resolution: "@capacitor/browser@npm:8.0.6"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/10f1c382e0ee98b7b9629c55791c673a089c72766ac33a50ec7cdc2a8ef7a0607f055cb8041622956e5b9f554431a79c8b1944e497edeaca90ce996f89363793
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/306ef689e09e06272c5310ca27a9570cb282c0ef6a86f076d7d98d33b22097838178e979c51a7bc8b57ee5d41a9a407e3205b613951bdcf11e6ba3aef5b9590a
   languageName: node
   linkType: hard
 
-"@capacitor/camera@npm:^9.0.0":
-  version: 9.0.0
-  resolution: "@capacitor/camera@npm:9.0.0"
+"@capacitor/camera@npm:^8.2.10":
+  version: 8.2.10
+  resolution: "@capacitor/camera@npm:8.2.10"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/5bb24dec8225da933bd5f21e6fb6ed5d7b2bd0b2e5a34507ebfdfe88044cd52461e7d0ff515c94ab7974c200e597226c36bc09f73f011187cae2a4520e2a6a26
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/7d3710ac693d46d145a9c6d506df0af84be7243fc9c4fb82e50969b613e7673ac7b54b1cb3d80723de02f8f0541ea3c04e1ec2531edcdce501592ec54d5c7ea1
   languageName: node
   linkType: hard
 
-"@capacitor/cli@npm:^9.1.1":
-  version: 9.1.1
-  resolution: "@capacitor/cli@npm:9.1.1"
+"@capacitor/cli@npm:^8.7.2":
+  version: 8.7.2
+  resolution: "@capacitor/cli@npm:8.7.2"
   dependencies:
     "@ionic/cli-framework-output": "npm:^2.2.8"
     "@ionic/utils-subprocess": "npm:^3.0.1"
     "@ionic/utils-terminal": "npm:^2.3.5"
-    agent-cli-detector: "npm:^0.1.7"
     commander: "npm:^12.1.0"
     debug: "npm:^4.4.0"
     env-paths: "npm:^2.2.0"
     fs-extra: "npm:^11.2.0"
     kleur: "npm:^4.1.5"
-    native-run: "npm:^2.0.3"
+    native-run: "npm:^2.1.0"
     open: "npm:^8.4.0"
     plist: "npm:^3.1.0"
     prompts: "npm:^2.4.2"
     rimraf: "npm:^6.0.1"
     semver: "npm:^7.6.3"
-    tar: "npm:^7.5.3"
+    tar: "npm:^8.0.2"
     tslib: "npm:^2.8.1"
     xcode: "npm:^4.0.0"
     xml2js: "npm:^0.6.2"
   bin:
     cap: bin/capacitor
     capacitor: bin/capacitor
-  checksum: 10c0/2ce54a472b28a5b7d7653994aea31c58b96872e9f16214308a0f0b2cd84bd2f8f241fef7dfbbdea6a21c9683d58a772b9c1096ae898ddc7b551c21256d1eb3e6
+  checksum: 10c0/4e263b907cfb9b48fbadcf87817dc62d1593598ae79b3e4e5d981c9f66c0330f3c4245862fac12d00de336bb2a88e6e7264cf46f42021d474808256a900a88bc
   languageName: node
   linkType: hard
 
@@ -91,57 +90,57 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/core@npm:^9.1.1":
-  version: 9.1.1
-  resolution: "@capacitor/core@npm:9.1.1"
+"@capacitor/core@npm:^8.7.2":
+  version: 8.7.2
+  resolution: "@capacitor/core@npm:8.7.2"
   dependencies:
     tslib: "npm:^2.1.0"
-  checksum: 10c0/2fed625d1f7e0fe6c045f5e188b6275b453442846aeb0c6c8b1f9f0be3ff516a9ed2d546215f2f15f0b78d2b3b8869af33425f00ebc3973db68887bc930402a1
+  checksum: 10c0/a8ce6e3d290ddf2faaf38982883309bc139d0540b5ba401541be2f2ab62b0aaef24130d841985d1314a02cf5c325cab87e2a132bb2410f50335830ad0252c934
   languageName: node
   linkType: hard
 
-"@capacitor/ios@npm:^9.1.1":
-  version: 9.1.1
-  resolution: "@capacitor/ios@npm:9.1.1"
+"@capacitor/ios@npm:^8.7.2":
+  version: 8.7.2
+  resolution: "@capacitor/ios@npm:8.7.2"
   peerDependencies:
-    "@capacitor/core": ^9.1.0
-  checksum: 10c0/02f3a9ac47b171bfca26efeaff031013b4cb657b5172d66f1fa34a3f15521c6e7ce9c242720d379b0a4b8fa49efd96e3e26e8f9b0e21159a3935d8cb634d4e71
+    "@capacitor/core": ^8.7.0
+  checksum: 10c0/2f555fbe91eb0181220a427f4b0634f62f2e2874ed6e0395ce4480ecc2f93cae9dda49167b52838584602f1c9647d4ea1b202108585e99475b8144220e193ea7
   languageName: node
   linkType: hard
 
-"@capacitor/local-notifications@npm:^9.0.0":
-  version: 9.0.0
-  resolution: "@capacitor/local-notifications@npm:9.0.0"
+"@capacitor/local-notifications@npm:^8.3.2":
+  version: 8.3.2
+  resolution: "@capacitor/local-notifications@npm:8.3.2"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/b479c3854e20a24d3fef68d290d7dbd6c3f42f7a247e3ace5f0872c6a9dcc2a6b2eea4eb6df77e569761ab9daa1c47d274347e7ea9744029ef48df3433f235c0
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/4bbca27d2fe7c56667fc0072823c0e0a86b970d5852144b8eafe46a30d2b33924b59355be30352683ed4a1a9bb3d355ffcf12c830f0c1326530a847d88b79ead
   languageName: node
   linkType: hard
 
-"@capacitor/push-notifications@npm:^9.0.2":
-  version: 9.0.2
-  resolution: "@capacitor/push-notifications@npm:9.0.2"
+"@capacitor/push-notifications@npm:^8.1.4":
+  version: 8.1.4
+  resolution: "@capacitor/push-notifications@npm:8.1.4"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/75050fc15ce72f5aabb97f81b67ccc52eb221874066dbcb90ec2f8008486a4b85ba6b9b3be1a64318d617150bb68f7c7684eeb47529bbaea25f0e9fe8aadc632
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/cb2c75e64f93e2b3be67e17c1aaa01d480e4ffffefeb5d6bd13ac7e3b9a82ccc4085f0d8efdcf18fdf20817c9c11cff3820fc875283922f56b5262687d9a6acf
   languageName: node
   linkType: hard
 
-"@capacitor/splash-screen@npm:^9.0.2":
-  version: 9.0.2
-  resolution: "@capacitor/splash-screen@npm:9.0.2"
+"@capacitor/splash-screen@npm:^8.0.3":
+  version: 8.0.3
+  resolution: "@capacitor/splash-screen@npm:8.0.3"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/1c6b9a67151cb956008f355be37e886ccd47f4fcd1ff55b4b06e1236fc6cfec380067bfe0a1c0aa31d004607f31fdaa1b5c96b71314ac2766df90dcb6cfa905d
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/e5d8382d71e86cfa4addce67d6e04f64ac08320a7dcc6fec9f9f4f35760167fa714b05bd687b91f1fddd9bfe95b3a9e7f83c6100f4327a57b5b0df426a12264f
   languageName: node
   linkType: hard
 
-"@capacitor/status-bar@npm:^9.0.2":
-  version: 9.0.2
-  resolution: "@capacitor/status-bar@npm:9.0.2"
+"@capacitor/status-bar@npm:^8.0.5":
+  version: 8.0.5
+  resolution: "@capacitor/status-bar@npm:8.0.5"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/495f7fdaa4cfa35586d3a9c80e0c88ed534b7360873006fe9f87ba15437897a7808ba8391f33a82226ca7a027e107d0a4068d4ae78d12b3cf72aed55d3fdc4cd
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/213714b3bab88d1deec8d3ad109b34cd35075315f598d7a09424ce015f5bf9986b101f9ff3cb1d542da41ed66dea4078c62c8f64a95ec58eb939fa0ff05fa4f1
   languageName: node
   linkType: hard
 
@@ -149,7 +148,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-app-lock@portal:../../packages/capacitor-app-lock::locator=%40ci%2Ffe-ios%40workspace%3A."
   peerDependencies:
-    "@capacitor/core": ^9.0.0
+    "@capacitor/core": ^8.7.2
   languageName: node
   linkType: soft
 
@@ -157,7 +156,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-local-hub@portal:../../packages/capacitor-local-hub::locator=%40ci%2Ffe-ios%40workspace%3A."
   peerDependencies:
-    "@capacitor/core": ^9.0.0
+    "@capacitor/core": ^8.7.2
   languageName: node
   linkType: soft
 
@@ -165,7 +164,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-local-llm@portal:../../packages/capacitor-local-llm::locator=%40ci%2Ffe-ios%40workspace%3A."
   peerDependencies:
-    "@capacitor/core": ^9.0.0
+    "@capacitor/core": ^8.7.2
   languageName: node
   linkType: soft
 
@@ -173,7 +172,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ci/capacitor-speech@portal:../../packages/capacitor-speech::locator=%40ci%2Ffe-ios%40workspace%3A."
   peerDependencies:
-    "@capacitor/core": ^9.0.0
+    "@capacitor/core": ^8.7.2
   languageName: node
   linkType: soft
 
@@ -183,22 +182,22 @@ __metadata:
   dependencies:
     "@capacitor-community/sqlite": "npm:^8.1.1"
     "@capacitor-mlkit/barcode-scanning": "npm:^8.2.2"
-    "@capacitor/app": "npm:^9.0.2"
-    "@capacitor/browser": "npm:^9.0.2"
-    "@capacitor/camera": "npm:^9.0.0"
-    "@capacitor/cli": "npm:^9.1.1"
-    "@capacitor/core": "npm:^9.1.1"
-    "@capacitor/ios": "npm:^9.1.1"
-    "@capacitor/local-notifications": "npm:^9.0.0"
-    "@capacitor/push-notifications": "npm:^9.0.2"
-    "@capacitor/splash-screen": "npm:^9.0.2"
-    "@capacitor/status-bar": "npm:^9.0.2"
+    "@capacitor/app": "npm:^8.1.3"
+    "@capacitor/browser": "npm:^8.0.6"
+    "@capacitor/camera": "npm:^8.2.10"
+    "@capacitor/cli": "npm:^8.7.2"
+    "@capacitor/core": "npm:^8.7.2"
+    "@capacitor/ios": "npm:^8.7.2"
+    "@capacitor/local-notifications": "npm:^8.3.2"
+    "@capacitor/push-notifications": "npm:^8.1.4"
+    "@capacitor/splash-screen": "npm:^8.0.3"
+    "@capacitor/status-bar": "npm:^8.0.5"
     "@ci/capacitor-app-lock": "portal:../../packages/capacitor-app-lock"
     "@ci/capacitor-local-hub": "portal:../../packages/capacitor-local-hub"
     "@ci/capacitor-local-llm": "portal:../../packages/capacitor-local-llm"
     "@ci/capacitor-speech": "portal:../../packages/capacitor-speech"
     "@powersync/capacitor": "npm:~0.7.0"
-    capacitor-secure-storage-plugin: "npm:^0.15.0"
+    capacitor-secure-storage-plugin: "npm:^0.14.2"
     typescript: "npm:^5.8.3"
   languageName: unknown
   linkType: soft
@@ -303,19 +302,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@isaacs/fs-minipass@npm:^4.0.0":
-  version: 4.0.1
-  resolution: "@isaacs/fs-minipass@npm:4.0.1"
-  dependencies:
-    minipass: "npm:^7.0.4"
-  checksum: 10c0/c25b6dc1598790d5b55c0947a9b7d111cfa92594db5296c3b907e2f533c033666f692a3939eadac17b1c7c40d362d0b0635dc874cbfe3e70db7c2b07cc97a5d2
-  languageName: node
-  linkType: hard
-
-"@isaacs/nonrecursive-glob-match@npm:^1.0.1":
-  version: 1.0.3
-  resolution: "@isaacs/nonrecursive-glob-match@npm:1.0.3"
-  checksum: 10c0/dc2eb2b9cffc8d4b22b0de8beb8ecdc903b7bef1cb094d83fe0a7e454f0c7e1a8bcb4a168f66299eb17e1620fdf3c8cdf69545d11933845a122a10393b86c40a
+"@isaacs/nonrecursive-glob-match@npm:^1.1.14":
+  version: 1.1.14
+  resolution: "@isaacs/nonrecursive-glob-match@npm:1.1.14"
+  checksum: 10c0/34808cc6563d1768c67ee57347c6dc49cbc62c27d7e436282c33b825ea25e13cccf31eb40b655cae99ed821da43d3d9d05bbb4b247ddeae4ecfb10df73d33aa9
   languageName: node
   linkType: hard
 
@@ -453,15 +443,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"agent-cli-detector@npm:^0.1.7":
-  version: 0.1.8
-  resolution: "agent-cli-detector@npm:0.1.8"
-  bin:
-    agent-cli-detector: dist/cli.js
-  checksum: 10c0/1d686317a6f18b1a2849b6da2bd881cebafc7304933019876b0a93686e29921f12f1aa41a4416360ab4a4615e59b370d39fd28501992106eff7e127aebe6853b
-  languageName: node
-  linkType: hard
-
 "ansi-regex@npm:^5.0.1":
   version: 5.0.1
   resolution: "ansi-regex@npm:5.0.1"
@@ -531,12 +512,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"brace-expansion@npm:^5.0.12":
-  version: 5.0.12
-  resolution: "brace-expansion@npm:5.0.12"
+"brace-expansion@npm:^5.1.6":
+  version: 5.1.6
+  resolution: "brace-expansion@npm:5.1.6"
   dependencies:
     balanced-match: "npm:^4.0.2"
-  checksum: 10c0/a40ac64d3bdb5bb222456514d3633c1f627f03b844f509c69e70f98b78be0ce85e21b44bbfecdd0ddd4cc0855ca4242b41ea96ddccf88c7c3c7a84405474bb3a
+  checksum: 10c0/853d067337ae8a971ef55c0883d7145b3eba1582fb673de8933ba6215868dfb1ba299081549a98e4d80a84efdb81bc5dfd4d6657c26892ffc59f3da8d6969314
   languageName: node
   linkType: hard
 
@@ -554,19 +535,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"capacitor-secure-storage-plugin@npm:^0.15.0":
-  version: 0.15.0
-  resolution: "capacitor-secure-storage-plugin@npm:0.15.0"
+"capacitor-secure-storage-plugin@npm:^0.14.2":
+  version: 0.14.2
+  resolution: "capacitor-secure-storage-plugin@npm:0.14.2"
   peerDependencies:
-    "@capacitor/core": ">=9.0.0"
-  checksum: 10c0/0f342f0f3a977b17611dfe542b61b09e10e20842b7db12aa7716f11bbef40fb8e3a011d04b75e803fa4b7a16fc6e1ff49fab619d4cdabbee4ec826453b8670a3
-  languageName: node
-  linkType: hard
-
-"chownr@npm:^3.0.0":
-  version: 3.0.0
-  resolution: "chownr@npm:3.0.0"
-  checksum: 10c0/43925b87700f7e3893296c8e9c56cc58f926411cce3a6e5898136daaf08f08b9a8eb76d37d3267e707d0dcc17aed2e2ebdf5848c0c3ce95cf910a919935c1b10
+    "@capacitor/core": ">=8.0.0"
+  checksum: 10c0/8d4465714530112a9373ffd95ec88de5ac42710ed2398503fa3d3cba57f204f113803abb44a4bbdf82ad38f41ab6a3cdd3b3ac2d657628b9aa5ca3c04058fc95
   languageName: node
   linkType: hard
 
@@ -685,14 +659,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"glob@npm:14.0.2":
-  version: 14.0.2
-  resolution: "glob@npm:14.0.2"
+"glob@npm:^14.0.9":
+  version: 14.0.9
+  resolution: "glob@npm:14.0.9"
   dependencies:
-    minimatch: "npm:^11.0.0"
+    minimatch: "npm:^11.0.8"
     minipass: "npm:^7.1.3"
     path-scurry: "npm:^3.0.0"
-  checksum: 10c0/30e6d02930d281d1879048ac4631648491aa5e60d84fe4195b048f88545f341766a3e2ab05d0a9d59457bd8905720925d20a0491654feeb7fc68568177e8d8e4
+  checksum: 10c0/61f17b5cdf8dc26d3e6a5d98a407bf97fcec862fb6c1fb06c3531b348a309431f6c9c1622ce499dee13ecf454e92a06507139f5e14ddad53caadd3ff7c0ed4ac
   languageName: node
   linkType: hard
 
@@ -849,29 +823,20 @@ __metadata:
   languageName: node
   linkType: hard
 
-"minimatch@npm:11.0.1":
-  version: 11.0.1
-  resolution: "minimatch@npm:11.0.1"
+"minimatch@npm:^11.0.8":
+  version: 11.0.31
+  resolution: "minimatch@npm:11.0.31"
   dependencies:
-    "@isaacs/nonrecursive-glob-match": "npm:^1.0.1"
-    brace-expansion: "npm:^5.0.12"
-  checksum: 10c0/a3e744fec30c3bfd9cf32e998dbb5d1276f3a83f467f84bc62bc75e1b978e3c319953575286a45d85217c3dc693d565f0f93d3a365e5f33de00658482b63b5f4
+    "@isaacs/nonrecursive-glob-match": "npm:^1.1.14"
+    brace-expansion: "npm:^5.1.6"
+  checksum: 10c0/9117250396cee1f71bb6e191f76193fe0ed802e955913ca6dfe0f4dc7b0858a340f729abb34ca235043edb805e59126a120830d60d3cbbd5a9dfa7ed34dc4a34
   languageName: node
   linkType: hard
 
-"minipass@npm:^7.0.4, minipass@npm:^7.1.2, minipass@npm:^7.1.3":
+"minipass@npm:^7.1.2, minipass@npm:^7.1.3":
   version: 7.1.3
   resolution: "minipass@npm:7.1.3"
   checksum: 10c0/539da88daca16533211ea5a9ee98dc62ff5742f531f54640dd34429e621955e91cc280a91a776026264b7f9f6735947629f920944e9c1558369e8bf22eb33fbb
-  languageName: node
-  linkType: hard
-
-"minizlib@npm:^3.1.0":
-  version: 3.1.0
-  resolution: "minizlib@npm:3.1.0"
-  dependencies:
-    minipass: "npm:^7.1.2"
-  checksum: 10c0/5aad75ab0090b8266069c9aabe582c021ae53eb33c6c691054a13a45db3b4f91a7fb1bd79151e6b4e9e9a86727b522527c0a06ec7d45206b745d54cd3097bcec
   languageName: node
   linkType: hard
 
@@ -882,9 +847,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"native-run@npm:^2.0.3":
-  version: 2.0.3
-  resolution: "native-run@npm:2.0.3"
+"native-run@npm:^2.1.0":
+  version: 2.1.0
+  resolution: "native-run@npm:2.1.0"
   dependencies:
     "@ionic/utils-fs": "npm:^3.1.7"
     "@ionic/utils-terminal": "npm:^2.3.4"
@@ -899,7 +864,7 @@ __metadata:
     yauzl: "npm:^2.10.0"
   bin:
     native-run: bin/native-run
-  checksum: 10c0/ce7e4fccca1f3dce3a4c5c8ceca5ad84dde66eda5c912311990c7c4cf8bfade607d8ea4707349cbe309bba151e779dc1a1f8428b7ebbc114ada4e8f08d717d6b
+  checksum: 10c0/34b2cd2dd8cc72d5b0b87d3c5ed33bfbaabb8a253a0f2a5ea859c17bc1dc22e55874e517974389b5508e1ad0e5b799e87c9c057a218e9b72344fd08fabd68cf8
   languageName: node
   linkType: hard
 
@@ -1173,16 +1138,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tar@npm:^7.5.3":
-  version: 7.5.24
-  resolution: "tar@npm:7.5.24"
-  dependencies:
-    "@isaacs/fs-minipass": "npm:^4.0.0"
-    chownr: "npm:^3.0.0"
-    minipass: "npm:^7.1.2"
-    minizlib: "npm:^3.1.0"
-    yallist: "npm:^5.0.0"
-  checksum: 10c0/6e9b955e6af05fdabf0400cd166f45795c7595657906a9afb1a86fe94a491936e1a7c1d068ec9ab8145db0fea66f0294db0a23f2e0183124d110df450f154275
+"tar@npm:^8.0.2":
+  version: 8.2.3
+  resolution: "tar@npm:8.2.3"
+  checksum: 10c0/a77d440c82e2bca987b5213d13d93cf631f8b907fc96acdc304d8ff0edb195ab37f042c891bd45f7fe9ce82c692c8ee04f2c7bdb9f370d47e70fbe827a3cc2aa
   languageName: node
   linkType: hard
 
@@ -1311,13 +1270,6 @@ __metadata:
   version: 11.0.1
   resolution: "xmlbuilder@npm:11.0.1"
   checksum: 10c0/74b979f89a0a129926bc786b913459bdbcefa809afaa551c5ab83f89b1915bdaea14c11c759284bb9b931e3b53004dbc2181e21d3ca9553eeb0b2a7b4e40c35b
-  languageName: node
-  linkType: hard
-
-"yallist@npm:^5.0.0":
-  version: 5.0.0
-  resolution: "yallist@npm:5.0.0"
-  checksum: 10c0/a499c81ce6d4a1d260d4ea0f6d49ab4da09681e32c3f0472dee16667ed69d01dae63a3b81745a24bd78476ec4fcf856114cb4896ace738e01da34b2c42235416
   languageName: node
   linkType: hard
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { OutboundPolicyStore } from '@ci/common/outbound';
 import config from '@ci/configuration';
 
 import type { GeocodeCacheEntity } from '../../entities/GeocodeCacheEntity';
@@ -442,6 +443,84 @@ describe('GeocodeService rate limiter — shared across independent callers', ()
     const sorted = [...callTimestamps].sort((a, b) => a - b);
     for (let i = 1; i < sorted.length; i++) {
       expect(sorted[i] - sorted[i - 1]).toBeGreaterThanOrEqual(minIntervalMs);
+    }
+  });
+});
+
+describe('geocode cache and outbound policy', () => {
+  it('partitions both directions by operator endpoint and map coverage', () => {
+    const saved = { ...config.geocoding };
+    const keys = () => [GeocodeService.hashQuery('Newark, DE'), GeocodeService.hashReverseQuery(10, 20)];
+    try {
+      const results = [keys()];
+      config.geocoding.provider = 'photon';
+      config.geocoding.photonBaseUrl = 'https://first.test';
+      config.geocoding.photonCoverage = 'regional';
+      results.push(keys());
+      config.geocoding.photonCoverage = 'planet';
+      results.push(keys());
+      config.geocoding.photonBaseUrl = 'https://second.test';
+      results.push(keys());
+      config.geocoding.provider = 'google';
+      results.push(keys());
+      expect(new Set(results.flat()).size).toBe(10);
+    } finally {
+      Object.assign(config.geocoding, saved);
+    }
+  });
+
+  it('expires a miss on its original timestamp, even after a hit-count update', async () => {
+    const repo = makeCacheRepo({
+      status: 'ZERO_RESULTS',
+      createdAt: new Date(),
+      components: { _cachedAt: Date.now() - 8 * 86400000 },
+    });
+    const provider = makeProvider(ROOFTOP_OK);
+    expect((await makeService(repo, provider).geocode('Main Street')).status).toBe('OK');
+    expect(provider.geocode).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps a partial rooftop on fresh and cached reads and keeps cache metadata internal', async () => {
+    const partial = { ...ROOFTOP_OK, partialMatch: true };
+    const provider = makeProvider(partial);
+    const cold = await makeService(makeCacheRepo(), provider).geocode('Main Street');
+    const warm = await makeService(
+      makeCacheRepo({ ...partial, bounds: null, components: { _geocodeScope: 'portal:v1', _cachedAt: 1 } }),
+      provider,
+    ).geocode('Main Street');
+    expect([cold.confidence, warm.confidence]).toEqual([0.4, 0.4]);
+    expect(warm.cached).toBe(true);
+    expect(JSON.stringify(warm)).not.toContain('_geocodeScope');
+  });
+
+  it.each(['forward', 'reverse'])('checks policy after the %s throttle wait', async (direction) => {
+    const repo = makeCacheRepo();
+    const provider = makeProvider(ROOFTOP_OK);
+    const acquire = jest.spyOn(RateLimiter.prototype, 'acquire').mockImplementationOnce(async () => {
+      OutboundPolicyStore.applyLocal({
+        key: 'place_lookups',
+        enabled: false,
+        updatedAt: null,
+        updatedBy: null,
+      });
+    });
+    try {
+      const service = makeService(repo, provider);
+      const result = await (direction === 'forward'
+        ? service.geocode('Main Street')
+        : service.reverseGeocode(10, 20));
+      expect(result).toMatchObject({ status: 'OUTBOUND_DISABLED', retryable: true });
+      expect(provider.geocode).not.toHaveBeenCalled();
+      expect(provider.reverseGeocode).not.toHaveBeenCalled();
+      expect(repo.query).not.toHaveBeenCalled();
+    } finally {
+      acquire.mockRestore();
+      OutboundPolicyStore.applyLocal({
+        key: 'place_lookups',
+        enabled: true,
+        updatedAt: null,
+        updatedBy: null,
+      });
     }
   });
 });

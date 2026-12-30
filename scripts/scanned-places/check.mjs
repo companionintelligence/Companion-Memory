@@ -5,7 +5,7 @@ import { serveSpaceMcp } from './SpaceMcp.ts';
 import { scratch, restoreCheck } from './scratch.mjs';
 import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 const M = process.env.MEMORY_CHECKOUT;
 const { answer, SpaceStore } = await import('./SpaceStore.ts');
@@ -64,12 +64,8 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   const base = { label: 'Visitor', days: 3, scope: 'facts', purpose: 'person', recipientId: user };
   await no(() => store.share(stranger, space, base));
   const peerId = randomUUID();
-  const subject = 'did:key:z6Mk' + randomUUID();
-  await db.query("INSERT INTO ci.peer_links VALUES ($1,$2,'did:key',$3,'active',null)", [
-    peerId,
-    owner,
-    subject,
-  ]);
+  const subject = 'ck1:' + randomBytes(32).toString('base64url');
+  await db.query("INSERT INTO ci.peer_links VALUES ($1,$2,'ck1',$3,'active',null)", [peerId, owner, subject]);
   const remote = { action: 'ask', id: space, question: { mode: 'list' } };
   const peerAccess = { purpose: 'peer', scope: 'facts', label: 'Other Memory', days: 1, peerId };
   await no(() => store.peerQuery(subject, remote));
@@ -313,7 +309,10 @@ async function exerciseScan(store, owner, user) {
     const envs = process.env.SCAN_RECOGNITION_SCENES
       ? JSON.parse(await readFile(process.env.SCAN_RECOGNITION_SCENES, 'utf8'))
       : catalog;
-    assert.deepEqual(envs.map((e) => e.name), catalog.map((e) => e.name));
+    assert.deepEqual(
+      envs.map((e) => e.name),
+      catalog.map((e) => e.name),
+    );
     await withServer(
       async (check) => {
         for (const env of envs) {

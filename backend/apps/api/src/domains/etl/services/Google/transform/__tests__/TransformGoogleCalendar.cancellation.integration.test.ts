@@ -191,7 +191,6 @@ describeWithDb(
       );
       transform = new GoogleCalendarTransformService(
         events,
-        {} as never, // ConnectionService — the transform never calls it
         promote as never,
         geocode as never,
         logger as unknown as LoggerService,

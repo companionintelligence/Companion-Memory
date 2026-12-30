@@ -11,11 +11,13 @@ import argparse
 import json
 import logging
 import sys
-import uuid
 from pathlib import Path
 
+from ci.hbpe.model.export_training_dataset import (
+    TrainingExportError,
+    load_training_export,
+)
 from ci.hbpe.model.parallel_trainer import (
-    DEFAULT_LR,
     TokenStreamFileDataset,
     TrainingProgress,
     train_hmt_joint_parallel,
@@ -49,37 +51,30 @@ def sse_event_emitter(progress: TrainingProgress) -> None:
 
 
 def run_headless_job(manifest_path: Path, dataset_path: Path, output_dir: Path) -> dict:
-    log.info("Loading manifest from %s", manifest_path)
-    with manifest_path.open("r", encoding="utf-8") as f:
-        manifest = json.load(f)
-
-    raw_uid = manifest.get("userId")
     try:
-        user_id = (
-            str(uuid.UUID(raw_uid))
-            if raw_uid
-            else "00000000-0000-0000-0000-000000000000"
-        )
-    except (ValueError, TypeError):
-        user_id = "00000000-0000-0000-0000-000000000000"
+        export, manifest, full_ds = load_training_export(manifest_path, dataset_path)
+    except TrainingExportError:
+        # Invalid tokens and identifiers are private. Keep them out of job logs.
+        raise TrainingExportError(
+            "Invalid HBPE export. Re-export the source dataset."
+        ) from None
 
-    hyperparams = manifest.get("hyperparameters", {})
-    batch_size = hyperparams.get("batchSize", 16)
-    epochs = hyperparams.get("epochs", 50)
-    learning_rate = hyperparams.get("learningRate", DEFAULT_LR)
-    device = manifest.get("resourcePolicy", {}).get("devicePreference", "auto")
+    if output_dir.is_symlink() or (output_dir.exists() and any(output_dir.iterdir())):
+        raise TrainingExportError(
+            "Headless training requires an empty artifact directory"
+        )
+    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    user_id = export.user_id
+    hyperparams = manifest["hyperparameters"]
+    batch_size = hyperparams["batchSize"]
+    epochs = hyperparams["epochs"]
+    learning_rate = hyperparams["learningRate"]
+    device = manifest["resourcePolicy"]["devicePreference"]
     if device == "auto":
         device = None
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    log.info("Loading decoupled dataset from %s", dataset_path)
-    full_ds = TokenStreamFileDataset(dataset_path)
     n_total = len(full_ds)
-    if n_total < 4:
-        raise ValueError(f"Dataset too small ({n_total} days). Need at least 4.")
-
-    val_fraction = manifest.get("dataset", {}).get("valFraction", 0.15)
+    val_fraction = manifest["dataset"]["valFraction"]
     val_count = max(1, int(n_total * val_fraction))
     train_count = n_total - val_count
 
@@ -119,7 +114,7 @@ def run_headless_job(manifest_path: Path, dataset_path: Path, output_dir: Path) 
 
     summary = {
         "status": "COMPLETED",
-        "jobId": manifest.get("jobId", "unknown"),
+        "jobId": export.job_id,
         "artifacts": {
             "maeCheckpoint": str(mae_ckpt),
             "hmtCheckpoint": str(hmt_ckpt),

@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { ApiError, ImportApiClient, UnreachableError } from '../client';
 
 interface Call {
@@ -47,6 +51,43 @@ describe('ImportApiClient', () => {
     await client.ingestStatus();
 
     expect(calls[0].url).toBe('http://box:3030/v1/ingest/status?scope=appliance');
+  });
+
+  it('uploads a file on its own, or into a folder that is imported as one', async () => {
+    const { fetchImpl, calls } = stubFetch(() => json([]));
+    const client = new ImportApiClient({ baseUrl: 'http://box:3030', apiKey: null, fetchImpl });
+    const dir = await mkdtemp(path.join(tmpdir(), 'ci-cli-'));
+    const file = path.join(dir, 'export-001.zip');
+
+    await writeFile(file, 'bytes');
+
+    try {
+      await client.upload(file);
+      await client.upload(file, { folder: 'export' });
+      await client.upload(file, { folder: 'export', dropId: 'drop-1' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+
+    const fields = calls.map(({ body }) =>
+      [...(body as FormData)].map(([name, value]) => [name, typeof value === 'string' ? value : value.name]),
+    );
+
+    expect(calls.map(({ url, method }) => `${method} ${url}`)).toEqual(
+      Array(3).fill('POST http://box:3030/import/uploads'),
+    );
+    expect(fields).toEqual([
+      [['files', 'export-001.zip']],
+      [
+        ['paths', 'export/export-001.zip'],
+        ['files', 'export-001.zip'],
+      ],
+      [
+        ['paths', 'export/export-001.zip'],
+        ['dropId', 'drop-1'],
+        ['files', 'export-001.zip'],
+      ],
+    ]);
   });
 
   it('omits an absent api key entirely rather than sending an empty one', async () => {

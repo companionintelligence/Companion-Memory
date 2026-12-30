@@ -408,7 +408,10 @@ def test_starter_prior_is_b2_still_learning_only_without_history(
                 token = SLEEP if b < 28 else WORK
                 rows.append({"date": day, "bucket_idx": b, "token_id": token})
     engine = _engine_over(monkeypatch, rows)
-    engine.predict(horizon_start=horizon, as_of=as_of)
+    issued = engine.predict(horizon_start=horizon, as_of=as_of)
+    assert {b["decision_policy"] for b in issued} == {
+        "prior-corrected-v1" if served == MODEL_LOGIT else "argmax-v1"
+    }
     # The occupancy baseline below the head's row floor, the head above it.
     assert engine.last_model_version == served
     assert engine.last_still_learning is (served == MODEL_B1)

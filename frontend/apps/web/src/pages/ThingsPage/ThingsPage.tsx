@@ -30,6 +30,7 @@ import { humanizeEnum } from '@/lib/utils';
 import { LocalTypeList } from '@/pages/MemoryPage/LocalListView/LocalTypeList';
 
 import { ObservationReview } from './ObservationReview';
+import { RoomVisits } from './RoomVisits';
 
 /** Matches MemoryPage's PAGE_SIZE, and the gallery grid it renders into. */
 export const PAGE_SIZE = 30;
@@ -62,6 +63,7 @@ export const GET_THINGS = gql(`
       after: $after
     ) {
       totalCount
+      matchingCount
       pageInfo {
         hasNextPage
         endCursor
@@ -581,7 +583,17 @@ function RemoteThingsPage() {
   // focus on the first keystroke of every new query.
   const view = data ?? previousData;
   const things: ThingNode[] = useMemo(() => (view?.items.edges ?? []).map((edge) => edge.node), [view]);
-  const totalCount = view?.items.totalCount ?? 0;
+  // ItemResolver only counts the current page for Newest and a bounded
+  // candidate window for refined queries. Neither is a library total.
+  const refined =
+    variables.sort !== 'NEWEST' || variables.query != null || condition != null || hasIdentifier != null;
+  const more = view?.items.pageInfo.hasNextPage ?? false;
+  // A truncated window keeps hasNextPage true even after its last match.
+  // Another fetch would rescan the same window and return no new rows.
+  const matchingCount = view?.items.matchingCount;
+  const windowExhausted =
+    matchingCount == null && refined && more && things.length >= (view?.items.totalCount ?? 0);
+  const loaded = things.length.toLocaleString();
 
   const duplicates = duplicatesData?.itemDuplicates;
   const duplicateGroups = duplicates?.groups ?? [];
@@ -598,12 +610,12 @@ function RemoteThingsPage() {
           }
 
           const prevEdges = prev.items?.edges ?? [];
-          const seen = new Set(prevEdges.map((edge) => edge.cursor));
+          const seen = new Set(prevEdges.map((edge) => edge.node.id));
 
           return {
             items: {
               ...fetchMoreResult.items,
-              edges: [...prevEdges, ...fetchMoreResult.items.edges.filter((edge) => !seen.has(edge.cursor))],
+              edges: [...prevEdges, ...fetchMoreResult.items.edges.filter((edge) => !seen.has(edge.node.id))],
             },
           };
         },
@@ -612,10 +624,21 @@ function RemoteThingsPage() {
   );
 
   const pagination = useInfiniteConnection({
-    connection: view?.items,
+    connection: view && {
+      totalCount: things.length,
+      pageInfo: { ...view.items.pageInfo, hasNextPage: more && !windowExhausted },
+    },
     loadedCount: things.length,
     fetchNextPage,
   });
+
+  const progress =
+    matchingCount != null && matchingCount >= things.length
+      ? `${loaded} of ${matchingCount.toLocaleString()}`
+      : loaded;
+  const statusLabel = windowExhausted
+    ? `${loaded} loaded · Only recent things were checked. To browse older things, sort by Newest and clear search, condition and code filters.`
+    : `${progress} loaded${pagination.loadingMore ? ' · loading…' : more ? '' : ' · end'}`;
 
   const markFilterChanged = useCallback(() => {
     pagination.reset();
@@ -797,7 +820,7 @@ function RemoteThingsPage() {
         <PageContent ref={pagination.scrollRef} className="gap-2 p-0 device:gap-4">
           <MemoryHubShell actions={pageActions}>
             <Tabs
-              defaultValue="things"
+              defaultValue={searchParams.get('tab') === 'room-visits' ? 'room-visits' : 'things'}
               className="flex flex-col gap-2 px-2 pb-3 device:gap-4 device:px-4 device:pb-4"
             >
               <Tabs.List className="w-full self-start device:w-auto">
@@ -807,11 +830,20 @@ function RemoteThingsPage() {
                 <Tabs.Trigger value="review" className="flex-1 device:flex-none">
                   Review sightings
                 </Tabs.Trigger>
+                <Tabs.Trigger value="room-visits" className="flex-1 device:flex-none">
+                  Room visits
+                </Tabs.Trigger>
               </Tabs.List>
+
+              <Tabs.Content value="room-visits">
+                <RoomVisits />
+              </Tabs.Content>
 
               <Tabs.Content value="things" className="flex flex-col gap-2 device:gap-4">
                 <div className="flex items-center justify-between gap-2 device:justify-start">
-                  <div className="text-sm text-muted-foreground">{totalCount} things</div>
+                  <div className="text-sm text-muted-foreground">
+                    {loaded} {things.length === 1 ? 'thing' : 'things'} shown
+                  </div>
                   {isMobile ? (
                     <Button
                       type="button"
@@ -952,7 +984,13 @@ function RemoteThingsPage() {
 
                 {things.length === 0 ? (
                   <div className="relative min-h-[12rem]">
-                    <EmptyState message="No things found" />
+                    <EmptyState
+                      message={
+                        windowExhausted
+                          ? 'No matches among the recent things checked. Narrow by category or brand to search older things.'
+                          : 'No things found'
+                      }
+                    />
                   </div>
                 ) : (
                   <>
@@ -976,7 +1014,7 @@ function RemoteThingsPage() {
                       ))}
                     </EntityGrid>
 
-                    <InfiniteListFooter pagination={pagination} noun="things" />
+                    <InfiniteListFooter pagination={{ ...pagination, statusLabel }} noun="things" />
                   </>
                 )}
               </Tabs.Content>

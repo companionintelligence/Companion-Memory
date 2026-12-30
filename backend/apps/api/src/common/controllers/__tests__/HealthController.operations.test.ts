@@ -13,7 +13,13 @@ import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { FileService } from '@ci/domains/files';
 import { OllamaService } from '@ci/domains/llm';
 
+import { CLOUD_DOWNLOAD_DISK_RESERVE_BYTES, cloudDownloadFreeBytes } from '../../cloudDownloadReserve';
 import { HealthController } from '../HealthController';
+
+jest.mock('../../cloudDownloadReserve', () => ({
+  ...jest.requireActual('../../cloudDownloadReserve'),
+  cloudDownloadFreeBytes: jest.fn(async () => 40 * 1024 ** 3),
+}));
 
 describe('authenticated operation readiness', () => {
   const originalFetch = globalThis.fetch;
@@ -68,6 +74,8 @@ describe('authenticated operation readiness', () => {
     expect(status.processing).toMatchObject({ waiting: 2, active: 1, failed: 3, delayed: 1, ok: false });
     expect(status.dependencies).toContainEqual(expect.objectContaining({ name: 'connections', ok: false }));
     expect(status.backup).toBeNull();
+    expect(status.downloadStorage).toBeNull();
+    expect(cloudDownloadFreeBytes).not.toHaveBeenCalled();
   });
 
   it('shows administrators a bounded backup summary without paths or errors', async () => {
@@ -85,6 +93,10 @@ describe('authenticated operation readiness', () => {
       }),
     );
     const status = await controller.operations({ userId: 'owner' });
+    expect(status.downloadStorage).toEqual({
+      freeBytes: 40 * 1024 ** 3,
+      reserveBytes: CLOUD_DOWNLOAD_DISK_RESERVE_BYTES,
+    });
     expect(status.backup).toEqual({
       state: 'complete',
       lastSuccessAt: date,
@@ -156,6 +168,10 @@ describe('authenticated operation readiness', () => {
 
     expect(statement).toContain("(state = 'created' AND start_after < now() - interval '15 minutes')");
     expect(statement).toContain("(state = 'active' AND started_on < now() - interval '2 hours')");
+    expect(statement).toContain("min(start_after) FILTER (WHERE state = 'created' AND start_after <= now())");
+    expect(statement).toContain("state = 'completed' AND completed_on >= now() - interval '1 hour'");
+    expect(statement).toContain('job.name <> $2');
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM pgboss.job'), ['owner', 'dead-letter']);
     expect(statement).not.toContain('created_on');
   });
 

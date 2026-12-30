@@ -43,7 +43,7 @@ const FNV_OFFSET_BASIS = 2166136261;
  *   amber-400  #ffb900  black 12.19 (white 1.72)
  *   lime-600   #5ea500  black 6.86  (white 3.06)
  *   green-700  #008236  white 4.95  (black 4.25)
- *   teal-600   #009689  black 5.72  (white 3.67)
+ *   teal-600   #0f717a  white 5.73  (black 3.66)  our design tokens' teal, not Tailwind's
  *   sky-400    #00bcff  black 9.64  (white 2.18)
  *   indigo-600 #4f39f6  white 6.46  (black 3.25)
  *   violet-500 #8e51ff  black 4.77  (white 4.40)
@@ -57,7 +57,7 @@ const PALETTE = [
   { bg: 'bg-amber-400', fg: 'text-black' },
   { bg: 'bg-lime-600', fg: 'text-black' },
   { bg: 'bg-green-700', fg: 'text-white' },
-  { bg: 'bg-teal-600', fg: 'text-black' },
+  { bg: 'bg-teal-600', fg: 'text-white' },
   { bg: 'bg-sky-400', fg: 'text-black' },
   { bg: 'bg-indigo-600', fg: 'text-white' },
   { bg: 'bg-violet-500', fg: 'text-black' },

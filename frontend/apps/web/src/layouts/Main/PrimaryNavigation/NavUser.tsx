@@ -1,6 +1,6 @@
 import { type ReactElement, type ReactNode, useEffect, useState } from 'react';
 
-import { AlertDialog, Collapsible, Popover, Tooltip, cn } from '@ci/shadcn';
+import { AlertDialog, Collapsible, LoadingButton, Popover, Tooltip, cn } from '@ci/shadcn';
 import { ChevronRight, LogOut, Monitor, Moon, Palette, Sun } from '@ci/shadcn/icons';
 
 import { ColorPicker, useTheme } from '@/components/ThemePicker';
@@ -32,6 +32,21 @@ const THEME_MODES = [
 export function NavUserMenu() {
   const [, { logout }] = useAuth();
   const [confirming, setConfirming] = useState(false);
+  // On the phone, logging out first tries for a few seconds to upload what is queued. The question
+  // stays up meanwhile and says so: closing on the tap left nothing on screen, as if it had missed.
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const logOut = async () => {
+    setLoggingOut(true);
+
+    try {
+      await logout();
+    } finally {
+      // Also reached still signed in, when it stops to ask about captures that have not uploaded.
+      setLoggingOut(false);
+      setConfirming(false);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-0.5">
@@ -48,7 +63,7 @@ export function NavUserMenu() {
         onClick={() => setConfirming(true)}
       />
 
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+      <AlertDialog open={confirming} onOpenChange={(open) => !loggingOut && setConfirming(open)}>
         <AlertDialog.Content>
           <AlertDialog.Header>
             <AlertDialog.Title>Log out?</AlertDialog.Title>
@@ -57,10 +72,10 @@ export function NavUserMenu() {
             </AlertDialog.Description>
           </AlertDialog.Header>
           <AlertDialog.Footer>
-            <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-            <AlertDialog.Action variant="destructive" onClick={() => void logout()}>
-              Log out
-            </AlertDialog.Action>
+            <AlertDialog.Cancel disabled={loggingOut}>Cancel</AlertDialog.Cancel>
+            <LoadingButton variant="destructive" loading={loggingOut} onClick={() => void logOut()}>
+              {loggingOut ? 'Logging out…' : 'Log out'}
+            </LoadingButton>
           </AlertDialog.Footer>
         </AlertDialog.Content>
       </AlertDialog>

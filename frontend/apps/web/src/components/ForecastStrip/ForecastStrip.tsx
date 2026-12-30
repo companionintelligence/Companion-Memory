@@ -10,6 +10,21 @@ import { HOUR_MINUTE, type DateTimeFormatter } from '@/lib/dateTimeFormat';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
+/** Match the family names in CalibrationService, including older checkpoint filenames. */
+export function forecastFamily(version?: string | null): string | null {
+  const name = version?.trim().toLowerCase() ?? '';
+
+  return name.match(/^(hmt|logit|b[012])($|[-_@.])/)?.[1] ?? (/[.](onnx|pt)(@|$)/.test(name) ? 'hmt' : null);
+}
+
+export function forecastModelName(family: string): string {
+  if (family === 'hmt') {
+    return 'HMT';
+  }
+
+  return family === 'logit' ? 'Logit' : `${family.toUpperCase()} baseline`;
+}
+
 const DEFAULT_N_BUCKETS = 96;
 const MINUTES_PER_DAY = 24 * 60;
 
@@ -341,7 +356,7 @@ const STATUS_LABELS: Record<string, string> = {
   'NIGHTLY:train': 'Training your prediction model...',
   'NIGHTLY:export': 'Optimizing model for your device...',
   'NIGHTLY:lora': 'Fine-tuning your model...',
-  'NIGHTLY:backfill_actuals': 'Recording what actually happened...',
+  'NIGHTLY:backfill_actuals': 'Inferring labels for past activity...',
   'NIGHTLY:recurrence': 'Updating weekly patterns...',
   'NIGHTLY:drift': 'Checking for behavior changes...',
   'NIGHTLY:cache': 'Refreshing predictions...',
@@ -400,8 +415,7 @@ export function ForecastStrip({
   const isReady = systemStatus === 'READY';
   const pipelineRunning = systemStatus.includes(':');
   const showClasses = forecastBuilt({ systemStatus, modelVersion, stillLearning });
-  const baselineName =
-    modelVersion && modelVersion !== 'hmt' && !modelVersion.startsWith('hmt') ? modelVersion : null;
+  const family = forecastFamily(modelVersion);
   let statusLabel = isReady
     ? `Generated ${fmt.time(generatedAt, HOUR_MINUTE)}`
     : stalled
@@ -422,12 +436,10 @@ export function ForecastStrip({
     statusLabel = bits.join(' · ');
   }
 
-  if (isReady && stillLearning) {
-    statusLabel = baselineName
-      ? `Still learning — ${baselineName} baseline · ${statusLabel}`
-      : `Still learning · ${statusLabel}`;
-  } else if (isReady && baselineName) {
-    statusLabel = `${baselineName} baseline · ${statusLabel}`;
+  if (isReady) {
+    statusLabel = [stillLearning && 'Still learning', family && forecastModelName(family), statusLabel]
+      .filter(Boolean)
+      .join(' · ');
   }
 
   return (

@@ -5,6 +5,7 @@ import L, { type LatLngExpression } from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
 import { Controls } from './Controls';
+import { tileOptions, useMapImagery } from './mapImagery';
 import { registerMap } from './mapIsolation';
 import { Marker } from './Marker';
 import { Panel } from './Panel';
@@ -23,8 +24,7 @@ interface Props {
   autoCenterMarkers?: boolean;
 }
 
-export const MAP_IMAGERY_ATTRIBUTION =
-  'Imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community';
+export { MAP_IMAGERY_ATTRIBUTION } from './mapImagery';
 
 /** Lets the controls floating over this map find it through the DOM (see mapIsolation.ts). */
 function RegisterMap() {
@@ -92,6 +92,9 @@ export function Map({
   attributionControl = true,
   autoCenterMarkers = true,
 }: Props) {
+  const source = useMapImagery();
+  const imagery = tileOptions(source);
+
   return (
     <div
       data-testid="map-root"
@@ -101,7 +104,17 @@ export function Map({
       <MapContainer
         center={center}
         zoom={zoom}
-        style={{ height: '100%', width: '100%' }} // map must have size
+        // Fit bounds and zoom controls also need a ceiling without a tile layer.
+        maxZoom={18}
+        style={{
+          height: '100%',
+          width: '100%',
+          backgroundColor: 'var(--muted)',
+          backgroundImage: imagery
+            ? undefined
+            : 'radial-gradient(color-mix(in srgb, var(--foreground) 16%, transparent) 1px, transparent 1px)',
+          backgroundSize: '24px 24px',
+        }}
         scrollWheelZoom={zoomEnabled}
         dragging={draggingEnabled}
         zoomControl={false}
@@ -116,16 +129,9 @@ export function Map({
         <RegisterMap />
         <FillViewport />
         <MapProvider args={[{ autoCenterMarkers }]}>
-          {/* The basemap belongs to a third party, and rendering it contacts them on every
-              tile — the one egress a fresh appliance performs with no key and no connector.
-              Esri's World Imagery terms require the credit, and the attribution control is
-              the only place the UI would name them, so it stays on. The product video's
-              memory-map shot masked this selector for a while; it was masking an element
-              that had been switched off here. See docs/architecture/third-party-egress.md. */}
-          <TileLayer
-            url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-            attribution={MAP_IMAGERY_ATTRIBUTION}
-          />
+          {/* Mount only after opt-in, including previews of unsaved pins. The key
+              removes an old Leaflet layer (and credit) when switching sources. */}
+          {imagery && <TileLayer key={source} {...imagery} referrerPolicy="no-referrer" />}
 
           {children}
         </MapProvider>

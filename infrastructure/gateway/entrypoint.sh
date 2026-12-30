@@ -129,4 +129,15 @@ if [ -n "$ALLOWED" ]; then
   echo "[gateway] answering only to IP addresses, localhost, single-label names and: $ALLOWED"
 fi
 
+# The Marketplace field also configures API CORS. Signed photos bypass
+# the API. Only the exact Atlas site can opt in, and the rule is constant:
+# neither the setting nor the request Origin is copied into a directive.
+photo_map="${ATLAS_PHOTO_MAP:-/etc/nginx/atlas-photo.map}"
+{
+  if [ "${APP_ATLAS_ORIGIN:-}" = 'https://atlas.ci.computer' ]; then
+    printf '%s\n' '"~^GET:(200|206):image/(apng|avif|gif|jpeg|jpg|png|webp):https://atlas\.ci\.computer$" "https://atlas.ci.computer";'
+  fi
+} > "$photo_map.tmp"
+mv -f "$photo_map.tmp" "$photo_map"
+
 exec "$@"

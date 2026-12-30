@@ -17,8 +17,10 @@ export function UploadModal({ open, onClose, onSubmit }: Props) {
   const { t } = useTranslation();
   const [files, setFiles] = useState<File[]>([]);
   const [loading, setLoading] = useState(false);
+  const [dropFailed, setDropFailed] = useState(false);
 
   const onDrop = useCallback((acceptedFiles: File[]) => {
+    setDropFailed(false);
     setFiles((prev) => {
       const existingNames = new Set(prev.map((f) => f.name));
       const newFiles = acceptedFiles.filter((file) => !existingNames.has(file.name));
@@ -33,6 +35,8 @@ export function UploadModal({ open, onClose, onSubmit }: Props) {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
+    // One item that cannot be read fails the whole drop, so none of it was added.
+    onError: () => setDropFailed(true),
     multiple: true,
   });
 
@@ -100,6 +104,13 @@ export function UploadModal({ open, onClose, onSubmit }: Props) {
 
             <div>{dropText}</div>
           </div>
+
+          {dropFailed && (
+            <p role="alert" className="text-sm text-destructive">
+              Something in that drop could not be read, so nothing was added. Check that you can open each
+              item, then try again.
+            </p>
+          )}
 
           {files.length > 0 && (
             <div className="inline-flex gap-2 flex-wrap">

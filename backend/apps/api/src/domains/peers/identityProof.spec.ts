@@ -1,13 +1,8 @@
-import { generateKeyPairSync } from 'node:crypto';
-
-import { didKeyIdFor } from './didKeyId';
 import { newIdentityChallenge, signIdentityProof, verifyIdentityProof } from './identityProof';
+import { generateKeySet, keySetId, signerFromSeeds } from './keySet';
 
 function person() {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const didKey = didKeyIdFor(publicKey.export({ format: 'jwk' }) as Record<string, unknown>) as string;
-
-  return { key: privateKey, didKey };
+  return signerFromSeeds(generateKeySet().seeds)!;
 }
 
 const ENDPOINT = 'https://alice.example.com/api/agent/v1';
@@ -20,50 +15,81 @@ describe('identity proofs', () => {
 
     return {
       challenge,
-      doc: signIdentityProof(alice.key, {
-        didKey: alice.didKey,
-        endpoint: overrides.endpoint ?? ENDPOINT,
-        challenge,
-      }),
+      doc: signIdentityProof(alice, { endpoint: overrides.endpoint ?? ENDPOINT, challenge }),
     };
   }
 
-  it('verifies a proof signed by the key, over the endpoint, for the challenge', () => {
+  it('verifies a proof signed by both keys, over the endpoint, for the challenge, and returns the keys', () => {
     const { challenge, doc } = proof();
 
-    expect(verifyIdentityProof(doc, { didKey: alice.didKey, endpoint: ENDPOINT, challenge })).toBe(true);
+    expect(verifyIdentityProof(doc, { keyId: alice.keyid, endpoint: ENDPOINT, challenge })).toEqual(
+      alice.publicKeys,
+    );
   });
 
   it('reads a trailing slash on either side as the same endpoint', () => {
     const { challenge, doc } = proof({ endpoint: `${ENDPOINT}/` });
 
-    expect(verifyIdentityProof(doc, { didKey: alice.didKey, endpoint: ENDPOINT, challenge })).toBe(true);
+    expect(verifyIdentityProof(doc, { keyId: alice.keyid, endpoint: ENDPOINT, challenge })).not.toBeNull();
   });
 
   it('refuses a proof for another challenge: a replayed answer', () => {
     const { doc } = proof();
 
     expect(
-      verifyIdentityProof(doc, {
-        didKey: alice.didKey,
-        endpoint: ENDPOINT,
-        challenge: newIdentityChallenge(),
-      }),
-    ).toBe(false);
+      verifyIdentityProof(doc, { keyId: alice.keyid, endpoint: ENDPOINT, challenge: newIdentityChallenge() }),
+    ).toBeNull();
   });
 
-  it('refuses a proof naming another endpoint: someone else’s address paired with this key', () => {
+  it('refuses a proof naming another endpoint: someone else’s address paired with this key set', () => {
     const { challenge, doc } = proof({ endpoint: 'https://mallory.example.com/api/agent/v1' });
 
-    expect(verifyIdentityProof(doc, { didKey: alice.didKey, endpoint: ENDPOINT, challenge })).toBe(false);
+    expect(verifyIdentityProof(doc, { keyId: alice.keyid, endpoint: ENDPOINT, challenge })).toBeNull();
   });
 
-  it('refuses a proof signed by a different key than the did:key the caller asked about', () => {
+  it('refuses a proof whose keys do not hash to the id the caller asked about', () => {
+    // Mallory answers at Alice's address with her own, validly signed, proof,
+    // relabelled with Alice's id.
     const mallory = person();
     const challenge = newIdentityChallenge();
-    const forged = signIdentityProof(mallory.key, { didKey: alice.didKey, endpoint: ENDPOINT, challenge });
+    const forged = { ...signIdentityProof(mallory, { endpoint: ENDPOINT, challenge }), keyId: alice.keyid };
 
-    expect(verifyIdentityProof(forged, { didKey: alice.didKey, endpoint: ENDPOINT, challenge })).toBe(false);
+    expect(verifyIdentityProof(forged, { keyId: alice.keyid, endpoint: ENDPOINT, challenge })).toBeNull();
+  });
+
+  it('refuses a proof that carries Alice’s keys but is signed by someone else', () => {
+    const mallory = person();
+    const challenge = newIdentityChallenge();
+    const signed = signIdentityProof(mallory, { endpoint: ENDPOINT, challenge });
+    const forged = { ...signed, keyId: alice.keyid, keys: alice.publicKeys };
+
+    expect(keySetId(forged.keys)).toBe(alice.keyid);
+    expect(verifyIdentityProof(forged, { keyId: alice.keyid, endpoint: ENDPOINT, challenge })).toBeNull();
+  });
+
+  it('refuses a proof with either signature missing or swapped for another', () => {
+    const { challenge, doc } = proof();
+    const other = proof();
+    const expected = { keyId: alice.keyid, endpoint: ENDPOINT, challenge };
+
+    expect(
+      verifyIdentityProof({ ...doc, signatures: { ed25519: doc.signatures.ed25519 } }, expected),
+    ).toBeNull();
+    expect(
+      verifyIdentityProof({ ...doc, signatures: { mlDsa65: doc.signatures.mlDsa65 } }, expected),
+    ).toBeNull();
+    expect(
+      verifyIdentityProof(
+        { ...doc, signatures: { ...doc.signatures, ed25519: other.doc.signatures.ed25519 } },
+        expected,
+      ),
+    ).toBeNull();
+    expect(
+      verifyIdentityProof(
+        { ...doc, signatures: { ...doc.signatures, mlDsa65: other.doc.signatures.mlDsa65 } },
+        expected,
+      ),
+    ).toBeNull();
   });
 
   it('refuses a document whose endpoint was edited after signing', () => {
@@ -72,20 +98,29 @@ describe('identity proofs', () => {
 
     expect(
       verifyIdentityProof(edited, {
-        didKey: alice.didKey,
+        keyId: alice.keyid,
         endpoint: 'https://alice.example.com/other/agent/v1',
         challenge,
       }),
-    ).toBe(false);
+    ).toBeNull();
+  });
+
+  it('refuses a version 1 proof, signed by an Ed25519 key alone', () => {
+    const { challenge, doc } = proof();
+    const v1 = {
+      v: 1,
+      didKey: 'did:key:z6Mk',
+      endpoint: ENDPOINT,
+      challenge,
+      signature: doc.signatures.ed25519,
+    };
+
+    expect(verifyIdentityProof(v1, { keyId: alice.keyid, endpoint: ENDPOINT, challenge })).toBeNull();
   });
 
   it.each([null, 'x', {}, { v: 2 }])('refuses %j', (raw) => {
     expect(
-      verifyIdentityProof(raw, {
-        didKey: alice.didKey,
-        endpoint: ENDPOINT,
-        challenge: newIdentityChallenge(),
-      }),
-    ).toBe(false);
+      verifyIdentityProof(raw, { keyId: alice.keyid, endpoint: ENDPOINT, challenge: newIdentityChallenge() }),
+    ).toBeNull();
   });
 });

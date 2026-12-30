@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+from copy import copy
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +46,11 @@ from ci.hbpe.model.checkpoints import (
     HMT_CKPT,
     HMT_FP32_ONNX,
     HMT_INT8_ONNX,
+    L1_VOCAB,
     MODEL_ARTIFACTS,
+    adapter_identity,
+    bundle_vocab,
+    checkpoint_snapshot,
     int8_is_servable,
     user_ckpt_dir,
 )
@@ -64,6 +69,7 @@ from ci.hbpe.pipeline.baselines import (
     count_history_days,
     occupancy_counts,
 )
+from ci.hbpe.pipeline.forecast_receipts import ARGMAX_POLICY, PRIOR_POLICY
 from ci.hbpe.pipeline.hmm import (
     apply_class_priors,
     forward_backward,
@@ -197,14 +203,14 @@ class InferenceEngine:
         self.user_id = user_id
         self.device = device
         self._l0_vocab = build_l0_vocab()
-        self._l1_vocab = build_l1_vocab(user_id)
-        self._l1_display_names: dict[str, str] = self._load_l1_display_names()
         self._onnx_seq_len: int | None = None
         self._l1_dim: int | None = None  # model's L1 output width
         self._session_path: Path | None = None
         self._session_mtime: float | None = None
-        self._session = self._load_session()
-        self._temp = self._load_temperature()
+        with checkpoint_snapshot(user_id):
+            self._refresh_vocab()
+            self._session = self._load_session()
+            self._temp = self._load_temperature()
         # Memoised per-day model outputs
         self._output_cache: dict[datetime.date, dict | None] = {}
         self._occupancy: list[dict] | None = None
@@ -213,7 +219,6 @@ class InferenceEngine:
         # api.py holds one engine per user across requests, so without this
         # every poll of /histogram pays for the same fit again.
         self._logit_cache: dict[datetime.date, tuple] = {}
-        self._l1_l0: dict[str, str] = self._load_l1_l0()
         self.last_model_version = MODEL_HMT
         self.last_still_learning = False
 
@@ -265,15 +270,13 @@ class InferenceEngine:
         """Rebuild the L1 vocab + display names to match a freshly (re)loaded
         model.
 
-        The model's L1 output width is fixed at export/train time. A cached
-        engine builds its vocab once in __init__; if it was created when fewer
-        clusters existed, that vocab stays stale even after the nightly pipeline
-        rewrites the model with a larger vocab — so predict() would aggregate a
-        stale-width array against the new model output and raise a numpy
-        broadcast error (HTTP 400). Refreshing on every session (re)load keeps
-        the vocab and cluster-name decoding in lockstep with the model.
+        A bundle carries the training-time index order. Rebuilding that order
+        from today's active clusters could silently swap labels even if the
+        output width stayed the same. Flat checkpoints retain their DB lookup.
         """
-        self._l1_vocab = build_l1_vocab(self.user_id)
+        self._l1_vocab = bundle_vocab(user_ckpt_dir(self.user_id)) or build_l1_vocab(
+            self.user_id
+        )
         self._l1_display_names = self._load_l1_display_names()
         self._l1_l0 = self._load_l1_l0()
 
@@ -328,6 +331,13 @@ class InferenceEngine:
                         ),
                         None,
                     )
+                    if (ckpt_dir / L1_VOCAB).exists() and self._l1_dim not in (
+                        None,
+                        len(self._l1_vocab),
+                    ):
+                        raise ValueError(
+                            "ONNX output width differs from bundle vocabulary"
+                        )
                     self._session_path = path
                     self._session_mtime = path.stat().st_mtime
                     log.info(
@@ -342,23 +352,38 @@ class InferenceEngine:
                     )
 
         # PyTorch fallback
+        self._onnx_seq_len = None
         try:
             from ci.hbpe.model.evaluator import _load_calibrated
             from ci.hbpe.model.lora import load_adapter, merge_adapter
+            from ci.hbpe.model.train_io import AdapterMismatch
 
             model, _ = _load_calibrated(
                 self.user_id, self._l0_vocab, self._l1_vocab, self.device
             )
             adapter_path = ckpt_dir / f"lora_{self.user_id}.pt"
             if adapter_path.exists():
-                load_adapter(model, adapter_path)
-                merge_adapter(model)
+                managed = (ckpt_dir / L1_VOCAB).exists()
+                try:
+                    load_adapter(
+                        model,
+                        adapter_path,
+                        strict=managed,
+                        expect=adapter_identity(ckpt_dir, self._l1_vocab),
+                        require_metadata=managed,
+                    )
+                except AdapterMismatch:
+                    log.warning("Skipping incompatible HMT adapter")
+                else:
+                    merge_adapter(model)
             model.eval()
             # The PyTorch model is built from the current vocab, so its L1 width
             # matches len(self._l1_vocab).
             self._l1_dim = len(self._l1_vocab)
             # Track calibrated checkpoint for mtime-based hot reload.
             calibrated_path = ckpt_dir / HMT_CALIBRATED
+            if not calibrated_path.exists():
+                calibrated_path = ckpt_dir / HMT_CKPT
             if calibrated_path.exists():
                 self._session_path = calibrated_path
                 self._session_mtime = calibrated_path.stat().st_mtime
@@ -499,47 +524,45 @@ class InferenceEngine:
     # ── Public API ─────────────────────────────────────────────────────────────
 
     def _try_reload_session(self) -> None:
-        """Reload model session if we're in dry-run mode and a checkpoint now exists."""
-        ckpt_dir = user_ckpt_dir(self.user_id)
-        checkpoint_exists = any((ckpt_dir / name).exists() for name in MODEL_ARTIFACTS)
-        if not checkpoint_exists:
+        """Prepare all fields before swapping out a working session."""
+        try:
+            with checkpoint_snapshot(self.user_id) as directory:
+                if not any((directory / name).exists() for name in MODEL_ARTIFACTS):
+                    return
+                candidate = copy(self)
+                candidate._onnx_seq_len = None
+                candidate._l1_dim = None
+                candidate._refresh_vocab()
+                candidate._session = candidate._load_session()
+                if candidate._session is None:
+                    return
+                candidate._temp = candidate._load_temperature()
+        except Exception:
+            log.warning("Could not reload HMT generation, keeping previous session")
             return
-        session = self._load_session()
-        if session is not None:
-            self._session = session
-            self._refresh_vocab()
-            self._temp = self._load_temperature()
-            self.invalidate_all()
-            log.info("Inference engine reloaded from checkpoint (was in dry-run mode)")
+        self.__dict__.update(candidate.__dict__)
+        self.invalidate_all()
 
     def _reload_if_model_changed(self) -> None:
-        """
-        Detect when the nightly/bootstrap pipeline has rewritten the model file
-        and swap in the new session. Without this the cached engine keeps using
-        a stale ONNX checkpoint (and stale onnx_seq_len / temperature) forever.
-        """
+        """A new generation can have the same or older mtimes after rollback."""
         if self._session_path is None:
             return
-        if not self._session_path.exists():
-            # File was deleted (e.g. DB reset). Drop session; next predict() will
-            # call _try_reload_session.
+        try:
+            current = user_ckpt_dir(self.user_id)
+            if current != self._session_path.parent:
+                if any((current / name).exists() for name in MODEL_ARTIFACTS):
+                    self._try_reload_session()
+                    return
+            current_mtime = self._session_path.stat().st_mtime
+        except FileNotFoundError:
             self._session = None
             self._session_mtime = None
             self.invalidate_all()
             return
-        try:
-            current_mtime = self._session_path.stat().st_mtime
-        except OSError:
+        except (OSError, ValueError):
             return
-        if self._session_mtime is not None and current_mtime > self._session_mtime:
-            log.info("Model file mtime changed — reloading inference session")
-            self._onnx_seq_len = None
-            new_session = self._load_session()
-            if new_session is not None:
-                self._session = new_session
-                self._refresh_vocab()
-                self._temp = self._load_temperature()
-                self.invalidate_all()
+        if self._session_mtime is not None and current_mtime != self._session_mtime:
+            self._try_reload_session()
 
     def predict(
         self,
@@ -779,11 +802,12 @@ class InferenceEngine:
         # containing no SLEEP and no background at all, which inverts the
         # correction and boosts exactly the classes it is meant to discount —
         # measured, that turned every morning bucket into SLEEP.
-        decision_arr = (
-            prior_correct(emissions, dense_history)
-            if served == MODEL_LOGIT and dense_history
-            else emissions
-        )
+        if served == MODEL_LOGIT and dense_history:
+            decision_arr = prior_correct(emissions, dense_history)
+            policy = PRIOR_POLICY
+        else:
+            decision_arr = emissions
+            policy = ARGMAX_POLICY
 
         results: list[dict] = []
         for b in range(N_BUCKETS):
@@ -814,6 +838,7 @@ class InferenceEngine:
                     # Consumers that render one label per bucket should read
                     # this; consumers that need probabilities read l0_probs.
                     "predicted_l0": predicted_l0,
+                    "decision_policy": policy,
                     "l1_probs": l1_probs,
                     "l2_probs": {},
                     "q10": q10,

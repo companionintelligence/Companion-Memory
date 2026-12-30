@@ -6,7 +6,12 @@ import type { HbpeNotifyService } from '@ci/common/hbpe';
 import type { LoggerService } from '@ci/common/logging';
 import type { EventService } from '@ci/domains/events';
 import type { NodeService } from '@ci/domains/graph';
-import { RelationshipEntity, RelationshipService } from '@ci/domains/graph';
+import {
+  EntityIdentifierEntity,
+  EntityIdentifierService,
+  RelationshipEntity,
+  RelationshipService,
+} from '@ci/domains/graph';
 import {
   BaseEntity,
   CommunicationBaseEntity,
@@ -219,6 +224,7 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
         CommunicationBaseEntity,
         CommunicationEntity,
         RelationshipEntity,
+        EntityIdentifierEntity,
       ],
       synchronize: false,
       extra: { options: '-c search_path=ci,public' },
@@ -244,8 +250,6 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
       { notifyCommunications: jest.fn(async () => undefined) } as unknown as HbpeNotifyService,
     );
     promote = new PromoteService(
-      {} as never, // the connection repository: nothing on this path reads it
-      events,
       people,
       { findById: async () => ({ id: ownerId, email: ownerEmail }) } as unknown as UserService,
       { findNodeByUserId: async () => ({ entityId: selfId }) } as unknown as NodeService,
@@ -263,6 +267,7 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
         stub,
         logger(),
       ),
+      new EntityIdentifierService(dataSource.getRepository(EntityIdentifierEntity), logger()),
       logger(),
     );
 
@@ -270,19 +275,12 @@ describeWithDb(`A person deleted while a mail sync page is written (${availabili
 
     gmail = new GmailTransformService(
       communications,
-      {} as never, // ConnectionService: the transform never calls it
       promote,
       { tagEntities: jest.fn(async () => undefined) } as never,
       logger(),
       attachments as never,
     );
-    outlook = new OutlookMailTransformService(
-      communications,
-      {} as never,
-      promote,
-      logger(),
-      attachments as never,
-    );
+    outlook = new OutlookMailTransformService(communications, promote, logger(), attachments as never);
   });
 
   beforeEach(async () => {

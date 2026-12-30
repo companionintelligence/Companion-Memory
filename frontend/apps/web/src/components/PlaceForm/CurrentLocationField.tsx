@@ -1,5 +1,3 @@
-import { useRef, useState } from 'react';
-
 import { useLazyQuery } from '@apollo/client/react';
 import {
   getCurrentDeviceLocation,
@@ -12,6 +10,7 @@ import { LocateFixed } from '@ci/shadcn/icons';
 
 import { Map } from '@/components/Map';
 import { gql } from '@/graphql';
+import { usePinRequest } from '@/hooks/usePinRequest';
 
 import { applyCurrentLocation, parseCoordinates, type PlaceDraft } from './placeDraft';
 
@@ -37,11 +36,13 @@ interface Props {
  * is running in the shell, then reverse-geocode so the address and pin match.
  */
 export function CurrentLocationField({ value, onChange, disabled }: Props) {
-  const valueRef = useRef(value);
-  valueRef.current = value;
-
-  const [state, setState] = useState<LocateState>('idle');
-  const [accuracy, setAccuracy] = useState<number | null>(null);
+  const { state, setState, begin } = usePinRequest<PlaceDraft, LocateState>(
+    value,
+    value.address,
+    disabled,
+    'idle',
+  );
+  const accuracy = value.deviceFix?.accuracy;
   const [reverseGeocode] = useLazyQuery(REVERSE_GEOCODE);
 
   const coords = parseCoordinates(value.latitude, value.longitude);
@@ -52,11 +53,14 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
       return;
     }
 
+    const current = begin();
     setState('locating');
 
     try {
       const fix = await getCurrentDeviceLocation();
-      setAccuracy(typeof fix.accuracy === 'number' && fix.accuracy > 0 ? fix.accuracy : null);
+      if (!current()) {
+        return;
+      }
 
       let address: string | null = null;
 
@@ -69,12 +73,21 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
           address = result.data.reverseGeocode.placeName ?? null;
         }
       } catch {
-        // The pin is still exact without a street name.
+        // A device estimate is useful even without a street name.
       }
 
-      onChange(applyCurrentLocation(valueRef.current, { ...fix, address }));
+      const latest = current();
+      if (!latest) {
+        return;
+      }
+
+      onChange(applyCurrentLocation(latest, { ...fix, address }));
       setState('idle');
     } catch (error) {
+      if (!current()) {
+        return;
+      }
+
       setState(isDeviceLocationError(error) && error.code === 'denied' ? 'denied' : 'failed');
     }
   };
@@ -92,17 +105,18 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
             >
               <Map.Marker position={[coords.latitude, coords.longitude]} />
             </Map>
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-background via-background/85 to-transparent px-4 pb-3 pt-12">
-              <p className="text-sm font-medium leading-snug">
-                {value.address.trim() || 'Pinned at your location'}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-4 py-3">
+            <div>
+              <p className="text-sm font-medium">
+                {value.deviceFix ? 'Device location' : 'Typed coordinates'}
               </p>
               {accuracy != null && (
-                <p className="mt-0.5 text-xs text-muted-foreground">Within {Math.round(accuracy)} m</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Estimated accuracy ±{Math.ceil(accuracy)} m
+                </p>
               )}
             </div>
-          </div>
-          <div className="flex items-center justify-between gap-3 border-t border-border/60 px-4 py-3">
-            <p className="text-xs text-muted-foreground">Exact coordinates from this device</p>
             <Button
               type="button"
               variant="ghost"
@@ -111,7 +125,7 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
               disabled={disabled || locating}
             >
               {locating ? <Spinner className="h-4 w-4" /> : <LocateFixed className="h-4 w-4" />}
-              Update
+              {value.deviceFix ? 'Update' : 'Replace with device pin'}
             </Button>
           </div>
         </>
@@ -130,7 +144,7 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold">{locating ? 'Finding you…' : 'Use my location'}</p>
-            <p className="text-xs text-muted-foreground">Drop a pin exactly where you are</p>
+            <p className="text-xs text-muted-foreground">Use this device’s pin and look up its address</p>
           </div>
         </button>
       )}

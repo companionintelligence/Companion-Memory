@@ -40,13 +40,13 @@ export interface PathDefinition {
  */
 const PATH_PITCH: Record<SourcePath, Pick<PathDefinition, 'effort' | 'gets' | 'cta'>> = {
   connect: {
-    effort: 'About a minute, once.',
-    gets: 'Everything from now on, plus whatever recent history the service hands over.',
+    effort: 'Sign in and choose what to sync.',
+    gets: 'Regular updates. Available history varies by service.',
     cta: 'Browse services',
   },
   import: {
     effort: 'You request it from the service and wait hours or days, then it takes minutes.',
-    gets: 'Your whole history, as far back as the service keeps it.',
+    gets: 'History from supported files in your export.',
     cta: 'Start an import',
   },
   devices: {
@@ -82,12 +82,19 @@ interface Props {
 }
 
 /** What this path has to show for itself, as its tile reports it. */
-function countFor(path: SourcePath, counts: SourceCounts): { value: number; noun: string } {
+function countFor(
+  path: SourcePath,
+  counts: SourceCounts,
+): { value: number; noun: string; lowerBound?: boolean } {
   switch (path) {
     case 'connect':
       return { value: counts.connections, noun: 'connected' };
     case 'import':
-      return { value: counts.imports, noun: counts.imports === 1 ? 'import' : 'imports' };
+      return {
+        value: counts.imports,
+        lowerBound: counts.importsLowerBound,
+        noun: counts.imports === 1 ? 'import' : 'imports',
+      };
     case 'devices':
       return { value: counts.devices, noun: counts.devices === 1 ? 'device' : 'devices' };
   }
@@ -146,20 +153,12 @@ const SEGMENT_ICON: Record<SourcePath, ReactNode> = Object.fromEntries(
  * the switch where it was promised to be at a line's height; the count shrinks to
  * a number, with its noun kept for screen readers.
  *
- * The segments are sized by what is in them (`flex-auto`), not cut into equal
- * thirds. Equal thirds gave the segment that carries a count the same room as
- * the two that do not, so on a 402pt phone the Import label (49px of text in 43px
- * of room, once the icon, padding and a "13" badge were paid for) came out as
- * "Imp…". Sized to content every label fits, down to 375pt with a count on the
- * Import segment and at 390pt with a count on all three; only when a row
- * genuinely cannot hold all three does `truncate` still apply, and then it shares
- * the loss out instead of taking it all from one. The padding and gaps are
- * minimums: `flex-auto` hands each segment its share of whatever room is left,
- * so a roomy row does not look any tighter for them.
+ * Leave room for all three labels and their counts. The icons are decorative
+ * and only appear when there is space for them beside the text.
  */
 function SourcePathSwitch({ active, counts, paths }: Props) {
   return (
-    <section aria-label="Ways to add data" className="w-full">
+    <section aria-label="Ways to add data" className="@container w-full">
       <div className="flex gap-1 rounded-xl border border-border bg-muted/40 p-1">
         {paths.map((key) => {
           const definition = SOURCE_PATH_INFO[key];
@@ -172,14 +171,14 @@ function SourcePathSwitch({ active, counts, paths }: Props) {
               to={definition.to}
               aria-current={isActive ? 'page' : undefined}
               className={cn(
-                'flex h-10 min-w-0 flex-auto items-center justify-center gap-1 rounded-lg px-1.5 text-sm font-semibold transition',
+                'flex h-10 min-w-0 flex-auto items-center justify-center gap-1 rounded-lg px-0.5 text-xs font-semibold transition @sm:px-1.5 @sm:text-sm',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 isActive
                   ? 'bg-primary text-primary-foreground'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              {SEGMENT_ICON[key]}
+              <span className="hidden @md:inline-flex">{SEGMENT_ICON[key]}</span>
               <span className="truncate">{definition.title}</span>
               {count.value > 0 ? (
                 <span
@@ -189,6 +188,7 @@ function SourcePathSwitch({ active, counts, paths }: Props) {
                   )}
                 >
                   {count.value}
+                  {count.lowerBound ? '+' : ''}
                   <span className="sr-only"> {count.noun}</span>
                 </span>
               ) : null}
@@ -203,7 +203,7 @@ function SourcePathSwitch({ active, counts, paths }: Props) {
 interface PathTileProps {
   definition: PathDefinition;
   active: boolean;
-  count: { value: number; noun: string };
+  count: { value: number; noun: string; lowerBound?: boolean };
 }
 
 function PathTile({ definition, active, count }: PathTileProps) {
@@ -232,7 +232,8 @@ function PathTile({ definition, active, count }: PathTileProps) {
 
       {count.value > 0 ? (
         <span className="text-muted-foreground shrink-0 text-xs font-medium tabular-nums">
-          {count.value} {count.noun}
+          {count.value}
+          {count.lowerBound ? '+' : ''} {count.noun}
         </span>
       ) : (
         <ArrowRight

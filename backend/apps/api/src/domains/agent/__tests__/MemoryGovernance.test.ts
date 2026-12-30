@@ -5,6 +5,7 @@ import { type PersonService, type UserContextService } from '@ci/domains/memory'
 import { reciprocalRankFusion } from '@ci/domains/search-next';
 
 import { type AgentMemoryEntity } from '../entities/AgentMemoryEntity';
+import { AgentMemoryRemovedEvent } from '../events';
 import {
   AgentMemoryService,
   detectSupersessionOrConflict,
@@ -100,6 +101,10 @@ describe('Memory Governance (knowl pattern) & Reciprocal Rank Fusion', () => {
             return true;
           });
         }),
+        findOne: jest.fn(
+          async ({ where }: { where: { id: string; userId: string } }) =>
+            rows.find((r) => r.id === where.id && r.userId === where.userId) ?? null,
+        ),
         update: jest.fn(
           async (
             criteria: { id?: { _value?: string[] }; userId?: string },
@@ -186,6 +191,28 @@ describe('Memory Governance (knowl pattern) & Reciprocal Rank Fusion', () => {
         expect.objectContaining({ memoryId: 'mem-1', userId: 'user-1' }),
         { queue: 'search-index' },
       );
+    });
+
+    it("sends a removal event for an explicit supersedesId only when it is the writer's", async () => {
+      const { service, eventService } = makeService(true);
+      const removals = () =>
+        jest
+          .mocked(eventService.send)
+          .mock.calls.filter(([name]) => name === AgentMemoryRemovedEvent)
+          .map(([, payload]) => payload);
+
+      await service.create({ userId: 'user-1' }, { id: 'mem-theirs', content: 'Spare key under the pot' });
+      await service.create(
+        { userId: 'user-2' },
+        { id: 'mem-other', content: 'Dentist on Thursday', supersedesId: 'mem-theirs' },
+      );
+      expect(removals()).toEqual([]);
+
+      await service.create(
+        { userId: 'user-1' },
+        { id: 'mem-mine', content: 'Keys live in the drawer', supersedesId: 'mem-theirs' },
+      );
+      expect(removals()).toEqual([{ memoryId: 'mem-theirs', userId: 'user-1' }]);
     });
 
     it('flags conflicting memories with status = conflicted', async () => {

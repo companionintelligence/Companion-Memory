@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  applyViewFilterDefaults,
   droppedFilters,
   isDimensionActive,
+  paramsForMemoryView,
   readMemoryView,
   unsupportedDimensions,
   unsupportedReason,
@@ -113,25 +113,25 @@ describe('droppedFilters', () => {
   });
 });
 
-describe('applyViewFilterDefaults', () => {
-  it('turns "Has a location" on when switching to the map', () => {
-    const params = applyViewFilterDefaults(new URLSearchParams('?search=trip'), 'map');
+describe('paramsForMemoryView', () => {
+  it.each(['', '&hasLocation=0', '&hasLocation=1'])(
+    'keeps the original filter set through a map visit (%s)',
+    (location) => {
+      const original = new URLSearchParams('view=list&search=trip&tags=one&tags=two' + location);
+      const map = paramsForMemoryView(original, 'map');
 
-    expect(params.get('hasLocation')).toBe('1');
-    // ...as a real URL filter, so it chips in the toolbar and means the same
-    // thing in the other views.
-    expect(params.get('search')).toBe('trip');
-  });
+      expect(original.get('view')).toBe('list');
+      expect(map.get('view')).toBe('map');
+      expect(map.get('hasLocation')).toBe(original.get('hasLocation'));
+      expect(paramsForMemoryView(map, 'list').toString()).toBe(original.toString());
+    },
+  );
 
-  it('leaves an explicit choice alone', () => {
-    expect(applyViewFilterDefaults(new URLSearchParams('?hasLocation=0'), 'map').get('hasLocation')).toBe(
-      '0',
-    );
-  });
+  it('retains filters chosen on the map', () => {
+    const map = new URLSearchParams('view=map&hasLocation=1&areas=1,2,3,4');
+    const gallery = paramsForMemoryView(map, 'gallery');
 
-  it('adds nothing for the other views', () => {
-    for (const view of ['list', 'gallery', 'graph', 'timeline'] as const) {
-      expect(applyViewFilterDefaults(new URLSearchParams(''), view).toString()).toBe('');
-    }
+    expect(gallery.get('hasLocation')).toBe('1');
+    expect(gallery.get('areas')).toBe('1,2,3,4');
   });
 });

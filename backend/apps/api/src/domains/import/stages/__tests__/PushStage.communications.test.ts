@@ -83,7 +83,7 @@ interface Harness {
 /**
  * A PushStage over a stubbed database, serving exactly the queries `run()`
  * issues. Entity resolution is empty, so `participants` is supplied directly as
- * the edges `participantsFor` would have joined.
+ * the edges `participantsForMany` would have joined.
  */
 function makeStage(
   rows: StagedItem[],

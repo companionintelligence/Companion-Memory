@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { LoggerService } from '@ci/common/logging';
-import { ImportRunService } from '@ci/domains/import';
+import { ImportRunService, type ImportRun } from '@ci/domains/import';
 
 import { BaseTool } from '../core/BaseTool';
 import type { IntentDefinition, ToolExecutionContext } from '../core/types';
@@ -21,7 +21,8 @@ interface RunStatusInput {
  * it out loud. `partial` is reported as a success with gaps, and the counts that
  * explain the gaps travel with it — an assistant that says "your import failed"
  * when five of six sources landed has given the user a reason to redo an hour of
- * work for nothing.
+ * work for nothing. A wizard upload that waits for Sync ends `completed` too, and
+ * its records are not in memory yet, so its summary says that, not "imported".
  */
 @Injectable()
 export class ImportRunStatusTool extends BaseTool<RunStatusInput, unknown> {
@@ -72,7 +73,7 @@ export class ImportRunStatusTool extends BaseTool<RunStatusInput, unknown> {
           runId: run.id,
           label: run.label,
           status: run.status,
-          summary: describeStatus(run.status),
+          summary: describeStatus(run),
           percent: run.percent,
           finished: run.finishedAt != null,
         })),
@@ -90,7 +91,7 @@ export class ImportRunStatusTool extends BaseTool<RunStatusInput, unknown> {
       runId: detail.run.id,
       label: detail.run.label,
       status: detail.run.status,
-      summary: describeStatus(detail.run.status),
+      summary: describeStatus(detail.run),
       percent: detail.run.percent,
       finished: detail.run.finishedAt != null,
       error: detail.run.error,
@@ -109,8 +110,35 @@ export class ImportRunStatusTool extends BaseTool<RunStatusInput, unknown> {
   }
 }
 
-/** One sentence an assistant can say out loud without misleading anyone. */
-function describeStatus(status: string): string {
+/** One or two sentences an assistant can say out loud without misleading anyone. */
+function describeStatus({
+  status,
+  requestedStages,
+  dataSources,
+}: Pick<ImportRun, 'status' | 'requestedStages' | 'dataSources'>): string {
+  // Only the push stage puts records in memory. A wizard upload is not asked
+  // for it until the user clicks Sync.
+  if (!requestedStages.includes('push')) {
+    // The parse lists only the sources it found something in. Without any, Sync
+    // has nothing to offer.
+    const foundNothing = requestedStages.includes('parse') && dataSources.length === 0;
+
+    switch (status) {
+      case 'running':
+        return 'Reading the files now.';
+      case 'completed':
+        return foundNothing
+          ? 'The files were read, but nothing to save was found in them.'
+          : 'The files were read, but they are not in your memory yet. To save them, click Sync on the Import page.';
+      case 'partial':
+        return foundNothing
+          ? 'The files were read, but nothing to save was found in them, and some of the archive was skipped. ' +
+              'The stage details say what and why.'
+          : 'The files were read, but they are not in your memory yet, and some of the archive was skipped. ' +
+              'The stage details say what and why. To save the rest, click Sync on the Import page.';
+    }
+  }
+
   switch (status) {
     case 'queued':
       return 'Waiting to start.';

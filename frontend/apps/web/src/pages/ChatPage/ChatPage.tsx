@@ -19,12 +19,15 @@ import { useAnswersFromDevice } from '@/api/powersync/deviceFallback';
 import { steerDispatchJob, useDispatchJob } from '@/api/useDispatchJob';
 import { useFeatures } from '@/common/feature';
 import { Chat, type FormData } from '@/components/Chat';
+import { AnswerCheckUser } from '@/components/Chat/GroundingSources';
 import { ErrorState } from '@/components/ErrorState';
+import { QuestionBrief } from '@/components/FollowUps/QuestionBrief';
 import { MemoryHubShell } from '@/components/MemoryHub';
 import { useToolsOffReason } from '@/components/ModelSelector';
-import { useAuth, useChatRequester, useCounter, useDesktopApp, useModel } from '@/hooks';
+import { useAuth, useChatRequester, useCounter, useCurrentUser, useDesktopApp, useModel } from '@/hooks';
 import { useLocalLlmPrefs } from '@/hooks/useOnDeviceModel';
 import { clearAgentChatContext, formatAgentChatDraft, readAgentChatContext } from '@/lib/agentChat';
+import { takeQuestionDraft } from '@/lib/questionDraft';
 
 import { ChatNoModelState, modelServerFailureDetail } from './ChatNoModelState';
 import { CHAT_BASE, chatThreadPath } from './chatPaths';
@@ -71,7 +74,7 @@ function OnDeviceBadge({ modelId, stats }: { modelId: string; stats: LocalLlmGen
   );
 }
 
-function ChatPageContent() {
+function ChatPageContent({ userId, timeZone }: { userId: string | null; timeZone?: string }) {
   const resolvedThreadId = useRef<string | null>(null);
   const hasSetInitialMessages = useRef(false);
   const lastProcessedResponseRef = useRef<string>('');
@@ -92,6 +95,7 @@ function ChatPageContent() {
   const initialThreadId = routeThreadId === startedHereRef.current ? undefined : routeThreadId;
   const [initialMessages, setInitialMessages] = useState<Message[]>([]);
   const [chatDraft, setChatDraft] = useState('');
+  const [questionDraft, setQuestionDraft] = useState<{ text: string }>();
   const [{ selectedModel, loading: modelsLoading, error: modelsError }, { refetch: refetchModels }] =
     useModel();
   const { isFeatureEnabled } = useFeatures();
@@ -163,6 +167,7 @@ function ChatPageContent() {
     startedHereRef.current = null;
     setInitialMessages([]);
     setChatDraft('');
+    setQuestionDraft(undefined);
   }, [incrementNewThreadCount, resetChatStream]);
 
   const navigateToChatList = useCallback(() => {
@@ -193,6 +198,7 @@ function ChatPageContent() {
     void resetLocalLlmConversation();
     // Declared before the seeding effect below, so a fresh "Chat about this" seed still lands after this clears.
     setChatDraft('');
+    setQuestionDraft(undefined);
   }, [initialThreadId, resetChatStream]);
 
   // The first message of a new chat moves the address bar to its thread without telling the router (see
@@ -224,13 +230,20 @@ function ChatPageContent() {
 
     const seed = readAgentChatContext();
 
-    if (!seed) {
-      return;
+    if (seed) {
+      clearAgentChatContext();
+      setChatDraft(formatAgentChatDraft(seed));
     }
-
-    clearAgentChatContext();
-    setChatDraft(formatAgentChatDraft(seed));
   }, [initialThreadId]);
+
+  useEffect(() => {
+    // A new question can also arrive from the empty Chat itself. Only a matching
+    // navigation may fill the composer, and the user must still choose Send.
+    const draft = userId && !routeThreadId ? takeQuestionDraft(location.state, userId) : null;
+    if (draft) {
+      setQuestionDraft({ text: draft });
+    }
+  }, [routeThreadId, location.state, userId]);
 
   useEffect(() => {
     if (thread && !hasSetInitialMessages.current) {
@@ -472,6 +485,7 @@ function ChatPageContent() {
         <p className="mb-1 text-sm">Start a conversation with your Companion</p>
         <p className="mb-4 text-xs text-muted-foreground">Ask about {topics} — or attach a file</p>
 
+        {userId ? <QuestionBrief userId={userId} timeZone={timeZone} /> : null}
         <ul aria-label="Suggested asks" className="w-full space-y-1.5 pb-1 text-left">
           {starterPrompts.map((prompt) => (
             <li key={prompt}>
@@ -535,6 +549,7 @@ function ChatPageContent() {
             blockUploads={blockUploads}
             placeholder={inputPlaceholder}
             initialDraft={chatDraft}
+            questionDraft={questionDraft}
             messages={initialMessages}
             emptyState={emptyState}
             readable={isDispatch ? undefined : (stream ?? undefined)}
@@ -578,5 +593,12 @@ function ChatPageContent() {
 export default function ChatPage() {
   usePageTitle('Chat - Companion Memory');
 
-  return <ChatPageContent />;
+  const { user } = useCurrentUser();
+  const userId = user?.id ?? null;
+
+  return (
+    <AnswerCheckUser.Provider value={userId}>
+      <ChatPageContent key={userId} userId={userId} timeZone={user?.timezone ?? undefined} />
+    </AnswerCheckUser.Provider>
+  );
 }

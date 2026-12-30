@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import { fetchJson } from '@ci/common';
+import { fetchJson, formatBytes, IEC_UNITS } from '@ci/common';
 import { Button } from '@ci/shadcn';
 import { AlertCircle, Check } from '@ci/shadcn/icons';
 import { Link, useLocation } from 'react-router-dom';
 
 import { useFeatures } from '@/common/feature';
 import { useSessionAuth } from '@/hooks/useSessionAuth';
+import { formatDuration } from '@/pages/ImportPage/runFormat';
 
 interface Operations {
   at: string;
@@ -21,7 +22,11 @@ interface Operations {
   } | null;
   /** Present for administrators only. */
   backup?: { state: string; lastSuccessAt?: string; bytes?: number; coverage?: string } | null;
+  downloadStorage?: { freeBytes: number | null; reserveBytes: number } | null;
   processing: {
+    detail?: string;
+    oldestDueAt?: string | null;
+    completedLastHour?: number;
     waiting?: number;
     active?: number;
     failed?: number;
@@ -37,7 +42,6 @@ const LABELS: Record<string, string> = {
   summaries: 'Summaries',
   documents: 'Document reading',
   predictions: 'Behavior predictions',
-  processing: 'Background processing',
   connections: 'Connected sources',
 };
 
@@ -56,6 +60,104 @@ function readableDetail(detail: string): string {
   }
 
   return detail;
+}
+
+function AccountProgress({ status }: { status: Operations }) {
+  const { isFeatureEnabled } = useFeatures();
+  const { processing, downloadStorage } = status;
+  const { waiting, active, failed, oldestDueAt, completedLastHour, lastCompletedAt, delayed } = processing;
+  // Measure against the server's snapshot time. A stale check should not look live.
+  const age = oldestDueAt ? formatDuration((Date.parse(status.at) - Date.parse(oldestDueAt)) / 1000) : null;
+  const storageOptions = { units: IEC_UNITS, trimZeros: true };
+
+  return (
+    <section aria-labelledby="account-progress" className="space-y-2 text-sm">
+      <h3 id="account-progress" className="text-base font-semibold">
+        Your background work
+      </h3>
+      {waiting == null ? (
+        <p role="alert">
+          {processing.detail ? readableDetail(processing.detail) : 'Could not check processing progress.'}
+        </p>
+      ) : (
+        <>
+          <p className="tabular-nums">
+            {waiting.toLocaleString()} waiting · {active?.toLocaleString() ?? 'Unknown'} processing ·{' '}
+            {failed?.toLocaleString() ?? 'Unknown'} failed jobs
+          </p>
+          <dl className="grid gap-2 sm:grid-cols-3">
+            <div>
+              <dt className="text-muted-foreground">Longest wait past due</dt>
+              <dd>{age ?? (oldestDueAt === null ? 'None due' : 'Unknown')}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Completed in the last hour</dt>
+              <dd>{completedLastHour?.toLocaleString() ?? 'Unknown'}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Last job completed</dt>
+              <dd>
+                {lastCompletedAt ? new Date(lastCompletedAt).toLocaleString() : 'No completion reported'}
+              </dd>
+            </div>
+          </dl>
+          {delayed ? (
+            <p role="alert" className="rounded-md border border-amber-500/50 p-2">
+              {delayed.toLocaleString()} {delayed === 1 ? 'job has' : 'jobs have'} waited over 15 minutes past
+              the scheduled start or run for over two hours.
+            </p>
+          ) : null}
+          {waiting > 0 || active ? (
+            <p className="text-muted-foreground">
+              A shrinking queue and recent completions indicate progress. If the oldest wait keeps growing
+              without new completions, check the worker.
+            </p>
+          ) : null}
+          {isFeatureEnabled('jobs.page') && (waiting > 0 || active || failed) ? (
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-2">
+              <span className="text-muted-foreground">Across the appliance</span>
+              {waiting > 0 && (
+                <Link className="underline underline-offset-2" to="/jobs?state=created">
+                  Waiting jobs
+                </Link>
+              )}
+              {active ? (
+                <Link className="underline underline-offset-2" to="/jobs?state=active">
+                  Running jobs
+                </Link>
+              ) : null}
+              {failed ? (
+                <Link className="underline underline-offset-2" to="/jobs?state=failed">
+                  Failed jobs
+                </Link>
+              ) : null}
+            </div>
+          ) : null}
+        </>
+      )}
+      <p className="text-muted-foreground">
+        {status.connections?.lastSyncedAt
+          ? `Last source sync: ${new Date(status.connections.lastSyncedAt).toLocaleString()}`
+          : 'No completed source sync recorded yet.'}
+      </p>
+      {downloadStorage && (
+        <div className="space-y-1 border-t border-border pt-3">
+          <h3 className="font-medium">Appliance storage for cloud downloads</h3>
+          <p>
+            {downloadStorage.freeBytes == null
+              ? 'Free space unknown'
+              : `${formatBytes(downloadStorage.freeBytes, storageOptions)} free`}{' '}
+            · {formatBytes(downloadStorage.reserveBytes, storageOptions)} reserved
+          </p>
+          {downloadStorage.freeBytes != null && downloadStorage.freeBytes <= downloadStorage.reserveBytes && (
+            <p role="alert">
+              The appliance has reached its storage reserve. Free space before starting another download.
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function SystemStatusSection() {
@@ -162,25 +264,36 @@ export function SystemStatusSection() {
           <p role="status" className="text-sm text-muted-foreground">
             {refreshFailed ? 'Last successful check' : 'Checked'} {new Date(status.at).toLocaleString()}
           </p>
-          <ul className="divide-y divide-border">
-            {status.dependencies.map((part) => (
-              <li key={part.name} className="flex items-start gap-3 py-3">
-                {part.ok ? (
-                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
-                ) : (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
-                )}
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">
-                    {LABELS[part.name] ?? part.name} · {part.ok ? 'Ready' : 'Needs attention'}
-                  </p>
-                  {part.detail && (
-                    <p className="mt-1 text-sm text-muted-foreground">{readableDetail(part.detail)}</p>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
+          <AccountProgress status={status} />
+          <section aria-labelledby="service-readiness" className="border-t border-border pt-4">
+            <h3 id="service-readiness" className="text-base font-semibold">
+              Service readiness
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              Ready means a service answered this check. Imports and indexing can still be in progress.
+            </p>
+            <ul className="divide-y divide-border">
+              {status.dependencies
+                .filter((part) => part.name !== 'processing')
+                .map((part) => (
+                  <li key={part.name} className="flex items-start gap-3 py-3">
+                    {part.ok ? (
+                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
+                    ) : (
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium">
+                        {LABELS[part.name] ?? part.name} · {part.ok ? 'Ready' : 'Needs attention'}
+                      </p>
+                      {part.detail && (
+                        <p className="mt-1 text-sm text-muted-foreground">{readableDetail(part.detail)}</p>
+                      )}
+                    </div>
+                  </li>
+                ))}
+            </ul>
+          </section>
           {status.backup && (
             <div className="space-y-2 border-t border-border pt-4 text-sm">
               <p className="font-medium">
@@ -207,22 +320,6 @@ export function SystemStatusSection() {
               </p>
             </div>
           )}
-          <div className="space-y-2 border-t border-border pt-4 text-sm">
-            <p>
-              {status.processing.waiting ?? 'Unknown'} waiting · {status.processing.active ?? 'Unknown'}{' '}
-              processing · {status.processing.failed ?? 'Unknown'} failed jobs
-            </p>
-            <p className="text-muted-foreground">
-              {status.connections?.lastSyncedAt
-                ? `Last source sync: ${new Date(status.connections.lastSyncedAt).toLocaleString()}`
-                : 'No completed source sync recorded yet.'}
-            </p>
-            {status.processing.delayed ? (
-              <p role="alert">
-                Processing is taking longer than expected. Check that this Memory’s worker is running.
-              </p>
-            ) : null}
-          </div>
         </>
       )}
       <div className="flex flex-wrap gap-2">
@@ -238,6 +335,11 @@ export function SystemStatusSection() {
             Check model
           </Link>
         </Button>
+        {isFeatureEnabled('import.page') && (
+          <Button asChild variant="outline" className="min-h-11">
+            <Link to="/sources/import?view=history">Import history</Link>
+          </Button>
+        )}
         {/* The Jobs routes exist only while `jobs.page` is on; without it this would be a 404. */}
         {isFeatureEnabled('jobs.page') && (
           <Button asChild variant="outline" className="min-h-11">
@@ -250,10 +352,6 @@ export function SystemStatusSection() {
           {notice}
         </p>
       )}
-      <p className="text-xs text-muted-foreground">
-        Ready means the component answered this check. Processing counts are scoped to your account; they do
-        not prove that every source or answer is complete.
-      </p>
     </div>
   );
 }

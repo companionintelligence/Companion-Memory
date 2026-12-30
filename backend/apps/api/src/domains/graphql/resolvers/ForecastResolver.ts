@@ -147,18 +147,24 @@ export class ForecastResolver {
   }
 
   @Query(() => [ForecastHistoryDayType], {
-    description: 'Past forecast-vs-actual buckets from hbpe.prediction_log',
+    description:
+      'First forecast in the 24 hours before each completed UTC day, by slot and optionally filtered by model family.',
   })
   async forecastHistory(
     @Context() context: RequestContext,
     @Args('days', { type: () => Int, nullable: true, defaultValue: 5 }) days: number,
+    @Args('modelFamily', { type: () => String, nullable: true }) modelFamily?: string,
   ): Promise<ForecastHistoryDayType[]> {
     if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
       return [];
     }
 
     try {
-      const history = await this.forecastHistoryService.getRecentDays(toServiceContext(context), days);
+      const history = await this.forecastHistoryService.getRecentDays(
+        toServiceContext(context),
+        days,
+        modelFamily,
+      );
 
       return history.map(ForecastHistoryDayType.toType);
     } catch (err) {

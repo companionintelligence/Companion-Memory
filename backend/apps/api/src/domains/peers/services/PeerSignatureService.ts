@@ -1,4 +1,4 @@
-import { createPrivateKey, randomBytes, type KeyObject } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { Inject, Injectable } from '@nestjs/common';
 
@@ -6,25 +6,29 @@ import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 import { CONSUMPTION_STORE, type ConsumptionStore } from '@ci/domains/consumption';
 
-import { didKeyIdFor } from '../didKeyId';
 import {
   BODY_COMPONENT,
-  PEER_SIGNATURE_ALG,
-  PEER_SIGNATURE_LABEL,
+  ED25519_SIGNATURE_LABEL,
+  ML_DSA_SIGNATURE_LABEL,
   REQUIRED_COMPONENTS,
   SignatureFormatError,
   buildSignatureBase,
   contentDigest,
   coversRequiredComponents,
   formatSignatureParams,
-  jwkThumbprint,
-  parseSignatureHeaders,
-  publicKeyFromJwk,
-  signSignatureBase,
+  parseKeySetSignature,
   verifyContentDigest,
-  verifySignatureBase,
 } from '../httpSignature';
-import { sovereignKeyIdFor } from '../sovereignKeyId';
+import {
+  ED25519_ALG,
+  ML_DSA_65_ALG,
+  type PeerKeySetSigner,
+  type PeerPublicKeySet,
+  keySetHash,
+  keySetId,
+  signWithKeySet,
+  verifyWithKeySet,
+} from '../keySet';
 
 /**
  * How far a peer's clock may be ahead of ours before a signature is refused.
@@ -76,19 +80,21 @@ export type VerificationResult =
  *     {@link MAX_SIGNATURE_LIFETIME_MS} for why the sender does not get to
  *     choose how long its own signature lives);
  *   * the nonce cache, which is the actual replay defence -- a window alone
- *     lets the same request be delivered as many times as fits inside it;
- *   * this box's own signing key.
+ *     lets the same request be delivered as many times as fits inside it.
+ *
+ * It signs with a person's key set (`PeerIdentityService`) and verifies
+ * against the key set a link pins. The box key (`peers.signingKeyJwk`) no
+ * longer signs or verifies peer requests: it is Ed25519 alone, and ADR 005
+ * keeps it to Trust Task responses until it has a post-quantum form.
  *
  * ASSURANCE MAY ONLY TIGHTEN. A verified signature raises no privilege on its
  * own. It answers "which key sent this", and the owner's `trust_tier` on the
  * peer link -- a thing the owner wrote down -- is the only input that relaxes
  * anything. That direction is UMA-for-agents' finding #13, and it is why this
- * service returns a thumbprint rather than a decision.
+ * service returns the key set's hash rather than a decision.
  */
 @Injectable()
 export class PeerSignatureService {
-  private cachedSigningKey: { key: KeyObject; thumbprint: string; keyid?: string } | null | undefined;
-
   constructor(
     @Inject(CONSUMPTION_STORE)
     private readonly store: ConsumptionStore,
@@ -103,7 +109,8 @@ export class PeerSignatureService {
   }
 
   /**
-   * Verify a signed inbound request against one peer's registered public key.
+   * Verify a signed inbound request against the key set a peer's link pins.
+   * Both signatures must be present and verify (ADR 005, decision 3).
    *
    * `rawBody` is the exact bytes the digest was computed over -- not a
    * re-encoded object. Re-serializing before digesting is the classic way to
@@ -128,7 +135,7 @@ export class PeerSignatureService {
     contentDigestHeader?: string;
     transportHasBody: boolean;
     rawBody?: string;
-    peerPublicJwk: unknown;
+    peerKeySet: PeerPublicKeySet | null | undefined;
     now?: Date;
   }): Promise<VerificationResult> {
     if (!request.signatureInput && !request.signature) {
@@ -137,7 +144,7 @@ export class PeerSignatureService {
 
     let parsed;
     try {
-      parsed = parseSignatureHeaders(request.signatureInput, request.signature);
+      parsed = parseKeySetSignature(request.signatureInput, request.signature);
     } catch (error) {
       if (error instanceof SignatureFormatError) {
         return { ok: false, reason: 'malformed' };
@@ -187,55 +194,47 @@ export class PeerSignatureService {
       return { ok: false, reason: 'window-too-long' };
     }
 
-    const verifyingKey = publicKeyFromJwk(request.peerPublicJwk);
-    if (verifyingKey == null) {
+    // THE keyid MUST NAME THE KEY SET WE ARE ABOUT TO VERIFY WITH. Without this
+    // the `keyid` is decorative: a sender could name any key set at all and
+    // still be verified against whichever one the link happens to hold.
+    const keyId = keySetId(request.peerKeySet);
+    if (keyId == null || parsed.params.keyid !== keyId) {
       return { ok: false, reason: 'unknown-key' };
     }
 
-    let thumbprint: string;
+    let bases: { ed25519: Buffer; mlDsa65: Buffer };
     try {
-      thumbprint = jwkThumbprint(request.peerPublicJwk as Record<string, unknown>);
-    } catch {
-      return { ok: false, reason: 'unknown-key' };
-    }
-
-    // THE keyid MUST NAME THE KEY WE ARE ABOUT TO VERIFY WITH: its thumbprint, or
-    // the sovereign `did:keri:D<x>` or the `did:key:z6Mk…` that spells out this
-    // very key. Without this the `keyid` is decorative: a sender could name any
-    // key at all and still be verified against whichever one the link happens to
-    // hold. A label on the stored JWK (`kid`, `aid`) is not the key, so it never
-    // counts.
-    const peerJwk = request.peerPublicJwk as Record<string, unknown>;
-    const matchesKey =
-      parsed.params.keyid === thumbprint ||
-      parsed.params.keyid === sovereignKeyIdFor(peerJwk) ||
-      parsed.params.keyid === didKeyIdFor(peerJwk);
-
-    if (!matchesKey) {
-      return { ok: false, reason: 'unknown-key' };
-    }
-
-    let base: string;
-    try {
-      base = buildSignatureBase({
-        components: parsed.params.components,
-        method: request.method,
-        targetUri: request.targetUri,
-        contentDigestHeader: request.contentDigestHeader,
-        rawParams: parsed.rawParams,
-      });
+      const baseFor = (rawParams: string) =>
+        Buffer.from(
+          buildSignatureBase({
+            components: parsed.params.components,
+            method: request.method,
+            targetUri: request.targetUri,
+            contentDigestHeader: request.contentDigestHeader,
+            rawParams,
+          }),
+          'utf8',
+        );
+      bases = { ed25519: baseFor(parsed.ed25519.rawParams), mlDsa65: baseFor(parsed.mlDsa65.rawParams) };
     } catch {
       return { ok: false, reason: 'unsupported-components' };
     }
 
-    if (!verifySignatureBase(base, parsed.signature, verifyingKey)) {
+    if (
+      !verifyWithKeySet(
+        bases,
+        { ed25519: parsed.ed25519.signature, mlDsa65: parsed.mlDsa65.signature },
+        request.peerKeySet as PeerPublicKeySet,
+      )
+    ) {
       return { ok: false, reason: 'bad-signature' };
     }
 
     // REPLAY IS CHECKED LAST, and only for a signature that is otherwise valid.
     // Checking it earlier would let an attacker burn a victim's nonce by
     // replaying it with a broken signature, denying the honest request that
-    // follows. Scoped by thumbprint so one peer cannot burn another's.
+    // follows. Scoped by key set so one peer cannot burn another's.
+    const thumbprint = keySetHash(keyId);
     const claimed = await this.store.claimOnce({
       key: `peer-nonce:${thumbprint} ${parsed.params.nonce}`,
       now,
@@ -250,12 +249,9 @@ export class PeerSignatureService {
   }
 
   /**
-   * Headers that sign an outbound request, or `null` when this box has no
-   * signing key configured.
-   *
-   * Null rather than throwing: signing is additive while
-   * `peers.requireHttpSignature` is rolling out, and a box with no key must
-   * still be able to talk to a peer that does not require one.
+   * Headers that sign an outbound request with a person's key set: a
+   * `Content-Digest` when there is a body, and the `sig-ed` and `sig-pq`
+   * signatures over the same components, window and nonce.
    */
   signOutbound(
     request: {
@@ -264,113 +260,41 @@ export class PeerSignatureService {
       body?: string;
       now?: Date;
     },
-    /**
-     * The person sending, from `PeerIdentityService`. Asks are signed with the
-     * sender's own key; without one this falls back to the box key, which is
-     * what the tests that predate per-person keys exercise.
-     */
-    signer?: { key: KeyObject; keyid: string },
-  ): Record<string, string> | null {
-    const box = signer == null ? this.signingKey() : null;
-    const signing = signer ?? (box == null ? null : { key: box.key, keyid: box.keyid ?? box.thumbprint });
-    if (signing == null) {
-      return null;
-    }
-
+    signer: PeerKeySetSigner,
+  ): Record<string, string> {
     const hasBody = request.body != null && request.body.length > 0;
     const digest = hasBody ? contentDigest(request.body as string) : undefined;
     const created = Math.floor((request.now ?? new Date()).getTime() / 1000);
-
-    const params = {
+    const shared = {
       components: [...REQUIRED_COMPONENTS, ...(hasBody ? [BODY_COMPONENT] : [])],
       created,
       expires: created + OUTBOUND_LIFETIME_MS / 1000,
-      keyid: signing.keyid,
-      alg: PEER_SIGNATURE_ALG,
+      keyid: signer.keyid,
       // 128 bits, base64url -- comfortably inside NONCE_PATTERN and far beyond
       // any birthday concern over the five minutes a nonce can live.
       nonce: randomBytes(16).toString('base64url'),
     };
-
-    const rawParams = formatSignatureParams(params);
-    const base = buildSignatureBase({
-      components: params.components,
-      method: request.method,
-      targetUri: request.targetUri,
-      contentDigestHeader: digest,
-      rawParams,
-    });
+    const edParams = formatSignatureParams({ ...shared, alg: ED25519_ALG });
+    const pqParams = formatSignatureParams({ ...shared, alg: ML_DSA_65_ALG });
+    const baseFor = (rawParams: string) =>
+      Buffer.from(
+        buildSignatureBase({
+          components: shared.components,
+          method: request.method,
+          targetUri: request.targetUri,
+          contentDigestHeader: digest,
+          rawParams,
+        }),
+        'utf8',
+      );
+    const signatures = signWithKeySet({ ed25519: baseFor(edParams), mlDsa65: baseFor(pqParams) }, signer);
 
     return {
       ...(digest ? { 'content-digest': digest } : {}),
-      'signature-input': `${PEER_SIGNATURE_LABEL}=${rawParams}`,
-      signature: `${PEER_SIGNATURE_LABEL}=:${signSignatureBase(base, signing.key).toString('base64')}:`,
+      'signature-input': `${ED25519_SIGNATURE_LABEL}=${edParams}, ${ML_DSA_SIGNATURE_LABEL}=${pqParams}`,
+      signature:
+        `${ED25519_SIGNATURE_LABEL}=:${signatures.ed25519.toString('base64')}:, ` +
+        `${ML_DSA_SIGNATURE_LABEL}=:${signatures.mlDsa65.toString('base64')}:`,
     };
-  }
-
-  /** Whether this box has a signing key configured. */
-  get hasSigningKey(): boolean {
-    return this.signingKey() != null;
-  }
-
-  /** This box's own key thumbprint, for publishing to peers. Null when unconfigured. */
-  get publicThumbprint(): string | null {
-    return this.signingKey()?.thumbprint ?? null;
-  }
-
-  /** This box's KERI AID if configured in the key. Null when unconfigured. */
-  get publicAid(): string | null {
-    const signing = this.signingKey();
-
-    return signing?.keyid?.startsWith('did:keri:') ? signing.keyid : null;
-  }
-
-  /**
-   * Load and cache this box's Ed25519 signing key from config.
-   *
-   * `undefined` means "not looked at yet"; `null` means "looked, and there is
-   * none" -- so a missing key is resolved once rather than re-parsed and
-   * re-warned on every outbound request.
-   */
-  private signingKey(): { key: KeyObject; thumbprint: string; keyid?: string } | null {
-    if (this.cachedSigningKey !== undefined) {
-      return this.cachedSigningKey;
-    }
-
-    const raw = config.peers?.signingKeyJwk;
-    if (raw == null || (typeof raw === 'string' && raw.trim() === '')) {
-      this.cachedSigningKey = null;
-
-      return null;
-    }
-
-    try {
-      const jwk = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      const key = createPrivateKey({ key: jwk, format: 'jwk' });
-      // The thumbprint identifies the PUBLIC half; `d` is dropped by taking
-      // only the three required OKP members.
-      const thumbprint = jwkThumbprint(jwk as Record<string, unknown>);
-      // A `kid` changes the outbound keyid only when it is the sovereign AID or
-      // the `did:key` of this very key. Any other `kid` (a label, a CESR prefix)
-      // is left out, as it always was: peers verify the keyid, and would refuse it.
-      const keyid =
-        typeof jwk.kid === 'string' && (jwk.kid === sovereignKeyIdFor(jwk) || jwk.kid === didKeyIdFor(jwk))
-          ? jwk.kid
-          : undefined;
-
-      this.cachedSigningKey = { key, thumbprint, ...(keyid ? { keyid } : {}) };
-    } catch (error) {
-      // Never throw out of here: a misconfigured key must degrade to "this box
-      // does not sign", not take down every outbound ask.
-      //
-      // Only the error class is logged: a JSON parse error quotes part of its
-      // input, and the input is a private key.
-      this.logger.warn(
-        `peers.signingKeyJwk is unusable (${error instanceof Error ? error.name : 'unknown error'}); outbound asks will be unsigned`,
-      );
-      this.cachedSigningKey = null;
-    }
-
-    return this.cachedSigningKey;
   }
 }

@@ -23,13 +23,12 @@ export class DocumentParserService {
     const extractor = this.registry.resolve({ mimeType, filename });
 
     if (extractor == null) {
-      throw new Error(`No document extractor available for ${mimeType} (${filename})`);
+      throw new Error('No document extractor available');
     }
 
     this.logger.log('Dispatching parse request', {
       extractor: extractor.key,
-      mimeType,
-      filename,
+      bytes: fileBytes.byteLength,
     });
 
     return extractor.parse({ fileBytes, mimeType, filename });

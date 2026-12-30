@@ -8,6 +8,7 @@ import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import type { MemoryEntityOf } from '../../useEntityService';
 
 import { DocumentFileActions, formatBytes } from './DocumentFileActions';
+import { DocumentSearchStatus } from './DocumentSearchStatus';
 import { EntityDetailScaffold, EntityMedia, resolveStaticUrl } from './EntityDetailScaffold';
 
 // `updateFile` decodes the GlobalUID server-side, so pass the encoded id.
@@ -83,6 +84,9 @@ export function FileDetails({ entity }: Props) {
       rawData={data}
     >
       {downloadUrl && <DocumentFileActions href={downloadUrl} filename={data.filename} download />}
+      {!/^(image|video|audio)\//i.test(data.contentType) && (
+        <DocumentSearchStatus key={entity.id} id={entity.id} />
+      )}
     </EntityDetailScaffold>
   );
 }

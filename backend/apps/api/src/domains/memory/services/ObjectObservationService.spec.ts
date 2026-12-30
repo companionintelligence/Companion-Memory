@@ -46,7 +46,13 @@ describe('ObjectObservationService.retireMeshSightings', () => {
     expect(sql).toContain('DELETE FROM ci.object_observations');
     expect(sql).toContain("o.metadata ->> 'source' = 'mesh_objects'");
     expect(sql).toContain('starts_with(o.source_id, $4)');
-    expect(params).toEqual([USER, 'promote.observation', 'companion-scan', 'mesh:scan-7:', ['mesh:scan-7:chair_001']]);
+    expect(params).toEqual([
+      USER,
+      'promote.observation',
+      'companion-scan',
+      'mesh:scan-7:',
+      ['mesh:scan-7:chair_001'],
+    ]);
   });
 
   it('deletes confirmed sightings too: the delete never filters on confirmation', async () => {

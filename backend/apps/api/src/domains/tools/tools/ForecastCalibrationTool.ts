@@ -34,7 +34,7 @@ const ECE_ROUGHLY_CALIBRATED = 0.15;
 /** Deterministic quality line from fixed thresholds — no LLM. */
 export function calibrationQualityStatement(score: CalibrationScore | null): string {
   if (score === null || score.l0Top1Acc === null) {
-    return 'No scored forecasts yet — quality cannot be judged until the nightly scoring loop has run.';
+    return 'No score is available for the latest logged forecast model.';
   }
 
   const pct = Math.round(score.l0Top1Acc * 100);
@@ -54,8 +54,7 @@ export function calibrationQualityStatement(score: CalibrationScore | null): str
     } else if (score.ece <= ECE_ROUGHLY_CALIBRATED) {
       statement += ' and its confidence is roughly calibrated against those labels.';
     } else {
-      statement +=
-        ' but its stated confidence is poorly calibrated (probabilities overstate agreement with pipeline labels).';
+      statement += ' but its confidence is poorly calibrated against those labels.';
     }
   } else {
     statement += '.';
@@ -65,8 +64,8 @@ export function calibrationQualityStatement(score: CalibrationScore | null): str
     statement += ' Self-consistency has recently drifted below its trailing baseline.';
   }
 
-  if (score.modelVersion && score.modelVersion !== 'hmt' && !score.modelVersion.startsWith('hmt')) {
-    statement += ` The live histogram is currently served from the ${score.modelVersion} baseline, not the transformer.`;
+  if (score.modelVersion && /^b[012]($|[-_@.])/i.test(score.modelVersion)) {
+    statement += ` This score comes from replaying the ${score.modelVersion} baseline on earlier days.`;
   }
 
   return statement;
@@ -121,7 +120,7 @@ export class ForecastCalibrationTool extends BaseTool<ForecastCalibrationInput, 
       driftFlag: latest?.driftFlag ?? false,
       basis: CALIBRATION_BASIS,
       quality: calibrationQualityStatement(latest),
-      modelVersion: latest?.modelVersion ?? null,
+      modelVersion: latest?.modelVersion ?? report.loggedFamily ?? null,
     };
   }
 }

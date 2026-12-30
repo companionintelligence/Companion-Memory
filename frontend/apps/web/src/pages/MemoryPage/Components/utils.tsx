@@ -439,7 +439,7 @@ export function groupEntitiesByBucket(entities: EntityItem[], now: Date = new Da
 }
 
 /**
- * The scroll-footer status line shared by List and Gallery.
+ * The scroll-footer status line shared by List, Gallery and Timeline.
  *
  * The point is the denominator: "30 loaded" says nothing against a corpus of
  * 900k, so the count the server already returns (`search.totalCount`) is shown
@@ -453,13 +453,14 @@ export function formatLoadedCount(input: {
   totalCount: number;
   loadingMore: boolean;
   hasNextPage: boolean;
+  /** Disambiguate matches from slides or media shown alongside the count. */
+  showMatchUnit?: boolean;
 }): string {
-  const { loaded, totalCount, loadingMore, hasNextPage } = input;
-
-  const count =
-    totalCount > 0 && totalCount >= loaded
-      ? `${loaded.toLocaleString()} of ${totalCount.toLocaleString()} loaded`
-      : `${loaded.toLocaleString()} loaded`;
+  const { loaded, totalCount, loadingMore, hasNextPage, showMatchUnit } = input;
+  const hasTotal = totalCount > 0 && totalCount >= loaded;
+  const unit = showMatchUnit ? ((hasTotal ? totalCount : loaded) === 1 ? ' match' : ' matches') : '';
+  const ofTotal = hasTotal ? ` of ${totalCount.toLocaleString()}` : '';
+  const count = `${loaded.toLocaleString()}${ofTotal}${unit} loaded`;
 
   if (loadingMore) {
     return `${count} · loading…`;

@@ -18,6 +18,7 @@ Improvements over legacy single-sample (B=1) trainer:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -95,14 +96,18 @@ class TokenStreamFileDataset(Dataset):
     """
 
     def __init__(self, data: list[list[dict]] | Path | str) -> None:
+        self.sha256: str | None = None
         if isinstance(data, (str, Path)):
             path = Path(data)
             self.sequences: list[list[dict]] = []
-            with path.open("r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
+            digest = hashlib.sha256()
+            with path.open("rb") as f:
+                for raw in f:
+                    digest.update(raw)
+                    line = raw.decode("utf-8").strip()
                     if line:
                         self.sequences.append(json.loads(line))
+            self.sha256 = digest.hexdigest()
         else:
             self.sequences = data
 
@@ -476,21 +481,21 @@ def train_hmt_joint_parallel(
     dev = resolve_optimal_device(str(device) if device else None)
     l0_vocab = build_l0_vocab()
     if l1_vocab is None:
-        try:
+        if checkpoint_dir is None:
             l1_vocab = build_l1_vocab(user_id)
-        except Exception:
-            # When decoupled from PostgreSQL, build L1 vocab dynamically from dataset
+        else:
+            # A portable job must never read the live cluster registry, or
+            # seed its vocabulary from identifiers seen only in validation.
+            from ci.hbpe.model.vocab import _SPECIAL, _make_vocab
+
             l1_tokens = sorted(
                 {
                     t["token_id"]
-                    for ds in (train_dataset, val_dataset)
-                    for day in ds
+                    for day in train_dataset
                     for t in day
                     if t.get("level") == "L1" and t.get("token_id")
                 }
             )
-            from ci.hbpe.model.vocab import _SPECIAL, _make_vocab
-
             l1_vocab = _make_vocab(_SPECIAL + l1_tokens)
 
     log.info(
@@ -655,10 +660,9 @@ def train_hmt_joint_parallel(
                 ckpt_path,
                 lambda tmp, hmt_payload=hmt_payload: torch.save(hmt_payload, tmp),
             )
-            try:
+            # A separate artifact directory must never update the active model.
+            if checkpoint_dir is None:
                 write_architecture_stamp(user_id)
-            except Exception:
-                pass
             log.info(
                 "Epoch %d/%d (%.1fs) train=%.4f val=%.4f ✓ saved",
                 epoch,

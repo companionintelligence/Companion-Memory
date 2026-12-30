@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 /**
  * Signed-request authentication for the Hub -> CI-Server app-connect calls
- * (`/connect/exchange`, `/connect/revoke`, `/connect/rotate`).
+ * (`/connect/exchange`, `/connect/revoke`, `/connect/rotate`, `/connect/portal-token-requirement`).
  *
  * Unlike the Traefik forward-auth header (which attests only an identity), this
  * binds the signature to the specific request — method, path, and a hash of the

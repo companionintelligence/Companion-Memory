@@ -12,13 +12,16 @@ COPY --chmod=755 infrastructure/gateway/entrypoint.sh /usr/local/bin/gateway-ent
 # nginx.conf includes this file unconditionally; the entrypoint rewrites it
 # from TRUSTED_PROXY_CIDRS at start, and an empty one is what "trust nothing"
 # looks like if the entrypoint is ever bypassed.
-RUN : > /etc/nginx/trusted-proxies.conf && \
+RUN : > /etc/nginx/atlas-photo.map && \
+    : > /etc/nginx/trusted-proxies.conf && \
     printf 'map $host $gateway_host_allowed {\n  default 1;\n}\n' > /etc/nginx/allowed-hosts.conf
 
 # ──────────────────────────────────────────────────
 # Environment Variables
 #
 # Optional:
+#   APP_ATLAS_ORIGIN      https://atlas.ci.computer opts in to browser reads of
+#                         signed raster photos from Atlas. Empty disables it.
 #   TRUSTED_PROXY_CIDRS   Comma-separated addresses/CIDRs of the reverse proxies
 #                         in front of this gateway (a Hub sets it). X-Forwarded-For
 #                         is walked back past these to find the client. Empty (the

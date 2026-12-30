@@ -8,6 +8,7 @@ import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import type { MemoryEntityOf } from '../../useEntityService';
 
 import { DocumentFileActions, formatBytes, isHttpUrl } from './DocumentFileActions';
+import { DocumentSearchStatus, isStoredDocument } from './DocumentSearchStatus';
 import { EntityDetailScaffold, EntityMedia, resolveStaticUrl } from './EntityDetailScaffold';
 import { hasRichMedia, RichMediaCard } from './RichMediaCard';
 
@@ -120,6 +121,7 @@ export function ContentDetails({ entity }: Props) {
       rawData={data}
     >
       {showFileOpen && fileHref && <DocumentFileActions href={fileHref} filename={data.mediaFilename} />}
+      {isStoredDocument(data) && <DocumentSearchStatus key={entity.id} contentId={entity.id} />}
       {!fileHref && sourceHref && <DocumentFileActions href={sourceHref} label="Open source" />}
     </EntityDetailScaffold>
   );

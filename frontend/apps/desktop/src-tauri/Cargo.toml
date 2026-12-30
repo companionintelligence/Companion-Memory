@@ -32,6 +32,9 @@ sha2 = "0.11"
 # The self-updater (src/updater, src/update_signature.rs): Ed25519 for the release manifest's
 # signature and a private staging folder for the downloaded installer.
 ring = "0.17"
+# SLH-DSA-SHA2-128s (FIPS 205) for the update manifest's second, post-quantum signature
+# (update_signature.rs; Companion Hub's docs/adr/003-post-quantum-update-signing.md). Pure Rust.
+slh-dsa = "0.2"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 # Local-model sidecar mechanics (local_model/ollama_sidecar.rs): downloading and
@@ -65,6 +68,13 @@ open = "5"
 # upstream pointer-mutability fix until the GTK/Tauri stack can move to glib 0.20.
 [patch.crates-io]
 glib = { path = "vendor/glib-0.18.5" }
+
+# Signing with SLH-DSA takes about 7 s in an unoptimized build. The updater's tests sign the
+# manifests their local servers publish, so the signature code is optimized in test builds too.
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
 
 # panic = "unwind" (the Rust default) is deliberate: background work runs in
 # tokio::spawn / tray callbacks, and a panic there should unwind and be

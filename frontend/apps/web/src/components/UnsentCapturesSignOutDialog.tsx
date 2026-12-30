@@ -1,4 +1,6 @@
-import { AlertDialog } from '@ci/shadcn';
+import { useState } from 'react';
+
+import { AlertDialog, LoadingButton } from '@ci/shadcn';
 
 import { useAuth } from '@/hooks';
 
@@ -17,12 +19,25 @@ export function UnsentCapturesSignOutDialog() {
   const [{ signOutPrompt }, { confirmSignOut, cancelSignOut }] = useAuth();
   const { open, unsentCaptures, notificationError } = signOutPrompt;
   const one = unsentCaptures === 1;
+  // Signing out revokes the key and drops the offline copy, which can take a few seconds. The
+  // question stays up until it is done, rather than closing with nothing on screen to show for it.
+  const [signingOut, setSigningOut] = useState(false);
+
+  const signOut = async () => {
+    setSigningOut(true);
+
+    try {
+      await confirmSignOut();
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   return (
     <AlertDialog
-      open={open}
+      open={open || signingOut}
       onOpenChange={(next) => {
-        if (!next) {
+        if (!next && !signingOut) {
           cancelSignOut();
         }
       }}
@@ -44,10 +59,10 @@ export function UnsentCapturesSignOutDialog() {
           </AlertDialog.Description>
         </AlertDialog.Header>
         <AlertDialog.Footer>
-          <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-          <AlertDialog.Action variant="destructive" onClick={() => void confirmSignOut()}>
-            {notificationError ? 'Retry sign out' : 'Sign out'}
-          </AlertDialog.Action>
+          <AlertDialog.Cancel disabled={signingOut}>Cancel</AlertDialog.Cancel>
+          <LoadingButton variant="destructive" loading={signingOut} onClick={() => void signOut()}>
+            {signingOut ? 'Signing out…' : notificationError ? 'Retry sign out' : 'Sign out'}
+          </LoadingButton>
         </AlertDialog.Footer>
       </AlertDialog.Content>
     </AlertDialog>

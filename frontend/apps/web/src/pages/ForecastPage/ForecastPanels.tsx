@@ -3,7 +3,7 @@ import { useMemo } from 'react';
 import { Card, cn } from '@ci/shadcn';
 
 import type { ForecastBucket } from '@/api/useForecastService';
-import { l0Background } from '@/components/ForecastStrip/ForecastStrip';
+import { forecastModelName, l0Background } from '@/components/ForecastStrip/ForecastStrip';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import { normalizeClass } from '@/lib/activityPalette';
 import { HOUR_MINUTE, type DateTimeFormatter } from '@/lib/dateTimeFormat';
@@ -11,6 +11,7 @@ import { placeVisible } from '@/lib/forecastDisplay';
 
 import { COMMIT_MASS, branchPick, formatSlotClock, pickOpenSlot, rankSaccades } from './forageModel';
 import {
+  FIRST_ISSUE_METHOD,
   HEATMAP_COLUMNS,
   MINUTES_PER_SLOT,
   buildHeatmapRows,
@@ -32,6 +33,8 @@ type HistoryDay = {
     bucketIndex: number;
     predictedL0: Array<{ label: string; probability: number }>;
     actualL0?: string | null;
+    issuedL0?: string | null;
+    decisionPolicy?: string | null;
   }>;
 };
 
@@ -45,14 +48,14 @@ type PlaceItem = {
   backoffLevel?: string | null;
 };
 
-type Calibration = {
-  basis: string;
-  latest: {
-    l0Top1Acc: number | null;
-    ece: number | null;
-    driftFlag: boolean;
-    modelVersion?: string | null;
-  } | null;
+type CalibrationScore = {
+  nBuckets?: number | null;
+  l0Top1Acc?: number | null;
+  ece?: number | null;
+  driftFlag: boolean;
+  scoringMethod?: string | null;
+  issuedDecisionCount?: number | null;
+  issuedDecisionAgreement?: number | null;
 };
 
 function topLabel(
@@ -216,9 +219,9 @@ export function SaccadePanel({
       <Card.Header>
         <Card.Title>What would collapse {clock}</Card.Title>
         <Card.Description>
-          Discrete saccades over history days, not pixels. Ranked by how much that day&apos;s same half-hour
-          disagrees with tomorrow (KL). High disagreement is high epistemic value — reading that slice would
-          move the call. Matrices that never fill: duration, source type, L2.
+          Discrete saccades over history days, not pixels. Ranked by how much that day&apos;s same
+          quarter-hour disagrees with tomorrow (KL). High disagreement is high epistemic value — reading that
+          slice would move the call. Matrices that never fill: duration, source type, L2.
         </Card.Description>
       </Card.Header>
       <Card.Content className="flex flex-col gap-3">
@@ -229,7 +232,7 @@ export function SaccadePanel({
               <span className="w-28 shrink-0 font-medium">{formatRowLabel(row.date)}</span>
               <span className="min-w-0 flex-1 truncate text-muted-foreground">
                 {row.observed
-                  ? `observed ${row.observed}`
+                  ? `inferred ${row.observed}`
                   : row.predicted
                     ? `predicted ${row.predicted}`
                     : 'no label'}
@@ -386,32 +389,72 @@ export function NextPlacesPanel({ places }: { places: PlaceItem[] }) {
   );
 }
 
-export function CalibrationPanel({ calibration }: { calibration: Calibration | null }) {
-  if (!calibration?.latest) {
-    return null;
+export function CalibrationPanel({ family, score }: { family: string; score: CalibrationScore | null }) {
+  const model = forecastModelName(family);
+  if (score?.scoringMethod != null && score.scoringMethod !== FIRST_ISSUE_METHOD) {
+    return (
+      <Card>
+        <Card.Header>
+          <Card.Title>Forecast agreement</Card.Title>
+          <Card.Description>
+            This version of Memory cannot interpret the latest {model} score.
+          </Card.Description>
+        </Card.Header>
+      </Card>
+    );
   }
 
-  const acc = calibration.latest.l0Top1Acc;
-  const ece = calibration.latest.ece;
+  const replay = /^b[012]$/.test(family);
+  const count = score?.issuedDecisionCount;
+  const agreement = score?.issuedDecisionAgreement;
+  const hasChoices =
+    score?.scoringMethod === FIRST_ISSUE_METHOD &&
+    count != null &&
+    Number.isSafeInteger(count) &&
+    count > 0 &&
+    agreement != null &&
+    agreement >= 0 &&
+    agreement <= 1;
 
   return (
     <Card>
       <Card.Header>
-        <Card.Title>Forecast trust</Card.Title>
+        <Card.Title>Forecast agreement</Card.Title>
         <Card.Description>
-          Self-consistency against pipeline labels ({calibration.basis}), not ground-truth accuracy.
+          {score
+            ? 'Memory compares forecasts with a label inferred later from your data. Both can be wrong. An issued choice can differ from the activity with the highest probability.'
+            : `No score is available for ${model} yet. Memory needs past forecasts and later activity labels to compare.`}
         </Card.Description>
       </Card.Header>
-      <Card.Content className="flex flex-col gap-1 text-sm">
-        <div>Top-1 match: {acc == null ? '—' : `${Math.round(acc * 100)}%`}</div>
-        <div>Calibration error (ECE): {ece == null ? '—' : ece.toFixed(3)}</div>
-        {calibration.latest.modelVersion && calibration.latest.modelVersion !== 'hmt' && (
-          <div>Served from the {calibration.latest.modelVersion} baseline (not the transformer).</div>
-        )}
-        {calibration.latest.driftFlag && (
-          <div className="text-destructive">Self-consistency has drifted below its recent baseline.</div>
-        )}
-      </Card.Content>
+      {score && (
+        <Card.Content className="flex flex-col gap-1 text-sm">
+          <div>
+            {replay
+              ? `This score replays the ${model} on earlier days.`
+              : `Your most recently logged forecast used ${model}.`}
+          </div>
+          {!replay && (
+            <div>
+              {hasChoices
+                ? `Issued activity match · ${Math.round(agreement * 100)}% across ${count} ${count === 1 ? 'slot' : 'slots'}`
+                : score.scoringMethod == null
+                  ? 'Earlier score. Only probability data is available.'
+                  : 'No recorded choices are available for this score.'}
+            </div>
+          )}
+          <div>
+            Highest probability match ·{' '}
+            {score.l0Top1Acc == null ? '—' : `${Math.round(score.l0Top1Acc * 100)}%`}
+            {score.nBuckets != null &&
+              score.nBuckets > 0 &&
+              ` across ${score.nBuckets} ${score.nBuckets === 1 ? 'slot' : 'slots'}`}
+          </div>
+          <div>Calibration error (ECE) · {score.ece == null ? '—' : score.ece.toFixed(3)}</div>
+          {score.driftFlag && (
+            <div className="text-destructive">Agreement has dropped compared with the previous period.</div>
+          )}
+        </Card.Content>
+      )}
     </Card>
   );
 }
@@ -431,20 +474,23 @@ function cellColor(label: string): string {
 
 function cellTitle(cell: HeatmapCell, rowLabel: string, fmt: DateTimeFormatter): string {
   const window = `${rowLabel} ${formatClock(cell.localMin, fmt)}–${formatClock(cell.localMin + MINUTES_PER_SLOT, fmt)}`;
-  const probability = cell.predictedProbs.find((entry) => entry.label === cell.predictedDominant);
-  const confidence = `${Math.round((probability?.probability ?? 0) * 100)}%`;
+  const describe = (label: string) => {
+    const probability = cell.predictedProbs.find((entry) => entry.label === label)?.probability;
 
-  if (cell.kind === 'predicted') {
-    return `${window}: predicted ${cell.predictedDominant} (${confidence})`;
+    return probability == null ? label : `${label} (${Math.round(probability * 100)}%)`;
+  };
+
+  const parts = [cell.issuedL0 ? `predicted ${describe(cell.issuedL0)}` : 'choice unavailable'];
+
+  if (cell.predictedDominant && cell.predictedDominant !== cell.issuedL0) {
+    parts.push(`highest probability ${describe(cell.predictedDominant)}`);
   }
 
-  if (!cell.predictedDominant) {
-    return `${window}: ${cell.actualL0} — nothing was predicted for this slot`;
+  if (cell.actualL0) {
+    parts.push(`inferred ${cell.actualL0}`);
   }
 
-  return cell.divergent
-    ? `${window}: predicted ${cell.predictedDominant} (${confidence}), actually ${cell.actualL0} — missed`
-    : `${window}: ${cell.actualL0}, as predicted (${confidence})`;
+  return `${window} · ${parts.join(', ')}`;
 }
 
 function HeatmapCellView({ cell, rowLabel }: { cell: HeatmapCell | null; rowLabel: string }) {
@@ -468,24 +514,20 @@ function HeatmapCellView({ cell, rowLabel }: { cell: HeatmapCell | null; rowLabe
 }
 
 /**
- * Where the model was wrong.
- *
- * "Forecast trust" reports top-1 match and ECE — one number for how often the
- * model is right, with no way to see WHICH hours it misses. This grid puts each
- * logged day on a row of 96 fifteen-minute slots: past days render the class that actually
- * happened, ringed wherever the model's dominant class disagreed; then a seam;
- * then the day ahead at confidence opacity. A ring that keeps landing at 6pm
- * says something an aggregate ECE never can.
+ * A ring compares the first eligible choice to the later inferred label.
+ * Older probability-only slots stay visible and out of the comparison.
  *
  * Rows are the model's forecast days (HBPE logs and bins by UTC); columns are
  * the viewer's local clock — the same display-only reordering the strip above
  * applies. See heatmapModel.ts.
  */
 export function DivergenceHeatmapPanel({
+  family,
   historyDays = [],
   buckets = [],
   className,
 }: {
+  family?: string | null;
   historyDays?: HistoryDay[];
   buckets?: ForecastBucket[];
   className?: string;
@@ -497,8 +539,7 @@ export function DivergenceHeatmapPanel({
         historyDays.map((day) => ({
           date: day.date,
           buckets: day.buckets.map((slot) => ({
-            bucketIndex: slot.bucketIndex,
-            predictedL0: slot.predictedL0,
+            ...slot,
             actualL0: slot.actualL0 ?? null,
           })),
         })),
@@ -508,26 +549,28 @@ export function DivergenceHeatmapPanel({
   );
 
   const { scored, missed } = useMemo(() => tallyDivergence(rows), [rows]);
+  const past = rows.filter((row) => row.kind === 'past').flatMap((row) => row.cells);
+  const missing = past.filter((cell) => cell && !cell.issuedL0).length;
+  const pending = past.filter((cell) => cell?.issuedL0 && !cell.actualL0).length;
   const firstAhead = rows.findIndex((row) => row.kind === 'ahead');
 
-  // Nothing logged and nothing forecast — "Forecast trust" already says the
-  // engine is cold, so an empty grid would only repeat it.
   if (rows.length === 0) {
     return null;
   }
 
   const summary =
     scored === 0
-      ? 'No slots scored yet — rings appear once the nightly actuals backfill has run.'
-      : `Missed ${missed} of ${scored} scored slots (${Math.round((missed / scored) * 100)}%).`;
+      ? 'No comparisons yet. Each slot needs a recorded choice and an inferred label.'
+      : `Forecasts and inferred labels differed in ${missed} of ${scored} ${scored === 1 ? 'slot' : 'slots'} (${Math.round((missed / scored) * 100)}%).`;
 
   return (
     <Card className={className}>
       <Card.Header>
-        <Card.Title>Where it was wrong</Card.Title>
+        <Card.Title>Where forecasts and labels differ</Card.Title>
         <Card.Description>
-          Each row is a forecast day, each cell a 15-minute slot on your local clock. Past days show what
-          actually happened; a ring marks a slot the model called differently.
+          {family ? `${forecastModelName(family)} · ` : ''}Rows show UTC days in 15-minute slots on your local
+          clock. A ring marks a difference between the first choice issued the day before and the later
+          inferred label.
         </Card.Description>
       </Card.Header>
       <Card.Content className="flex flex-col gap-3">
@@ -555,7 +598,7 @@ export function DivergenceHeatmapPanel({
                 <>
                   <div />
                   <div className="flex items-center gap-2 py-0.5" role="separator">
-                    <span className="text-[9px] text-muted-foreground">observed</span>
+                    <span className="text-[9px] text-muted-foreground">past</span>
                     <div className="flex-1 border-t border-dashed border-border" />
                     <span className="text-[9px] text-muted-foreground">forecast</span>
                   </div>
@@ -578,9 +621,18 @@ export function DivergenceHeatmapPanel({
         </div>
 
         <p className="text-sm text-muted-foreground">{summary}</p>
+        {(missing > 0 || pending > 0) && (
+          <p className="text-xs text-muted-foreground">
+            {missing > 0 &&
+              `${missing} past ${missing === 1 ? 'slot has' : 'slots have'} no verified choice. `}
+            {pending > 0 &&
+              `${pending} ${pending === 1 ? 'choice has' : 'choices have'} no usable inferred label. `}
+            {missing + pending === 1 ? 'This slot is excluded.' : 'These slots are excluded.'}
+          </p>
+        )}
         <p className="text-[10px] text-muted-foreground">
-          Solid cells are observed. Faded cells are predictions — the fainter the cell, the less sure the
-          model was.
+          Solid cells show inferred labels. Faded cells show the issued choice when available, otherwise the
+          activity with the highest probability.
         </p>
       </Card.Content>
     </Card>

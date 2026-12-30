@@ -20,10 +20,11 @@ name: Desktop Build
 # successful run of THIS workflow exists for the same commit SHA — the Cargo
 # test step below is the only place the desktop crate's tests run at all, and
 # the release lane runs none of its own. Two consequences for anyone editing
-# this file: a release now requires `gh workflow run desktop-build.yml --ref
-# <branch>` to have gone green on that exact commit first, and deleting or
-# permanently `if:`-disabling the test step silently converts the gate into a
-# rubber stamp.
+# this file: a release requires this workflow to have gone green on that exact
+# commit, dispatched (`gh workflow run desktop-build.yml --ref <branch>`) or
+# called by release.yml, which runs it as "Tests: Desktop build" when it finds
+# no green run. Deleting or permanently `if:`-disabling the test step silently
+# converts the gate into a rubber stamp.
 
 # GATED TO MANUAL, like all thirteen of this repo's workflows as of
 # 2026-09-17 (the count docs/CI.md keeps — its table is the canonical one).
@@ -43,13 +44,22 @@ on:
         description: 'Also build Linux ARM64 and Windows ARM64. Experimental: not released, and a failure there leaves the run green.'
         type: boolean
         default: false
+  # release.yml runs this itself, as its "Tests: Desktop build" job, when the commit it
+  # releases has no green run of it. Called, `github.workflow` is the caller's
+  # name, hence the literal prefix on the concurrency group below.
+  workflow_call:
+    inputs:
+      arm:
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
   packages: read
 
 concurrency:
-  group: desktop-build-${{ github.ref }}
+  group: desktop-build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -125,7 +135,7 @@ jobs:
       - name: Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       # The same locked Tauri CLI desktop-release.yml builds with, so the
       # green run that release gate looks for was produced by the same CLI
@@ -135,6 +145,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # --force: GitHub's Windows machines come with a `yarn` where npm puts Corepack's,
+          # and npm won't replace a file it didn't install.
+          npm install --global --force corepack@0.36.0
           corepack enable
           yarn install --immutable
           yarn tauri --version

@@ -62,7 +62,6 @@ describe('GraphController — search and node source', () => {
     };
 
     const controller = new GraphController(
-      {} as never, // graphEvents
       graphQuery as never,
       {} as never, // graphUtility
       {} as never, // userContext

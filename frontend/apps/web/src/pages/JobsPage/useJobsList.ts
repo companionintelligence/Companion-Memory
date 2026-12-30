@@ -1,9 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useDebounced } from '@ci/common';
 
-import { fetchJson, useDebounced } from '@ci/common';
-
-import { readJobsSnapshot, writeJobsSnapshot } from './jobsSnapshots';
-import { useJobsAuth } from './useJobsAuth';
+import { useJobsQuery } from './useJobsQuery';
 
 export interface JobListItem {
   readonly id: string;
@@ -112,78 +109,12 @@ function listUrl(query: string): string {
 }
 
 export function useJobsList(filters: JobFilters, refreshIntervalMs = 15000) {
-  const [restored] = useState(() => readJobsSnapshot<JobListResponse>(listUrl(toQueryString(filters))));
-
-  const [data, setData] = useState<JobListResponse | null>(restored?.value ?? null);
-  const [loading, setLoading] = useState(restored == null);
-  const [error, setError] = useState<string | null>(null);
-
-  const { ready, headers } = useJobsAuth();
-
   const debouncedSearch = useDebounced(filters.search, 300);
 
-  const query = useMemo(
-    () => toQueryString({ ...filters, search: debouncedSearch }),
-    [filters, debouncedSearch],
+  // Change the view immediately, but wait for typing to settle before scanning.
+  return useJobsQuery<JobListResponse>(
+    listUrl(toQueryString(filters)),
+    refreshIntervalMs,
+    debouncedSearch.trim() === filters.search.trim(),
   );
-
-  // A page this session has already fetched renders at once when the filters
-  // swing back to it — including the phone's page-size switch, which changes
-  // the query on the very first commit and would otherwise blank the table
-  // every time Jobs is opened on a phone.
-  useEffect(() => {
-    const snapshot = readJobsSnapshot<JobListResponse>(listUrl(query));
-
-    if (snapshot) {
-      setData(snapshot.value);
-      setLoading(false);
-    }
-  }, [query]);
-
-  const load = useCallback(async () => {
-    if (!ready) {
-      return;
-    }
-
-    try {
-      const response = await fetchJson<JobListResponse>(listUrl(query), { headers });
-
-      setData(response ?? null);
-      setError(null);
-
-      if (response) {
-        writeJobsSnapshot(listUrl(query), response);
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [ready, headers, query]);
-
-  useEffect(() => {
-    if (!ready) {
-      return;
-    }
-
-    void load();
-
-    if (refreshIntervalMs <= 0) {
-      return;
-    }
-
-    const handle = window.setInterval(() => {
-      // Polling a hidden tab bills the appliance for a partitioned scan nobody
-      // is looking at.
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        return;
-      }
-
-      void load();
-    }, refreshIntervalMs);
-
-    return () => window.clearInterval(handle);
-  }, [ready, load, refreshIntervalMs]);
-
-  return { data, loading, error, refresh: load } as const;
 }

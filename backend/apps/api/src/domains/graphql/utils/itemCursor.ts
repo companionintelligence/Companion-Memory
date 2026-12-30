@@ -30,6 +30,7 @@
 import { decodeKeysetCursor, encodeKeysetCursor } from '@ci/common/pagination/keysetCursor';
 
 export interface ItemCursor {
+  lastSeenAt?: string | null;
   createdAt: string;
   id: string;
 }
@@ -54,10 +55,32 @@ function isInstant(text: string): boolean {
 }
 
 export function encodeItemCursor(cursor: ItemCursor): string {
+  if (cursor.lastSeenAt !== undefined) {
+    return encodeKeysetCursor(['seen', cursor.lastSeenAt ?? 'unseen', cursor.createdAt, cursor.id]);
+  }
+
   return encodeKeysetCursor([cursor.createdAt, cursor.id]);
 }
 
-export function decodeItemCursor(raw: string | null | undefined): ItemCursor | null {
+export function decodeItemCursor(raw: string | null | undefined, recent = false): ItemCursor | null {
+  if (recent) {
+    const fields = decodeKeysetCursor(raw, 4);
+    if (fields == null || fields[0] !== 'seen') {
+      return null;
+    }
+
+    const [, lastSeenAt, createdAt, id] = fields;
+    if (
+      (lastSeenAt !== 'unseen' && !isInstant(lastSeenAt)) ||
+      !isInstant(createdAt) ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
+    ) {
+      return null;
+    }
+
+    return { lastSeenAt: lastSeenAt === 'unseen' ? null : lastSeenAt, createdAt, id };
+  }
+
   const parts = decodeKeysetCursor(raw, 2);
 
   if (parts == null) {

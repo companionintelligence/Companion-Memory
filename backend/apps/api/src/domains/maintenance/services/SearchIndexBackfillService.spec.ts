@@ -1,3 +1,4 @@
+import { JobControlStore } from '@ci/common/job-controls';
 import { BrowserActivityCreatedEvent } from '@ci/domains/browser-activity/events';
 import { ThreadCreatedEvent } from '@ci/domains/conversations/events';
 import { FileCreatedEvent } from '@ci/domains/files/events';
@@ -13,6 +14,7 @@ import {
 import { NoteCreatedEvent } from '@ci/domains/notes/events';
 import { STAGE_ID_LIST } from '@ci/domains/pipeline';
 import { TaskCreatedEvent } from '@ci/domains/planning/events';
+import { PositionCreatedEvent } from '@ci/domains/position/events';
 
 import {
   BACKFILLABLE_ENTITIES,
@@ -102,7 +104,52 @@ function makeDataSource(
     return page.map((id) => (timePaged ? { id, ts: `ts-${id}` } : { id }));
   });
 
-  return { query, calls, embeddedProbes } as const;
+  const positionRead = jest.fn(async (_sql: string, _params: unknown[]): Promise<unknown[]> => []);
+  const readCheckpoint = jest.fn(async (): Promise<unknown[]> => [
+    { ts: null, owner: null, rewind: null, through: 'bound' },
+  ]);
+  const saveCheckpoint = jest.fn(async (_params: unknown[]) => []);
+  const localQuery = jest.fn(async (sql: string, params?: unknown[]) => {
+    if (!params) {
+      return [];
+    }
+
+    if (sql.includes('WITH page AS')) {
+      return positionRead(sql, params);
+    }
+
+    if (sql.includes('LEFT JOIN ci_search.position_backfill_checkpoints')) {
+      return readCheckpoint();
+    }
+
+    if (sql.includes('INSERT INTO ci_search.position_backfill_checkpoints')) {
+      return saveCheckpoint(params);
+    }
+
+    return [];
+  });
+  const runner = {
+    connect: jest.fn(),
+    query: jest.fn(async (_sql: string, _params?: unknown[]) => [{ acquired: true }]),
+    manager: {
+      transaction: jest.fn(async (run: (m: { query: typeof localQuery }) => Promise<unknown[]>) =>
+        run({ query: localQuery }),
+      ),
+    },
+    release: jest.fn(),
+  };
+
+  return {
+    query,
+    calls,
+    embeddedProbes,
+    createQueryRunner: () => runner,
+    runner,
+    positionRead,
+    readCheckpoint,
+    saveCheckpoint,
+    localQuery,
+  } as const;
 }
 
 function makeService(pagesByType: Record<string, string[][]>, embeddedByType: Record<string, number> = {}) {
@@ -163,6 +210,168 @@ describe('PIPELINE_COVERED_STAGES', () => {
     expect(Object.keys(PIPELINE_COVERED_STAGES).sort()).toEqual(
       BACKFILLABLE_ENTITIES.filter((type) => !uncovered.includes(type)).sort(),
     );
+  });
+});
+
+describe('SearchIndexBackfillService position pages', () => {
+  const row = (id: string, cell: string | null, missing = true) => ({
+    id,
+    cell,
+    missing,
+    day: 5,
+    owner: 'owner',
+    ts: `2026-01-01 00:00:00.00000${id}+00`,
+  });
+
+  it('retains first cells across empty pages, missing ids, skips and indexed rows', async () => {
+    const { service, sendMany, ds } = makeService({});
+    ds.positionRead
+      .mockResolvedValueOnce([row('1', 'indexed', false), row('2', 'skipped', false), row('3', null)])
+      .mockResolvedValueOnce([row('4', 'indexed'), row('5', 'skipped'), { ...row('6', 'null-id'), id: null }])
+      .mockResolvedValueOnce([row('7', 'null-id'), row('8', 'new'), row('9', 'new')]);
+
+    const result = await service.backfill({ entityTypes: ['position'], batchSize: 3, userId: 'owner' });
+    expect(result.perType.position).toBe(1);
+    expect(sendMany).toHaveBeenCalledWith(SEARCH_INDEX_QUEUE, [
+      { name: PositionCreatedEvent, data: { positionId: '8' } },
+    ]);
+    expect(ds.positionRead.mock.calls.map(([, params]) => params.slice(0, 4))).toEqual([
+      [null, null, 'owner', 3],
+      [row('3', null).ts, 'owner', 'owner', 3],
+      [row('6', null).ts, 'owner', 'owner', 3],
+      [row('9', null).ts, 'owner', 'owner', 3],
+    ]);
+    const sql = ds.positionRead.mock.calls[0][0];
+    expect(sql).toContain('ORDER BY p.time, p.user_id');
+    expect(sql).toContain('LIMIT $4');
+    expect(sql).not.toContain('SELECT p2.id');
+    expect(ds.localQuery).toHaveBeenCalledWith("SET LOCAL statement_timeout = '5s'");
+    expect(ds.localQuery).toHaveBeenCalledWith("SET LOCAL lock_timeout = '500ms'");
+    expect(ds.runner.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a timed-out page from the exact last acknowledged cursor', async () => {
+    const { service, ds } = makeService({});
+    ds.positionRead
+      .mockResolvedValueOnce([row('1', 'first')])
+      .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: '57014' }))
+      .mockResolvedValueOnce([row('2', 'second')]);
+    const result = await service.backfill({ entityTypes: ['position'], batchSize: 50000 });
+    expect(result.errors).toBeUndefined();
+    expect(result.enqueued).toBe(2);
+    expect(ds.positionRead.mock.calls[1][1].slice(0, 4)).toEqual([row('1', null).ts, 'owner', null, 2000]);
+    expect(ds.positionRead.mock.calls[2][1]).toEqual(ds.positionRead.mock.calls[1][1]);
+  });
+
+  it('does not start a replacement read after an operator cancellation', async () => {
+    const { service, ds } = makeService({});
+    const canceled = Object.assign(new Error('canceling statement due to user request'), { code: '57014' });
+    ds.positionRead.mockRejectedValueOnce(canceled);
+    const result = await service.backfill({ entityTypes: ['position'] });
+    expect(result.errors?.position).toBe(canceled.message);
+    expect(ds.positionRead).toHaveBeenCalledTimes(1);
+    expect(ds.runner.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops and releases a scoped lease on queue failure without reading ahead', async () => {
+    const { service, ds, sendMany } = makeService({});
+    ds.positionRead.mockResolvedValueOnce([row('1', 'first')]);
+    sendMany.mockRejectedValueOnce(new Error('queue down'));
+    const result = await service.backfill({ entityTypes: ['position'], userId: 'owner' });
+    expect(result.errors?.position).toBe('queue down');
+    expect(ds.saveCheckpoint).not.toHaveBeenCalled();
+    expect(result.perType.position).toBe(0);
+    expect(ds.positionRead).toHaveBeenCalledTimes(1);
+    expect(ds.runner.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_unlock('), ['owner']);
+    expect(ds.runner.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_unlock_shared('));
+    expect(ds.runner.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops retrying lock contention without acknowledging the failed read', async () => {
+    const { service, ds } = makeService({});
+    ds.positionRead.mockRejectedValue(Object.assign(new Error('lock timeout'), { code: '55P03' }));
+    const result = await service.backfill({ entityTypes: ['position'] });
+    expect(result.errors?.position).toBe('lock timeout');
+    expect(ds.positionRead).toHaveBeenCalledTimes(3);
+    expect(ds.saveCheckpoint).not.toHaveBeenCalled();
+    expect(ds.runner.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes at an exact capped cursor without re-emitting representatives during warm-up', async () => {
+    const { service, ds, sendMany } = makeService({});
+    const first = row('1', 'a');
+    const second = row('2', 'b');
+    const third = row('3', 'a');
+    ds.positionRead.mockResolvedValueOnce([first, second, third]);
+    const result = await service.backfill({ entityTypes: ['position'], userId: 'owner', limitPerType: 1 });
+    expect(result.enqueued).toBe(1);
+    expect(ds.saveCheckpoint).toHaveBeenCalledWith(['owner', first.ts, 'owner', 'bound']);
+    ds.readCheckpoint.mockResolvedValueOnce([
+      { ts: first.ts, owner: 'owner', rewind: 'prior', through: 'bound' },
+    ]);
+    ds.positionRead
+      .mockResolvedValueOnce([{ ...first, replayed: true }])
+      .mockResolvedValueOnce([second, third]);
+    const resumed = await service.backfill({ entityTypes: ['position'], userId: 'owner', batchSize: 2 });
+    expect(resumed.enqueued).toBe(1);
+    expect(ds.positionRead.mock.calls[1][1]).toEqual([
+      'prior',
+      'owner',
+      'owner',
+      2,
+      'bound',
+      first.ts,
+      'owner',
+    ]);
+    expect(sendMany).toHaveBeenLastCalledWith(SEARCH_INDEX_QUEUE, [
+      { name: PositionCreatedEvent, data: { positionId: second.id } },
+    ]);
+    expect(ds.saveCheckpoint).toHaveBeenCalledTimes(2);
+    expect(ds.saveCheckpoint).toHaveBeenLastCalledWith(['owner', third.ts, 'owner', 'bound']);
+    expect(ds.localQuery).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM ci_search.position_backfill_checkpoints'),
+      ['owner'],
+    );
+  });
+
+  it('keeps paused deliveries and stops before disabled work can advance a checkpoint', async () => {
+    const { service, ds, sendMany } = makeService({});
+    const mode = jest
+      .spyOn(JobControlStore, 'queueMode')
+      .mockReturnValueOnce('paused')
+      .mockReturnValue('disabled');
+    try {
+      ds.positionRead.mockResolvedValueOnce([row('1', 'a')]).mockResolvedValueOnce([row('2', 'b')]);
+      const result = await service.backfill({ entityTypes: ['position'] });
+      expect(result.errors?.position).toMatch(/disabled/);
+      expect(result.enqueued).toBe(1);
+      expect(sendMany).toHaveBeenCalledTimes(1);
+      expect(ds.saveCheckpoint.mock.calls).toEqual([[[null, row('1', 'a').ts, 'owner', 'bound']]]);
+    } finally {
+      mode.mockRestore();
+    }
+  });
+
+  it('does not retry a successful enqueue if writing its checkpoint fails', async () => {
+    const { service, ds, sendMany } = makeService({});
+    ds.positionRead.mockResolvedValueOnce([row('1', 'a')]);
+    ds.saveCheckpoint.mockRejectedValueOnce(new Error('checkpoint unavailable'));
+    const result = await service.backfill({ entityTypes: ['position'] });
+    expect(result.errors?.position).toBe('checkpoint unavailable');
+    expect(result.enqueued).toBe(1);
+    expect(sendMany).toHaveBeenCalledTimes(1);
+    expect(ds.positionRead).toHaveBeenCalledTimes(1);
+    expect(ds.runner.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('declines an overlapping owner sweep and continues other types', async () => {
+    const { service, ds } = makeService({ product: [['p1']] });
+    ds.runner.query.mockResolvedValueOnce([{ acquired: true }]).mockResolvedValueOnce([{ acquired: false }]);
+    const result = await service.backfill({ entityTypes: ['position', 'product'], userId: 'owner' });
+    expect(result.errors?.position).toMatch(/already running/);
+    expect(result.perType.product).toBe(1);
+    expect(ds.positionRead).not.toHaveBeenCalled();
+    expect(ds.runner.release).toHaveBeenCalledTimes(1);
   });
 });
 

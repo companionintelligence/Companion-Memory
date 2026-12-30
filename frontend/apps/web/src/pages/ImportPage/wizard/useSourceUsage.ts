@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 
+import { savesToMemory } from '../runFormat';
 import { useImportApi, type CatalogSource, type ImportRun } from '../useImportApi';
 
 /**
@@ -34,6 +35,9 @@ const RUN_PAGE = 200;
  * single row failed to push or one entity was skipped — routine for a real
  * multi-source archive — and treating it as "never imported" would tell most
  * people their completed import never happened.
+ *
+ * An upload that was read and still waits for Sync does not count, however it
+ * ended: its records are not in memory. It counts once Sync has saved them.
  */
 export function useSourceUsage(): ReadonlyMap<string, string> {
   const api = useImportApi();
@@ -57,6 +61,10 @@ export function useSourceUsage(): ReadonlyMap<string, string> {
 
         for (const run of runs) {
           if ((run.status !== 'completed' && run.status !== 'partial') || run.finishedAt == null) {
+            continue;
+          }
+
+          if (!savesToMemory(run)) {
             continue;
           }
 

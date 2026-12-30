@@ -148,6 +148,7 @@ function mostSpecificPlaces<T extends { name: string }>(places: T[]): T[] {
  * stay identical to them.
  */
 const MEASURED_LOCATION_SQL = `(COALESCE(event.metadata->>'location_source', '') <> 'estimated'
+       AND COALESCE(event.metadata->>'location_source','') NOT IN ('approximate','user_approximate')
        AND NOT (COALESCE(event.metadata->>'location_source', '') = 'reverse_geocoded'
                 AND COALESCE(event.inference_sources->>'method', '') = 'temporal_nn'))`;
 

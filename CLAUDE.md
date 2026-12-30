@@ -104,12 +104,14 @@ Makefile's text the same way, and throws if a pin has gone missing.
 `caddy` (admin API live on `:2019`) and `ollama` (on `:11434`) are present — those three
 checks now live in `scripts/xtask/commands/dev.ts`.
 
-**CI is `workflow_dispatch`-only, with one exception since 2026-12-05.**
-`spec-check.yml` also runs on pull requests and on pushes to `main`: the
-repository is public and the job runs on a standard GitHub-hosted runner, so
-GitHub does not bill it, and `scripts/docs-check.mjs` allows that one workflow
-only. Nothing else runs on push, pull request, tag or schedule, so an absent
-check means nobody dispatched it, not that anything passed. Start one with
+**CI is `workflow_dispatch`-only except for four free workflows.**
+`spec-check.yml` also runs on pull requests and pushes to `main`.
+`critical-capture.yml` runs on pull requests and nightly. `ios-podfile-lock.yml`
+runs on Dependabot's iOS pull requests and commits the `Podfile.lock` they leave
+out. `phone-yarn-locks.yml` does the same for the phone apps' `yarn.lock` files on
+its pull requests that touch the in-repo Capacitor plugins. The public repository uses standard GitHub-hosted Linux runners for these, and
+`scripts/docs-check.mjs` enforces that restriction. An absent check has no
+verification result. Start a manual run with
 `gh workflow run <file> --ref <branch-or-tag>`.
 
 Until 2026-09-17 there were four exceptions — `pr-gate.yml` on every PR,
@@ -136,7 +138,7 @@ gh api repos/companionintelligence/CI-Server/branches/main/protection --jq '.req
 `Resolve VERSION from tag` steps do `tag="${GITHUB_REF#refs/tags/}"`, so on a
 branch ref `VERSION` becomes the literal `refs/heads/main` — not a legal image
 tag. The `Refuse to publish a non-release ref` guard — first step of **all four**
-of its jobs (`verify-ci-passed`, `build`, `push`, `merge-and-register`; this said
+of its jobs (`verify-ci-passed`, `build`, `push`, `merge-manifests`; this said
 "three" before `push` split out of `build`), before any checkout, matching `GITHUB_REF`
 against the workflow-level `RELEASE_TAG_RE` — now rejects that in seconds
 instead of after the two `timeout-minutes: 150` matrix legs (`ubuntu-latest`,
@@ -145,15 +147,26 @@ correct: the run still ends red and nothing is released. `docs/CI.md`'s
 generated "Cut a release" block still says `--ref main` — it is wrong; see the
 hand-maintained note in that file.
 
+**To release `main`, run `start-release.yml` on it** (Actions: **Start a release**). It
+picks the version, runs the gates and waits for them, tags the commit and runs
+`release.yml` on the tag. Like `release.yml` it is a dry run unless dispatched with
+`-f dry_run=false`. Merge the release notes first.
+
 **A release is one `release.yml` run on the tag.** It calls `publish.yml`, creates the
 GitHub Release, starts Memory Desktop (`desktop-release.yml`, as a run of its own so its
 Windows lane gets the `production` Environment's signing secrets) and the phone apps
 (`mobile-release.yml`, only when something they contain changed), then checks every
-platform with `scripts/release/release-check.mjs`. The desktop and phone apps take the
+platform with `scripts/release/release-check.mjs`. The apps build alongside the images and
+publish nothing until this run's images are out (`scripts/release/wait-for-server-images.mjs`). The desktop and phone apps take the
 server's version number (server 2026.11.17 ships Memory Desktop 2026.11.17). Before
-tagging, the gates `publish.yml`'s `GATED_WORKFLOWS` marks required, plus
-`desktop-build.yml`, must be green at that commit. Steps, version rules and what stays
-manual: `docs/CI.md`, section "Release in one run". To see where a release has landed at
+tagging, merge `docs/release-notes/<version>.md` (and the Play notes when the phones
+build): the run stops without it, in a dry run too. The gates `publish.yml`'s
+`GATED_WORKFLOWS` marks required, plus `desktop-build.yml`, must pass at that commit;
+the run runs any of them that has no green run itself, as its `Tests: ...` jobs, before
+it builds anything. Dispatch it with `-f dry_run=false`, or it is a dry run. The desktop
+release also opens the Homebrew and Scoop PRs, for you to merge, once
+`CI_PACKAGE_MANAGERS_TOKEN` is on the `production` Environment. Steps, version rules
+and what stays manual: `docs/CI.md`, section "Release in one run". To see where a release has landed at
 any time, run `node scripts/release/release-check.mjs`.
 
 **The release gate is a LIST now, not just `ci.yml`.** `verify-ci-passed` loops

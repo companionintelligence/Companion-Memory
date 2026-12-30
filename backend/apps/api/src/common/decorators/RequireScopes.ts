@@ -35,7 +35,7 @@ export const REQUIRE_SCOPES_KEY = 'require_scopes';
  *   a glasses bridge), each of which could then have the chat agent act for it
  *   and read the result back. Granted to the chat-agent tier only.
  * - `history`: read-only GraphQL for an app that shows the person's history on a headset or a
- *   phone (Companion Compass, Scan, Avatar and Compass Native): days with activity, events with a
+ *   phone (Companion Compass, Avatar and Compass Native): days with activity, events with a
  *   location, places, the location trail, and their photos. A device app's Portal token addressed
  *   to this appliance gets it, at `read` (`PortalTokenService.authorityFor`,
  *   `auth.portal.deviceReadClients`). The

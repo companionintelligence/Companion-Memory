@@ -3,7 +3,14 @@ import { Injectable } from '@nestjs/common';
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { type Connection } from '@ci/domains/connections';
-import { CalendarEventService, PersonService, platformIdentity } from '@ci/domains/memory';
+import { EntityIdentifierService } from '@ci/domains/graph';
+import {
+  CalendarEventService,
+  type PersonIdentifier,
+  PersonService,
+  platformIdentity,
+  statedIdentifiers,
+} from '@ci/domains/memory';
 
 import { ConnectionSyncJob } from '../../../types';
 
@@ -18,11 +25,17 @@ interface SteamFriendData {
   friend_since: number;
 }
 
+/** What a friend states that belongs to one person, read as `memory.forget` reads it off a person's row. */
+function friendIdentifiers(friend: SteamFriendData): PersonIdentifier[] {
+  return statedIdentifiers({ steam_id: friend.steamid });
+}
+
 @Injectable()
 export class SteamFriendsTransformService {
   constructor(
     private readonly personService: PersonService,
     private readonly eventService: CalendarEventService,
+    private readonly entityIdentifierService: EntityIdentifierService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(SteamFriendsTransformService.name);
@@ -71,6 +84,19 @@ export class SteamFriendsTransformService {
               steamid: friend.steamid,
               personaname: friend.personaname,
             });
+            skippedCount++;
+            continue;
+          }
+
+          // Every sync sends every friend again, the people the owner asked
+          // `memory.forget` to erase included. Asked after the search, because
+          // somebody forgotten in between is not there any more.
+          const forgotten = await this.entityIdentifierService.findForgottenIdentifiers(
+            userId,
+            friendIdentifiers(friend),
+          );
+
+          if (forgotten.size > 0) {
             skippedCount++;
             continue;
           }

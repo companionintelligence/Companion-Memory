@@ -1,8 +1,7 @@
-import { generateKeyPairSync } from 'node:crypto';
-
 import { InMemoryConsumptionStore } from '@ci/domains/consumption';
 
 import { contentDigest } from '../httpSignature';
+import { type PeerKeySetSigner, type PeerPublicKeySet, generateKeySet, signerFromSeeds } from '../keySet';
 
 import {
   MAX_CLOCK_SKEW_MS,
@@ -39,22 +38,23 @@ function makeService() {
   return { service: new PeerSignatureService(new InMemoryConsumptionStore(), logger as never), logger };
 }
 
-/** A peer box: its own key, and a signer configured with it. */
-function makePeer() {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const privateJwk = privateKey.export({ format: 'jwk' });
-  const publicJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
+function newSigner(): PeerKeySetSigner {
+  return signerFromSeeds(generateKeySet().seeds)!;
+}
 
-  peersConfig.signingKeyJwk = JSON.stringify(privateJwk);
-  const { service } = makeService();
-  const headers = service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY, now: NOW });
+/** A peer: its key set, and the headers it sends for one POST. */
+function makePeer(signer: PeerKeySetSigner = newSigner()) {
+  const headers = makeService().service.signOutbound(
+    { method: 'POST', targetUri: TARGET, body: BODY, now: NOW },
+    signer,
+  );
 
-  return { publicJwk, headers: headers as Record<string, string>, signer: service };
+  return { publicKeys: signer.publicKeys, headers, signer };
 }
 
 async function verify(
   service: PeerSignatureService,
-  peer: { publicJwk: Record<string, unknown>; headers: Record<string, string> },
+  peer: { publicKeys: PeerPublicKeySet; headers: Record<string, string> },
   overrides: Partial<{
     method: string;
     targetUri: string;
@@ -64,7 +64,7 @@ async function verify(
     signatureInput: string;
     signature: string;
     now: Date;
-    peerPublicJwk: unknown;
+    peerKeySet: PeerPublicKeySet | null;
   }> = {},
 ) {
   return service.verifyInbound({
@@ -75,7 +75,7 @@ async function verify(
     contentDigestHeader: peer.headers['content-digest'],
     signatureInput: peer.headers['signature-input'],
     signature: peer.headers.signature,
-    peerPublicJwk: peer.publicJwk,
+    peerKeySet: peer.publicKeys,
     now: NOW,
     ...overrides,
   });
@@ -88,6 +88,11 @@ async function expectRefusal(result: Verification | Promise<Verification>, reaso
   expect(await result).toEqual({ ok: false, reason });
 }
 
+/** The members of a header dictionary, by label. */
+function members(header: string): Map<string, string> {
+  return new Map(header.split(', ').map((part) => [part.slice(0, part.indexOf('=')), part] as const));
+}
+
 beforeEach(() => {
   for (const key of Object.keys(peersConfig)) {
     delete peersConfig[key];
@@ -95,117 +100,52 @@ beforeEach(() => {
 });
 
 describe('signOutbound', () => {
-  it('produces nothing when this box has no signing key', () => {
-    const { service } = makeService();
-
-    // Null rather than throwing: signing is additive during rollout, and an
-    // unconfigured box must still reach a peer that does not require it.
-    expect(service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY })).toBeNull();
-    expect(service.publicThumbprint).toBeNull();
-  });
-
-  it('degrades to unsigned — never throws — on an unusable key', () => {
-    peersConfig.signingKeyJwk = '{not json';
-    const { service, logger } = makeService();
-
-    expect(service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY })).toBeNull();
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('peers.signingKeyJwk is unusable'));
-  });
-
-  it('resolves a missing key once rather than re-warning per request', () => {
-    peersConfig.signingKeyJwk = '{not json';
-    const { service, logger } = makeService();
-
-    service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY });
-    service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY });
-
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-  });
-
-  describe('logs only the error class for an unusable key', () => {
-    const UNUSABLE_WARNING = 'peers.signingKeyJwk is unusable (SyntaxError); outbound asks will be unsigned';
-
-    it('when the key is a bare base64url d', () => {
-      const { d } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-      peersConfig.signingKeyJwk = d as string;
-      const { service, logger } = makeService();
-
-      expect(service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY })).toBeNull();
-      expect(logger.warn).toHaveBeenCalledWith(UNUSABLE_WARNING);
-    });
-
-    it('when the key is a JWK whose d is unquoted', () => {
-      const { x, d } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-      peersConfig.signingKeyJwk = `{"kty":"OKP","crv":"Ed25519","x":"${x as string}","d":${d as string}}`;
-      const { service, logger } = makeService();
-
-      expect(service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY })).toBeNull();
-      expect(logger.warn).toHaveBeenCalledWith(UNUSABLE_WARNING);
-    });
-  });
-
-  it('emits a content-digest and a signature pair for a body request', () => {
+  it('emits a content-digest and the sig-ed and sig-pq pair for a body request', () => {
     const peer = makePeer();
+    const input = members(peer.headers['signature-input']);
+    const signature = members(peer.headers.signature);
 
     expect(peer.headers['content-digest']).toBe(contentDigest(BODY));
-    expect(peer.headers['signature-input']).toMatch(/^ci=\("@method" "@target-uri" "content-digest"\);/);
-    expect(peer.headers.signature).toMatch(/^ci=:[A-Za-z0-9+/=]+:$/);
+    expect([...input.keys()]).toEqual(['sig-ed', 'sig-pq']);
+    expect(input.get('sig-ed')).toMatch(/^sig-ed=\("@method" "@target-uri" "content-digest"\);/);
+    expect(input.get('sig-ed')).toContain('alg="ed25519"');
+    expect(input.get('sig-pq')).toContain('alg="ml-dsa-65"');
+    expect(signature.get('sig-ed')).toMatch(/^sig-ed=:[A-Za-z0-9+/=]+:$/);
+    expect(signature.get('sig-pq')).toMatch(/^sig-pq=:[A-Za-z0-9+/=]+:$/);
+  });
+
+  it('signs both members over the same components, window, key set and nonce', () => {
+    const input = members(makePeer().headers['signature-input']);
+    const strip = (member: string) => member.slice(member.indexOf('=') + 1).replace(/;alg="[^"]*"/, '');
+
+    expect(strip(input.get('sig-ed')!)).toBe(strip(input.get('sig-pq')!));
   });
 
   it('omits content-digest for a bodyless request', () => {
-    const { privateKey } = generateKeyPairSync('ed25519');
-    peersConfig.signingKeyJwk = JSON.stringify(privateKey.export({ format: 'jwk' }));
     const { service } = makeService();
 
-    const headers = service.signOutbound({ method: 'GET', targetUri: `${TARGET}/abc12345`, now: NOW });
+    const headers = service.signOutbound(
+      { method: 'GET', targetUri: `${TARGET}/abc12345`, now: NOW },
+      newSigner(),
+    );
 
     expect(headers).not.toHaveProperty('content-digest');
-    expect(headers?.['signature-input']).toMatch(/^ci=\("@method" "@target-uri"\);/);
+    expect(headers['signature-input']).toMatch(/^sig-ed=\("@method" "@target-uri"\);/);
   });
 
   it('mints a fresh nonce per request', () => {
-    const first = makePeer().headers['signature-input'];
-    const second = makePeer().headers['signature-input'];
+    const signer = newSigner();
+    const first = makePeer(signer).headers['signature-input'];
+    const second = makePeer(signer).headers['signature-input'];
 
     const nonceOf = (input: string) => /nonce="([^"]+)"/.exec(input)?.[1];
     expect(nonceOf(first)).not.toBe(nonceOf(second));
   });
 
-  it('names the key it signed with', () => {
-    peersConfig.signingKeyJwk = JSON.stringify(
-      generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }),
-    );
-    const { service } = makeService();
-    const headers = service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY });
+  it('names the key set it signed with', () => {
+    const signer = newSigner();
 
-    expect(headers?.['signature-input']).toContain(`keyid="${service.publicThumbprint}"`);
-  });
-
-  it('names its sovereign AID only when the kid is the did:keri:D<x> of this very key', () => {
-    const privateJwk = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-    const aid = `did:keri:D${privateJwk.x as string}`;
-    peersConfig.signingKeyJwk = JSON.stringify({ ...privateJwk, kid: aid });
-    const { service } = makeService();
-
-    expect(service.publicAid).toBe(aid);
-    expect(
-      service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY })?.['signature-input'],
-    ).toContain(`keyid="${aid}"`);
-  });
-
-  it('keeps naming the thumbprint for any other kid, which peers would refuse as a keyid', () => {
-    for (const kid of ['my-box-key-2026', 'did:keri:EAnotherAid_00000000000000000000000000000000']) {
-      peersConfig.signingKeyJwk = JSON.stringify({
-        ...generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }),
-        kid,
-      });
-      const { service } = makeService();
-
-      expect(service.publicAid).toBeNull();
-      expect(
-        service.signOutbound({ method: 'POST', targetUri: TARGET, body: BODY })?.['signature-input'],
-      ).toContain(`keyid="${service.publicThumbprint}"`);
-    }
+    expect(makePeer(signer).headers['signature-input']).toContain(`keyid="${signer.keyid}"`);
   });
 });
 
@@ -220,14 +160,9 @@ describe('verifyInbound — the happy path', () => {
   });
 
   it('accepts a bodyless GET', async () => {
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    peersConfig.signingKeyJwk = JSON.stringify(privateKey.export({ format: 'jwk' }));
-    const { service: signer } = makeService();
+    const keySet = newSigner();
     const url = `${TARGET}/abc12345`;
-    const headers = signer.signOutbound({ method: 'GET', targetUri: url, now: NOW }) as Record<
-      string,
-      string
-    >;
+    const headers = makeService().service.signOutbound({ method: 'GET', targetUri: url, now: NOW }, keySet);
 
     const { service } = makeService();
     const result = await service.verifyInbound({
@@ -236,7 +171,7 @@ describe('verifyInbound — the happy path', () => {
       transportHasBody: false,
       signatureInput: headers['signature-input'],
       signature: headers.signature,
-      peerPublicJwk: publicKey.export({ format: 'jwk' }),
+      peerKeySet: keySet.publicKeys,
       now: NOW,
     });
 
@@ -276,7 +211,7 @@ describe('verifyInbound — refusals', () => {
   it('still accepts a body-less GET, whose signature covers no content-digest, with no raw body', async () => {
     const { service } = makeService();
     const peer = makePeer();
-    const headers = peer.signer.signOutbound({ method: 'GET', targetUri: TARGET, now: NOW })!;
+    const headers = service.signOutbound({ method: 'GET', targetUri: TARGET, now: NOW }, peer.signer);
 
     const result = await service.verifyInbound({
       method: 'GET',
@@ -284,7 +219,7 @@ describe('verifyInbound — refusals', () => {
       transportHasBody: false,
       signatureInput: headers['signature-input'],
       signature: headers.signature,
-      peerPublicJwk: peer.publicJwk,
+      peerKeySet: peer.publicKeys,
       now: NOW,
     });
 
@@ -304,14 +239,10 @@ describe('verifyInbound — refusals', () => {
    * bodyless base and then attaching a body.
    */
   it('refuses a body request whose signature does not cover content-digest', async () => {
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    peersConfig.signingKeyJwk = JSON.stringify(privateKey.export({ format: 'jwk' }));
+    const keySet = newSigner();
     const { service: signer } = makeService();
     // Signed as though there were no body...
-    const headers = signer.signOutbound({ method: 'POST', targetUri: TARGET, now: NOW }) as Record<
-      string,
-      string
-    >;
+    const headers = signer.signOutbound({ method: 'POST', targetUri: TARGET, now: NOW }, keySet);
 
     const { service } = makeService();
     // ...then presented WITH one.
@@ -323,51 +254,40 @@ describe('verifyInbound — refusals', () => {
       contentDigestHeader: contentDigest(BODY),
       signatureInput: headers['signature-input'],
       signature: headers.signature,
-      peerPublicJwk: publicKey.export({ format: 'jwk' }),
+      peerKeySet: keySet.publicKeys,
       now: NOW,
     });
 
     await expectRefusal(result, 'unsupported-components');
   });
 
-  it('refuses a signature from a key the link does not hold', async () => {
+  it('refuses a signature from a key set the link does not hold', async () => {
     const { service } = makeService();
     const peer = makePeer();
-    const stranger = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' });
 
-    // `keyid` names the peer's key, but the link holds a different one — so the
-    // keyid check fires before any signature maths.
-    await expectRefusal(verify(service, peer, { peerPublicJwk: stranger }), 'unknown-key');
+    // `keyid` names the peer's key set, but the link holds a different one — so
+    // the keyid check fires before any signature maths.
+    await expectRefusal(verify(service, peer, { peerKeySet: newSigner().publicKeys }), 'unknown-key');
   });
 
-  it('refuses a sovereign keyid that spells out a key other than the one the link holds', async () => {
+  it('refuses when the link holds keys sharing one key with the signer but not the other', async () => {
     const { service } = makeService();
-    const privateJwk = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
-    peersConfig.signingKeyJwk = JSON.stringify({ ...privateJwk, kid: `did:keri:D${privateJwk.x as string}` });
-    const headers = makeService().service.signOutbound({
-      method: 'POST',
-      targetUri: TARGET,
-      body: BODY,
-      now: NOW,
-    });
-    const stranger = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' });
+    const peer = makePeer();
+    const halfSwapped = { ...peer.publicKeys, mlDsa65: newSigner().publicKeys.mlDsa65 };
 
-    // A label on the stored key naming the AID does not make it that key.
-    await expectRefusal(
-      verify(service, {
-        publicJwk: { ...stranger, kid: `did:keri:D${privateJwk.x as string}` },
-        headers: headers as Record<string, string>,
-      }),
-      'unknown-key',
-    );
+    // Different keys hash to a different id, so the keyid no longer names them.
+    await expectRefusal(verify(service, peer, { peerKeySet: halfSwapped }), 'unknown-key');
   });
 
   it('refuses when the link holds an unusable key', async () => {
     const { service } = makeService();
     const peer = makePeer();
 
-    await expectRefusal(verify(service, peer, { peerPublicJwk: { kty: 'RSA' } }), 'unknown-key');
-    await expectRefusal(verify(service, peer, { peerPublicJwk: null }), 'unknown-key');
+    await expectRefusal(
+      verify(service, peer, { peerKeySet: { ed25519: 'x', mlDsa65: 'y' } as PeerPublicKeySet }),
+      'unknown-key',
+    );
+    await expectRefusal(verify(service, peer, { peerKeySet: null }), 'unknown-key');
   });
 
   it('refuses a replay onto a different route', async () => {
@@ -410,9 +330,91 @@ describe('verifyInbound — refusals', () => {
     const created = Math.floor(NOW.getTime() / 1000);
     const tooLong = created + MAX_SIGNATURE_LIFETIME_MS / 1000 + 60;
 
-    const widened = peer.headers['signature-input'].replace(/expires=\d+/, `expires=${tooLong}`);
+    const widened = peer.headers['signature-input'].replace(/expires=\d+/g, `expires=${tooLong}`);
 
     await expectRefusal(verify(service, peer, { signatureInput: widened }), 'window-too-long');
+  });
+});
+
+describe('verifyInbound — both signatures are required (ADR 005)', () => {
+  const swapMember = (header: string, label: string, replacement: string) =>
+    header
+      .split(', ')
+      .map((part) => (part.startsWith(`${label}=`) ? replacement : part))
+      .join(', ');
+
+  it('refuses a request carrying only sig-ed, or only sig-pq', async () => {
+    const peer = makePeer();
+    const input = members(peer.headers['signature-input']);
+    const signature = members(peer.headers.signature);
+
+    for (const label of ['sig-ed', 'sig-pq']) {
+      const { service } = makeService();
+      await expectRefusal(
+        verify(service, peer, { signatureInput: input.get(label)!, signature: signature.get(label)! }),
+        'malformed',
+      );
+    }
+  });
+
+  it('refuses a request whose sig-ed or sig-pq is wrong', async () => {
+    const peer = makePeer();
+    // The same key set's signatures over a DIFFERENT request: well formed, the right sizes, wrong.
+    const other = makeService().service.signOutbound(
+      { method: 'POST', targetUri: `${TARGET}/other`, body: BODY, now: NOW },
+      peer.signer,
+    );
+    const otherSig = members(other.signature);
+
+    for (const label of ['sig-ed', 'sig-pq']) {
+      const { service } = makeService();
+      const signature = swapMember(peer.headers.signature, label, otherSig.get(label)!);
+      await expectRefusal(verify(service, peer, { signature }), 'bad-signature');
+    }
+  });
+
+  it.each([
+    ['nonce', (member: string) => member.replace(/nonce="[^"]+"/, `nonce="${'z'.repeat(22)}"`)],
+    ['created', (member: string) => member.replace(/created=(\d+)/, (_m, n) => `created=${Number(n) - 1}`)],
+    ['keyid', (member: string) => member.replace(/keyid="[^"]+"/, `keyid="${newSigner().keyid}"`)],
+    ['components', (member: string) => member.replace(' "content-digest"', '')],
+  ])('refuses sig-ed and sig-pq whose %s differ', async (_name, change) => {
+    const peer = makePeer();
+    const input = members(peer.headers['signature-input']);
+    const signatureInput = swapMember(
+      peer.headers['signature-input'],
+      'sig-pq',
+      change(input.get('sig-pq')!),
+    );
+
+    await expectRefusal(verify(makeService().service, peer, { signatureInput }), 'malformed');
+  });
+
+  it('refuses a third signature beside the two', async () => {
+    const peer = makePeer();
+    const input = members(peer.headers['signature-input']);
+    const signature = members(peer.headers.signature);
+    const extraInput = `${peer.headers['signature-input']}, ${input.get('sig-ed')!.replace(/^sig-ed=/, 'extra=')}`;
+    const extraSig = `${peer.headers.signature}, ${signature.get('sig-ed')!.replace(/^sig-ed=/, 'extra=')}`;
+
+    await expectRefusal(
+      verify(makeService().service, peer, { signatureInput: extraInput, signature: extraSig }),
+      'malformed',
+    );
+  });
+
+  it('refuses the single `ci` label used before key sets', async () => {
+    const peer = makePeer();
+    const input = members(peer.headers['signature-input']);
+    const signature = members(peer.headers.signature);
+
+    await expectRefusal(
+      verify(makeService().service, peer, {
+        signatureInput: input.get('sig-ed')!.replace(/^sig-ed=/, 'ci='),
+        signature: signature.get('sig-ed')!.replace(/^sig-ed=/, 'ci='),
+      }),
+      'malformed',
+    );
   });
 });
 
@@ -450,14 +452,10 @@ describe('verifyInbound — the body binding', () => {
   });
 
   it('refuses a signed body request whose bytes were not captured, whatever the components', async () => {
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    peersConfig.signingKeyJwk = JSON.stringify(privateKey.export({ format: 'jwk' }));
+    const keySet = newSigner();
     const { service: signer } = makeService();
     // Signed as a bodyless request, then sent with a body no parser kept.
-    const headers = signer.signOutbound({ method: 'POST', targetUri: TARGET, now: NOW }) as Record<
-      string,
-      string
-    >;
+    const headers = signer.signOutbound({ method: 'POST', targetUri: TARGET, now: NOW }, keySet);
 
     const { service } = makeService();
     const result = await service.verifyInbound({
@@ -466,7 +464,7 @@ describe('verifyInbound — the body binding', () => {
       transportHasBody: true,
       signatureInput: headers['signature-input'],
       signature: headers.signature,
-      peerPublicJwk: publicKey.export({ format: 'jwk' }),
+      peerKeySet: keySet.publicKeys,
       now: NOW,
     });
 
@@ -488,13 +486,9 @@ describe('verifyInbound — the body binding', () => {
   });
 
   it('still accepts a signed request with no body', async () => {
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    peersConfig.signingKeyJwk = JSON.stringify(privateKey.export({ format: 'jwk' }));
+    const keySet = newSigner();
     const { service: signer } = makeService();
-    const headers = signer.signOutbound({ method: 'POST', targetUri: TARGET, now: NOW }) as Record<
-      string,
-      string
-    >;
+    const headers = signer.signOutbound({ method: 'POST', targetUri: TARGET, now: NOW }, keySet);
 
     const { service } = makeService();
     const result = await service.verifyInbound({
@@ -503,7 +497,7 @@ describe('verifyInbound — the body binding', () => {
       transportHasBody: false,
       signatureInput: headers['signature-input'],
       signature: headers.signature,
-      peerPublicJwk: publicKey.export({ format: 'jwk' }),
+      peerKeySet: keySet.publicKeys,
       now: NOW,
     });
 
@@ -535,20 +529,7 @@ describe('verifyInbound — replay', () => {
     const { service } = makeService();
     const alice = makePeer();
 
-    // Force a nonce collision across two different keys.
-    const bobKeys = generateKeyPairSync('ed25519');
-    peersConfig.signingKeyJwk = JSON.stringify(bobKeys.privateKey.export({ format: 'jwk' }));
-    const { service: bobSigner } = makeService();
-    const bobHeaders = bobSigner.signOutbound({
-      method: 'POST',
-      targetUri: TARGET,
-      body: BODY,
-      now: NOW,
-    }) as Record<string, string>;
-    const bob = {
-      publicJwk: bobKeys.publicKey.export({ format: 'jwk' }) as Record<string, unknown>,
-      headers: bobHeaders,
-    };
+    const bob = makePeer();
 
     expect((await verify(service, alice)).ok).toBe(true);
     expect((await verify(service, bob)).ok).toBe(true);

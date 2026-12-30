@@ -56,7 +56,7 @@ object BackgroundUploadSettings {
  *
  * Unique work with KEEP: the fixes of a drive schedule one run, not one per fix, and the
  * initial delay batches a couple of minutes of fixes into it. A fix queued while a run is in
- * progress is still picked up, because [OutboxUploader] re-lists until the queue is empty.
+ * progress is still picked up, because [OutboxUploader] reads on until the queue is empty.
  *
  * Where to send comes from the tracker's saved config (the origin the app was using when it
  * last armed Always); the key comes from the encrypted credential store the app signs in
@@ -89,6 +89,7 @@ class OutboxUploadWorker(context: Context, params: WorkerParameters) : Worker(co
                 outbox = OutboxStores.shared(context),
                 transport = HttpUploadTransport(),
                 finishDebt = BackgroundUploadSettings.finishDebt(context),
+                isStopped = { isStopped },
             ).drain(origin, apiKey)
         } catch (e: Exception) {
             // Keystore or database not usable yet (before the first unlock after a reboot).

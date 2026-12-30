@@ -23,6 +23,7 @@ import {
   selfHostedDeviceIdOf,
   thisApplianceAudience,
 } from '../utils/applianceAudience';
+import { PORTAL_ML_DSA_ALG, verifyPortalMlDsaJwt } from '../utils/portalMlDsa';
 import {
   parseAllowedServiceClients as parseClientIds,
   resolveServiceAccount,
@@ -30,6 +31,7 @@ import {
 } from '../utils/serviceAccountToken';
 
 import { FederatedIdentityService } from './FederatedIdentityService';
+import { HubPortalTokenRequirementService } from './HubPortalTokenRequirementService';
 import { PortalRegistrationService } from './PortalRegistrationService';
 
 /**
@@ -55,12 +57,20 @@ export const PORTAL_JWKS_COOLDOWN_MS = 30_000;
  */
 export const PORTAL_VERIFY_TIMEOUT_MS = 5_000;
 
+/** How often one capture client's refused Ed25519 tokens are logged, at most. */
+const CAPTURE_REFUSAL_LOG_INTERVAL_MS = 60_000;
+
 /**
  * JWS algorithms a JWKS can hold a key for — the asymmetric ones. Deliberately
  * the whole family rather than just the EdDSA the Portal signs with today, so a
  * key-type rotation on the Portal is not silently turned into a 401 here.
+ *
+ * ML-DSA-65 is the post-quantum signature Portal adds beside Ed25519 (Companion
+ * Hub's docs/adr/004-post-quantum-login-tokens.md). It is checked by
+ * `verifyPortalMlDsaJwt`, not by jose (see portalMlDsa.ts).
  */
 const PORTAL_JWS_ALGS: ReadonlySet<string> = new Set([
+  PORTAL_ML_DSA_ALG,
   'EdDSA',
   'ES256',
   'ES384',
@@ -107,10 +117,12 @@ const CAPTURE_ADDRESSED_HERE = {
 
 /**
  * A device app's token addressed to this appliance (`auth.portal.deviceReadClients`): Companion
- * Compass, Scan or Avatar on a headset or a phone, signed in through the Portal's device grant for
- * the Memory the person picked. It reads history, places, the location trail and photos, at `read`
- * (the `history` scope, held to `historyScope.ts` in GraphQL), and nothing else: never the
- * credential or admin routes, never a key of its own. Being addressed here never gives it more.
+ * Compass or Avatar on a headset or a phone, signed in through the Portal's device grant for the
+ * Memory the person picked. Not Companion Scan: the Portal keeps its token on Ed25519, for Scan's own
+ * server to check, and no Scan app sends one to a Memory. It reads history, places, the location
+ * trail and photos, at `read` (the `history` scope, held to `historyScope.ts` in GraphQL), and nothing
+ * else: never the credential or admin routes, never a key of its own. Being addressed here never gives
+ * it more.
  */
 const DEVICE_READ_ADDRESSED_HERE = {
   limits: { scopes: [HISTORY_SCOPE], capability: READ_CAPABILITY },
@@ -219,6 +231,9 @@ export class PortalTokenService implements PortalTokenVerifier {
   // Lazily built so a disabled/misconfigured portal never blocks startup.
   private jwks?: ReturnType<typeof createRemoteJWKSet>;
 
+  /** When a refused capture token was last logged, per client ({@link PortalTokenService.warnCaptureRefusal}). */
+  private readonly captureRefusalsLoggedAt = new Map<string, number>();
+
   // Allow-listed service-account client ids, parsed once from config.
   private readonly serviceClients = parseClientIds(config.auth.portal.serviceClients);
 
@@ -227,6 +242,7 @@ export class PortalTokenService implements PortalTokenVerifier {
     private readonly federatedIdentityService: FederatedIdentityService,
     private readonly logger: LoggerService,
     private readonly registrations: PortalRegistrationService,
+    private readonly hubRequirement: HubPortalTokenRequirementService,
   ) {
     this.logger.setContext(PortalTokenService.name);
   }
@@ -251,6 +267,18 @@ export class PortalTokenService implements PortalTokenVerifier {
   /** Clients that are capture agents (`auth.portal.captureClients`): capture scope, write, always. */
   private captureClients(): string[] {
     return parseClientIds(config.auth.portal.captureClients);
+  }
+
+  /**
+   * Capture clients whose Ed25519 tokens are refused (`auth.portal.mlDsaCaptureClients`, ADR 004
+   * decision 6). A listed client that is not also a capture client is ignored: the list is for them.
+   */
+  private mlDsaCaptureClients(): string[] {
+    const capture = this.captureClients();
+
+    return parseClientIds(config.auth.portal.mlDsaCaptureClients).filter((client) =>
+      capture.includes(client),
+    );
   }
 
   /**
@@ -386,8 +414,8 @@ export class PortalTokenService implements PortalTokenVerifier {
   }
 
   /**
-   * Whether `token` could possibly be a Portal token — decided from its
-   * protected header alone, before any network I/O.
+   * The token's `alg` if `token` could possibly be a Portal token, else null —
+   * decided from its protected header alone, before any network I/O.
    *
    * A JWKS holds public keys, so only an asymmetric alg can ever verify against
    * it. The web app's own session JWT is HS256 and reaches this service on every
@@ -397,18 +425,18 @@ export class PortalTokenService implements PortalTokenVerifier {
    * Portal token": `jwtVerify` rejects it before fetching anything, so the
    * outcome is unchanged, just reached without building the JWKS first.
    *
-   * This only ever NARROWS what reaches `jwtVerify`; it never accepts anything
-   * `jwtVerify` would not.
+   * This only ever NARROWS what reaches verification; it never accepts anything
+   * `jwtVerify` (or, for ML-DSA-65, `verifyPortalMlDsaJwt`) would not.
    */
-  private mayBePortalToken(token: string): boolean {
+  private portalAlgOf(token: string): string | null {
     try {
       const { alg } = decodeProtectedHeader(token);
 
-      return typeof alg === 'string' && PORTAL_JWS_ALGS.has(alg);
+      return typeof alg === 'string' && PORTAL_JWS_ALGS.has(alg) ? alg : null;
     } catch (error) {
       this.logRejection(error);
 
-      return false;
+      return null;
     }
   }
 
@@ -436,11 +464,14 @@ export class PortalTokenService implements PortalTokenVerifier {
    * of a hung request.
    */
   private async verifyPortalJwt(token: string, audience: string[]): Promise<JWTPayload | null> {
-    if (!this.mayBePortalToken(token)) {
+    const alg = this.portalAlgOf(token);
+
+    if (alg === null) {
       return null;
     }
 
     const jwks = this.getJwks();
+    const options = { issuer: config.auth.portal.issuer, audience };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new PortalVerifyTimeoutError()), PORTAL_VERIFY_TIMEOUT_MS);
@@ -449,12 +480,14 @@ export class PortalTokenService implements PortalTokenVerifier {
     try {
       // The verification keeps running in the background if the deadline wins;
       // `race` has already subscribed to it, so a late rejection is not unhandled.
-      const { payload } = await Promise.race([
-        jwtVerify(token, jwks, { issuer: config.auth.portal.issuer, audience }),
-        deadline,
-      ]);
+      // An ML-DSA-65 token is checked by `verifyPortalMlDsaJwt` (see portalMlDsa.ts), against the
+      // same cached key set; every other alg by jose.
+      const verification =
+        alg === PORTAL_ML_DSA_ALG
+          ? verifyPortalMlDsaJwt(token, jwks, options)
+          : jwtVerify(token, jwks, options).then(({ payload }) => payload);
 
-      return payload;
+      return await Promise.race([verification, deadline]);
     } catch (error) {
       const code = (error as { code?: string })?.code;
       const hitDeadline = error instanceof PortalVerifyTimeoutError;
@@ -512,7 +545,9 @@ export class PortalTokenService implements PortalTokenVerifier {
       this.serviceClients,
     );
     if (serviceAccount) {
-      return this.resolveServiceAccountPrincipal(payload, serviceAccount);
+      return (await this.refusedByTheHub(token, payload, serviceAccount.clientId))
+        ? null
+        : this.resolveServiceAccountPrincipal(payload, serviceAccount);
     }
 
     const address = this.addressOf(payload, accepted);
@@ -526,6 +561,10 @@ export class PortalTokenService implements PortalTokenVerifier {
         audiences: address.selfHostedIds,
       });
 
+      return null;
+    }
+
+    if (await this.refusedForItsSignature(token, payload, address)) {
       return null;
     }
 
@@ -544,6 +583,107 @@ export class PortalTokenService implements PortalTokenVerifier {
     const user = await this.provisionUser(payload, address.selfHostedIds);
 
     return user ? { user, ...authority } : null;
+  }
+
+  /**
+   * Whether a verified token is refused for its signature (Companion Hub's ADR 004, decision 4).
+   * Accepting ML-DSA-65 beside Ed25519 protects nothing on its own: someone who can forge Ed25519 sends
+   * an Ed25519 token. So once the Portal has said it signs this Memory's tokens with ML-DSA-65:
+   *
+   * - an Ed25519 token addressed to it is refused, whichever client it names: whoever forged the
+   *   signature wrote that name too;
+   * - a token without the Portal's addressing stamp is refused, since only a Portal from before
+   *   addressing made one, and it would otherwise stand in for the first.
+   *
+   * The Portal says so in its callback's `token_alg` for a self-hosted registration
+   * ({@link PortalRegistrationService.complete}), and through the Hub for a Memory a Hub installed
+   * ({@link PortalTokenService.refusedByTheHub}).
+   */
+  private async refusedForItsSignature(
+    token: string,
+    payload: JWTPayload,
+    address: TokenAddress,
+  ): Promise<boolean> {
+    const alg = this.portalAlgOf(token);
+
+    if (alg === PORTAL_ML_DSA_ALG) {
+      return false;
+    }
+
+    // Decision 6: a capture client this Memory takes only ML-DSA-65 from, addressed or not.
+    if (this.mlDsaCaptureClients().includes(address.client)) {
+      this.warnCaptureRefusal(address.client, alg);
+
+      return true;
+    }
+
+    if (await this.refusedByTheHub(token, payload, address.client)) {
+      return true;
+    }
+
+    if (address.selfHostedIds.length > 0 && (await this.registrations.requiresMlDsa(address.selfHostedIds))) {
+      this.logger.warn(
+        'Portal token refused: Ed25519 for a Memory the Portal signs ML-DSA-65 for. To accept it again, remove this Memory from your Companion account here and add it again',
+        { client: address.client, alg },
+      );
+
+      return true;
+    }
+
+    if (!mintedByAddressingPortal(payload) && (await this.registrations.requiresMlDsaAnywhere())) {
+      this.logger.warn('Portal token refused: no addressing stamp, which no current Portal leaves off', {
+        client: address.client,
+      });
+
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * The same rule for a Memory a Hub installed, once the Hub has said the Portal signs its tokens with
+   * ML-DSA-65 ({@link HubPortalTokenRequirementService}). Held here and not left to the Hub's gateway:
+   * the gateway passes the public paths without reading a token, `POST /api/keys` among them, and a LAN
+   * port or a tailnet address of this Memory's own never reaches it.
+   */
+  private async refusedByTheHub(token: string, payload: JWTPayload, client: string): Promise<boolean> {
+    const alg = this.portalAlgOf(token);
+    const ours = thisApplianceAudience();
+    const addressedHere = ours != null && audienceList(payload.aud).includes(ours);
+
+    if (
+      alg === PORTAL_ML_DSA_ALG ||
+      (!addressedHere && mintedByAddressingPortal(payload)) ||
+      !(await this.hubRequirement.mlDsaRequired())
+    ) {
+      return false;
+    }
+
+    this.logger.warn(
+      'Portal token refused: not signed ML-DSA-65, which this Hub says the Portal signs every token addressed here with. PORTAL_ML_DSA_REQUIRED=off on the Hub accepts it again',
+      { client, alg },
+    );
+
+    return true;
+  }
+
+  /**
+   * Logs a refused capture token at most once a minute per client: an older client retries its uploads,
+   * and every one would otherwise log.
+   */
+  private warnCaptureRefusal(client: string, alg: string | null): void {
+    const now = Date.now();
+
+    if (now - (this.captureRefusalsLoggedAt.get(client) ?? 0) < CAPTURE_REFUSAL_LOG_INTERVAL_MS) {
+      return;
+    }
+
+    this.captureRefusalsLoggedAt.set(client, now);
+    this.logger.warn(
+      'Portal token refused: Ed25519 from a capture client this Memory takes only ML-DSA-65 from. Update the client, or take it off PORTAL_OIDC_ML_DSA_CAPTURE_CLIENTS',
+      { client, alg },
+    );
   }
 
   /**

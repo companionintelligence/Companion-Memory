@@ -546,6 +546,9 @@ def _iban_prefix(candidate: str) -> str | None:
 
 def _phone_span(candidate: str) -> str | None:
     """Longest prefix that ends at a digit-run boundary and holds 8 to 15 digits."""
+    if candidate.isascii() and candidate.isdecimal():
+        # An uninterrupted run has only one possible end.
+        return candidate if 8 <= len(candidate) <= 15 else None
     ends = [
         index + 1
         for index, ch in enumerate(candidate)
@@ -623,6 +626,10 @@ def _card_spans(groups: list[tuple[int, int, str]]) -> list[tuple[int, int]]:
 
 
 def _redact_urls(text: str, counts: Counter[str]) -> str:
+    # A scheme contains ://, and both www. and a bare host contain a dot.
+    if "." not in text and "://" not in text:
+        return text
+
     def repl(match: re.Match[str]) -> str:
         raw = match.group(0)
         if match.string[match.end() : match.end() + 1] == "[":
@@ -872,8 +879,8 @@ def _secret_value_start(
     n = len(text)
     i = _skip_space(text, pos)
     spaced = i > pos
-    opener = _opening_quote(text, keyword_start)
     quote = _closing_quote(text, i)
+    opener = _opening_quote(text, keyword_start) if quote >= 0 else None
     j = quote + 1 if quote >= 0 else i
     # Spaces may sit before a closing bracket, as in config["password" ] =.
     bracket = _skip_space(text, j) if quote >= 0 else j
@@ -935,6 +942,8 @@ def _redact_secret_tokens(text: str, counts: Counter[str]) -> str:
 
 def _redact_url_credentials(text: str, counts: Counter[str]) -> str:
     # Before the URL rule, which would cut the credentials at a ? or a # in the password.
+    if "@" not in text or "://" not in text:
+        return text
     text, found = _URL_CREDENTIALS_RE.subn(r"\g<1>[SECRET]@", text)
     if found:
         counts["secret"] += found
@@ -1074,6 +1083,8 @@ def _redact_secret_keywords(text: str, counts: Counter[str]) -> str:
         pieces.append("[SECRET]" + text[core_end:end])
         last = end
         counts["secret"] += 1
+        if last == len(text):
+            break
     if not pieces:
         return text
     pieces.append(text[last:])
@@ -1123,7 +1134,11 @@ def _redact_emails(text: str, counts: Counter[str]) -> str:
                     return "[EMAIL]" + tail[query:]
         return "[EMAIL]"
 
-    return _PERCENT_EMAIL_RE.sub(repl, _EMAIL_RE.sub(repl, text))
+    # Each apostrophe in a word can start another bounded local-part scan.
+    # Only attempt those scans when the required separator is present.
+    if "@" in text:
+        text = _EMAIL_RE.sub(repl, text)
+    return _PERCENT_EMAIL_RE.sub(repl, text) if "%40" in text else text
 
 
 def _redact_ibans(text: str, counts: Counter[str]) -> str:
@@ -1158,6 +1173,8 @@ def _lone_card_spans(text: str) -> list[tuple[int, int]]:
     dotted = [(match.start(), match.end()) for match in _DOT_CARD_RE.finditer(masked)]
     spans: list[tuple[int, int]] = []
     for run in _CARD_RUN_RE.finditer(masked):
+        if run.end() - run.start() < 19:  # Four groups of four and three separators.
+            continue
         groups = _CARD_GROUP_RE.findall(run.group(0))
         if len(groups) != 4 or any(len(group) != 4 for group in groups):
             continue
@@ -1171,10 +1188,13 @@ def _lone_card_spans(text: str) -> list[tuple[int, int]]:
 
 def _unobstructed_lone_cards(text: str) -> list[tuple[int, int]]:
     """The lone cards that no phone match only partly covers."""
+    cards = _lone_card_spans(text)
+    if not cards:
+        return []
     matches = [match.span() for match in _PHONE_RE.finditer(text)]
     return [
         (start, end)
-        for start, end in _lone_card_spans(text)
+        for start, end in cards
         if not any(
             m_start < end and start < m_end and not (start <= m_start and m_end <= end)
             for m_start, m_end in matches
@@ -1212,6 +1232,8 @@ def _card_spans_of(text: str) -> list[tuple[int, int]]:
         chars[start:end] = "x" * (end - start)
     masked = "".join(chars)
     for run in _CARD_RUN_RE.finditer(masked):
+        if run.end() - run.start() < 13:  # A card needs at least 13 digits.
+            continue
         groups = [
             (run.start() + group.start(), run.start() + group.end(), group.group(0))
             for group in _CARD_GROUP_RE.finditer(run.group(0))
@@ -1228,25 +1250,32 @@ def _blank(chars: list[str], spans: Iterable[tuple[int, int]]) -> None:
 
 def _phone_card_reading(
     text: str, protect: Callable[[str], list[tuple[int, int]]]
-) -> list[tuple[int, int, str]]:
+) -> tuple[list[tuple[int, int, str]], bool]:
     """Everything one reading hides, as (start, end, category) positions in ``text``.
 
     A pass takes the phones the phone rule finds when ``protect``'s spans are left to the
     card rule, then the cards in what remains. Passes repeat until one finds nothing, since
-    taking one number can expose the next.
+    taking one number can expose the next. The flag says whether any digit is still visible.
     """
     chars = list(text)
+    work = text
     found: list[tuple[int, int, str]] = []
-    while True:
-        work = "".join(chars)
+    while _CARD_GROUP_RE.search(work) is not None:
         phones = _phone_spans(work, protect(work))
         _blank(chars, phones)
-        cards = _card_spans_of("".join(chars))
-        _blank(chars, cards)
-        if not phones and not cards:
-            return found
         found += [(start, end, "phone") for start, end in phones]
+        if phones:
+            work = "".join(chars)
+            if _CARD_GROUP_RE.search(work) is None:
+                break
+        cards = _card_spans_of(work)
+        if not phones and not cards:
+            return found, True
+        if cards:
+            _blank(chars, cards)
+            work = "".join(chars)
         found += [(start, end, "card") for start, end in cards]
+    return found, False
 
 
 def _redact_phones_and_cards(text: str, counts: Counter[str]) -> str:
@@ -1265,17 +1294,22 @@ def _redact_phones_and_cards(text: str, counts: Counter[str]) -> str:
     covers is merged with the first reading's spans that it overlaps, and the merged span
     is a card when any part of it is.
     """
-    first = _phone_card_reading(text, _unobstructed_lone_cards)
-    second = _phone_card_reading(text, _card_spans_of)
-    hidden = {index for start, end, _ in first for index in range(start, end)}
-    extra = [
-        span
-        for span in second
-        if any(
-            text[index].isdigit() and index not in hidden
-            for index in range(span[0], span[1])
-        )
-    ]
+    if _CARD_GROUP_RE.search(text) is None:
+        return text
+    first, digits_left = _phone_card_reading(text, _unobstructed_lone_cards)
+    # The second reading can only add spans covering a still-visible digit.
+    extra: list[tuple[int, int, str]] = []
+    if digits_left:
+        second, _ = _phone_card_reading(text, _card_spans_of)
+        hidden = {index for start, end, _ in first for index in range(start, end)}
+        extra = [
+            span
+            for span in second
+            if any(
+                text[index].isdigit() and index not in hidden
+                for index in range(span[0], span[1])
+            )
+        ]
     merged: list[tuple[int, int, str]] = []
     for start, end, category in sorted(first + extra):
         if merged and start < merged[-1][1]:
@@ -1483,6 +1517,8 @@ def _normalise(text: str) -> str:
     Full-width digits, non-breaking spaces and decomposed letters are common in pasted
     text. Writing them in their plain forms first lets every rule below see them.
     """
+    if text.isascii():
+        return text
     folded = unicodedata.normalize("NFKC", text)
     return "".join(
         str(unicodedata.decimal(ch)) if ch.isdecimal() else ch for ch in folded

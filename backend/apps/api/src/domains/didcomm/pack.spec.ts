@@ -1,3 +1,5 @@
+import { ed25519 } from '@noble/curves/ed25519.js';
+
 import {
   ALICE_DID_DOC,
   ALICE_SECRETS,
@@ -22,7 +24,7 @@ import { createFromPrior } from './fromPrior';
 import { generateDidKeyIdentity, generateDidPeerIdentity, secretsOf } from './identity';
 import { encryptJwe } from './jwe';
 import { type PrivateJwk, parsePrivateJwk, type PublicJwk } from './jwk';
-import { createJws, parseJws, verifyJwsSignature } from './jws';
+import { createJws, parseJws } from './jws';
 import { createMessage, type DidcommMessage } from './message';
 import { multikeyFromJwk } from './multikey';
 import { packEncrypted, packPlaintext, packSigned, unpack } from './pack';
@@ -761,22 +763,20 @@ describe('unpack: a signature under a small-order Ed25519 key authenticates no o
     ],
   });
 
-  // `verifyJwsSignature` is node:crypto's verify, which accepted this signature until nodejs/node#64026
-  // (first in Node 24.19.0 and 26.5.0, not in 22.x) made it refuse a small-order key itself. So the
-  // control can only be shown on a Node from before that change; the refusals below hold on any Node.
-  const nodeAcceptsKeyless = verifyJwsSignature(
-    parseJws(signedWithoutKey(peerDid, `${peerDid}#key-1`)),
-    identityKey,
-  );
+  // The plain equation, small-order points allowed (ZIP 215). `verifyJwsSignature` cannot show this: it is
+  // node:crypto's verify, which refuses a small-order key itself since nodejs/node#64026 (Node 26.5.0).
+  it('CONTROL: the signature satisfies the plain equation under the bare key, so each refusal below is a key check', () => {
+    const parsed = parseJws(signedWithoutKey(peerDid, `${peerDid}#key-1`));
 
-  (nodeAcceptsKeyless ? it : it.skip)(
-    'CONTROL: on a Node from before nodejs/node#64026, the signature verifies against the bare key, so each refusal below is the key check',
-    () => {
-      expect(verifyJwsSignature(parseJws(signedWithoutKey(peerDid, `${peerDid}#key-1`)), identityKey)).toBe(
-        true,
-      );
-    },
-  );
+    expect(
+      ed25519.verify(
+        parsed.signature,
+        utf8Encode(`${parsed.protectedText}.${parsed.payloadText}`),
+        new Uint8Array(Buffer.from(identityKey.x, 'base64url')),
+        { zip215: true },
+      ),
+    ).toBe(true);
+  });
 
   it('refuses a did:peer:2 sender whose authentication key is the identity point, with invalid-key', async () => {
     await expect(

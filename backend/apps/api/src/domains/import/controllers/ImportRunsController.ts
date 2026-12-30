@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   NotFoundException,
   Param,
   Post,
@@ -73,6 +74,14 @@ export interface RunSummary {
    * fetching every run's stages. Zero for a run that has not pushed yet.
    */
   records?: number;
+  /** Skipped records and media/attachment problems are independent of pushed records. */
+  skippedRecords?: number | null;
+  fileIssues?: number | null;
+  /**
+   * Google photos and videos whose .json, with their place, title and people,
+   * was not in the import. Null when there are none.
+   */
+  photosWithoutDetails?: number | null;
   /**
    * A stage of this run is `running` but has stopped heartbeating — see
    * {@link StageSummary.stalled}. The run's own `status` is a cache written on
@@ -335,7 +344,24 @@ export class ImportRunsController {
       },
     );
 
-    return runs.map((run) => ({ ...toRunSummary(run), records: run.records, stalled: run.stalled }));
+    return runs.map((run) => ({
+      ...toRunSummary(run),
+      records: run.records,
+      skippedRecords: run.skippedRecords,
+      fileIssues: run.fileIssues,
+      photosWithoutDetails: run.photosWithoutDetails,
+      stalled: run.stalled,
+    }));
+  }
+
+  // Keep this outside runs/:runId so an older server answers 404 instead of treating "count" as a UUID.
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @Get('run-count')
+  async count(@Context() context: RequestContext): Promise<{ count: number }> {
+    const userId = requireUserId(context);
+
+    return { count: await this.runs.countRuns({ userId }) };
   }
 
   /**

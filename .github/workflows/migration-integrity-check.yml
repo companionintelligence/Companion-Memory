@@ -29,9 +29,22 @@ on:
           - normal
           - fix
           - squash
+  # release.yml runs this itself, as its "Tests: Migrations" job, when the commit it
+  # releases has no green run of it. Called, `github.workflow` is the caller's
+  # name, hence the literal prefix on the concurrency group below.
+  workflow_call:
+    inputs:
+      base_ref:
+        type: string
+        default: main
+        required: false
+      mode:
+        type: string
+        default: normal
+        required: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: migrations-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -44,13 +57,13 @@ jobs:
       # npm.pkg.github.com; yarn needs a token that can read them.
       packages: read
     container:
-      image: node:22
+      image: node:26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Enable Corepack
-        run: corepack enable
+        run: npm install --global corepack@0.36.0 && corepack enable
 
       - name: Restore node modules
         uses: actions/cache@v6

@@ -82,23 +82,25 @@ export class PeerAskClient {
   ): Promise<AskerVisiblePeerReply> {
     const url = `${peer.memoryEndpoint.replace(/\/+$/, '')}${path}`;
 
-    // RFC 9421 signature over the method, the target and a digest of the body.
-    // `null` when this box has no signing key: signing is additive while
-    // `peers.requireHttpSignature` rolls out, and an unconfigured box must
-    // still reach a peer that does not require one.
+    // RFC 9421 signatures (one per key of the sender's key set) over the
+    // method, the target and a digest of the body. `null` only when no signer
+    // was given (hand-built tests); the app always signs.
     //
     // Signed over `url` — the SAME string handed to the dialer below, not a
     // rebuilt one. Two spellings of the target here would produce a signature
     // over an authority the request never went to, and the peer would refuse
     // every honest call.
-    const signature = this.signatureService.signOutbound(
-      {
-        method: init.method,
-        targetUri: url,
-        body: init.body,
-      },
-      signer,
-    );
+    const signature =
+      signer == null
+        ? null
+        : this.signatureService.signOutbound(
+            {
+              method: init.method,
+              targetUri: url,
+              body: init.body,
+            },
+            signer,
+          );
 
     // ═══ SSRF GUARD — AND IT IS THE DIALER, NOT A PRECHECK ═══
     //

@@ -17,6 +17,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from .config import resolve_llm_model, resolve_output_mode, settings
 from .ollama_native import chat_http_client
 from .summarizer import (
+    CHAT_MODEL_PROFILE,
     ActionsResponse,
     DailySummaryResponse,
     HourlySummaryResponse,
@@ -225,6 +226,7 @@ def create_llm_config() -> LLMConfig:
             api_key=settings.llm_api_key,
             http_client=http_client,
         ),
+        profile=CHAT_MODEL_PROFILE,
         settings=OpenAIChatModelSettings(
             thinking=False,
             extra_body={"chat_template_kwargs": {"enable_thinking": False}},

@@ -8,6 +8,24 @@ import { redactRequestPath } from '../RequestLoggerMiddleware';
  * every delivery from a working install was logging it in plaintext.
  */
 describe('redactRequestPath', () => {
+  it('keeps the spatial operation without visit selectors, timestamps or cursors', () => {
+    for (const prefix of [
+      '/v1/spatial',
+      '//v1//spatial',
+      '/api/v1/spatial',
+      'https://example.invalid/V1/Spatial',
+    ]) {
+      expect(redactRequestPath(prefix + '/visits/abcd?revision=2')).toBe('/v1/spatial/visits');
+      expect(redactRequestPath(prefix + '/visits?cursor=timestamp&roomId=private')).toBe(
+        '/v1/spatial/visits',
+      );
+      expect(redactRequestPath(prefix + '/compare?before=a&after=b')).toBe('/v1/spatial/compare');
+      expect(redactRequestPath(prefix + '/unexpected')).toBe('/v1/spatial/REDACTED');
+    }
+
+    expect(redactRequestPath('/v1/spatial-other?limit=1')).toBe('/v1/spatial-other?limit=1');
+  });
+
   it('redacts the BlueBubbles webhook secret', () => {
     expect(redactRequestPath('/api/bluebubbles/webhook/deadbeefcafe0123')).toBe(
       '/api/bluebubbles/webhook/REDACTED',
@@ -81,4 +99,13 @@ describe('redactRequestPath', () => {
       expect(redactRequestPath(url)).toBe(url);
     }
   });
+});
+
+it('redacts capture comparison selectors', () => {
+  for (const url of [
+    '/room-visits/compare?earlier=private',
+    'https://memory.test/api/room-visits/ask?later=secret',
+  ]) {
+    expect(redactRequestPath(url)).toBe('/room-visits');
+  }
 });

@@ -54,7 +54,11 @@ describe('SerializerService note lines', () => {
 
   it('gives a note folded into a Content node its text but leaves other content as it is', () => {
     const content = (type: string, text: string): ResolvedEntity =>
-      ({ type: 'content', id: 'c-1', entity: { id: 'c-1', title: 'Groceries', type, text } }) as unknown as ResolvedEntity;
+      ({
+        type: 'content',
+        id: 'c-1',
+        entity: { id: 'c-1', title: 'Groceries', type, text },
+      }) as unknown as ResolvedEntity;
 
     expect(serializer.serialize(content('note', '<p>Milk</p><p>Eggs &amp; bread</p>'))).toBe(
       '[Content] Groceries — Milk Eggs & bread',

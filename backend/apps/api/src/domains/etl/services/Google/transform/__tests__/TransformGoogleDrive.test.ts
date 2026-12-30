@@ -52,7 +52,6 @@ function build() {
   const service = new GoogleDriveTransformService(
     contentService as never,
     fileService as never,
-    {} as never, // ConnectionService — unused by processDriveFile
     cloudFileIngestService as never,
     cloudFolderIngestService as never,
     makeLogger() as never,
@@ -88,6 +87,7 @@ describe('GoogleDriveTransformService.transformGoogleDrive — document branch',
       syncJob: syncJobWithFile({
         id: 'drive-1',
         name: 'report.pdf',
+        size: '1234',
         mimeType: 'application/pdf',
         modifiedTime: '2026-08-01T00:00:00Z',
         webViewLink: 'https://drive.google.com/file/d/drive-1/view',
@@ -99,6 +99,7 @@ describe('GoogleDriveTransformService.transformGoogleDrive — document branch',
       userId: 'user-1',
       file: {
         id: 'drive-1',
+        size: 1234,
         name: 'report.pdf',
         mimeType: 'application/pdf',
         modifiedTime: '2026-08-01T00:00:00Z',
@@ -220,6 +221,53 @@ describe('GoogleDriveTransformService.transformGoogleDrive — document branch',
     expect(contentService.create).toHaveBeenCalledWith(
       { userId: 'user-1' },
       expect.objectContaining({ text: 'Google Drive document: Meeting Notes' }),
+    );
+  });
+
+  it('downloads a .pptx, whose text the parser reads', async () => {
+    const { service, cloudFileIngestService } = build();
+    cloudFileIngestService.ingestDriveDocument.mockResolvedValue({
+      outcome: 'downloaded',
+      dropId: 'd',
+      importRunId: 'r',
+      byteSize: 2048,
+    });
+
+    await service.transformGoogleDrive({
+      connection,
+      syncJob: syncJobWithFile({
+        id: 'drive-pptx',
+        name: 'deck.pptx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        modifiedTime: '2026-08-01T00:00:00Z',
+      }),
+    });
+
+    expect(cloudFileIngestService.ingestDriveDocument).toHaveBeenCalled();
+  });
+
+  it('lists an old binary .ppt without fetching it: nothing here can read one', async () => {
+    const { service, contentService, fileService, cloudFileIngestService } = build();
+
+    await service.transformGoogleDrive({
+      connection,
+      syncJob: syncJobWithFile({
+        id: 'drive-ppt',
+        name: 'deck.ppt',
+        mimeType: 'application/vnd.ms-powerpoint',
+        modifiedTime: '2026-08-01T00:00:00Z',
+        webViewLink: 'https://drive.google.com/file/d/drive-ppt/view',
+      }),
+    });
+
+    expect(cloudFileIngestService.ingestDriveDocument).not.toHaveBeenCalled();
+    expect(fileService.create).toHaveBeenCalledWith(
+      { userId: 'user-1' },
+      expect.objectContaining({ filename: 'deck.ppt' }),
+    );
+    expect(contentService.create).toHaveBeenCalledWith(
+      { userId: 'user-1' },
+      expect.objectContaining({ text: 'Google Drive document: deck.ppt' }),
     );
   });
 

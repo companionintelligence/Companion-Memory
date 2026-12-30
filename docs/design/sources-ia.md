@@ -141,7 +141,9 @@ A card also says when that source was last used — but only what it can prove:
   importer that belongs to exactly one catalog source — thirteen sources share
   four parsers, and marking Apple Calendar "imported" because a Google Calendar
   was is a claim about the wrong service. `partial` counts as imported: it is a
-  terminal success state set whenever a single row failed, which is routine.
+  terminal success state set whenever a single row failed, which is routine. An
+  upload that was read and still waits for Sync does not count: its records are
+  not in memory yet.
 - **How much** a source contributed is deliberately *not* claimed. A run records
   one total for a whole archive, so a per-source figure could only be that total
   misattributed to each service inside it — and then summed again on a bundle
@@ -150,6 +152,19 @@ A card also says when that source was last used — but only what it can prove:
   is the push stage's `detail.pushed` — rows actually written — not its
   `processed`, which is a progress figure that also counts rows already present
   and rows that failed.
+
+A service card also says when it needs something first. **Needs your own
+developer app** marks an OAuth service this server has no shared sign-in for:
+the person creates an app with that service and saves its details in Settings →
+OAuth credentials. Where Memory has no CI Portal credentials, as in Memory
+Desktop or on a Hub that is not paired with CI Portal, that is every OAuth
+service. On a paired Hub, that is Spotify only.
+
+One rule, `needsOwnApp` in `ServiceIntegrationsSection`, marks the cards on the
+Services page and in setup. Setup also takes its words from the same answer. It
+says that email and calendar come in automatically only where the shared sign-in
+works. Where it does not, it points to importing files first. Until the server
+has answered, or when it does not, it says neither.
 
 ### What happened to `/connections`
 

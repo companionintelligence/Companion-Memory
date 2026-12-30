@@ -7,6 +7,7 @@ import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 
 import { useEntityService } from '../../useEntityService';
 import { resolveStaticUrl } from '../EntityDetails/EntityDetailScaffold';
+import { useEventDescriptionPreview } from '../useEventDescriptionPreview';
 import { eventDisplayTitle, formatEventTimeRange } from '../utils';
 
 // Mirrors the backend's TIME_SOURCES.INGEST (pipeline/stages/clean/
@@ -84,7 +85,7 @@ export function EventCard({ entity }: Props) {
   // const hasSource = data.source;
   // const hasSourceLink = data.sourceLink;
   const hasLocation = data.location?.name || data.location?.properties?.address;
-  const hasDescription = data.description;
+  const description = useEventDescriptionPreview(data.description);
 
   return (
     <Card
@@ -202,9 +203,9 @@ export function EventCard({ entity }: Props) {
       {/*  </div>*/}
       {/*)}*/}
 
-      {hasDescription && (
+      {description && (
         <div className="pt-2">
-          <p className="text-sm text-muted-foreground leading-relaxed">{data.description}</p>
+          <p className="text-sm text-muted-foreground leading-relaxed break-words">{description}</p>
         </div>
       )}
     </Card>

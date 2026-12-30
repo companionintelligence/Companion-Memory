@@ -1,4 +1,16 @@
+import { createContext, lazy, Suspense, useContext, useState } from 'react';
+
+import { Button } from '@ci/shadcn';
 import { Link } from 'react-router-dom';
+
+import { SaveFollowUp } from '@/components/FollowUps/SaveFollowUp';
+import { routeForEntity } from '@/components/SearchBox/entityRoute';
+import { recordAnswerCheck, type CheckOutcome } from '@/lib/answerChecks';
+
+const AnswerSourceDrawer = lazy(() => import('./AnswerSourceDrawer'));
+
+// Only the account's own chat can record checks. Exports and other viewers still show evidence.
+export const AnswerCheckUser = createContext<string | null>(null);
 
 export interface Grounding {
   status: 'retrieved' | 'empty' | 'timeout' | 'unavailable' | 'disabled' | 'budget_exhausted';
@@ -44,7 +56,10 @@ export function parseGrounding(value: unknown): Grounding | null {
       typeof source.text === 'string' &&
       source.ref &&
       typeof source.ref.type === 'string' &&
-      typeof source.ref.id === 'string',
+      typeof source.ref.id === 'string' &&
+      source.ref.id.trim().length > 0 &&
+      source.ref.id !== '.' &&
+      source.ref.id !== '..',
   );
   const citations =
     grounding.citations &&
@@ -59,31 +74,67 @@ export function parseGrounding(value: unknown): Grounding | null {
   return { status: grounding.status, sources, ...(citations ? { citations } : {}) };
 }
 
-function sourcePath(ref: Grounding['sources'][number]['ref']): string | null {
-  const routes: Record<string, string> = {
-    note: '/notes/',
-    Note: '/notes/',
-    NoteType: '/notes/',
-    event: '/events/',
-    Event: '/events/',
-    EventType: '/events/',
-    person: '/people/',
-    Person: '/people/',
-    PersonType: '/people/',
-    place: '/places/',
-    Place: '/places/',
-    PlaceType: '/places/',
-    content: '/content/',
-    Content: '/content/',
-    ContentType: '/content/',
-  };
-  const route = routes[ref.type];
+function sourceKind(type: string) {
+  return type.replace(/Type$/, '').toLowerCase();
+}
 
-  return route ? `${route}${encodeURIComponent(ref.id)}` : null;
+function sourcePath(ref: Grounding['sources'][number]['ref']): string | null {
+  const kind = sourceKind(ref.type);
+
+  // A file route without a name opens the entire gallery, not the record in question.
+  return kind === 'file' ? null : routeForEntity(kind, encodeURIComponent(ref.id));
+}
+
+function CheckAnswer({ userId, cited }: { userId: string; cited: boolean }) {
+  const [result, setResult] = useState<{ outcome: CheckOutcome; saved: boolean } | null>(null);
+  const choose = (outcome: CheckOutcome) => {
+    const saved = recordAnswerCheck(userId, outcome);
+    setResult({ outcome, saved: Boolean(saved) });
+  };
+
+  if (result) {
+    return (
+      <div className="mt-2 space-y-2">
+        <p role="status">
+          {result.outcome === 'useful'
+            ? 'You checked this answer against the record.'
+            : result.outcome === 'wrong-source'
+              ? 'Try a more specific name or date, then check the new source.'
+              : 'Ask for the missing detail before relying on this answer.'}
+          {!result.saved ? ' This device couldn’t save your check.' : ''}
+        </p>
+        {result.outcome === 'missing-detail' ? <SaveFollowUp userId={userId} /> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2 space-y-1" role="group" aria-label="Check this answer">
+      <p className="font-medium">Does the saved record support the answer?</p>
+      {!cited ? <p>Ask for a valid citation to this record before confirming the answer.</p> : null}
+      <div className="flex flex-wrap gap-1">
+        {cited ? (
+          <Button type="button" size="sm" onClick={() => choose('useful')}>
+            Useful answer
+          </Button>
+        ) : null}
+        <Button type="button" size="sm" variant="outline" onClick={() => choose('wrong-source')}>
+          Wrong source
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => choose('missing-detail')}>
+          Missing a detail
+        </Button>
+      </div>
+      <p className="text-muted-foreground">Checks stay on this device. They don’t change your records.</p>
+    </div>
+  );
 }
 
 export function GroundingSources({ value }: { value: unknown }) {
   const grounding = parseGrounding(value);
+  const userId = useContext(AnswerCheckUser);
+  const [opening, setOpening] = useState<number | null>(null);
+  const [checked, setChecked] = useState<number | null>(null);
 
   if (!grounding) {
     return null;
@@ -103,6 +154,15 @@ export function GroundingSources({ value }: { value: unknown }) {
           it.
         </p>
       )}
+      {userId && grounding.status === 'empty' ? (
+        <p className="mt-2">
+          Try a name or date, or{' '}
+          <Link to="/memory" className="underline">
+            find the original in Memory
+          </Link>
+          .
+        </p>
+      ) : null}
       {grounding.sources.length > 0 && (
         <details className="mt-1">
           <summary className="min-h-11 cursor-pointer py-2 font-medium">
@@ -115,21 +175,60 @@ export function GroundingSources({ value }: { value: unknown }) {
           <ol className="space-y-3">
             {grounding.sources.map((source) => {
               const path = sourcePath(source.ref);
+              const cited = grounding.citations?.cited.includes(source.citation) ?? false;
+              const canCheck = Boolean(
+                userId && grounding.status === 'retrieved' && grounding.citations && path,
+              );
+              const date = typeof source.ref.at === 'string' ? Date.parse(source.ref.at) : NaN;
 
               return (
-                <li key={source.citation} className="break-words">
+                <li
+                  key={JSON.stringify([source.citation, source.ref.type, source.ref.id])}
+                  className="break-words"
+                >
                   <span className="font-medium">
                     [M{source.citation}] {source.ref.type}
+                    {Number.isFinite(date) ? ` · ${new Date(date).toLocaleDateString()}` : ''}
+                    {cited ? ' · Cited in the answer' : ''}
                   </span>
                   {source.voice === 'other' && (
                     <span className="ml-1 text-muted-foreground">· someone else’s words</span>
                   )}
                   <p className="mt-1 whitespace-pre-wrap">{source.text}</p>
+                  {canCheck ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="mr-3"
+                      disabled={opening !== null}
+                      onClick={() => setOpening(source.citation)}
+                    >
+                      Check source
+                    </Button>
+                  ) : null}
                   {path && (
                     <Link className="mt-1 inline-block min-h-11 py-2 underline" to={path}>
-                      Open source
+                      {canCheck ? 'Open full page' : 'Open source'}
                     </Link>
                   )}
+                  {canCheck && opening === source.citation ? (
+                    <Suspense fallback={<p role="status">Opening the saved record…</p>}>
+                      <AnswerSourceDrawer
+                        id={source.ref.id}
+                        kind={sourceKind(source.ref.type)}
+                        onClose={(opened) => {
+                          setOpening(null);
+                          if (opened) {
+                            setChecked(source.citation);
+                          }
+                        }}
+                      />
+                    </Suspense>
+                  ) : null}
+                  {userId && canCheck && checked === source.citation ? (
+                    <CheckAnswer userId={userId} cited={cited && !warning} />
+                  ) : null}
                 </li>
               );
             })}

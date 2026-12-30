@@ -1291,9 +1291,13 @@ export class ChatTurnService {
     const stubs = [attachmentStub(omitted), attachmentNoRoomStub(noRoom)].filter(Boolean);
     // A note shown above an earlier reply is not the model's to read back.
     const words =
-      message.role === 'assistant' && message.content ? withoutToolsLeftOutNote(message.content) : message.content;
+      message.role === 'assistant' && message.content
+        ? withoutToolsLeftOutNote(message.content)
+        : message.content;
     const content =
-      attachmentBlock || stubs.length > 0 ? [attachmentBlock, words, ...stubs].filter(Boolean).join('\n\n') : words;
+      attachmentBlock || stubs.length > 0
+        ? [attachmentBlock, words, ...stubs].filter(Boolean).join('\n\n')
+        : words;
 
     return {
       role: message.role,
@@ -1661,7 +1665,7 @@ Communication style:
    * inside {@link buildLiveAppBlocks}' untrusted fence.
    *
    * Why this exists: the base prompt tells the model to reach for
-   * `memory.recall`, and a turn only gets two tool rounds to decide to. When it
+   * `memory.recall`, and a turn only gets a few tool rounds to decide to. When it
    * does not, the answer is ungrounded and the archive may as well not be
    * there. Running the same evidence-numbered pipeline up front makes grounding
    * the default rather than a choice the model has to make under a round limit.

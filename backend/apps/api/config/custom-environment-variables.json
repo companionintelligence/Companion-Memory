@@ -37,6 +37,7 @@
     "oidc": {
       "issuerUrl": "OIDC_ISSUER_URL",
       "publicBaseUrl": "APP_BASE_URL",
+      "internalAuthority": "APP_INTERNAL_AUTHORITY",
       "callbackHostAllowlist": "OIDC_CALLBACK_HOST_ALLOWLIST",
       "nativeRedirectScheme": "OIDC_NATIVE_REDIRECT_SCHEME"
     },
@@ -58,6 +59,7 @@
       "serviceClients": "PORTAL_OIDC_SERVICE_CLIENTS",
       "applianceAudience": "PORTAL_APPLIANCE_AUDIENCE",
       "captureClients": "PORTAL_OIDC_CAPTURE_CLIENTS",
+      "mlDsaCaptureClients": "PORTAL_OIDC_ML_DSA_CAPTURE_CLIENTS",
       "deviceReadClients": "PORTAL_OIDC_DEVICE_READ_CLIENTS"
     },
     "hubForwardAuth": {
@@ -460,7 +462,9 @@
       "__format": "json"
     },
     "provider": "GEOCODING_PROVIDER",
-    "portalBaseUrl": "GEOCODING_PORTAL_BASE_URL"
+    "portalBaseUrl": "GEOCODING_PORTAL_BASE_URL",
+    "photonBaseUrl": "GEOCODING_PHOTON_BASE_URL",
+    "photonCoverage": "GEOCODING_PHOTON_COVERAGE"
   },
   "peers": {
     "directoryUrl": "CI_PEER_DIRECTORY_URL",

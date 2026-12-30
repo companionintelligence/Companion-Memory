@@ -1,8 +1,9 @@
 """
 Offline walk-forward evaluation for HBPE next-day forecasters.
 
-Answers the only question that decides whether a new forecaster ships: does it
-beat B1 on the D3 gate's own terms, measured on history, without deploying it?
+Use walk_forward to replay history. For a paired comparison of frozen issues
+and timestamped outcomes use ci.hbpe.evaluation.paired. Both are offline.
+Neither changes the model used for serving.
 
     from ci.hbpe.evaluation import walk_forward, render
     from ci.hbpe.pipeline.baselines import fetch_occupancy_rows

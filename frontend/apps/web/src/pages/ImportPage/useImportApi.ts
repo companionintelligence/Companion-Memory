@@ -6,6 +6,7 @@ import {
   assertApplianceWritable,
   buildApiUrl,
   fetchJson,
+  FetchJsonError,
   isOfflineWriteError,
 } from '@ci/common';
 
@@ -254,6 +255,11 @@ export interface ImportRun {
    * endpoint carries the same number spread across its stages.
    */
   readonly records?: number;
+  /** Independent run outcomes on the history list. Absent on older servers. */
+  readonly skippedRecords?: number | null;
+  readonly fileIssues?: number | null;
+  /** Google photos and videos whose .json was not in the import. Absent on older servers. */
+  readonly photosWithoutDetails?: number | null;
 }
 
 export interface ImportRunDetail extends ImportRun {
@@ -461,6 +467,28 @@ export function useImportApi() {
     [authHeaders],
   );
 
+  const countRuns = useCallback(async (): Promise<{ count: number; lowerBound: boolean }> => {
+    try {
+      const result = await fetchJson<{ count: number }>('/api/import/run-count', { headers: authHeaders() });
+
+      if (!result || !Number.isSafeInteger(result.count) || result.count < 0) {
+        throw new Error('Invalid import run count');
+      }
+
+      return { count: result.count, lowerBound: false };
+    } catch (error) {
+      if (!(error instanceof FetchJsonError) || error.status !== 404) {
+        throw error;
+      }
+
+      // Older servers only list runs. A full first page is a lower bound.
+      const limit = 200;
+      const runs = await listRuns(limit);
+
+      return { count: runs.length, lowerBound: runs.length >= limit };
+    }
+  }, [authHeaders, listRuns]);
+
   const listUnpushed = useCallback(
     async (): Promise<UnpushedRun[]> =>
       (await fetchJson<UnpushedRun[]>('/api/import/runs/unpushed', { headers: authHeaders() })) ?? [],
@@ -499,9 +527,16 @@ export function useImportApi() {
    * file): a failure costs one archive instead of the whole batch, progress is
    * attributable to a file, and the caller can start the finished drop's
    * unpack+parse run while the next file is still uploading.
+   *
+   * With `into` the file goes into a folder that is imported as one: a new one,
+   * or the one that `dropId` names.
    */
   const uploadFile = useCallback(
-    (file: File, onProgress?: (loadedBytes: number, totalBytes: number) => void): Promise<StagedDrop> =>
+    (
+      file: File,
+      onProgress?: (loadedBytes: number, totalBytes: number) => void,
+      into?: { readonly folder: string; readonly dropId?: string },
+    ): Promise<StagedDrop> =>
       new Promise<StagedDrop>((resolve, reject) => {
         // The write guard runs inside `apiFetch`; an XHR never passes through it, so it is
         // asked here, before any bytes are read — a refused upload costs nothing.
@@ -514,6 +549,14 @@ export function useImportApi() {
         }
 
         const form = new FormData();
+
+        if (into != null) {
+          form.append('paths', `${into.folder}/${file.name}`);
+        }
+
+        if (into?.dropId != null) {
+          form.append('dropId', into.dropId);
+        }
 
         form.append('files', file);
 
@@ -588,6 +631,13 @@ export function useImportApi() {
 
         xhr.send(form);
       }),
+    [authHeaders],
+  );
+
+  /** Uploads that are on the appliance and that no run has imported yet. */
+  const listUploads = useCallback(
+    async (): Promise<readonly StagedDrop[]> =>
+      (await fetchJson<StagedDrop[]>('/api/import/uploads', { headers: authHeaders() })) ?? [],
     [authHeaders],
   );
 
@@ -727,10 +777,12 @@ export function useImportApi() {
       listBundles,
       getObjectCounts,
       listRuns,
+      countRuns,
       listUnpushed,
       getRun,
       getActiveImports,
       uploadFile,
+      listUploads,
       uploadFolder,
       startRun,
       startPush,
@@ -751,10 +803,12 @@ export function useImportApi() {
       listBundles,
       getObjectCounts,
       listRuns,
+      countRuns,
       listUnpushed,
       getRun,
       getActiveImports,
       uploadFile,
+      listUploads,
       uploadFolder,
       startRun,
       startPush,
@@ -777,57 +831,77 @@ export function useImportApi() {
  */
 export function useRunProgress(runId: string | null, intervalMs = 2_000) {
   const { getRun, ready } = useImportApi();
-  const [run, setRun] = useState<ImportRunDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const isInitialLoad = useRef(true);
+  const [detail, setDetail] = useState<ImportRunDetail | null>(null);
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
+  const active = useRef<string | null>(null);
+  const pending = useRef(false);
+  const sequence = useRef(0);
+
+  // The visible detail and its mutation buttons must always address the same run.
+  const run = detail?.id === runId ? detail : null;
+  const error = !run && failure?.id === runId ? failure.message : null;
 
   const load = useCallback(async () => {
-    if (!ready || runId == null) {
+    if (!ready || runId == null || active.current !== runId) {
       return;
     }
 
+    const request = ++sequence.current;
+    pending.current = true;
     try {
-      setRun(await getRun(runId));
-      setError(null);
-      isInitialLoad.current = false;
+      const result = await getRun(runId);
+      if (request !== sequence.current) {
+        return;
+      }
+
+      if (result?.id !== runId) {
+        throw new Error('Import unavailable');
+      }
+
+      setDetail(result);
+      setFailure(null);
     } catch (err: unknown) {
-      // Only the first failure is worth showing: a blip mid-import should not
-      // replace a progress bar someone is watching with an error banner.
-      if (isInitialLoad.current) {
-        setError(err instanceof Error ? err.message : String(err));
+      if (request === sequence.current) {
+        setFailure({ id: runId, message: err instanceof Error ? err.message : String(err) });
+      }
+    } finally {
+      if (request === sequence.current) {
+        pending.current = false;
       }
     }
   }, [getRun, ready, runId]);
 
   useEffect(() => {
-    // Clearing on a null id is the whole point of a null id. Without this the
-    // last run stayed in state after it was deselected, so closing an opened
-    // import called its handler, set the id to null, and changed nothing on
-    // screen — the page still had a run to render.
-    if (runId == null) {
-      setRun(null);
-      setError(null);
-
-      return;
-    }
-
-    if (!ready) {
-      return;
-    }
-
-    isInitialLoad.current = true;
+    active.current = runId;
+    setDetail(null);
+    setFailure(null);
     void load();
-  }, [load, ready, runId]);
+
+    return () => {
+      active.current = null;
+      ++sequence.current;
+      pending.current = false;
+    };
+  }, [load, runId]);
 
   useEffect(() => {
     if (!ready || runId == null || isRunFinished(run)) {
       return;
     }
 
-    const handle = window.setInterval(() => void load(), intervalMs);
+    // Keep automatic recovery for a transient first-load failure in the wizard
+    // as well as in History, where a manual retry is also available.
+    const handle = window.setInterval(
+      () => {
+        if (!pending.current) {
+          void load();
+        }
+      },
+      error ? Math.max(intervalMs, 15_000) : intervalMs,
+    );
 
     return () => window.clearInterval(handle);
-  }, [intervalMs, load, ready, run, runId]);
+  }, [intervalMs, load, ready, run, runId, error]);
 
   return { run, error, refresh: load } as const;
 }

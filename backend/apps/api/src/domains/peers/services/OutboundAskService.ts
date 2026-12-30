@@ -20,13 +20,12 @@ import { UserService } from '@ci/domains/user';
 
 import { type PeerLink } from '../entities/PeerLinkEntity';
 import type { AskerVisiblePeerReply, PeerAskBody, PeerAskRequest } from '../protocol';
-import { DID_KEY_ISSUER } from '../selfCertifyingKeyId';
+import { isKeySetLink, pinsEd25519Alone } from '../selfCertifyingKeyId';
 
 import { PeerAskClient } from './PeerAskClient';
 import { PeerAskCorrelationService, requestDigest } from './PeerAskCorrelationService';
 import { PeerIdentityService, type PeerSigner } from './PeerIdentityService';
 import { PeerLinkService } from './PeerLinkService';
-import { PeerSignatureService } from './PeerSignatureService';
 
 export interface SendAskDto {
   /** Portal handle of the peer to ask. */
@@ -89,8 +88,6 @@ export class OutboundAskService {
     private readonly askRepository: Repository<AskEntity>,
     private readonly logger: LoggerService,
     private readonly userService: UserService,
-    @Optional()
-    private readonly signatureService?: PeerSignatureService,
     @Optional()
     private readonly identityService?: PeerIdentityService,
   ) {
@@ -209,8 +206,9 @@ export class OutboundAskService {
 
     const link = await this.peerLinkService.findById(context, ask.peerLinkId);
 
-    if (link == null || link.status !== 'active') {
-      // Revoking a peer link stops answers coming back as well as going out.
+    if (link == null || link.status !== 'active' || pinsEd25519Alone(link)) {
+      // Revoking a peer link stops answers coming back as well as going out,
+      // and so does a link from before key sets (ADR 005).
       return { ask, response: { askId: ask.id, status: 'delivered', reason: 'No active peer link' } };
     }
 
@@ -285,6 +283,16 @@ export class OutboundAskService {
       throw new NotFoundException('No active peer link for that handle');
     }
 
+    // A link from before key sets pins an Ed25519 key alone, and the peer
+    // would refuse anything sent over it (ADR 005). Say so here, with what to
+    // do, rather than send and report a refusal.
+    if (pinsEd25519Alone(link)) {
+      throw new BadRequestException(
+        `Your link to ${link.displayName ?? link.peerHandle} was made before Companion Memory's new keys. ` +
+          'Link with them again using a new invite code.',
+      );
+    }
+
     return link;
   }
 
@@ -295,15 +303,15 @@ export class OutboundAskService {
    * ═══ EVERY PERSON SIGNS AS THEMSELVES ═══
    *
    * With {@link PeerIdentityService} wired (always, in the app), the request is
-   * signed with the SENDER'S own key, made the first time they need one, and
-   * that is enough on its own: the peer reads a token-less ask as the sender's
-   * `did:key` and answers it only through a link its owner made for exactly that
-   * identifier. So anyone on the box may send, as themselves. A Portal token, if
-   * the caller has one, still goes along and the request is signed all the same.
+   * signed with the SENDER'S own key set, made the first time they need one,
+   * and that is enough on its own: the peer reads a token-less ask as the
+   * sender's `ck1:` id and answers it only through a link its owner made for
+   * exactly that key set. So anyone on the box may send, as themselves. A
+   * Portal token, if the caller has one, still goes along and the request is
+   * signed all the same.
    *
-   * Without it (hand-built tests only) the old rule stands: no token means the
-   * BOX key, which speaks for everyone on the box, so only the administrator
-   * (`UserEntity.role` `admin`) may send with it.
+   * Without it (hand-built tests only) a token is required. The box key no
+   * longer signs asks: it is Ed25519 alone (ADR 005).
    *
    * "No token" is decided as the peer decides it ({@link readsAsNoToken}), so a
    * token the peer would read as none is held to the same rule and sent as none.
@@ -324,17 +332,7 @@ export class OutboundAskService {
       return { token };
     }
 
-    if (!this.signatureService?.hasSigningKey) {
-      throw new BadRequestException('A peer access token or signing key is required');
-    }
-
-    const user = await this.userService.findById(context, context.userId);
-
-    if (user?.role !== 'admin') {
-      throw new BadRequestException('A peer access token is required');
-    }
-
-    return { token: '' };
+    throw new BadRequestException('A peer access token is required');
   }
 
   /**
@@ -356,10 +354,9 @@ export class OutboundAskService {
   }
 
   private toBody(link: PeerLink, dto: SendAskDto, askerHandle: string): PeerAskBody {
-    // The person the ask is for, by the did:key this box's link records for them,
+    // The person the ask is for, by the key set this box's link records for them,
     // so a box where two people linked this sender answers as the right one.
-    const recipient =
-      link.peerIssuer === DID_KEY_ISSUER && link.peerSubject != null ? link.peerSubject : undefined;
+    const recipient = isKeySetLink(link) ? (link.peerSubject ?? undefined) : undefined;
 
     return {
       ...(recipient ? { recipient } : {}),

@@ -1,0 +1,30 @@
+# One Photon server for the appliances on a private network. See README.md.
+# Settings come from the .env beside this file.
+name: ci-photon
+
+services:
+  photon:
+    build: .
+    image: ci/photon
+    restart: unless-stopped
+    user: "${PHOTON_UID:-1000}:${PHOTON_GID:-1000}"
+    environment:
+      PHOTON_HEAP: ${PHOTON_HEAP:-4g}
+    ports:
+      # Photon has no login. Publish it on loopback or a private address, never 0.0.0.0.
+      - "${PHOTON_BIND:-127.0.0.1}:${PHOTON_PORT:-2322}:2322"
+    volumes:
+      - ${PHOTON_DATA_DIR:?set PHOTON_DATA_DIR to a directory with room for the database}:/data
+    mem_limit: ${PHOTON_MEMORY:-12g}
+    read_only: true
+    # exec: OpenSearch unpacks a native library here and loads it.
+    tmpfs: ["/tmp:exec"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:2322/status"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s

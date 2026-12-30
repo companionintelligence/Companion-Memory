@@ -13,6 +13,9 @@ export class ProbabilityEntryType {
 
 @ObjectType({ description: 'One 15-minute forecast bucket from the HBPE histogram' })
 export class ForecastBucketType {
+  @Field(() => String, { nullable: true })
+  decisionPolicy?: string | null;
+
   @Field(() => Int)
   bucketIndex!: number;
 
@@ -51,6 +54,7 @@ export class ForecastBucketType {
       Object.entries(map).map(([label, probability]) => ({ label, probability }));
 
     return {
+      decisionPolicy: source.decision_policy ?? null,
       bucketIndex: source.bucket_index,
       startTime: source.start_time,
       predictedL0: source.predicted_l0 ?? null,

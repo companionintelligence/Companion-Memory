@@ -6,7 +6,7 @@
 name = "ci-summary"
 version = "0.1.0"
 description = "CI-Summary: Summarization service driven by the pg-boss function runner"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     # Database
     "psycopg2-binary",
@@ -14,7 +14,9 @@ dependencies = [
     "asyncpg",
 
     # LLM Integration
-    "pydantic-ai",
+    # Keep a floor. Without one, an update that clashes with it resolves by going back to 0.3.6
+    # (Dependabot #4093: tenacity 9.2 against google-genai's `<9.2.0`).
+    "pydantic-ai>=2.53",
     "httpx",
 
     # Function-runner callback auth — self-sign service JWTs with the shared
@@ -47,6 +49,8 @@ dependencies = [
 
     # Document parsing
     "markitdown[all]",
+    # Imported by name for PowerPoint decks (pptx_converter.py).
+    "python-pptx",
 ]
 
 # The test runner and linters come from the root workspace dev group, so
@@ -61,5 +65,5 @@ module-name = "ci.summary"
 namespace = true
 
 [build-system]
-requires = ["uv_build>=0.9,<0.14"]
+requires = ["uv_build>=0.9,<0.15"]
 build-backend = "uv_build"

@@ -4,7 +4,7 @@ import { v7 as uuidv7 } from 'uuid';
 
 import type { UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { type CalendarViewWindow, type Connection, ConnectionService } from '@ci/domains/connections';
+import { type CalendarViewWindow, type Connection } from '@ci/domains/connections';
 import { isUriLocation } from '@ci/domains/geocode';
 import {
   CalendarEventService,
@@ -139,7 +139,6 @@ export class OutlookCalendarTransformService {
 
   constructor(
     private readonly eventService: CalendarEventService,
-    private readonly connectionService: ConnectionService,
     private readonly promoteService: PromoteService,
     private readonly logger: LoggerService,
   ) {

@@ -82,28 +82,42 @@ export class FileChunkSearchIndexListener {
     }
 
     const failedChunkIds: string[] = [];
+    let indexed = 0;
+    let embeddedCount = 0;
 
     for (const chunk of chunks) {
       const userContext = { userId: chunk.userId };
       const vector = vectors.get(chunk.id);
 
       try {
-        if (vector) {
-          await this.embeddingService.upsert(userContext, {
-            entityType: 'file-chunk',
-            entityId: chunk.id,
-            embedding: vector,
-          });
-        }
+        // A reparse or disconnect may have removed this chunk while the model
+        // ran. A stale job is complete. A failed live write still needs retry.
+        const written = await this.chunkService.withCurrentChunk(chunk, async (manager) => {
+          if (vector) {
+            await this.embeddingService.upsert(
+              userContext,
+              { entityType: 'file-chunk', entityId: chunk.id, embedding: vector },
+              manager,
+            );
+          }
 
-        await this.vectorService.upsert(userContext, {
-          entityType: 'file-chunk',
-          entityId: chunk.id,
-          searchableText: [
-            ...(chunk.sectionTitle ? [{ text: chunk.sectionTitle, weight: 8 }] : []),
-            { text: chunk.content, weight: 3 },
-          ],
+          await this.vectorService.upsert(
+            userContext,
+            {
+              entityType: 'file-chunk',
+              entityId: chunk.id,
+              searchableText: [
+                ...(chunk.sectionTitle ? [{ text: chunk.sectionTitle, weight: 8 }] : []),
+                { text: chunk.content, weight: 3 },
+              ],
+            },
+            manager,
+          );
         });
+        if (written) {
+          indexed += 1;
+          embeddedCount += vector ? 1 : 0;
+        }
       } catch (err) {
         failedChunkIds.push(chunk.id);
 
@@ -115,11 +129,8 @@ export class FileChunkSearchIndexListener {
     }
 
     if (failedChunkIds.length > 0) {
-      // file-chunk has no pipeline stage, and the maintenance sweep only
-      // re-drives a chunk with no embedding or no device document — a chunk
-      // whose embedding landed but whose tsvector did not would never be
-      // retried — so anything short of every chunk landing must fail the job
-      // rather than let autoAcknowledge mark it done.
+      // Each chunk commits independently. Retry the job for any failed writes,
+      // reusing the embeddings of the chunks that did commit.
       throw new Error(
         `Failed to index ${failedChunkIds.length}/${chunks.length} chunks for file ${payload.fileId}: ${failedChunkIds.join(', ')}`,
       );
@@ -127,8 +138,8 @@ export class FileChunkSearchIndexListener {
 
     this.logger.log('Document chunks indexed', {
       fileId: payload.fileId,
-      indexed: chunks.length,
-      embedded: toEmbed.length,
+      indexed,
+      embedded: embeddedCount,
     });
   }
 }

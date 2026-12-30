@@ -646,7 +646,7 @@ def step7_pretrain(user_id: str) -> None:
     print(f"\n  Training on {len(train_ds)} days, validating on {len(val_ds)} days")
     print("  (this may take a minute)\n")
 
-    ckpt_path = train_l0_mae(user_id, train_ds, val_ds)
+    ckpt_path = train_l0_mae(user_id, train_ds, val_ds, test_dates=splits["test"])
     print(f"\n  Checkpoint saved → {ckpt_path}")
 
     import torch
@@ -662,17 +662,18 @@ def step7_pretrain(user_id: str) -> None:
 
 
 def step8_joint_finetune(user_id: str) -> None:
-    from ci.hbpe.model.dataset import TokenStreamDataset, make_splits
+    from ci.hbpe.model.checkpoints import L0_MAE_CKPT
+    from ci.hbpe.model.dataset import TokenStreamDataset, load_checkpoint_splits
     from ci.hbpe.model.trainer import train_hmt_joint
 
     print("── Step 8: HMT Joint Fine-tuning (L0 + L1) ─────────────")
 
-    splits = make_splits(user_id)
+    splits = load_checkpoint_splits(user_id, L0_MAE_CKPT)
     train_ds = TokenStreamDataset(user_id, splits["train"])
     val_ds = TokenStreamDataset(user_id, splits["val"])
     print(f"\n  Train={len(train_ds)} days  Val={len(val_ds)} days\n")
 
-    ckpt_path = train_hmt_joint(user_id, train_ds, val_ds)
+    ckpt_path = train_hmt_joint(user_id, train_ds, val_ds, test_dates=splits["test"])
 
     import torch
 
@@ -690,10 +691,11 @@ def step8_joint_finetune(user_id: str) -> None:
 
 def step9_calibrate_eval(user_id: str) -> None:
     from ci.hbpe.model.calibration import calibrate
-    from ci.hbpe.model.dataset import TokenStreamDataset, make_splits
+    from ci.hbpe.model.checkpoints import HMT_CKPT
+    from ci.hbpe.model.dataset import TokenStreamDataset, load_checkpoint_splits
     from ci.hbpe.model.evaluator import evaluate
 
-    splits = make_splits(user_id)
+    splits = load_checkpoint_splits(user_id, HMT_CKPT)
     val_ds = TokenStreamDataset(user_id, splits["val"])
     test_ds = TokenStreamDataset(user_id, splits["test"])
 
@@ -830,10 +832,11 @@ def step10_lora(user_id: str) -> None:
 
 
 def step11_onnx(user_id: str) -> None:
-    from ci.hbpe.model.dataset import TokenStreamDataset, make_splits
+    from ci.hbpe.model.checkpoints import HMT_CALIBRATED
+    from ci.hbpe.model.dataset import TokenStreamDataset, load_checkpoint_splits
     from ci.hbpe.model.onnx_export import export_and_quantize
 
-    splits = make_splits(user_id)
+    splits = load_checkpoint_splits(user_id, HMT_CALIBRATED)
     val_ds = TokenStreamDataset(user_id, splits["val"])
     test_ds = TokenStreamDataset(user_id, splits["test"])
 

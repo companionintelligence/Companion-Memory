@@ -556,7 +556,8 @@ describe('PlacesPage', () => {
         expect(document.querySelector('.leaflet-container')).not.toBeNull();
       });
       expect(screen.getByTestId('map-root')).toHaveClass('[&_.leaflet-control-attribution]:opacity-[0.65]');
-      expect(document.querySelector('.leaflet-control-attribution')).not.toBeNull();
+      expect(document.querySelector('.leaflet-control-attribution')).toBeNull();
+      expect(screen.getByTestId('map-attribution')).toHaveTextContent('Imagery off');
       expect(screen.queryByTestId('mobile-map-attribution')).not.toBeInTheDocument();
       expect(screen.queryByText('Unknown place · 12 events')).not.toBeInTheDocument();
 
@@ -905,9 +906,7 @@ describe('PlacesPage', () => {
       const map = document.querySelector('.leaflet-container');
       const allPlaces = screen.getByText('All places');
       expect(document.querySelector('.leaflet-control-attribution')).toBeNull();
-      expect(screen.getByTestId('mobile-map-attribution')).toHaveTextContent(
-        'Leaflet | Imagery © Esri, Maxar, Earthstar Geographics, and the GIS User Community',
-      );
+      expect(screen.getByTestId('mobile-map-attribution')).toHaveTextContent('Leaflet | Imagery off');
       expect(review.compareDocumentPosition(known) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(known.compareDocumentPosition(map!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(map!.compareDocumentPosition(allPlaces) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

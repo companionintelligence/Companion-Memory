@@ -45,6 +45,33 @@ function firstForwardedValue(value?: string | string[]): string | undefined {
 }
 
 /**
+ * The Hub can publish Memory privately while its public hostname has no DNS.
+ * Pin both hops to an explicitly configured listener. A request header alone
+ * must never choose the callback or downgrade a private HTTPS session.
+ */
+export function signInBaseUrl(
+  origin: OidcCallbackRequestOrigin,
+  publicBaseUrl: string,
+  internalAuthority: string,
+): string {
+  if (!internalAuthority || origin.host !== internalAuthority) {
+    return publicBaseUrl;
+  }
+
+  const local = /^127\.0\.0\.1:([1-9]\d{3,4})$/.exec(internalAuthority);
+  const vpn = /^([a-z0-9-]+)\.([a-z0-9-]+)\.ts\.net(?::([1-9]\d{0,4}))?$/.exec(internalAuthority);
+  const validLabel = (label: string) => label.length <= 63 && !label.startsWith('-') && !label.endsWith('-');
+  const port = Number(local?.[1] ?? vpn?.[3] ?? 443);
+  if (port > 65535 || !(local ? port >= 1024 : vpn && validLabel(vpn[1]) && validLabel(vpn[2]))) {
+    return publicBaseUrl;
+  }
+
+  const expected = (local ? 'http://' : 'https://') + internalAuthority;
+
+  return resolveRequestOrigin(origin) === expected ? new URL(expected).origin : publicBaseUrl;
+}
+
+/**
  * Build the OIDC `redirect_uri` (callback) for the "Sign in with CI-Portal" flow.
  *
  * Prefers `publicBaseUrl` — the app's stable public origin injected by CI-Hub as
@@ -86,9 +113,17 @@ export function parseCallbackHostAllowlist(raw?: string): string[] {
 
 /**
  * Hosts the OIDC callback may always use, before anything is configured: any Tailscale
- * tailnet name, and localhost for local development.
+ * tailnet name or this computer, by name or by its loopback address. CI-Hub links an
+ * app on "This machine only" at `http://127.0.0.1:<port>` and sets no APP_BASE_URL, so
+ * the callback is built from that host; refusing it ended sign-in on a 500. CI-Portal
+ * accepts all three spellings of loopback as a redirect.
  */
-export const DEFAULT_CALLBACK_HOST_ALLOWLIST: readonly string[] = ['*.ts.net', 'localhost'];
+export const DEFAULT_CALLBACK_HOST_ALLOWLIST: readonly string[] = [
+  '*.ts.net',
+  'localhost',
+  '127.0.0.1',
+  '[::1]',
+];
 
 /**
  * The full callback allowlist: the defaults, plus the hosts CI-Portal provides —
@@ -334,4 +369,24 @@ export function resolveOidcOriginBounce(
   target.searchParams.set(OIDC_ORIGIN_BOUNCE_PARAM, '1');
 
   return target.toString();
+}
+
+/** Allow a busy, co-hosted Portal to finish the one-time code exchange.
+ * Retrying a redeemed code would fail PKCE. Keep all other deadlines unchanged.
+ */
+export function oidcRequestTimeout(issuer: string, callback: string, internal?: string): number {
+  if (!internal) {
+    return 10_000;
+  }
+
+  const target = new URL(callback);
+  const portal = new URL(issuer);
+  const local =
+    target.protocol === 'https:' &&
+    portal.protocol === 'https:' &&
+    target.hostname.endsWith('.ts.net') &&
+    target.host === internal &&
+    target.hostname === portal.hostname;
+
+  return local ? 30_000 : 10_000;
 }

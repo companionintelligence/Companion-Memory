@@ -18,7 +18,7 @@ export function OptionButton({ selected, label, description, imageUrl, onClick }
         'rounded-md border px-3 py-2 text-left text-sm transition-colors',
         selected
           ? 'border-primary bg-primary/10 text-foreground'
-          : 'border-border bg-background hover:bg-accent',
+          : 'border-input bg-background hover:bg-accent',
       )}
     >
       {imageUrl ? <img src={imageUrl} alt="" className="mb-2 h-16 w-full rounded object-cover" /> : null}

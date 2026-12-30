@@ -1011,7 +1011,7 @@ describe('useAuth', () => {
         });
         const path = url.startsWith(HUB) ? url.slice(HUB.length) : url;
 
-        if ((path === '/api/outbox?status=pending' || path === '/api/outbox') && init?.method !== 'DELETE') {
+        if (path.split('?')[0] === '/api/outbox' && init?.method !== 'DELETE') {
           return jsonResponse({
             items: queued
               ? [
@@ -1111,7 +1111,7 @@ describe('useAuth', () => {
       const fetchMock = setFetch((url, init) => {
         const path = url.startsWith(HUB) ? url.slice(HUB.length) : url;
 
-        if (path === '/api/outbox?status=pending' || path === '/api/outbox') {
+        if (path.split('?')[0] === '/api/outbox') {
           if (init?.method === 'DELETE') {
             cleared = true;
 
@@ -1168,7 +1168,7 @@ describe('useAuth', () => {
           return jsonResponse({ deleted: 0 });
         }
 
-        if (path === '/api/outbox?status=pending' || path === '/api/outbox') {
+        if (path.split('?')[0] === '/api/outbox') {
           return jsonResponse({
             items: [],
             counts: { pending: 0, needsAttention: 0, total: 0 },

@@ -36,11 +36,12 @@ dependencies = []
 
 [tool.uv]
 package = false
-# The single authoritative uv pin. Everything reads it from here: setup-uv
-# in CI resolves it when no version input is given, and `make build` passes
-# it to the Dockerfiles as UV_VERSION. Exact on purpose — a floor let CI
-# drift onto newer uv than the images. Bump it here and nowhere else.
-required-version = "==0.9.17"
+# The single authoritative uv pin. CI and the images install exactly this
+# version: setup-uv takes the lowest one allowed (`resolution-strategy:
+# lowest`), and `make build` passes it to the Dockerfiles as UV_VERSION.
+# Bump it here and nowhere else. It is a floor, not `==`, because Dependabot
+# brings its own newer uv, which refuses to run under an exact pin.
+required-version = ">=0.9.17"
 
 [tool.uv.workspace]
 members = [
@@ -184,6 +185,7 @@ module = [
     "ci.hbpe.pipeline.reserialize_queue",
     "ci.summary.ollama_native",
     "ci.summary.parser_worker",
+    "ci.summary.pptx_converter",
 ]
 ignore_errors = false
 

@@ -102,6 +102,9 @@ describe('AddPlaceModal — creating the place', () => {
     fill(/^longitude$/i, '-122.4076');
 
     fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
+    expect(inputs).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep typed address' }));
+    fireEvent.click(screen.getByRole('button', { name: /^add$/i }));
 
     await waitFor(() => expect(onCreated).toHaveBeenCalled());
     await waitFor(() => expect(onClose).toHaveBeenCalledWith(false));

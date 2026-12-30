@@ -80,14 +80,42 @@ export function exifInstant(dt: Date, offsetTag?: unknown): Date {
   return offsetMinutes === null ? wallAsUtc : new Date(wallAsUtc.getTime() - offsetMinutes * 60_000);
 }
 
-/**
- * Files at or under this size are read whole and handed to exifr as a Buffer;
- * larger ones keep the path input. Every image — RAW included — fits with room
- * to spare; only the video fallback (extractVideoMetadata's exifr leg) can see
- * files past it, and buffering a multi-GB MP4 for its metadata would trade a
- * broken read for a broken RSS.
- */
 const MAX_BUFFERED_EXIF_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Keep the handle here. exifr 7.1.3 opens a path and calls fh.stat(path),
+ * which rejects on Node 26 before the reader closes. A later GC of that
+ * handle can raise an uncaught ERR_INVALID_STATE and exit the API process.
+ * A Buffer also avoids handing a DataView to Yarn PnP's patched fs.
+ *
+ * Size and read the same handle. Even a growing file cannot exceed the cap.
+ * Missing EXIF leaves the original intact. Video still uses ffprobe first.
+ */
+async function readExifBytes(fpath: string): Promise<Buffer | undefined> {
+  const file = await fs.promises.open(fpath, 'r');
+
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BUFFERED_EXIF_BYTES) {
+      return undefined;
+    }
+
+    const bytes = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) {
+        return undefined;
+      }
+
+      offset += bytesRead;
+    }
+
+    return bytes;
+  } finally {
+    await file.close();
+  }
+}
 
 /**
  * exifr.parse with a hard timeout. A malformed HEIC with a zero-length box spins
@@ -100,34 +128,15 @@ const MAX_BUFFERED_EXIF_BYTES = 256 * 1024 * 1024;
  * Caveat: the race cannot cancel the spinning loop — one CPU keeps burning until
  * the process exits. The durable fix is patching/upgrading exifr; this just keeps
  * the import making progress.
- *
- * ## Why the bytes are read here instead of letting exifr open the path
- *
- * exifr's own file reader hands a DataView to `FileHandle.read`, which Yarn
- * PnP's patched `fs` rejects (`TypeError: The "buffer" argument must be an
- * instance of Buffer … Received an instance of ArrayBuffer`) — under PnP every
- * path-based parse threw before reading a byte, the callers' best-effort
- * catches ate it, and "no EXIF anywhere" looked like a property of the photos:
- * on a real Takeout import, 517 sidecar-less camera JPGs all fell back to
- * file-system time (the archive's own date) and lost their camera fields,
- * while `DateTimeOriginal` sat intact in every one of them. A Buffer input
- * skips exifr's reader entirely and behaves identically on every runtime.
- * Bounded by MAX_BUFFERED_EXIF_BYTES; an over-size file keeps the path input,
- * which works where the fs patch is absent and fails exactly as before where
- * it is not.
  */
 export async function parseExifSafe(
   fpath: string,
   options?: Parameters<typeof exifr.parse>[1],
   timeoutMs = 5000,
 ): Promise<ReturnType<typeof exifr.parse>> {
-  let input: string | Buffer = fpath;
-  try {
-    if ((await fs.promises.stat(fpath)).size <= MAX_BUFFERED_EXIF_BYTES) {
-      input = await fs.promises.readFile(fpath);
-    }
-  } catch {
-    /* unstattable/unreadable — let exifr's own open report it */
+  const input = await readExifBytes(fpath);
+  if (!input) {
+    return undefined;
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;

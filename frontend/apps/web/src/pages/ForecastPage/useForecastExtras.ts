@@ -1,8 +1,10 @@
 import { gql } from '@apollo/client';
 import { useQuery } from '@apollo/client/react';
 
+import type { GetForecastExtrasQuery, GetForecastExtrasQueryVariables } from '@/graphql/graphql';
+
 const GET_FORECAST_EXTRAS = gql`
-  query GetForecastExtras {
+  query GetForecastExtras($modelFamily: String, $withHistory: Boolean!) {
     placeForecast(k: 5) {
       lat
       lng
@@ -19,9 +21,13 @@ const GET_FORECAST_EXTRAS = gql`
         ece
         driftFlag
         modelVersion
+        nBuckets
+        scoringMethod
+        issuedDecisionCount
+        issuedDecisionAgreement
       }
     }
-    forecastHistory(days: 5) {
+    forecastHistory(days: 5, modelFamily: $modelFamily) @include(if: $withHistory) {
       date
       buckets {
         bucketIndex
@@ -30,42 +36,22 @@ const GET_FORECAST_EXTRAS = gql`
           probability
         }
         actualL0
+        modelFamily
+        issuedL0
+        decisionPolicy
       }
     }
   }
 `;
 
-interface ForecastExtrasData {
-  placeForecast: Array<{
-    lat: number;
-    lng: number;
-    visits: number;
-    share: number;
-    label: string | null;
-    probability: number;
-    backoffLevel: string | null;
-  }>;
-  predictionCalibration: {
-    basis: string;
-    latest: {
-      l0Top1Acc: number | null;
-      ece: number | null;
-      driftFlag: boolean;
-      modelVersion: string | null;
-    } | null;
-  } | null;
-  forecastHistory: Array<{
-    date: string;
-    buckets: Array<{
-      bucketIndex: number;
-      predictedL0: Array<{ label: string; probability: number }>;
-      actualL0: string | null;
-    }>;
-  }>;
-}
-
-export function useForecastExtras() {
-  const { data, loading } = useQuery<ForecastExtrasData>(GET_FORECAST_EXTRAS, { errorPolicy: 'all' });
+export function useForecastExtras(modelFamily: string | null) {
+  const { data, loading } = useQuery<GetForecastExtrasQuery, GetForecastExtrasQueryVariables>(
+    GET_FORECAST_EXTRAS,
+    {
+      errorPolicy: 'all',
+      variables: { modelFamily, withHistory: modelFamily != null },
+    },
+  );
 
   return {
     loading,

@@ -51,6 +51,18 @@ describe('coveredEdges', () => {
     });
   });
 
+  it('keeps pins above a wrapped count notice without adding playback height twice', () => {
+    const map = mapWith({ height: 414, clearance: '97px' });
+    const notice = document.createElement('div');
+
+    notice.setAttribute('data-map-pin-notice', '');
+    notice.getBoundingClientRect = () => DOMRect.fromRect({ y: 360, height: 49 });
+    map.getContainer().append(notice);
+    expect(coveredEdges(map).bottom).toBe(154);
+    notice.remove();
+    expect(coveredEdges(map).bottom).toBe(97);
+  });
+
   it('counts nothing for a map without them', () => {
     expect(coveredEdges(mapWith({}))).toEqual({ top: 0, bottom: 0, mapHeight: 600 });
   });

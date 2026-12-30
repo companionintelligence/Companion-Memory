@@ -8,8 +8,16 @@ The export is the pair of inputs ``ci.hbpe.model.train_runner`` reads:
   manifest.json  the TrainingJobManifest fields ``run_headless_job`` reads
                  (userId, jobId, hyperparameters, resourcePolicy, dataset).
                  The export also writes dataset.days, dataset.tokens and
-                 dataset.sha256, which validate_training_export compares with
-                 the dataset. The runner ignores those three keys.
+                 dataset.sha256. The runner checks all three against the
+                 exact bytes and sequences it consumes.
+
+For Hub-supported devices the same JSON also declares one train step using
+Hub's generic training-jobs v1 schema. This is a declaration only. No job
+is registered, submitted or scheduled. The paths name destinations inside a
+trainer, never host paths. Mount only this export directory at the input
+destination. Pass the original JSON to the Python runner, since Hub's schema
+parser strips fields it does not consume. Apple MPS has no Hub image and
+remains a runner-only export.
 
 The runner is the reference for both formats. ``write_training_export``
 checks its inputs, writes both files into a staging directory beside
@@ -19,9 +27,9 @@ reaches ``out_dir``. ``out_dir`` is not created before that move, so a failed
 export leaves no empty directory behind.
 
 ``validate_training_export`` is the same re-read on its own, for an export made
-elsewhere. It is stricter than the runner: the runner fills in missing manifest
-fields with defaults, and maps an unknown L0 token to PAD without a word. This
-check refuses both.
+elsewhere. Both paths require a complete export. An integrity check detects
+changes relative to the manifest. It cannot authenticate an independently
+supplied manifest or learn about revocations after the files leave Memory.
 
 Source: ``read_user_sequences`` reads ``hbpe.token_stream`` through the
 nightly training read in ``ci.hbpe.model.dataset`` (``_fetch_dates`` and
@@ -60,6 +68,7 @@ from typing import Any
 import psycopg2
 
 from ci.hbpe.buckets import BUCKETS_PER_DAY
+from ci.hbpe.model.checkpoints import architecture_fingerprint
 from ci.hbpe.model.dataset import TokenStreamDataset, _fetch_dates
 from ci.hbpe.model.parallel_trainer import (
     DEFAULT_BATCH_SIZE,
@@ -67,6 +76,7 @@ from ci.hbpe.model.parallel_trainer import (
     DEFAULT_LR,
     TokenStreamFileDataset,
 )
+from ci.hbpe.model.training_inputs import TrainingInputs, TrainingInputsChanged
 from ci.hbpe.tokenizer.vocab_registry import L0_CLASSES
 
 log = logging.getLogger(__name__)
@@ -77,7 +87,7 @@ MANIFEST_FILENAME = "manifest.json"
 # run_headless_job refuses a dataset with fewer days than this.
 RUNNER_MIN_DAYS = 4
 
-# The defaults run_headless_job applies to the fields an export always writes.
+# Defaults filled in by the writer before validation.
 DEFAULT_VAL_FRACTION = 0.15
 DEFAULT_DEVICE = "auto"
 DEFAULT_HYPERPARAMETERS: dict[str, Any] = {
@@ -121,7 +131,10 @@ def _is_int(value: object) -> bool:
 def _parse_user_id(value: str) -> str:
     """Return the canonical lowercase hyphenated form of a UUID string."""
     try:
-        return str(uuid.UUID(str(value)))
+        identifier = uuid.UUID(str(value))
+        if not identifier.int:
+            raise ValueError("nil owner")
+        return str(identifier)
     except ValueError as exc:
         raise TrainingExportError(f"user id must be a UUID, got {value!r}") from exc
 
@@ -129,7 +142,8 @@ def _parse_user_id(value: str) -> str:
 def _canonical_uuid(value: object, field: str) -> str:
     if isinstance(value, str):
         try:
-            if str(uuid.UUID(value)) == value:
+            identifier = uuid.UUID(value)
+            if identifier.int and str(identifier) == value:
                 return value
         except ValueError:
             pass
@@ -143,6 +157,98 @@ def _require_mapping(manifest: Mapping[str, Any], key: str) -> Mapping[str, Any]
     if not isinstance(value, Mapping):
         raise TrainingExportError(f"manifest {key} must be an object, got {value!r}")
     return value
+
+
+def _hub_declaration(user_id: str, device: str) -> dict[str, Any]:
+    """A fixed, subject-scoped subset of Hub's training-job.manifest.ts.
+
+    Use the HBPE example's train ETA, resource limits and mount roots. This
+    runner consumes already serialized days, so it performs neither the rest
+    of hbpe.nightly nor its evaluation gate. Keep candidates out of active
+    checkpoints. Neither jobId nor caller-supplied paths are interpolated.
+    """
+    if device == "auto":
+        placement, images = "any", ["cpu", "cuda", "rocm"]
+    elif device == "cpu":
+        placement, images = "cpu", ["cpu"]
+    elif device.startswith("cuda"):
+        placement, images = "gpu", ["cuda"]
+    else:
+        raise TrainingExportError("no Hub image for this devicePreference")
+
+    return {
+        "version": 1,
+        "kind": "hbpe.train",
+        "subject": user_id,
+        "steps": [{"name": "train", "onFailure": "stop", "etaSeconds": 2700}],
+        "resources": {
+            "device": placement,
+            "minMemoryMb": 4096,
+            "images": images,
+            "framework": "pytorch",
+        },
+        "trigger": {"onEvent": "hbpe.train.requested"},
+        "yieldToInference": {"mode": "yield", "maxWaitSeconds": 600},
+        "data": {
+            "mounts": [
+                {
+                    "name": "token-stream",
+                    "path": f"/data/memory/hbpe/{user_id}",
+                    "mode": "ro",
+                }
+            ],
+            "network": "none",
+            "allowRemoteOffload": False,
+        },
+        "artifacts": {
+            "dir": f"/data/models/hmt/users/{user_id}/exports",
+            "compatibility": {"architecture": architecture_fingerprint()},
+            "keepVersions": 3,
+        },
+        "timeoutSeconds": 14400,
+    }
+
+
+def _bind_declaration(manifest: dict[str, Any], user_id: str, *, writing: bool) -> None:
+    """Fill missing fields only at export time. Never repair a conflict."""
+    policy = manifest["resourcePolicy"]
+    if policy.get("allowRemoteOffload", False) is not False:
+        raise TrainingExportError("resourcePolicy.allowRemoteOffload must be false")
+    # The runner receives its dataset as a separate argument. Reject paths
+    # meant for the separate Hub submission API, which resolves them on the host.
+    if "dataPath" in manifest["dataset"]:
+        raise TrainingExportError("dataset.dataPath is not valid for a portable export")
+    for key in ("source", "dataset"):
+        scope = manifest.get(key)
+        if isinstance(scope, Mapping):
+            for owner in ("subject", "userId", "user_id"):
+                if scope.get(owner, user_id) != user_id:
+                    raise TrainingExportError(f"{key}.{owner} conflicts with userId")
+
+    device = policy["devicePreference"]
+    if "evalGate" in manifest:
+        raise TrainingExportError("headless train does not produce evalGate metrics")
+    if device == "mps":
+        if any(key in manifest for key in _hub_declaration(user_id, "cpu")):
+            raise TrainingExportError(
+                "MPS is runner-only and cannot carry a Hub declaration"
+            )
+        # MPS lacks the Hub subject field. Keep the dataset owner explicit.
+        if writing:
+            manifest["dataset"]["userId"] = user_id
+        elif manifest["dataset"].get("userId") != user_id:
+            raise TrainingExportError("MPS dataset.userId is required")
+        return
+    for key, expected in _hub_declaration(user_id, device).items():
+        if writing and key not in manifest:
+            manifest[key] = expected
+        # Compare strict JSON so True cannot stand in for 1, or 0 for false.
+        elif _manifest_text({key: manifest.get(key)}) != _manifest_text(
+            {key: expected}
+        ):
+            raise TrainingExportError(
+                f"manifest {key} conflicts with the HBPE declaration"
+            )
 
 
 def _check_manifest(manifest: Mapping[str, Any]) -> tuple[str, str]:
@@ -253,7 +359,9 @@ def _check_day(day: object, where: str) -> list[dict[str, Any]]:
 # ── Source ────────────────────────────────────────────────────────────────────
 
 
-def read_user_sequences(user_id: str, since: date) -> list[list[dict[str, Any]]]:
+def read_user_sequences(
+    user_id: str, since: date, *, inputs: TrainingInputs | None = None
+) -> list[list[dict[str, Any]]]:
     """Return one user's serialized days on or after *since*, oldest first.
 
     Each day is the list of its ``hbpe.token_stream`` rows in ``seq_order``.
@@ -262,12 +370,14 @@ def read_user_sequences(user_id: str, since: date) -> list[list[dict[str, Any]]]
     ``(user_id, date, seq_order, bucket_idx, level, token_id, soft_prob)``.
 
     The reads are the nightly training reads: ``_fetch_dates`` lists the
-    user's days and ``TokenStreamDataset`` fetches each day. No new query is
-    issued here.
+    user's days and ``TokenStreamDataset`` fetches each day. The CLI also pins
+    these days to recheck at publication.
     """
     uid = _parse_user_id(user_id)
     cutoff = since.isoformat()
     dates = [day for day in _fetch_dates(uid) if day >= cutoff]
+    if inputs is not None and dates:
+        inputs.pin(uid, dates)
     return list(TokenStreamDataset(uid, dates))
 
 
@@ -284,7 +394,7 @@ def _mapping_or_empty(fields: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 
 
 def _complete_manifest(fields: Mapping[str, Any]) -> dict[str, Any]:
-    """Caller's manifest fields with run_headless_job's defaults filled in."""
+    """Complete the manifest before the runner sees it."""
     manifest: dict[str, Any] = dict(fields)
     manifest["hyperparameters"] = {
         **DEFAULT_HYPERPARAMETERS,
@@ -409,6 +519,7 @@ def write_training_export(
     manifest_fields: Mapping[str, Any],
     *,
     overwrite: bool = False,
+    inputs: TrainingInputs | None = None,
 ) -> TrainingExport:
     """Write ``dataset.jsonl`` and ``manifest.json`` into *out_dir*.
 
@@ -419,7 +530,8 @@ def write_training_export(
     *manifest_fields* holds the caller's manifest keys: ``userId`` and
     ``jobId`` are required. ``hyperparameters``, ``resourcePolicy`` and
     ``dataset`` take run_headless_job's defaults for any key left out. Other
-    keys, such as ``source`` for provenance, are written as given. The writer
+    keys, such as ``source`` for provenance, are preserved unless they conflict
+    with the subject or reserved Hub declaration. The writer
     sets ``dataset.days``, ``dataset.tokens`` and ``dataset.sha256`` itself, so
     any values the caller passes for those three are replaced.
 
@@ -438,12 +550,19 @@ def write_training_export(
         )
 
     manifest = _complete_manifest(manifest_fields)
-    user_id, job_id = _check_manifest(manifest)  # fails before anything is written
+    user_id, job_id = _check_manifest(manifest)
+    _bind_declaration(manifest, user_id, writing=True)
 
     dataset_text = _dataset_text(days)  # fails before anything is written
 
     out = Path(out_dir)
     _check_target(out, overwrite)
+    if overwrite and out.exists() and any(out.iterdir()):
+        prior = _load_manifest(out / MANIFEST_FILENAME)
+        if prior.get("userId") != user_id or prior.get("subject", user_id) != user_id:
+            raise TrainingExportError(
+                "cannot overwrite an export for a different userId"
+            )
     tokens = sum(len(day) for day in days)
 
     created = _missing_dirs(out.parent)
@@ -452,7 +571,7 @@ def write_training_export(
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         staging = out.parent / f".export-{uuid.uuid4().hex}"
-        staging.mkdir()
+        staging.mkdir(mode=0o700)
 
         staged_dataset = staging / DATASET_FILENAME
         _write_text(staged_dataset, dataset_text)
@@ -469,6 +588,8 @@ def write_training_export(
         # Re-read the staged pair with the runner's own loader before it counts.
         validate_training_export(staged_manifest, staged_dataset)
 
+        if inputs is not None:
+            inputs.verify(user_id)
         _publish(staging, out)
         published = True
     finally:
@@ -513,7 +634,15 @@ def _load_manifest(path: Path) -> dict[str, Any]:
 def validate_training_export(
     manifest_path: str | Path, dataset_path: str | Path
 ) -> TrainingExport:
-    """Re-read an export the way the runner does, and check it.
+    """Re-read an export the way the runner does, and check it."""
+    export, _, _ = load_training_export(manifest_path, dataset_path)
+    return export
+
+
+def load_training_export(
+    manifest_path: str | Path, dataset_path: str | Path
+) -> tuple[TrainingExport, dict[str, Any], TokenStreamFileDataset]:
+    """Validate once and return those same in-memory inputs to the runner.
 
     The dataset is loaded with ``TokenStreamFileDataset``, the runner's own
     loader. Every day is then checked, and the integrity keys are compared with
@@ -524,6 +653,7 @@ def validate_training_export(
 
     manifest = _load_manifest(manifest_file)
     user_id, job_id = _check_manifest(manifest)
+    _bind_declaration(manifest, user_id, writing=False)
 
     try:
         loaded = TokenStreamFileDataset(dataset_file)
@@ -541,23 +671,26 @@ def validate_training_export(
         )
     for index, day in enumerate(days, start=1):
         _check_day(day, f"dataset day {index}")
+        # DB exports omit redundant owner columns. If a portable row carries
+        # one, reject contradictory provenance even with a matching checksum.
+        for token in day:
+            if any(
+                token.get(field, user_id) != user_id
+                for field in ("user_id", "userId", "subject")
+            ):
+                raise TrainingExportError(f"dataset day {index} conflicts with userId")
 
     tokens = sum(len(day) for day in days)
     integrity = _require_mapping(manifest, "dataset")
-    if "sha256" in integrity and integrity["sha256"] != _sha256(dataset_file):
+    if not loaded.sha256 or integrity.get("sha256") != loaded.sha256:
         raise TrainingExportError(
             f"{dataset_file} changed after export: sha256 does not match the manifest"
         )
-    if "days" in integrity and integrity["days"] != len(days):
-        raise TrainingExportError(
-            f"manifest dataset.days is {integrity['days']!r} but the dataset has {len(days)}"
-        )
-    if "tokens" in integrity and integrity["tokens"] != tokens:
-        raise TrainingExportError(
-            f"manifest dataset.tokens is {integrity['tokens']!r} but the dataset has {tokens}"
-        )
+    for key, count in (("days", len(days)), ("tokens", tokens)):
+        if not _is_int(integrity.get(key)) or integrity[key] != count:
+            raise TrainingExportError(f"manifest dataset.{key} must match the dataset")
 
-    return TrainingExport(
+    export = TrainingExport(
         manifest_path=manifest_file,
         dataset_path=dataset_file,
         user_id=user_id,
@@ -565,6 +698,7 @@ def validate_training_export(
         days=len(days),
         tokens=tokens,
     )
+    return export, manifest, loaded
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -683,11 +817,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
     }
     try:
-        sequences = read_user_sequences(args.user_id, args.since)
+        inputs = TrainingInputs(args.user_id)
+        sequences = read_user_sequences(args.user_id, args.since, inputs=inputs)
         export = write_training_export(
-            sequences, args.out_dir, fields, overwrite=args.overwrite
+            sequences, args.out_dir, fields, overwrite=args.overwrite, inputs=inputs
         )
-    except (TrainingExportError, OSError, psycopg2.Error) as exc:
+    except (TrainingExportError, TrainingInputsChanged, OSError, psycopg2.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

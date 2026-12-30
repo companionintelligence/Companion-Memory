@@ -87,7 +87,10 @@ export const DROP_REASONS = [
   'row_failed',
   /** An entity with neither a handle nor a name. It will not resolve on a retry either. */
   'entity_unresolved',
-  /** A bookkeeping entity type excluded by design (an `email_thread` per gmail thread). */
+  /**
+   * Left out by design: a bookkeeping entity type (an `email_thread` per gmail
+   * thread), or a person the owner asked to forget.
+   */
   'entity_excluded',
   /** An archive that could not be expanded, so everything inside it is absent. */
   'archive_rejected',
@@ -344,7 +347,7 @@ export const DROP_SLUG_REASONS: Readonly<Record<string, DropReason>> = {
   row_push_failed: 'row_failed',
   /** PushStage: an entity with neither a handle nor a name to resolve by. */
   entity_unresolved: 'entity_unresolved',
-  /** PushStage: a bookkeeping entity type excluded from the graph by design. */
+  /** PushStage: a bookkeeping entity type, or a person the owner asked to forget. */
   entity_excluded: 'entity_excluded',
   /** MediaStage: the bytes were not where the staged row said they were. */
   media_path_missing: 'media_missing',

@@ -46,7 +46,13 @@ describe('calibrationQualityStatement', () => {
     expect(statement.toLowerCase()).not.toContain('accuracy');
     expect(statement).toContain('pipeline labels');
     expect(statement).toContain('Self-consistency has recently drifted');
-    expect(statement).toContain('b2 baseline');
+    expect(statement).toContain('replaying the b2 baseline');
+    expect(statement).not.toContain('currently served');
+  });
+
+  it('does not call a scored logit model a baseline', () => {
+    const statement = calibrationQualityStatement({ ...SCORE, modelVersion: 'logit' });
+    expect(statement).not.toContain('baseline');
   });
 });
 
@@ -74,14 +80,17 @@ describe('ForecastCalibrationTool', () => {
   });
 
   it('reports unscored when the calibration report has no latest score', async () => {
-    const getReport = jest.fn().mockResolvedValue({ basis: CALIBRATION_BASIS, latest: null, history: [] });
+    const getReport = jest
+      .fn()
+      .mockResolvedValue({ basis: CALIBRATION_BASIS, latest: null, loggedFamily: 'logit', history: [] });
     const tool = new ForecastCalibrationTool({ getReport } as unknown as CalibrationService, logger());
 
     const result = await tool.execute(CONTEXT, {});
 
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({ scored: false, scoredAt: null, brier: null, driftFlag: false });
-    expect(result.data?.quality).toContain('No scored forecasts yet');
+    expect(result.data?.modelVersion).toBe('logit');
+    expect(result.data?.quality).toContain('No score is available');
   });
 
   it('turns a CalibrationService failure into a failed tool result via BaseTool error handling', async () => {

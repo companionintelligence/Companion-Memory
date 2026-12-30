@@ -92,6 +92,7 @@ export type { Acknowledgement, EventSendOptions, QueuedJob, QueuedJobState, Queu
 // backfill. Exporting them here keeps callers off `events/constants` directly,
 // which the no-cross-domain-internals dependency rule forbids.
 export {
+  DEAD_LETTER_QUEUE,
   DEFAULT_JOB_PRIORITY,
   INTERACTIVE_JOB_PRIORITY,
   BACKFILL_JOB_PRIORITY,

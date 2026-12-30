@@ -84,6 +84,11 @@ function stageWith(transaction: jest.Mock, cards: unknown[] = [OFFICE_CARD, PLAI
 
       return moves.map((move) => ({ ...move, entityId: 'old-row' }));
     }),
+    findForgottenPeople: jest.fn(async () => {
+      order.push('forgotten');
+
+      return new Set<string>();
+    }),
     ingest: jest.fn(async (_ctx: unknown, input: { entities: Array<{ key: string }> }) => {
       order.push('ingest');
 
@@ -134,7 +139,8 @@ describe('PushStage — undoing what a truncated phone key reached', () => {
     const result = await stage.pushEntities(CONTEXT, 'balanced', null);
 
     expect(result).toMatchObject({ resolved: 2, failed: 0 });
-    expect(order).toEqual(['find', 'move', 'repair', 'ingest']);
+    // Who was forgotten is asked once the rows sit under their current keys.
+    expect(order).toEqual(['find', 'move', 'repair', 'forgotten', 'ingest']);
     expect(graph.rekeyImportedEntities).toHaveBeenCalledWith(expect.anything(), [
       expect.objectContaining({ fromKey: 'contact:5550147229', toKey: 'contact:dana.quill@example.com' }),
     ]);

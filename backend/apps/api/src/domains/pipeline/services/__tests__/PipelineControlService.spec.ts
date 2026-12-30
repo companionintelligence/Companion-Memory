@@ -32,6 +32,12 @@ import { PipelineRunService } from '../PipelineRunService';
 import { PipelineStateService } from '../PipelineStateService';
 import { StageRegistry } from '../StageRegistry';
 
+/** Metered stages that run daily: both read far more rows than they ask a provider about. */
+const DAILY_METERED: ReadonlySet<string> = new Set([
+  STAGE_IDS.ENRICH_UNFURL,
+  STAGE_IDS.ENRICH_POSITION_REVERSE,
+]);
+
 /**
  * The control tick is the answer to a specific, measured absence: twelve stages
  * resolved, `startSweep()` worked, `PipelineSliceListener` executed slices — and
@@ -628,10 +634,9 @@ describe('PipelineControlService', () => {
         expect(policy.trigger).not.toBe('onArrival');
         expect(policy.window).toBe('enrichment');
         // SECONDS, not milliseconds — schedule.ts's units, and it warns about
-        // exactly this confusion. 7 days = 604_800. `enrich.unfurl` is the
-        // deliberate exception: daily, so a large existing corpus (tens of
-        // thousands of Spotify/YouTube keys) backfills in days, not months.
-        const minFloor = stageId === STAGE_IDS.ENRICH_UNFURL ? 24 * 60 * 60 : 7 * 24 * 60 * 60;
+        // exactly this confusion. 7 days = 604_800. DAILY_METERED are the
+        // deliberate exceptions.
+        const minFloor = DAILY_METERED.has(stageId) ? 24 * 60 * 60 : 7 * 24 * 60 * 60;
         expect(policy.minInterval).toBeGreaterThanOrEqual(minFloor);
         expect(policy.perRunCap).toBeGreaterThan(0);
       }
@@ -1124,7 +1129,7 @@ describe('PipelineControlService', () => {
       });
     });
 
-    it('does NOT re-sweep a metered stage inside its weekly interval', async () => {
+    it('does NOT re-sweep a metered stage inside its own interval', async () => {
       // The whole point of the gate. Same stale rows, same open window, same
       // tick — and the only difference is a row in `ci.pipeline_schedule` from
       // yesterday.
@@ -1137,10 +1142,10 @@ describe('PipelineControlService', () => {
         lastStartedAt: Object.fromEntries(
           [...METERED_STAGES].map((stageId) => [
             stageId,
-            // enrich.unfurl's own interval IS a day, so "yesterday" sits right
+            // A daily stage's own interval IS a day, so "yesterday" sits right
             // at its boundary rather than safely inside it like every other
             // metered stage's week.
-            stageId === STAGE_IDS.ENRICH_UNFURL ? anHourAgo : yesterday,
+            DAILY_METERED.has(stageId) ? anHourAgo : yesterday,
           ]),
         ),
       });

@@ -81,6 +81,22 @@ export interface SpotifyPlaylistTrackItem {
   };
 }
 
+// Playlist entries changed in February 2026. Saved tracks and recently played
+// still use the required `track` field on SpotifyPlaylistTrackItem above.
+export interface SpotifyPlaylistEntry {
+  item?: SpotifyTrack | null;
+  track?: SpotifyTrack | null;
+  is_local?: boolean;
+}
+
+export interface SpotifyPlaylistItems {
+  href?: string;
+  total?: number;
+  next?: string | null;
+  items?: Array<SpotifyPlaylistEntry | null>;
+  accessError?: 403 | 404;
+}
+
 export interface SpotifyPlaylist {
   collaborative: boolean;
   description?: string;
@@ -107,11 +123,8 @@ export interface SpotifyPlaylist {
   };
   public: boolean;
   snapshot_id: string;
-  tracks?: {
-    href: string;
-    total: number;
-    items?: SpotifyPlaylistTrackItem[];
-  };
+  items?: SpotifyPlaylistItems;
+  tracks?: SpotifyPlaylistItems;
   type: string;
   uri: string;
 }

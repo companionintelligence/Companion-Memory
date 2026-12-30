@@ -109,8 +109,30 @@ describe('derivation tools', () => {
     expect(result.data?.text).toContain('Still learning your patterns');
   });
 
+  it('reports the recorded outcome instead of confirming a conflicting response', async () => {
+    const feedback = jest.fn().mockResolvedValue({ id: 'sug-1', acceptedAt: new Date(), dismissedAt: null });
+    const tool = new SuggestionsFeedbackTool({ feedback } as unknown as SuggestionEngine, logger());
+
+    const result = await tool.execute(CONTEXT, { id: 'sug-1', accepted: false });
+
+    expect(result.data).toMatchObject({ ok: false, accepted: true, id: 'sug-1' });
+    expect(result.data?.text).toContain('already accepted');
+  });
+
+  it('does not report success for a legacy suggestion with both timestamps', async () => {
+    const feedback = jest
+      .fn()
+      .mockResolvedValue({ id: 'sug-1', acceptedAt: new Date(), dismissedAt: new Date() });
+    const tool = new SuggestionsFeedbackTool({ feedback } as unknown as SuggestionEngine, logger());
+
+    const result = await tool.execute(CONTEXT, { id: 'sug-1', accepted: true });
+
+    expect(result.data?.ok).toBe(false);
+    expect(result.data?.text).toContain('conflicting prior feedback');
+  });
+
   it('suggestions.feedback writes accept/dismiss through the engine', async () => {
-    const feedback = jest.fn().mockResolvedValue({ id: 'sug-1' });
+    const feedback = jest.fn().mockResolvedValue({ id: 'sug-1', dismissedAt: new Date(), acceptedAt: null });
     const tool = new SuggestionsFeedbackTool({ feedback } as unknown as SuggestionEngine, logger());
 
     const result = await tool.execute(CONTEXT, { id: 'sug-1', accepted: false });

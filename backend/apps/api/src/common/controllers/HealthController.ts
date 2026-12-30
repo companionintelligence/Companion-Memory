@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 
-import { Controller, Get, HttpCode, Optional, UseGuards } from '@nestjs/common';
+import { Controller, Get, HttpCode, Optional, Res, UseGuards } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import type { Response } from 'express';
 import { DataSource } from 'typeorm';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
@@ -10,11 +11,13 @@ import { FeatureService } from '@ci/common/feature';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import { parserAuthHeaders, sidecarAuthHeaders } from '@ci/common/sidecar/sidecarAuth';
 import config from '@ci/configuration';
-import { JOB_OWNER_SQL } from '@ci/domains/events';
+import { PORTAL_ACCEPTED_TOKEN_ALGS } from '@ci/domains/auth/utils/portalMlDsa';
+import { DEAD_LETTER_QUEUE, JOB_OWNER_SQL } from '@ci/domains/events';
 import { FileService } from '@ci/domains/files';
 import { OllamaService } from '@ci/domains/llm';
 
 import { API_VERSION, MIN_CLIENT_VERSION } from '../apiContract';
+import { CLOUD_DOWNLOAD_DISK_RESERVE_BYTES, cloudDownloadFreeBytes } from '../cloudDownloadReserve';
 
 /**
  * How long any ONE dependency probe may take before it is reported as timed
@@ -156,7 +159,21 @@ export class HealthController {
 
   @Get()
   @HttpCode(200)
-  check() {
+  check(@Res({ passthrough: true }) res?: Response) {
+    // Any web page may read this answer. Atlas and Companion Scan Quest read `portalTokenAlgs` from
+    // the browser to decide whether to ask Portal for an ML-DSA-65 token (Companion Hub ADR 004,
+    // decision 6), and they run on origins an operator has not listed. The route needs no sign-in
+    // and says nothing about anyone, and anything could already request it; CORS only decides
+    // whether a page may read the reply. Only this route: `/health/detailed` and
+    // `/health/operations` keep the narrow list in main.ts. An origin that list allows has already
+    // been answered with its own origin and credentials, so that answer is left as it is. The CORS
+    // middleware sends `Access-Control-Allow-Credentials: true` to every origin, and a browser
+    // refuses to read a `*` answer that carries it, so it goes when `*` is set.
+    if (res && !res.getHeader('Access-Control-Allow-Origin')) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.removeHeader('Access-Control-Allow-Credentials');
+    }
+
     return {
       status: 'ok',
       // Whether this server accepts CI-Portal OIDC tokens. Capture clients
@@ -171,6 +188,11 @@ export class HealthController {
       // `/api/health`: the number is a floor, not a second API to keep alive.
       apiVersion: API_VERSION,
       minClientVersion: MIN_CLIENT_VERSION,
+      // The signatures this server checks on a Portal token. A Hub reports them to Portal for the
+      // Memory it runs, so the tokens Portal addresses to it can be signed with ML-DSA-65, the
+      // post-quantum one (domains/auth/utils/portalMlDsa.ts). A server that does not list them
+      // accepts Ed25519 alone.
+      portalTokenAlgs: PORTAL_ACCEPTED_TOKEN_ALGS,
     };
   }
 
@@ -245,9 +267,16 @@ export class HealthController {
         // The jobs counted are the caller's by the Jobs page's rule (`userId`,
         // else `ownerId`). The answer, chat and graph jobs name their account
         // `ownerId`. Reading `userId` alone counted none of them.
+        // A dead-letter copy also has state 'created', but no worker will ever
+        // start it. Exclude those copies as Jobs does. Measure only due work
+        // when reporting wait age, and reuse the same account-scoped scan.
         const [row] = await this.dataSource.query(
           `SELECT
           count(*) FILTER (WHERE state = 'created')::int AS waiting,
+          min(start_after) FILTER (WHERE state = 'created' AND start_after <= now()) AS "oldestDueAt",
+          count(*) FILTER (
+            WHERE state = 'completed' AND completed_on >= now() - interval '1 hour'
+          )::int AS "completedLastHour",
           count(*) FILTER (WHERE state = 'active')::int AS active,
           count(*) FILTER (WHERE state = 'failed')::int AS failed,
           count(*) FILTER (
@@ -255,8 +284,8 @@ export class HealthController {
               OR (state = 'active' AND started_on < now() - interval '2 hours')
           )::int AS delayed,
           max(completed_on) FILTER (WHERE state = 'completed') AS "lastCompletedAt"
-          FROM pgboss.job job WHERE ${JOB_OWNER_SQL} = $1`,
-          [userId],
+          FROM pgboss.job job WHERE ${JOB_OWNER_SQL} = $1 AND job.name <> $2`,
+          [userId, DEAD_LETTER_QUEUE],
         );
 
         return { ok: Number(row?.delayed ?? 0) === 0, ...row };
@@ -266,6 +295,7 @@ export class HealthController {
     ]);
     let connections: unknown = null;
     let backup: BackupSummary | null = null;
+    let downloadStorage: { freeBytes: number | null; reserveBytes: number } | null = null;
     let connectionStatus = { name: 'connections', ok: false, detail: 'Status could not be read.' };
     if (this.dataSource) {
       try {
@@ -284,7 +314,12 @@ export class HealthController {
         );
         connections = row;
         if (row?.isAdmin === true) {
-          backup = await this.backupStatus();
+          const [backupResult, freeBytes] = await Promise.all([
+            this.backupStatus(),
+            withProbeTimeout(cloudDownloadFreeBytes).catch(() => null),
+          ]);
+          backup = backupResult;
+          downloadStorage = { freeBytes, reserveBytes: CLOUD_DOWNLOAD_DISK_RESERVE_BYTES };
         }
 
         connectionStatus = {
@@ -310,6 +345,7 @@ export class HealthController {
       connections,
       syncEnabled,
       processing: progress,
+      downloadStorage,
       backup,
     };
   }

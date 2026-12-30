@@ -12,6 +12,7 @@ import { DOCUMENT_EXTRACTORS } from './services/DocumentExtractor';
 import { DocumentParserRegistry } from './services/DocumentParserRegistry';
 import { DocumentParserService } from './services/DocumentParserService';
 import { MarkItDownExtractor } from './services/MarkItDownExtractor';
+import { SkippedDeckBackfillService } from './services/SkippedDeckBackfillService';
 
 @Module({
   imports: [TypeOrmModule.forFeature([FileChunkEntity]), EventsModule, FilesModule],
@@ -27,6 +28,7 @@ import { MarkItDownExtractor } from './services/MarkItDownExtractor';
     DocumentChunkerService,
     DocumentChunkService,
     FileDocumentParseListener,
+    SkippedDeckBackfillService,
   ],
   exports: [DocumentChunkService],
 })

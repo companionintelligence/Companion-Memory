@@ -13,7 +13,7 @@ Conversion now happens in one long-lived child process:
   conversion keeps running);
 - the child is replaced after a timeout, a crash or a ``MemoryError``.
 
-ZIP-based uploads (DOCX, XLSX, or anything that sniffs as a ZIP) are measured
+ZIP-based uploads (DOCX, XLSX, PPTX, or anything that sniffs as a ZIP) are measured
 before they are converted, from the central directory: Python's ``zipfile``,
 which MarkItDown and its converters read with, never inflates a member past
 the size its header declares.
@@ -25,11 +25,13 @@ so importing this module in the API process costs nothing.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import multiprocessing
 import os
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from multiprocessing.connection import Connection
 from typing import Any
 
@@ -44,8 +46,7 @@ MAX_ARCHIVE_MEMBERS = 10_000
 MAX_COMPRESSION_RATIO = 100
 # Per document, once its turn comes.
 CONVERT_TIMEOUT_SECONDS = 120.0
-# The child's address space. A worker with MarkItDown loaded maps about 1.4 GB
-# before it reads anything; the rest is the document's.
+# The child's address space includes the converter libraries and thread stacks.
 CONVERT_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
 
 _CONTEXT = multiprocessing.get_context("spawn")
@@ -65,8 +66,8 @@ def archive_problem(
     try:
         with zipfile.ZipFile(path) as archive:
             members = archive.infolist()
-    except (zipfile.BadZipFile, OSError, ValueError) as exc:
-        return f"unreadable archive: {exc}"
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return "unreadable archive"
 
     if len(members) > max_members:
         return f"archive has {len(members)} members (limit {max_members})"
@@ -90,8 +91,51 @@ class ConversionTimeout(Exception):
     """The document did not finish converting in time; the child was killed."""
 
 
+class ConversionIssue(StrEnum):
+    """Only these fixed details can pass from a failed converter to the API."""
+
+    MEMORY_LIMIT = "the document needs more memory than the parser allows"
+    WORKER_EXIT = (
+        "the parser process exited while converting (out of memory or crashed)"
+    )
+    ENCRYPTED = "the PDF is encrypted or restricts text extraction"
+    ENCODING = "the document text could not be decoded"
+    UNSUPPORTED_TYPE = "the converter does not recognize this format"
+    CONVERSION_FAILED = "the document could not be converted"
+
+
 class ConversionFailed(Exception):
     """MarkItDown raised, ran out of memory, or the child died."""
+
+    def __init__(self, issue: str) -> None:
+        self.issue = (
+            issue
+            if isinstance(issue, ConversionIssue)
+            else ConversionIssue.CONVERSION_FAILED
+        )
+        super().__init__(self.issue.value)
+
+
+def _is_utf8_text(path: str) -> bool:
+    """A 4 KiB ASCII sample can miss later UTF-8 characters in a table or note."""
+    if not path.endswith((".csv", ".md", ".txt")):
+        return False
+
+    # Keep the check inside the limited child. Do not replace invalid bytes,
+    # guess a legacy encoding or override detection for NUL-padded formats.
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    non_ascii = False
+    try:
+        with open(path, "rb") as file:
+            while block := file.read(64 * 1024):
+                if b"\x00" in block:
+                    return False
+                non_ascii = non_ascii or not block.isascii()
+                decoder.decode(block)
+            decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return False
+    return non_ascii
 
 
 def _new_markitdown() -> Any:
@@ -108,6 +152,8 @@ def _new_markitdown() -> Any:
         XlsxConverter,
     )
 
+    from .pptx_converter import PptxSlidesConverter
+
     markitdown = MarkItDown(enable_builtins=False)
     markitdown.register_converter(
         PlainTextConverter(), priority=PRIORITY_GENERIC_FILE_FORMAT
@@ -120,6 +166,7 @@ def _new_markitdown() -> Any:
         XlsConverter,
         PdfConverter,
         CsvConverter,
+        PptxSlidesConverter,
     )
 
     for converter in specific:
@@ -137,6 +184,19 @@ def serve(conn: Connection, memory_bytes: int) -> None:
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
     limit = memory_bytes if hard == resource.RLIM_INFINITY else min(memory_bytes, hard)
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    # Spawn isolates these settings from the summary service. On a many-core
+    # host, native thread pools can reserve nearly all of RLIMIT_AS before
+    # the first page. Set the limits before importing MarkItDown / NumPy.
+    for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ[key] = "1"
+
+    from markitdown import (
+        FileConversionException,
+        StreamInfo,
+        UnsupportedFormatException,
+    )
+    from pdfminer.pdfdocument import PDFEncryptionError
+
     markitdown = _new_markitdown()
 
     while True:
@@ -146,19 +206,47 @@ def serve(conn: Connection, memory_bytes: int) -> None:
             return
 
         try:
-            text = markitdown.convert(path).text_content or ""
+            hint = StreamInfo(charset="utf-8-sig") if _is_utf8_text(path) else None
+            text = markitdown.convert(path, stream_info=hint).text_content or ""
         except MemoryError:
-            # The heap may be in any state after this. "fatal" tells the parent
-            # this child is done, so the next document gets a fresh one.
-            conn.send(
-                ("fatal", "the document needs more memory than the parser allows")
-            )
+            conn.send(("fatal", ConversionIssue.MEMORY_LIMIT))
             return
-        except Exception as exc:  # every failure here is this document's
-            conn.send(("error", str(exc) or exc.__class__.__name__))
+        except UnsupportedFormatException:
+            # Accepting a MIME hint does not guarantee that a converter
+            # recognizes the stored bytes. Never echo the path or exception.
+            conn.send(("error", ConversionIssue.UNSUPPORTED_TYPE))
+            continue
+        except Exception as exc:
+            # MarkItDown catches converter errors and attaches the individual
+            # exceptions to the failed attempts. A wrapped OOM must retire
+            # the worker just like a direct one. Never parse error messages:
+            # they may include text from the document.
+            # Hold classes only. Keeping the exceptions in this long-lived
+            # frame retains tracebacks and buffers into the next conversion.
+            failures = (
+                [
+                    type(attempt.exc_info[1])
+                    for attempt in exc.attempts or ()
+                    if attempt.exc_info
+                ]
+                if isinstance(exc, FileConversionException)
+                else [type(exc)]
+            )
+            if any(issubclass(error, MemoryError) for error in failures):
+                conn.send(("fatal", ConversionIssue.MEMORY_LIMIT))
+                return
+
+            if any(issubclass(error, PDFEncryptionError) for error in failures):
+                issue = ConversionIssue.ENCRYPTED
+            elif any(issubclass(error, UnicodeError) for error in failures):
+                issue = ConversionIssue.ENCODING
+            else:
+                issue = ConversionIssue.CONVERSION_FAILED
+            conn.send(("error", issue))
             continue
 
         conn.send(("ok", text))
+        del text
 
 
 @dataclass
@@ -223,6 +311,7 @@ class ConversionWorker:
 
             if status == "fatal":
                 await asyncio.to_thread(self._stop)
+                raise ConversionFailed(ConversionIssue.MEMORY_LIMIT)
 
             if status != "ok":
                 raise ConversionFailed(payload)
@@ -239,9 +328,7 @@ class ConversionWorker:
             reply: tuple[str, str] = await asyncio.to_thread(child.conn.recv)
         except (EOFError, OSError):
             await asyncio.to_thread(self._stop)
-            raise ConversionFailed(
-                "the parser process exited while converting (out of memory or crashed)"
-            ) from None
+            raise ConversionFailed(ConversionIssue.WORKER_EXIT) from None
 
         return reply
 

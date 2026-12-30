@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 
 import type { RequestContext } from '@ci/common/context';
 import config from '@ci/configuration';
@@ -54,23 +54,39 @@ function incomingUpload(name: string, contents = 'zip bytes'): Express.Multer.Fi
 function makeController() {
   const order: string[] = [];
 
-  const sources = {
-    registerUpload: jest.fn(
-      async (_ctx: unknown, input: { dropId: string; sourcePath: string; sizeBytes?: number | null }) => {
-        // The ordering contract, checked at the only moment it can be: the
-        // staged file must already sit at its final path when the registry
-        // first hears about it.
-        order.push(fs.existsSync(input.sourcePath) ? `register:present` : `register:MISSING`);
+  const registerUpload = jest.fn(
+    async (_ctx: unknown, input: { dropId: string; sourcePath: string; sizeBytes?: number | null }) => {
+      // The ordering contract, checked at the only moment it can be: the
+      // staged file must already sit at its final path when the registry
+      // first hears about it.
+      order.push(fs.existsSync(input.sourcePath) ? `register:present` : `register:MISSING`);
 
-        return {
-          dropId: input.dropId,
-          originalFilename: 'export.zip',
-          sizeBytes: input.sizeBytes ?? null,
-          status: 'staged',
-          expiresAt: new Date('2026-08-15T00:00:00Z'),
-        };
-      },
+      return {
+        dropId: input.dropId,
+        originalFilename: 'export.zip',
+        sizeBytes: input.sizeBytes ?? null,
+        status: 'staged',
+        expiresAt: new Date('2026-08-15T00:00:00Z'),
+      };
+    },
+  );
+
+  const sources = {
+    registerUpload,
+    findByDropId: jest.fn(
+      async (_ctx: unknown, dropId: string) =>
+        registerUpload.mock.calls
+          .map(([, input]) => input)
+          .filter((input) => input.dropId === dropId)
+          .map((input) => ({ kind: 'file', ...input, status: 'staged' }))[0] ?? null,
     ),
+    extendUpload: jest.fn(async (_ctx: unknown, dropId: string, addedBytes: number) => ({
+      dropId,
+      originalFilename: 'extended',
+      sizeBytes: addedBytes as number | null,
+      status: 'staged',
+      expiresAt: new Date('2026-08-16T00:00:00Z'),
+    })),
     listStagedUploads: jest.fn(async () => []),
     releaseUpload: jest.fn(async () => true),
   };
@@ -180,6 +196,104 @@ describe('ImportUploadsController.upload', () => {
       controller.upload(ctx, [incomingUpload('a.json')], { paths: ['a/a.json', 'a/b.json'] }),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(sources.registerUpload).not.toHaveBeenCalled();
+  });
+
+  describe('adding to a folder upload that has not been imported yet', () => {
+    const PART_1 = 'takeout-20260406T202814Z-9-001.zip';
+    const PART_2 = 'takeout-20260406T202814Z-11-001.zip';
+    const FOLDER = 'takeout-20260406T202814Z';
+
+    /** The first part uploaded as a folder of its own. */
+    async function firstPart() {
+      const made = makeController();
+      const [{ dropId }] = await made.controller.upload(ctx, [incomingUpload(PART_1, 'one')], {
+        paths: [`${FOLDER}/${PART_1}`],
+      });
+
+      return { ...made, dropId, folder: path.join(uploadsDir, dropId, FOLDER) };
+    }
+
+    it('puts the next part beside the first, in the same upload', async () => {
+      const { controller, sources, dropId, folder } = await firstPart();
+
+      const staged = await controller.upload(ctx, [incomingUpload(PART_2, 'second')], {
+        paths: [`${FOLDER}/${PART_2}`],
+        dropId,
+      });
+
+      expect(staged.map((drop) => drop.dropId)).toEqual([dropId]);
+      expect(sources.registerUpload).toHaveBeenCalledTimes(1);
+      expect(sources.extendUpload).toHaveBeenCalledWith({ userId: 'user-1' }, dropId, 6);
+      expect(fs.readdirSync(folder).sort()).toEqual([PART_2, PART_1]);
+    });
+
+    it('replaces a part that is sent again, and counts it once', async () => {
+      const { controller, sources, dropId, folder } = await firstPart();
+
+      await controller.upload(ctx, [incomingUpload(PART_1, 'whole')], {
+        paths: [`${FOLDER}/${PART_1}`],
+        dropId,
+      });
+
+      expect(fs.readdirSync(folder)).toEqual([PART_1]);
+      expect(fs.readFileSync(path.join(folder, PART_1), 'utf8')).toBe('whole');
+      // Three bytes became five.
+      expect(sources.extendUpload).toHaveBeenCalledWith({ userId: 'user-1' }, dropId, 2);
+    });
+
+    it.each([
+      ['another folder', { paths: [`other/${PART_2}`] }, BadRequestException],
+      ['no path', {}, BadRequestException],
+      ['the path of another file', { paths: ['../../elsewhere.zip'] }, BadRequestException],
+      ['an upload that is not there', { paths: [`${FOLDER}/${PART_2}`], dropId: '../x' }, NotFoundException],
+    ])('refuses %s, and keeps what is there', async (_what, body, refusal) => {
+      const { controller, dropId, folder } = await firstPart();
+      const file = incomingUpload(PART_2, 'second');
+
+      await expect(controller.upload(ctx, [file], { dropId, ...body })).rejects.toBeInstanceOf(refusal);
+
+      expect(fs.readdirSync(folder)).toEqual([PART_1]);
+      expect(fs.existsSync(file.path)).toBe(false);
+      expect(fs.readdirSync(uploadsDir).sort()).toEqual([dropId, 'incoming'].sort());
+    });
+
+    it('refuses an upload whose import has started, also in between, or that is gone, and says which', async () => {
+      const { controller, sources, dropId, folder } = await firstPart();
+      const more = () =>
+        controller.upload(ctx, [incomingUpload(PART_2, 'second')], {
+          paths: [`${FOLDER}/${PART_2}`],
+          dropId,
+        });
+
+      sources.extendUpload.mockResolvedValueOnce(null as never);
+      await expect(more()).rejects.toBeInstanceOf(ConflictException);
+
+      sources.findByDropId.mockResolvedValueOnce({
+        ...(await sources.findByDropId(ctx, dropId)),
+        status: 'claimed',
+      } as never);
+      await expect(more()).rejects.toThrow('has already started');
+
+      sources.findByDropId.mockResolvedValueOnce({
+        ...(await sources.findByDropId(ctx, dropId)),
+        status: 'expired',
+      } as never);
+      await expect(more()).rejects.toThrow('waited for more than a day');
+
+      expect(fs.readdirSync(folder)).toEqual([PART_1]);
+    });
+
+    it('refuses to add to an upload that is a file and not a folder', async () => {
+      const { controller } = makeController();
+      const [{ dropId }] = await controller.upload(ctx, [incomingUpload(PART_1, 'one')]);
+
+      await expect(
+        controller.upload(ctx, [incomingUpload(PART_2, 'second')], {
+          paths: [`${FOLDER}/${PART_2}`],
+          dropId,
+        }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
   });
 
   it('refuses an empty upload before touching anything', async () => {

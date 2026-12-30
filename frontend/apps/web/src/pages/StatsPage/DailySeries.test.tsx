@@ -1,7 +1,8 @@
-import { act, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { gql } from '@/graphql';
+import { mockChartLayout } from '@/test/mockChartLayout';
 import { renderWithProviders } from '@/test/renderWithProviders';
 
 import { DailySeries } from './DailySeries';
@@ -24,24 +25,13 @@ function metricsMock(rows: Array<{ date: string; nMessages: number; nPlaces: num
   };
 }
 
+let restoreLayout = () => {};
+
 beforeEach(() => {
-  // jsdom reports every element as 0x0, which makes recharts' ResponsiveContainer
-  // skip rendering its children entirely — there would be nothing to assert on.
-  // A plain reassignment (not `vi.spyOn`) survives the config's `restoreMocks: true`,
-  // which would otherwise revert a spy set up once in `beforeAll` after the first test.
-  HTMLElement.prototype.getBoundingClientRect = () =>
-    ({
-      width: 500,
-      height: 224,
-      top: 0,
-      left: 0,
-      bottom: 224,
-      right: 500,
-      x: 0,
-      y: 0,
-      toJSON() {},
-    }) as DOMRect;
+  restoreLayout = mockChartLayout(500, 224);
 });
+
+afterEach(() => restoreLayout());
 
 describe('DailySeries', () => {
   it('renders nothing while the range has no daily metrics', async () => {
@@ -77,8 +67,8 @@ describe('DailySeries', () => {
     // stubbed width, which makes recharts' own tick-collision heuristics drop
     // axis tick labels unpredictably, so the curves (not tick text) are the
     // stable signal that the rows actually reached the chart.
+    await waitFor(() => expect(container.querySelectorAll('.recharts-line-curve')).toHaveLength(3));
     const curves = container.querySelectorAll('.recharts-line-curve');
-    expect(curves).toHaveLength(3);
     curves.forEach((curve) => {
       expect(curve.getAttribute('d')).toMatch(/^M\d/);
     });

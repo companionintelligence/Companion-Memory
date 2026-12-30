@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { browserDrop, unreadableFileEntry } from './browserDrop.fixture';
 import { DropZone } from './DropZone';
 
 /**
@@ -20,6 +21,24 @@ function unreadableDirectoryEntry() {
       },
     }),
   };
+}
+
+function readableFileEntry(name: string) {
+  return {
+    isFile: true,
+    isDirectory: false,
+    name,
+    fullPath: `/${name}`,
+    file: (ok: (file: File) => void) => ok(new File(['x'], name)),
+  };
+}
+
+/** Drops on the zone, then takes the list back, as a browser does once the event has been handled. */
+function dropLikeABrowser(entries: unknown[]) {
+  const { dataTransfer, close } = browserDrop(entries.map((entry) => ({ entry })));
+
+  fireEvent.drop(screen.getByTestId('import-dropzone'), { dataTransfer });
+  close();
 }
 
 function dataTransferWithEntries(entries: unknown[]) {
@@ -170,6 +189,64 @@ describe('DropZone', () => {
         await screen.findByText(/could not read that folder\. choose folder, or drop the \.zip\./i),
       ).toBeInTheDocument();
       expect(onFiles).not.toHaveBeenCalled();
+    });
+
+    it('hands over every file of a drop, not only the first', async () => {
+      const onFiles = vi.fn<(files: File[]) => void>();
+
+      render(<DropZone onFiles={onFiles} />);
+
+      dropLikeABrowser(['takeout-001.zip', 'takeout-002.zip', 'takeout-003.zip'].map(readableFileEntry));
+
+      await waitFor(() => expect(onFiles).toHaveBeenCalledTimes(1));
+      expect(onFiles.mock.calls[0][0].map((file) => file.name)).toEqual([
+        'takeout-001.zip',
+        'takeout-002.zip',
+        'takeout-003.zip',
+      ]);
+    });
+
+    it('hands over what it could read and says what was left out', async () => {
+      const onFiles = vi.fn<(files: File[]) => void>();
+
+      render(<DropZone onFiles={onFiles} />);
+
+      dropLikeABrowser([
+        readableFileEntry('good.zip'),
+        unreadableFileEntry('moved.zip', '/moved.zip'),
+        readableFileEntry('also-good.zip'),
+      ]);
+
+      expect(
+        await screen.findByText(
+          'Could not read moved.zip, so it was left out. ' +
+            'Check that you can open it, then add it with Choose files or Choose folder.',
+        ),
+      ).toBeInTheDocument();
+      expect(onFiles).toHaveBeenCalledTimes(1);
+      expect(onFiles.mock.calls[0][0].map((file) => file.name)).toEqual(['good.zip', 'also-good.zip']);
+
+      // The note is about that drop, so the next good one takes it away.
+      dropLikeABrowser([readableFileEntry('moved.zip')]);
+
+      await waitFor(() => expect(onFiles).toHaveBeenCalledTimes(2));
+      expect(screen.queryByText(/could not read/i)).not.toBeInTheDocument();
+    });
+
+    it('counts what was left out when there is too much to name', async () => {
+      render(<DropZone onFiles={vi.fn()} />);
+
+      dropLikeABrowser([
+        readableFileEntry('good.zip'),
+        ...['a.db', 'b.db', 'c.db', 'd.db', 'e.db'].map((name) => unreadableFileEntry(name, `/${name}`)),
+      ]);
+
+      expect(
+        await screen.findByText(
+          'Could not read 5 items, so they were left out: a.db, b.db, c.db and 2 more. ' +
+            'Check that you can open them, then add them with Choose files or Choose folder.',
+        ),
+      ).toBeInTheDocument();
     });
 
     it('clears a previous drop error once a later drop succeeds', async () => {

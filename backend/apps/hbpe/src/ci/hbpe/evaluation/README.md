@@ -149,3 +149,63 @@ cannot see the future. `HmtForecaster` cannot be constrained that way:
 internally via `as_of`. Its window loop reads `as_of - (i + 1)` days, so it is
 correct as written — but that is a property of the engine, verified by reading
 it, not one this harness enforces.
+
+## Compare frozen forecasts on matching targets
+
+The historical replay above filters by event date. It cannot tell when a backdated
+import arrived. The separate [paired report](paired.py) compares two already
+recorded forecasts and replays simple references using timestamped evidence.
+It reads a JSON snapshot from standard input and writes aggregate JSON. It has
+no database query, scheduler, training step or model activation.
+
+```bash
+python -m ci.hbpe.evaluation.paired < snapshot.json
+python -c 'import json; from ci.hbpe.evaluation.paired import Study; print(json.dumps(Study.model_json_schema(), indent=2))'
+```
+
+Use the synthetic [fixture and CLI checks](../../../../tests/test_paired.py)
+as the input example. A snapshot has one owner UUID, an inclusive UTC start
+date, a timezone-aware `as_of` instant, an `issues` list and a `labels` list.
+Only days ending by `as_of` enter the study.
+
+* Capture the candidate and incumbent forecasts before each target day. Pin
+  one SHA-256 artifact digest per role. Each issue needs a unique forecast
+  UUID, owner, role, midnight UTC `horizon_start`, `predicted_at` in the
+  preceding UTC day and the shared `input_cutoff`. Include the latest actual
+  availability time of any input, including the model artifact. It must
+  precede or equal the cutoff, which must precede or equal issuance. Affirm
+  `inputs_eligible` only after checking the source permissions. Record raw
+  L0 probabilities for each predicted slot and retain the actual decision and
+  policy if known. Omit abstained slots.
+* Supply one canonical label per owner, date and 15-minute UTC slot, including
+  pre-study history for replay. Record when it became available. Exact replays
+  collapse, conflicting records fail. Only eligible observed and inferred
+  labels available by the cutoff contribute to historical fits. The report
+  skips UNKNOWN, declared, corrected and imputed labels. An outcome must be
+  available by `as_of` and cannot predate its slot's end.
+* The earliest issue for each role and day wins before matching, with UUID as
+  tie-breaker. A later refresh cannot fill a missing prediction. All seven
+  rows share the same labeled slots. Yesterday and seven days ago use the
+  exact calendar date and a uniform distribution for gaps. B0, B1 and B2 use
+  the usual occupancy fit. Each table's `exact_lag_support` counts matches where
+  the exact earlier slot was available and eligible. Subtract from
+  `matched_slots` to count uniform fallbacks. Only known issued decisions contribute to decision
+  accuracy. Inferred targets have a separate diagnostic table.
+
+Only observed targets count toward the review screen. It requires 500 matched
+slots over at least 28 days, four examples of each weekday and no unpaired
+eligible observations. Either lag relying entirely on fallback holds the
+comparison. Inspect partial support before interpreting any gain. Each day contributes one mean Brier difference. The
+one-sided upper 95% bound resamples whole Monday-to-Sunday UTC groups in 2,000
+seeded draws. It is unavailable below four groups. An improvement must clear
+the Brier margin against each reference, keep the upper bound below zero
+and stay within the ECE tolerance in [serve.py](../pipeline/serve.py).
+Class recall, calibration and issued-choice agreement are slot-weighted.
+
+A `hold` result lists gaps. Even a `needs_independent_review` result cannot
+authorize promotion. Review slice support, permissions, actual artifact and
+input lineage, holdout independence, coverage of unlabeled times and rollback
+separately. The report checks supplied assertions and cannot establish their
+truth or verify that the underlying collection was prospective. Legacy logs
+lack the required eligibility, artifact and availability evidence. Never fill
+these fields from guesses. Keep snapshots and aggregate reports private.

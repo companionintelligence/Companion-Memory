@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useMutation, useQuery } from '@apollo/client/react';
 import { EmptyState, GlobalUID, useDeviceLayout, usePageTitle } from '@ci/common';
@@ -11,7 +11,7 @@ import { ChatAbout } from '@/components/ChatWithAgent';
 import { ErrorState } from '@/components/ErrorState';
 import { InfiniteListFooter } from '@/components/InfiniteList';
 import { PageContent } from '@/components/layout';
-import { MAP_IMAGERY_ATTRIBUTION, Map } from '@/components/Map';
+import { Map, MapAttribution } from '@/components/Map';
 import { Tooltip, useMap as useLeafletMap } from '@/components/Map/reactLeaflet';
 import { MemoryHubShell } from '@/components/MemoryHub';
 import { MemoryHubPageSkeleton, RowsSkeleton } from '@/components/MemoryHub/MemoryHubSkeletons';
@@ -820,11 +820,26 @@ export function PlacesPage() {
   }
 
   return (
-    <LocalTypeList entityType="place" heading="Places" pageTitle="Places - Companion Memory" order="title" />
+    <LocalTypeList
+      entityType="place"
+      heading="Places"
+      pageTitle="Places - Companion Memory"
+      order="title"
+      beforeList={
+        <Suspense fallback={null}>
+          <SpatialVisits localOnly />
+        </Suspense>
+      }
+    />
   );
 }
 
+const SpatialVisits = lazy(() => import('./SpatialVisits'));
+
 function RemotePlacesPage() {
+  const [showVisits, setShowVisits] = useState(
+    () => window.location.hash.startsWith('#receive-visits?') || window.location.hash === '#room-visits',
+  );
   usePageTitle('Places - Companion Memory');
 
   const { isMobile } = useDeviceLayout();
@@ -976,11 +991,16 @@ function RemotePlacesPage() {
     // below uses — a fetch failure read identically to "you have none", with
     // no retry. ErrorState is the shared alternative (see its docblock).
     content = (
-      <ErrorState
-        title="Could not load places"
-        description="Your places are still here — this device could not reach them just now."
-        onRetry={() => void refetch()}
-      />
+      <>
+        <ErrorState
+          title="Could not load places"
+          description="Your places are still here — this device could not reach them just now."
+          onRetry={() => void refetch()}
+        />
+        <Suspense fallback={null}>
+          <SpatialVisits localOnly />
+        </Suspense>
+      </>
     );
   } else {
     content = (
@@ -992,6 +1012,18 @@ function RemotePlacesPage() {
                 <div className="text-sm text-muted-foreground">{pagination.totalCount} places</div>
               </div>
 
+              <Button
+                variant="outline"
+                aria-expanded={showVisits}
+                onClick={() => setShowVisits((open) => !open)}
+              >
+                {showVisits ? 'Close room visits' : 'Room visits from Scan'}
+              </Button>
+              {showVisits && (
+                <Suspense fallback={<p>Opening visits…</p>}>
+                  <SpatialVisits />
+                </Suspense>
+              )}
               <KnownPlacesCard
                 located={locatedCandidate}
                 onLocate={setLocatedCandidate}
@@ -1007,7 +1039,7 @@ function RemotePlacesPage() {
                       <Map
                         center={mapCenter}
                         zoom={locatedPlaces.length === 1 ? 13 : 3}
-                        attributionControl={!isMobile}
+                        attributionControl={false}
                       >
                         <FlyToLocated target={locatedCandidate} />
                         {locatedCandidate && (
@@ -1042,22 +1074,9 @@ function RemotePlacesPage() {
                       </Map>
                     </div>
 
-                    {isMobile && (
-                      <div
-                        data-testid="mobile-map-attribution"
-                        className="px-1 pt-1 text-[10px] leading-tight text-muted-foreground"
-                      >
-                        <a
-                          href="https://leafletjs.com"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline-offset-2 hover:underline"
-                        >
-                          Leaflet
-                        </a>{' '}
-                        | {MAP_IMAGERY_ATTRIBUTION}
-                      </div>
-                    )}
+                    <div data-testid={isMobile ? 'mobile-map-attribution' : undefined}>
+                      <MapAttribution />
+                    </div>
 
                     {locatedPlaces.length > MAX_MAP_MARKERS && (
                       <div className="pt-1 text-xs text-muted-foreground">

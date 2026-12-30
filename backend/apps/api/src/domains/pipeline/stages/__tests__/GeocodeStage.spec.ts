@@ -179,7 +179,10 @@ interface StageHarness {
  * slice load from `rows` and records the write; the geocode service resolves
  * everything to Mountain View unless a test says otherwise.
  */
-function makeStage(rows: LoadedRow[] = [], opts: { writeError?: Error } = {}): StageHarness {
+function makeStage(
+  rows: LoadedRow[] = [],
+  opts: { writeError?: Error; superseded?: boolean } = {},
+): StageHarness {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
 
   const query = jest.fn(async (raw: string, params?: unknown[]) => {
@@ -196,7 +199,9 @@ function makeStage(rows: LoadedRow[] = [], opts: { writeError?: Error } = {}): S
       throw opts.writeError;
     }
 
-    return [];
+    const ids = opts.superseded ? [] : (params?.[0] as string[]);
+
+    return [ids.map((id) => ({ event_id: id })), ids.length];
   });
 
   const geocode = jest.fn(async () => okOutcome());
@@ -511,6 +516,14 @@ describe('GeocodeStage — the version is DERIVED, so improving the provider re-
 
 describe('GeocodeStage.run — every id gets exactly one answer', () => {
   const ctx = { userId: USER };
+
+  it('skips a row edited during a lookup without claiming the pin', async () => {
+    const h = makeStage([loadedRow(1)], { superseded: true });
+    const results = await h.stage.run(ctx, [eventId(1)]);
+    expect(h.update()?.sql).toContain('e.location_name IS NOT DISTINCT FROM u.original_name');
+    expect(h.update()?.sql).toContain("e.metadata->>'location_source' = ANY");
+    expect(results.get(eventId(1))).toMatchObject({ outcome: 'skipped', reason: 'location_changed' });
+  });
 
   it('writes the coordinate, the provider confidence and the provenance tag', async () => {
     const h = makeStage([loadedRow(1)]);

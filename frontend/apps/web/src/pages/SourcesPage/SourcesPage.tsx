@@ -1,5 +1,5 @@
 import { usePageTitle } from '@ci/common';
-import { Navigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useParams } from 'react-router-dom';
 
 import { useFeatures } from '@/common/feature';
 import { PageContent } from '@/components/layout';
@@ -74,8 +74,29 @@ export function SourcesPage() {
           <SourcePathTiles active={active} counts={counts} paths={paths} />
 
           <div className="min-h-0 flex-1 overflow-y-auto">
-            {active === 'import' && <ImportSurface />}
-            {active === 'connect' && <ConnectPanel />}
+            {active === 'import' && (
+              <>
+                <Link
+                  to="/scan"
+                  className="mb-4 flex min-h-12 items-center justify-between gap-3 border-b pb-3 text-sm font-medium hover:underline"
+                >
+                  <span>Digitize paper documents</span>
+                  <span>Scan to PDF →</span>
+                </Link>
+                <ImportSurface />
+              </>
+            )}
+            {active === 'connect' && (
+              <>
+                <Link
+                  to="/uncloud"
+                  className="mb-4 inline-flex min-h-10 items-center gap-2 text-sm font-medium underline underline-offset-4"
+                >
+                  Uncloud and organize · Start the guide
+                </Link>
+                <ConnectPanel />
+              </>
+            )}
             {active === 'devices' && <DevicesPanel />}
           </div>
         </div>

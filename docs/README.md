@@ -79,6 +79,7 @@ ADR-0004 lives one level up as [`architecture/adr-pipeline-ledger.md`](architect
 
 ## Setup
 
+- [Uncloud and organize](setup/uncloud-and-organize.md) walks through scanning a receipt, searching its contents and testing recovery.
 - [setup/companion-memory.md](setup/companion-memory.md) — the current first-run,
   inference-backend, Hub-managed, API-key, and troubleshooting guide for Companion Memory
 - [self-service-memory.md](self-service-memory.md) — what a person can do without an
@@ -194,7 +195,7 @@ How a personal archive becomes rows in `ci.*`, and how to work on that safely.
   attachments are saved as files, the 25 MiB limit, retries, and what reprocessing does for
   messages imported earlier.
 - [CI.md](CI.md) — **running CI for this repo.** Every workflow but the free
-  `spec-check.yml` is gated to `workflow_dispatch`; this is how to dispatch one and how to
+  `spec-check.yml`, `critical-capture.yml`, `ios-podfile-lock.yml` and `phone-yarn-locks.yml` is gated to `workflow_dispatch`; this is how to dispatch one and how to
   run the same checks locally.
   Generated from `CI-Local-CICD` — do not hand-edit.
 

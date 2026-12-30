@@ -8,6 +8,32 @@ import {
   type ParsedDocument,
 } from '../types';
 
+// PostgreSQL rejects U+0000 in both text and JSONB keys/values. Clean only
+// the extracted representation, before splitting, so offsets and previews agree.
+// An embedded separator must not turn two search terms into a single word.
+export function databaseText(value: string): string {
+  return value.replaceAll('\u0000', ' ');
+}
+
+function locatorValue(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return databaseText(value);
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(locatorValue);
+  }
+
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+
+  // The parser returns JSON. fromEntries also treats "__proto__" as data.
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [databaseText(key), locatorValue(child)]),
+  );
+}
+
 @Injectable()
 export class DocumentChunkerService {
   /**
@@ -19,11 +45,15 @@ export class DocumentChunkerService {
     let globalIndex = 0;
 
     for (const section of doc.sections) {
-      const text = section.text.trim();
+      const text = databaseText(section.text).trim();
 
       if (!text) {
         continue;
       }
+
+      const sourceLocator = Object.keys(section.metadata).length
+        ? (locatorValue(section.metadata) as Record<string, unknown>)
+        : null;
 
       if (text.length <= CHUNK_TARGET_CHARS) {
         chunks.push({
@@ -31,10 +61,10 @@ export class DocumentChunkerService {
           userId,
           chunkIndex: globalIndex++,
           content: text,
-          sectionTitle: section.title ?? null,
-          sourceLocator: Object.keys(section.metadata).length ? section.metadata : null,
-          parserName: doc.parser.name,
-          parserVersion: doc.parser.version,
+          sectionTitle: section.title == null ? null : databaseText(section.title),
+          sourceLocator,
+          parserName: databaseText(doc.parser.name),
+          parserVersion: databaseText(doc.parser.version),
           chunkerVersion: CHUNKER_VERSION,
         });
       } else {
@@ -47,10 +77,10 @@ export class DocumentChunkerService {
             userId,
             chunkIndex: globalIndex++,
             content: window,
-            sectionTitle: section.title ?? null,
-            sourceLocator: Object.keys(section.metadata).length ? section.metadata : null,
-            parserName: doc.parser.name,
-            parserVersion: doc.parser.version,
+            sectionTitle: section.title == null ? null : databaseText(section.title),
+            sourceLocator,
+            parserName: databaseText(doc.parser.name),
+            parserVersion: databaseText(doc.parser.version),
             chunkerVersion: CHUNKER_VERSION,
           });
         }

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
+import { JobControlStore } from '@ci/common/job-controls';
 import { LoggerService } from '@ci/common/logging';
 import { BrowserActivityCreatedEvent } from '@ci/domains/browser-activity/events';
 import { ThreadCreatedEvent } from '@ci/domains/conversations/events';
@@ -24,6 +25,8 @@ import { TaskCreatedEvent } from '@ci/domains/planning/events';
 import { PositionCreatedEvent } from '@ci/domains/position/events';
 import { ENTITY_SOURCE_MAP } from '@ci/domains/search-ingress';
 import { DEVICE_INDEXED_ENTITIES } from '@ci/domains/search-next';
+
+import { backfillPositions } from './positionBackfill';
 
 /**
  * The search-index pgboss queue the *SearchIndexListeners consume. Re-emitting a
@@ -235,11 +238,11 @@ export function backfillEventPayload(
  * the PK leads with `time` — so every page forced a full sort of all chunks
  * (~1s/page on 881k comms). Paging on `(timeColumn, id)` matches the PK order,
  * letting ChunkAppend stream pages in partition order: measured 961ms → 86ms
- * per 1000-row page. Types not listed here page on their plain uuid PK.
+ * per 1000-row page. Position has a separate (time, user_id) reader. The
+ * remaining types page on their plain uuid PK.
  */
 const TIME_PAGED_TYPES: Partial<Record<BackfillableEntity, string>> = {
   communication: 'time',
-  position: 'time',
 };
 
 /** Keyset cursor: the last row of the previous page. `ts` only for time-paged types. */
@@ -483,7 +486,6 @@ export class SearchIndexBackfillService {
     userId: string | undefined,
   ): Promise<{ count: number; error?: string }> {
     const spec = EVENT_BY_TYPE[entityType];
-    let after: PageCursor | null = null;
     let enqueued = 0;
 
     // Fail-soft per type: a mid-sweep failure (connection drop, constraint issue
@@ -491,39 +493,70 @@ export class SearchIndexBackfillService {
     // jobs — and reports the error instead of throwing a 500 that hides them.
     // The idempotent LEFT JOIN makes a re-run resume from what's still missing.
     try {
-      for (;;) {
-        const rows = await this.missingIds(entityType, batchSize, after, userId);
-        if (rows.length === 0) {
-          break;
+      const enqueue = async (page: Array<{ id: string }>) => {
+        // sendMany can resolve without enqueuing when the operator has
+        // disabled or suppressed the queue. Never acknowledge that page.
+        // A pause only stops consumption, so those sends are still valid.
+        if (
+          entityType === 'position' &&
+          (JobControlStore.queueMode(SEARCH_INDEX_QUEUE, { interactive: false }) === 'disabled' ||
+            process.env.CI_QUEUE_SUPPRESS?.split(',').some((name) => name.trim() === SEARCH_INDEX_QUEUE))
+        ) {
+          throw new Error('Position backfill stopped: search-index queue is disabled or suppressed');
         }
 
+        await this.events.sendMany(
+          SEARCH_INDEX_QUEUE,
+          page.map((row) => ({
+            name: spec.event,
+            data: backfillEventPayload(spec, row),
+          })),
+        );
+        enqueued += page.length;
+      };
+
+      if (entityType === 'position') {
+        await backfillPositions(this.dataSource, batchSize, userId, limitPerType, enqueue);
+
+        return { count: enqueued };
+      }
+
+      for await (const rows of this.missingPages(entityType, batchSize, userId)) {
         // Trim the final page so we never exceed limitPerType.
         const room = limitPerType != null ? Math.max(limitPerType - enqueued, 0) : rows.length;
         const page = rows.slice(0, room);
 
         if (page.length > 0) {
-          await this.events.sendMany(
-            SEARCH_INDEX_QUEUE,
-            page.map((row) => ({
-              name: spec.event,
-              data: backfillEventPayload(spec, row),
-            })),
-          );
-          enqueued += page.length;
+          await enqueue(page);
         }
 
         if (limitPerType != null && enqueued >= limitPerType) {
           break;
         }
-
-        const last = rows[rows.length - 1];
-        after = { id: last.id, ts: last.ts ?? null };
       }
     } catch (err) {
       return { count: enqueued, error: err instanceof Error ? err.message : String(err) };
     }
 
     return { count: enqueued };
+  }
+
+  private async *missingPages(
+    entityType: Exclude<BackfillableEntity, 'position'>,
+    batchSize: number,
+    userId?: string,
+  ) {
+    let after: PageCursor | null = null;
+    for (;;) {
+      const rows = await this.missingIds(entityType, batchSize, after, userId);
+      if (!rows.length) {
+        return;
+      }
+
+      yield rows;
+      const last = rows[rows.length - 1];
+      after = { id: last.id, ts: last.ts ?? null };
+    }
   }
 
   /**
@@ -550,7 +583,7 @@ export class SearchIndexBackfillService {
    * `::timestamptz` back) losslessly.
    */
   private async missingIds(
-    entityType: BackfillableEntity,
+    entityType: Exclude<BackfillableEntity, 'position'>,
     batchSize: number,
     after: PageCursor | null,
     userId?: string,

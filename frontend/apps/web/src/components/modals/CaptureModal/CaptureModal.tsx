@@ -8,6 +8,7 @@ import {
   FileUp,
   Images,
   Mic,
+  ScanLine,
   Send,
   Settings,
   Square,
@@ -16,6 +17,7 @@ import {
 } from '@ci/shadcn/icons';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 
 import { useUploadFile } from '@/api';
 import type { File as FileData, Thread } from '@/api/types';
@@ -432,6 +434,14 @@ function DesktopCaptureModal({ open = false, onClose }: Props) {
           <Dialog.Title className="flex-1">Upload Images and Videos</Dialog.Title>
           <Dialog.Description className="hidden">Capture audio or video and upload to CI</Dialog.Description>
 
+          <Link
+            className="flex items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-muted"
+            to="/scan"
+            onClick={handleClose}
+          >
+            <ScanLine className="size-4" />
+            Scan document
+          </Link>
           <IconButton
             label="Choose from library"
             variant="ghost"
@@ -693,6 +703,7 @@ function MobileMemoryCapture({ open = false, onClose }: Props) {
           onSelect={setMode}
           onRun={handleRun}
           onLibrary={() => void handleLibrary()}
+          onScan={() => onClose?.()}
         />
       )}
     </InlineCaptureShell>
@@ -742,7 +753,9 @@ function CaptureActions({
   onSelect,
   onRun,
   onLibrary,
+  onScan,
 }: {
+  onScan: () => void;
   mode: CaptureSheetMode;
   /** A tap on the mode bar: switch the tab, nothing more. */
   onSelect: (mode: CaptureSheetMode) => void;
@@ -804,6 +817,14 @@ function CaptureActions({
         {t('CAPTURE_LIBRARY')}
       </Button>
 
+      <Link
+        to="/scan"
+        onClick={onScan}
+        className="mt-2 flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-white/10 text-sm font-medium text-white hover:bg-white/15"
+      >
+        <ScanLine className="size-4" />
+        Scan document
+      </Link>
       <p className="pt-4 text-center text-xs text-zinc-500" data-testid="capture-background-hint">
         {t('CAPTURE_BACKGROUND_HINT')}
       </p>

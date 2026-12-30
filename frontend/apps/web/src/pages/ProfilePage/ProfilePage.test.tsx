@@ -72,6 +72,20 @@ describe('ProfilePage', () => {
     expect(logout).toHaveBeenCalled();
   });
 
+  it('says it is logging out while the last upload runs, and offers Log out again if it stops to ask', async () => {
+    let settle = () => {};
+
+    logout.mockReturnValue(new Promise<void>((resolve) => (settle = resolve)));
+    renderWithProviders(<ProfilePage />, { route: '/self/settings', path: '/self/settings/*' });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Log out' }));
+    expect(screen.getByRole('button', { name: 'Logging out…' })).toBeDisabled();
+
+    settle();
+    expect(await screen.findByRole('button', { name: 'Log out' })).toBeEnabled();
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
   it('opens a settings section as a page with a back link', async () => {
     renderWithProviders(<ProfilePage />, { route: '/self/settings/appearance', path: '/self/settings/*' });
 

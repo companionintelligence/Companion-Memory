@@ -78,7 +78,7 @@ FROM ${LLAMA_CPP_WHEEL_IMAGE:-scratch} AS llama-cpp-wheel
 #
 # `-cudnn-` rather than the old `-cudnn8-`: NVIDIA dropped the version suffix
 # when cuDNN 9 became the default.
-FROM nvidia/cuda:13.5.0-cudnn-devel-ubuntu22.04
+FROM nvidia/cuda:12.9.2-cudnn-devel-ubuntu22.04
 
 # System dependencies. Python does NOT come from apt here — see below.
 #
@@ -162,8 +162,9 @@ RUN uv sync --frozen --package ci-hbpe --no-install-workspace --no-dev \
 # match the lock exactly, which means it removes anything the lock does not
 # mention — including everything installed here.
 
-# torch 2.13.0, the current release, from the CUDA 12.9 wheel index — matching
-# the base image above.
+# torch 2.13.0 from the CUDA 12.9 wheel index — matching the base image above.
+# It is the last release PyTorch built for CUDA 12.9: 2.15 and later exist only
+# for CUDA 13.2. .github/dependabot.yml holds the lock at 2.13 until this moves.
 #
 # The previous pin was 2.2.0 (Feb 2024, eleven minor versions back) and was the
 # root of three separate problems: it predates NumPy 2, so `import torch` failed
