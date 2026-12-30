@@ -13,7 +13,7 @@ import {
 import { ConnectionSyncJob } from '../../../types';
 import { CloudDownloadDeferred, downloadWorkers } from '../../CloudDownloadBudget';
 import { CloudFileIngestService } from '../../CloudFileIngestService';
-import { isPhotoOrVideoType, isZipArchive } from '../../cloudFileTypes';
+import { isDownloadableDocumentType, isPhotoOrVideoType, isZipArchive } from '../../cloudFileTypes';
 import { CloudFolderIngestService } from '../../CloudFolderIngestService';
 
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -301,7 +301,7 @@ export class GoogleDriveTransformService {
         } else if (result.outcome !== 'skipped_unchanged') {
           await this.createPointerFile({ userId, connectionId, fileName, mimeType, webViewLink, file });
         }
-      } else if (this.isDownloadableDocumentType(mimeType)) {
+      } else if (isDownloadableDocumentType(mimeType)) {
         // A document whose bytes we can actually fetch (alt=media) rather
         // than a native Google type that would need /export?mimeType= — see
         // CloudFileIngestService's docstring for why that mapping isn't
@@ -360,8 +360,10 @@ export class GoogleDriveTransformService {
       } else if (this.isDocumentType(mimeType)) {
         // A native Google Docs/Sheets/Slides/Forms/Drawing file. Content
         // download for these needs /export?mimeType=<exportMime>, not
-        // alt=media — deliberately out of scope for this pass (see the
-        // audit's notDone). Keep today's pointer + placeholder behavior.
+        // alt=media (Drive answers that with a 403) — deliberately out of
+        // scope for this pass (see the audit's notDone). Keep today's
+        // pointer + placeholder behavior. An old binary .ppt lands here
+        // too: its bytes could be fetched, but nothing reads them.
         await this.createPointerFile({ userId, connectionId, fileName, mimeType, webViewLink, file });
         await this.createPlaceholderContent({
           userId,
@@ -499,8 +501,8 @@ export class GoogleDriveTransformService {
 
   /**
    * Every mimeType that gets document-style handling at all — either a real
-   * content download (the downloadable subset below) or, for native Google
-   * types, today's placeholder.
+   * content download (`isDownloadableDocumentType` in cloudFileTypes) or, for
+   * the rest, today's placeholder.
    */
   private isDocumentType(mimeType: string): boolean {
     const documentTypes = [
@@ -522,29 +524,5 @@ export class GoogleDriveTransformService {
     ];
 
     return documentTypes.includes(mimeType);
-  }
-
-  /**
-   * The five Google-native editor formats, whose bytes live behind
-   * `/export?mimeType=`, not `/files/{id}?alt=media` — Drive answers
-   * `alt=media` on these with a 403 ("Only files with binary content can be
-   * downloaded"). Not implemented this pass; see CloudFileIngestService's
-   * docstring.
-   */
-  private isNativeGoogleType(mimeType: string): boolean {
-    const nativeTypes = [
-      'application/vnd.google-apps.document',
-      'application/vnd.google-apps.spreadsheet',
-      'application/vnd.google-apps.presentation',
-      'application/vnd.google-apps.form',
-      'application/vnd.google-apps.drawing',
-    ];
-
-    return nativeTypes.includes(mimeType);
-  }
-
-  /** isDocumentType(mimeType) minus the native Google types alt=media can't read. */
-  private isDownloadableDocumentType(mimeType: string): boolean {
-    return this.isDocumentType(mimeType) && !this.isNativeGoogleType(mimeType);
   }
 }

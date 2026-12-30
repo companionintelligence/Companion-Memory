@@ -185,6 +185,7 @@ module = [
     "ci.hbpe.pipeline.reserialize_queue",
     "ci.summary.ollama_native",
     "ci.summary.parser_worker",
+    "ci.summary.pptx_converter",
 ]
 ignore_errors = false
 

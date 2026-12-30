@@ -13,7 +13,7 @@ Conversion now happens in one long-lived child process:
   conversion keeps running);
 - the child is replaced after a timeout, a crash or a ``MemoryError``.
 
-ZIP-based uploads (DOCX, XLSX, or anything that sniffs as a ZIP) are measured
+ZIP-based uploads (DOCX, XLSX, PPTX, or anything that sniffs as a ZIP) are measured
 before they are converted, from the central directory: Python's ``zipfile``,
 which MarkItDown and its converters read with, never inflates a member past
 the size its header declares.
@@ -152,6 +152,8 @@ def _new_markitdown() -> Any:
         XlsxConverter,
     )
 
+    from .pptx_converter import PptxSlidesConverter
+
     markitdown = MarkItDown(enable_builtins=False)
     markitdown.register_converter(
         PlainTextConverter(), priority=PRIORITY_GENERIC_FILE_FORMAT
@@ -164,6 +166,7 @@ def _new_markitdown() -> Any:
         XlsConverter,
         PdfConverter,
         CsvConverter,
+        PptxSlidesConverter,
     )
 
     for converter in specific:
