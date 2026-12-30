@@ -1,5 +1,3 @@
-import { SYSTEM_USER } from '@ci/common/context';
-
 import { MessageSearchIndexListener } from '../MessageSearchIndexListener';
 
 // The handlers depend only on their injected services, so we instantiate the
@@ -13,7 +11,7 @@ import { MessageSearchIndexListener } from '../MessageSearchIndexListener';
 const logger = { setContext: () => undefined, log: () => undefined } as never;
 
 describe('MessageSearchIndexListener.removeMessage', () => {
-  it("reaps the fragment's 'message' embedding under the system user", async () => {
+  it("reaps the fragment's 'message' embedding as the fragment's owner", async () => {
     const embeddingService = {
       upsertDocument: jest.fn(
         async (_ctx: unknown, data: { text: string }, generate: (text: string) => Promise<number[]>) => {
@@ -32,7 +30,7 @@ describe('MessageSearchIndexListener.removeMessage', () => {
     // row, so only the embedding is removed (no vectorService is injected).
     expect(embeddingService.remove).toHaveBeenCalledTimes(1);
     expect(embeddingService.remove).toHaveBeenCalledWith(
-      { userId: SYSTEM_USER },
+      { userId: 'user-1' },
       { entityType: 'message', entityId: 'mem-1' },
     );
   });

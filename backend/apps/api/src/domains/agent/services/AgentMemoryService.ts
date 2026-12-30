@@ -549,7 +549,15 @@ export class AgentMemoryService {
     const conflictedIds = new Set<string>();
 
     if (explicitSupersedesId && explicitSupersedesId !== saved.id) {
-      supersededIds.add(explicitSupersedesId);
+      // The id comes from the caller, and every id collected here is sent a
+      // removal event, so keep it only when the memory is the writer's own.
+      const own = await this.repository.findOne({
+        where: { id: explicitSupersedesId, userId: context.userId },
+      });
+
+      if (own) {
+        supersededIds.add(own.id);
+      }
     }
 
     const candidates = await this.repository.find({
