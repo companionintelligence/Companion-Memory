@@ -161,6 +161,7 @@ export { PLANNING_PREFS_DEFAULTS };
 export { isValidTimezone, localDateInTZ, todayInTZ, zonedWallTimeToUTC } from '@ci/common/time/zoned';
 export { classifyTaskL0, type TaskL0Class } from './engine/taskL0Classifier';
 
+export { TASK_SOURCE_ASSISTANT, TASK_SOURCE_MANUAL } from './taskSource';
 export type { TaskStatus } from './taskStatus';
 export type { ReminderStatus, ReminderSource } from './reminderStatus';
 export type { CreateReminderDto } from './services/ReminderService';

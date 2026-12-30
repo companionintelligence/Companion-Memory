@@ -5008,7 +5008,7 @@ export type TaskType = Node & Taggable & {
   priority: Scalars['Int']['output'];
   /** User-local calendar date, `YYYY-MM-DD`. Not an instant. */
   scheduledFor?: Maybe<Scalars['String']['output']>;
-  /** Where the task came from: `manual`, or an ingest source. */
+  /** Where the task came from: `manual` (typed by the person), `assistant`, or an ingest source. */
   sourceKind: Scalars['String']['output'];
   status: TaskStatus;
   tags: Array<EntityTagType>;

@@ -3929,7 +3929,9 @@ type TaskType implements Node & Taggable {
   """User-local calendar date, `YYYY-MM-DD`. Not an instant."""
   scheduledFor: String
 
-  """Where the task came from: `manual`, or an ingest source."""
+  """
+  Where the task came from: `manual` (typed by the person), `assistant`, or an ingest source.
+  """
   sourceKind: String!
   status: TaskStatus!
   tags: [EntityTagType!]!

@@ -100,7 +100,10 @@ export class TaskType implements Node, Taggable {
   @Field(() => GraphQLISODateTime, { nullable: true })
   completedAt!: Date | null;
 
-  @Field(() => String, { description: 'Where the task came from: `manual`, or an ingest source.' })
+  @Field(() => String, {
+    description:
+      'Where the task came from: `manual` (typed by the person), `assistant`, or an ingest source.',
+  })
   sourceKind!: string;
 
   @Field(() => GraphQLISODateTime)
