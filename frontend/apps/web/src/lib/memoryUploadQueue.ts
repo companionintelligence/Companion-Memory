@@ -44,6 +44,9 @@ export class UploadWaitingError extends Error {
  */
 let tail: Promise<unknown> = Promise.resolve();
 let jobSequence = 0;
+// Tabs share IndexedDB, but their counters start at zero independently. Keep the
+// sortable time and sequence prefix and give each writer its own suffix.
+const writerId = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
 
 /**
  * Captures whose first upload has not ended yet: the resend leaves them alone. Another open tab
@@ -65,7 +68,7 @@ export function enqueueMemoryUpload(files: File[], options: MemoryUploadOptions 
 
   jobSequence += 1;
   // Sorts in the order the captures were made, which is the order they are sent in.
-  const id = `upload-${Date.now()}-${String(jobSequence).padStart(5, '0')}`;
+  const id = `upload-${Date.now()}-${String(jobSequence).padStart(5, '0')}-${writerId}`;
   const { authToken, ...keptOptions } = options;
   const owner = currentOwner(authToken);
 

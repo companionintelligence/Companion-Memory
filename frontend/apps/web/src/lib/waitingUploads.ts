@@ -112,10 +112,11 @@ function transact<T>(
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const opening = indexedDB.open(DATABASE, 1);
-    const timer = setTimeout(
-      () => reject(new Error('This device did not open its storage.')),
-      OPEN_TIMEOUT_MS,
-    );
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      reject(new Error('This device did not open its storage.'));
+    }, OPEN_TIMEOUT_MS);
 
     opening.onupgradeneeded = () => {
       opening.result.createObjectStore(STORE, { keyPath: 'id' });
@@ -129,6 +130,13 @@ function transact<T>(
     opening.onsuccess = () => {
       clearTimeout(timer);
       const database = opening.result;
+
+      // Rejecting the promise cannot cancel indexedDB.open(). A late write
+      // could otherwise restore a capture or clear a new account's queue.
+      if (timedOut) {
+        database.close();
+        return;
+      }
 
       try {
         const transaction = database.transaction(STORE, mode);

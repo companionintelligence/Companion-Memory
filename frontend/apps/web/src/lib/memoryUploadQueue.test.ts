@@ -106,6 +106,54 @@ describe('a capture that could not be uploaded', () => {
     await expect(enqueueMemoryUpload([photo('a.jpg')], { authToken: ME })).rejects.toBe(failure);
   });
 
+  it('keeps both captures when two tabs make their first save in the same millisecond', async () => {
+    vi.resetModules();
+    const firstTab = await import('./memoryUploadQueue');
+    vi.resetModules();
+    const secondTab = await import('./memoryUploadQueue');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    upload.mockRejectedValue(offline());
+
+    try {
+      await Promise.allSettled([
+        firstTab.enqueueMemoryUpload([photo('a.jpg')], { authToken: ME }),
+        secondTab.enqueueMemoryUpload([photo('b.jpg')], { authToken: ME }),
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+
+    const rows = await Promise.all((await waitingUploadIds()).map(getWaitingUpload));
+    expect(rows.map((row) => row?.files[0].name).sort()).toEqual(['a.jpg', 'b.jpg']);
+  });
+
+  it('never replays a write when device storage opens after the save already timed out', async () => {
+    vi.useFakeTimers();
+    let resume = () => {};
+    const open = device.factory.open.bind(device.factory);
+    const blocked = vi.spyOn(device.factory, 'open').mockImplementationOnce((name, version) => {
+      const request = open(name, version);
+      const delayed = { result: request.result } as IDBOpenDBRequest;
+      resume = () => delayed.onsuccess?.(new Event('success'));
+
+      return delayed;
+    });
+    const failure = offline();
+    upload.mockRejectedValueOnce(failure);
+
+    try {
+      const save = expect(enqueueMemoryUpload([photo('a.jpg')], { authToken: ME })).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await save;
+      resume();
+    } finally {
+      blocked.mockRestore();
+      vi.useRealTimers();
+    }
+
+    expect(await countWaitingUploads()).toBe(0);
+  });
+
   it('is not kept when nobody is signed in', async () => {
     await saveOffline('a.jpg', null);
 
