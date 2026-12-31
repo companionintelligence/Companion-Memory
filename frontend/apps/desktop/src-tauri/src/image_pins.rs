@@ -10,7 +10,7 @@
 //! first install, a start and an update all run the same images. A build that is no release has no
 //! manifest and keeps the plain tags (`updater::released_version`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -57,6 +57,22 @@ pub(crate) fn overlay(compose_config: &[u8], server: &ServerImages) -> Result<St
     }
 
     Ok(serde_json::json!({ "services": services }).to_string())
+}
+
+/// The images the pins file holds the stack to, each once. None in a build that is no release, which
+/// has no such file.
+pub(crate) fn images(compose_dir: &Path) -> Vec<String> {
+    let images: BTreeSet<String> = fs::read(compose_dir.join(PINS_FILE))
+        .ok()
+        .and_then(|pins| serde_json::from_slice::<ComposeConfig>(&pins).ok())
+        .map(|pins| {
+            pins.services
+                .into_values()
+                .filter_map(|service| service.image)
+                .collect()
+        })
+        .unwrap_or_default();
+    images.into_iter().collect()
 }
 
 /// Puts `overlay` in place of any earlier pins file, by a rename, so a compose run reading it at
@@ -160,6 +176,30 @@ mod tests {
         .is_err());
         assert!(overlay(br#"{"services":{}}"#, &server).is_err());
         assert!(overlay(b"not json", &server).is_err());
+    }
+
+    #[test]
+    fn the_pins_file_says_which_images_run() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(images(dir.path()).is_empty());
+
+        let config = serde_json::json!({
+            "services": { "api": { "image": API }, "worker": { "image": API }, "powersync": { "image": POWERSYNC } },
+        })
+        .to_string();
+        let server = signed(&[pinned(API, "a"), pinned(POWERSYNC, "c")]);
+        write(
+            dir.path(),
+            &overlay(config.as_bytes(), &server).expect("overlay"),
+        )
+        .expect("write");
+        assert_eq!(
+            images(dir.path()),
+            [pinned(API, "a"), pinned(POWERSYNC, "c")]
+        );
+
+        write(dir.path(), "not json").expect("write");
+        assert!(images(dir.path()).is_empty());
     }
 
     #[test]

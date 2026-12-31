@@ -11,7 +11,8 @@
 //! running.
 //!
 //! Each release's images take about 10 GB and carry its own tag, so the ones of earlier versions go
-//! again: [`remove_old_images`], once this version's server has stayed up.
+//! again: [`remove_old_images`], once this version's server has stayed up. A pull by digest leaves an
+//! image without a tag, which that could not find, so each gets its own back ([`tag_images`]).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -189,6 +190,8 @@ pub(crate) trait ImageEngine {
     fn has_image(&mut self, reference: &str) -> bool;
     /// Pulls `reference`, handing each line `docker pull` prints to `on_line`.
     fn pull(&mut self, reference: &str, on_line: &mut dyn FnMut(&str)) -> Result<(), String>;
+    /// Gives the image `reference` names by digest the name `tagged`, `repository:tag`.
+    fn tag(&mut self, reference: &str, tagged: &str) -> Result<(), String>;
     /// Every image here that has a tag, as `repository:tag`.
     fn tagged_images(&mut self) -> Vec<String>;
     /// Removes the tag, and the image with its last one. Docker refuses while a container uses it.
@@ -253,6 +256,9 @@ pub(crate) fn pull_images(
         engine
             .pull(&image.reference, &mut on_line)
             .map_err(|error| format!("Could not download {}: {error}", image.reference))?;
+        // Also when this update never gets installed: a later version still finds it to remove. A
+        // failure costs only that, and the version that runs the image tries again.
+        let _ = tag_image(&image.reference, engine);
         done = before + image_size;
         on_progress(report(done));
     }
@@ -279,6 +285,25 @@ fn is_release(tag: &str) -> bool {
         && parts
             .iter()
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Gives a server image its tag back. Docker keeps none for an image it pulled by digest, which is
+/// how the updater and the pins file (image_pins.rs) name every one, and lists it without its release.
+/// The tag is only for [`remove_old_images`]: the containers are still made from the digest.
+fn tag_image(reference: &str, engine: &mut dyn ImageEngine) -> Result<(), String> {
+    match reference.split_once('@') {
+        Some((tagged, _)) if release_of(tagged).is_some() => engine.tag(reference, tagged),
+        _ => Ok(()),
+    }
+}
+
+/// [`tag_image`] for each of `references`, what the running server was started from.
+fn tag_images(references: &[String], engine: &mut dyn ImageEngine, log: &dyn Fn(&str)) {
+    for reference in references {
+        if let Err(error) = tag_image(reference, engine) {
+            log(&format!("Could not tag {reference}: {error}"));
+        }
+    }
 }
 
 /// Removes the server images of releases older than `current`, except the newest of those when
@@ -315,11 +340,13 @@ pub(crate) fn remove_old_images(
 }
 
 /// [`remove_old_images`] once this version's server has been up twice in a row, `wait` apart. A
-/// version whose server doesn't stay up removes nothing.
+/// version whose server doesn't stay up removes nothing. `running` names the images it was started
+/// from, which get their tags first, for the version that removes them one day.
 pub(crate) fn remove_old_images_once_settled(
     current: &str,
     is_up: &mut dyn FnMut() -> bool,
     wait: &mut dyn FnMut(),
+    running: &dyn Fn() -> Vec<String>,
     engine: &mut dyn ImageEngine,
     log: &dyn Fn(&str),
 ) {
@@ -332,6 +359,7 @@ pub(crate) fn remove_old_images_once_settled(
         }
         was_up = up;
     }
+    tag_images(&running(), engine, log);
     remove_old_images(current, true, engine, log);
 }
 
@@ -531,6 +559,20 @@ impl ImageEngine for DockerCli {
         Err(why_it_failed(&errors, "docker pull"))
     }
 
+    fn tag(&mut self, reference: &str, tagged: &str) -> Result<(), String> {
+        let output = crate::stack_manager::docker_command()
+            .args(["image", "tag", reference, tagged])
+            .output()
+            .map_err(|e| format!("could not run docker image tag: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(why_it_failed(
+            &String::from_utf8_lossy(&output.stderr),
+            "docker image tag",
+        ))
+    }
+
     fn tagged_images(&mut self) -> Vec<String> {
         crate::stack_manager::docker_command()
             .args(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"])
@@ -658,6 +700,7 @@ mod tests {
         failing: Option<&'static str>,
         pulled: Vec<String>,
         tagged: Vec<String>,
+        tags_given: Vec<(String, String)>,
         /// The image a container uses.
         in_use: Option<&'static str>,
         removed: Vec<String>,
@@ -679,6 +722,16 @@ mod tests {
             if self.failing == Some(reference) {
                 return Err("manifest unknown".to_string());
             }
+            Ok(())
+        }
+
+        fn tag(&mut self, reference: &str, tagged: &str) -> Result<(), String> {
+            if self.failing == Some(reference) {
+                return Err("No such image".to_string());
+            }
+            self.tagged.push(tagged.to_string());
+            self.tags_given
+                .push((reference.to_string(), tagged.to_string()));
             Ok(())
         }
 
@@ -891,11 +944,85 @@ mod tests {
             "2026.12.29.1",
             &mut || up.next().expect("not asked again once settled"),
             &mut || waits += 1,
+            &Vec::new,
             &mut docker,
             &|_| {},
         );
         assert_eq!((up.next(), waits), (None, 5));
         assert_eq!(docker.removed.len(), 2);
+    }
+
+    /// The server images of one release as the updater and the pins file name them.
+    fn by_digest(release: &str) -> Vec<String> {
+        ["api", "database"]
+            .map(|name| {
+                format!(
+                    "{SERVER_REPOSITORIES}{name}:{release}@sha256:{}",
+                    "a".repeat(64)
+                )
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn images_pulled_by_digest_are_removed_two_versions_later() {
+        // Docker lists only what gets a tag, so without one nothing would ever be removed.
+        let mut docker = FakeDocker::default();
+        for release in ["2026.12.30", "2027.1.5", "2027.1.12"] {
+            remove_old_images_once_settled(
+                release,
+                &mut || true,
+                &mut || {},
+                &|| by_digest(release),
+                &mut docker,
+                &|_| {},
+            );
+        }
+        assert_eq!(
+            docker.removed,
+            [
+                "ghcr.io/companionintelligence/companion/api:2026.12.30",
+                "ghcr.io/companionintelligence/companion/database:2026.12.30"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pulled_server_image_gets_its_own_tag() {
+        let mut docker = FakeDocker::default();
+        pull_images(&release(), "linux/amd64", &mut docker, &mut |_| {}).expect("pulls");
+        // PowerSync's image is not Memory's to remove, so it gets none.
+        assert_eq!(
+            docker.tags_given,
+            [API, GATEWAY].map(|reference| {
+                let (tagged, _) = reference.split_once('@').expect("a digest");
+                (reference.to_string(), tagged.to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_tagged_stops_nothing() {
+        let mut docker = FakeDocker {
+            tagged: three_versions(),
+            failing: Some(API),
+            ..FakeDocker::default()
+        };
+        let logged = std::cell::RefCell::new(Vec::new());
+        remove_old_images_once_settled(
+            "2026.12.29.1",
+            &mut || true,
+            &mut || {},
+            &|| vec![API.to_string(), POWERSYNC.to_string()],
+            &mut docker,
+            &|line| logged.borrow_mut().push(line.to_string()),
+        );
+        assert!(docker.tags_given.is_empty());
+        assert_eq!(docker.removed.len(), 2);
+        assert!(
+            logged.into_inner()[0].contains("No such image"),
+            "the failure is logged"
+        );
     }
 
     /// An update that downloads 3 GB.

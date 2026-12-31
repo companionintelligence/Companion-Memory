@@ -17,7 +17,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::updater::{self, images, UpdateCheck, UpdatePhase};
-use crate::{stack_manager, tray, BundledImageTag, StackPathsState};
+use crate::{image_pins, stack_manager, tray, BundledImageTag, StackPathsState};
 
 /// How often the app asks the feed while it runs.
 pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
@@ -360,6 +360,11 @@ pub(crate) fn spawn_old_image_removal(app: AppHandle) {
                     && stack_manager::gateway_runs_image_tag(&image_tag)
             },
             &mut || std::thread::sleep(SETTLED_AFTER),
+            &|| {
+                app.try_state::<StackPathsState>()
+                    .map(|paths| image_pins::images(&paths.0.compose_dir))
+                    .unwrap_or_default()
+            },
             &mut images::DockerCli,
             &|message| log(&app, message),
         );

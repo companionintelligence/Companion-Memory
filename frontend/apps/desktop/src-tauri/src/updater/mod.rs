@@ -1751,7 +1751,7 @@ mod tests {
         let github = UpdateSource::github_releases().expect("source");
         assert_eq!(
             github.manifest_url("2026.11.26.1").as_deref(),
-            Some("https://github.com/companionintelligence/CI-Server/releases/download/desktop-v2026.11.26.1/manifest.json")
+            Some("https://github.com/companionintelligence/Companion-Memory/releases/download/desktop-v2026.11.26.1/manifest.json")
         );
         assert_eq!(github.manifest_url("../2026.11.26"), None);
     }
