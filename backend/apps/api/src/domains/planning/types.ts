@@ -38,6 +38,8 @@ export interface UpdateTaskDto {
   actualMinutes?: number;
   l0Class?: string | null;
   metadata?: Record<string, unknown>;
+  /** See `taskSource.ts`: set when a write changes who the task's words come from. */
+  sourceKind?: string;
 }
 
 export interface FindTasksOptions {

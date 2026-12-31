@@ -106,6 +106,7 @@ export { TIME_FORMATS } from './entities/UserEntity';
 export type { CreateUserDto, UpdateUserDto } from './types';
 export { normalizeEmail } from './email';
 export {
+  HubOwnerFirst,
   LastAdminDeletionRefused,
   SUCCESSOR_NOT_FOUND,
   SUCCESSOR_REQUIRED,

@@ -78,7 +78,11 @@ function makeController() {
     listForUser: jest.fn().mockResolvedValue([]),
     bind: jest.fn().mockResolvedValue(undefined),
   };
-  const hubBridge = { verifyUsername: jest.fn().mockReturnValue(null) };
+  const hubBridge = {
+    verifyUsername: jest.fn().mockReturnValue(null),
+    firstAccountRefusal: jest.fn().mockResolvedValue(null),
+    isHubAdmin: jest.fn().mockReturnValue(false),
+  };
   const logger = { setContext: jest.fn(), warn: jest.fn(), error: jest.fn(), log: jest.fn() };
 
   const controller = new OidcController(

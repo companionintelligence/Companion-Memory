@@ -431,7 +431,8 @@
     "apiKey": "HUB_API_KEY"
   },
   "desktopApp": {
-    "presenceFile": "DESKTOP_APP_PRESENCE_FILE"
+    "presenceFile": "DESKTOP_APP_PRESENCE_FILE",
+    "proofKey": "DESKTOP_APP_PROOF_KEY"
   },
   "unfurl": {
     "enabled": {

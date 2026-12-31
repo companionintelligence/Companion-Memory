@@ -248,7 +248,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     out
 }
 
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }

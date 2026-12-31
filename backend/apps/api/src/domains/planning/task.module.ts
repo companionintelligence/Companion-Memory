@@ -83,5 +83,6 @@ export { PlannedBlockService } from './services/PlannedBlockService';
 export { PlanningTimeService } from './services/PlanningTimeService';
 export type { PlaceOutcome } from './services/PlannedBlockService';
 export type { Task, TaskStatus } from './entities/TaskEntity';
+export { TASK_SOURCE_ASSISTANT, TASK_SOURCE_MANUAL } from './taskSource';
 export { ACTIVE_TASK_STATUSES, TASK_STATUSES } from './taskStatus';
 export type { CreateTaskDto, UpdateTaskDto, FindTasksOptions } from './types';

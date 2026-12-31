@@ -14,7 +14,8 @@ for them to become healthy, then shows the real web UI.
 1. On launch, the app copies its bundled compose files
    (`docker-compose.yml`, `docker-compose.production.yml`, and a desktop-only
    overlay, `docker-compose.desktop.yml`) into an OS-appropriate app-data
-   directory, and writes a `.env` alongside them (no secrets — see below).
+   directory, and writes a `.env` alongside them (none of Memory's own
+   secrets — see below).
 2. It runs `docker compose --profile production up -d` against those files.
 3. A splash page (`bootstrap/`) polls a Rust-backed health check
    (`gateway`'s `/api/health`, which proxies to `api`'s own health endpoint)
@@ -40,11 +41,19 @@ Images are pulled from `ghcr.io/companionintelligence/companion/*` (see
 `../../../scripts/publish/images.sh`) at a version tag resolved at build time
 by `scripts/sync-compose-resources.cjs` — **never `:latest`** (a stale
 `companion/*:latest` tag orphaned once before; see that script's comments).
+A released app adds the digest its release signed to each of them, so a tag
+that is moved later changes nothing ([SELF-UPDATE.md](SELF-UPDATE.md), "The
+server images"). A local build runs the tag as it is.
 
-**No secrets are generated or touched by this app.** `generate-secrets`
+**None of Memory's own secrets is generated or touched by this app.** `generate-secrets`
 (`ci/setup-secrets` → `companion/setup-secrets`) creates every auth/DB secret
 into a Docker-managed volume on first boot, exactly as it does for
 `make production` — see `../../../infrastructure/setup-secrets/entrypoint.sh`.
+The app makes one key of its own (`gateway-proof-key` in its data folder) and
+gives it to the `api` container alone. Before it sends the signed-in device's
+key to `127.0.0.1:8642`, whatever answers there must prove it has that key, and
+the app's own gateway container must be holding the port (`src-tauri/src/device_key.rs`,
+test `device_key::tests::sends_nothing_to_a_program_that_cannot_prove_it_is_this_apps_memory`).
 
 ## Setup
 
@@ -369,10 +378,11 @@ Not silently missing — just out of scope for this first pass:
   release; a partial configuration fails a run that signs. The workflow's
   header comment names the secrets. The Linux packages are always unsigned (no
   signing convention exists for `.deb`/`.rpm` in this repo).
-  A release needs a green `desktop-build.yml` run for the same commit. After
-  the GitHub Release it puts the release on the update feed
-  (`update-manifest` and `update-feed`, see [SELF-UPDATE.md](SELF-UPDATE.md)).
-  Those two jobs skip with a warning when their secrets
-  (`MEMORY_DESKTOP_UPDATE_SIGNING_KEY`, `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA`,
-  `CF_R2_DL_API_TOKEN`, `CF_ACCOUNT_ID`)
-  are missing.
+  A release needs a green `desktop-build.yml` run for the same commit.
+  `update-manifest` signs the list of installers and server images before the
+  GitHub Release, and `update-feed` puts the release on the update feed after it
+  (see [SELF-UPDATE.md](SELF-UPDATE.md)). Without
+  `MEMORY_DESKTOP_UPDATE_SIGNING_KEY` and `MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA`
+  nothing is released, because the app starts only the images on a signed list.
+  Without `CF_R2_DL_API_TOKEN` and `CF_ACCOUNT_ID`, `update-feed` skips with a
+  warning.

@@ -3,7 +3,13 @@ import { z } from 'zod/v3';
 
 import { type RequestContext, toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { PlanningTimeService, TaskService, type Task } from '@ci/domains/planning/task.module';
+import {
+  PlanningTimeService,
+  TASK_SOURCE_ASSISTANT,
+  TASK_SOURCE_MANUAL,
+  TaskService,
+  type Task,
+} from '@ci/domains/planning/task.module';
 
 import { BaseTool } from '../core/BaseTool';
 import type { IntentDefinition, IntentPrivacy, ToolExecutionContext } from '../core/types';
@@ -206,8 +212,14 @@ export class PlanningUpdateTaskTool extends BaseTool<PlanningUpdateTaskInput, Ta
     const serviceContext = toServiceContext(context);
     const { taskId, dueAt, timeZone, ...rest } = input;
 
+    // A task the person typed stops being their own words once an assistant rewrites it.
+    const rewords = rest.title !== undefined || rest.description !== undefined;
+    const typedByPerson =
+      rewords && (await this.taskService.findById(serviceContext, taskId))?.sourceKind === TASK_SOURCE_MANUAL;
+
     const task = await this.taskService.update(serviceContext, taskId, {
       ...rest,
+      ...(typedByPerson ? { sourceKind: TASK_SOURCE_ASSISTANT } : {}),
       ...(dueAt !== undefined
         ? { dueAt: await resolveLocalTime(this.planningTime, serviceContext, dueAt, timeZone) }
         : {}),

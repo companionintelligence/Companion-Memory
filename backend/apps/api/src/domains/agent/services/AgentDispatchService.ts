@@ -13,7 +13,7 @@ import { type UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
 import { MessageService, ThreadService } from '@ci/domains/conversations';
 import { EventService, INTERACTIVE_JOB_PRIORITY } from '@ci/domains/events';
-import { TaskService, isActiveTaskStatus } from '@ci/domains/planning';
+import { TASK_SOURCE_MANUAL, TaskService, isActiveTaskStatus } from '@ci/domains/planning';
 
 import {
   AGENT_DISPATCH_QUEUE,
@@ -22,7 +22,7 @@ import {
   HARNESS_CONNECT_APP,
   STALE_SWEEP_BATCH,
 } from '../constants';
-import { buildDispatchPacket } from '../dispatchPacket';
+import { buildDispatchPacket, dispatchAsk, type TypedTask } from '../dispatchPacket';
 import {
   AgentJobEntity,
   type AgentJob,
@@ -98,12 +98,19 @@ export class AgentDispatchService {
     }
 
     const taskId = input.taskId ?? null;
+    let typedTask: TypedTask | null = null;
 
     if (taskId) {
       const task = await this.taskService.findById(context, taskId);
 
       if (!task) {
         throw new NotFoundException(`Task ${taskId} not found`);
+      }
+
+      // The stored row decides whose words these are, never the request. `notes` stays out: the scans
+      // append to it, also on a task the person typed.
+      if (task.sourceKind === TASK_SOURCE_MANUAL) {
+        typedTask = { title: task.title, description: task.description };
       }
 
       await this.taskService.update(context, taskId, { status: 'delegated' });
@@ -123,10 +130,12 @@ export class AgentDispatchService {
       taskId,
       mode: input.packetMode,
       title,
-      body: input.body,
+      // The web sends a task's description as the body. One the person typed is already in their request.
+      body: typedTask?.description?.trim() === input.body?.trim() ? null : input.body,
       sourceKind: input.sourceKind,
       sourceId: input.sourceId,
       ask: input.ask,
+      typedTask,
     });
 
     const entity = await this.jobRepository.save(
@@ -149,7 +158,7 @@ export class AgentDispatchService {
       role: 'user',
       model: 'memory',
       source: 'memory',
-      content: packet.turns[3]?.content ?? title,
+      content: dispatchAsk({ ask: input.ask, typedTask }).message,
     });
 
     const [eventJobId] = await this.eventService.send(

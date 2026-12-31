@@ -17,6 +17,9 @@
 //! An update never starts without a click. Once it does: pull the new version's server images
 //! (`images`), download the installer and check it, install it, start the new version (`install`).
 //! Any failure before the install leaves the old version running as it was.
+//!
+//! Every start of a released build reads its own version's manifest too ([`server_images_of`]), for
+//! the exact server images to run (`image_pins.rs`).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -92,6 +95,11 @@ pub(crate) struct UpdateSource {
     authority: String,
     /// Every trusted URL's path starts with this: `/memory/`.
     path_prefix: String,
+    /// What comes before the version in the folder a manifest is in.
+    manifest_folder: &'static str,
+    /// GitHub hands a release file over from another host. That is safe for a manifest, whose
+    /// signatures are checked wherever it came from.
+    redirects_anywhere: bool,
 }
 
 impl UpdateSource {
@@ -132,7 +140,18 @@ impl UpdateSource {
             scheme: url.scheme().to_string(),
             authority: authority_of(&url)?,
             path_prefix: format!("{}/", url.path().trim_end_matches('/')),
+            manifest_folder: "v",
+            redirects_anywhere: false,
         })
+    }
+
+    /// The GitHub Releases, which hold each production release's signed manifest beside its
+    /// installers. Only [`server_images_of`] reads it: updates come from the feed.
+    fn github_releases() -> Option<Self> {
+        let mut source = Self::from_base(&format!("{RELEASES_PAGE}/download"))?;
+        source.manifest_folder = "desktop-v";
+        source.redirects_anywhere = true;
+        Some(source)
     }
 
     fn latest_url(&self) -> String {
@@ -141,8 +160,12 @@ impl UpdateSource {
 
     fn manifest_url(&self, version: &str) -> Option<String> {
         let version = version.trim_start_matches('v');
-        version::is_plain_version(version)
-            .then(|| format!("{}/v{version}/manifest.json", self.base))
+        version::is_plain_version(version).then(|| {
+            format!(
+                "{}/{}{version}/manifest.json",
+                self.base, self.manifest_folder
+            )
+        })
     }
 
     /// Whether `url` is on this feed's host, under its folder, over its scheme. Checked on the URL
@@ -161,6 +184,18 @@ impl UpdateSource {
             && parsed.password().is_none()
             && authority_of(&parsed).as_deref() == Some(self.authority.as_str())
             && parsed.path().starts_with(&self.path_prefix)
+    }
+
+    /// An HTTP client for this place's manifests.
+    fn manifest_client(&self, timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+        if !self.redirects_anywhere {
+            return self.http_client(timeout);
+        }
+        reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .https_only(true)
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))
     }
 
     /// An HTTP client that follows a redirect only to a URL this feed trusts.
@@ -572,34 +607,160 @@ fn fetch_manifest(
         .manifest_url(version)
         .filter(|url| source.is_trusted(url))
         .ok_or_else(|| "Untrusted manifest URL".to_string())?;
-    let manifest = fetch_bytes(client, &url, "release manifest")?;
-    // Checked before anything in it is read: the hashes and images it gives come from the same
-    // server as the installers (see update_signature).
-    let ed25519 = fetch_bytes(client, &format!("{url}.sig"), "release manifest signature")?;
-    let slh_dsa = fetch_bytes(
-        client,
-        &format!("{url}.slh-dsa.sig"),
-        "release manifest post-quantum signature",
-    )?;
-    crate::update_signature::verify_manifest_signatures(
-        &manifest,
-        &String::from_utf8_lossy(&ed25519),
-        &String::from_utf8_lossy(&slh_dsa),
-        &crate::update_signature::trusted_update_keys(),
-    )?;
-    let manifest: ManifestJson = serde_json::from_slice(&manifest)
-        .map_err(|e| format!("Could not read the release manifest: {e}"))?;
-    let actual = manifest.version.trim_start_matches('v');
-    if actual != version {
-        return Err(format!(
-            "The release manifest is for {actual}, not {version}, so the update was refused"
-        ));
+    SignedManifest::fetch(client, &url)?.open(version)
+}
+
+/// A release manifest and its two signatures, as they came. Nothing in it counts until [`open`]
+/// has checked it.
+///
+/// [`open`]: SignedManifest::open
+struct SignedManifest {
+    manifest: Vec<u8>,
+    ed25519: Vec<u8>,
+    slh_dsa: Vec<u8>,
+}
+
+/// The names of a release manifest and its signatures, on the feed, on the GitHub Release and in
+/// [`server_images_of`]'s copy.
+const MANIFEST_FILES: [&str; 3] = [
+    "manifest.json",
+    "manifest.json.sig",
+    "manifest.json.slh-dsa.sig",
+];
+
+impl SignedManifest {
+    fn fetch(client: &reqwest::blocking::Client, url: &str) -> Result<Self, String> {
+        Ok(Self {
+            manifest: fetch_bytes(client, url, "release manifest")?,
+            ed25519: fetch_bytes(client, &format!("{url}.sig"), "release manifest signature")?,
+            slh_dsa: fetch_bytes(
+                client,
+                &format!("{url}.slh-dsa.sig"),
+                "release manifest post-quantum signature",
+            )?,
+        })
     }
-    check_manifest_date(
-        manifest.date.as_deref(),
-        option_env!("CI_MEMORY_BUILD_DATE"),
-    )?;
-    Ok(manifest)
+
+    fn read(dir: &Path) -> Option<Self> {
+        let [manifest, ed25519, slh_dsa] = MANIFEST_FILES.map(|name| dir.join(name));
+        Some(Self {
+            manifest: std::fs::read(manifest).ok()?,
+            ed25519: std::fs::read(ed25519).ok()?,
+            slh_dsa: std::fs::read(slh_dsa).ok()?,
+        })
+    }
+
+    fn write(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let contents = [&self.manifest, &self.ed25519, &self.slh_dsa];
+        for (name, contents) in MANIFEST_FILES.iter().zip(contents) {
+            std::fs::write(dir.join(name), contents)?;
+        }
+        Ok(())
+    }
+
+    /// The manifest of `version`, once its signatures, version and date check out.
+    fn open(&self, version: &str) -> Result<ManifestJson, String> {
+        // Checked before anything in it is read: the hashes and images it gives come from the same
+        // server as the installers (see update_signature).
+        crate::update_signature::verify_manifest_signatures(
+            &self.manifest,
+            &String::from_utf8_lossy(&self.ed25519),
+            &String::from_utf8_lossy(&self.slh_dsa),
+            &crate::update_signature::trusted_update_keys(),
+        )?;
+        let manifest: ManifestJson = serde_json::from_slice(&self.manifest)
+            .map_err(|e| format!("Could not read the release manifest: {e}"))?;
+        let actual = manifest.version.trim_start_matches('v');
+        if actual != version {
+            return Err(format!(
+                "The release manifest is for {actual}, not {version}, so it was refused"
+            ));
+        }
+        check_manifest_date(
+            manifest.date.as_deref(),
+            option_env!("CI_MEMORY_BUILD_DATE"),
+        )?;
+        Ok(manifest)
+    }
+}
+
+/// The version whose server images this build must run exactly as its release signed them, or None
+/// for a build that is no release: a local one, which has no stamped version, or a dry run of
+/// desktop-release.yml, which stamps `CI_MEMORY_UNRELEASED_BUILD`. Neither has a signed manifest.
+pub(crate) fn released_version() -> Option<String> {
+    is_release(
+        option_env!("CI_MEMORY_BUILD_VERSION"),
+        option_env!("CI_MEMORY_UNRELEASED_BUILD"),
+    )
+    .then(running_version)
+}
+
+fn is_release(version_stamp: Option<&str>, unreleased_stamp: Option<&str>) -> bool {
+    version_stamp.is_some_and(|version| !version.trim().is_empty())
+        && unreleased_stamp.map(str::trim) != Some("true")
+}
+
+/// How long one try to get this version's manifest may take. The splash waits for it.
+const OWN_MANIFEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The server images `version` runs, each with the digest its release signed.
+///
+/// The build can't carry them: the images are still building when the apps are built
+/// (desktop-release.yml), so they come from the version's signed manifest. `dir` keeps a copy, so a
+/// version asks once and later starts need no network. The copy is checked like a download.
+pub(crate) fn server_images_of(version: &str, dir: &Path) -> Result<images::ServerImages, String> {
+    let mut places = vec![UpdateSource::resolve()];
+    // The production release has the same three files on GitHub, for when the feed doesn't answer.
+    if is_production_build() {
+        places.extend(UpdateSource::github_releases());
+    }
+    server_images_from(version, dir, &places)
+}
+
+fn server_images_from(
+    version: &str,
+    dir: &Path,
+    places: &[UpdateSource],
+) -> Result<images::ServerImages, String> {
+    let images = |signed: &SignedManifest| {
+        let server = signed
+            .open(version)?
+            .server
+            .ok_or_else(|| "The release manifest lists no Memory server images.".to_string())?;
+        server.validate()?;
+        Ok::<_, String>(server)
+    };
+    if let Some(server) = SignedManifest::read(dir).and_then(|kept| images(&kept).ok()) {
+        return Ok(server);
+    }
+
+    let mut failure = "There is nowhere to get the release manifest from".to_string();
+    for place in places {
+        let fetched = place
+            .manifest_url(version)
+            .ok_or_else(|| format!("{version:?} is not a release version"))
+            .and_then(|url| {
+                SignedManifest::fetch(&place.manifest_client(OWN_MANIFEST_TIMEOUT)?, &url)
+            })
+            .and_then(|signed| images(&signed).map(|server| (signed, server)));
+        match fetched {
+            Ok((signed, server)) => {
+                if let Err(e) = signed.write(dir) {
+                    log::warn!(
+                        "Could not keep the release manifest in {}: {e}",
+                        dir.display()
+                    );
+                }
+                return Ok(server);
+            }
+            Err(e) => {
+                log::warn!("No usable release manifest at {}: {e}", place.base);
+                failure = e;
+            }
+        }
+    }
+    Err(failure)
 }
 
 /// Refuses a signed manifest dated before this build was made. desktop-release.yml stamps
@@ -1246,7 +1407,7 @@ mod tests {
     "imageTag": "2026.11.26",
     "images": [
       {
-        "ref": "ghcr.io/companionintelligence/companion/database:2026.11.26",
+        "ref": "ghcr.io/companionintelligence/companion/database:2026.11.26@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
         "platforms": {
           "linux/amd64": {
             "size": 28249148,
@@ -1354,6 +1515,14 @@ mod tests {
             }
         }
 
+        fn image_ref(&self) -> String {
+            format!(
+                "ghcr.io/companionintelligence/companion/api:{}@sha256:{}",
+                self.version,
+                "a".repeat(64)
+            )
+        }
+
         /// Serves the release with every installer format pointing at the same bytes.
         fn serve(&self) -> String {
             serve(|base| {
@@ -1379,7 +1548,7 @@ mod tests {
                     manifest["server"] = serde_json::json!({
                         "imageTag": self.version,
                         "images": [{
-                            "ref": format!("ghcr.io/companionintelligence/companion/api:{}", self.version),
+                            "ref": self.image_ref(),
                             "platforms": { "linux/amd64": { "size": 100 } },
                         }],
                     });
@@ -1537,6 +1706,65 @@ mod tests {
         let source = UpdateSource::from_base(&release.serve()).expect("source");
         let error = check_for_update_with("2026.11.26", &source, linux_deb()).unwrap_err();
         assert!(error.contains("no Memory server images"), "{error}");
+    }
+
+    /// A start of an installed version: the images it runs come from its own signed manifest, once.
+    #[test]
+    fn a_versions_server_images_come_from_its_signed_manifest_and_are_kept() {
+        let release = Release::new("2026.11.26.1");
+        let feed = UpdateSource::from_base(&release.serve()).expect("source");
+        let nowhere = UpdateSource::from_base("http://127.0.0.1:9/memory").expect("source");
+        let home = tempfile::tempdir().expect("dir");
+        let dir = home.path().join("release-manifest");
+
+        let error =
+            server_images_from("2026.11.26.1", &dir, std::slice::from_ref(&nowhere)).unwrap_err();
+        assert!(error.contains("Could not fetch"), "{error}");
+        assert!(!dir.exists());
+
+        // The first place doesn't answer, the second does.
+        let server = server_images_from("2026.11.26.1", &dir, &[nowhere.clone(), feed.clone()])
+            .expect("images");
+        assert_eq!(server.images[0].reference, release.image_ref());
+
+        // From the copy, with nothing to ask.
+        let kept = server_images_from("2026.11.26.1", &dir, std::slice::from_ref(&nowhere))
+            .expect("kept images");
+        assert_eq!(kept, server);
+
+        // A copy for another version is no use to this one, and neither is another version's feed.
+        assert!(server_images_from("2026.11.27", &dir, &[nowhere.clone(), feed.clone()]).is_err());
+
+        // A changed copy no longer matches its signatures, so it is fetched again.
+        let manifest = dir.join("manifest.json");
+        let changed = std::fs::read_to_string(&manifest)
+            .expect("read")
+            .replace(&"a".repeat(64), &"b".repeat(64));
+        std::fs::write(&manifest, changed).expect("write");
+        assert!(server_images_from("2026.11.26.1", &dir, std::slice::from_ref(&nowhere)).is_err());
+        let again = server_images_from("2026.11.26.1", &dir, &[feed]).expect("fetched again");
+        assert_eq!(again, server);
+    }
+
+    #[test]
+    fn a_production_manifest_is_on_the_github_release_too() {
+        let github = UpdateSource::github_releases().expect("source");
+        assert_eq!(
+            github.manifest_url("2026.11.26.1").as_deref(),
+            Some("https://github.com/companionintelligence/Companion-Memory/releases/download/desktop-v2026.11.26.1/manifest.json")
+        );
+        assert_eq!(github.manifest_url("../2026.11.26"), None);
+    }
+
+    #[test]
+    fn only_a_stamped_build_that_was_no_dry_run_is_a_release() {
+        assert!(is_release(Some("2026.11.26.1"), None));
+        // What desktop-release.yml stamps into a release and into a dry run.
+        assert!(is_release(Some("2026.11.26.1"), Some("")));
+        assert!(!is_release(Some("2026.11.26.1"), Some("true")));
+        // A local build.
+        assert!(!is_release(None, None));
+        assert!(!is_release(Some(""), None));
     }
 
     /// Serves `/memory/v1/inside.bin` as a redirect within the Memory folder, `/memory/v1/outside.bin`

@@ -20,8 +20,14 @@ function logger(): LoggerService {
   } as unknown as LoggerService;
 }
 
-function makeTool(update: jest.Mock) {
-  return new PlanningUpdateTaskTool({ update } as unknown as TaskService, losAngelesPlanningTime(), logger());
+function makeTool(update: jest.Mock, stored: Partial<Task> | null = null) {
+  const findById = jest.fn().mockResolvedValue(stored);
+
+  return new PlanningUpdateTaskTool(
+    { update, findById } as unknown as TaskService,
+    losAngelesPlanningTime(),
+    logger(),
+  );
 }
 
 describe('PlanningUpdateTaskTool', () => {
@@ -85,6 +91,19 @@ describe('PlanningUpdateTaskTool', () => {
 
     const [, , patch] = update.mock.calls[0];
     expect(patch).not.toHaveProperty('dueAt');
+  });
+
+  it.each([
+    ['rewording a task the person typed', { title: 'y' }, 'manual', 'assistant'],
+    ['describing a task the person typed', { description: 'y' }, 'manual', 'assistant'],
+    ['rescheduling a task the person typed', { scheduledFor: '2026-09-18' }, 'manual', undefined],
+    ['rewording a task a scan found', { title: 'y' }, 'inbox', undefined],
+  ])('%s records whose words it holds now', async (_label, change, sourceKind, expected) => {
+    const update = jest.fn().mockResolvedValue({ id: TASK_ID } as Task);
+
+    await makeTool(update, { sourceKind }).execute(CONTEXT, { taskId: TASK_ID, ...change });
+
+    expect(update.mock.calls[0][2].sourceKind).toBe(expected);
   });
 
   it('never sends a status field — status changes are excluded from this tool', async () => {

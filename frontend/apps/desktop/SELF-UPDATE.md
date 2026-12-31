@@ -175,8 +175,41 @@ Desktop from outside its window.
   `installer_signature::tests::refuses_a_valid_signature_by_anyone_else`).
 - The date. Each build carries `CI_MEMORY_BUILD_DATE`. A manifest dated earlier is a replayed
   older release and is refused (test: `updater::tests::a_manifest_dated_before_this_build_is_refused`).
-- The images: each must be a plain reference with a tag or digest (test:
-  `updater::images::tests::only_plain_tagged_references_are_pulled`).
+- The images: each must be a plain reference with its digest. See "The server images" below.
+
+## The server images
+
+The compose files name each server image by tag, and a tag can be pointed at another image after the
+release. So the manifest lists every image as `<name>:<tag>@sha256:<digest>`
+(`desktop-update-manifest.test.ts`, "lists each image by the digest its tag names, and reads its
+sizes from that digest"). The digest is the multi-platform index's, the same on every computer. The
+app refuses a manifest with a bare tag in it (test:
+`updater::images::tests::a_reference_without_its_whole_digest_is_refused`).
+
+An update pulls those exact images (step 2 above). The app also starts them, on a first install and
+every time after (`src-tauri/src/image_pins.rs`):
+
+1. Before `compose up` it takes its own version's signed manifest: the copy in its data folder
+   (`release-manifest/`), else the feed's, else, in a production build, the one on the version's
+   GitHub Release. Both signatures and the version are checked each time, the kept copy's too
+   (test: `updater::tests::a_versions_server_images_come_from_its_signed_manifest_and_are_kept`).
+2. It writes `docker-compose.image-pins.json`, which gives every service its image with the digest,
+   and passes it after the other compose files (tests:
+   `image_pins::tests::every_service_gets_the_digest_its_release_signed`,
+   `stack_manager::tests::the_compose_invocation_and_up_args_are_pinned`). Docker then runs that
+   image or none.
+
+A service whose image the manifest doesn't list stops the start (test:
+`image_pins::tests::a_service_whose_image_the_release_did_not_sign_stops_the_start`), and so does
+having no manifest. The first start of a version therefore needs the internet, which it needs for the
+images anyway unless an update pulled them. Later starts don't.
+
+The digests can't be in the build itself: the apps are built while the server images still are.
+
+A build that is no release has no signed manifest and runs its image tag as it is. That is a local
+build, which has no stamped version, and a dry run of `desktop-release.yml`, which stamps
+`CI_MEMORY_UNRELEASED_BUILD` (`scripts/desktop-gates.test.ts`, "only a dry run's builds are marked
+as no release").
 
 ## Versions
 
@@ -199,11 +232,15 @@ its Cargo version, `0.1.0`, so every release counts as newer (test:
 With `dry_run=false`:
 
 - On the production feed (`update_feed=production`, what `release.yml` runs) the `release` job
-  publishes the GitHub Release `desktop-v<version>` and the feed jobs below run after it.
+  publishes the GitHub Release `desktop-v<version>`, with the signed manifest beside the installers.
+  `update-manifest` below runs before it and `update-feed` after it.
 - On the dev feed (`update_feed=dev`) there is no GitHub Release. Dev installers follow dl-dev and
   trust only the dev key, so they must never land on `desktop-v<version>`, where they could replace
   the production installers. Testers download them from
   `https://dl-dev.ci.computer/memory/v<version>/`. The feed jobs run once the builds pass.
+
+`release` needs `update-manifest` to have succeeded, because the installed app starts nothing without
+the manifest (`scripts/desktop-gates.test.ts`, "nothing is released without its signed manifest").
 
 The two feed jobs:
 
@@ -211,8 +248,8 @@ The two feed jobs:
   (`scripts/release/desktop-server-images.mjs`), writes `manifest.json` (`build-desktop-manifest.mjs`)
   and signs it twice (`sign-desktop-manifest.mjs`, on Node 26: older Node cannot make SLH-DSA
   signatures). A release whose images aren't all in their registry
-  stops here (`desktop-update-manifest.test.ts`, "fails when an image isn't in its registry, so the
-  release stays off the feed"). The signer refuses a key `update_signature.rs` doesn't list for that
+  stops here (`desktop-update-manifest.test.ts`, "fails when an image isn't in its registry or has no digest, so the
+  release does not go out"). The signer refuses a key `update_signature.rs` doesn't list for that
   feed, so a release can't ship a manifest its own app would refuse ("refuses a key the environment's
   list lacks, for either signature, and writes neither file").
 - `update-feed` uploads it all with `upload-desktop-r2.sh`. It writes under `memory/` only and
@@ -250,8 +287,9 @@ its own feed's key and bucket:
 | `dev` | `CF_R2_DL_API_TOKEN` | the same on `dl-dev` only |
 | `production` and `dev` | `CF_ACCOUNT_ID` | the Cloudflare account that owns the buckets |
 
-Without them the two feed jobs skip with a warning on the run page and a production run's GitHub
-Release goes out as before. The lists in `update_signature.rs` are different: a build with an empty
+Without the signing keys `update-manifest` fails and nothing is released. Without the `CF_*` two,
+`update-feed` skips with a warning on the run page and the GitHub Release stands: new installs read
+the manifest from it, and installed apps aren't offered the version. The lists in `update_signature.rs` are different: a build with an empty
 list for its feed could never update, so the `version` job fails the whole run before any build
 when either list is empty.
 

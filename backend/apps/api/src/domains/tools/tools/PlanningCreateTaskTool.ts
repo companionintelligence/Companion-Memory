@@ -3,7 +3,12 @@ import { z } from 'zod/v3';
 
 import { toServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { PlanningTimeService, TaskService, type Task } from '@ci/domains/planning/task.module';
+import {
+  PlanningTimeService,
+  TASK_SOURCE_ASSISTANT,
+  TaskService,
+  type Task,
+} from '@ci/domains/planning/task.module';
 
 import { BaseTool } from '../core/BaseTool';
 import type { IntentDefinition, ToolExecutionContext } from '../core/types';
@@ -147,6 +152,7 @@ export class PlanningCreateTaskTool extends BaseTool<PlanningCreateTaskInput, Ta
       scheduledFor: input.scheduledFor,
       taskTime: input.taskTime,
       estimatedMinutes: input.estimatedMinutes,
+      sourceKind: TASK_SOURCE_ASSISTANT,
     });
 
     if (task == null) {

@@ -5,16 +5,20 @@ import {
   DEFAULT_FORWARD_AUTH_MAX_SKEW_MS,
   FORWARD_AUTH_ASSERTION_HEADER,
   type ForwardAuthHeaders,
+  type HubRole,
   buildForwardAuthAssertionMessage,
   buildForwardAuthMessage,
+  buildForwardAuthRoleMessage,
   buildForwardAuthUserIdMessage,
   formatForwardAuthAssertion,
+  formatForwardAuthRole,
   forwardAuthPolicy,
   isHubIssuer,
   isIdentitySecretShared,
   isPartialForwardAuthBinding,
   readForwardAuthHeaders,
   signForwardAuthAssertion,
+  signForwardAuthRole,
   signForwardAuthUser,
   signForwardAuthUserId,
   verifyForwardAuthHeaders,
@@ -419,6 +423,7 @@ describe('bound assertion', () => {
       username: 'alice@example.com',
       stableId: { issuer: ISSUER, subject: USER_ID },
       bound: true,
+      role: null,
       replayKey: NONCE,
       expiresAt: NOW + 30_000,
     });
@@ -533,6 +538,56 @@ describe('bound assertion', () => {
   });
 });
 
+describe('role', () => {
+  const roleFor = (
+    role: HubRole,
+    { username = 'alice@example.com', audience = AUDIENCE, nonce = NONCE, secret = IDENTITY_SECRET } = {},
+  ) =>
+    formatForwardAuthRole(
+      role,
+      signForwardAuthRole(secret, role, audience, nonce, NOW, username, ISSUER, USER_ID),
+    );
+
+  const roleOf = (role: string | null) => {
+    const result = verifyHubForwardAuth(
+      BOUND,
+      { ...boundHeadersFor('alice@example.com', NOW), role },
+      { now: NOW },
+    );
+
+    // Whatever becomes of the role, the assertion still proves who this is.
+    expect(result).toMatchObject({ ok: true, username: 'alice@example.com' });
+
+    return result.ok ? result.role : undefined;
+  };
+
+  it('is signature-compatible with the canonical message the Hub signs', () => {
+    expect(buildForwardAuthRoleMessage('admin', AUDIENCE, NONCE, NOW, 'alice', ISSUER, USER_ID)).toBe(
+      `ci-hub-user-role/1\nadmin\n${AUDIENCE}\n${NONCE}\n${NOW}\nalice\n${ISSUER}\n${USER_ID}`,
+    );
+    expect(buildForwardAuthRoleMessage('member', AUDIENCE, NONCE, NOW, 'alice', null, null)).toBe(
+      `ci-hub-user-role/1\nmember\n${AUDIENCE}\n${NONCE}\n${NOW}\nalice\n\n`,
+    );
+    // Pin the same vector in CI-Hub's forward-auth-signing.test.ts.
+    expect(roleFor('admin')).toBe('1.admin.b013c012e885ff8812800efc15c142a0a5b7c4172f5f280c7f00317b1dd1b727');
+  });
+
+  it('reads the role the Hub signed for this request', () => {
+    expect(roleOf(roleFor('admin'))).toBe('admin');
+    expect(roleOf(roleFor('member'))).toBe('member');
+  });
+
+  it('is unknown, never admin, when absent, malformed or signed for something else', () => {
+    expect(roleOf(null)).toBeNull();
+    expect(roleOf('admin')).toBeNull();
+    expect(roleOf(roleFor('member').replace('member', 'admin'))).toBeNull();
+    expect(roleOf(roleFor('admin', { username: 'bob@example.com' }))).toBeNull();
+    expect(roleOf(roleFor('admin', { audience: 'importer:ci-marketplace' }))).toBeNull();
+    expect(roleOf(roleFor('admin', { nonce: 'another-nonce-0123456789' }))).toBeNull();
+    expect(roleOf(roleFor('admin', { secret: SECRET }))).toBeNull();
+  });
+});
+
 describe('old-format (unbound) header sets', () => {
   it('are refused once the Hub has given this app its own key, even when they verify', () => {
     const unbound = stableHeadersFor('alice', NOW);
@@ -590,6 +645,7 @@ describe('old-format (unbound) header sets', () => {
       username: 'alice',
       stableId: null,
       bound: false,
+      role: null,
       replayKey: null,
       expiresAt: NOW + 30_000,
     });
@@ -666,6 +722,7 @@ describe('readForwardAuthHeaders', () => {
       userId: null,
       userIdSignature: null,
       assertion: `2.${NONCE}.sig`,
+      role: null,
       userAid: null,
       hubAid: null,
       kelDigest: null,

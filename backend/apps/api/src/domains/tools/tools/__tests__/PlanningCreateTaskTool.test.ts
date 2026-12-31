@@ -96,6 +96,14 @@ describe('PlanningCreateTaskTool', () => {
     expect(dto).not.toHaveProperty('status');
   });
 
+  it("marks the task as written by an assistant, so its title is not taken for the person's own words", async () => {
+    const create = jest.fn().mockResolvedValue({ id: 't', title: 'x' } as Task);
+
+    await makeTool(create).execute(CONTEXT, { title: 'x' });
+
+    expect(create.mock.calls[0][1]).toHaveProperty('sourceKind', 'assistant');
+  });
+
   it('rejects a priority outside 0-5 at validation time', async () => {
     const create = jest.fn();
     const tool = makeTool(create);

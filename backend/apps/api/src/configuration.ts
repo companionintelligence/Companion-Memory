@@ -1447,9 +1447,12 @@ export const ConfigSchema = z.object({
   // Memory Desktop only: the file the desktop app keeps up to date while it runs
   // (frontend/apps/desktop/src-tauri/src/presence.rs), mounted read-only by its
   // compose overlay. Empty everywhere else, which turns DesktopAppService off.
+  // `proofKey` is the key the app made and gave this container alone, so this
+  // Memory can show the app it is the one it started (DesktopAppService.prove).
   desktopApp: z
     .object({
       presenceFile: z.string().default(''),
+      proofKey: z.string().default(''),
     })
     .default({}),
   // Peer federation (CI-Server #1711 Phase 3). `directoryUrl` is CI-Portal's

@@ -213,6 +213,8 @@ describeWithDatabase(`signup-code redemption, against real Postgres (${availabil
     const hubBridge = {
       verifyUsername: (req: { headers: Record<string, string | undefined> }) =>
         req.headers[HUB_USER_HEADER] ?? null,
+      firstAccountRefusal: async () => null,
+      isHubAdmin: () => false,
     };
 
     signupController = new SignupController(
@@ -221,6 +223,7 @@ describeWithDatabase(`signup-code redemption, against real Postgres (${availabil
       signupCodeService,
       featureService as never,
       csrfService as never,
+      hubBridge as never,
     );
     oidcController = new OidcController(
       userService,

@@ -236,6 +236,47 @@ test('a Release and the update feed need dry_run=false, and a signed platform mu
   assert.match(String(job('update-feed').if), /needs\.update-manifest\.result == 'success'/);
 });
 
+test('nothing is released without its signed manifest', (t) => {
+  // The installed app starts only the server images its own signed manifest lists (image_pins.rs).
+  assert.ok(job('release').needs?.includes('update-manifest'));
+  assert.match(String(job('release').if), / && needs\.update-manifest\.result == 'success' && /);
+  assert.ok(!job('update-manifest').needs?.includes('release'));
+  assert.equal(
+    step('release', 'Download the signed manifest').with?.name,
+    '${{ needs.update-manifest.outputs.manifest_artifact }}',
+  );
+  // The feed still moves only once the production Release is out.
+  assert.match(
+    String(job('update-feed').if),
+    /\(needs\.release\.result == 'success' \|\| needs\.version\.outputs\.update_feed == 'dev'\)/,
+  );
+
+  const script = step('update-manifest', 'Stop without both signing keys').run;
+  const env = { FEED: 'production', VERSION: '2026.12.1' };
+  assert.equal(runStep(sandbox(t), script, { ...env, READY: 'true' }).status, 0);
+  for (const READY of ['false', '']) {
+    const stopped = runStep(sandbox(t), script, { ...env, READY });
+    assert.equal(stopped.status, 1);
+    assert.match(stopped.stdout, /MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA are not both set/);
+  }
+});
+
+test("only a dry run's builds are marked as no release", () => {
+  for (const name of ['macos', 'windows', 'linux']) {
+    const builds = (job(name).steps ?? []).filter((s) => s.env?.CI_MEMORY_BUILD_VERSION);
+    assert.ok(builds.length > 0, name);
+    for (const s of builds) {
+      assert.equal(
+        s.env?.CI_MEMORY_UNRELEASED_BUILD,
+        "${{ needs.verify-desktop-build-passed.outputs.live != 'true' && 'true' || '' }}",
+        name,
+      );
+    }
+
+    assert.ok(job(name).needs?.includes('verify-desktop-build-passed'), name);
+  }
+});
+
 test('the builds take a pin whose images are still building, and server-images checks it', () => {
   const syncs = allSteps().filter((s) => s.run?.includes('sync-compose-resources.cjs'));
   const pending = "${{ inputs.server_images_run != '' && '1' || '' }}";

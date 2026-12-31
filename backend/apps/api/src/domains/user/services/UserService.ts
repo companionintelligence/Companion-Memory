@@ -1,6 +1,12 @@
 import { randomBytes } from 'crypto';
 
-import { ConflictException, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Optional,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import bcrypt from 'bcrypt';
@@ -100,6 +106,20 @@ export const SUCCESSOR_REQUIRED = 'SUCCESSOR_REQUIRED';
 
 /** The `message` of a 409 from an account deletion whose `successorEmail` names no other live account. */
 export const SUCCESSOR_NOT_FOUND = 'SUCCESSOR_NOT_FOUND';
+
+/**
+ * Refused: this Memory runs under a Hub, has never had an account, and the person asking is not known
+ * to be the Hub's owner or an administrator. The first account becomes Memory's administrator, so on a
+ * Hub that several people use it must not go to whoever opens Memory first.
+ *
+ * Each way in asks `HubForwardAuthBridgeService.firstAccountRefusal` before it gets here and explains
+ * itself there. This is the rule itself, decided under the lock that creates the account.
+ */
+export class HubOwnerFirst extends ForbiddenException {
+  constructor() {
+    super("This Memory has no administrator yet. The Hub's owner or an administrator has to open it first.");
+  }
+}
 
 /** A lookup by address that matched more than one account once case is ignored. */
 type Ambiguous = 'ambiguous';
@@ -204,7 +224,7 @@ export class UserService {
     { onlyIfFirst, alongside }: { onlyIfFirst: boolean; alongside?: WithNewAccount },
   ): Promise<User | null> {
     const id = data.id ?? uuidv7();
-    const { passwordChosenByUser = true, emailProven = false, ...columns } = data;
+    const { passwordChosenByUser = true, emailProven = false, hubAdmin = false, ...columns } = data;
     // Before the transaction opens: bcrypt is the slow part, and nobody queued on the lock should
     // wait for it as well.
     const hashedPassword = await bcrypt.hash(data.password, config.auth.local.saltRounds);
@@ -222,8 +242,18 @@ export class UserService {
     const entity = await this.userRepository.manager.transaction(async (manager) => {
       await manager.query('SELECT pg_advisory_xact_lock($1)', [APPLIANCE_CLAIM_LOCK_KEY]);
 
-      if (onlyIfFirst && (await this.anyAccountExists(manager))) {
-        return null;
+      const needsHubAdmin = config.auth.hubForwardAuth.enabled && !hubAdmin;
+
+      if (onlyIfFirst || needsHubAdmin) {
+        const claimed = await this.anyAccountExists(manager);
+
+        if (onlyIfFirst && claimed) {
+          return null;
+        }
+
+        if (needsHubAdmin && !claimed) {
+          throw new HubOwnerFirst();
+        }
       }
 
       const saved = await manager.save(instance);

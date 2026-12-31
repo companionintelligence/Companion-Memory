@@ -240,12 +240,20 @@ describeWithDatabase(`first-account gates, against real Postgres (${availability
       } as never,
       { mlDsaRequired: async () => false } as never,
     );
+    // No Hub in front of this Memory: the first account is whoever's gets here first.
+    const standalone = {
+      verifyUsername: () => null,
+      firstAccountRefusal: async () => null,
+      isHubAdmin: () => false,
+    };
+
     signupController = new SignupController(
       userService,
       authService as never,
       signupCodeService,
       featureService as never,
       csrfService as never,
+      standalone as never,
     );
     oidcController = new OidcController(
       userService,
@@ -255,7 +263,7 @@ describeWithDatabase(`first-account gates, against real Postgres (${availability
       { issue: (userId: string) => `one-time-${userId}`, redeem: () => null } as never,
       signupCodeService,
       federatedIdentityService,
-      { verifyUsername: () => null } as never,
+      standalone as never,
       quietLogger() as never,
     );
   });

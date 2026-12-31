@@ -27,7 +27,11 @@ function makeController() {
     oidcNativeCodeService as never,
     signupCodeService as never,
     { findUserId: jest.fn(), listForUser: jest.fn(), bind: jest.fn() } as never,
-    { verifyUsername: jest.fn().mockReturnValue(null) } as never,
+    {
+      verifyUsername: jest.fn().mockReturnValue(null),
+      firstAccountRefusal: jest.fn().mockResolvedValue(null),
+      isHubAdmin: jest.fn().mockReturnValue(false),
+    } as never,
     logger as never,
   );
 

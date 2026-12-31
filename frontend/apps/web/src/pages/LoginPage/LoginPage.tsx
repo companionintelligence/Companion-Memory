@@ -9,6 +9,7 @@ import { AccountCard, AccountDivider } from '@/components/AccountCard';
 import { OidcButton } from '@/components/OidcButton';
 import { RecoveryForm } from '@/components/RecoveryForm';
 import { useAuth } from '@/hooks';
+import { HUB_OWNER_FIRST_COPY, isFirstAccountRefusal } from '@/lib/hubOwnerFirst';
 import { hasPendingPortalOidc } from '@/pages/DeviceConnectPage/oidc';
 
 import { LoginForm, type LoginFormData } from './LoginForm';
@@ -20,6 +21,10 @@ import { LoginForm, type LoginFormData } from './LoginForm';
  * again would only produce the same answer.
  */
 function oidcErrorMessage(code: string): string {
+  if (isFirstAccountRefusal(code)) {
+    return HUB_OWNER_FIRST_COPY[code].body;
+  }
+
   switch (code) {
     case 'signup_code_required':
       return 'This Companion Memory already belongs to someone. Ask its owner for an invitation, or sign in with your email and password.';

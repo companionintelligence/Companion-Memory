@@ -98,7 +98,11 @@ function makeController() {
     listForUser: jest.fn().mockResolvedValue([]),
     bind: jest.fn().mockResolvedValue(undefined),
   };
-  const hubBridge = { verifyUsername: jest.fn().mockReturnValue(null) };
+  const hubBridge = {
+    verifyUsername: jest.fn().mockReturnValue(null),
+    firstAccountRefusal: jest.fn().mockResolvedValue(null),
+    isHubAdmin: jest.fn().mockReturnValue(false),
+  };
   const logger = { setContext: jest.fn(), warn: jest.fn(), error: jest.fn(), log: jest.fn() };
 
   const controller = new OidcController(
@@ -955,6 +959,50 @@ describe('OidcController — OIDC callback (post-token-exchange path)', () => {
         expect.objectContaining({ email: 'new@example.com', emailProven: false }),
         expect.any(Function),
       );
+    });
+  });
+
+  describe('on a Hub nobody has claimed Memory on yet', () => {
+    const newPerson = () =>
+      mockFetch
+        .mockResolvedValueOnce(TOKEN_OK)
+        .mockResolvedValueOnce(
+          jsonResponse(true, 200, { sub: 'portal-sub-1', email: 'new@example.com', email_verified: true }),
+        );
+
+    it.each([
+      ['web', webReq(), '/login?error=hub_owner_first'],
+      ['native', nativeReq(), `companion://oidc/callback?error=hub_owner_first&state=${APP_STATE}`],
+    ])(
+      'SECURITY: a %s sign-in that is not the Hub administrator creates nothing and is told why',
+      async (_label, req, target) => {
+        const { controller, userService, hubBridge } = makeController();
+        const res = makeRes();
+        newPerson();
+        userService.hasNoUsers.mockResolvedValue(true);
+        // A verified Hub person, which used to be all it took.
+        hubBridge.verifyUsername.mockReturnValue('new@example.com');
+        hubBridge.firstAccountRefusal.mockResolvedValue('hub_owner_first');
+
+        await controller.callback('code-x', 'match', undefined, req, res as never);
+
+        expect(res.redirect).toHaveBeenCalledWith(target);
+        expect(userService.create).not.toHaveBeenCalled();
+        expect(userService.createFirstAccount).not.toHaveBeenCalled();
+      },
+    );
+
+    it('creates the account of the Hub administrator', async () => {
+      const { controller, userService, hubBridge } = makeController();
+      newPerson();
+      userService.hasNoUsers.mockResolvedValue(true);
+      hubBridge.verifyUsername.mockReturnValue('new@example.com');
+      hubBridge.isHubAdmin.mockReturnValue(true);
+      userService.create.mockImplementation(createsAccount({ id: 'owner-1' }));
+
+      await controller.callback('code-x', 'match', undefined, webReq(), makeRes() as never);
+
+      expect(userService.create.mock.calls[0][1]).toEqual(expect.objectContaining({ hubAdmin: true }));
     });
   });
 });

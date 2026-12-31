@@ -11,7 +11,8 @@
 //! running.
 //!
 //! Each release's images take about 10 GB and carry its own tag, so the ones of earlier versions go
-//! again: [`remove_old_images`], once this version's server has stayed up.
+//! again: [`remove_old_images`], once this version's server has stayed up. A pull by digest leaves an
+//! image without a tag, which that could not find, so each gets its own back ([`tag_images`]).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -34,7 +35,9 @@ pub(crate) struct ServerImages {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ServerImage {
-    /// The full reference compose pulls, such as `ghcr.io/companionintelligence/companion/api:2026.11.26`.
+    /// The full reference compose pulls with the digest of what the release was tested with, such as
+    /// `ghcr.io/companionintelligence/companion/api:2026.11.26@sha256:…`. The digest is the
+    /// multi-platform index's, so it is the same on every computer.
     #[serde(rename = "ref")]
     pub reference: String,
     /// Download size per platform (`linux/amd64`, `linux/arm64`): the compressed layers.
@@ -57,9 +60,9 @@ pub(crate) struct ImageLayer {
 
 impl ServerImages {
     /// Refuses a list this app would not pull: empty, or with a reference that isn't a plain image
-    /// reference with a tag or digest. The manifest is signed, so this guards against a release
-    /// script's mistake more than an attacker and it keeps a reference from ever reading as a
-    /// `docker pull` option.
+    /// reference with a digest. A tag alone can be moved to another image after the release, and the
+    /// signature on the manifest would still hold. The plainness guards against a release script's
+    /// mistake and keeps a reference from ever reading as a `docker pull` option.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.images.is_empty() {
             return Err("The release manifest lists no Memory server images.".to_string());
@@ -67,7 +70,7 @@ impl ServerImages {
         if let Some(bad) = self
             .images
             .iter()
-            .find(|image| !is_valid_image_reference(&image.reference))
+            .find(|image| !is_pinned_image_reference(&image.reference))
         {
             return Err(format!(
                 "The release manifest names an image this app won't pull: {:?}",
@@ -106,6 +109,17 @@ impl ServerImages {
             .map(|image| image.platforms.get(platform).map(|p| p.size))
             .sum()
     }
+}
+
+/// A valid image reference that ends in a full SHA-256 digest, so it can only ever be one image.
+pub(crate) fn is_pinned_image_reference(reference: &str) -> bool {
+    is_valid_image_reference(reference)
+        && reference.split_once('@').is_some_and(|(name, digest)| {
+            !name.is_empty()
+                && digest.strip_prefix("sha256:").is_some_and(|hex| {
+                    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
+        })
 }
 
 /// A Docker image reference with an explicit tag or digest: `registry/name:tag` or `name@sha256:…`.
@@ -176,6 +190,8 @@ pub(crate) trait ImageEngine {
     fn has_image(&mut self, reference: &str) -> bool;
     /// Pulls `reference`, handing each line `docker pull` prints to `on_line`.
     fn pull(&mut self, reference: &str, on_line: &mut dyn FnMut(&str)) -> Result<(), String>;
+    /// Gives the image `reference` names by digest the name `tagged`, `repository:tag`.
+    fn tag(&mut self, reference: &str, tagged: &str) -> Result<(), String>;
     /// Every image here that has a tag, as `repository:tag`.
     fn tagged_images(&mut self) -> Vec<String>;
     /// Removes the tag, and the image with its last one. Docker refuses while a container uses it.
@@ -240,6 +256,9 @@ pub(crate) fn pull_images(
         engine
             .pull(&image.reference, &mut on_line)
             .map_err(|error| format!("Could not download {}: {error}", image.reference))?;
+        // Also when this update never gets installed: a later version still finds it to remove. A
+        // failure costs only that, and the version that runs the image tries again.
+        let _ = tag_image(&image.reference, engine);
         done = before + image_size;
         on_progress(report(done));
     }
@@ -266,6 +285,25 @@ fn is_release(tag: &str) -> bool {
         && parts
             .iter()
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Gives a server image its tag back. Docker keeps none for an image it pulled by digest, which is
+/// how the updater and the pins file (image_pins.rs) name every one, and lists it without its release.
+/// The tag is only for [`remove_old_images`]: the containers are still made from the digest.
+fn tag_image(reference: &str, engine: &mut dyn ImageEngine) -> Result<(), String> {
+    match reference.split_once('@') {
+        Some((tagged, _)) if release_of(tagged).is_some() => engine.tag(reference, tagged),
+        _ => Ok(()),
+    }
+}
+
+/// [`tag_image`] for each of `references`, what the running server was started from.
+fn tag_images(references: &[String], engine: &mut dyn ImageEngine, log: &dyn Fn(&str)) {
+    for reference in references {
+        if let Err(error) = tag_image(reference, engine) {
+            log(&format!("Could not tag {reference}: {error}"));
+        }
+    }
 }
 
 /// Removes the server images of releases older than `current`, except the newest of those when
@@ -302,11 +340,13 @@ pub(crate) fn remove_old_images(
 }
 
 /// [`remove_old_images`] once this version's server has been up twice in a row, `wait` apart. A
-/// version whose server doesn't stay up removes nothing.
+/// version whose server doesn't stay up removes nothing. `running` names the images it was started
+/// from, which get their tags first, for the version that removes them one day.
 pub(crate) fn remove_old_images_once_settled(
     current: &str,
     is_up: &mut dyn FnMut() -> bool,
     wait: &mut dyn FnMut(),
+    running: &dyn Fn() -> Vec<String>,
     engine: &mut dyn ImageEngine,
     log: &dyn Fn(&str),
 ) {
@@ -319,6 +359,7 @@ pub(crate) fn remove_old_images_once_settled(
         }
         was_up = up;
     }
+    tag_images(&running(), engine, log);
     remove_old_images(current, true, engine, log);
 }
 
@@ -518,6 +559,20 @@ impl ImageEngine for DockerCli {
         Err(why_it_failed(&errors, "docker pull"))
     }
 
+    fn tag(&mut self, reference: &str, tagged: &str) -> Result<(), String> {
+        let output = crate::stack_manager::docker_command()
+            .args(["image", "tag", reference, tagged])
+            .output()
+            .map_err(|e| format!("could not run docker image tag: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(why_it_failed(
+            &String::from_utf8_lossy(&output.stderr),
+            "docker image tag",
+        ))
+    }
+
     fn tagged_images(&mut self) -> Vec<String> {
         crate::stack_manager::docker_command()
             .args(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"])
@@ -586,6 +641,11 @@ fn why_it_failed(errors: &str, command: &str) -> String {
 mod tests {
     use super::*;
 
+    const API: &str = "ghcr.io/companionintelligence/companion/api:2026.11.26@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const GATEWAY: &str =
+        "ghcr.io/companionintelligence/companion/gateway:2026.11.26@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const POWERSYNC: &str = "journeyapps/powersync-service:1.23.0@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
     fn layer(digest_start: &str, size: u64) -> ImageLayer {
         ImageLayer {
             digest: format!(
@@ -618,22 +678,16 @@ mod tests {
             image_tag: "2026.11.26".to_string(),
             images: vec![
                 image(
-                    "ghcr.io/companionintelligence/companion/api:2026.11.26",
+                    API,
                     Some(vec![layer("aaaaaaaaaaaa", 100), layer("bbbbbbbbbbbb", 300)]),
                 ),
-                image(
-                    "ghcr.io/companionintelligence/companion/gateway:2026.11.26",
-                    Some(vec![layer("cccccccccccc", 50)]),
-                ),
+                image(GATEWAY, Some(vec![layer("cccccccccccc", 50)])),
                 // Compose names the api image for three services: one pull.
                 image(
-                    "ghcr.io/companionintelligence/companion/api:2026.11.26",
+                    API,
                     Some(vec![layer("aaaaaaaaaaaa", 100), layer("bbbbbbbbbbbb", 300)]),
                 ),
-                image(
-                    "journeyapps/powersync-service:1.23.0",
-                    Some(vec![layer("dddddddddddd", 25)]),
-                ),
+                image(POWERSYNC, Some(vec![layer("dddddddddddd", 25)])),
             ],
         }
     }
@@ -646,6 +700,7 @@ mod tests {
         failing: Option<&'static str>,
         pulled: Vec<String>,
         tagged: Vec<String>,
+        tags_given: Vec<(String, String)>,
         /// The image a container uses.
         in_use: Option<&'static str>,
         removed: Vec<String>,
@@ -667,6 +722,16 @@ mod tests {
             if self.failing == Some(reference) {
                 return Err("manifest unknown".to_string());
             }
+            Ok(())
+        }
+
+        fn tag(&mut self, reference: &str, tagged: &str) -> Result<(), String> {
+            if self.failing == Some(reference) {
+                return Err("No such image".to_string());
+            }
+            self.tagged.push(tagged.to_string());
+            self.tags_given
+                .push((reference.to_string(), tagged.to_string()));
             Ok(())
         }
 
@@ -704,14 +769,10 @@ mod tests {
         let mut docker = FakeDocker::default();
         assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(475));
 
-        docker.present = vec!["ghcr.io/companionintelligence/companion/api:2026.11.26"];
+        docker.present = vec![API];
         assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(75));
 
-        docker.present = vec![
-            "ghcr.io/companionintelligence/companion/api:2026.11.26",
-            "ghcr.io/companionintelligence/companion/gateway:2026.11.26",
-            "journeyapps/powersync-service:1.23.0",
-        ];
+        docker.present = vec![API, GATEWAY, POWERSYNC];
         assert_eq!(server.missing_size("linux/amd64", &mut docker), Some(0));
         // Nothing missing, so no size is unknown either.
         assert_eq!(server.missing_size("linux/arm64", &mut docker), Some(0));
@@ -725,9 +786,9 @@ mod tests {
     fn pulls_only_the_missing_images_and_counts_finished_layers() {
         let server = release();
         let mut docker = FakeDocker {
-            present: vec!["ghcr.io/companionintelligence/companion/gateway:2026.11.26"],
+            present: vec![GATEWAY],
             lines: HashMap::from([(
-                "ghcr.io/companionintelligence/companion/api:2026.11.26",
+                API,
                 vec![
                     "2026.11.26: Pulling from companionintelligence/companion/api",
                     "aaaaaaaaaaaa: Pulling fs layer",
@@ -744,13 +805,7 @@ mod tests {
         let mut seen = Vec::new();
         pull_images(&server, "linux/amd64", &mut docker, &mut |p| seen.push(p)).expect("pulls");
 
-        assert_eq!(
-            docker.pulled,
-            [
-                "ghcr.io/companionintelligence/companion/api:2026.11.26",
-                "journeyapps/powersync-service:1.23.0"
-            ]
-        );
+        assert_eq!(docker.pulled, [API, POWERSYNC]);
         let done: Vec<u64> = seen.iter().map(|p| p.done_bytes).collect();
         // 100 then 400 from the api layers and 425 at the end. The gateway is here already, so its
         // 50 are in neither the total nor the bytes done.
@@ -768,11 +823,7 @@ mod tests {
     fn with_every_image_here_there_is_nothing_to_download() {
         let server = release();
         let mut docker = FakeDocker {
-            present: vec![
-                "ghcr.io/companionintelligence/companion/api:2026.11.26",
-                "ghcr.io/companionintelligence/companion/gateway:2026.11.26",
-                "journeyapps/powersync-service:1.23.0",
-            ],
+            present: vec![API, GATEWAY, POWERSYNC],
             ..FakeDocker::default()
         };
         let mut seen = Vec::new();
@@ -788,7 +839,7 @@ mod tests {
     fn a_failed_pull_stops_the_rest() {
         let server = release();
         let mut docker = FakeDocker {
-            failing: Some("ghcr.io/companionintelligence/companion/gateway:2026.11.26"),
+            failing: Some(GATEWAY),
             ..FakeDocker::default()
         };
         let error = pull_images(&server, "linux/amd64", &mut docker, &mut |_| {}).unwrap_err();
@@ -893,11 +944,85 @@ mod tests {
             "2026.12.29.1",
             &mut || up.next().expect("not asked again once settled"),
             &mut || waits += 1,
+            &Vec::new,
             &mut docker,
             &|_| {},
         );
         assert_eq!((up.next(), waits), (None, 5));
         assert_eq!(docker.removed.len(), 2);
+    }
+
+    /// The server images of one release as the updater and the pins file name them.
+    fn by_digest(release: &str) -> Vec<String> {
+        ["api", "database"]
+            .map(|name| {
+                format!(
+                    "{SERVER_REPOSITORIES}{name}:{release}@sha256:{}",
+                    "a".repeat(64)
+                )
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn images_pulled_by_digest_are_removed_two_versions_later() {
+        // Docker lists only what gets a tag, so without one nothing would ever be removed.
+        let mut docker = FakeDocker::default();
+        for release in ["2026.12.30", "2027.1.5", "2027.1.12"] {
+            remove_old_images_once_settled(
+                release,
+                &mut || true,
+                &mut || {},
+                &|| by_digest(release),
+                &mut docker,
+                &|_| {},
+            );
+        }
+        assert_eq!(
+            docker.removed,
+            [
+                "ghcr.io/companionintelligence/companion/api:2026.12.30",
+                "ghcr.io/companionintelligence/companion/database:2026.12.30"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pulled_server_image_gets_its_own_tag() {
+        let mut docker = FakeDocker::default();
+        pull_images(&release(), "linux/amd64", &mut docker, &mut |_| {}).expect("pulls");
+        // PowerSync's image is not Memory's to remove, so it gets none.
+        assert_eq!(
+            docker.tags_given,
+            [API, GATEWAY].map(|reference| {
+                let (tagged, _) = reference.split_once('@').expect("a digest");
+                (reference.to_string(), tagged.to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_tagged_stops_nothing() {
+        let mut docker = FakeDocker {
+            tagged: three_versions(),
+            failing: Some(API),
+            ..FakeDocker::default()
+        };
+        let logged = std::cell::RefCell::new(Vec::new());
+        remove_old_images_once_settled(
+            "2026.12.29.1",
+            &mut || true,
+            &mut || {},
+            &|| vec![API.to_string(), POWERSYNC.to_string()],
+            &mut docker,
+            &|line| logged.borrow_mut().push(line.to_string()),
+        );
+        assert!(docker.tags_given.is_empty());
+        assert_eq!(docker.removed.len(), 2);
+        assert!(
+            logged.into_inner()[0].contains("No such image"),
+            "the failure is logged"
+        );
     }
 
     /// An update that downloads 3 GB.
@@ -1063,6 +1188,32 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    /// A tag can be moved to another image after the release was signed.
+    #[test]
+    fn a_reference_without_its_whole_digest_is_refused() {
+        for good in [
+            API.to_string(),
+            format!("localhost:5000/ci/api@sha256:{}", "0".repeat(64)),
+        ] {
+            assert!(is_pinned_image_reference(&good), "{good}");
+        }
+        for bad in [
+            "ghcr.io/companionintelligence/companion/api:2026.11.26".to_string(),
+            "ghcr.io/companionintelligence/companion/api:2026.11.26@sha256:0123abcd".to_string(),
+            format!("api:1@sha512:{}", "a".repeat(64)),
+            format!("api:1@sha256:{}", "A".repeat(64)),
+            format!("api:1@sha256:{}@sha256:{}", "a".repeat(64), "b".repeat(64)),
+            format!("@sha256:{}", "a".repeat(64)),
+        ] {
+            assert!(!is_pinned_image_reference(&bad), "{bad}");
+            let server = ServerImages {
+                image_tag: "2026.11.26".to_string(),
+                images: vec![image(API, None), image(&bad, None)],
+            };
+            assert!(server.validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -82,6 +82,12 @@ const mockCsrfService = {
   ),
 };
 
+const mockHubBridge = {
+  verifyUsername: jest.fn().mockReturnValue(null),
+  firstAccountRefusal: jest.fn().mockResolvedValue(null),
+  isHubAdmin: jest.fn().mockReturnValue(false),
+};
+
 const mockFeatureService = { isFeatureEnabled: jest.fn().mockResolvedValue(false) };
 
 // Required by OidcController's constructor (the native deep-link one-time-code
@@ -109,7 +115,7 @@ const mockLogger = {
     // the controller.
     { provide: SignupCodeService, useValue: { findOne: jest.fn(), consume: jest.fn() } },
     { provide: FederatedIdentityService, useValue: mockFederatedIdentityService },
-    { provide: HubForwardAuthBridgeService, useValue: { verifyUsername: jest.fn().mockReturnValue(null) } },
+    { provide: HubForwardAuthBridgeService, useValue: mockHubBridge },
     { provide: LoggerService, useValue: mockLogger },
   ],
 })
@@ -431,6 +437,35 @@ describe('OidcController — confirm-account CSRF', () => {
    * someone else may own the appliance. Creating the account on the callback's word is how a
    * stranger became a member without an invitation.
    */
+  describe('POST confirm-account — on a Hub nobody has claimed Memory on yet', () => {
+    const confirm = () =>
+      request(app.getHttpServer())
+        .post(CONFIRM_PATH)
+        .set('Cookie', [`${SIGNUP_INTENT_COOKIE}=intent`])
+        .send({ csrf: MOCK_CSRF_TOKEN });
+
+    it('SECURITY: creates nothing for someone who is not known to run the Hub, and says why', async () => {
+      mockHubBridge.firstAccountRefusal.mockResolvedValueOnce('hub_owner_first');
+      mockUserService.findByEmail.mockResolvedValueOnce(null);
+
+      const res = await confirm().expect(303);
+
+      expect(res.headers.location).toBe('/login?error=hub_owner_first');
+      expect(mockUserService.create).not.toHaveBeenCalled();
+      expect(mockUserService.createFirstAccount).not.toHaveBeenCalled();
+    });
+
+    it("tells the account's creation that the Hub signed this person in as an administrator", async () => {
+      mockHubBridge.isHubAdmin.mockReturnValueOnce(true);
+      mockUserService.findByEmail.mockResolvedValueOnce(null);
+      mockUserService.create.mockResolvedValueOnce({ id: 'user-1' });
+
+      await confirm();
+
+      expect(mockUserService.create.mock.calls[0][1]).toEqual(expect.objectContaining({ hubAdmin: true }));
+    });
+  });
+
   describe('POST confirm-account — an intent that was admitted only as the first account', () => {
     const intent = {
       email: 'new@example.com',

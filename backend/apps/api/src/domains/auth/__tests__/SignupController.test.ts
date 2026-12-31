@@ -12,6 +12,7 @@ import { UserService } from '@ci/domains/user';
 import { SignupController } from '../controllers/SignupController';
 import { AuthService } from '../services/AuthService';
 import { CsrfService } from '../services/CsrfService';
+import { HubForwardAuthBridgeService } from '../services/HubForwardAuthBridgeService';
 import { SignupCodeService } from '../services/SignupCodeService';
 
 import { parseCookies } from './utils/parseCookies';
@@ -67,6 +68,11 @@ const mockFeatureService = {
   isFeatureEnabled: jest.fn().mockResolvedValue(false),
 };
 
+const mockHubBridge = {
+  firstAccountRefusal: jest.fn().mockResolvedValue(null),
+  isHubAdmin: jest.fn().mockReturnValue(false),
+};
+
 const mockCsrfService = {
   generateToken: jest.fn().mockReturnValue('csrf-token'),
   validateToken: jest.fn(),
@@ -89,6 +95,7 @@ const mockLogger = {
     { provide: SignupCodeService, useValue: mockSignupCodeService },
     { provide: FeatureService, useValue: mockFeatureService },
     { provide: CsrfService, useValue: mockCsrfService },
+    { provide: HubForwardAuthBridgeService, useValue: mockHubBridge },
     // CsrfGuard (on /signup) injects the logger for its rejection warnings.
     { provide: LoggerService, useValue: mockLogger },
   ],
@@ -355,6 +362,37 @@ describe('SignupController', () => {
 
         expect(response.body).toEqual({ codeRequired: false });
       });
+    });
+  });
+
+  describe('on a Hub nobody has claimed Memory on yet', () => {
+    const signup = () =>
+      request(app.getHttpServer())
+        .post('/signup')
+        .send({ name: 'New User', email: 'new@example.com', password: 'a-long-enough-password-1' });
+
+    it.each([
+      ['hub_owner_first', /owner or an administrator has to open it/],
+      ['hub_role_unknown', /Update the Hub first/],
+    ])('SECURITY: refuses with a clear message (%s) and creates nothing', async (reason, message) => {
+      mockUserService.create.mockClear();
+      mockUserService.createFirstAccount.mockClear();
+      mockHubBridge.firstAccountRefusal.mockResolvedValueOnce(reason);
+
+      const res = await signup().expect(403);
+
+      expect(res.body.message).toMatch(message);
+      expect(mockUserService.create).not.toHaveBeenCalled();
+      expect(mockUserService.createFirstAccount).not.toHaveBeenCalled();
+    });
+
+    it('lets the Hub administrator sign up, and says so where the account is created', async () => {
+      mockUserService.create.mockClear();
+      mockHubBridge.isHubAdmin.mockReturnValueOnce(true);
+
+      await signup().expect(201);
+
+      expect(mockUserService.create.mock.calls[0][1]).toEqual(expect.objectContaining({ hubAdmin: true }));
     });
   });
 });

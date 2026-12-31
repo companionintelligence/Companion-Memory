@@ -19,6 +19,12 @@ export interface CreateUserDto {
    */
   emailProven?: boolean;
   /**
+   * `true` when the Hub signed this person in as its owner or an administrator. On a Memory that runs
+   * under a Hub, only such a person's account may be the first one, which becomes administrator (see
+   * {@link HubOwnerFirst}). Ignored on a standalone install and for every later account.
+   */
+  hubAdmin?: boolean;
+  /**
    * IANA zone name. Omitted, the column default ('UTC') stands and
    * {@link ClientTimezoneInterceptor} adopts the first client zone it sees —
    * which is what every interactive signup path wants. Set it only where no

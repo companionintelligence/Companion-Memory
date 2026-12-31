@@ -2,6 +2,7 @@
 
 mod app_update;
 mod device_key;
+mod image_pins;
 mod installer_signature;
 mod local_model;
 mod port_check;
@@ -449,7 +450,9 @@ fn main() {
             );
             app.manage(StackPathsState(paths.clone()));
             // The device key stays here; the page gets short-lived tokens (device_key.rs).
-            app.manage(device_key::DeviceTokens::for_gateway());
+            app.manage(device_key::DeviceTokens::for_gateway(
+                stack_manager::gateway_proof_key(&paths.data_dir),
+            ));
             let progress = stack_manager::new_progress();
             app.manage(StartupProgressState(progress.clone()));
             app.manage(local_model::LocalModelHandles::default());

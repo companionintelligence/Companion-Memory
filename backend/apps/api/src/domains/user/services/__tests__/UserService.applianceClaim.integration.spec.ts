@@ -2,6 +2,7 @@ import { DataSource, type DataSourceOptions } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 
 import { SYSTEM_USER } from '@ci/common/context';
+import config from '@ci/configuration';
 
 import { syntheticTestUserEmail } from '../../../__tests__/support/applianceUser';
 import {
@@ -11,7 +12,7 @@ import {
 } from '../../../__tests__/support/scratchDatabase';
 import { type User, UserEntity } from '../../entities/UserEntity';
 import type { AccountGrantRevoker } from '../accountGrantRevoker';
-import { LastAdminDeletionRefused, UserService } from '../UserService';
+import { HubOwnerFirst, LastAdminDeletionRefused, UserService } from '../UserService';
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
@@ -141,7 +142,7 @@ describeWithDb(`UserService — claiming an unowned appliance, in Postgres (${av
   }, 60_000);
 
   /** An account through the real `create()`, named so a leaked row is recognisable as a fixture. */
-  const createAccount = async (label: string): Promise<User> => {
+  const createAccount = async (label: string, hubAdmin?: boolean): Promise<User> => {
     const id = uuidv7();
 
     // Recorded before the call: a create that fails after inserting still leaves a row to remove.
@@ -152,6 +153,7 @@ describeWithDb(`UserService — claiming an unowned appliance, in Postgres (${av
       name: `Appliance claim spec ${label}`,
       email: syntheticTestUserEmail('userservice-appliance-claim', id),
       password: `appliance-claim-${id}`,
+      hubAdmin,
     });
   };
 
@@ -162,6 +164,55 @@ describeWithDb(`UserService — claiming an unowned appliance, in Postgres (${av
 
     return row?.role;
   };
+
+  describe('under a Hub', () => {
+    const { enabled } = config.auth.hubForwardAuth;
+
+    beforeEach(() => {
+      config.auth.hubForwardAuth.enabled = true;
+    });
+
+    afterEach(() => {
+      config.auth.hubForwardAuth.enabled = enabled;
+    });
+
+    it('SECURITY: writes no first account for anyone but a Hub administrator, by either way in', async () => {
+      await expect(createAccount('member')).rejects.toBeInstanceOf(HubOwnerFirst);
+      await expect(
+        service.createFirstAccount(SYSTEM, {
+          name: 'Appliance claim spec first',
+          email: syntheticTestUserEmail('userservice-appliance-claim', uuidv7()),
+          password: 'appliance-claim-first',
+        }),
+      ).rejects.toBeInstanceOf(HubOwnerFirst);
+
+      expect(await service.hasNoUsers()).toBe(true);
+    });
+
+    it('makes the Hub administrator admin, then lets everyone else join as ordinary users', async () => {
+      const owner = await createAccount('owner', true);
+      const member = await createAccount('member');
+
+      expect(await storedRole(owner.id)).toBe('admin');
+      expect(await storedRole(member.id)).toBe('user');
+    });
+
+    it('SECURITY: a member racing the owner to an empty Memory never becomes its admin', async () => {
+      const [member, owner] = await Promise.allSettled([
+        createAccount('member'),
+        createAccount('owner', true),
+      ]);
+
+      expect(owner.status).toBe('fulfilled');
+      expect(await storedRole((owner as PromiseFulfilledResult<User>).value.id)).toBe('admin');
+
+      if (member.status === 'fulfilled') {
+        expect(await storedRole(member.value.id)).toBe('user');
+      } else {
+        expect(member.reason).toBeInstanceOf(HubOwnerFirst);
+      }
+    });
+  });
 
   it('promotes the first account — in the User it returns and in the row', async () => {
     const owner = await createAccount('owner');

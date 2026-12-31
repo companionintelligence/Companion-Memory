@@ -20,7 +20,6 @@ export type DispatchPacket = {
     kind: string;
     id: string;
     title: string;
-    body?: string | null;
   };
   taskId?: string | null;
   threadId: string;

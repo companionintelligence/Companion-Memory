@@ -86,9 +86,9 @@
 #   AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_CERTIFICATE_PROFILE
 #
 # The update feed (frontend/apps/desktop/SELF-UPDATE.md). Environment secrets, laid out as
-# Companion-Hub's are, so a run only ever reaches its own feed's key and bucket. When one is
-# missing, the `update-manifest` / `update-feed` jobs skip with a warning and the GitHub Release
-# goes out as before:
+# Companion-Hub's are, so a run only ever reaches its own feed's key and bucket. Without the
+# signing keys nothing is released: the app starts only the server images its signed manifest
+# lists. Without the CF_* two, `update-feed` skips with a warning and the GitHub Release stands:
 #   production-update-signing  MEMORY_DESKTOP_UPDATE_SIGNING_KEY              Ed25519 private key (PKCS#8 PEM)
 #                              MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA      SLH-DSA-SHA2-128s private key (PKCS#8 PEM)
 #   dev-update-signing         MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV          the Ed25519 one for update_feed=dev
@@ -490,6 +490,11 @@ jobs:
       # afterwards is never dated earlier than the builds it lists. The app refuses
       # an earlier one as a replay. CI_MEMORY_ENVIRONMENT picks the feed and the
       # signing key the app trusts.
+      #
+      # The build steps add CI_MEMORY_UNRELEASED_BUILD on a dry run. A released app
+      # runs only the server images its own signed manifest lists, by digest
+      # (src-tauri/src/image_pins.rs). A dry run signs no manifest, so its builds
+      # run the image tag as it is.
       - id: stamp
         env:
           UPDATE_FEED: ${{ inputs.update_feed }}
@@ -807,6 +812,7 @@ jobs:
           CI_MEMORY_ENVIRONMENT: ${{ needs.version.outputs.update_feed }}
           CI_MEMORY_BUILD_VERSION: ${{ needs.version.outputs.version }}
           CI_MEMORY_BUILD_DATE: ${{ needs.version.outputs.build_date }}
+          CI_MEMORY_UNRELEASED_BUILD: ${{ needs.verify-desktop-build-passed.outputs.live != 'true' && 'true' || '' }}
         run: |
           yarn tauri build \
             --target universal-apple-darwin \
@@ -986,6 +992,7 @@ jobs:
           CI_MEMORY_ENVIRONMENT: ${{ needs.version.outputs.update_feed }}
           CI_MEMORY_BUILD_VERSION: ${{ needs.version.outputs.version }}
           CI_MEMORY_BUILD_DATE: ${{ needs.version.outputs.build_date }}
+          CI_MEMORY_UNRELEASED_BUILD: ${{ needs.verify-desktop-build-passed.outputs.live != 'true' && 'true' || '' }}
         run: |
           set -euo pipefail
           CONFIG='{"bundle":{"createUpdaterArtifacts":false}}'
@@ -1199,6 +1206,7 @@ jobs:
           CI_MEMORY_ENVIRONMENT: ${{ needs.version.outputs.update_feed }}
           CI_MEMORY_BUILD_VERSION: ${{ needs.version.outputs.version }}
           CI_MEMORY_BUILD_DATE: ${{ needs.version.outputs.build_date }}
+          CI_MEMORY_UNRELEASED_BUILD: ${{ needs.verify-desktop-build-passed.outputs.live != 'true' && 'true' || '' }}
           # 1 for a release, 2 for its first re-cut: release-plan.mjs's linuxPackage.
           RPM_RELEASE: ${{ needs.version.outputs.rpm_release }}
         run: |
@@ -1294,7 +1302,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, server-images]
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, server-images, update-manifest]
     # The old gate was `always() && needs.linux.result == 'success'` alone,
     # which published a release even when macOS or Windows genuinely FAILED
     # (compile error, signing failure, notarization rejection). Nothing else
@@ -1323,6 +1331,10 @@ jobs:
     # `server-images` for the same reason as `signing`: the installers pull those
     # images at first launch.
     #
+    # `update-manifest` because the installed app asks for its own version's signed
+    # manifest before it starts those images. The Release carries it, for when the
+    # update feed doesn't answer or doesn't have the version yet.
+    #
     # Production feed only. A dev run's installers follow dl-dev and trust only
     # the dev key, so they never go on the public desktop-v<version> Release
     # (see the update_feed input).
@@ -1336,6 +1348,7 @@ jobs:
       && (needs.macos.result != 'failure' || needs.signing.outputs.macos != 'true')
       && (needs.windows.result != 'failure' || needs.signing.outputs.windows != 'true')
       && needs.windows-sign.result != 'failure'
+      && needs.update-manifest.result == 'success'
       && needs.version.outputs.update_feed == 'production'
     runs-on: ubuntu-latest
     # The only job that writes: it makes sure the desktop-v* tag exists and
@@ -1391,6 +1404,15 @@ jobs:
         with:
           name: ${{ needs.windows-sign.outputs.release_artifact }}
           path: artifacts/release-windows
+
+      # manifest.json and its two signatures, which go on the Release as they are
+      # (updater/mod.rs, UpdateSource::github_releases).
+      - name: Download the signed manifest
+        if: needs.update-manifest.outputs.manifest_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.update-manifest.outputs.manifest_artifact }}
+          path: artifacts/release-manifest
 
       # A release missing macOS/Windows because their signing secrets aren't
       # provisioned is legitimate (see this file's header), but it must never
@@ -1479,6 +1501,12 @@ jobs:
             exit 1
           fi
           printf '%s\n' "${files[@]}"
+          for name in manifest.json manifest.json.sig manifest.json.slh-dsa.sig; do
+            if [ ! -s "artifacts/release-manifest/${name}" ]; then
+              echo "::error::${name} wasn't downloaded. An app installed from this Release needs it to start."
+              exit 1
+            fi
+          done
           if gh release view "${TAG}" >/dev/null 2>&1; then
             echo "${TAG} already has a Release; replacing its files."
             gh release upload "${TAG}" "${files[@]}" --clobber
@@ -1550,36 +1578,30 @@ jobs:
   # ── The update feed ─────────────────────────────────────────────────────
   # Memory Desktop updates itself from https://dl.ci.computer/memory/
   # (dl-dev.ci.computer/memory/ for update_feed=dev); see
-  # frontend/apps/desktop/SELF-UPDATE.md. These two jobs put this release
-  # there, on production once the GitHub Release exists, and only in a run
-  # dispatched with dry_run=false. They change nothing about the Release: when
-  # a secret they need is missing they say so and stop, which leaves it as it
-  # is. A dev run has no GitHub Release; these jobs are its only output.
+  # frontend/apps/desktop/SELF-UPDATE.md. These two jobs run only in a run
+  # dispatched with dry_run=false. The first signs the manifest, before the
+  # GitHub Release: the installed app starts only the server images listed
+  # there, so nothing goes out without it. The second puts the release on the
+  # feed, on production once the GitHub Release exists. A dev run has no
+  # GitHub Release; these jobs are its only output.
   #
   # Split like Companion Hub's sign-manifest and upload-r2. The job with the
   # signing key has no R2 token. The job with the token never sees the key. The
   # app checks the signature, so a token alone can't make it install anything.
   update-manifest:
     name: Build and sign the update manifest
-    # Production: once the GitHub Release is out. Dev: there is none (see the
-    # release job), so after the same build gate the release job applies.
-    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, server-images, release]
+    # The same build gate as the release job, which waits for this one.
+    needs: [verify-desktop-build-passed, version, signing, macos, windows, windows-sign, linux, server-images]
     if: >-
       !cancelled()
+      && needs.verify-desktop-build-passed.result == 'success'
       && needs.verify-desktop-build-passed.outputs.live == 'true'
       && needs.server-images.result == 'success'
-      && (
-        needs.release.result == 'success'
-        || (
-          needs.version.outputs.update_feed == 'dev'
-          && needs.verify-desktop-build-passed.result == 'success'
-          && needs.signing.result == 'success'
-          && needs.linux.result == 'success'
-          && (needs.macos.result != 'failure' || needs.signing.outputs.macos != 'true')
-          && (needs.windows.result != 'failure' || needs.signing.outputs.windows != 'true')
-          && needs.windows-sign.result != 'failure'
-        )
-      )
+      && needs.signing.result == 'success'
+      && needs.linux.result == 'success'
+      && (needs.macos.result != 'failure' || needs.signing.outputs.macos != 'true')
+      && (needs.windows.result != 'failure' || needs.signing.outputs.windows != 'true')
+      && needs.windows-sign.result != 'failure'
     # The signing key lives on its own Environment per feed, as Companion-Hub's does.
     environment: ${{ needs.version.outputs.update_feed }}-update-signing
     runs-on: ubuntu-latest
@@ -1587,7 +1609,6 @@ jobs:
     permissions:
       contents: read
     outputs:
-      ready: ${{ steps.key.outputs.ready }}
       manifest_artifact: ${{ steps.keep.outcome == 'success' && format('desktop-update-manifest-attempt-{0}', github.run_attempt) || '' }}
       # The installers the manifest lists, which update-feed uploads: the same artifacts, by name.
       linux_artifact: ${{ needs.linux.outputs.release_artifact }}
@@ -1618,38 +1639,29 @@ jobs:
           if [ "${HAS_KEY}" = "true" ] && [ "${HAS_SLH_DSA_KEY}" = "true" ]; then ready=true; fi
           echo "ready=${ready}" >> "$GITHUB_OUTPUT"
 
-      - name: Decide
-        id: key
+      # Without both, an installed app could not tell which server images are its own
+      # and would start none, so the release stops here.
+      - name: Stop without both signing keys
         env:
           FEED: ${{ needs.version.outputs.update_feed }}
           VERSION: ${{ needs.version.outputs.version }}
           READY: ${{ steps.production_key.outputs.ready || steps.dev_key.outputs.ready }}
         run: |
-          if [ "${READY}" = "true" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          if [ "${READY}" = "true" ]; then exit 0; fi
           secret="MEMORY_DESKTOP_UPDATE_SIGNING_KEY and MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA"
           if [ "${FEED}" = "dev" ]; then secret="MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV and MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV"; fi
-          echo "ready=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::${secret} are not both set on the ${FEED}-update-signing Environment, so this release is not on the ${FEED} update feed. Installed Memory Desktops won't offer it; the GitHub Release is unaffected. See frontend/apps/desktop/SELF-UPDATE.md."
-          {
-            echo "## Update feed skipped"
-            echo
-            echo "${secret} are not both set on the \`${FEED}-update-signing\` Environment, so Memory Desktop ${VERSION} is not on the ${FEED} update feed."
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::${secret} are not both set on the ${FEED}-update-signing Environment, so Memory Desktop ${VERSION} was not released: the app starts only the server images a signed manifest lists. See frontend/apps/desktop/SELF-UPDATE.md."
+          exit 1
 
       # Tags: sync-compose-resources.cjs takes the compose files from the
       # release tag the image tag names, as the platform jobs did.
       - name: Checkout
-        if: steps.key.outputs.ready == 'true'
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
 
       - name: Node.js
-        if: steps.key.outputs.ready == 'true'
         uses: actions/setup-node@v7
         with:
           # The first Node that makes SLH-DSA signatures (sign-desktop-manifest.mjs).
@@ -1659,7 +1671,6 @@ jobs:
       # is what the new version's `docker compose up` pulls. The empty-string
       # guard is the platform jobs', for the same reason.
       - name: Sync compose resources
-        if: steps.key.outputs.ready == 'true'
         working-directory: frontend/apps/desktop
         env:
           CI_SERVER_IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
@@ -1672,7 +1683,6 @@ jobs:
           node scripts/sync-compose-resources.cjs
 
       - name: List the server images
-        if: steps.key.outputs.ready == 'true'
         env:
           IMAGE_TAG: ${{ needs.version.outputs.server_image_tag }}
         run: |
@@ -1683,42 +1693,41 @@ jobs:
 
       # By exact name, as the release job does; never the unsigned builds.
       - name: Download the Linux packages
-        if: steps.key.outputs.ready == 'true' && needs.linux.outputs.release_artifact != ''
+        if: needs.linux.outputs.release_artifact != ''
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.linux.outputs.release_artifact }}
           path: artifacts/release-linux
 
       - name: Download the notarized macOS disk image
-        if: steps.key.outputs.ready == 'true' && needs.macos.outputs.release_artifact != ''
+        if: needs.macos.outputs.release_artifact != ''
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.macos.outputs.release_artifact }}
           path: artifacts/release-macos
 
       - name: Download the signed Windows installers
-        if: steps.key.outputs.ready == 'true' && needs.windows-sign.outputs.release_artifact != ''
+        if: needs.windows-sign.outputs.release_artifact != ''
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.windows-sign.outputs.release_artifact }}
           path: artifacts/release-windows
 
       - name: Build the manifest
-        if: steps.key.outputs.ready == 'true'
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           DOWNLOAD_BASE_URL: ${{ needs.version.outputs.update_feed == 'production' && 'https://dl.ci.computer/memory' || 'https://dl-dev.ci.computer/memory' }}
         run: node scripts/release/build-desktop-manifest.mjs artifacts server-images.json update-manifest/manifest.json
 
       - name: Sign the manifest (production)
-        if: steps.key.outputs.ready == 'true' && needs.version.outputs.update_feed == 'production'
+        if: needs.version.outputs.update_feed == 'production'
         env:
           MEMORY_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY }}
           MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA }}
         run: node scripts/release/sign-desktop-manifest.mjs update-manifest/manifest.json production
 
       - name: Sign the manifest (dev)
-        if: steps.key.outputs.ready == 'true' && needs.version.outputs.update_feed == 'dev'
+        if: needs.version.outputs.update_feed == 'dev'
         env:
           MEMORY_DESKTOP_UPDATE_SIGNING_KEY: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_DEV }}
           MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA: ${{ secrets.MEMORY_DESKTOP_UPDATE_SIGNING_KEY_SLH_DSA_DEV }}
@@ -1726,7 +1735,6 @@ jobs:
 
       - name: Keep the signed manifest for the upload
         id: keep
-        if: steps.key.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
           retention-days: 7
@@ -1736,8 +1744,12 @@ jobs:
 
   update-feed:
     name: Put the release on the update feed
-    needs: [version, update-manifest]
-    if: always() && needs.update-manifest.result == 'success' && needs.update-manifest.outputs.ready == 'true'
+    # Production: once the GitHub Release is out. Dev: there is none.
+    needs: [version, update-manifest, release]
+    if: >-
+      !cancelled()
+      && needs.update-manifest.result == 'success'
+      && (needs.release.result == 'success' || needs.version.outputs.update_feed == 'dev')
     # The `dev` Environment's token writes dl-dev only, `production`'s dl-prod only.
     environment: ${{ needs.version.outputs.update_feed }}
     runs-on: ubuntu-latest

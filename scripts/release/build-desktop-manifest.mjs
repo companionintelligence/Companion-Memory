@@ -81,6 +81,12 @@ export function buildManifest({ artifactsDir, version, baseUrl, date, server }) 
     throw new Error('The manifest needs the server images (desktop-server-images.mjs)');
   }
 
+  // The app starts nothing from a manifest with a bare tag in it (src-tauri/src/updater/images.rs).
+  const unpinned = server.images.find(({ ref }) => !/^[^@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$/.test(ref));
+  if (unpinned) {
+    throw new Error(`The manifest needs each server image's digest, and ${unpinned.ref} has none`);
+  }
+
   const manifest = {
     version,
     date: date || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),

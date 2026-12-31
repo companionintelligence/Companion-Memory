@@ -128,6 +128,8 @@ const mockLoginThrottle = {
       provide: HubForwardAuthBridgeService,
       useValue: {
         verifyUsername: jest.fn().mockReturnValue(null),
+        firstAccountRefusal: jest.fn().mockResolvedValue(null),
+        isHubAdmin: jest.fn().mockReturnValue(false),
         alignSession: jest.fn().mockResolvedValue({ username: null, replaced: false }),
         describeIdentity: jest.fn().mockResolvedValue({ username: null, accountId: null, refused: null }),
       },
