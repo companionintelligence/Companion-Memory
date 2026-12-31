@@ -78,7 +78,7 @@ async function ensureIosAlwaysAuthorization(): Promise<boolean> {
  * enqueue a no-op.
  *
  * There is no on-screen trail. `when_in_use` on native records nothing on its own: a current
- * location is fetched on request (`getCurrentDeviceLocation`) when a note or photo needs one.
+ * location is fetched on request (`getCurrentDeviceLocation`) when someone adds a place.
  * The foreground watcher that used to provide one came from
  * `@capacitor-community/background-geolocation`, whose once-per-second GPS request never
  * stopped when the app left the screen and which our own location foreground service kept
@@ -86,10 +86,11 @@ async function ensureIosAlwaysAuthorization(): Promise<boolean> {
  *
  * Plain web records nothing either (its browser trail went the same day, for the same
  * reason): a browser has no background monitor, and the one thing worth a location there,
- * placing a note or photo, asks for a single high-accuracy fix on demand through
+ * adding a place, asks for a single high-accuracy fix on demand through
  * `getCurrentDeviceLocation`.
  *
- * Consent is per-device (localStorage). Settings → Location owns the disclosure.
+ * Consent is per-device (localStorage) until the phone signs out, which turns it off for whoever signs
+ * in next (`useAuth`). Settings → Location owns the disclosure.
  */
 export function useLocationTracking(options: { watch?: boolean } = {}) {
   const { watch = true } = options;

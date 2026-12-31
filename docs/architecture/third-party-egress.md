@@ -89,6 +89,24 @@ who receives them and that the appliance no longer has to hold a provider key. S
 any disclosure: where the appliance has a Portal device key, geocoding leaves the box by default,
 to a first-party service.
 
+That includes where a person's phone has been. Three paths send an exact position from a phone:
+
+- **Use my location** on the add-place sheet sends the one it reads, at once.
+- A photo or video with a time but no GPS is described with the position recorded nearest to it, which
+  is looked up unless one of the person's own places is close by (`CaptureContextService.test.ts`).
+- `enrich.position_reverse` runs once a day and sends one position for each ~11 m cell with a stay:
+  fixes in at least five different minutes, all within an hour of one of them
+  (`PositionReverseStage.integration.spec.ts`). The phone apps pause while the phone is still, so an
+  ordinary stop rarely gets there. Somebody who keeps moving around one place can, and so can an
+  imported track.
+
+Portal may pass a position on to an outside geocoding service. The location dialogs, the add-place
+sheet, the iPhone prompts and Settings → Privacy tell people this and have to change with it
+(`LocationSection.test.tsx`, `CurrentLocationField.test.tsx`,
+`nativeAppConfig.node.test.ts`, `PrivacySection.test.tsx`). With **Place lookups** off, a lookup that was
+already queued is not sent either (`PipelineSliceListener.spec.ts`, `GeocodeBatchListener.test.ts`,
+`PortalGeocodeProvider.test.ts`).
+
 Esri sends where you are looking; the geocoder is sent what your records say.
 
 ### The map's route lines — Google Directions (**removed** 2026-12-24)

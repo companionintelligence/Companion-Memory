@@ -19,6 +19,7 @@ jest.mock('@ci/configuration', () => {
   };
 });
 
+import { OutboundPolicyStore } from '@ci/common/outbound';
 import config from '@ci/configuration';
 
 import { NON_RETRYABLE_STATUSES, RETRYABLE_STATUSES } from '../GeocodeService';
@@ -364,6 +365,35 @@ describe('PortalGeocodeProvider transient failures are never cacheable negatives
 
     expect(fetchFn).toHaveBeenCalledTimes(3);
     expectUncacheableFailure(result);
+  });
+
+  it('does not send a position again once place lookups are turned off between two tries', async () => {
+    jest.useFakeTimers();
+    const fetchFn = mockFetch([mockResponse({}, { ok: false, status: 503 })]);
+    const pending = makeProvider().reverseGeocode(37.42, -122.08);
+
+    await jest.advanceTimersByTimeAsync(0);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    try {
+      OutboundPolicyStore.applyLocal({
+        key: 'place_lookups',
+        enabled: false,
+        updatedAt: null,
+        updatedBy: null,
+      });
+      await jest.advanceTimersByTimeAsync(10_000);
+
+      expect((await pending).status).toBe('OUTBOUND_DISABLED');
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    } finally {
+      OutboundPolicyStore.applyLocal({
+        key: 'place_lookups',
+        enabled: true,
+        updatedAt: null,
+        updatedBy: null,
+      });
+    }
   });
 
   it('does not retry a 401, and reports it as transient rather than REQUEST_DENIED', async () => {

@@ -49,11 +49,11 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Companion uses Face ID to unlock the app when you have turned on the app lock, so only you can see your memory.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Companion connects to your Companion appliance on your local network, so your notes, photos and events stay on hardware you control.</string>
+	<string>Companion connects to your Companion appliance on your local network, where your notes, photos and events are stored.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Companion records your location when you move a meaningful distance, including while your phone is locked, so your memory can attach where you were to notes, photos and events after you leave the app. It does not keep a blue location indicator up while you stay put. Locations are sent only to your own Companion server.</string>
+	<string>Companion records your location when you move a meaningful distance, including while your phone is locked, so your memory can attach where you were to notes, photos and events after you leave the app. It does not keep a blue location indicator up while you stay put. Locations go to your Companion server. To name the places where you stayed or took photos or videos, that server can send exact positions to a lookup service. By default this is Companion Intelligence, the maker of this app, which may pass them to an outside map service. Lookups are on until an administrator turns them off in Companion's Settings, under Privacy.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Companion records where you are while you use it, so your memory can place your notes, photos and events on a map. Locations are sent only to your own Companion server.</string>
+	<string>Companion uses your location when you add a place and, if you choose Always, to put your notes, photos and events on a map. It goes to your Companion server. To find place names, that server can send exact positions to a lookup service. By default this is Companion Intelligence, the maker of this app, which may pass them to an outside map service. Lookups are on until an administrator turns them off in Companion's Settings, under Privacy.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Companion uses the microphone to record audio and video for your memory.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

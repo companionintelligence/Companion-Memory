@@ -66,6 +66,19 @@ describe('PrivacySection', () => {
     expect(screen.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
   });
 
+  it('says what a place lookup sends, to whom, when, and what turning it off does', async () => {
+    renderPrivacy();
+    const hint = await screen.findByText(/To find place names/);
+
+    expect(hint).toHaveTextContent(/exact positions from your records/);
+    expect(hint).toHaveTextContent(/where your phone is or has been/);
+    expect(hint).toHaveTextContent(
+      /Lookups happen for things you add or import, and up to once a day for events and places where you stayed/,
+    );
+    expect(hint).toHaveTextContent(/Companion Intelligence.*outside map service/);
+    expect(hint).toHaveTextContent(/When this is off, no new lookups are sent/);
+  });
+
   it('hides paths and credentials and lets a non-admin select a browser-only XYZ service', async () => {
     h.fetchJson.mockResolvedValue({
       ...settings(false),

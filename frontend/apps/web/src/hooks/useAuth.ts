@@ -14,6 +14,7 @@ import {
   getApiBaseUrl,
   getPersistedApiBaseUrl,
   persistApiBaseUrl,
+  publishLocationTrackingMode,
   setApiBaseUrl,
   syncNativeIntentConfig,
   getApiKey,
@@ -40,6 +41,7 @@ import {
   secureStorageRemove,
   secureStorageSet,
   takePendingNativeOidcSignIn,
+  writeLocationTrackingMode,
 } from '@ci/common';
 import { jwtDecode } from 'jwt-decode';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -1034,6 +1036,14 @@ function useAuth(): ReturnValue {
     if (deviceApp) {
       stopDeviceAccessTokens();
       setNativeKeyId(null);
+    }
+
+    if (isNativePlatform()) {
+      // Whether this phone records where it goes is kept on the phone. Left on, it recorded the next
+      // person to sign in here, who had not agreed to it: Settings > Location showed Always as chosen
+      // already, so its dialog never told them who gets their positions.
+      writeLocationTrackingMode('off');
+      publishLocationTrackingMode('off');
     }
 
     // Revoke it on the server while the app still knows which server that is (the

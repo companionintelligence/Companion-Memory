@@ -210,7 +210,7 @@ export function LocationSection() {
           help={
             showAlways
               ? undefined
-              : 'Background location is on the mobile app. This device uses location only when you ask it to, such as placing a note or photo.'
+              : 'Background location is on the mobile app. This device uses location only when you ask it to, such as when you add a place.'
           }
           control={
             <SegmentedControl
@@ -299,17 +299,22 @@ export function LocationSection() {
         open={pendingMode === 'when_in_use'}
         onOpenChange={(open) => !open && setPendingMode(null)}
       >
-        <AlertDialog.Content>
+        <AlertDialog.Content className="max-h-[90dvh] overflow-y-auto">
           <AlertDialog.Header className="text-left">
             <AlertDialog.Title>Use your location while using Companion?</AlertDialog.Title>
             <AlertDialog.Description>
               <span className="block">
-                Companion can use this phone&apos;s location when you ask it to, such as placing a note or
-                photo on the map. Nothing is recorded in the background.
+                Companion can use this phone&apos;s location when you ask it to, such as when you add a place.
+                Nothing is recorded in the background.
               </span>
               <span className="mt-2 block">
-                Locations go only to your Companion server — never ads. You can say no and keep using the app.
+                Your location goes to your Companion server, and Companion never uses it for ads. To find a
+                place&apos;s name, that server can send the exact position to a lookup service. By default
+                this is Companion Intelligence, the maker of this app, which may pass it to an outside map
+                service. Lookups are on until an administrator turns them off in Settings &gt; Privacy &gt;
+                Place lookups.
               </span>
+              <span className="mt-2 block">You can say no and keep using the app.</span>
             </AlertDialog.Description>
           </AlertDialog.Header>
           <AlertDialog.Footer>
@@ -327,7 +332,7 @@ export function LocationSection() {
       </AlertDialog>
 
       <AlertDialog open={pendingMode === 'always'} onOpenChange={(open) => !open && setPendingMode(null)}>
-        <AlertDialog.Content>
+        <AlertDialog.Content className="max-h-[90dvh] overflow-y-auto">
           <AlertDialog.Header className="text-left">
             <AlertDialog.Title>Remember places in the background?</AlertDialog.Title>
             <AlertDialog.Description>
@@ -338,8 +343,15 @@ export function LocationSection() {
               </span>
               {alwaysCopy && <span className="mt-2 block">{alwaysCopy.prompt}</span>}
               <span className="mt-2 block">
-                Locations go only to your Companion server and are never used for ads. You can stay on While
-                using, or turn location off, and keep using Companion.
+                Locations go to your Companion server, and Companion never uses them for ads. To find place
+                names, that server can send exact positions to a lookup service. By default this is Companion
+                Intelligence, the maker of this app, which may pass them to an outside map service. This can
+                happen for places, photos and videos that you add, and once a day for places where you stayed.
+                Lookups are on until an administrator turns them off in Settings &gt; Privacy &gt; Place
+                lookups.
+              </span>
+              <span className="mt-2 block">
+                You can stay on While using, or turn location off, and keep using Companion.
               </span>
             </AlertDialog.Description>
           </AlertDialog.Header>
@@ -381,5 +393,5 @@ function modeDescription(mode: LocationTrackingMode, native: boolean): string {
     return 'Companion records your location in the background, including while your phone is locked or the app is closed, so it can attach places to your notes, photos and events on the map.';
   }
 
-  return "Companion uses this device's location only when you ask it to, such as placing a note or photo. Nothing is recorded in the background.";
+  return "Companion uses this device's location only when you ask it to, such as when you add a place. Nothing is recorded in the background.";
 }

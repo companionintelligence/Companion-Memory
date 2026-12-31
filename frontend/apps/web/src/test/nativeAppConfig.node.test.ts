@@ -90,6 +90,9 @@ function swiftAndC(folder: string): string[] {
 }
 
 const infoPlist = () => readFileSync(join(IOS, 'ios/App/App/Info.plist'), 'utf8');
+/** The words iOS shows when it asks for a permission. */
+const iosPrompt = (key: string) =>
+  new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(infoPlist())?.[1];
 const androidManifest = () => readFileSync(join(ANDROID, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
 
 describe('native app config — OIDC deep-link scheme stays in sync', () => {
@@ -275,6 +278,59 @@ describe('native app config — store-required settings are not silently reverte
     expect(plist).toContain('NSPhotoLibraryAddUsageDescription');
     expect(plist).toContain('NSPhotoLibraryUsageDescription');
     expect(plist).toContain('Companion reads photos you choose');
+  });
+
+  // The server looks up place names through Companion Intelligence unless its operator chose another
+  // service or an administrator turned lookups off. iOS shows these two prompts, and the drafts
+  // below become the store answers and the Hub listing, so none of them may promise that positions
+  // reach only the person's own server.
+  it.each([
+    ['NSLocationWhenInUseUsageDescription', 'To find place names'],
+    ['NSLocationAlwaysAndWhenInUseUsageDescription', 'where you stayed or took photos or videos'],
+  ])('%s says who else gets exact positions, and what turns it off', (key, lookedUp) => {
+    const prompt = iosPrompt(key);
+
+    expect(prompt).not.toMatch(/only to your/);
+    expect(prompt).toContain(`${lookedUp}, that server can send exact positions to a lookup service`);
+    expect(prompt).toMatch(/By default this is Companion Intelligence, the maker of this app/);
+    expect(prompt).toMatch(/may pass them to an outside map service/);
+    expect(prompt).toMatch(/on until an administrator turns them off in Companion's Settings, under Privacy/);
+  });
+
+  // Lookups send the place text of events as well, so finding the appliance nearby is no reason to
+  // promise that anything stays on it.
+  it('the local network prompt says where records are stored, not that they stay there', () => {
+    const prompt = iosPrompt('NSLocalNetworkUsageDescription');
+
+    expect(prompt).toMatch(/on your local network, where your notes, photos and events are stored/);
+    expect(prompt).not.toMatch(/\bstay|never leave/);
+  });
+
+  // The three ways an exact position from a phone gets to the lookup service, listed under
+  // "Geocoding" in docs/architecture/third-party-egress.md.
+  it.each(['ios', 'android'])('the %s store answers name every position a place lookup sends', (app) => {
+    const text = read(`frontend/apps/${app}/DEVICE_DATA_COMPLIANCE.md`);
+
+    expect(text).toContain('the one read by **Use my location** when someone adds a place');
+    expect(text).toContain('nearest to a photo or video that has no GPS of its own');
+    expect(text).toContain('once a day those of places where the phone recorded a stay');
+  });
+
+  it.each([
+    'frontend/apps/ios/DEVICE_DATA_COMPLIANCE.md',
+    'frontend/apps/android/DEVICE_DATA_COMPLIANCE.md',
+    'frontend/apps/ios/DELIVERY.md',
+    'frontend/apps/android/DELIVERY.md',
+    'frontend/apps/ios/ios/App/App/PrivacyInfo.xcprivacy',
+    'scripts/publish/manifest/metadata/description.md',
+  ])('%s names the place lookup instead of promising that nothing leaves the server', (file) => {
+    // Quote marks and wrapped lines would hide a phrase from the search.
+    const text = read(file).replace(/\r?\n>?\s*/g, ' ');
+
+    expect(text).not.toMatch(
+      /only to that user-controlled|no vendor cloud|no cloud service|no cloud\.|zero cloud|no third-party sharing;|no data is shared|across the board|a single request leaving|sent to a third-party API|everything stays on your appliance/i,
+    );
+    expect(text).toMatch(/place lookups?/i);
   });
 
   it('keeps the iOS cleartext exception scoped to web content, not app-wide', () => {
