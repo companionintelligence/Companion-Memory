@@ -32,6 +32,14 @@
       if (window.CSS && CSS.supports && CSS.supports('color', 'oklch(0 0 0)')) {
         location.replace('/');
       }
+
+      // Without a listener the app does nothing on Back, because this page has nothing to go back to.
+      var app = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.App;
+      if (app) {
+        app.addListener('backButton', function () {
+          app.minimizeApp();
+        });
+      }
     </script>
   </head>
   <body>

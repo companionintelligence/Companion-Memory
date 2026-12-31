@@ -56,7 +56,9 @@ const config: CapacitorConfig = {
       launchFadeOutDuration: 0,
     },
     StatusBar: {
-      style: 'DARK',
+      // LIGHT is dark icons, for this white bar. The web app sets its own style when it starts, but the page
+      // for an old WebView (errorPath) does not, and with DARK its clock and icons went white on white.
+      style: 'LIGHT',
       backgroundColor: '#ffffff',
       overlaysWebView: false,
     },

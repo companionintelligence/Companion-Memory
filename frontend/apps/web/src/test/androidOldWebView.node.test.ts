@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 import { resolveConfig } from 'vite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import config from '../../vite.config';
 
@@ -36,5 +37,29 @@ describe('the Android app on an old WebView', () => {
 
     expect(html).toContain('Update Android System WebView');
     expect(html).not.toMatch(/type="module"|<link|src=|=>|\b(?:const|let)\s|var\(--/);
+  });
+
+  it('leaves the app on Back, which the app ignores while no page listens', () => {
+    const html = readFileSync(new URL('../../public/webview-update.html', import.meta.url), 'utf8');
+    const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+    const App = { addListener: vi.fn(), minimizeApp: vi.fn() };
+    const Capacitor = { Plugins: { App } };
+
+    runInNewContext(script, { window: { Capacitor }, Capacitor });
+    expect(App.addListener).toHaveBeenCalledWith('backButton', expect.any(Function));
+    expect(App.minimizeApp).not.toHaveBeenCalled();
+    App.addListener.mock.calls[0][1]();
+    expect(App.minimizeApp).toHaveBeenCalledTimes(1);
+
+    // In a browser, where there is no app, the script does nothing.
+    expect(() => runInNewContext(script, { window: {} })).not.toThrow();
+  });
+
+  it('starts with dark status icons, because that page and the start screen are white', () => {
+    const statusBar = /StatusBar: \{([\s\S]*?)\n {4}\}/.exec(capacitorConfig)?.[1];
+
+    expect(statusBar).toContain("backgroundColor: '#ffffff'");
+    // Capacitor's LIGHT is for a light bar: dark icons.
+    expect(statusBar).toContain("style: 'LIGHT'");
   });
 });
