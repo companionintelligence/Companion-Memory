@@ -98,8 +98,7 @@ function build() {
     makeLogger() as never,
     budget as never,
     {
-      fetch: (account: unknown, _client: unknown, read: (value: unknown) => Promise<Response>) =>
-        read(account),
+      fetch: (account: unknown, read: (value: unknown) => Promise<Response>) => read(account),
     } as never,
   );
 

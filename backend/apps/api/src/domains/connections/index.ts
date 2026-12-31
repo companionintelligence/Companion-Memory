@@ -44,6 +44,7 @@ import { ConnectionEntity } from './entities/ConnectionEntity';
 import { ProviderEntity } from './entities/ProviderEntity';
 import { ProviderKeyEntity } from './entities/ProviderKeyEntity';
 import { CloudOAuthProxyService } from './services/CloudOAuthProxyService';
+import { ConnectionRenewalService } from './services/ConnectionRenewalService';
 import { ConnectionService } from './services/ConnectionService';
 import { ProviderKeyService } from './services/ProviderKeyService';
 import { ProviderService } from './services/ProviderService';
@@ -61,6 +62,7 @@ import { ProviderService } from './services/ProviderService';
     RedditClient,
     GoogleClient,
     CloudOAuthProxyService,
+    ConnectionRenewalService,
     ConnectionService,
     ProviderService,
     ProviderKeyService,
@@ -77,6 +79,7 @@ import { ProviderService } from './services/ProviderService';
   exports: [
     ClientFactory,
     CloudOAuthProxyService,
+    ConnectionRenewalService,
     ConnectionService,
     ProviderService,
     ProviderKeyService,
@@ -98,7 +101,13 @@ export class ConnectionsModule {}
 export { ConnectionEntity, ProviderEntity, ProviderKeyEntity };
 
 // Services
-export { ConnectionService, ProviderService, ProviderKeyService, CloudOAuthProxyService };
+export {
+  ConnectionRenewalService,
+  ConnectionService,
+  ProviderService,
+  ProviderKeyService,
+  CloudOAuthProxyService,
+};
 export type { PortalDeviceApplication } from './services/CloudOAuthProxyService';
 export { ClientFactory } from './clients';
 export {
@@ -151,3 +160,4 @@ export type {
 
 export { OUTLOOK_SKIP_REGEX, ONEDRIVE_ETAG_REGEX } from './clients/constants';
 export { callbackRequestOrigin } from './utils/callbackUrls';
+export { SignInEndedError } from './utils/signInEnded';

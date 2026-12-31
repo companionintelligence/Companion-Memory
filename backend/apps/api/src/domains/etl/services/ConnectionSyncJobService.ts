@@ -495,6 +495,13 @@ export class ConnectionSyncJobService {
          FROM (SELECT DISTINCT ON (connection_id) id, updated_at
                  FROM ci_etl.connection_sync_jobs pending
                 WHERE pending.status = 'pending'
+                  -- Waits for the new sign-in instead of failing: the job runs as soon as there is one.
+                  AND NOT EXISTS (SELECT 1
+                                    FROM ci.connections c
+                                    JOIN ci.providers p ON p.id = c.provider_id
+                                   WHERE c.id = pending.connection_id
+                                     AND c.needs_reauth
+                                     AND p.auth_type = 'oauth2')
                   ${scoped ? 'AND pending.user_id = $2::uuid' : ''}
                   AND NOT EXISTS (SELECT 1
                                     FROM ci_etl.connection_sync_jobs busy

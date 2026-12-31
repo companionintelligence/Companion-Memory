@@ -270,6 +270,22 @@ export class ConnectionService {
     return true;
   }
 
+  /**
+   * Mark the connections whose access token ran out and that have no refresh token to renew it with
+   * (Facebook). {@link findActiveConnections} leaves them out, so nothing would ever say that they
+   * need a new sign-in.
+   */
+  async markExpiredSignIns(): Promise<void> {
+    await this.connectionRepository.query(
+      `UPDATE ci.connections c SET needs_reauth = true, updated_at = clock_timestamp()
+         FROM ci.providers p
+        WHERE p.id = c.provider_id AND p.auth_type = 'oauth2'
+          AND c.active AND NOT c.needs_reauth
+          AND c.access_token IS NOT NULL AND c.refresh_token IS NULL
+          AND c.token_expiry <= clock_timestamp()`,
+    );
+  }
+
   async findActiveConnections() {
     const entities = await this.connectionRepository.find({
       where: [

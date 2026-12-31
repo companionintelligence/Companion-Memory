@@ -161,7 +161,34 @@ describe('account coverage', () => {
     expect(await screen.findByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByText('Account ending in 1234')).toBeInTheDocument();
     expect(screen.queryByText(/opaque-identity/)).toBeNull();
-    expect(screen.getByText('Reconnect')).toBeInTheDocument();
+    expect(screen.getByText('Sign-in ended')).toBeInTheDocument();
+  });
+
+  it('opens the sign-in page of the account whose sign-in ended, and only offers it there', async () => {
+    const connect = vi.fn(
+      async () => new Response('{"message":"The service is not set up"}', { status: 409 }),
+    );
+    vi.stubGlobal('fetch', connect);
+    mock.accounts = [{ ...account('work', 'work@example.org'), needsReauth: true }, account('home', 'home@')];
+
+    try {
+      show();
+      const buttons = await screen.findAllByRole('button', { name: /^Sign in again/ });
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]).toHaveAccessibleName('Sign in again to Google work@example.org');
+
+      fireEvent.click(buttons[0]);
+      await waitFor(() =>
+        expect(connect).toHaveBeenCalledWith(
+          expect.stringContaining('/api/connections/work/connect'),
+          expect.anything(),
+        ),
+      );
+      // It can be tried again after a refusal.
+      await waitFor(() => expect(buttons[0]).toBeEnabled());
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps a late response from a previous account out of the next list', async () => {

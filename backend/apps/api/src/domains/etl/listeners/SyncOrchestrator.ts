@@ -6,8 +6,10 @@ import { FeatureService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { Cron } from '@ci/common/schedule';
 import {
+  ConnectionRenewalService,
   ConnectionService,
   ClientFactory,
+  SignInEndedError,
   purgeIfConnectionDeleted,
   type Connection,
 } from '@ci/domains/connections';
@@ -59,6 +61,15 @@ type SyncJobType = 'incremental' | 'historical';
  * dead. `updated_at` moves on every write the executor makes, so a job that is
  * genuinely working keeps resetting the window.
  */
+/**
+ * What a job records when its access token could not be renewed: `ended` when only a new sign-in
+ * helps (the connection is marked, and is not swept until then), `failed` when it may pass.
+ */
+type RenewalJobError = { error: string; renewal: 'ended' | 'failed' };
+
+/** How long a sweep waits to try again after a renewal that may pass, as after a success. */
+const RENEWAL_RETRY_MS = INCREMENTAL_SYNC_INTERVAL_MS;
+
 function isStalled(job: Pick<ConnectionSyncJobEntity, 'status' | 'updatedAt'>): boolean {
   return job.status === 'in_progress' && Date.now() > new Date(job.updatedAt).getTime() + STALLED_SYNC_MS;
 }
@@ -86,6 +97,7 @@ export class SyncOrchestrator {
     private readonly eventService: EventService,
     private readonly endpointServiceMap: EndpointServiceMap,
     private readonly clientFactory: ClientFactory,
+    private readonly connectionRenewal: ConnectionRenewalService,
     private readonly featureService: FeatureService,
     private readonly logger: LoggerService,
     /** For `DELETED_CONNECTION_PURGER` (bound by PrivacyModule), resolved when a job ends. */
@@ -137,6 +149,8 @@ export class SyncOrchestrator {
   }
 
   private async sweepActiveConnections(): Promise<void> {
+    await this.connectionService.markExpiredSignIns();
+
     const activeConnections = await this.connectionService.findActiveConnections();
 
     // for...of, not forEach. `Array.prototype.forEach` discards the promise an
@@ -206,14 +220,17 @@ export class SyncOrchestrator {
       // `updatedAt` is the fallback for a row that predates that stamp.
       const finishedAt = new Date(lastSuccess.completedAt ?? lastSuccess.updatedAt).getTime();
 
-      if (Date.now() >= finishedAt + INCREMENTAL_SYNC_INTERVAL_MS) {
+      if (
+        Date.now() >= finishedAt + INCREMENTAL_SYNC_INTERVAL_MS &&
+        (await this.lastRenewal(connection, endpoint, 'incremental')) !== 'waiting'
+      ) {
         await this.createSyncJob(connection, endpoint, 'incremental', lastSuccess.nextCursor);
       }
 
       return;
     }
 
-    if (!(await this.hasAnyJob(connection, endpoint, 'incremental'))) {
+    if (await this.mayStartFirst(connection, endpoint, 'incremental')) {
       await this.createSyncJob(connection, endpoint, 'incremental');
     }
   }
@@ -240,7 +257,7 @@ export class SyncOrchestrator {
     const lastSuccess = await this.findLatestSuccess(connection, endpoint, 'historical');
 
     if (!lastSuccess) {
-      if (!(await this.hasAnyJob(connection, endpoint, 'historical'))) {
+      if (await this.mayStartFirst(connection, endpoint, 'historical')) {
         await this.createSyncJob(connection, endpoint, 'historical');
       }
 
@@ -250,6 +267,10 @@ export class SyncOrchestrator {
     const nextCursor = lastSuccess.nextCursor ?? {};
 
     if (Object.keys(nextCursor).length > 0) {
+      if ((await this.lastRenewal(connection, endpoint, 'historical')) === 'waiting') {
+        return;
+      }
+
       await this.createSyncJob(connection, endpoint, 'historical', nextCursor);
 
       return;
@@ -261,7 +282,10 @@ export class SyncOrchestrator {
       return;
     }
 
-    if (Date.now() > new Date(lastSuccess.completedAt).getTime() + providerEndpoint.TTL * 1000) {
+    if (
+      Date.now() > new Date(lastSuccess.completedAt).getTime() + providerEndpoint.TTL * 1000 &&
+      (await this.lastRenewal(connection, endpoint, 'historical')) !== 'waiting'
+    ) {
       await this.createSyncJob(connection, endpoint, 'historical');
     }
   }
@@ -354,6 +378,53 @@ export class SyncOrchestrator {
     );
 
     return any != null;
+  }
+
+  /**
+   * Whether an endpoint without a success gets a job: it never had one, or its last one only failed
+   * because the access token could not be renewed. That failure says nothing about the endpoint, and
+   * without this a service whose first sync met a dead sign-in would stay empty after a new one.
+   */
+  private async mayStartFirst(connection: Connection, endpoint: string, type: SyncJobType): Promise<boolean> {
+    return (
+      !(await this.hasAnyJob(connection, endpoint, type)) ||
+      (await this.lastRenewal(connection, endpoint, type)) === 'retry'
+    );
+  }
+
+  /**
+   * Whether this endpoint's latest failure was a renewal, and if so whether its next try is due.
+   *
+   * A renewal fails within a second, so without the wait every endpoint would ask the service, or CI
+   * Portal, for a new token once a minute for as long as it is down. A sign-in that ended has no
+   * wait: its connection is only swept again after the person signed in.
+   */
+  private async lastRenewal(
+    connection: Connection,
+    endpoint: string,
+    type: SyncJobType,
+  ): Promise<'none' | 'waiting' | 'retry'> {
+    const [failure] = await this.connectionSyncJobService.search(
+      { userId: connection.userId },
+      {
+        connectionId: connection.id,
+        userId: connection.userId,
+        endpointName: endpoint,
+        type,
+        statuses: ['failed'],
+        orderBy: 'completed_at:DESC',
+        limit: 1,
+      },
+    );
+    const renewal = (failure?.error as Partial<RenewalJobError> | null | undefined)?.renewal;
+
+    if (!failure || !renewal) {
+      return 'none';
+    }
+
+    const failedAt = new Date(failure.completedAt ?? failure.updatedAt).getTime();
+
+    return renewal === 'failed' && Date.now() < failedAt + RENEWAL_RETRY_MS ? 'waiting' : 'retry';
   }
 
   private async failStalledJob(connection: Connection, job: ConnectionSyncJobEntity): Promise<void> {
@@ -519,24 +590,27 @@ export class SyncOrchestrator {
     const client = this.clientFactory.getClientByProviderId(connection.provider?.id);
 
     if (refreshToken && tokenExpiry && new Date(tokenExpiry) < new Date()) {
-      let newCredentials;
-      const refreshCredentials = await client.refreshAccessToken(connection);
+      try {
+        connection = await this.connectionRenewal.renew(connection);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unknown error';
 
-      //Some providers explicitly return null for refreshToken, which was overwriting the
-      //existing refreshToken. Strip it out in those cases.
-      if (refreshCredentials.refreshToken == null) {
-        const { refreshToken, ...stripped } = refreshCredentials;
-        newCredentials = stripped;
-      } else {
-        newCredentials = { ...refreshCredentials };
+        this.logger.error('Could not renew the access token for a sync job', {
+          connectionId: connection.id,
+          connectionSyncJobId: syncJob.id,
+          error: message,
+        });
+
+        await this.connectionSyncJobService.markAsCompleted({ userId: SYSTEM_USER }, syncJob.id, 'failed', {
+          error: message,
+          renewal: err instanceof SignInEndedError ? 'ended' : 'failed',
+        } satisfies RenewalJobError);
+
+        return;
       }
-
-      connection = await this.connectionService.update({ userId: connection.userId }, connection.id, {
-        ...newCredentials,
-      });
     }
 
-    const providerName = connection!.provider!.name;
+    const providerName = connection.provider!.name;
 
     const serviceFunction = this.endpointServiceMap.getSyncFunction(providerName!, syncJob.endpointName);
 
@@ -555,7 +629,7 @@ export class SyncOrchestrator {
 
     try {
       const results = await serviceFunction({
-        connection: connection!,
+        connection,
         client,
         nextCursor: syncJob.cursor!,
         historical: syncJob.type === 'historical',
@@ -584,9 +658,9 @@ export class SyncOrchestrator {
       //
       // Merged into the existing object rather than replacing it: syncState also
       // carries per-endpoint cursors that the next run needs.
-      await this.connectionService.update({ userId: connection!.userId }, connection!.id, {
+      await this.connectionService.update({ userId: connection.userId }, connection.id, {
         syncState: {
-          ...(connection!.syncState ?? {}),
+          ...(connection.syncState ?? {}),
           lastSyncedAt: completedAt.toISOString(),
         },
       });

@@ -10,6 +10,7 @@ import { gql } from '@/graphql';
 
 import { SERVICE_PROVIDERS } from './ServiceIntegrationsSection';
 import { type AccountCoverage, useConnectionCoverage } from './useConnectionCoverage';
+import { useSignInAgain } from './useSignInAgain';
 import type { SyncControls } from './useSyncControls';
 
 export interface Provider {
@@ -124,7 +125,7 @@ function AccountStatus({ account, coverage }: { account: Connection; coverage?: 
   const status = !account.active
     ? 'Paused'
     : account.needsReauth
-      ? 'Reconnect'
+      ? 'Sign-in ended'
       : failed.length
         ? failed.length === 1
           ? `${failed[0]} failed`
@@ -293,6 +294,7 @@ function AccountRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [action, setAction] = useState<'confirm' | 'saving' | 'error'>();
+  const { signInAgain, opening } = useSignInAgain();
   const id = rawId('connection', account.id);
   const provider = account.provider;
   const brand = SERVICE_PROVIDERS.find((item) => item.rawId === rawId('provider', provider?.id ?? ''));
@@ -344,6 +346,17 @@ function AccountRow({
         )}
         <div className="col-span-3 col-start-1 row-start-2 pl-10 @xl:col-span-1 @xl:col-start-2 @xl:row-start-1 @xl:pl-0">
           <AccountStatus account={account} coverage={coverage} />
+          {account.active && account.needsReauth && (
+            <button
+              type="button"
+              className="mr-3 min-h-8 text-xs font-medium text-primary underline underline-offset-2"
+              onClick={() => void signInAgain(id)}
+              disabled={opening}
+              aria-label={`Sign in again to ${name} ${label}`}
+            >
+              Sign in again
+            </button>
+          )}
           {canChange && !action && (
             <button
               type="button"

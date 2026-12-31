@@ -27,6 +27,7 @@ describe('ConnectionResolver.updateConnection', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
 
     await resolver.updateConnection(ctx, {

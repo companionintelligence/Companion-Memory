@@ -501,7 +501,7 @@ export class CloudFileIngestService {
       provider: GOOGLE_DRIVE_PROVIDER,
       label: 'Drive',
       fetch: (range) =>
-        this.requests.fetch(connection, this.googleClient, (account) =>
+        this.requests.fetch(connection, (account) =>
           range
             ? this.googleClient.requestRaw(account, endpoint, {
                 headers: { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` },
@@ -516,9 +516,7 @@ export class CloudFileIngestService {
       provider: DROPBOX_PROVIDER,
       label: 'Dropbox',
       fetch: (range) =>
-        this.requests.fetch(connection, this.dropboxClient, (account) =>
-          this.dropboxClient.download(account, fileId, range),
-        ),
+        this.requests.fetch(connection, (account) => this.dropboxClient.download(account, fileId, range)),
     };
   }
 

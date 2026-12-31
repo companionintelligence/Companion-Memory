@@ -5,7 +5,7 @@ import { LoggerService } from '@ci/common/logging';
 import type { Connection } from '../entities/ConnectionEntity';
 import { type CallbackRequestOrigin, exchangeRedirectUri, oauthCallbackUrl } from '../utils/callbackUrls';
 
-import { BaseOAuth2Client } from './BaseOAuth2Client';
+import { BaseOAuth2Client, refreshFailure } from './BaseOAuth2Client';
 import type { TokenExchange } from './types';
 
 export function getSlackScopesFromActiveEndpoints(
@@ -194,7 +194,7 @@ export class SlackClient extends BaseOAuth2Client {
     // wiping a token that was merely un-refreshable this once.
     if (!tokenData.ok) {
       this.logger.error('Slack token refresh failed', { error: tokenData.error });
-      throw new Error(`Token refresh failed: ${tokenData.error || 'unknown error'}`);
+      throw refreshFailure({ error: tokenData.error || 'unknown error' });
     }
 
     const userToken = tokenData.authed_user?.access_token ?? tokenData.access_token ?? null;
