@@ -338,7 +338,7 @@ existing, and `xtask build` calls back into them rather than carrying a second
 copy of the copy loop. Four pins stay in the Makefile byte-identical on the same
 principle: `FLASH_ATTN_VERSION`, `LLAMA_CPP_PYTHON_REF`,
 `LLAMA_CPP_PYTHON_VERSION` and `AMDGPU_WHEEL_TARGETS` are `sed`'d out by name by
-the three `backend/apps/hbpe/build-*-wheel.sh` scripts, so `lib/gpu.ts` reads
+the four `backend/apps/hbpe/build-*-wheel.sh` scripts, so `lib/gpu.ts` reads
 them back out of the Makefile's text instead of restating them.
 
 The targets themselves:

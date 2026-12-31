@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { contextStamp } from '../lib/images';
-import { computeBuildPlan, runBuild } from './build';
+import { computeBuildPlan, publishedWheelImage, runBuild } from './build';
 
 const ROOT = process.cwd();
 
@@ -139,6 +139,43 @@ test('GPU=cpu never emits a warning for hbpe', () => {
 
   assert.equal(hbpe?.warning, undefined);
   assert.equal(hbpe?.dockerfile, 'backend/apps/hbpe/Dockerfile');
+});
+
+test('GPU=cpu offers the published wheel, and LLAMA_CPP_WHEEL_IMAGE overrides it', () => {
+  const hbpe = (image: string | undefined) =>
+    withEnv({ LLAMA_CPP_WHEEL_IMAGE: image }, () =>
+      computeBuildPlan(ROOT, 'local', 'cpu', '0.9.17', ['hbpe']),
+    ).steps[0];
+
+  // Offered, not passed: the image may not exist.
+  assert.match(hbpe(undefined)?.optionalWheelImage ?? '', /:[\d.]+-[0-9a-f]{12}-cpu-(x86_64|aarch64)-cp\d+$/);
+  assert.equal(buildArgValue(hbpe(undefined)?.extraBuildArgs ?? [], 'LLAMA_CPP_WHEEL_IMAGE'), undefined);
+
+  assert.equal(hbpe('')?.optionalWheelImage, undefined);
+  assert.equal(buildArgValue(hbpe('')?.extraBuildArgs ?? [], 'LLAMA_CPP_WHEEL_IMAGE'), undefined);
+
+  assert.equal(hbpe('local/wheel')?.optionalWheelImage, undefined);
+  assert.equal(
+    buildArgValue(hbpe('local/wheel')?.extraBuildArgs ?? [], 'LLAMA_CPP_WHEEL_IMAGE'),
+    'local/wheel',
+  );
+});
+
+test('a wheel the registry does not have leaves the image to compile', (t) => {
+  t.mock.method(console, 'log', () => {});
+  const [step] = withEnv({ LLAMA_CPP_WHEEL_IMAGE: undefined }, () =>
+    computeBuildPlan(ROOT, 'local', 'cpu', '0.9.17', ['hbpe']),
+  ).steps;
+  assert.ok(step?.optionalWheelImage);
+
+  const answers = (status: number | null) => () => ({ status, stdout: '', stderr: 'manifest unknown' });
+  assert.equal(publishedWheelImage(step, answers(0)), step.optionalWheelImage);
+  assert.equal(publishedWheelImage(step, answers(1)), undefined);
+  assert.equal(publishedWheelImage(step, answers(null)), undefined);
+  assert.equal(
+    publishedWheelImage({ ...step, optionalWheelImage: undefined }, () => assert.fail('asked the registry')),
+    undefined,
+  );
 });
 
 // The cases above all pass gpu:'cpu', which returns from computeHbpeBuildConfig

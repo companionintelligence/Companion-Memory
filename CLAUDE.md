@@ -94,7 +94,7 @@ checkout that had not run `make install` yet. It stays pure shell in the Makefil
 `.github/workflows/e2e.yml`, `video/stage.sh`, `video/stage.real-corpus.sh` and
 `video/README.md` all invoke `make distribute-license`, and `xtask build` calls back into
 both. Four pins stay in the Makefile in their exact `NAME := value` / `NAME ?= value` form
-because the three wheel-publish scripts in `backend/apps/hbpe/` `sed` them out by name —
+because the four wheel-publish scripts in `backend/apps/hbpe/` `sed` them out by name —
 `FLASH_ATTN_VERSION`, `LLAMA_CPP_PYTHON_REF`, `LLAMA_CPP_PYTHON_VERSION`,
 `AMDGPU_WHEEL_TARGETS`. `lib/gpu.ts` does not copy them; it reads them back out of the
 Makefile's text the same way, and throws if a pin has gone missing.
