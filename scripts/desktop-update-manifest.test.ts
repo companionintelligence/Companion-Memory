@@ -229,6 +229,7 @@ describe('build-desktop-manifest.mjs', () => {
         /digest/,
       );
     }
+
     assert.throws(
       () =>
         buildManifest({
