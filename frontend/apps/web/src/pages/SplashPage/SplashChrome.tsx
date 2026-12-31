@@ -8,8 +8,8 @@ import { ThemeToggle } from '@/components/ThemePicker';
 
 export const SPLASH_MARK_SIZE =
   'aspect-square w-[min(88vw,34rem)] md:w-[min(44vw,40rem)] lg:w-[min(48vw,48rem)]';
-/** Compact enough on a phone that Log in sits on-screen under the wordmark. */
-export const CONNECT_MARK_SIZE = 'aspect-square w-[min(72vw,20rem)]';
+/** Compact enough on a phone that Log in sits on-screen under the wordmark, also when it is turned. */
+export const CONNECT_MARK_SIZE = 'aspect-square w-[min(72vw,20rem,45lvh)]';
 /**
  * The desktop sign-in mark. A desktop window is short in CSS pixels once the
  * system's text scaling zooms the page (1.3 makes a 1280x800 window about
