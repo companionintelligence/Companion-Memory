@@ -129,7 +129,7 @@ how much space it needs.
 
 **Installs from before the first release with the updater need one manual
 update.** Download the newest `desktop-v*` release from
-[GitHub](https://github.com/companionintelligence/CI-Server/releases) and
+[GitHub](https://github.com/companionintelligence/Companion-Memory/releases) and
 install it over the old one. Updates after that come through the app.
 
 How it works, what it trusts, the release side and how to test it:

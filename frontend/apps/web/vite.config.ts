@@ -8,6 +8,7 @@ import { defaultAllowedOrigins, defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 import { scanAssets } from './scanAssets';
+import { thirdPartyLicenses } from './thirdPartyLicenses';
 
 function getAllowedHosts(): string[] {
   // `.ts.net` permits Tailscale MagicDNS hostnames (e.g. <machine>.<tailnet>.ts.net)
@@ -71,6 +72,8 @@ function brandTokens(): Plugin {
 // on native is provided by the on-device SQLite/local-first layer instead.
 const disablePwa = process.env.VITE_DISABLE_PWA === 'true';
 
+const licenses = thirdPartyLicenses();
+
 /**
  * The navigations the service worker answers: from the network, with the
  * precached app shell only when the network fails (offline).
@@ -102,6 +105,7 @@ export default defineConfig({
     tailwindcss(),
     brandTokens(),
     scanAssets(),
+    licenses.page,
     !disablePwa &&
       VitePWA({
         registerType: 'autoUpdate',
@@ -341,5 +345,6 @@ export default defineConfig({
     // "UMD and IIFE output formats are not supported for code-splitting
     // builds." This is PowerSync's own documented Vite integration step.
     format: 'es',
+    plugins: () => [licenses.worker],
   },
 });

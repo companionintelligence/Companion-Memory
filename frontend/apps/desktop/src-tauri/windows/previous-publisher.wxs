@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Keeps an update in the folder that the person chose. The MSI remembers it in the registry under the
+  publisher's name, which was "ci" until tauri.windows.conf.json set one. Without this search the update of
+  such a version would go to the default folder, and the updater would not find the app to open again.
+  The setup.exe looks it up under the app's name and needs nothing here.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <Property Id="PREVIOUSPUBLISHERDIR">
+      <!-- As in Tauri's own search: the setup.exe's value, then the MSI's for one account and for all. The last one found counts. -->
+      <RegistrySearch Id="PreviousPublisherSetup" Root="HKCU" Key="Software\ci\Companion Memory" Type="raw" />
+      <RegistrySearch Id="PreviousPublisherUser" Root="HKCU" Key="Software\ci\Companion Memory" Name="InstallDir" Type="raw" />
+      <RegistrySearch Id="PreviousPublisherMachine" Root="HKLM" Key="Software\ci\Companion Memory" Name="InstallDir" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLDIR" Value="[PREVIOUSPUBLISHERDIR]" After="AppSearch" Sequence="both">PREVIOUSPUBLISHERDIR AND NOT INSTALLDIR</SetProperty>
+
+    <!-- Empty: referring to it is what links this file into the MSI. -->
+    <ComponentGroup Id="PreviousPublisher" />
+  </Fragment>
+</Wix>

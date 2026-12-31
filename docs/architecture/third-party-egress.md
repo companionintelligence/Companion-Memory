@@ -46,15 +46,15 @@ Settings → Privacy. #2 now goes to CI-Portal by default rather than to Google.
 
 ### The switches
 
-Settings → Privacy lists the four paths in this order: **Crash reports**, **Place lookups**,
-**Link previews** and **Sign-in through Portal**. Each is on by default (`OUTBOUND_DEFAULT_ENABLED`),
-and the state is stored in `ci.outbound_settings`. The page says "The few things that can leave
-this appliance. Each one can be switched off.", and its (?) help adds "Your memory stays on this
-appliance. Everything else (search, chat with a local model, sync) never leaves." Read both beside
-the table: rows 1, 3, 4, 9, 10, 11 and 12 have no switch on that page. The switches are appliance-wide.
+Settings → Privacy lists the four paths under **Optional connections**, in this order: **Crash
+reports**, **Place lookups**, **Link previews** and **Sign-in through Portal**. Each is on by default
+(`OUTBOUND_DEFAULT_ENABLED`), and the state is stored in `ci.outbound_settings`. The page says the
+switches "affect everyone on this appliance", and above them it lists where the models send data.
+Read it beside the table: rows 3, 4, 9, 10, 11 and 12 have no switch on that page, and row 1 is set
+there for one browser at a time.
 Any signed-in user can read them; changing one needs an administrator (`ApplianceAdminGuard`, which
-also admits anyone on an appliance with no live accounts), and the page shows "Only an administrator
-can change these." to everyone else.
+also admits anyone on an appliance with no live accounts), and the page tells everyone else that only
+an administrator can change them.
 
 An operator kill switch wins over the user's switch: with `CI_TELEMETRY=off`, `CI_LOCAL_ONLY=true`
 or `UNFURL_ENABLED=false`, the matching row shows as locked and turning it on is refused.

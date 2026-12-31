@@ -24,7 +24,7 @@ export async function recognizeCommand(
 ): Promise<void> {
   // Resolved locally first only so a relative argument means what the user
   // typed it in; the server resolves and confines it again regardless.
-  const result = await ctx.client.recognize(path.resolve(target));
+  const result = await ctx.client.recognize(rulesFor(target).resolve(target));
 
   if (options.json) {
     json(ctx.term, result);
@@ -88,6 +88,15 @@ export async function recognizeCommand(
   ctx.term.out(`\n${result.recognized.length} match(es) under ${result.path}.`);
 }
 
+/**
+ * The path rules `target` goes by. One that starts with `/` is on the appliance's
+ * disk, whatever this computer runs: Windows' own rules would make
+ * `C:\data\imports` of `/data/imports`.
+ */
+function rulesFor(target: string): typeof path.posix {
+  return target.startsWith('/') ? path.posix : path;
+}
+
 /** Whether `target` is a file or a folder on this machine, or neither (not here). */
 async function localKind(target: string): Promise<'file' | 'directory' | null> {
   try {
@@ -113,7 +122,7 @@ function relativize(matched: string, root: string): string {
     return '.';
   }
 
-  const relative = path.relative(root, matched);
+  const relative = rulesFor(root).relative(root, matched);
 
   return relative === '' || relative.startsWith('..') ? matched : relative;
 }

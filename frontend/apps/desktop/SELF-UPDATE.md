@@ -4,7 +4,7 @@ How Memory Desktop updates itself, how a release reaches it and how to test it.
 
 Installs from before the first release with the updater can't update themselves. Their owners
 install one release by hand from
-[GitHub](https://github.com/companionintelligence/CI-Server/releases) (the `desktop-v*`
+[GitHub](https://github.com/companionintelligence/Companion-Memory/releases) (the `desktop-v*`
 releases). From then on updates come through the app.
 
 ## The feed

@@ -235,6 +235,9 @@ implementation verbatim with the `import.recognize_path` MCP tool
 different conclusions about the same folder. POST rather than GET because the
 argument is a filesystem path, and a query string ends up in access logs.
 
+A path that starts with `/` is one on the appliance. Git Bash on Windows makes a Windows path of it before `ci`
+sees it. Put `MSYS_NO_PATHCONV=1` before the command there, or use PowerShell or cmd.
+
 ### `import <path...> [--label] [--stages] [--wait] [--timeout] [--json]`
 
 Uploads archives from this machine and runs them through
@@ -449,7 +452,7 @@ Two implementation notes worth knowing:
 
 ### `login`, `logout`, `whoami`
 
-Headless authentication and credential persistence in `~/.config/ci/credentials.json` (mode `0600`, respecting `CI_CONFIG_DIR` and `XDG_CONFIG_HOME`):
+Headless authentication and credential persistence in `~/.config/ci/credentials.json` (mode `0600`, respecting `CI_CONFIG_DIR` and `XDG_CONFIG_HOME`). On Windows `~` is your profile folder, and an access list that names only your account stands in for the mode:
 
 - `ci login --key <apiKey>`: verifies an existing API key against `GET /keys/check` (and resolves `{ me }` via GraphQL) before saving `{ serverUrl, apiKey }` to disk.
 - `ci login --username <email> --password <password> [--key-name <label>] [--capability <read|write|full>]`: fetches a cookie-less native CSRF token (`GET /authenticate/csrf`), authenticates (`POST /authenticate`), mints a scoped API key (`POST /keys`), and persists it locally.

@@ -21,7 +21,7 @@ yarn workspace @ci/cli dev datasources
 |---|---|
 | `yarn dev <args>` | run from source via tsx; no build step |
 | `yarn build` | bundle to `dist/ci.cjs` |
-| `yarn test` | vitest, 200 tests |
+| `yarn test` | vitest |
 | `yarn typecheck` | `tsc --noEmit` |
 
 Lint and format are the repository's, from the root: this package is covered by

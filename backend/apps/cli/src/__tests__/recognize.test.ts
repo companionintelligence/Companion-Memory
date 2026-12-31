@@ -44,7 +44,7 @@ describe('ci recognize', () => {
             dataSource: 'google_photos',
             title: 'Google Photos',
             confidence: 0.9,
-            matchedPath: '/srv/exports/Takeout/Google Photos',
+            matchedPath: '/srv/exports/Takeout/Google Photos/Trip',
           },
           {
             dataSource: 'generic',
@@ -60,7 +60,8 @@ describe('ci recognize', () => {
 
     const text = ctx.term.text();
 
-    expect(text).toContain('Google Photos');
+    // In the appliance's own spelling, on Windows too.
+    expect(text).toContain('Google Photos/Trip');
     // The root itself, and no repeated absolute prefix in the table body.
     expect(text).toMatch(/generic\s+1\.00\s+Generic\s+\./);
   });
@@ -77,7 +78,23 @@ describe('ci recognize', () => {
 
     await recognizeCommand(ctx, './somewhere');
 
-    expect(seen[0].startsWith('/')).toBe(true);
+    expect(seen).toEqual([path.resolve('somewhere')]);
+  });
+
+  it("sends a path on the appliance's disk as it is, whatever this computer's own paths look like", async () => {
+    const seen: string[] = [];
+    const ctx = harness({
+      recognize: async (path: string) => {
+        seen.push(path);
+
+        return { allowed: true, path, recognized: [] };
+      },
+    });
+
+    await recognizeCommand(ctx, '/data/imports/takeout.zip');
+
+    // Not C:\data\imports\takeout.zip, which no Linux container has.
+    expect(seen).toEqual(['/data/imports/takeout.zip']);
   });
 
   describe('a refusal', () => {

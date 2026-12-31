@@ -2,22 +2,6 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 
 import { useCurrentUser } from '@/hooks';
 
-function formatDisplayName(name: string | null | undefined): string {
-  if (!name?.trim()) {
-    return '';
-  }
-
-  if (name.includes('@')) {
-    return name;
-  }
-
-  return name
-    .trim()
-    .split(/\s+/)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
-    .join(' ');
-}
-
 // Survives the welcome step unmounting. A refetch that briefly replaces the
 // page with the loader used to mount this again and replay the typing after
 // it had already finished. A real browser reload clears this and may play once
@@ -120,7 +104,7 @@ export function Intro() {
 
   const messages = [
     {
-      text: `Welcome, ${formatDisplayName(user?.name)}`,
+      text: `Welcome, ${user?.name?.trim() ?? ''}`,
       className:
         'text-[2rem] sm:text-5xl md:text-6xl mb-2 text-center font-semibold tracking-tight leading-[1.1]',
       pause: 350,
