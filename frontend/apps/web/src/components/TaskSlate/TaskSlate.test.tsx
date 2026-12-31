@@ -28,16 +28,24 @@ function backlog(tasks: PlanTask[]) {
 }
 
 function setViewport(mobile: boolean) {
+  const listeners = new Set<() => void>();
   window.matchMedia = ((query: string) => ({
-    matches: query.includes('max-width') ? mobile : false,
+    get matches() {
+      return query.includes('max-width') && mobile;
+    },
     media: query,
     onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
+    addEventListener: (_: string, notify: () => void) => listeners.add(notify),
+    removeEventListener: (_: string, notify: () => void) => listeners.delete(notify),
     addListener: vi.fn(),
     removeListener: vi.fn(),
     dispatchEvent: vi.fn(),
   })) as unknown as typeof window.matchMedia;
+
+  return (next: boolean) => {
+    mobile = next;
+    listeners.forEach((notify) => notify());
+  };
 }
 
 const NOOP = { loading: false };
@@ -108,6 +116,34 @@ describe('TaskSlateDrawer — Plan backlog', () => {
     });
 
     overlay.remove();
+  });
+
+  it('opens in the replacement phone overlay when the calendar stays mounted through rotation', async () => {
+    const resize = setViewport(false);
+    const desktop = document.createElement('div');
+    desktop.id = 'overlay-modal';
+    document.body.appendChild(desktop);
+    const drawer = (open: boolean) => (
+      <TaskSlateDrawer
+        open={open}
+        onOpenChange={() => {}}
+        slot={SLOT}
+        sections={backlog([task()])}
+        {...NOOP}
+      />
+    );
+    const { rerender } = renderWithProviders(drawer(false));
+    const phone = document.createElement('div');
+    phone.id = 'overlay-modal';
+    desktop.replaceWith(phone);
+
+    try {
+      act(() => resize(true));
+      rerender(drawer(true));
+      await waitFor(() => expect(phone.querySelector('[data-slot="sheet-content"]')).not.toBeNull());
+    } finally {
+      phone.remove();
+    }
   });
 
   it('contains overscroll on the phone sheet so the day underneath does not move', async () => {

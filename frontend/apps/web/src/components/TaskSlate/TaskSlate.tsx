@@ -371,9 +371,10 @@ export function TaskSlateDrawer({
   const { isMobile } = useDeviceLayout();
   const [overlayRoot, setOverlayRoot] = useState<HTMLElement | null>(null);
 
+  // Rotation replaces the overlay slot while the calendar stays mounted.
   useLayoutEffect(() => {
-    setOverlayRoot(document.getElementById('overlay-modal'));
-  }, []);
+    setOverlayRoot(isMobile ? document.getElementById('overlay-modal') : null);
+  }, [isMobile]);
   const fmt = useDateTimeFormat();
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState<EventDraft>(() =>
