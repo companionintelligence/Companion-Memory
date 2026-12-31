@@ -13,6 +13,8 @@ import {
 } from '@ci/common';
 import { useNavigate } from 'react-router-dom';
 
+import { renewDeviceReminders } from '@/lib/reminderNotifications';
+
 /**
  * Convert a CSS `rgb()`/`rgba()` color string to `#rrggbb`. Used to feed the app's
  * real, theme-resolved background to the Android status bar so the bar matches the
@@ -139,4 +141,18 @@ export function useNativeShell(): void {
       document.documentElement.classList.remove('ci-native', 'ci-ios', 'ci-android');
     };
   }, [navigate]);
+
+  useEffect(() => {
+    // On start, and on return because the person may have been in the system settings.
+    const renew = () => {
+      if (document.visibilityState === 'visible') {
+        void renewDeviceReminders();
+      }
+    };
+
+    renew();
+    document.addEventListener('visibilitychange', renew);
+
+    return () => document.removeEventListener('visibilitychange', renew);
+  }, []);
 }

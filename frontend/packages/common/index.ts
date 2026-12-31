@@ -338,6 +338,8 @@ export {
   canScanNativeDocument,
   scanNativeDocument,
   scanQrCode,
+  canScheduleExactNotifications,
+  openExactNotificationSettings,
   scheduleLocalNotification,
   cancelLocalNotification,
   secureStorageGet,

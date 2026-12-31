@@ -12,6 +12,8 @@ import {
   closeBrowser,
   getLaunchUrl as readLaunchUrl,
   requestNotificationPermission,
+  canScheduleExactNotifications,
+  openExactNotificationSettings,
   scheduleLocalNotification,
   secureStorageGet,
   secureStorageRemove,
@@ -789,7 +791,65 @@ describe('nativeBridge — local notifications', () => {
     const ok = await scheduleLocalNotification('Hello', 'World', { id: 7 });
 
     expect(ok).toBe(true);
-    expect(schedule).toHaveBeenCalledWith({ notifications: [{ id: 7, title: 'Hello', body: 'World' }] });
+    // Without `isExactNotification: false` the plugin opens a system settings page for it.
+    expect(schedule).toHaveBeenCalledWith({
+      notifications: [{ id: 7, title: 'Hello', body: 'World', isExactNotification: false }],
+    });
+  });
+
+  it.each([
+    { setting: 'denied', exact: false },
+    { setting: 'granted', exact: true },
+  ])(
+    'a reminder also comes while the phone sleeps, exact only if Android allows it ($setting)',
+    async ({ setting, exact }) => {
+      const { win, schedule } = fakeNotificationsWindow('granted');
+      const checkExactNotificationSetting = vi.fn(async () => ({ exact_alarm: setting }));
+      Object.assign(win.Capacitor, { getPlatform: () => 'android' });
+      Object.assign(win.Capacitor.Plugins.LocalNotifications, { checkExactNotificationSetting });
+      setWindow(win);
+      const at = new Date(Date.now() + 60_000);
+
+      expect(await scheduleLocalNotification('Task', 'Water', { id: 7, at })).toBe(true);
+      expect(schedule).toHaveBeenCalledWith({
+        notifications: [
+          {
+            id: 7,
+            title: 'Task',
+            body: 'Water',
+            isExactNotification: exact,
+            schedule: { at, allowWhileIdle: true },
+          },
+        ],
+      });
+    },
+  );
+
+  it('treats an unknown answer about exact alarms as not allowed, on Android only', async () => {
+    const { win } = fakeNotificationsWindow('granted');
+    setWindow(win);
+    expect(await canScheduleExactNotifications()).toBe(true);
+
+    Object.assign(win.Capacitor, { getPlatform: () => 'android' });
+    expect(await canScheduleExactNotifications()).toBe(false);
+  });
+
+  it('asks again after the settings page, whatever that page answered', async () => {
+    const { win } = fakeNotificationsWindow('granted');
+    let setting = 'denied';
+    const changeExactNotificationSetting = vi.fn(async () => {
+      setting = 'granted';
+      throw new Error('no answer');
+    });
+    Object.assign(win.Capacitor, { getPlatform: () => 'android' });
+    Object.assign(win.Capacitor.Plugins.LocalNotifications, {
+      checkExactNotificationSetting: async () => ({ exact_alarm: setting }),
+      changeExactNotificationSetting,
+    });
+    setWindow(win);
+
+    expect(await openExactNotificationSettings()).toBe(true);
+    expect(changeExactNotificationSetting).toHaveBeenCalledTimes(1);
   });
 
   it('scheduleLocalNotification bails when permission is denied', async () => {

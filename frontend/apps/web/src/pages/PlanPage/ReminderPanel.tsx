@@ -1,7 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { useMutation, useQuery } from '@apollo/client/react';
-import { isNativePlatform, requestNotificationPermission } from '@ci/common';
+import {
+  canScheduleExactNotifications,
+  isNativePlatform,
+  openExactNotificationSettings,
+  requestNotificationPermission,
+} from '@ci/common';
 import { Button, Input, Label } from '@ci/shadcn';
 
 import { gql } from '@/graphql';
@@ -9,6 +14,7 @@ import { useCurrentUser } from '@/hooks';
 import {
   cancelDeviceReminder,
   reconcileDeviceReminders,
+  renewDeviceReminders,
   scheduleDeviceReminder,
   subscribeBrowserReminders,
 } from '@/lib/reminderNotifications';
@@ -41,6 +47,30 @@ interface TaskOption {
   status?: string;
 }
 
+/** Whether reminders on this phone come at their minute; true until the phone has answered. */
+function useExactReminders(native: boolean) {
+  const [exact, setExact] = useState(true);
+
+  useEffect(() => {
+    if (!native) {
+      return;
+    }
+
+    const check = () => {
+      if (document.visibilityState === 'visible') {
+        void canScheduleExactNotifications().then(setExact);
+      }
+    };
+
+    check();
+    document.addEventListener('visibilitychange', check);
+
+    return () => document.removeEventListener('visibilitychange', check);
+  }, [native]);
+
+  return [exact, setExact] as const;
+}
+
 export function ReminderPanel({ tasks }: { tasks: readonly TaskOption[] }) {
   const native = isNativePlatform();
   const { user } = useCurrentUser();
@@ -55,6 +85,7 @@ export function ReminderPanel({ tasks }: { tasks: readonly TaskOption[] }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exact, setExact] = useExactReminders(native);
   const rows = data?.reminders ?? [];
   const available = tasks.filter((task) => !['done', 'archived', 'skipped'].includes(task.status ?? ''));
 
@@ -150,6 +181,21 @@ export function ReminderPanel({ tasks }: { tasks: readonly TaskOption[] }) {
       setNotice('Notifications are enabled for this browser.');
     });
 
+  const allowExactTimes = () =>
+    run(async () => {
+      const allowed = await openExactNotificationSettings();
+      setExact(allowed);
+      if (allowed) {
+        await renewDeviceReminders();
+      }
+
+      setNotice(
+        allowed
+          ? 'Reminders on this phone now come at their exact time.'
+          : 'Exact times are still off. Reminders work, but they can come late.',
+      );
+    });
+
   const confirmPhoneSchedule = async (id: string) => {
     const confirmation = await confirmDevice({ variables: { id } });
     if (!confirmation.data?.confirmReminderDeviceSchedule) {
@@ -204,7 +250,9 @@ export function ReminderPanel({ tasks }: { tasks: readonly TaskOption[] }) {
       setAt('');
       setNotice(
         native
-          ? 'Reminder scheduled on this phone.'
+          ? (await canScheduleExactNotifications())
+            ? 'Reminder scheduled on this phone.'
+            : 'Reminder scheduled on this phone. It can come up to an hour late.'
           : 'Reminder saved. Enable notifications on a browser to receive it.',
       );
     });
@@ -224,6 +272,24 @@ export function ReminderPanel({ tasks }: { tasks: readonly TaskOption[] }) {
         <Button variant="outline" className="min-h-11" disabled={busy} onClick={() => void enable()}>
           Enable notifications
         </Button>
+        {native && !exact && (
+          <div className="space-y-2">
+            <p id="exact-reminders-note" className="text-muted-foreground">
+              Android does not let Memory set exact alarms on this phone, so a reminder can come up to an hour
+              late. To change that, the button opens Android&apos;s page “Alarms &amp; reminders”. Turn on the
+              switch there, then come back.
+            </p>
+            <Button
+              variant="outline"
+              className="min-h-11"
+              disabled={busy}
+              aria-describedby="exact-reminders-note"
+              onClick={() => void allowExactTimes()}
+            >
+              Allow exact times
+            </Button>
+          </div>
+        )}
         {loadError && (
           <p role="alert" className="text-destructive">
             Could not load reminders.{' '}

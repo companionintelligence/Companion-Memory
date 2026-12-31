@@ -24,7 +24,10 @@ const h = vi.hoisted(() => ({
   exitApp: vi.fn(async () => {}),
   addAppStateListener: vi.fn(),
   addBackButtonListener: vi.fn(),
+  renewDeviceReminders: vi.fn(async () => {}),
 }));
+
+vi.mock('@/lib/reminderNotifications', () => ({ renewDeviceReminders: h.renewDeviceReminders }));
 
 vi.mock('@ci/common', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ci/common')>()),
@@ -74,6 +77,7 @@ beforeEach(() => {
   h.exitApp.mockReset().mockResolvedValue(undefined);
   h.addAppStateListener.mockReset();
   h.addBackButtonListener.mockReset();
+  h.renewDeviceReminders.mockReset().mockResolvedValue(undefined);
   navigate.mockReset();
   document.documentElement.className = '';
   document.body.style.backgroundColor = '';
@@ -324,5 +328,24 @@ describe('useNativeShell — cleanup', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(h.setStatusBarStyle.mock.calls.length).toBe(callsAtUnmount);
+  });
+});
+
+describe('useNativeShell — reminders', () => {
+  beforeEach(() => {
+    h.addAppStateListener.mockResolvedValue(vi.fn());
+    h.addBackButtonListener.mockResolvedValue(vi.fn());
+  });
+
+  it('sets the alarms of coming reminders again on start and on return to the app', () => {
+    const { unmount } = renderHook(() => useNativeShell());
+    expect(h.renewDeviceReminders).toHaveBeenCalledTimes(1);
+
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(h.renewDeviceReminders).toHaveBeenCalledTimes(2);
+
+    unmount();
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(h.renewDeviceReminders).toHaveBeenCalledTimes(2);
   });
 });
