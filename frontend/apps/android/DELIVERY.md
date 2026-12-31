@@ -47,7 +47,7 @@ needs it. Nothing ships to either store until the 🔴 P0 items below are done.
 | ✅ `UIRequiredDeviceCapabilities` `armv7` → `arm64` (stale 32-bit template value) | `ios/App/App/Info.plist` |
 | ✅ Android `allowBackup="false"` (keep the private-memory app's local state out of cloud/adb backup) | `android/app/src/main/AndroidManifest.xml` |
 | ✅ **In-app account deletion, end to end** — `DELETE /account` (access revoked immediately) + Settings → Account, **and** the background purge that destroys the data 30 days later | `backend/.../auth/controllers/AccountController.ts`, `backend/.../user/services/AccountPurgeService.ts`, `frontend/apps/web/src/pages/SettingsPage/sections/AccountSection.tsx` |
-| ✅ **Version 1.0.7 delivered to tester tracks** — run 41202396610 from release SHA eb6505b uploaded Android build code 1020 to Play internal and uploaded iOS build 1020 to TestFlight. Companion Memory also has a public Google Play listing; the Android workflow upload is internal-track only. The iOS build is not a public App Store release. | .github/workflows/mobile-release.yml, android/app/build.gradle |
+| ✅ **Version 1.0.7 delivered to tester tracks** — run 41202396610 from release SHA eb6505b uploaded Android build code 1020 to Play internal and uploaded iOS build 1020 to TestFlight. Companion Memory also has a public Google Play listing; the Android workflow upload is internal-track only. That iOS build was not a public App Store release. Version 1.0.10 has been on the App Store since 2026-11-10. | .github/workflows/mobile-release.yml, android/app/build.gradle |
 
 The backend/frontend work is green on PR CI.
 
@@ -68,8 +68,9 @@ The backend/frontend work is green on PR CI.
 >   extension popup still showed its loading skeleton after 10 seconds on a fresh
 >   simulator, so Safari popup startup is a failed QA check. Mobile Release run 41202396610
 >   uploaded signed version 1.0.7, build 1020, to TestFlight successfully. App Store Connect
->   processing and tester availability were not verified; there is no public App Store
->   listing or physical-device test.
+>   processing and tester availability were not verified, and there was no physical-device
+>   test. The app had no public App Store listing then. Version 1.0.10 has been on the App
+>   Store since 2026-11-10.
 > - Follow-up: WebKit logs tied the 1.6.1 startup failure to the missing
 >   `webNavigation.onHistoryStateUpdated` event. The guard fix is merged in
 >   [CI-Browser-Extension PR #122](https://github.com/companionintelligence/CI-Browser-Extension/pull/122)
@@ -246,8 +247,9 @@ it means an AGP upgrade rather than a one-line edit. Start it in parallel with e
 
 **Current release route:** Android is already publicly listed on Google Play. The
 current CI build was uploaded to the Play internal track only; that does not change
-the public production release. On iOS, items 1–4 put a signed build in TestFlight
-internal; public App Store availability still requires the iOS review path below.
+the public production release. On iOS, version 1.0.10 has been on the App Store
+since 2026-11-10. Items 1–4 put a newer signed build in TestFlight internal; the App Store
+gets it only through the iOS review path below.
 
 **The two things most likely to slip the date, ranked:**
 
