@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
-import { Input, Select, Textarea } from '@ci/shadcn';
+import { Button, Card, Input, Select, Textarea } from '@ci/shadcn';
 import { render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-// Guards the canonical design-system token from @companionintelligence/tokens v1.8:
+// Guards the canonical design-system token from @companionintelligence/tokens:
 // `--primary` must resolve to #0a6358 in light mode and #3ae7ba in dark mode.
 // We assert against the shared token CSS and in jsdom after mounting under those tokens.
 
@@ -106,6 +106,38 @@ describe('canonical --primary token (source of truth)', () => {
   it('.dark --primary resolves to aqua #3ae7ba', () => {
     const rgb = parseColor(primaryIn(css, '.dark'));
     expect(dist(rgb, CANON.dark)).toBeLessThanOrEqual(TOLERANCE);
+  });
+});
+
+describe('shared spacing', () => {
+  it('uses installed tokens for default cards and buttons', () => {
+    const css = readFileSync(TOKENS_CSS, 'utf8');
+    for (const token of ['--ci-panel-padding', '--ci-section-gap', '--ci-icon-gap', '--ci-icon-size']) {
+      expect(declarationIn(css, ':root', token)).toBeTruthy();
+    }
+
+    render(
+      <Card data-testid="panel">
+        <Button>Continue</Button>
+      </Card>,
+    );
+
+    expect(screen.getByTestId('panel')).toHaveClass('py-(--ci-panel-padding)', 'gap-(--ci-section-gap)');
+    expect(screen.getByRole('button')).toHaveClass('gap-(--ci-icon-gap)');
+  });
+
+  it('lets compact views replace the default spacing without conflicting utilities', () => {
+    render(
+      <Card data-testid="panel" className="py-2 gap-0">
+        <Button className="gap-1">Continue</Button>
+      </Card>,
+    );
+
+    const panel = screen.getByTestId('panel');
+    expect(panel).toHaveClass('py-2', 'gap-0');
+    expect(panel).not.toHaveClass('py-(--ci-panel-padding)');
+    expect(panel).not.toHaveClass('gap-(--ci-section-gap)');
+    expect(screen.getByRole('button')).not.toHaveClass('gap-(--ci-icon-gap)');
   });
 });
 

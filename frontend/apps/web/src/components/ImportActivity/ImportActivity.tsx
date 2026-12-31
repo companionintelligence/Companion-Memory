@@ -176,7 +176,7 @@ export function ImportActivityCard({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h2 className="flex items-center gap-2 text-base font-semibold">
-          <Download aria-hidden className="size-5 shrink-0 text-primary" />
+          <Download aria-hidden className="size-ci-icon-size-lg shrink-0 text-primary" />
           <span>
             Importing{' '}
             <span className="text-muted-foreground">

@@ -89,7 +89,7 @@
     }
   },
   "devDependencies": {
-    "@companionintelligence/config": "^1.8.0",
+    "@companionintelligence/config": "^1.9.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",

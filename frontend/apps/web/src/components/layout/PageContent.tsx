@@ -22,8 +22,8 @@ export function PageContent({ children, className, relativeBoundary = true, scro
   const { isMobile } = useDeviceLayout();
 
   const spacing = isMobile
-    ? 'p-3 gap-(--memory-section-gap)'
-    : 'p-(--memory-panel-padding) gap-(--memory-section-gap) pt-[max(var(--memory-panel-padding),env(safe-area-inset-top))]';
+    ? 'p-3 gap-(--ci-section-gap)'
+    : 'p-(--ci-panel-padding) gap-(--ci-section-gap) pt-[max(var(--ci-panel-padding),env(safe-area-inset-top))]';
 
   return (
     <div

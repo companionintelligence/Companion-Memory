@@ -45,8 +45,8 @@ export function JobCardTitle({ section }: { section: keyof typeof JOB_ICONS }) {
   const Icon = JOB_ICONS[section];
 
   return (
-    <Card.Title className="mb-1 flex items-center gap-[var(--ci-icon-gap,0.5rem)]">
-      <Icon aria-hidden className="size-5 shrink-0 text-primary" />
+    <Card.Title className="mb-1 flex items-center gap-(--ci-icon-gap)">
+      <Icon aria-hidden className="size-ci-icon-size-lg shrink-0 text-primary" />
       {section}
     </Card.Title>
   );
