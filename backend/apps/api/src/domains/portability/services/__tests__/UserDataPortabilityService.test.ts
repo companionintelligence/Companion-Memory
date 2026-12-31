@@ -919,6 +919,28 @@ describe('UserDataPortabilityService', () => {
       ).rejects.toThrow('Archive manifest must be the first record');
     });
 
+    it("refuses the same person's export from another installation, where their account has another id", async () => {
+      // Every installation gives a new account an id of its own. So an export doesn't replace a backup, which
+      // Memory Desktop and docs/operations/backup-and-recovery.md say. Correct both when this changes.
+      dataSource.query = jest
+        .fn()
+        .mockResolvedValue([{ schema: 'ci', table: 'notes', user_column: 'user_id' }]);
+      const elsewhere = '22222222-2222-4222-8222-222222222222';
+
+      await expect(
+        service.importNdjsonStream(
+          { userId: USER_ID } as never,
+          fakeRequest([manifest({ userId: elsewhere, profile: { email: 'jane@example.com' } })]),
+          'jane@example.com',
+        ),
+      ).rejects.toThrow('This archive belongs to a different account');
+      expect(queryRunner.query).not.toHaveBeenCalledWith(
+        expect.stringContaining('DELETE'),
+        expect.anything(),
+      );
+      expect(queryRunner.commitTransaction).not.toHaveBeenCalled();
+    });
+
     const chunkOf = (index: number, text: string, total = 2, id = 'f1', key = 'user-1/f1') => ({
       type: 'file-chunk',
       id,

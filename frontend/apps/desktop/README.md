@@ -117,6 +117,16 @@ and restarts into the new version, which recreates the containers in seconds.
 Your memories, sources and settings stay in their Docker volumes. If anything
 fails before the install, the version you have keeps running.
 
+No backup is made first, and the new version may change the database in place.
+You can export your data in Settings > Your data before you update, but that file
+goes back only into the same account of the same installation. What it covers:
+[Memory Desktop](../../../docs/operations/backup-and-recovery.md#memory-desktop).
+
+A version's server images take about 10 GB of disk. The app keeps those of the
+previous version and removes older ones once the new version has stayed up. An
+update that Docker has no room for stops before it downloads anything and says
+how much space it needs.
+
 **Installs from before the first release with the updater need one manual
 update.** Download the newest `desktop-v*` release from
 [GitHub](https://github.com/companionintelligence/CI-Server/releases) and

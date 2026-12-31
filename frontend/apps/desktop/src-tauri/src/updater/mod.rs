@@ -755,6 +755,8 @@ struct LiveUpdate<'a> {
     installer: &'a Installer,
     server: &'a images::ServerImages,
     platform: String,
+    /// The image tag this version runs on: `images::check_room` may remove older ones.
+    image_tag: &'a str,
     staged: PathBuf,
     report: Report<'a>,
     log: &'a dyn Fn(&str),
@@ -774,6 +776,13 @@ impl install::UpdateSteps for LiveUpdate<'_> {
         if !crate::stack_manager::is_docker_available() {
             return Err("Docker isn't running, so the new Memory parts can't be downloaded. Start Docker and try again.".to_string());
         }
+        images::check_room(
+            self.server,
+            &self.platform,
+            self.image_tag,
+            &mut images::DockerCli,
+            self.log,
+        )?;
         let report = self.report;
         let installer_size = self.installer.size;
         // No total until the pulls know which images are here already.
@@ -835,9 +844,11 @@ impl install::UpdateSteps for LiveUpdate<'_> {
 
 /// Pulls the images, downloads, checks and installs `update`'s installer and starts the new
 /// version (on Windows the helper starts it). On Ok the caller exits this app. On Err nothing is
-/// installed, unless the error says so and this version keeps running.
+/// installed, unless the error says so and this version keeps running. `image_tag` is the server
+/// this version runs.
 pub(crate) fn perform_update(
     update: &UpdateCheck,
+    image_tag: &str,
     report: Report<'_>,
     log: &dyn Fn(&str),
 ) -> Result<(), String> {
@@ -868,6 +879,7 @@ pub(crate) fn perform_update(
         installer,
         server,
         platform: images::daemon_platform(),
+        image_tag,
         staged: staging
             .path()
             .join(install::staged_installer_name(&installer.url)),

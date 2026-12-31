@@ -117,7 +117,7 @@ describe('DesktopUpdateReminder', () => {
     const reminder = await screen.findByTestId('desktop-update-reminder');
     expect(reminder).toHaveTextContent('Memory Desktop 2026.11.26 is ready');
     expect(reminder).toHaveTextContent(
-      "It restarts the app when it's done. Your memories stay where they are.",
+      "It restarts the app when it's done. Your memories stay where they are, but no backup is made first.",
     );
     expect(window.localStorage.getItem(REMINDED_VERSION_KEY)).toBe('2026.11.26');
 

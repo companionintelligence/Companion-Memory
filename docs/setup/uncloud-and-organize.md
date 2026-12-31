@@ -27,6 +27,8 @@ Open **Check backup status**. This only reads the latest report available to the
 
 Ask the administrator to follow the [appliance backup and restore procedure](../operations/backup-and-recovery.md). Use separate encrypted storage. Include uploaded originals, database state and required recovery material. Verify a complete snapshot made after the scan, restore to an isolated target, open the restored PDF and repeat the phrase search. Never test by overwriting the live appliance. Keep the original and record the date and result of the drill.
 
+In Memory Desktop there is no administrator to ask and no backup to check, so the guide points to the account export instead. That file goes back only into the same account of the same installation, so keep the original. See [Memory Desktop](../operations/backup-and-recovery.md#memory-desktop).
+
 ## Build up gradually
 
 Try one warranty and its receipt, then a folder of household records. Use a consistent naming pattern. For each batch compare source items, distinct documents, files you can open, files with searchable text and files covered by a tested backup. Investigate gaps before starting the next batch. Existing images in Memory do not acquire OCR automatically when the scanner is installed.

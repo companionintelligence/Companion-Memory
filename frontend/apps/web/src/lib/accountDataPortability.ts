@@ -60,7 +60,8 @@ export async function downloadAccountExport(
   anchor.href = url;
   anchor.download = suggestedName;
   anchor.click();
-  URL.revokeObjectURL(url);
+  // Keep it alive through the download hand-off on Safari, whose engine Memory Desktop uses on a Mac.
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 /** Stream-upload an NDJSON export file without reading it all into memory first. */

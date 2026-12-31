@@ -131,6 +131,26 @@ describe('AppUpdatesSection', () => {
     expect(screen.queryByText(/ask for your password/)).not.toBeInTheDocument();
   });
 
+  it('says that an update makes no backup and what an export can do instead', async () => {
+    const hint =
+      "Memory Desktop doesn't back up your data before an update. You can export it in Settings > Your data, but that file can only be imported into this same account, not into a new installation.";
+    desktop(status({ update: READY }));
+    const ready = render(<AppUpdatesSection />);
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    ready.unmount();
+
+    // Installing by hand changes the same data.
+    desktop(status({ update: { ...READY, canInstall: false } }));
+    const byHand = render(<AppUpdatesSection />);
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    byHand.unmount();
+
+    desktop(status());
+    render(<AppUpdatesSection />);
+    expect(await screen.findByText('This is the newest version.')).toBeInTheDocument();
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  });
+
   it('links to the download when this copy cannot install the update itself', async () => {
     desktop(status({ update: { ...READY, canInstall: false, appSize: null } }));
     render(<AppUpdatesSection />);
