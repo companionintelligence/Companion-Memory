@@ -85,7 +85,7 @@ describe('identity cleanup', () => {
 });
 
 describe('setting the alarms again', () => {
-  it('sets coming reminders and leaves past ones alone', async () => {
+  it('sets coming reminders with their page and leaves past ones alone', async () => {
     await scheduleDeviceReminder('owner', { id: 'coming', at: future(), title: 'Coming' });
     localStorage.setItem(
       key('another'),
@@ -99,6 +99,7 @@ describe('setting the alarms again', () => {
     expect(native.schedule).toHaveBeenCalledWith('Task reminder', 'Coming', {
       id: reminderNotificationId('coming'),
       at: expect.any(Date),
+      path: '/plan',
     });
   });
 

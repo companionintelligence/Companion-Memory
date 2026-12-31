@@ -211,6 +211,10 @@ interface LocalNotificationsPlugin {
   changeExactNotificationSetting?(): Promise<{ exact_alarm: string }>;
   schedule(options: { notifications: LocalNotification[] }): Promise<unknown>;
   cancel?(options: { notifications: Array<{ id: number }> }): Promise<unknown>;
+  addListener?(
+    eventName: 'localNotificationActionPerformed',
+    listener: (event: { notification?: { extra?: { path?: unknown } } }) => void,
+  ): Promise<PluginListenerHandle>;
 }
 
 /**
@@ -315,6 +319,8 @@ export interface LocalNotification {
    * "Alarms & reminders" when the app may not set exact alarms, even for a notification without a time.
    */
   isExactNotification?: boolean;
+  /** Handed back when the person taps the notification. */
+  extra?: { path: string };
 }
 
 const noop = () => {};
@@ -1655,13 +1661,13 @@ export async function openExactNotificationSettings(): Promise<boolean> {
  * Deliver a local notification (immediately, or at `at`). Requests permission first if
  * needed. Returns whether it was scheduled. One with a time also comes while an unused phone
  * sleeps (Android's Doze), and at its minute if {@link canScheduleExactNotifications}. It never
- * opens a settings page. No-op → false on web. For server-pushed
+ * opens a settings page. A tap on it opens the app at `path`. No-op → false on web. For server-pushed
  * notifications the backend needs APNs/FCM wiring + a device-token endpoint (deferred).
  */
 export async function scheduleLocalNotification(
   title: string,
   body: string,
-  options: { id?: number; at?: Date } = {},
+  options: { id?: number; at?: Date; path?: string } = {},
 ): Promise<boolean> {
   const notifications = plugins()?.LocalNotifications;
 
@@ -1686,6 +1692,7 @@ export async function scheduleLocalNotification(
           body,
           isExactNotification: options.at !== undefined && (await canScheduleExactNotifications()),
           ...(options.at ? { schedule: { at: options.at, allowWhileIdle: true } } : {}),
+          ...(options.path ? { extra: { path: options.path } } : {}),
         },
       ],
     });
@@ -1694,6 +1701,30 @@ export async function scheduleLocalNotification(
   } catch {
     return false;
   }
+}
+
+/**
+ * Subscribe to taps on local notifications that name a page (see {@link scheduleLocalNotification}).
+ * A tap that started the app is delivered too. Returns an unsubscribe function. No-op on web.
+ */
+export async function addNotificationTapListener(handler: (path: string) => void): Promise<() => void> {
+  const notifications = plugins()?.LocalNotifications;
+
+  if (!isNativePlatform() || !notifications?.addListener) {
+    return noop;
+  }
+
+  const handle = await notifications.addListener('localNotificationActionPerformed', (event) => {
+    const path = event.notification?.extra?.path;
+
+    if (typeof path === 'string') {
+      handler(path);
+    }
+  });
+
+  return () => {
+    void handle.remove();
+  };
 }
 
 /** Cancel a previously scheduled native reminder; false when the shell cannot cancel. */

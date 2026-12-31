@@ -44,6 +44,7 @@ function setAlarm(reminder: LocalReminder): Promise<boolean> {
   return scheduleLocalNotification('Task reminder', reminder.title, {
     id: reminderNotificationId(reminder.id),
     at: new Date(reminder.at),
+    path: '/plan',
   });
 }
 

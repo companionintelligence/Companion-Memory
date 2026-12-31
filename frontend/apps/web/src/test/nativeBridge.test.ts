@@ -12,6 +12,7 @@ import {
   closeBrowser,
   getLaunchUrl as readLaunchUrl,
   requestNotificationPermission,
+  addNotificationTapListener,
   canScheduleExactNotifications,
   openExactNotificationSettings,
   scheduleLocalNotification,
@@ -810,7 +811,7 @@ describe('nativeBridge — local notifications', () => {
       setWindow(win);
       const at = new Date(Date.now() + 60_000);
 
-      expect(await scheduleLocalNotification('Task', 'Water', { id: 7, at })).toBe(true);
+      expect(await scheduleLocalNotification('Task', 'Water', { id: 7, at, path: '/plan' })).toBe(true);
       expect(schedule).toHaveBeenCalledWith({
         notifications: [
           {
@@ -819,6 +820,7 @@ describe('nativeBridge — local notifications', () => {
             body: 'Water',
             isExactNotification: exact,
             schedule: { at, allowWhileIdle: true },
+            extra: { path: '/plan' },
           },
         ],
       });
@@ -850,6 +852,25 @@ describe('nativeBridge — local notifications', () => {
 
     expect(await openExactNotificationSettings()).toBe(true);
     expect(changeExactNotificationSetting).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands over the page of a tapped notification and ignores one without a page', async () => {
+    const { win } = fakeNotificationsWindow('granted');
+    const remove = vi.fn();
+    const addListener = vi.fn(async (_name: string, _listener: (event: unknown) => void) => ({ remove }));
+    Object.assign(win.Capacitor.Plugins.LocalNotifications, { addListener });
+    setWindow(win);
+    const handler = vi.fn();
+
+    const unsubscribe = await addNotificationTapListener(handler);
+    const [name, tapped] = addListener.mock.calls[0];
+    tapped({ notification: {} });
+    tapped({ notification: { extra: { path: '/plan' } } });
+
+    expect(name).toBe('localNotificationActionPerformed');
+    expect(handler.mock.calls).toEqual([['/plan']]);
+    unsubscribe();
+    expect(remove).toHaveBeenCalledTimes(1);
   });
 
   it('scheduleLocalNotification bails when permission is denied', async () => {

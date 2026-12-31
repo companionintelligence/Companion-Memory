@@ -338,6 +338,7 @@ export {
   canScanNativeDocument,
   scanNativeDocument,
   scanQrCode,
+  addNotificationTapListener,
   canScheduleExactNotifications,
   openExactNotificationSettings,
   scheduleLocalNotification,

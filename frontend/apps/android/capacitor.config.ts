@@ -67,6 +67,10 @@ const config: CapacitorConfig = {
       // the plugin's EncryptedSharedPreferences, wrapped by an AndroidKeyStore key.
       androidIsEncryption: true,
     },
+    // Memory's own status icon; without it a reminder shows Android's general "i".
+    LocalNotifications: {
+      smallIcon: 'ic_stat_memory',
+    },
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert'],
     },

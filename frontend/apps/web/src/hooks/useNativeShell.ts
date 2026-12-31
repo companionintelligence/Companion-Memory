@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import {
   addAppStateListener,
   addBackButtonListener,
+  addNotificationTapListener,
   exitApp,
   hideSplashScreen,
   isIosPlatform,
@@ -119,6 +120,8 @@ export function useNativeShell(): void {
     let disposed = false;
     let unsubscribe = () => {};
 
+    let disposeTaps = () => {};
+
     void addBackButtonListener((canGoBack) => {
       if (canGoBack) {
         navigate(-1);
@@ -133,11 +136,20 @@ export function useNativeShell(): void {
       }
     });
 
+    void addNotificationTapListener((path) => navigate(path)).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        disposeTaps = fn;
+      }
+    });
+
     return () => {
       disposed = true;
       themeObserver.disconnect();
       disposeAppState();
       unsubscribe();
+      disposeTaps();
       document.documentElement.classList.remove('ci-native', 'ci-ios', 'ci-android');
     };
   }, [navigate]);
