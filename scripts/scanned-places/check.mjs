@@ -156,7 +156,10 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   assert.equal((await db.query('SELECT * FROM ci.scan_space_versions')).rows.length, 0);
   const mcpGrant = await store.publish(owner, { ...input, expected: 0 });
   await exerciseMcp(mcpGrant.id, store, owner);
-  if (process.env.SCAN_SOURCE || process.env.SCAN_FIXTURES) await exerciseScan(store, owner, user);
+  if (process.env.SCAN_SOURCE || process.env.SCAN_FIXTURES) {
+    await exerciseScan(store, owner, user);
+  }
+
   await store.share(owner, mcpGrant.id, base);
   const before = await store.list(user);
   await restoreCheck(db, migration);
@@ -164,6 +167,7 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   assert.equal((await store.list(stranger)).spaces.length, 0);
   await db.exec(migration[1]);
 }
+
 console.log(
   'PASS • PostgreSQL migration up/down, 3 identities, grants, access boundaries, revision conflicts, rename, scope, expiry, revocation and cascades',
 );
@@ -183,14 +187,22 @@ async function exerciseMcp(space, store, owner) {
       if (req.method !== 'POST') {
         res.writeHead(405);
         res.end();
+
         return;
       }
+
       let data = '';
-      for await (const part of req) data += part;
+      for await (const part of req) {
+        data += part;
+      }
+
       req.body = JSON.parse(data);
       await serveSpaceMcp(req, res, load, current);
     } catch (e) {
-      if (!e.status) console.error(String(e).slice(0, 230));
+      if (!e.status) {
+        console.error(String(e).slice(0, 230));
+      }
+
       res.writeHead(e.status === 404 ? 401 : 500);
       res.end();
     }
@@ -215,8 +227,10 @@ async function exerciseMcp(space, store, owner) {
     const call = async (name, args = {}) => {
       const result = await client.callTool({ name, arguments: args });
       assert.ok(!result.isError, name + ' ' + JSON.stringify(result.content).slice(0, 160));
+
       return result.structuredContent;
     };
+
     assert.equal((await call('list_places')).place, space);
     assert.equal((await call('count_objects', { label: 'bed' })).reviewedObjects, 0);
     assert.equal((await call('count_objects', {})).rows[0].observations[0].objectId, 'a');
@@ -231,6 +245,7 @@ async function exerciseMcp(space, store, owner) {
     server.close();
   }
 }
+
 async function exerciseScan(store, owner, user) {
   const { SCAN_SOURCE: S, SCAN_FIXTURES: W } = process.env;
   assert.ok(S && W, 'Provide both SCAN_SOURCE and SCAN_FIXTURES as absolute paths');
@@ -243,7 +258,10 @@ async function exerciseScan(store, owner, user) {
       assert.equal(req.url, '/api/spaces/publish');
       assert.equal(req.headers['x-api-key'], 'fixture-only');
       let body = '';
-      for await (const part of req) body += part;
+      for await (const part of req) {
+        body += part;
+      }
+
       const receipt = await store.publish(owner, JSON.parse(body));
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify(receipt));
@@ -277,6 +295,7 @@ async function exerciseScan(store, owner, user) {
       const { focusRef, ...properties } = feature.properties;
       assert.match(focusRef, /^[a-f0-9]{64}$/);
       assert.equal(ownerAnswer.rows.find((row) => row.id === feature.id).focusRef, focusRef);
+
       return { ...feature, properties };
     });
     assert.deepEqual(exported, actual.features);
@@ -291,6 +310,7 @@ async function exerciseScan(store, owner, user) {
         { mode: 0o600, flag: 'wx' },
       );
     }
+
     assert.deepEqual(
       list.rows.map((x) => x.id),
       actual.features.map((x) => x.id),
@@ -304,6 +324,7 @@ async function exerciseScan(store, owner, user) {
     matched += list.rows.length;
     console.log('Verified', env.name, list.matched);
   };
+
   try {
     const catalog = JSON.parse(await readFile(S + '/public/simulation/environments.json', 'utf8'));
     const envs = process.env.SCAN_RECOGNITION_SCENES
