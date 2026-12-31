@@ -9,6 +9,7 @@ import config from '@ci/configuration';
 
 import { type AskAuditRemoval, removeFromAskAudit } from '../purge/askAudit';
 import { completeImmediateDeletionAudit } from '../purge/deletionAudit';
+import { PURGE_IMPORT_FILES, type PurgeImportFiles } from '../purge/importFiles';
 import { deleteSoleOwnedObjects, PURGE_OBJECT_STORE, type PurgeObjectStore } from '../purge/objectStore';
 import { expandToPhysicalTables, readFkEdges, readUserRefColumns } from '../purge/purgeCatalog';
 import { buildPurgePlan } from '../purge/purgePlan';
@@ -186,7 +187,10 @@ export class AccountPurgeService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly logger: LoggerService,
     @Optional() @Inject(PURGE_OBJECT_STORE) private readonly objectStore?: PurgeObjectStore,
-    /** For `ACCOUNT_GRANT_REVOKER` (bound by PrivacyModule), resolved lazily by {@link purgeAccount}. */
+    /**
+     * For `ACCOUNT_GRANT_REVOKER` (bound by PrivacyModule) and `PURGE_IMPORT_FILES` (bound by
+     * ImportModule), resolved lazily by {@link purgeAccount}.
+     */
     @Optional() private readonly moduleRef?: ModuleRef,
   ) {
     this.logger.setContext(AccountPurgeService.name);
@@ -378,6 +382,13 @@ export class AccountPurgeService {
         }
 
         for (const step of plan.steps) {
+          if (step.kind === 'deleteUser') {
+            // The files on disk go after every other row and before the account row. A file that
+            // cannot be deleted then holds up no row, and the account it leaves is tried again
+            // every hour and reported (STALLED_PURGE_AFTER_HOURS).
+            await this.purgeImportFiles(userId);
+          }
+
           const affected = await this.executeStep(runner, step, userId);
 
           if (affected > 0) {
@@ -596,6 +607,11 @@ export class AccountPurgeService {
     )) as Array<{ present: boolean }>;
 
     return present ? removeFromAskAudit(runner, userId) : { deleted: 0, detached: 0 };
+  }
+
+  /** Delete the account's folders under the import directories ({@link PurgeImportFiles}). */
+  private async purgeImportFiles(userId: string): Promise<void> {
+    await this.moduleRef?.get<PurgeImportFiles>(PURGE_IMPORT_FILES, { strict: false }).deleteFilesOf(userId);
   }
 
   /** Delete the account's objects from the object store ({@link deleteSoleOwnedObjects}). */

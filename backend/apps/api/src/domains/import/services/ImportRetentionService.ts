@@ -384,8 +384,35 @@ export class ImportRetentionService {
 
     let stagedRowsDeleted = 0;
     let payloadPurgedRuns = 0;
+    let runsDeleted = 0;
+    let sourceRowsDeleted = 0;
+    let uploadsRestaged = 0;
 
-    // Before anything is deleted, say what CANNOT be. A run whose media never
+    // First what belongs to a connection that its owner deleted. The deletion cancelled the run and said
+    // that what the connection fetched goes. Nobody else takes it: both sweeps below keep a run that has
+    // unpacked files or unpushed rows, and the app offers no discard for a cancelled one.
+    for (const candidate of await this.runsOfDeletedConnections(now, maxRunsPerSweep)) {
+      // The files first. The run is the only record of where they are, so it stays, for the next
+      // night, when they could not all be deleted.
+      await this.scratch.reclaim(candidate.userId, candidate.id);
+      if (await this.blockedByBytes(candidate, skip)) {
+        continue;
+      }
+
+      const retired = await this.retire(candidate.id);
+
+      stagedRowsDeleted += retired.stagedRowsDeleted;
+      sourceRowsDeleted += retired.sourceRowsDeleted;
+      uploadsRestaged += retired.uploadsRestaged;
+      runsDeleted += 1;
+
+      this.logger.log('Deleted a cancelled import of a deleted connection', {
+        runId: candidate.id,
+        userId: candidate.userId,
+      });
+    }
+
+    // Before anything else is deleted, say what CANNOT be. A run whose media never
     // reached MediaStage is pinned open until someone runs it, and it is
     // excluded from both candidate queries — so without this it would be
     // silently absent from the sweep forever rather than reported as stuck.
@@ -419,9 +446,6 @@ export class ImportRetentionService {
       });
     }
 
-    let runsDeleted = 0;
-    let sourceRowsDeleted = 0;
-    let uploadsRestaged = 0;
     const historyCutoff = cutoff(now, runHistoryDays);
 
     // Same reason as the media report above: these runs are kept FOREVER, and
@@ -1235,6 +1259,19 @@ export class ImportRetentionService {
       cutoffAt,
       limit,
       seen,
+    );
+  }
+
+  /** Cancelled runs whose files were fetched by a connection that no longer exists. Those are uploads only. */
+  private async runsOfDeletedConnections(now: Date, limit: number): Promise<RetentionCandidate[]> {
+    return this.selectRuns(
+      `${TERMINAL_AND_QUIET}
+       AND r.status = 'cancelled'
+       AND r.origin_connection_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM ci.connections c WHERE c.id = r.origin_connection_id)
+       AND $5::text[] IS NOT NULL`,
+      now,
+      limit,
     );
   }
 

@@ -30,6 +30,7 @@ describeWithDb(`Connection evidence and ownership (${availability.target})`, () 
   const first = randomUUID();
   const second = randomUUID();
   const cleanOrphans = jest.fn();
+  const cancelForConnection = jest.fn(async () => undefined);
 
   beforeAll(async () => {
     db = new DataSource({
@@ -67,7 +68,10 @@ describeWithDb(`Connection evidence and ownership (${availability.target})`, () 
     cleanOrphans.mockReset();
     audit = runner.manager.getRepository(DataDeletionAuditEntity);
     service = new DataDeletionService(
-      { transaction: runner.manager.transaction.bind(runner.manager) } as DataSource,
+      {
+        transaction: runner.manager.transaction.bind(runner.manager),
+        query: runner.query.bind(runner),
+      } as unknown as DataSource,
       {
         findOne: async ({ where }: { where: { id: string; userId: string } }) => {
           const [row] = await runner.query(
@@ -83,9 +87,10 @@ describeWithDb(`Connection evidence and ownership (${availability.target})`, () 
       { cleanOrphans } as never,
       {} as never,
       {} as never,
-      { setContext: jest.fn(), log: jest.fn() } as never,
+      { setContext: jest.fn(), log: jest.fn(), error: jest.fn() } as never,
       {} as never,
       {} as never,
+      { cancelForConnection } as never,
     );
   });
 
@@ -389,6 +394,152 @@ describeWithDb(`Connection evidence and ownership (${availability.target})`, () 
     await expect(disconnect()).rejects.toThrow('derivatives owned by another account');
     expect(await runner.query('SELECT id FROM ci.files WHERE id = $1', [root])).toHaveLength(1);
     expect(cleanOrphans).not.toHaveBeenCalled();
+    // Paused rather than only inactive: a paused connection is still listed, to delete it again.
+    expect(
+      await runner.query(
+        'SELECT active, sync_paused_at IS NOT NULL AS paused FROM ci.connections WHERE id = $1',
+        [first],
+      ),
+    ).toEqual([{ active: false, paused: true }]);
+  });
+
+  describe('what a job stores after the connection was deleted', () => {
+    const message = async (connection: string) => {
+      const id = await node('Communication', owner, connection);
+      await runner.query(
+        `INSERT INTO ci.communications (id, time, user_id, connection_id, communication_type, direction, content)
+         VALUES ($1, now(), $2, $3, 'email', 'inbound', 'fixture')`,
+        [id, owner, connection],
+      );
+      await arrive(id, connection, 'communications');
+
+      return id;
+    };
+
+    /** One row in every place that names a connection. */
+    const storeEverywhere = async (connection: typeof first) => {
+      const person = await node('Person', owner, connection);
+      const topic = await node('Concept', owner, null);
+      await message(connection);
+      await arrive(await content(connection), connection);
+      await arrive(await event('2026-12-01T10:00:00Z', connection), connection, 'events');
+      await file(owner, connection);
+      await runner.query(
+        `INSERT INTO ci_etl.connection_sync_jobs (user_id, connection_id, endpoint_name, type)
+         VALUES ($1, $2, 'Files', 'incremental')`,
+        [owner, connection],
+      );
+      await runner.query(
+        `INSERT INTO ci.relationships
+           (relationship_id, from_entity_id, to_entity_id, relationship_type, owner_user_id, properties)
+         VALUES (gen_random_uuid(), $1, $2, 'KNOWS', $3, jsonb_build_object('connection_id', $4::text))`,
+        [person, topic, owner, connection],
+      );
+    };
+
+    const PLACES = {
+      'ci.communications': 'connection_id',
+      'ci.content': 'connection_id',
+      'ci.events': 'connection_id',
+      'ci.files': 'connection_id',
+      'ci.record_sources': 'connection_id',
+      'ci_etl.connection_sync_jobs': 'connection_id',
+      'ci.entities': "properties->>'connection_id'",
+      'ci.relationships': "properties->>'connection_id'",
+    };
+
+    /** The places that still name the connection. */
+    const naming = async (connection: string) => {
+      const found: string[] = [];
+      for (const [table, column] of Object.entries(PLACES)) {
+        const rows = await runner.query(`SELECT 1 FROM ${table} WHERE ${column} = $1 LIMIT 1`, [connection]);
+        if (rows.length > 0) {
+          found.push(table);
+        }
+      }
+
+      return found;
+    };
+
+    it('goes when the job asks, by the rules of the deletion', async () => {
+      await disconnect();
+      await storeEverywhere(first);
+      await storeEverywhere(second);
+      const shared = await content(first);
+      await arrive(shared, first);
+      await arrive(shared, null);
+      expect(await naming(first)).toEqual(Object.keys(PLACES));
+
+      const deleted = await service.purgeLateRows(owner, first);
+
+      expect(await naming(first)).toEqual([]);
+      expect(await naming(second)).toEqual(Object.keys(PLACES));
+      expect(await runner.query('SELECT connection_id FROM ci.content WHERE id = $1', [shared])).toEqual([
+        { connection_id: null },
+      ]);
+      expect(cancelForConnection).toHaveBeenLastCalledWith({ userId: owner }, first);
+      expect(
+        await runner.query(
+          `SELECT total_deleted, token_revoked FROM ci.data_deletion_audit
+            WHERE connection_id = $1 AND subject_user_id = $2 ORDER BY id DESC LIMIT 1`,
+          [first, owner],
+        ),
+      ).toEqual([{ total_deleted: deleted, token_revoked: null }]);
+      expect(await service.purgeLateRows(owner, first)).toBe(0);
+    });
+
+    it('is not touched while the connection exists, or once the account has ended', async () => {
+      await storeEverywhere(first);
+      expect(await service.purgeLateRows(owner, first)).toBe(0);
+      expect(await naming(first)).toEqual(Object.keys(PLACES));
+
+      await disconnect();
+      await storeEverywhere(first);
+      await runner.query('UPDATE ci.users SET deleted_at = now() WHERE id = $1', [owner]);
+      expect(await service.purgeLateRows(owner, first)).toBe(0);
+      expect(await naming(first)).toEqual(Object.keys(PLACES));
+    });
+
+    it('is found by the nightly sweep wherever it is, and an unknown id is left alone', async () => {
+      const script = randomUUID();
+      await disconnect();
+      await storeEverywhere(first);
+      await storeEverywhere(second);
+      await storeEverywhere(script);
+
+      await service.purgeDeletedConnections();
+
+      expect(await naming(first)).toEqual([]);
+      expect(await naming(second)).toEqual(Object.keys(PLACES));
+      expect(await naming(script)).toEqual(Object.keys(PLACES));
+    });
+
+    it('is found after the deletion of a connection that had nothing yet', async () => {
+      const { deletedCounts } = await disconnect();
+      expect(deletedCounts).toMatchObject({ 'ci.content': 0, 'ci.events': 0 });
+      await storeEverywhere(first);
+
+      await service.purgeDeletedConnections();
+
+      expect(await naming(first)).toEqual([]);
+    });
+
+    it('leaves what a deletion by v2026.8.26 had kept, however recent it is', async () => {
+      // That release said "Data from this connection will not be deleted", and migration
+      // 20260827185926 gave the events and photos it kept the id of the deleted connection.
+      // A server that skipped the releases in between can have made it yesterday.
+      await disconnect();
+      await runner.query(
+        `UPDATE ci.data_deletion_audit SET deleted_counts = '{"ci.communications": 2, "ci.connections": 1}'
+          WHERE connection_id = $1`,
+        [first],
+      );
+      await storeEverywhere(first);
+
+      await service.purgeDeletedConnections();
+
+      expect(await naming(first)).toEqual(Object.keys(PLACES));
+    });
   });
 
   it('applies the same final-source rule to text connection ids on communications', async () => {

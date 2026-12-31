@@ -377,6 +377,35 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
       expect((await service.getStage(stages[0].id))?.status).toBe('cancelled');
     });
 
+    it('cancels the unfinished runs that one connection started, and no others', async () => {
+      const connectionId = randomUUID();
+      const start = async (originConnectionId: string | null) => {
+        const { run } = await service.startRun({ userId }, { dropId: await stageDrop(), originConnectionId });
+
+        return run.id;
+      };
+
+      const status = async (runId: string) => (await service.getRun({ userId }, runId))?.status;
+
+      const [first, second, other, upload] = [
+        await start(connectionId),
+        await start(connectionId),
+        await start(randomUUID()),
+        await start(null),
+      ];
+
+      await service.cancelForConnection({ userId: randomUUID() }, connectionId);
+      expect(await status(first)).toBe('queued');
+
+      await service.cancelForConnection({ userId }, connectionId);
+      expect(await Promise.all([first, second, other, upload].map(status))).toEqual([
+        'cancelled',
+        'cancelled',
+        'queued',
+        'queued',
+      ]);
+    });
+
     it('closes only a stage whose claim a cancel took, of a run that is still cancelled', async () => {
       const { run, stages } = await startRun(await stageDrop());
 

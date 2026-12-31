@@ -681,6 +681,82 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
 
   // ── what stays ────────────────────────────────────────────────────────────
 
+  describe('an import that a connection had started', () => {
+    /** A run cancelled while it pushed, with its unpacked files, of `connectionId`. */
+    async function cancelledRunOf(connectionId: string): Promise<string> {
+      const runId = await seedRun({ classification: 'photo' });
+      const dir = await scratch.ensureDir(userId, runId);
+
+      await writeFile(path.join(dir, 'one.jpg'), 'not stored yet');
+      await dataSource.query(
+        `UPDATE ci_import.import_runs SET origin_connection_id = $2::uuid WHERE id = $1::uuid`,
+        [runId, connectionId],
+      );
+      await dataSource.query(
+        `UPDATE ci_import.import_stages SET started_at = now() WHERE run_id = $1::uuid`,
+        [runId],
+      );
+      expect(await harness.service.cancel({ userId }, runId)).toBe(true);
+
+      return runId;
+    }
+
+    const inAMoment = () => new Date(Date.now() + 1000);
+
+    it('goes with its files and its rows once that connection has been deleted', async () => {
+      const runId = await cancelledRunOf(randomUUID());
+
+      await retention.sweep(inAMoment());
+
+      expect(await counts(runId)).toEqual(GONE);
+      expect(await scratch.exists(userId, runId)).toBe(false);
+    });
+
+    it('stays while its files cannot be deleted, because only the run says where they are', async () => {
+      // The Windows desktop: the move at start had no room for this run's folder.
+      const runId = await cancelledRunOf(randomUUID());
+
+      await withPreviousWorkDir(async (previous) => {
+        await scratch.reclaim(userId, runId);
+        await mkdir(path.join(previous, 'scratch', userId, runId), { recursive: true });
+
+        await retention.sweep(inAMoment());
+
+        expect(await counts(runId)).toEqual(FULL);
+      });
+
+      await retention.sweep(inAMoment());
+
+      expect(await counts(runId)).toEqual(GONE);
+    });
+
+    it('stays while the connection exists, like any cancelled run', async () => {
+      const provider = randomUUID();
+      const connectionId = randomUUID();
+      await dataSource.query(`INSERT INTO ci.providers (id, name) VALUES ($1, $2)`, [
+        provider,
+        `retention-${provider}`,
+      ]);
+      await dataSource.query(
+        `INSERT INTO ci.connections (id, user_id, provider_id, name, active, external_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'Retention', true, 'retention')`,
+        [connectionId, userId, provider],
+      );
+
+      try {
+        const runId = await cancelledRunOf(connectionId);
+
+        await retention.sweep(inAMoment());
+
+        expect(await counts(runId)).toEqual(FULL);
+        expect(await scratch.exists(userId, runId)).toBe(true);
+      } finally {
+        await dataSource.query(`DELETE FROM ci.connections WHERE id = $1::uuid`, [connectionId]);
+        await dataSource.query(`DELETE FROM ci.providers WHERE id = $1::uuid`, [provider]);
+      }
+    });
+  });
+
   describe('what the sweep must never take', () => {
     it('leaves a run with work still in flight', async () => {
       const runId = await seedRun();

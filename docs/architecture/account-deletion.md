@@ -222,6 +222,28 @@ purge stops before any row: the rows hold the keys. `last_error` says
 `Object store unavailable; …`, the account is retried after the backoff, and once it is
 a day overdue it is in the stalled-purge report (below) on every hourly run.
 
+## Import folders
+
+An import unpacks onto the server's disk. A run that failed, was cancelled or staged no
+records keeps its folder, and the inbox keeps what was dropped there until it is
+imported. Both are in no table and in no bucket, and until they were added here the purge
+left them behind.
+
+The folders are named by the account's id, so the purge finds them without its rows:
+`<import.scratchDir>/<id>`, `<import.inboxDir>/<id>` and, on the Windows desktop,
+`<import.previousWorkDir>/scratch/<id>`. It deletes them after every other row, just before
+`ci.users`. A folder that cannot be deleted fails the run and keeps the account row, so the
+hourly retry and the stalled-purge report (below) cover it.
+
+`AccountImportFilesService` in the import domain does this, found through the token
+`PURGE_IMPORT_FILES`. The hourly `StagedUploadPurgeCron` calls it for accounts that are
+already gone: purged by a version that left the folders, or while an import was still
+writing to one. It goes by `ci.account_purges`. A folder whose id is merely unknown stays,
+because after a reinstall or a restored database it can hold the only copy of an export.
+
+An uploaded archive that was never imported is in a folder named by the upload. The purge
+deletes its row, and the same cron deletes a folder without a row once it is a day old.
+
 ## The record it leaves
 
 `ci.account_purges` has no foreign key to `ci.users`, because the row it describes is
@@ -244,6 +266,8 @@ Statements the label and the Data Safety form can now make:
 
 - The account row, and every row in the 68 tables the plan covers, is deleted.
 - Uploaded file objects are deleted from the object store.
+- Unpacked imports and the account's inbox folder are deleted from the server's disk. An
+  uploaded archive that was never imported follows within about a day of its upload.
 - Deletion completes no later than `purge_after` (default 30 days after the request),
   and is recorded.
 
@@ -278,6 +302,10 @@ And the residue, which they must not paper over:
   `powersync.write_checkpoints`) and its tags' ids: no name, address or content. A
   failing `compact` is logged only by the `powersync` container. The text stays until a
   run succeeds.
+- **An inbox folder still named after an email address stays.** Inbox folders used to be
+  named that way. Each start moves them onto the account's id, except one that two
+  accounts shared, which is logged and left for an administrator to split
+  (`ImportInboxService.migrateInboxFoldersToUserIds`).
 - **Backups are out of scope.** Nothing here reaches a snapshot taken before the
   purge. Any disclosure claiming otherwise would be false; state the backup
   retention window separately.
@@ -326,6 +354,9 @@ production.
   test that can say "the data is gone", and it is what caught the audit-record bug.
   Skips (loudly) without an administrative database connection; set
   `DATABASE_ADMIN_PASSWORD`.
+- `import/services/__tests__/AccountImportFilesService.test.ts` — two accounts with real
+  import folders, one purged: only its folders go, after its rows and before its account
+  row.
 - `integration-tests/DataDeletionService.integration.spec.ts` — the
   immediate delete on the real schema: all-or-nothing account end (successor
   included), an interrupted purge finished by the hourly run, a sign-up during a

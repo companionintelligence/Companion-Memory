@@ -1,17 +1,23 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
 import { Test, type TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
 import { LoggerService } from '@ci/common/logging';
+import config from '@ci/configuration';
 import {
   BaseOAuth2Client,
   ClientFactory,
   CloudOAuthProxyService,
   ConnectionEntity,
+  DELETED_CONNECTION_PURGER,
   ProviderKeyService,
 } from '@ci/domains/connections';
 import { EventService } from '@ci/domains/events';
-import { ACCOUNT_GRANT_REVOKER, UserEntity, UserService } from '@ci/domains/user';
+import { ACCOUNT_GRANT_REVOKER, AccountPurgeService, UserEntity, UserService } from '@ci/domains/user';
 
 import { STUBBED_MODULES, createQuietLogger } from '../../../../scripts/support/admin-testing-module';
 import { App } from '../../../application';
@@ -25,6 +31,9 @@ import { DataDeletionService } from '../services/DataDeletionService';
  * module graph, as `make seed` and `ChatTurnService.di.test.ts` do (with the real PrivacyModule and
  * UserModule), and deletes an account through it: the token must resolve to the privacy domain's
  * DataDeletionService, and the provider must be asked.
+ *
+ * The other two tokens found that way are checked here too: `DELETED_CONNECTION_PURGER`, and
+ * `PURGE_IMPORT_FILES`, through a purge of an account that has import folders.
  *
  * No Postgres: `compile()` constructs providers without running lifecycle hooks, the repositories
  * and the DataSource are fakes that answer the statements this path runs, and the provider client
@@ -103,6 +112,19 @@ async function answer(sql: string, params: unknown[] = []): Promise<unknown> {
   return [[], 0];
 }
 
+/** The statements of a purge, for an account with nothing left in the database but its own row. */
+async function answerPurge(sql: string): Promise<unknown> {
+  if (sql.includes('pg_try_advisory_lock')) {
+    return [{ locked: true }];
+  }
+
+  if (sql.includes('IS NOT NULL) AS present')) {
+    return [{ present: false }];
+  }
+
+  return /DELETE FROM|FROM completed/.test(sql) ? [{ count: 1 }] : [];
+}
+
 const manager = {
   query: jest.fn(answer),
   update: jest.fn(async () => ({ affected: 1 })),
@@ -125,6 +147,13 @@ const dataSource = {
   destroy: async () => undefined,
   query: jest.fn(answer),
   transaction: jest.fn(async (run: (m: typeof manager) => Promise<unknown>) => run(manager)),
+  createQueryRunner: () => ({
+    connect: async () => undefined,
+    release: async () => undefined,
+    startTransaction: async () => undefined,
+    commitTransaction: async () => undefined,
+    query: answerPurge,
+  }),
 };
 
 describe('ACCOUNT_GRANT_REVOKER through the real modules', () => {
@@ -200,5 +229,45 @@ describe('ACCOUNT_GRANT_REVOKER through the real modules', () => {
     expect(marked).toBeGreaterThan(lock);
     expect(cleared).toBeGreaterThan(marked);
     expect(audits).toEqual([]);
+  });
+
+  it('binds the token for what a deleted connection’s last job stored to the same service', () => {
+    expect(module.get(DELETED_CONNECTION_PURGER, { strict: false })).toBe(
+      module.get(DataDeletionService, { strict: false }),
+    );
+  });
+
+  it('deletes the account’s unpacked imports and inbox when the account is purged', async () => {
+    const gone = '11111111-1111-4111-8111-111111111111';
+    const kept = '22222222-2222-4222-8222-222222222222';
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ci-purge-'));
+    const { scratchDir, inboxDir, previousWorkDir } = config.import;
+
+    Object.assign(config.import, {
+      scratchDir: path.join(root, 'scratch'),
+      inboxDir: path.join(root, 'inbox'),
+      previousWorkDir: '',
+    });
+
+    try {
+      for (const user of [gone, kept]) {
+        await mkdir(path.join(root, 'scratch', user, 'run-1'), { recursive: true });
+        await writeFile(path.join(root, 'scratch', user, 'run-1', 'All mail.mbox'), 'mail');
+        await mkdir(path.join(root, 'inbox', user), { recursive: true });
+        await writeFile(path.join(root, 'inbox', user, 'takeout-002.zip'), 'archive');
+      }
+
+      const purge = module.get(AccountPurgeService, { strict: false });
+
+      await expect(purge.purgeAccount(gone, new Date(), new Date())).resolves.toMatchObject({
+        status: 'purged',
+      });
+
+      expect(await readdir(path.join(root, 'scratch'))).toEqual([kept]);
+      expect(await readdir(path.join(root, 'inbox'))).toEqual([kept]);
+    } finally {
+      Object.assign(config.import, { scratchDir, inboxDir, previousWorkDir });
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

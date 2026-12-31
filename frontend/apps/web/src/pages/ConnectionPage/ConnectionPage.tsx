@@ -411,7 +411,7 @@ export function ConnectionPage() {
   const handleDeleteConnection = async () => {
     if (
       !confirm(
-        'Delete this connection? Its sign-in, every page fetched from the service, and the messages, events, photos, videos, people and organizations it created will be permanently deleted. Copied media files stay until the account is deleted.',
+        'Delete this connection? Its sign-in, every page fetched from the service, and the messages, events, photos, videos, people and organizations it created will be permanently deleted. Copied media files and email attachments stay until the account is deleted.',
       )
     ) {
       return;

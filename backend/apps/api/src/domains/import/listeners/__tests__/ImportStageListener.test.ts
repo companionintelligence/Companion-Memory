@@ -1,3 +1,5 @@
+import { ModuleRef } from '@nestjs/core';
+
 import type { TransientRetryPolicy } from '@ci/common/persistence';
 
 import { DatabaseCrashedDuringPushError } from '../../stages/DatabaseCrashedDuringPushError';
@@ -39,10 +41,13 @@ function makeListener(
     unstoredMedia?: boolean;
     runBelongsTo?: boolean;
     closedAs?: string | null;
+    /** The connection that fetched the run's files; none for an upload. */
+    originConnectionId?: string;
   } = {},
 ) {
   const runs = {
     runBelongsTo: jest.fn(async () => overrides.runBelongsTo ?? true),
+    getRun: jest.fn(async () => ({ originConnectionId: overrides.originConnectionId ?? null })),
     closedAs: jest.fn(async () => (overrides.closedAs === undefined ? 'completed' : overrides.closedAs)),
     pulledRecords: jest.fn(async () => overrides.pulled ?? true),
     hasUnstoredMedia: jest.fn(async () => overrides.unstoredMedia ?? false),
@@ -98,6 +103,9 @@ function makeListener(
     error: jest.fn(),
   };
 
+  // What `DELETED_CONNECTION_PURGER` resolves to.
+  const purger = { purgeLateRows: jest.fn(async (_userId: string, _connectionId: string) => 0) };
+
   const listener = new ImportStageListener(
     runs as never,
     scratch as never,
@@ -106,12 +114,13 @@ function makeListener(
     mediaStage as never,
     pushStage as never,
     logger as never,
+    { get: () => purger } as never,
   );
   const clock = fakeClock();
 
   listener.failureRecordRetry = clock;
 
-  return { listener, runs, scratch, unpackStage, pushStage, logger, clock };
+  return { listener, runs, scratch, unpackStage, pushStage, purger, logger, clock };
 }
 
 /** A clock that never really sleeps, with the listener's own budget and crash rule. */
@@ -219,6 +228,58 @@ describe('ImportStageListener claiming', () => {
     const { listener } = makeListener();
 
     await expect(listener.runStage({ runId: 'not-a-uuid' })).rejects.toThrow();
+  });
+});
+
+/**
+ * Deleting a connection cancels its imports and does not wait for the stage
+ * that is running, so the stage asks for what it stored since to be removed.
+ */
+describe('ImportStageListener when the connection behind the files was deleted', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('asks once the stage has stopped, however it ended', async () => {
+    const done = makeListener({ originConnectionId: 'conn-1' });
+    await done.listener.runStage(payload);
+
+    const failed = makeListener({
+      originConnectionId: 'conn-1',
+      run: jest.fn(async () => Promise.reject(new Error('archive is damaged'))),
+    });
+    await expect(failed.listener.runStage(payload)).rejects.toThrow('archive is damaged');
+
+    for (const [made, last] of [
+      [done, done.runs.completeStage],
+      [failed, failed.runs.failStage],
+    ] as const) {
+      expect(made.purger.purgeLateRows).toHaveBeenCalledTimes(1);
+      expect(made.purger.purgeLateRows).toHaveBeenCalledWith(payload.userId, 'conn-1');
+      expect(made.purger.purgeLateRows.mock.invocationCallOrder[0]).toBeGreaterThan(
+        last.mock.invocationCallOrder[0],
+      );
+    }
+  });
+
+  it('has nothing to ask for an upload', async () => {
+    const { listener, purger } = makeListener();
+
+    await listener.runStage(payload);
+
+    expect(purger.purgeLateRows).not.toHaveBeenCalled();
+  });
+
+  it('keeps the outcome of the stage when the run cannot be read back', async () => {
+    const { listener, runs, purger } = makeListener({ originConnectionId: 'conn-1' });
+    runs.getRun.mockRejectedValue(new Error('connection lost'));
+
+    await expect(listener.runStage(payload)).resolves.toBe('ran');
+
+    expect(purger.purgeLateRows).not.toHaveBeenCalled();
+  });
+
+  it('is given the module reference that it asks through', () => {
+    // Imported as a type only, an optional dependency would be left out without a word.
+    expect(Reflect.getMetadata('design:paramtypes', ImportStageListener)).toContain(ModuleRef);
   });
 });
 

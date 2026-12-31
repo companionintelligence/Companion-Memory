@@ -2516,6 +2516,23 @@ export class ImportRunService {
   }
 
   /**
+   * {@link cancel} every unfinished run whose files this connection fetched.
+   * Deleting a connection calls it: such a run writes the connection's id on
+   * each record, for as long as it runs.
+   */
+  async cancelForConnection(ctx: UserServiceContext, connectionId: string): Promise<void> {
+    const rows = await this.dataSource.query<Array<{ id: string }>>(
+      `SELECT id FROM ci_import.import_runs
+        WHERE user_id = $1::uuid AND origin_connection_id = $2::uuid AND finished_at IS NULL`,
+      [ctx.userId, connectionId],
+    );
+
+    for (const { id } of rows) {
+      await this.cancel(ctx, id);
+    }
+  }
+
+  /**
    * Close a stage whose run was cancelled while it ran, once its worker has
    * stopped. Only a `running` stage whose claim {@link cancel} took, of a run
    * that is still cancelled. A retry of another stage may have reopened the

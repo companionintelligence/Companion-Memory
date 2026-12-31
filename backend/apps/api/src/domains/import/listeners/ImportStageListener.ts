@@ -1,9 +1,11 @@
-import { Injectable, type OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Optional, type OnApplicationBootstrap } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 
 import { LoggerService } from '@ci/common/logging';
 import { retryOnTransientDatabaseError, type TransientRetryPolicy } from '@ci/common/persistence';
 import { serves } from '@ci/common/roles';
 import { Cron } from '@ci/common/schedule';
+import { purgeIfConnectionDeleted } from '@ci/domains/connections';
 import { OnEvent, type Acknowledgement } from '@ci/domains/events';
 
 import {
@@ -185,6 +187,8 @@ export class ImportStageListener implements OnApplicationBootstrap {
     mediaStage: MediaStage,
     pushStage: PushStage,
     private readonly logger: LoggerService,
+    /** For `DELETED_CONNECTION_PURGER` (bound by PrivacyModule), resolved when a stage ends. */
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {
     this.logger.setContext(ImportStageListener.name);
     this.runners = new Map([
@@ -509,6 +513,24 @@ export class ImportStageListener implements OnApplicationBootstrap {
       if (this.liveClaims.get(stage.id) === claimToken) {
         this.liveClaims.delete(stage.id);
       }
+
+      await this.purgeIfOriginDeleted(payload);
+    }
+  }
+
+  /**
+   * The connection that fetched this run's files may have been deleted while
+   * the stage ran. That cancels the run, but the worker goes on to its next
+   * checkpoint, and a folder download can start a run after the deletion.
+   */
+  private async purgeIfOriginDeleted({ userId, runId }: { userId: string; runId: string }): Promise<void> {
+    const run = await this.runs.getRun({ userId }, runId).catch(() => null);
+
+    if (run?.originConnectionId != null) {
+      await purgeIfConnectionDeleted(this.moduleRef, this.logger, {
+        userId,
+        connectionId: run.originConnectionId,
+      });
     }
   }
 

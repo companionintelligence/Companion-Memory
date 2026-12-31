@@ -8,7 +8,13 @@ import config from '@ci/configuration';
 import { SavedSearchEntity, SavedSearchService } from '@ci/domains/files';
 import { PeerLinkEntity, PeerLinkService } from '@ci/domains/peers';
 import { DataDeletionAuditEntity, DataDeletionService } from '@ci/domains/privacy';
-import { AccountPurgeService, LastAdminDeletionRefused, UserEntity, UserService } from '@ci/domains/user';
+import {
+  AccountPurgeService,
+  LastAdminDeletionRefused,
+  PURGE_IMPORT_FILES,
+  UserEntity,
+  UserService,
+} from '@ci/domains/user';
 
 import {
   resolveAdminConnection,
@@ -100,7 +106,10 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
     // As PrivacyModule binds it: the deletion service below is the grant revoker both of these
     // resolve at call time (`ACCOUNT_GRANT_REVOKER`).
     let deletion: DataDeletionService | undefined;
-    const moduleRef = { get: () => deletion } as never;
+    const importFiles = { deleteFilesOf: async () => undefined };
+    const moduleRef = {
+      get: (token: string) => (token === PURGE_IMPORT_FILES ? importFiles : deletion),
+    } as never;
     const users = new UserService(
       source.getRepository(UserEntity),
       { send: async () => undefined } as never,
@@ -132,6 +141,8 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
         new LoggerService(),
         users,
         purge,
+        // No connections, so no imports of one to cancel.
+        {} as never,
       )),
     };
   };

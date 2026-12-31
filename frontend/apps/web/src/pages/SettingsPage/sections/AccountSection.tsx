@@ -501,9 +501,9 @@ export function AccountSection() {
           align="start"
           hint={
             <>
-              Signs you out everywhere immediately. This account, its memories and any files you uploaded are
-              then permanently deleted from this server after {PURGE_GRACE_DESCRIPTION}. This cannot be
-              undone.
+              Signs you out everywhere immediately. This account, its memories, any files you uploaded and
+              everything in its inbox folder are then permanently deleted from this server after{' '}
+              {PURGE_GRACE_DESCRIPTION}. This cannot be undone.
             </>
           }
           control={
@@ -530,8 +530,9 @@ export function AccountSection() {
           <Dialog.Header>
             <Dialog.Title>Delete your account?</Dialog.Title>
             <Dialog.Description>
-              Your access is revoked right away. After {PURGE_GRACE_DESCRIPTION} this account, its memories
-              and any files you uploaded are permanently deleted from this server. This cannot be undone.
+              Your access is revoked right away. After {PURGE_GRACE_DESCRIPTION} this account, its memories,
+              any files you uploaded and everything in its inbox folder are permanently deleted from this
+              server. This cannot be undone.
             </Dialog.Description>
           </Dialog.Header>
 

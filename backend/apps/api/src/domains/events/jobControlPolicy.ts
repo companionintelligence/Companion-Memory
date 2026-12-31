@@ -18,8 +18,10 @@ import { DEAD_LETTER_QUEUE } from './constants';
  * search index write — is the operator's to stop, however expensive stopping it
  * turns out to be.
  *
- * That is six schedules and one queue out of 53 and 38. If a seventh needs
- * adding, it needs a sentence here saying which of the two tests it meets.
+ * That is seven schedules and one queue out of 65 and 44. The seventh,
+ * `DeletedConnectionSweepCron`, meets the second test, as the account purge
+ * does. If an eighth needs adding, it needs a sentence here saying which of the
+ * two tests it meets.
  */
 export const PROTECTED_CRONS: Readonly<Record<string, string>> = {
   'JobMetricsCollector.sampleOnSchedule':
@@ -30,6 +32,8 @@ export const PROTECTED_CRONS: Readonly<Record<string, string>> = {
     'Copies exhausted jobs into ci.pipeline_dead_letters before pg-boss expires them. It is the only thing standing between a failure and it being unrecoverable, and the Dead Letters card on this page is its output.',
   'AccountPurgeCron.purgeDueAccounts':
     'Carries out account deletions the user has already requested. That is an obligation to the person, not a workload knob — a disabled purge silently keeps data someone asked to have erased.',
+  'DeletedConnectionSweepCron.sweepOnSchedule':
+    'Removes what a sync or an import saved for a connection after the user deleted it. That is an obligation to the person, not a workload knob — switched off, data they asked to have deleted can stay.',
   'StagedUploadPurgeCron.runOnSchedule':
     'Frees the disk that abandoned uploads sit on. Disabling it fills the volume the rest of the appliance writes to, which fails everything else on the way down.',
   'McpController.reapStaleSessions':
