@@ -170,34 +170,38 @@ export function PullToRefresh({
       root.removeEventListener('touchmove', onMove);
       root.removeEventListener('touchend', finish);
       root.removeEventListener('touchcancel', finish);
+      // A rotation can interrupt a pull before the browser sends touchend.
+      startY.current = null;
+      pullRef.current = 0;
+      setPull(0);
     };
   }, [isMobile]);
-
-  if (!isMobile) {
-    return children;
-  }
 
   const show = refreshing || pull > 8;
 
   return (
-    <div ref={rootRef} className="relative h-full min-h-0 flex-1">
-      <div
-        aria-hidden={!show}
-        aria-busy={refreshing || undefined}
-        data-testid="pull-to-refresh"
-        className={cn(
-          'pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-center pt-1 transition-opacity',
-          show ? 'opacity-100' : 'opacity-0',
-        )}
-        style={{ transform: `translateY(${refreshing ? 6 : Math.max(0, pull - 20)}px)` }}
-      >
-        <Loader2
+    // Keep the same child mounted across phone and desktop layouts. A
+    // display:contents wrapper leaves desktop sizing to the page itself.
+    <div ref={rootRef} className={isMobile ? 'relative h-full min-h-0 flex-1' : 'contents'}>
+      {isMobile && (
+        <div
+          aria-hidden={!show}
+          aria-busy={refreshing || undefined}
+          data-testid="pull-to-refresh"
           className={cn(
-            'h-5 w-5 text-muted-foreground',
-            (refreshing || pull >= PULL_THRESHOLD_PX) && 'animate-spin',
+            'pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-center pt-1 transition-opacity',
+            show ? 'opacity-100' : 'opacity-0',
           )}
-        />
-      </div>
+          style={{ transform: `translateY(${refreshing ? 6 : Math.max(0, pull - 20)}px)` }}
+        >
+          <Loader2
+            className={cn(
+              'h-5 w-5 text-muted-foreground',
+              (refreshing || pull >= PULL_THRESHOLD_PX) && 'animate-spin',
+            )}
+          />
+        </div>
+      )}
       {children}
     </div>
   );

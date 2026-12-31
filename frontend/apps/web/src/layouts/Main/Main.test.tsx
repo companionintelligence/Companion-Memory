@@ -1,9 +1,10 @@
-import { type ReactNode } from 'react';
+import { type ReactNode, useEffect } from 'react';
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PullToRefresh } from '@/components/PullToRefresh';
 import { resetUnsyncedImportsNoticeForTests } from '@/components/UnsyncedImports/useUnsyncedImportsNotice';
 
 import { Main } from './Main';
@@ -197,4 +198,56 @@ describe('Main: toasts with the phone drawer open', () => {
     expect(toaster).not.toHaveAttribute('inert');
     expect(toaster.parentElement).not.toBe(banner.parentElement);
   });
+});
+
+it('keeps a Places review mounted through rotation but releases it on navigation', async () => {
+  const close = vi.fn();
+
+  function Review() {
+    useEffect(() => () => close(), []);
+
+    return <Link to="/other">Leave Places</Link>;
+  }
+
+  const shell = () => (
+    <MemoryRouter initialEntries={['/memory/places']}>
+      <Routes>
+        <Route element={<Main />}>
+          <Route
+            path="/memory/places"
+            element={
+              <PullToRefresh onRefresh={() => Promise.resolve()}>
+                <Review />
+              </PullToRefresh>
+            }
+          />
+          <Route path="/other" element={<p>Other page</p>} />
+        </Route>
+      </Routes>
+    </MemoryRouter>
+  );
+  const { rerender } = render(shell());
+  const review = await screen.findByRole('link', { name: 'Leave Places' });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
+  await waitFor(() => expect(screen.getByRole('main')).toHaveAttribute('inert'));
+
+  layout.isMobile = false;
+  rerender(shell());
+  expect(screen.getByTestId('primary-navigation')).toBeInTheDocument();
+  expect(screen.queryByTestId('pull-to-refresh')).toBeNull();
+  expect(screen.getByRole('main')).not.toHaveAttribute('inert');
+  expect(screen.getByRole('link', { name: 'Leave Places' })).toBe(review);
+  expect(close).not.toHaveBeenCalled();
+
+  layout.isMobile = true;
+  rerender(shell());
+  expect(screen.getByTestId('top-bar')).toBeInTheDocument();
+  expect(screen.getByTestId('pull-to-refresh')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Leave Places' })).toBe(review);
+  expect(close).not.toHaveBeenCalled();
+
+  fireEvent.click(review);
+  await screen.findByText('Other page');
+  expect(close).toHaveBeenCalledTimes(1);
 });
