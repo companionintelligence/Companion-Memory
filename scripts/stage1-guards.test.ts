@@ -95,10 +95,31 @@ test('a CodeQL run uploads what it finds', () => {
   assert.equal(analyze.with.upload, undefined);
 });
 
+test('the quick checks run on every pull request and in ci.yml, which the release gate reads', () => {
+  const read = (name: string) => parse(readFileSync(join(ROOT, '.github/workflows', name), 'utf8'));
+  const quick = read('quick-checks.yml');
+
+  // No path filter, so a pull request can't leave the checks out.
+  assert.ok('pull_request' in quick.on);
+  assert.equal(quick.on.pull_request, null);
+  assert.ok('workflow_call' in quick.on);
+  assert.deepEqual(Object.keys(quick.jobs), ['typecheck', 'lint', 'python']);
+
+  const call = read('ci.yml').jobs['quick-checks'];
+  assert.equal(call.uses, './.github/workflows/quick-checks.yml');
+  assert.equal(call.if, undefined);
+});
+
 test('only the free workflows may trigger themselves, and only on standard runners', () => {
   assert.deepEqual(
     [...FREE_SELF_TRIGGERED_WORKFLOWS],
-    ['spec-check.yml', 'critical-capture.yml', 'ios-podfile-lock.yml', 'phone-yarn-locks.yml'],
+    [
+      'spec-check.yml',
+      'critical-capture.yml',
+      'ios-podfile-lock.yml',
+      'phone-yarn-locks.yml',
+      'quick-checks.yml',
+    ],
   );
   const root = mkdtempSync(join(tmpdir(), 'gated-workflows-'));
   try {

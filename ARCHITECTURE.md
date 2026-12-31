@@ -491,7 +491,8 @@ Of the workflow files in `.github/workflows/`, sixteen are
 `mobile-build.yml`, `mobile-release.yml`, `product-safety.yml`, `publish.yml`,
 `release.yml`, `style-canon-lint.yml` and `testflight-distribute.yml`. For
 those, an absent check means nobody dispatched it — not that anything passed.
-`spec-check.yml` also runs on every pull request and on pushes to `main`,
+`quick-checks.yml` (lint, formatting, type checks, Python) runs on every pull
+request, `spec-check.yml` on every pull request and on pushes to `main`,
 `critical-capture.yml` on every pull request and nightly, and
 `ios-podfile-lock.yml` and `phone-yarn-locks.yml` on Dependabot's pull requests
 that leave a phone app's lock file behind, all free because the repository is

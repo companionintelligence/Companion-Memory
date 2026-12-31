@@ -143,6 +143,7 @@ export const FREE_SELF_TRIGGERED_WORKFLOWS = new Set([
   'critical-capture.yml',
   'ios-podfile-lock.yml',
   'phone-yarn-locks.yml',
+  'quick-checks.yml',
 ]);
 
 /** Standard GitHub-hosted Linux runner labels: free for public repositories. */
