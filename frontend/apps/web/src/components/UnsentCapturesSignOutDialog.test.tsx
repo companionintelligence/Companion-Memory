@@ -5,7 +5,10 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider, useAuth } from '@/hooks/useAuth';
+import { enqueueMemoryUpload } from '@/lib/memoryUploadQueue';
 import { reminderNotificationId } from '@/lib/reminderNotifications';
+import { clearWaitingUploads, countWaitingUploads } from '@/lib/waitingUploads';
+import { fakeIndexedDb } from '@/test/fakeIndexedDb';
 import { fakeLocalHub, installNativeShell, sentApiKeys, tokenFor } from '@/test/fakeNativeDeviceKey';
 
 import { UnsentCapturesSignOutDialog } from './UnsentCapturesSignOutDialog';
@@ -136,6 +139,28 @@ function phone({ online }: { online: boolean }) {
   vi.stubGlobal('fetch', fetchMock);
 
   return { keystore, queue, calls, fetchMock, cancelNotification };
+}
+
+/** A signed-in browser session on a Memory that takes no uploads. */
+function browser() {
+  const calls: Call[] = [];
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+
+      calls.push({ url, method: (init?.method ?? 'GET').toUpperCase() });
+
+      if (url.endsWith('/api/files/upload')) {
+        throw new TypeError('Failed to fetch');
+      }
+
+      return url.endsWith('/api/authenticate/refresh') ? json({ accessToken: 'web-session' }) : empty(200);
+    }),
+  );
+
+  return { calls };
 }
 
 function AccountMenu() {
@@ -302,20 +327,49 @@ describe('signing out of the phone app with captures that have not uploaded', ()
   });
 });
 
+describe('signing out with photos and recordings that wait to be sent', () => {
+  beforeEach(() => vi.stubGlobal('indexedDB', fakeIndexedDb().factory));
+  afterEach(clearWaitingUploads);
+
+  const saveOffline = (authToken?: string) =>
+    enqueueMemoryUpload([new File(['a'], 'memo.m4a')], { authToken }).catch(() => undefined);
+
+  it('asks about them with the rest on a phone, and deletes them only on "Sign out"', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { queue } = phone({ online: false });
+    await signedIn();
+    queue.set('note', row('note', 1, { owner: outboxOwnerStamp() }));
+    await saveOffline();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    const dialog = await screen.findByRole('alertdialog');
+
+    expect(within(dialog).getByText("2 captures haven't uploaded yet")).toBeInTheDocument();
+    expect(await countWaitingUploads()).toBe(1);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }));
+    await screen.findByText('signed out');
+    expect(await countWaitingUploads()).toBe(0);
+  });
+
+  it('asks in a browser too, where they can wait as well', async () => {
+    browser();
+    await signedIn();
+    await saveOffline('web-session');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    const dialog = await screen.findByRole('alertdialog');
+
+    expect(within(dialog).getByText("1 capture hasn't uploaded yet")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByText('signed in')).toBeInTheDocument();
+    expect(await countWaitingUploads()).toBe(1);
+  });
+});
+
 describe('signing out in a browser', () => {
-  it('never asks: there is no capture queue on the web', async () => {
-    const calls: Call[] = [];
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-
-        calls.push({ url, method: (init?.method ?? 'GET').toUpperCase() });
-
-        return url.endsWith('/api/authenticate/refresh') ? json({ accessToken: 'web-session' }) : empty(200);
-      }),
-    );
+  it('does not ask when nothing waits, and asks nothing of a phone', async () => {
+    const { calls } = browser();
 
     await signedIn();
     await act(async () => {

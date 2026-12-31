@@ -95,7 +95,7 @@ def _tier_vocabulary(migrations: Iterable[str]) -> list[str]:
 
 def _db_tier_vocabulary() -> list[str]:
     paths = sorted(MIGRATIONS.glob("*.sql"))
-    vocabulary = _tier_vocabulary(path.read_text() for path in paths)
+    vocabulary = _tier_vocabulary(path.read_text(encoding="utf-8") for path in paths)
     assert vocabulary, f"no tier CHECK for hbpe.token_stream_rollup under {MIGRATIONS}"
 
     return vocabulary
@@ -182,7 +182,7 @@ def test_the_original_migrations_inline_check_is_readable() -> None:
     # CONSTRAINT, so the inline one in the CREATE TABLE is only ever read here.
     # If its pattern stopped matching the real file the checks above would still
     # pass, and a later change that dropped the ADD would find an empty list.
-    assert _tier_vocabulary([ORIGINAL_MIGRATION.read_text()]) == [
+    assert _tier_vocabulary([ORIGINAL_MIGRATION.read_text(encoding="utf-8")]) == [
         "weekly",
         "prior_year",
     ]

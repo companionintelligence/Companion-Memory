@@ -35,6 +35,9 @@ public class MainActivity extends BridgeActivity {
             // Android 15+: inset the WebView from the system bars and the keyboard (see
             // WebViewInsets for why Capacitor's adjustMarginsForEdgeToEdge is not used).
             WebViewInsets.attach(bridge.getWebView());
+            if (!bridge.isMinimumWebViewInstalled() && bridge.getErrorUrl() != null) {
+                UpdatePageBack.attach(this, bridge.getErrorUrl(), bridge.getWebView()::getUrl, () -> moveTaskToBack(true));
+            }
         }
     }
 }

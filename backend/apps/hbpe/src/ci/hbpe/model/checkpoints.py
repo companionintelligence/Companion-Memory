@@ -250,7 +250,7 @@ def _prepare_bundle(source: Path, target: Path) -> None:
     )
     (source / ONNX_EXPORT_REPORT).write_text(json.dumps(report, indent=2))
     for name in _BUNDLE_FILES:
-        with (source / name).open("rb") as handle:
+        with (source / name).open("r+b") as handle:
             os.fsync(handle.fileno())
     with _directory(source) as fd:
         os.fsync(fd)

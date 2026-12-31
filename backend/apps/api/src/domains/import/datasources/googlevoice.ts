@@ -950,11 +950,9 @@ export class GoogleVoiceFileImporter implements FileImporter {
     //
     // A "Placed" call's haudio block can name the OWNER rather than the person
     // called, in the same `Me` token the message path reads (see isOwnerToken).
-    // `Contact` is what `push/inputs.ts` reads FIRST for a communication's
-    // `from`, ahead of `Sender`, so letting the token through here would mint
-    // the same fake Person from the call lane that the message lane used to.
-    // The filename label is the honest answer for such a file — it names the
-    // other end of the call, which is what `Contact` means.
+    // Letting the token through here would mint the same fake Person from the
+    // call lane that the message lane used to. The filename label is the honest
+    // answer for such a file: it names the other end of the call.
     //
     // Nothing on the live corpus has hit this arm (all 133,859 owner-attributed
     // rows there are `communication_type = 'chat'`), so it is a guard rather
@@ -987,7 +985,13 @@ export class GoogleVoiceFileImporter implements FileImporter {
         },
         metadata: {
           Source: 'GoogleVoice',
-          Contact: contact || undefined,
+          // `Contact` is read as the sender (push/inputs.ts). The person who was
+          // called is the recipient, and `Direction` says that the owner called, as
+          // on a message they sent. A list, because a text is split where a name
+          // has a comma.
+          ...(direction === 'outgoing'
+            ? { To: contact ? [contact] : undefined }
+            : { Contact: contact || undefined }),
           Number: sender.phone || undefined,
           Conversation: conversation,
           // Same split as the message path: Conversation is the contact label

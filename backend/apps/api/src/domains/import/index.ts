@@ -57,7 +57,7 @@ import { FilesModule } from '@ci/domains/files';
 import { GraphModule } from '@ci/domains/graph';
 import { MemoryModule } from '@ci/domains/memory';
 import { PositionModule } from '@ci/domains/position';
-import { UserModule } from '@ci/domains/user';
+import { PURGE_IMPORT_FILES, UserModule } from '@ci/domains/user';
 
 import { ImportDoctorController } from './controllers/ImportDoctorController';
 import { ImportInboxController } from './controllers/ImportInboxController';
@@ -75,6 +75,7 @@ import { ImportRetentionCron } from './listeners/ImportRetentionCron';
 import { ImportStageListener } from './listeners/ImportStageListener';
 import { InboxProvisionListener } from './listeners/InboxProvisionListener';
 import { StagedUploadPurgeCron } from './listeners/StagedUploadPurgeCron';
+import { AccountImportFilesService } from './services/AccountImportFilesService';
 import { DataSourceCatalogService } from './services/DataSourceCatalogService';
 import { ImportInboxService } from './services/ImportInboxService';
 import { ImportRetentionService } from './services/ImportRetentionService';
@@ -117,6 +118,10 @@ import { UnpackStage } from './stages/UnpackStage';
     // Registered so Nest can resolve its DataSource for the admin gate on
     // GET /import/doctor (see ImportDoctorController).
     ApplianceAdminGuard,
+    AccountImportFilesService,
+    // The account purge deletes an account's import folders through this. Its
+    // domain cannot import this one, which depends on it.
+    { provide: PURGE_IMPORT_FILES, useExisting: AccountImportFilesService },
     DataSourceCatalogService,
     ImportDoctorService,
     ImportInboxService,

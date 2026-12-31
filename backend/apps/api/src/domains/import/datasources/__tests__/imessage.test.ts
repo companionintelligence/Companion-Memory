@@ -99,7 +99,9 @@ describe('imessage importer', () => {
         '/export/root/Library/Messages/chat.db',
       );
 
-      expect(candidates[0]).toBe('/export/root/Library/Messages/Attachments/ab/12/AT-UUID/IMG_0042.HEIC');
+      expect(candidates[0]).toBe(
+        path.normalize('/export/root/Library/Messages/Attachments/ab/12/AT-UUID/IMG_0042.HEIC'),
+      );
       // Never the old nonsense shape.
       expect(candidates.some((c) => c.includes('Attachments/~/'))).toBe(false);
     });
@@ -114,7 +116,7 @@ describe('imessage importer', () => {
         '/export/root/chat.db',
       );
 
-      expect(candidates).toContain('/export/root/Attachments/ab/12/AT-UUID/IMG_0042.HEIC');
+      expect(candidates).toContain(path.normalize('/export/root/Attachments/ab/12/AT-UUID/IMG_0042.HEIC'));
     });
 
     it('keeps an absolute path, and still offers the store-relative fallback', () => {
@@ -125,12 +127,12 @@ describe('imessage importer', () => {
       );
 
       expect(candidates[0]).toBe('/Users/someone/Library/Messages/Attachments/ab/12/AT-UUID/IMG_0042.HEIC');
-      expect(candidates).toContain('/export/root/Attachments/ab/12/AT-UUID/IMG_0042.HEIC');
+      expect(candidates).toContain(path.normalize('/export/root/Attachments/ab/12/AT-UUID/IMG_0042.HEIC'));
     });
 
     it('still handles the historical bare-basename shape', () => {
       expect(imessageAttachmentCandidates('photo.jpg', '/export/root', '/export/root/chat.db')).toContain(
-        '/export/root/Attachments/photo.jpg',
+        path.normalize('/export/root/Attachments/photo.jpg'),
       );
     });
 

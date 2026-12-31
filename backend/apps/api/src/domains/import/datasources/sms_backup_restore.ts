@@ -1,5 +1,5 @@
 /* SMS Backup & Restore — Android XML export (<smses><sms .../><mms .../></smses>). */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { open, readdir, stat } from 'node:fs/promises';
@@ -159,6 +159,57 @@ function phoneKey(v: string): string {
   const digits = v.replace(/\D/g, '');
 
   return digits.length >= 7 ? digits.slice(-10) : v.trim().toLowerCase();
+}
+
+/**
+ * Everyone a message's `address` names, whatever way their numbers are written. A group
+ * lists its members joined by `~`, in any order.
+ */
+export function addressKey(address: string | null | undefined): string {
+  return (address ?? '').split('~').map(phoneKey).filter(Boolean).sort().join('~');
+}
+
+/** The line pushMms writes for a message that has no text. */
+const NO_TEXT = /^(?:Received MMS from|Sent MMS to) /;
+
+/** What is not a word: also the marks that only choose how an emoji is drawn. */
+const NOT_WORDS = /[^\p{L}\p{M}\p{N}]|\p{Variation_Selector}|\u20E3/gu;
+
+/**
+ * The letters and digits of a message, with the marks that some scripts write vowels
+ * with. Not its spaces, punctuation or emoji: how those are read has changed before,
+ * and an id must outlive that.
+ */
+export function wordsOf(text: string | null | undefined): string {
+  return text && !NO_TEXT.test(text) ? unescapeXml(text).replace(NOT_WORDS, '') : '';
+}
+
+/**
+ * The id of a message: its time, and a digest of what tells it apart from the others of
+ * that time. The time alone was not enough. A phone can stamp whole seconds, and picture
+ * messages arrive together, so different messages counted as copies of one (#2967).
+ *
+ * A message stored before this has an id made from its time alone. The push finds it by
+ * what it says and keeps that id (push/savedTexts.ts).
+ *
+ * None for an undated message, which is told apart by its content already
+ * (`needsContentDigest`).
+ */
+function messageId(
+  kind: 'sms' | 'mms',
+  at: Date | undefined,
+  sent: boolean,
+  ...parts: string[]
+): string | undefined {
+  if (!at) {
+    return undefined;
+  }
+
+  const digest = createHash('sha1')
+    .update([sent ? 'sent' : 'received', ...parts].join('\0'))
+    .digest('hex');
+
+  return `${kind}:${at.getTime()}:${digest.slice(0, 16)}`;
 }
 
 // Pull the key="value" attributes out of a single tag's text.
@@ -750,6 +801,7 @@ export class SmsBackupRestoreFileImporter implements FileImporter {
 
     params.pipeline.push({
       item: {
+        id: messageId('sms', ts, type === '2', addressKey(address), wordsOf(body)),
         classification: 'message',
         timestamp: ts,
         content: textContent('sms.txt', body),
@@ -812,7 +864,9 @@ export class SmsBackupRestoreFileImporter implements FileImporter {
         timestamp: ts,
         content: textContent('call.txt', contentStr),
         metadata: {
-          Contact: contact,
+          // `Contact` is read as the sender. The person who was called is the
+          // recipient. A list, because a text is split where a name has a comma.
+          ...(type === '2' ? { Sender: 'Me', To: contact ? [contact] : undefined } : { Contact: contact }),
           Number: number || undefined,
           Duration: duration ? Number(duration) : undefined,
           DurationUnit: 'seconds',
@@ -884,9 +938,16 @@ export class SmsBackupRestoreFileImporter implements FileImporter {
     }
 
     const mediaFilePaths = mediaParts.map((m) => m.filePath);
+    // The id the network gave it, where the export has that. Not `_id`: it is the
+    // phone's own number for the message, and another one after a move to a new phone.
+    const ownId = a.m_id && a.m_id !== 'null' ? a.m_id : undefined;
+    const parts = ownId
+      ? [ownId]
+      : [addressKey(rootAddress), wordsOf(content), ...mediaParts.map((m) => `${m.ct} ${m.bytes}`).sort()];
 
     params.pipeline.push({
       item: {
+        id: messageId('mms', ts, direction === 'outbound', ...parts),
         classification: 'message',
         timestamp: ts,
         content: textContent('mms.txt', content),

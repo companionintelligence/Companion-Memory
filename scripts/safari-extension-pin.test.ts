@@ -25,6 +25,8 @@ import { test, type TestContext } from 'node:test';
 
 import { parse } from 'yaml';
 
+import { standInEnv, WINDOWS_BASH } from './stand-ins';
+
 const ROOT = process.cwd();
 const PIN = 'frontend/apps/ios/safari-extension.env';
 const EXTENSION = 'companionintelligence/CI-Browser-Extension';
@@ -76,9 +78,9 @@ function runPinReader(t: TestContext, contents: string) {
   writeFileSync(join(dir, PIN), contents);
   const output = join(dir, 'output');
   writeFileSync(output, '');
-  const result = spawnSync('/bin/bash', ['-c', pinReader()], {
+  const result = spawnSync(WINDOWS_BASH ?? '/bin/bash', ['-c', pinReader()], {
     cwd: dir,
-    env: { PATH: process.env.PATH, GITHUB_OUTPUT: output },
+    env: { ...standInEnv(dir), GITHUB_OUTPUT: output },
     encoding: 'utf8',
   });
 
@@ -187,9 +189,10 @@ esac`,
 
   // Not every Linux image has rsync. This copies the first of the last two operands into the other.
   stub('rsync', 'for last; do from="$to"; to="$last"; done\ncp -R "$from". "$to"');
-  const result = spawnSync('/bin/bash', [join(ios, 'scripts/sync-safari-extension.sh')], {
+  const result = spawnSync(WINDOWS_BASH ?? '/bin/bash', [join(ios, 'scripts/sync-safari-extension.sh')], {
     env: {
-      PATH: `${bin}:/usr/bin:/bin`,
+      ...standInEnv(bin),
+      ...(WINDOWS_BASH ? {} : { PATH: `${bin}:/usr/bin:/bin` }),
       HOME: dir,
       SAFARI_EXTENSION_KEEP_PATH: '1',
       CI_BROWSER_EXTENSION_DIR: extension,

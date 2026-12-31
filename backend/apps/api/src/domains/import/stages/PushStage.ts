@@ -83,6 +83,7 @@ import {
 } from '../push/inputs';
 import { claimedCoordinates, legacyKeyClaims, planLegacyKeyMoves } from '../push/legacyKeys';
 import { recognizeSavedPhotos, TIMESTAMP_SOURCE } from '../push/savedPhotos';
+import { recognizeSavedTexts } from '../push/savedTexts';
 import {
   hasOwnerAddress,
   type IsSelf,
@@ -2584,6 +2585,13 @@ export class PushStage implements ImportStageRunner {
 
     await this.retrying(context, 'looking for photos another import saved', () =>
       recognizeSavedPhotos(
+        this.dataSource,
+        context,
+        plans.map((plan) => plan.record),
+      ),
+    );
+    await this.retrying(context, 'looking for texts an earlier import saved', () =>
+      recognizeSavedTexts(
         this.dataSource,
         context,
         plans.map((plan) => plan.record),

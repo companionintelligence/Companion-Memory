@@ -46,7 +46,11 @@ async function handle<T>(work: () => Promise<T>): Promise<T> {
     return await work();
   } catch (e) {
     if (e instanceof SpaceError) {
-      throw new HttpException(e.message, e.status);
+      const { status, message, currentRevision } = e;
+      throw new HttpException(
+        currentRevision === undefined ? message : { statusCode: status, message, currentRevision },
+        status,
+      );
     }
 
     if (e instanceof z.ZodError) {

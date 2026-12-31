@@ -13,6 +13,8 @@
  * run its own cleanup instead of the whole process dying mid-composition.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export interface RunOptions {
   cwd?: string;
@@ -25,10 +27,42 @@ export interface TryResult {
   stderr: string;
 }
 
+/**
+ * What to start for `cmd`. On Windows yarn is `yarn.cmd`, a batch file, which only cmd.exe can start. cmd.exe
+ * reads the arguments twice, once itself and once where the batch file passes them on, so each is quoted for
+ * the program and then escaped two times for cmd.exe (https://qntm.org/cmd).
+ */
+function startable(
+  cmd: string,
+  args: string[],
+): [file: string, args: string[], opts: { windowsVerbatimArguments?: true }] {
+  const file = process.platform === 'win32' ? which(cmd) : null;
+
+  if (!file || !/\.(cmd|bat)$/i.test(file)) {
+    return [cmd, args, {}];
+  }
+
+  const escape = (text: string): string => text.replace(/[()\][%!^"`<>&|;, *?]/g, '^$&');
+  const quoted = args.map((arg) => `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`);
+  const line = [escape(file), ...quoted.map((arg) => escape(escape(arg)))].join(' ');
+
+  return [
+    process.env.ComSpec || 'cmd.exe',
+    ['/d', '/s', '/c', `"${line}"`],
+    { windowsVerbatimArguments: true },
+  ];
+}
+
 /** Inherit stdio, throw if the command exits nonzero or fails to start. The
  * `@cmd` default every plain recipe line uses. */
 export function run(cmd: string, args: string[] = [], opts: RunOptions = {}): void {
-  const res = spawnSync(cmd, args, { stdio: 'inherit', cwd: opts.cwd, env: opts.env ?? process.env });
+  const [file, argv, how] = startable(cmd, args);
+  const res = spawnSync(file, argv, {
+    ...how,
+    stdio: 'inherit',
+    cwd: opts.cwd,
+    env: opts.env ?? process.env,
+  });
 
   if (res.error) {
     throw res.error;
@@ -47,7 +81,9 @@ export function run(cmd: string, args: string[] = [], opts: RunOptions = {}): vo
 /** Capture output, never throw — for a `2>/dev/null` / `|| true` site, or a
  * probe whose failure is itself meaningful (e.g. "is X running"). */
 export function tryRun(cmd: string, args: string[] = [], opts: RunOptions = {}): TryResult {
-  const res = spawnSync(cmd, args, {
+  const [file, argv, how] = startable(cmd, args);
+  const res = spawnSync(file, argv, {
+    ...how,
     encoding: 'utf8',
     cwd: opts.cwd,
     env: opts.env ?? process.env,
@@ -58,11 +94,22 @@ export function tryRun(cmd: string, args: string[] = [], opts: RunOptions = {}):
     maxBuffer: 64 * 1024 * 1024,
   });
 
-  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  // `error` holds the reason when a program could not start, and nothing else does.
+  const stderr = [res.stderr, res.error?.message].filter(Boolean).join('\n');
+
+  return { status: res.status, stdout: res.stdout ?? '', stderr };
 }
 
 /** Absolute path to `cmd` on PATH, or null — mirrors `which cmd 2>/dev/null`. */
 export function which(cmd: string): string | null {
+  if (process.platform === 'win32') {
+    // PowerShell and cmd have no `which`.
+    const folders = (process.env.PATH ?? '').split(path.delimiter);
+    const files = folders.flatMap((dir) => ['.exe', '.cmd', '.bat'].map((ext) => path.join(dir, cmd + ext)));
+
+    return files.find((file) => fs.existsSync(file)) ?? null;
+  }
+
   const res = tryRun('which', [cmd]);
 
   return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : null;
@@ -192,7 +239,8 @@ export async function reapGroup(
  * The cost: the child is no longer in the terminal's foreground group, so
  * Ctrl-C reaches it only through this forwarding — which is the point. And once
  * an interrupted group's leader has exited, {@link reapGroup} kills whatever is
- * left in it.
+ * left in it. Windows has neither groups nor signals: there the child stays in
+ * this terminal, and stopping it ends everything it started, at once.
  *
  * `timeoutMs` bounds a child that never finishes (a `docker pull` against a
  * daemon that accepted the call and went quiet): it is stopped exactly as a
@@ -206,16 +254,25 @@ export function runAsync(
   opts: RunOptions & { killAfterMs?: number; capture?: boolean; group?: boolean; timeoutMs?: number } = {},
 ): Promise<RunAsyncResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
+    const [file, argv, how] = startable(cmd, args);
+    const child = spawn(file, argv, {
+      ...how,
       stdio: opts.capture ? ['inherit', 'pipe', 'pipe'] : 'inherit',
       cwd: opts.cwd,
       env: opts.env ?? process.env,
-      detached: opts.group === true,
+      // On Windows it would get a console window of its own, and what it prints would go there.
+      detached: opts.group === true && process.platform !== 'win32',
     });
 
     /** Signal the child — or, with `group`, everything in its process group. */
     const signalChild = (signal: NodeJS.Signals): void => {
       if (opts.group && child.pid !== undefined) {
+        const tree = ['/pid', String(child.pid), '/t', '/f'];
+
+        if (process.platform === 'win32' && !spawnSync('taskkill', tree, { stdio: 'ignore' }).error) {
+          return;
+        }
+
         try {
           process.kill(-child.pid, signal);
 

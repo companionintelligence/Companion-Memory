@@ -14,6 +14,7 @@ import path from 'node:path';
 
 import AdmZip from 'adm-zip';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { extractUploadedArchive } from '../extract';
 import { CorruptArchiveError } from '../unpack';
 
@@ -40,7 +41,7 @@ afterAll(() => {
 describe('extractUploadedArchive', () => {
   const dir = () => fs.mkdtempSync(path.join(TMP, 'unit-'));
 
-  it('refuses to write through a symlink a previous attempt left in the destination', async () => {
+  itOnUnix('refuses to write through a symlink a previous attempt left in the destination', async () => {
     const d = dir();
     const outside = path.join(d, 'outside');
     fs.mkdirSync(outside);
@@ -243,7 +244,7 @@ describe('extractUploadedArchive streaming (large-archive) path', () => {
     expect(fs.statSync(path.join(d, 'zeros', 'zeros.bin')).size).toBe(200_000);
   });
 
-  it('refuses to write through a link a previous attempt left in the destination', async () => {
+  itOnUnix('refuses to write through a link a previous attempt left in the destination', async () => {
     // `unzip` replaces a link on a file's own path but follows one in a parent
     // directory, so this is the streaming twin of the adm-zip test above. A
     // small zip that unpacks past the threshold now lands here too.

@@ -12,6 +12,7 @@ import config from '@ci/configuration';
 import { FileService, FileVariant } from '@ci/domains/files';
 
 import { UnfurlEntity } from '../entities/UnfurlEntity';
+import { carriesPlaceToGoogle } from '../placeToGoogle';
 import type { ResolveTarget, Resolver } from '../resolveKey';
 import { OEmbedResolver } from '../resolvers/OEmbedResolver';
 import { OpenGraphResolver } from '../resolvers/OpenGraphResolver';
@@ -49,10 +50,11 @@ const MAX_CONCURRENCY = 4;
  *    `UNFURL_OPEN_GRAPH=false`). It is a property of the deployment and it is
  *    recorded as a terminal `skipped`, as it always has been.
  *  - `held` is the USER's switch (Settings -> Privacy -> "What leaves your
- *    appliance", key `link_previews`). It is temporary by definition — the user
- *    can turn it back on tomorrow — so it must never be written as a terminal
- *    verdict. `UnfurlStage` records it as a transient failure (refunded, retried)
- *    and `PipelineControlService` does not even start the stage while it holds.
+ *    appliance", key `link_previews`), or local-only mode (`CI_LOCAL_ONLY`). It is
+ *    temporary by definition — the user can turn it back on tomorrow — so it must
+ *    never be written as a terminal verdict. `UnfurlStage` records it as a
+ *    transient failure (refunded, retried) and `PipelineControlService` does not
+ *    even start the stage while it holds.
  */
 export type ResolveResult =
   | { kind: 'row'; row: UnfurlEntity; fresh: boolean }
@@ -109,10 +111,11 @@ export class UnfurlService {
     const now = Date.now();
     const pending: ResolveTarget[] = [];
 
-    // The user's switch, read once for the whole call. It gates every path in
-    // here that would contact a host — a provider lookup AND the poster repair
-    // below, which fetches the remote thumbnail — while cached rows are still
-    // answered from Postgres: reading what is already stored sends nothing.
+    // The user's switch and local-only mode, read once for the whole call. It
+    // gates every path in here that would contact a host — a provider lookup AND
+    // the poster repair below, which fetches the remote thumbnail — while cached
+    // rows are still answered from Postgres: reading what is already stored sends
+    // nothing.
     const userAllowsFetching = isOutboundEnabled('link_previews');
 
     const posterless: UnfurlEntity[] = [];
@@ -125,7 +128,11 @@ export class UnfurlService {
           row.status === 'ok' &&
           row.thumbnailUrl &&
           !row.posterFileId &&
-          config.unfurl.cachePosters
+          config.unfurl.cachePosters &&
+          // A place link previewed before such links were refused, or a link that led
+          // to one: its picture is not asked for either.
+          !carriesPlaceToGoogle(target.url ?? '') &&
+          !carriesPlaceToGoogle(row.canonicalUrl ?? '')
         ) {
           // A good answer whose poster copy is missing (an earlier failure, or
           // caching switched on later): repair it without re-asking the provider.

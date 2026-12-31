@@ -1,5 +1,6 @@
 package com.companionintelligence.app;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -11,6 +12,10 @@ import android.content.pm.PackageManager;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -57,6 +62,35 @@ public class MergedManifestPermissionsTest {
                 + "tools:node=\"remove\". Merged set was: " + merged,
             dropped.isEmpty()
         );
+    }
+
+    /** People copy this list into Google's forms, so it has to be the one that ships. */
+    @Test
+    public void the_health_declaration_lists_the_permissions_of_the_merged_manifest() throws Exception {
+        Application application = RuntimeEnvironment.getApplication();
+        PackageInfo packageInfo = application
+            .getPackageManager()
+            .getPackageInfo(application.getPackageName(), PackageManager.GET_PERMISSIONS);
+        Set<String> merged = new TreeSet<>();
+        for (String permission : packageInfo.requestedPermissions) {
+            if (!permission.startsWith(application.getPackageName())) {
+                merged.add(permission.replace("android.permission.", ""));
+            }
+        }
+
+        String declaration = ProjectFiles.read(ProjectFiles.inRepo("frontend/apps/android/GOOGLE_HEALTH_DECLARATION.md"));
+        int start = declaration.indexOf("**Android permission surface");
+        String table = declaration.substring(start, declaration.indexOf("permissions, that is the complete list", start));
+        Set<String> declared = new TreeSet<>();
+        Matcher row = Pattern.compile("^\\|.*\\|$", Pattern.MULTILINE).matcher(table);
+        while (row.find()) {
+            Matcher permission = Pattern.compile("`([^`]+)`").matcher(row.group());
+            while (permission.find()) {
+                declared.add(permission.group(1));
+            }
+        }
+
+        assertEquals("GOOGLE_HEALTH_DECLARATION.md, section 3.1", merged, declared);
     }
 
     @Test

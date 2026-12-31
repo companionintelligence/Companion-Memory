@@ -170,6 +170,30 @@ describe('probeLocalLlm — native', () => {
     expect(byId['gemma-4-e4b-it']).toMatchObject({ ok: false });
   });
 
+  it.each([
+    { state: 'enough memory and storage', totalMemoryBytes: 8 * GIB, freeDiskBytes: 40 * GIB },
+    // Freeing storage would not help, so the message must not ask for it.
+    { state: 'little free storage', totalMemoryBytes: 8 * GIB, freeDiskBytes: GIB },
+    { state: 'little memory', totalMemoryBytes: 2 * GIB, freeDiskBytes: 40 * GIB },
+  ])(
+    'says that Android is too old for the engine on a phone with $state',
+    async ({ state: _state, ...device }) => {
+      const reason = 'Requires Android 8.0 (API 26) or newer.';
+      const { plugin } = fakeLlm({
+        isAvailable: vi.fn(async () => ({ available: false, reason, ...device })),
+      });
+
+      nativeWindow('android', plugin);
+
+      const { models } = await probeLocalLlm();
+
+      expect(models.find((model) => model.spec.modelId === 'gemma-4-e2b-it')?.fit).toEqual({
+        ok: false,
+        reason,
+      });
+    },
+  );
+
   it('never throws: a plugin that rejects reads as unsupported with the reason', async () => {
     const { plugin } = fakeLlm({
       isAvailable: vi.fn(async () => {

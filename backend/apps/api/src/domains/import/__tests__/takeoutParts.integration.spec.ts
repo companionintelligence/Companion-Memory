@@ -207,7 +207,8 @@ describeWithDatabase(`a Google Photos export in several parts (${importDatabase.
       },
     };
 
-    await new MediaStage(harness.dataSource, store as never, contents, logger()).run(context);
+    // Nothing is saved yet, so nothing is asked of the message service.
+    await new MediaStage(harness.dataSource, store as never, contents, {} as never, logger()).run(context);
 
     const identifiers = new EntityIdentifierService(
       harness.dataSource.getRepository(EntityIdentifierEntity),

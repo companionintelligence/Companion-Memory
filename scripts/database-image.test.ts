@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -61,4 +61,60 @@ test('Dependabot does not propose a new PostgreSQL major for the database image'
   const rule = entry?.ignore?.find((ignored) => ignored['dependency-name'] === 'postgres');
 
   assert.deepEqual(rule?.versions, [`>=${Number(major) + 1}`]);
+});
+
+/**
+ * The database suites, the consent gate and the restore drill run on a published release of this image,
+ * pinned in three workflows. The pin stayed at 2026.8.20 (PostgreSQL 18.4) until 2026.12.29.1 shipped 18.7,
+ * with newer TimescaleDB, PostGIS and pgvector, and nothing said that the tests ran on versions people no
+ * longer get.
+ *
+ * A release runs its tests before it builds its images, so they can't use its own database image. The pin
+ * may be this many days older than the newest release. It was 131 days behind when this check came in, so
+ * the limit has room for that. Lower it with the next bump.
+ */
+const MAX_DAYS_BEHIND = 180;
+
+const WORKFLOWS = join(ROOT, '.github/workflows');
+const pins = readdirSync(WORKFLOWS).flatMap((file) =>
+  [...readFileSync(join(WORKFLOWS, file), 'utf8').matchAll(/\/companion\/database:(\S+)/g)].map(
+    ([, tag]) => ({ file, tag }),
+  ),
+);
+
+/** Every release has its notes in docs/release-notes, from the one after 2026.12.29.1 on. */
+const releases = [
+  '2026.12.29.1',
+  ...readdirSync(join(ROOT, 'docs/release-notes')).flatMap(
+    (file) => /^(\d{4}(?:\.\d+){2,3})\.md$/.exec(file)?.[1] ?? [],
+  ),
+];
+
+/** A version is its release date: 2026.12.29, or 2026.12.29.1 for a re-cut. */
+const dayOf = (version: string): number => {
+  const [year, month, day] = version.split('.').map(Number);
+
+  return Date.UTC(year, month - 1, day) / 86_400_000;
+};
+
+test('every workflow that tests against a database pins the same image', () => {
+  assert.ok(pins.length >= 4, `expected the four known pins, found ${pins.length}`);
+
+  for (const { file, tag } of pins) {
+    assert.equal(tag, pins[0].tag, `${file} pins another database image than ${pins[0].file}`);
+  }
+});
+
+test('the database image the tests run on is not far behind the newest release', () => {
+  const newest = Math.max(...releases.map(dayOf));
+
+  for (const { file, tag } of pins) {
+    const behind = newest - dayOf(tag);
+
+    assert.ok(
+      behind <= MAX_DAYS_BEHIND,
+      `${file} tests against database:${tag}, ${behind} days older than the newest release. Move every pin to the ` +
+        'newest database image (the comment above the pin in ci.yml has the command) and run those workflows on it.',
+    );
+  }
 });

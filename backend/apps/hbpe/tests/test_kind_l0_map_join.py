@@ -128,13 +128,15 @@ def _up_section(sql: str) -> str:
 def seeded_kind_map() -> dict[str, dict]:
     """Replay every migration that touches hbpe.kind_l0_map, in applied order."""
     files = sorted(
-        p for p in MIGRATIONS.glob("*.sql") if "kind_l0_map" in p.read_text()
+        p
+        for p in MIGRATIONS.glob("*.sql")
+        if "kind_l0_map" in p.read_text(encoding="utf-8")
     )
     assert files, f"no migration seeds hbpe.kind_l0_map under {MIGRATIONS}"
 
     table: dict[str, dict] = {}
     for path in files:
-        up = _up_section(path.read_text())
+        up = _up_section(path.read_text(encoding="utf-8"))
         for statement in up.split(";"):
             if "kind_l0_map" not in statement:
                 continue
@@ -164,7 +166,7 @@ def capture_kind_vocabulary() -> set[str]:
     Parsed from KIND_BY_CLASSIFICATION in canonical.ts so this test tracks the
     producer instead of a copy of it that can drift.
     """
-    src = CANONICAL_TS.read_text()
+    src = CANONICAL_TS.read_text(encoding="utf-8")
     block = re.search(r"const KIND_BY_CLASSIFICATION[^{]*\{(.*?)\n\};", src, re.DOTALL)
     assert block, f"KIND_BY_CLASSIFICATION not found in {CANONICAL_TS}"
     kinds = set(re.findall(r":\s*'([a-z_]+\.[a-z_]+)'", block.group(1)))

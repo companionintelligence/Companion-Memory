@@ -9,12 +9,28 @@ import { RequestContextMiddleware } from '@ci/common/context';
 import { PORTAL_TOKEN_VERIFIER } from '@ci/common/guards/PortalTokenVerifier';
 
 import { SpaceController } from './SpaceController';
-import { answer } from './SpaceStore';
+import { answer, SpaceStore } from './SpaceStore';
 
 describe('Scanned Places', () => {
   let app: INestApplication;
   const userId = randomUUID();
-  const db = { query: jest.fn(async () => []) };
+  const db = {
+    query: jest.fn(async (_sql: string, _params?: unknown[]): Promise<unknown[]> => []),
+    transaction: async (work: (session: unknown) => Promise<unknown>) => work(db),
+  };
+  const publication = (snapshot = {}) => ({
+    source: 'place',
+    expected: 2,
+    snapshot: {
+      name: 'Home',
+      version: 'v',
+      frame: 'f',
+      simulated: true,
+      objects: [],
+      sightings: [],
+      ...snapshot,
+    },
+  });
   beforeAll(async () => {
     const fixture = await Test.createTestingModule({
       controllers: [SpaceController],
@@ -87,6 +103,58 @@ describe('Scanned Places', () => {
         days: 1,
       })
       .expect(400);
+  });
+  it.each([
+    ['another revision', 5, 'Memory has revision 5 of this Place.'],
+    ['no such Place', 0, 'This Memory account has no such Place.'],
+  ])(
+    'tells the publisher the current revision when Memory has %s',
+    async (_name, currentRevision, message) => {
+      db.query.mockImplementation(async (sql) =>
+        sql.startsWith('SELECT id,revision') ? [{ id: randomUUID(), revision: currentRevision }] : [],
+      );
+
+      try {
+        const response = await request(app.getHttpServer())
+          .post('/spaces/publish')
+          .set('Authorization', 'Bearer owner')
+          .send(publication())
+          .expect(409);
+        expect(response.body).toEqual({ statusCode: 409, message, currentRevision });
+      } finally {
+        db.query.mockImplementation(async () => []);
+      }
+    },
+  );
+  it('tells the publisher which limit a Place breaks', async () => {
+    const sighting = {
+      scanId: 's',
+      frame: 0,
+      detection: 0,
+      label: 'chair',
+      confidence: 0.5,
+      capturedAt: null,
+    };
+    const reasons: [Record<string, unknown>, RegExp][] = [
+      [{ name: 'Home <3' }, /^The Place name must have 1 to 140 characters/],
+      [{ name: 'x'.repeat(141) }, /^The Place name must have 1 to 140 characters/],
+      [{ sightings: Array(10001).fill(sighting) }, /up to 10,000 camera detections/],
+      [{ objects: 'none' }, /^Invalid space request\.$/],
+    ];
+
+    for (const [change, reason] of reasons) {
+      await expect(new SpaceStore(db as never).publish(userId, publication(change))).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringMatching(reason),
+      });
+    }
+
+    const response = await request(app.getHttpServer())
+      .post('/spaces/publish')
+      .set('Authorization', 'Bearer owner')
+      .send(publication({ name: 'Home <3' }))
+      .expect(400);
+    expect(response.body.message).toMatch(/^The Place name/);
   });
   it('separates exact counts and sightings and binds pagination to the revision', () => {
     const v: Parameters<typeof answer>[0] = {

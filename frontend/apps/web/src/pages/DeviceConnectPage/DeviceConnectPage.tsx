@@ -572,62 +572,67 @@ export function DeviceConnectPage() {
   if (step === 'sign-in') {
     return (
       <SplashShell>
-        <div className="relative z-10 flex h-full flex-col items-center justify-center gap-5 overflow-y-auto px-8 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]">
-          <Reveal delay={0} className="flex shrink-0 flex-col items-center">
-            <BrainMark sizeClass={CONNECT_MARK_SIZE} />
-            <p className="-mt-3 text-sm font-semibold text-muted-foreground ">Companion Memory</p>
-          </Reveal>
+        {/* Two elements, as on the desktop sign-in page: centred in the scroller itself, a column taller
+            than the window loses its top, which can't be scrolled back into view. */}
+        <div className="relative z-10 h-full overflow-y-auto">
+          <div className="flex min-h-full flex-col items-center justify-center gap-5 px-8 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]">
+            <Reveal delay={0} className="flex shrink-0 flex-col items-center">
+              <BrainMark sizeClass={CONNECT_MARK_SIZE} />
+              <p className="-mt-3 text-sm font-semibold text-muted-foreground ">Companion Memory</p>
+            </Reveal>
 
-          <Reveal delay={180} className="flex w-full max-w-sm flex-col items-center gap-3">
-            <LoadingButton
-              type="button"
-              size="lg"
-              className={`w-full px-10 shadow-glow-ci ${TOUCH}`}
-              onClick={() => void handleOidcLogin()}
-              loading={busy}
-              disabled={busy}
-              data-testid="oidc-login-btn"
-            >
-              Log in
-            </LoadingButton>
-
-            {signInError ? (
-              <p
-                className="text-destructive text-center text-sm"
-                data-testid="connect-signin-error"
-                role="alert"
-              >
-                {signInError}
-              </p>
-            ) : null}
-
-            {oidcController ? (
-              <div className="flex flex-col items-center gap-2 text-center text-xs text-muted-foreground">
-                <span>
-                  Finish signing in in {isIosPlatform() ? 'Safari' : 'your browser'}, then return to this app.
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className={TOUCH}
-                  onClick={() => oidcController.abort()}
-                  data-testid="cancel-oidc-btn"
-                >
-                  Cancel
-                </Button>
-              </div>
-            ) : (
-              <button
+            <Reveal delay={180} className="flex w-full max-w-sm flex-col items-center gap-3">
+              <LoadingButton
                 type="button"
-                className="text-muted-foreground py-2 text-xs underline"
-                onClick={() => navigate('/device-connect/advanced')}
-                data-testid="advanced-link"
+                size="lg"
+                className={`w-full px-10 shadow-glow-ci ${TOUCH}`}
+                onClick={() => void handleOidcLogin()}
+                loading={busy}
+                disabled={busy}
+                data-testid="oidc-login-btn"
               >
-                Advanced
-              </button>
-            )}
-          </Reveal>
+                Log in
+              </LoadingButton>
+
+              {signInError ? (
+                <p
+                  className="text-destructive text-center text-sm"
+                  data-testid="connect-signin-error"
+                  role="alert"
+                >
+                  {signInError}
+                </p>
+              ) : null}
+
+              {oidcController ? (
+                <div className="flex flex-col items-center gap-2 text-center text-xs text-muted-foreground">
+                  <span>
+                    Finish signing in in {isIosPlatform() ? 'Safari' : 'your browser'}, then return to this
+                    app.
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className={TOUCH}
+                    onClick={() => oidcController.abort()}
+                    data-testid="cancel-oidc-btn"
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="text-muted-foreground py-2 text-xs underline"
+                  onClick={() => navigate('/device-connect/advanced')}
+                  data-testid="advanced-link"
+                >
+                  Advanced
+                </button>
+              )}
+            </Reveal>
+          </div>
         </div>
       </SplashShell>
     );

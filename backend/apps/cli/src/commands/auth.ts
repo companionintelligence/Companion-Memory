@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -59,8 +60,12 @@ export function resolveCredentialsPath(
     return path.join(env.XDG_CONFIG_HOME, 'ci', 'credentials.json');
   }
 
-  if (env.HOME) {
-    return path.join(env.HOME, '.config', 'ci', 'credentials.json');
+  // PowerShell and cmd set USERPROFILE and no HOME. It is also what os.homedir() below goes by, so a
+  // login saved there is read back from the same file.
+  const home = env.HOME || env.USERPROFILE;
+
+  if (home) {
+    return path.join(home, '.config', 'ci', 'credentials.json');
   }
 
   if (fallbackToOsHome) {
@@ -101,18 +106,61 @@ export function readStoredCredentials(env: NodeJS.ProcessEnv = process.env): Sto
   return null;
 }
 
+/**
+ * Windows ignores file modes. Leave this account as the only one on the file's access list instead, which is
+ * what 0600 means elsewhere. False when Windows would not, such as on a drive that keeps no access lists.
+ */
+function restrictToWindowsAccount(filePath: string): boolean {
+  const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  const whoami = spawnSync(path.join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  // The account's number: its name can be translated, renamed or shared with the computer's.
+  const sid = /"(S-1-[\d-]+)"/.exec(whoami.stdout ?? '')?.[1];
+
+  if (!sid) {
+    return false;
+  }
+
+  const icacls = spawnSync(
+    path.join(system32, 'icacls.exe'),
+    [filePath, '/inheritance:r', '/grant:r', `*${sid}:F`],
+    { stdio: 'ignore', windowsHide: true },
+  );
+
+  return icacls.status === 0;
+}
+
 export function writeStoredCredentials(
   credentials: StoredCredentials,
   env: NodeJS.ProcessEnv = process.env,
-): string {
+): { path: string; access: string; warning?: string } {
   const filePath = resolveCredentialsPath(env, true)!;
   const dir = path.dirname(filePath);
+  let access = ' (0600).';
+  let warning: string | undefined;
 
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+  if (process.platform === 'win32') {
+    // A new file has only the entries it inherits from its folder. It is restricted while still empty.
+    rmSync(filePath, { force: true });
+    writeFileSync(filePath, '');
+
+    if (restrictToWindowsAccount(filePath)) {
+      access = ' (only your Windows account has access).';
+    } else {
+      access = '.';
+      warning =
+        'Windows could not limit who can open this file: anyone who can open its folder can read your API key.';
+    }
+  }
+
   writeFileSync(filePath, `${JSON.stringify(credentials, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   chmodSync(filePath, 0o600);
 
-  return filePath;
+  return { path: filePath, access, warning };
 }
 
 export function removeStoredCredentials(env: NodeJS.ProcessEnv = process.env): {
@@ -134,7 +182,7 @@ const VALID_CAPABILITIES = new Set(['read', 'write', 'full']);
 
 /**
  * Authenticate with a Companion Memory appliance and persist the API key to
- * `~/.config/ci/credentials.json` (mode `0600`).
+ * `~/.config/ci/credentials.json` (mode `0600`; on Windows, open to this account alone).
  *
  * Supports two headless flows:
  * 1. `--key <apiKey>` (or global `--api-key <apiKey>`): verifies the key against
@@ -178,7 +226,7 @@ export async function loginCommand(
       // `GET /keys/check` already succeeded; `me` is optional enrichment.
     }
 
-    const savedPath = writeStoredCredentials(
+    const saved = writeStoredCredentials(
       {
         serverUrl: ctx.client.baseUrl,
         apiKey: explicitKey,
@@ -189,13 +237,18 @@ export async function loginCommand(
       env,
     );
 
+    // On stderr, so that `--json` says it too and its output still parses.
+    if (saved.warning) {
+      ctx.term.err(`${saved.path}: ${saved.warning}`);
+    }
+
     const payload = {
       ok: true,
       method: 'api-key' as const,
       serverUrl: ctx.client.baseUrl,
       userId: check.userId ?? null,
       userEmail: userEmail ?? null,
-      credentialsPath: savedPath,
+      credentialsPath: saved.path,
     };
 
     if (options.json) {
@@ -205,7 +258,7 @@ export async function loginCommand(
     }
 
     ctx.term.out(`Logged in to ${ctx.client.baseUrl}${userEmail ? ` as ${userEmail}` : ''}.`);
-    ctx.term.out(`Credentials saved to ${savedPath} (0600).`);
+    ctx.term.out(`Credentials saved to ${saved.path}${saved.access}`);
 
     return;
   }
@@ -230,7 +283,7 @@ export async function loginCommand(
   const { accessToken } = await ctx.client.authenticate({ username, password }, csrfToken);
   const created = await ctx.client.createApiKey({ name: keyName, capability }, accessToken);
 
-  const savedPath = writeStoredCredentials(
+  const saved = writeStoredCredentials(
     {
       serverUrl: ctx.client.baseUrl,
       apiKey: created.key,
@@ -242,6 +295,10 @@ export async function loginCommand(
     env,
   );
 
+  if (saved.warning) {
+    ctx.term.err(`${saved.path}: ${saved.warning}`);
+  }
+
   const payload = {
     ok: true,
     method: 'password' as const,
@@ -251,7 +308,7 @@ export async function loginCommand(
     keyName: created.name,
     keyPrefix: created.keyPrefix,
     capability: created.capability,
-    credentialsPath: savedPath,
+    credentialsPath: saved.path,
   };
 
   if (options.json) {
@@ -262,7 +319,7 @@ export async function loginCommand(
 
   ctx.term.out(`Logged in to ${ctx.client.baseUrl} as ${username}.`);
   ctx.term.out(`Minted API key ${created.keyPrefix}… (${created.name}, capability=${created.capability}).`);
-  ctx.term.out(`Credentials saved to ${savedPath} (0600).`);
+  ctx.term.out(`Credentials saved to ${saved.path}${saved.access}`);
 }
 
 /**

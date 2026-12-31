@@ -18,6 +18,12 @@
 
 @import "@companionintelligence/tokens/globals.css";
 
+/* The app's own copy of Manrope, so that opening the app asks no font service for it. */
+@import "@fontsource/manrope/400.css";
+@import "@fontsource/manrope/500.css";
+@import "@fontsource/manrope/600.css";
+@import "@fontsource/manrope/700.css";
+
 @theme inline {
   --color-input-fill: var(--input-fill);
 }

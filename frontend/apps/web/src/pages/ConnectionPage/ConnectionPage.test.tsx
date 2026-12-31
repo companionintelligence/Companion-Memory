@@ -117,6 +117,30 @@ describe('ConnectionPage — Edit does not touch the sync schedule', () => {
   });
 });
 
+/**
+ * An email attachment is saved as a file of its own that does not name the connection it came
+ * through, so deleting the connection does not reach it.
+ */
+describe('ConnectionPage — the question before a connection is deleted', () => {
+  it('says that copied media files and email attachments stay', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    renderWithProviders(<ConnectionPage />, {
+      route: '/connections/c1',
+      path: '/connections/:id',
+      mocks: [connectionMock(connectionRow())],
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: /^delete$/i }));
+
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('Copied media files and email attachments stay until the account is deleted.'),
+    );
+
+    confirm.mockRestore();
+  });
+});
+
 function updateConnectionMock(saved: Record<string, unknown>[]) {
   return {
     request: { query: UPDATE_CONNECTION, variables: () => true },

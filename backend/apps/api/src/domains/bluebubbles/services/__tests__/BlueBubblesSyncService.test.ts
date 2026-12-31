@@ -104,7 +104,13 @@ function harness(options: { stored?: BlueBubblesConfigEntity; claim?: boolean } 
     finishRun: jest.fn(async () => {
       calls.push('finishRun');
     }),
-    hasUnstoredMedia: jest.fn().mockResolvedValue(false),
+    hasFilesToStore: jest.fn().mockResolvedValue(false),
+    runsStoppedAtMedia: jest.fn().mockResolvedValue([]),
+    retryStage: jest.fn(async (_ctx: unknown, _runId: string, stageId: string) => {
+      calls.push(`requeue:${stageId}`);
+
+      return true;
+    }),
   } as unknown as jest.Mocked<ImportRunService> & { [key: string]: jest.Mock };
 
   const mediaStage = {
@@ -125,6 +131,8 @@ function harness(options: { stored?: BlueBubblesConfigEntity; claim?: boolean } 
 
   const scratchService = {
     ensureDir: jest.fn().mockResolvedValue('/scratch/run'),
+    dirFor: jest.fn((_userId: string, runId: string) => `/scratch/${runId}`),
+    holdsFiles: jest.fn().mockResolvedValue(true),
     reclaim: jest.fn().mockResolvedValue(true),
   } as unknown as jest.Mocked<ImportScratchService> & { [key: string]: jest.Mock };
 
@@ -315,7 +323,7 @@ describe('BlueBubblesSyncService.runSync', () => {
 
     const { service, importRunService, scratchService } = harness();
 
-    importRunService.hasUnstoredMedia.mockResolvedValue(true);
+    importRunService.hasFilesToStore.mockResolvedValue(true);
 
     await service.runSync();
 
@@ -358,6 +366,96 @@ describe('BlueBubblesSyncService.runSync', () => {
 
     expect(configService.releaseSync).toHaveBeenCalledWith(CONFIG_ID, expect.any(String));
     expect(calls[calls.length - 1]).toBe('releaseSync');
+  });
+});
+
+/** An earlier pass that ended because its files could not be stored, with its folder still there. */
+describe('BlueBubblesSyncService and a pass that stopped at its files', () => {
+  const EARLIER = {
+    runId: '44444444-4444-4444-8444-444444444444',
+    label: 'BlueBubbles sync',
+    mediaStageId: 'earlier-media',
+    pushStageId: 'earlier-push',
+  };
+
+  it('finishes it, cursor included, before it fetches anything new', async () => {
+    const { service, calls, importRunService, mediaStage, pushStage, scratchService } = harness();
+
+    stubImport(async () => {
+      calls.push('fetch');
+    });
+    importRunService.runsStoppedAtMedia.mockResolvedValue([EARLIER]);
+
+    await service.runSync();
+
+    expect(importRunService.runsStoppedAtMedia).toHaveBeenCalledWith(USER_ID, 'bluebubbles');
+    expect(calls.slice(0, calls.indexOf('fetch'))).toEqual([
+      'requeue:earlier-media',
+      'begin:earlier-media',
+      'mediaStage.run',
+      'complete:earlier-media',
+      'begin:earlier-push',
+      'pushStage.run',
+      'complete:earlier-push',
+      'recordSyncCursor',
+      'finishRun',
+      'begin:stage-parse',
+    ]);
+    expect(mediaStage.run).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: EARLIER.runId, scratchDir: `/scratch/${EARLIER.runId}` }),
+    );
+    expect(pushStage.run).toHaveBeenCalledWith(expect.objectContaining({ runId: EARLIER.runId }));
+    expect(scratchService.reclaim).toHaveBeenCalledWith(USER_ID, EARLIER.runId);
+  });
+
+  it('fetches nothing while it cannot be stored, keeps its folder and says why', async () => {
+    const apiImport = stubImport();
+    const { service, calls, configService, importRunService, mediaStage, scratchService } = harness();
+
+    importRunService.runsStoppedAtMedia.mockResolvedValue([EARLIER]);
+    importRunService.hasFilesToStore.mockResolvedValue(true);
+    mediaStage.run.mockRejectedValue(new Error('The photo store does not answer.'));
+
+    await service.runSync();
+
+    expect(calls).toContain('fail:earlier-media');
+    expect(apiImport).not.toHaveBeenCalled();
+    expect(importRunService.createInProcessRun).not.toHaveBeenCalled();
+    expect(scratchService.reclaim).not.toHaveBeenCalled();
+    expect(configService.recordConnectionResult).toHaveBeenCalledWith(
+      CONFIG_ID,
+      'error',
+      'The photo store does not answer.',
+    );
+  });
+
+  it('does not move the cursor for a run of live messages', async () => {
+    // The new pass fetches nothing, so only the earlier run could move it.
+    stubImport(async () => {
+      throw new Error('stop here');
+    });
+
+    const { service, configService, importRunService } = harness();
+
+    importRunService.runsStoppedAtMedia.mockResolvedValue([{ ...EARLIER, label: 'BlueBubbles webhook (1)' }]);
+
+    await service.runSync();
+
+    expect(importRunService.finishRun).toHaveBeenCalledWith(EARLIER.runId);
+    expect(configService.recordSyncCursor).not.toHaveBeenCalled();
+  });
+
+  it('fetches again when its folder is gone, and leaves the old run as it is', async () => {
+    const apiImport = stubImport();
+    const { service, importRunService, scratchService } = harness();
+
+    importRunService.runsStoppedAtMedia.mockResolvedValue([EARLIER]);
+    scratchService.holdsFiles.mockResolvedValue(false);
+
+    await service.runSync();
+
+    expect(importRunService.retryStage).not.toHaveBeenCalled();
+    expect(apiImport).toHaveBeenCalled();
   });
 });
 

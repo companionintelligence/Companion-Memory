@@ -312,7 +312,9 @@ The web app still talks to the API **same-origin**, issuing relative `/api/*` re
 | `tauri://localhost` | Tauri on macOS and Linux (the Companion Atlas desktop app) |
 | `http://tauri.localhost` | Tauri on Windows (the Companion Atlas desktop app) |
 
-An entry is not a sign-in. Every app built with the same toolkit has the same origin, and its webview does not share the browser's cookies, so the app must send an `Authorization` or `x-api-key` of its own. Operators extend the list with the comma-separated `CORS_ALLOWED_ORIGINS` env var (`config.cors.allowedOrigins`, empty by default).
+An entry is not a sign-in. Every app built with the same toolkit has the same origin, and its webview does not share the browser's cookies, so the app must send an `Authorization` or `x-api-key` of its own. Operators extend the list with the comma-separated `CORS_ALLOWED_ORIGINS` env var (`config.cors.allowedOrigins`, empty by default). `docker-compose.production.yml` passes it on from `.env`. For Memory Desktop, set it [in the environment of the app](../../frontend/apps/desktop/README.md#web-apps-at-another-address).
+
+Two Companion web apps get one route each without an entry in that list, and never with cookies on it (`common/http/lanternQuay.ts`). `https://homes.ci.computer` may call `POST /authenticate/lantern-quay/sync` and nothing else, even when it is listed. Compass at `https://xr.ci.computer` may call `GET /spaces/compass`; an entry opens the other routes to it as to any listed address. Each of these two routes takes only a key made for it.
 
 > **Operational consequence:** exposing the API on some *other* origin than the SPA (e.g. hitting `:3030` directly from a browser app elsewhere) still fails preflight unless that origin is added to `CORS_ALLOWED_ORIGINS`. Programmatic clients (curl, importer, native code paths) are unaffected — they authenticate with `x-api-key`/Bearer and aren't subject to same-origin policy.
 
@@ -441,7 +443,7 @@ The intent catalog is also served over REST, through the gateway, at **`GET /api
 
 ## Summary
 
-- **No server-side `/api` prefix** — the SPA is same-origin behind a proxy that strips `/api`, and no controller bakes `api/` into its own mount (a test fails on one). **CORS is enabled but narrow**: the native webview origins plus whatever `CORS_ALLOWED_ORIGINS` adds.
+- **No server-side `/api` prefix** — the SPA is same-origin behind a proxy that strips `/api`, and no controller bakes `api/` into its own mount (a test fails on one). **CORS is enabled but narrow**: the native webview origins, whatever `CORS_ALLOWED_ORIGINS` adds, and one route each for two Companion web apps.
 - **Four credentials:** an in-memory access-token JWT sent as `Authorization: Bearer` (the only thing `JwtStrategy` reads, for REST *and* GraphQL); an httpOnly `sessionToken` cookie (`secure: req.secure` + `sameSite: lax`, so it survives plain-HTTP Tailscale) used *only* at `/authenticate/refresh` and `/logout`; `x-api-key` keys stored as SHA-256 hashes and carrying two authorization axes (`scopes` × `capability`); and CI-Portal OIDC bearers, **accepted by default**. Browser OIDC ends by minting the same session cookie, with JIT provisioning and a `redirect_uri` pinned to `APP_BASE_URL`.
 - **Auth is per-controller** (`JwtAuthGuard` / `ApiKeyGuard` / `JwtOrApiKeyAuthGuard` / `JwtOrPortalAuthGuard`, plus the HMAC S2S guards), not global; there is no `@Public` decorator and the only global guard is the non-auth `IdFormatGuard`. `userId` propagates via AsyncLocalStorage and is enforced by `toServiceContext`.
 - **Conventions:** zod validation (no class-validator), 10mb body limit for `/graphql` and the whole `/v1/*` plane with an uncapped NDJSON bypass (100kb otherwise), trace-id error envelopes, and a platform-wide `(source_type, source_system, source_id)` provenance-triple idempotency key.

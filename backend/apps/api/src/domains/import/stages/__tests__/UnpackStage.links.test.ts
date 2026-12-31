@@ -5,6 +5,7 @@ import path from 'node:path';
 import config from '@ci/configuration';
 
 import { tempDirsRemovedAfterEach } from '../../__tests__/support/tempDirs';
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { sealTree } from '../../sources/sealTree';
 import type { StageRunContext } from '../../types';
 import { UnpackStage } from '../UnpackStage';
@@ -103,7 +104,7 @@ async function put(account: string, relative: string, content = 'x'): Promise<st
 const gone = { code: 'ENOENT' };
 
 describe('what an unpacked tree may hold', () => {
-  it('unpacks an ordinary folder untouched', async () => {
+  itOnUnix('unpacks an ordinary folder untouched', async () => {
     const unit = await put(mine, 'takeout/Mail/a.mbox', 'mail');
 
     const outcome = await unpack(unit);
@@ -112,7 +113,7 @@ describe('what an unpacked tree may hold', () => {
     expect(outcome.detail).toMatchObject({ symlinksRemoved: 0 });
   });
 
-  it('leaves no link for the parsers, even in a folder that cannot be written to', async () => {
+  itOnUnix('leaves no link for the parsers, even in a folder that cannot be written to', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -132,7 +133,7 @@ describe('what an unpacked tree may hold', () => {
     expect(outcome.detail).toMatchObject({ symlinksRemoved: 1 });
   });
 
-  it('removes a pipe, which would hold a parser for ever', async () => {
+  itOnUnix('removes a pipe, which would hold a parser for ever', async () => {
     const unit = await put(mine, 'takeout/a.txt');
 
     expect(spawnSync('mkfifo', [path.join(unit, 'feed.json')]).status).toBe(0);
@@ -142,7 +143,7 @@ describe('what an unpacked tree may hold', () => {
     await expect(lstat(path.join(scratchDir, 'takeout/feed.json'))).rejects.toMatchObject(gone);
   });
 
-  it('takes group and world write off every folder it keeps', async () => {
+  itOnUnix('takes group and world write off every folder it keeps', async () => {
     const unit = await put(mine, 'takeout/open/a.txt');
 
     await chmod(unit, 0o1777);
@@ -155,7 +156,7 @@ describe('what an unpacked tree may hold', () => {
     }
   });
 
-  it('refuses a folder the server does not control, and leaves the unit where it was', async () => {
+  itOnUnix('refuses a folder the server does not control, and leaves the unit where it was', async () => {
     const unit = await put(mine, 'takeout/shared/a.txt');
 
     await chmod(unit, 0o1777);
@@ -180,7 +181,7 @@ describe('what an unpacked tree may hold', () => {
     expect((await lstat(unit)).mode & 0o7777).toBe(0o1777);
   });
 
-  it('refuses a folder that can be searched but not listed', async () => {
+  itOnUnix('refuses a folder that can be searched but not listed', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -193,7 +194,7 @@ describe('what an unpacked tree may hold', () => {
     await expect(lstat(path.join(scratchDir, 'takeout'))).rejects.toMatchObject(gone);
   });
 
-  it('refuses a unit that became a link on its way in', async () => {
+  itOnUnix('refuses a unit that became a link on its way in', async () => {
     const other = await put(theirs, 'takeout/b.txt', 'theirs');
 
     await symlink(other, path.join(scratchDir, 'takeout'));
@@ -202,7 +203,7 @@ describe('what an unpacked tree may hold', () => {
     await expect(readFile(path.join(other, 'b.txt'), 'utf8')).resolves.toBe('theirs');
   });
 
-  it('puts the permissions back when the unit cannot be taken', async () => {
+  itOnUnix('puts the permissions back when the unit cannot be taken', async () => {
     const unit = await put(mine, 'takeout/open/a.txt');
 
     await chmod(path.join(unit, 'open'), 0o777);
@@ -217,7 +218,7 @@ describe('what an unpacked tree may hold', () => {
 });
 
 describe('what may be taken into a run', () => {
-  it('does not take what a unit was swapped for after it was claimed', async () => {
+  itOnUnix('does not take what a unit was swapped for after it was claimed', async () => {
     const claimed = await put(mine, 'takeout/a.txt', 'mine');
     const other = await put(theirs, 'takeout/b.txt', 'theirs');
 
@@ -250,7 +251,7 @@ describe('what may be taken into a run', () => {
     await expect(readFile(path.join(mine, 'folder/takeout/a.txt'), 'utf8')).resolves.toBe('mine');
   });
 
-  it('does not follow a folder above the unit that was swapped for a link', async () => {
+  itOnUnix('does not follow a folder above the unit that was swapped for a link', async () => {
     await put(mine, 'folder/takeout/a.txt', 'mine');
     const other = await put(theirs, 'takeout/b.txt', 'theirs');
 

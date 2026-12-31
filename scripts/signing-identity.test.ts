@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 
+import { standInEnv, WINDOWS_BASH } from './stand-ins';
+
 const SCRIPT = join(process.cwd(), 'scripts', 'release', 'signing-identity.sh');
 const HOLDER = 'Pat Example (ABCDE12345)';
 
@@ -19,7 +21,7 @@ let dir = '';
 const certificates: Record<string, string> = {};
 
 function openssl(...args: string[]) {
-  execFileSync('openssl', args, { cwd: dir, stdio: 'pipe' });
+  execFileSync('openssl', args, { cwd: dir, stdio: 'pipe', env: { ...process.env, ...standInEnv(dir) } });
 }
 
 /** A leaf certificate from a throwaway CA whose organisational unit is `unit`. */
@@ -67,8 +69,8 @@ function run(args: string[], { identity = '', pems = [] as string[] } = {}) {
   chmodSync(join(work, 'security'), 0o755);
   writeFileSync(join(work, 'calls'), '');
   writeFileSync(join(work, 'env'), '');
-  const result = spawnSync('/bin/bash', [SCRIPT, ...args], {
-    env: { PATH: `${work}:${process.env.PATH}`, STUB: work, GITHUB_ENV: join(work, 'env') },
+  const result = spawnSync(WINDOWS_BASH ?? '/bin/bash', [SCRIPT, ...args], {
+    env: { ...standInEnv(work), STUB: work, GITHUB_ENV: join(work, 'env') },
     encoding: 'utf8',
   });
 

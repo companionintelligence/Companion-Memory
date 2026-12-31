@@ -1092,3 +1092,15 @@ describe('DeviceConnectPage', () => {
     });
   });
 });
+
+describe('DeviceConnectPage on a phone that is turned', () => {
+  it('centres the sign-in inside the scroller and caps the logo by height', async () => {
+    const { container } = render(<DeviceConnectPage />);
+    const scroller = (await screen.findByTestId('oidc-login-btn')).closest('.overflow-y-auto');
+
+    // Centred in the scroller itself, the top of a taller column can't be scrolled back into view.
+    expect(scroller).not.toHaveClass('justify-center');
+    expect(scroller?.firstElementChild).toHaveClass('min-h-full', 'justify-center');
+    expect(container.querySelector('img')?.parentElement?.className).toMatch(/w-\[min\([^\]]*lvh\)\]/);
+  });
+});

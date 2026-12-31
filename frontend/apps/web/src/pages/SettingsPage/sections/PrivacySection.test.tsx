@@ -66,6 +66,19 @@ describe('PrivacySection', () => {
     expect(screen.getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
   });
 
+  it('says what a place lookup sends, to whom, when, and what turning it off does', async () => {
+    renderPrivacy();
+    const hint = await screen.findByText(/To find place names/);
+
+    expect(hint).toHaveTextContent(/exact positions from your records/);
+    expect(hint).toHaveTextContent(/where your phone is or has been/);
+    expect(hint).toHaveTextContent(
+      /Lookups happen for things you add or import, and up to once a day for events and places where you stayed/,
+    );
+    expect(hint).toHaveTextContent(/Companion Intelligence.*outside map service/);
+    expect(hint).toHaveTextContent(/When this is off, no new lookups are sent/);
+  });
+
   it('hides paths and credentials and lets a non-admin select a browser-only XYZ service', async () => {
     h.fetchJson.mockResolvedValue({
       ...settings(false),
@@ -151,6 +164,21 @@ describe('PrivacySection', () => {
     for (const name of ['Crash reports', 'Place lookups', 'Link previews', 'Sign-in through Portal']) {
       expect(await screen.findByRole('switch', { name })).toBeInTheDocument();
     }
+  });
+
+  it('says what link previews open, what those sites see and which links are not opened', async () => {
+    renderPrivacy();
+
+    const hint = await screen.findByText(/opens the links of saved items/);
+    expect(hint).toHaveTextContent(/titles on Wikidata and Wikipedia/);
+    expect(hint).toHaveTextContent(/Those sites see the link or title and the appliance's IP address/);
+    expect(hint).toHaveTextContent(
+      /Links to Google Maps, Google Search and Waze are not opened, apart from a few rare forms/,
+    );
+    // `UnfurlLoader` hands out no remote picture then, and a Spotify cover never has a copy.
+    expect(hint).toHaveTextContent(
+      /a picture that was never copied to the appliance, such as a Spotify cover, is not shown/,
+    );
   });
 
   it('PUTs the new value when a switch is flipped', async () => {

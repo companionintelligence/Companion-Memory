@@ -684,7 +684,8 @@ export function isDigitalGood(rec: CanonicalRecord): boolean {
  *   any record whose identifiers include a globally-unique one
  *                       -> + product_models       the catalogue entry an ISBN/ASIN/GTIN mints
  *   communication.*     -> communications | communications+position  a geotagged
- *                                                message donates its fix too
+ *                                                post (a tweet) donates its fix too,
+ *                                                a place shared in a chat does not
  *   web.bookmark        -> content
  *   web.page_view       -> browser_activity
  *   web.download        -> browser_activity
@@ -1171,9 +1172,12 @@ function baseDestinationsFor(rec: CanonicalRecord): Destination[] {
   }
 
   if (kind.startsWith('communication.')) {
-    // A geotagged message (a tweet posted with coordinates, a location-stamped
-    // chat) is as good a GPS donor as a geotagged photo: its home stays
-    // communications, and the fix also lands in the position table.
+    // A geotagged post (a tweet posted with coordinates) is as good a GPS donor
+    // as a geotagged photo: its home stays communications, and the fix also
+    // lands in the position table. A place somebody SHARES in a chat is not a
+    // geotag: it can be one where the owner never was. The chat importers keep
+    // it in the message (its text and `metadata.Location`) and set no
+    // coordinates.
     return rec.coordinates ? ['communications', 'position'] : ['communications'];
   }
 
@@ -1817,8 +1821,13 @@ export function toCanonical(row: StagedItem): CanonicalRecord {
     metadata.intermediateLocation = row.intermediateLocation;
   }
 
-  const hasCoords = row.latitude != null && row.longitude != null;
-  const kind = kindFor(row.classification, row.mediaType);
+  // The WhatsApp importer used to stage a message with a map link as a 'location'
+  // with coordinates, which put the place in `ci.position` as the owner's own.
+  // A row staged then can still be waiting for its push, or for a retry.
+  const isSharedPlace = row.dataSource === 'whatsapp' && row.classification === 'location';
+  const classification = isSharedPlace ? 'message' : row.classification;
+  const hasCoords = !isSharedPlace && row.latitude != null && row.longitude != null;
+  const kind = kindFor(classification, row.mediaType);
   metadata.kind = kind; // ride in metadata until CI-Server adds a first-class column
 
   const sourceSystem = sourceSystemFor(row);
@@ -1846,7 +1855,7 @@ export function toCanonical(row: StagedItem): CanonicalRecord {
     startTime: (row.occurredAt ?? row.createdAt).toISOString(),
     dated: row.occurredAt != null,
     endTime: row.timespanEnd?.toISOString() ?? null,
-    eventType: row.classification,
+    eventType: classification,
     category: categoryForKind(kind),
     kind,
     title: titleFor(metadata, row, kind),

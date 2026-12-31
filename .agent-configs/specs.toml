@@ -356,11 +356,12 @@ covers = [
   "backend/apps/api/src/domains/user/services/UserService.ts",
   "backend/apps/api/src/domains/user/cron/**",
   "backend/apps/api/src/domains/auth/controllers/AccountController.ts",
+  "backend/apps/api/src/domains/import/services/AccountImportFilesService.ts",
   "backend/apps/api/src/domains/privacy/services/DataDeletionService.ts",
   "backend/apps/api/src/domains/privacy/controllers/PrivacyController.ts",
   "backend/apps/api/src/domains/privacy/controllers/ConnectionPrivacyController.ts",
 ]
-notes = "Model the deletion request, the grace period, provider grant revocation with bounded retries, the hourly purge under a per-account lock, crashes between batches and a second instance: nothing signs in as the account after the request, at most one run holds an account, a purged account owns no rows, objects or grants, and other accounts never change. The last live admin cannot leave while other live accounts remain unless they name a successor."
+notes = "Model the deletion request, the grace period, provider grant revocation with bounded retries, the hourly purge under a per-account lock, crashes between batches and a second instance: nothing signs in as the account after the request, at most one run holds an account, a purged account owns no rows, objects, import folders or grants, and other accounts never change. The last live admin cannot leave while other live accounts remain unless they name a successor."
 
 [[spec]]
 id = "deletion-plan-rules"

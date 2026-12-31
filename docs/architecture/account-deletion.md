@@ -19,11 +19,15 @@ row out, which covers `findById` (JWT *and* API key), `validatePassword` and
 What other people can read through the account is closed in the same transaction
 (`UserService.endAccount`, shared by both deletes): its saved searches are unshared
 (`share_token` cleared, so every share link resolves to nothing), its peer links are
-revoked (so an inbound peer ask or a poll for an earlier answer is refused), and the
-grants it gave are revoked. None of these resolves the owner through the hidden user
-row: a share link runs the search as its owner from the token alone, and a peer ask is
-answered as the owner of whichever live peer link matches. Before this they kept
-serving the account's memory until the purge reached their tables.
+revoked (so an inbound peer ask or a poll for an earlier answer is refused), the
+grants it gave are revoked, and so is every share of its scanned Places: with a person,
+an agent key, a Compass key or a linked Memory. None of these resolves the owner through
+the hidden user row: a share link runs the search as its owner from the token alone, a
+peer ask is answered as the owner of whichever live peer link matches, and a Place share
+is matched by its recipient or its key. Before this they kept serving the account's
+memory until the purge reached their tables. `SpaceStore` also refuses every read of an
+ended account's Places, so the shares of an account that ended before they were revoked
+here are closed too.
 
 `purge_after` is stamped at request time rather than computed by the job. That is
 deliberate: it is a commitment to a specific person on a specific date, and if the
@@ -33,8 +37,8 @@ move a deadline already promised to someone who has left.
 The grace period is also the only undo. Within it an operator can clear `deleted_at`
 and `purge_after` and the account's data is whole again; after it, nothing brings the
 data back. The undo does not reopen what ending the account closed: its owner shares
-the searches and links the peers again (sharing again rotates the token, so an old
-link stays dead). It does not apply to the immediate delete at all (below).
+the searches and Places and links the peers again (sharing again makes a new token or
+key, so an old one stays dead). It does not apply to the immediate delete at all (below).
 
 ## The last administrator
 
@@ -66,8 +70,8 @@ revokes every OAuth grant first. It uses the same two halves, with the deadline 
 2. **End the account** in one short transaction under the lock every sign-up takes
    (`UserService.endAccountNow`): the rule asked again for real, the successor
    promoted, `deleted_at` and `purge_after = now()` stamped, the unused invitations,
-   sessions and API keys deleted, the share links, peer links and grants closed, the
-   connections' provider tokens cleared, and a
+   sessions and API keys deleted, the share links, peer links, grants and Place shares
+   closed, the connections' provider tokens cleared, and a
    `started` row written to `ci.data_deletion_audit`. All of it or none of it; a
    failure writes a `failed` row after the rollback and changes nothing else.
 3. **Purge the rows** through `AccountPurgeService.purgeAccount`, inline: batched,
@@ -222,6 +226,28 @@ purge stops before any row: the rows hold the keys. `last_error` says
 `Object store unavailable; …`, the account is retried after the backoff, and once it is
 a day overdue it is in the stalled-purge report (below) on every hourly run.
 
+## Import folders
+
+An import unpacks onto the server's disk. A run that failed, was cancelled or staged no
+records keeps its folder, and the inbox keeps what was dropped there until it is
+imported. Both are in no table and in no bucket, and until they were added here the purge
+left them behind.
+
+The folders are named by the account's id, so the purge finds them without its rows:
+`<import.scratchDir>/<id>`, `<import.inboxDir>/<id>` and, on the Windows desktop,
+`<import.previousWorkDir>/scratch/<id>`. It deletes them after every other row, just before
+`ci.users`. A folder that cannot be deleted fails the run and keeps the account row, so the
+hourly retry and the stalled-purge report (below) cover it.
+
+`AccountImportFilesService` in the import domain does this, found through the token
+`PURGE_IMPORT_FILES`. The hourly `StagedUploadPurgeCron` calls it for accounts that are
+already gone: purged by a version that left the folders, or while an import was still
+writing to one. It goes by `ci.account_purges`. A folder whose id is merely unknown stays,
+because after a reinstall or a restored database it can hold the only copy of an export.
+
+An uploaded archive that was never imported is in a folder named by the upload. The purge
+deletes its row, and the same cron deletes a folder without a row once it is a day old.
+
 ## The record it leaves
 
 `ci.account_purges` has no foreign key to `ci.users`, because the row it describes is
@@ -244,6 +270,8 @@ Statements the label and the Data Safety form can now make:
 
 - The account row, and every row in the 68 tables the plan covers, is deleted.
 - Uploaded file objects are deleted from the object store.
+- Unpacked imports and the account's inbox folder are deleted from the server's disk. An
+  uploaded archive that was never imported follows within about a day of its upload.
 - Deletion completes no later than `purge_after` (default 30 days after the request),
   and is recorded.
 
@@ -278,6 +306,10 @@ And the residue, which they must not paper over:
   `powersync.write_checkpoints`) and its tags' ids: no name, address or content. A
   failing `compact` is logged only by the `powersync` container. The text stays until a
   run succeeds.
+- **An inbox folder still named after an email address stays.** Inbox folders used to be
+  named that way. Each start moves them onto the account's id, except one that two
+  accounts shared, which is logged and left for an administrator to split
+  (`ImportInboxService.migrateInboxFoldersToUserIds`).
 - **Backups are out of scope.** Nothing here reaches a snapshot taken before the
   purge. Any disclosure claiming otherwise would be false; state the backup
   retention window separately.
@@ -326,6 +358,9 @@ production.
   test that can say "the data is gone", and it is what caught the audit-record bug.
   Skips (loudly) without an administrative database connection; set
   `DATABASE_ADMIN_PASSWORD`.
+- `import/services/__tests__/AccountImportFilesService.test.ts` — two accounts with real
+  import folders, one purged: only its folders go, after its rows and before its account
+  row.
 - `integration-tests/DataDeletionService.integration.spec.ts` — the
   immediate delete on the real schema: all-or-nothing account end (successor
   included), an interrupted purge finished by the hourly run, a sign-up during a

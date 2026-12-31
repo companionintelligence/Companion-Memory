@@ -22,7 +22,7 @@ async function run() {
   ).split('-- migrate:down');
   const [owner, user, stranger] = [randomUUID(), randomUUID(), randomUUID()];
   await db.exec(
-    `CREATE SCHEMA ci;CREATE TABLE ci.users(id uuid PRIMARY KEY);
+    `CREATE SCHEMA ci;CREATE TABLE ci.users(id uuid PRIMARY KEY,deleted_at timestamptz);
 CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.users(id),peer_issuer text,
  peer_subject text,status text,revoked_at timestamptz);` + migration[0],
   );
@@ -120,8 +120,9 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   const oldFocus = (await ask(owner, { mode: 'list' })).rows[0].focusRef;
   assert.match(oldFocus, /^[a-f0-9]{64}$/);
   assert.equal((await ask(user, { mode: 'list' })).rows[0].focusRef, undefined);
+  // A changed set after a lost reply: refused, with the revision to name once the owner agrees.
   input.snapshot.objects[0].label = 'garden border';
-  await assert.rejects(store.publish(owner, input), (e) => e.status === 409);
+  await assert.rejects(store.publish(owner, input), (e) => e.status === 409 && e.currentRevision === 1);
   input.expected = 1;
   assert.equal((await store.publish(owner, input)).revision, 2);
   assert.equal((await ask(owner, { mode: 'changes' })).rows[0].change, 'renamed');
@@ -154,19 +155,86 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   await no(() => store.compass(compass.token));
   assert.equal((await db.query('SELECT * FROM ci.scan_space_grants')).rows.length, 0);
   assert.equal((await db.query('SELECT * FROM ci.scan_space_versions')).rows.length, 0);
+  // Deleted in Memory: refused under the old number, and published as a new Place under the one it names.
+  await assert.rejects(
+    store.publish(owner, { ...input, expected: 3 }),
+    (e) => e.status === 409 && e.currentRevision === 0,
+  );
+  assert.equal((await db.query('SELECT * FROM ci.scan_spaces')).rows.length, 0);
+  const refused = (change, reason) =>
+    assert.rejects(
+      store.publish(owner, { ...input, expected: 0, snapshot: { ...input.snapshot, ...change } }),
+      (e) => e.status === 400 && reason.test(e.message),
+    );
+  await refused({ name: 'Home <3' }, /^The Place name/);
+  await refused({ sightings: Array(10001).fill(input.snapshot.sightings[0]) }, /10,000 camera detections/);
   const mcpGrant = await store.publish(owner, { ...input, expected: 0 });
+  assert.notEqual(mcpGrant.id, space);
+  assert.equal(mcpGrant.revision, 1);
   await exerciseMcp(mcpGrant.id, store, owner);
-  if (process.env.SCAN_SOURCE || process.env.SCAN_FIXTURES) await exerciseScan(store, owner, user);
+  if (process.env.SCAN_SOURCE || process.env.SCAN_FIXTURES) {
+    await exerciseScan(store, owner, user);
+  }
+
   await store.share(owner, mcpGrant.id, base);
   const before = await store.list(user);
   await restoreCheck(db, migration);
   assert.deepEqual(await store.list(user), before);
   assert.equal((await store.list(stranger)).spaces.length, 0);
+  await exerciseEndedOwner(db, store, { owner, user, space: mcpGrant.id, subject, peerAccess });
   await db.exec(migration[1]);
 }
+
 console.log(
-  'PASS • PostgreSQL migration up/down, 3 identities, grants, access boundaries, revision conflicts, rename, scope, expiry, revocation and cascades',
+  'PASS • PostgreSQL migration up/down, 3 identities, grants, access boundaries, revision conflicts, rename, scope, expiry, revocation, ended owner and cascades',
 );
+
+// Deleting an account revokes its shares in the same transaction (UserService.closeSharedAccess).
+// The store refuses on its own too: an account that ended before that was added still has open ones.
+async function exerciseEndedOwner(db, store, { owner, user, space, subject, peerAccess }) {
+  const days = 1;
+  const agent = await store.share(owner, space, { label: 'Agent', days, scope: 'facts', purpose: 'agent' });
+  const compass = await store.share(owner, space, {
+    label: 'Compass',
+    days,
+    scope: 'spatial',
+    purpose: 'compass',
+  });
+  await store.share(owner, space, peerAccess);
+  const readers = {
+    person: () => store.read({ userId: user, space }),
+    agentKey: () => store.read({ token: agent.token, purpose: 'agent' }),
+    compassKey: () => store.compass(compass.token),
+    linkedMemory: () => store.peerQuery(subject, { action: 'ask', id: space, question: { mode: 'list' } }),
+  };
+  const listed = async () => [
+    (await store.list(user)).spaces.length,
+    (await store.peerQuery(subject, { action: 'list' })).spaces.length,
+  ];
+  const reached = async () => {
+    const names = [];
+    for (const [name, read] of Object.entries(readers)) {
+      const refusal = await read().then(
+        () => null,
+        (e) => e,
+      );
+      if (!refusal) {
+        names.push(name);
+      } else {
+        assert.equal(refusal.status, 404, name + ': ' + refusal);
+      }
+    }
+
+    return names;
+  };
+
+  assert.deepEqual(await reached(), ['person', 'agentKey', 'compassKey', 'linkedMemory']);
+  assert.deepEqual(await listed(), [1, 1]);
+  await db.query('UPDATE ci.users SET deleted_at=now() WHERE id=$1', [owner]);
+  assert.deepEqual(await reached(), [], 'still read after the owner deleted the account');
+  assert.deepEqual(await listed(), [0, 0], 'still listed after the owner deleted the account');
+  await db.query('UPDATE ci.users SET deleted_at=NULL WHERE id=$1', [owner]);
+}
 
 async function exerciseMcp(space, store, owner) {
   const agent = await store.share(owner, space, {
@@ -183,14 +251,22 @@ async function exerciseMcp(space, store, owner) {
       if (req.method !== 'POST') {
         res.writeHead(405);
         res.end();
+
         return;
       }
+
       let data = '';
-      for await (const part of req) data += part;
+      for await (const part of req) {
+        data += part;
+      }
+
       req.body = JSON.parse(data);
       await serveSpaceMcp(req, res, load, current);
     } catch (e) {
-      if (!e.status) console.error(String(e).slice(0, 230));
+      if (!e.status) {
+        console.error(String(e).slice(0, 230));
+      }
+
       res.writeHead(e.status === 404 ? 401 : 500);
       res.end();
     }
@@ -215,8 +291,10 @@ async function exerciseMcp(space, store, owner) {
     const call = async (name, args = {}) => {
       const result = await client.callTool({ name, arguments: args });
       assert.ok(!result.isError, name + ' ' + JSON.stringify(result.content).slice(0, 160));
+
       return result.structuredContent;
     };
+
     assert.equal((await call('list_places')).place, space);
     assert.equal((await call('count_objects', { label: 'bed' })).reviewedObjects, 0);
     assert.equal((await call('count_objects', {})).rows[0].observations[0].objectId, 'a');
@@ -231,6 +309,7 @@ async function exerciseMcp(space, store, owner) {
     server.close();
   }
 }
+
 async function exerciseScan(store, owner, user) {
   const { SCAN_SOURCE: S, SCAN_FIXTURES: W } = process.env;
   assert.ok(S && W, 'Provide both SCAN_SOURCE and SCAN_FIXTURES as absolute paths');
@@ -243,7 +322,10 @@ async function exerciseScan(store, owner, user) {
       assert.equal(req.url, '/api/spaces/publish');
       assert.equal(req.headers['x-api-key'], 'fixture-only');
       let body = '';
-      for await (const part of req) body += part;
+      for await (const part of req) {
+        body += part;
+      }
+
       const receipt = await store.publish(owner, JSON.parse(body));
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify(receipt));
@@ -277,6 +359,7 @@ async function exerciseScan(store, owner, user) {
       const { focusRef, ...properties } = feature.properties;
       assert.match(focusRef, /^[a-f0-9]{64}$/);
       assert.equal(ownerAnswer.rows.find((row) => row.id === feature.id).focusRef, focusRef);
+
       return { ...feature, properties };
     });
     assert.deepEqual(exported, actual.features);
@@ -291,6 +374,7 @@ async function exerciseScan(store, owner, user) {
         { mode: 0o600, flag: 'wx' },
       );
     }
+
     assert.deepEqual(
       list.rows.map((x) => x.id),
       actual.features.map((x) => x.id),
@@ -304,6 +388,7 @@ async function exerciseScan(store, owner, user) {
     matched += list.rows.length;
     console.log('Verified', env.name, list.matched);
   };
+
   try {
     const catalog = JSON.parse(await readFile(S + '/public/simulation/environments.json', 'utf8'));
     const envs = process.env.SCAN_RECOGNITION_SCENES

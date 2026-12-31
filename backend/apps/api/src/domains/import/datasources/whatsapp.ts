@@ -814,7 +814,9 @@ function isSystemLine(text: string): boolean {
 // Shared-location messages embed a maps link, e.g.
 //   "location: https://maps.google.com/?q=37.7749,-122.4194"
 //   "https://maps.google.com/maps/@37.77,-122.41,15z"
-// Pull the first lat,long pair out of such a link so the pin lands on the map.
+// Read the first lat,long pair out of such a link, so the message states its
+// place. The export doesn't say whether the owner was there. So it never becomes
+// the item's `location`, which the push stores as a position of the owner.
 const GEO_RE = /(?:[?&]q=|maps\/@|\/@|q=loc:)(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+)/i;
 function parseSharedLocation(text: string): { latitude: number; longitude: number } | undefined {
   if (!/location|maps\.|maps\?|maps\//i.test(text)) {
@@ -1060,9 +1062,8 @@ export class WhatsAppFileImporter implements FileImporter {
       params.pipeline.push({
         item: {
           id: `whatsapp:${conversationName}:${p.idKey ?? (p.idTime ? p.idTime.toISOString() : 'noTs')}:${seq++}`,
-          classification: loc ? 'location' : 'message',
+          classification: 'message',
           timestamp: p.ts,
-          ...(loc && { location: loc }),
           content: textContent('_chat.txt', p.text),
           metadata: {
             Sender: p.sender,

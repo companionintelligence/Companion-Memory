@@ -22,7 +22,7 @@ import { LoggerService } from '@ci/common/logging';
 import { type RawBodyRequest, transportHasBody } from '@ci/common/middleware/BodyParserMiddleware';
 import config from '@ci/configuration';
 import type { AskChannelProvenance } from '@ci/domains/asks';
-import { SpaceStore, SpaceError } from '@ci/domains/memory/spaces/SpaceStore';
+import { SpaceError, SpaceStore } from '@ci/domains/memory';
 
 import { SignatureFormatError, parseKeySetSignature } from '../httpSignature';
 import { isKeySetId } from '../keySet';

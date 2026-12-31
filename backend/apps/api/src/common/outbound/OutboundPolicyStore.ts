@@ -3,6 +3,7 @@ import type { DataSource } from 'typeorm';
 
 import { setCrashReportsUserEnabled } from '../telemetry';
 
+import { isOffInLocalOnlyMode } from './locks';
 import {
   OUTBOUND_DEFAULT_ENABLED,
   isOutboundPathKey,
@@ -172,8 +173,8 @@ class OutboundPolicyStoreImpl {
    *
    * Deliberately says nothing about operator kill switches (`CI_TELEMETRY`,
    * `UNFURL_ENABLED`, ...): those are enforced where they always were, and the
-   * API layers them on top via `outboundLockedReason`. This is the question
-   * every enforcement point asks.
+   * API layers them on top via `outboundLockedReason`. Enforcement points ask
+   * {@link isOutboundEnabled}, which adds local-only mode.
    */
   isEnabled(key: OutboundPathKey): boolean {
     return this.snapshot.get(key)?.enabled ?? OUTBOUND_DEFAULT_ENABLED;
@@ -238,9 +239,11 @@ function toRow(row: SettingsRow): OutboundSettingRow | null {
 export const OutboundPolicyStore = new OutboundPolicyStoreImpl();
 
 /**
- * The one question every enforcement point asks. A thin alias so a call site
- * reads as what it is deciding rather than as which class holds the answer.
+ * The one question every enforcement point asks: the person's switch, and
+ * local-only mode (`CI_LOCAL_ONLY`), which keeps a path off in the same way. Both
+ * can be lifted later, so work that finds a path off waits instead of being
+ * recorded as done.
  */
 export function isOutboundEnabled(key: OutboundPathKey): boolean {
-  return OutboundPolicyStore.isEnabled(key);
+  return OutboundPolicyStore.isEnabled(key) && !isOffInLocalOnlyMode(key);
 }

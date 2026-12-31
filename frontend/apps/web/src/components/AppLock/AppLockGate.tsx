@@ -4,6 +4,7 @@ import { isNativePlatform, lockScreenQueueNote, useOutboxQueue } from '@ci/commo
 
 import { usePendingUploadsByTable } from '@/api/powersync/pendingUploads';
 import { useAppLock } from '@/hooks/useAppLock';
+import { useWaitingUploads } from '@/lib/waitingUploads';
 
 import { LockScreen } from './LockScreen';
 
@@ -61,6 +62,7 @@ function LockMirror({ children }: { children: ReactNode }) {
   const [status, { unlock, setLockScreenNote }] = useAppLock();
   const { pending, pendingByKind } = useOutboxQueue();
   const uploads = usePendingUploadsByTable();
+  const { waiting: captures } = useWaitingUploads();
   const [busy, setBusy] = useState(false);
 
   const locations = pendingByKind.positions ?? 0;
@@ -69,8 +71,8 @@ function LockMirror({ children }: { children: ReactNode }) {
     locations,
     notes: outboxNotes + (uploads.notes ?? 0),
     savedSearches: uploads.saved_searches ?? 0,
-    // Whatever else the outbox holds under a kind this note does not name.
-    other: Math.max(0, pending - locations - outboxNotes),
+    // Photos and recordings, and whatever else the outbox holds under a kind this note does not name.
+    other: captures + Math.max(0, pending - locations - outboxNotes),
   });
   const locked = native && status?.locked === true;
 

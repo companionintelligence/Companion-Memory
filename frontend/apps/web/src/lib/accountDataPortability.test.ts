@@ -87,6 +87,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   HTMLAnchorElement.prototype.click = originalAnchorClick;
   vi.unstubAllGlobals();
   Reflect.deleteProperty(window as unknown as Record<string, unknown>, 'showSaveFilePicker');
@@ -153,6 +154,7 @@ describe('downloadAccountExport', () => {
   });
 
   it('falls back to a Blob download using the default filename when neither the picker API nor a filename header is available', async () => {
+    vi.useFakeTimers();
     const blob = new Blob(['ndjson-body']);
     vi.stubGlobal(
       'fetch',
@@ -163,6 +165,9 @@ describe('downloadAccountExport', () => {
 
     expect(URL.createObjectURL).toHaveBeenCalledWith(blob);
     expect(clickSpy).toHaveBeenCalledTimes(1);
+    // Safari's engine starts reading the file only after the click has returned.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    vi.runAllTimers();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-export-url');
   });
 

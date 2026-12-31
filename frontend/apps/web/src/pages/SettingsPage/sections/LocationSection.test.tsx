@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LocationSection } from './LocationSection';
+import { OUTBOUND_COPY } from './PrivacySection';
 
 const h = vi.hoisted(() => ({
   mode: 'off' as 'off' | 'when_in_use' | 'always',
@@ -139,7 +140,7 @@ describe('LocationSection', () => {
     expect(dialog).toHaveTextContent(/only while you are on the move/);
     expect(dialog).toHaveTextContent(/A notification shows while that is happening/);
     expect(dialog).toHaveTextContent(/Allow all the time/);
-    expect(dialog).toHaveTextContent(/never used for ads/);
+    expect(dialog).toHaveTextContent(/Companion never uses them for ads/);
     expect(dialog).not.toHaveTextContent(/iPhone|iOS/);
     // Background sampling needs no "Physical activity" grant; the copy must not suggest one.
     expect(dialog).not.toHaveTextContent(/physical activity/i);
@@ -153,6 +154,53 @@ describe('LocationSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Agree' }));
 
     expect(h.setMode).toHaveBeenCalledWith('always');
+  });
+
+  // The server looks up place names through Companion Intelligence unless its operator chose another
+  // service or an administrator turned lookups off, so neither disclosure may promise that positions
+  // reach only the person's own server.
+  it.each([
+    { mode: 'While using', platform: 'web' },
+    { mode: 'While using', platform: 'ios' },
+    { mode: 'While using', platform: 'android' },
+    { mode: 'Always', platform: 'ios' },
+    { mode: 'Always', platform: 'android' },
+  ])('says in $mode on $platform who else gets exact positions, and what turns it off', async (shown) => {
+    h.isNativePlatform.mockReturnValue(shown.platform !== 'web');
+    h.isIosPlatform.mockReturnValue(shown.platform === 'ios');
+    h.isAndroidPlatform.mockReturnValue(shown.platform === 'android');
+    render(<LocationSection />);
+    await waitFor(() => expect(h.fetchJson).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('radio', { name: shown.mode }));
+
+    const dialog = screen.getByRole('alertdialog');
+
+    expect(dialog).not.toHaveTextContent(/only to your/);
+    expect(dialog).toHaveTextContent(/can send (the exact position|exact positions) to a lookup service/);
+    expect(dialog).toHaveTextContent(/By default this is Companion Intelligence, the maker of this app/);
+    expect(dialog).toHaveTextContent(/may pass (it|them) to an outside map service/);
+    expect(dialog).toHaveTextContent(
+      `on until an administrator turns them off in Settings > Privacy > ${OUTBOUND_COPY.place_lookups.label}`,
+    );
+
+    if (shown.mode === 'Always') {
+      expect(dialog).toHaveTextContent(
+        /for places, photos and videos that you add, and once a day for places where you stayed/,
+      );
+    }
+  });
+
+  // `CurrentLocationField` on the add-place sheet is the one thing that asks for a position on demand.
+  it('names adding a place as what the location is used for while Companion is open', async () => {
+    h.mode = 'when_in_use';
+    render(<LocationSection />);
+    await waitFor(() => expect(h.fetchJson).toHaveBeenCalled());
+
+    expect(
+      screen.getByText(/only when you ask it to, such as when you add a place\. Nothing/),
+    ).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/placing a note or photo/);
   });
 
   it('turns off without a disclosure', async () => {

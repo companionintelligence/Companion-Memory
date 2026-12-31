@@ -82,7 +82,9 @@ def _db_status_vocabulary() -> list[str]:
     """
     vocabulary: list[str] = []
     for path in sorted(MIGRATIONS.glob("*.sql")):
-        up = re.split(r"^-- migrate:down", path.read_text(), flags=re.MULTILINE)[0]
+        up = re.split(
+            r"^-- migrate:down", path.read_text(encoding="utf-8"), flags=re.MULTILINE
+        )[0]
         for match in re.finditer(
             r"ADD CONSTRAINT events_status_check\s+CHECK\s*\(\s*status\s+IN\s*\((.*?)\)\s*\)",
             up,
@@ -96,7 +98,7 @@ def _db_status_vocabulary() -> list[str]:
 
 @_needs_ts
 def test_dead_statuses_match_the_typescript_source_of_truth() -> None:
-    source = CALENDAR_TS.read_text()
+    source = CALENDAR_TS.read_text(encoding="utf-8")
 
     assert list(DEAD_EVENT_STATUSES) == _ts_string_array(source, "DEAD_EVENT_STATUSES")
 
@@ -106,7 +108,7 @@ def test_a_null_status_reads_as_the_same_status_on_both_sides() -> None:
     # The second half of LIVE_EVENT_SQL. If the two sides COALESCEd NULL to
     # different statuses, a null-status row could count on the calendar and not
     # here, or the other way round.
-    assert NULL_EVENT_STATUS == _ts_null_status(CALENDAR_TS.read_text())
+    assert NULL_EVENT_STATUS == _ts_null_status(CALENDAR_TS.read_text(encoding="utf-8"))
 
 
 @_needs_ts
@@ -117,7 +119,9 @@ def test_every_dead_status_is_a_status_the_column_can_hold() -> None:
     # ci.events.status accepts, and that the NULL default is a status that still
     # counts. A dead default would drop every null-status row.
     vocabulary = _db_status_vocabulary()
-    dead = _ts_string_array(CALENDAR_TS.read_text(), "DEAD_EVENT_STATUSES")
+    dead = _ts_string_array(
+        CALENDAR_TS.read_text(encoding="utf-8"), "DEAD_EVENT_STATUSES"
+    )
 
     assert "cancelled" in dead
     assert set(dead) < set(vocabulary)

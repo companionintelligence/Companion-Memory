@@ -110,9 +110,10 @@ jobs:
       # public image carries that combination. This package is PUBLIC, so the
       # pull needs no credentials.
       #
-      # Same image and same pin as `consent-path-gate.yml` — a floating tag
-      # would let an unrelated release change what the suite runs against,
-      # silently. Bump the two together:
+      # Same image and same pin as `consent-path-gate.yml` and
+      # `product-safety.yml` — a floating tag would let an unrelated release
+      # change what the suite runs against, silently. Bump all of them together
+      # (scripts/database-image.test.ts checks that, and how old the pin is):
       #   gh api orgs/companionintelligence/packages/container/companion%2Fdatabase/versions \
       #     --jq '.[0].metadata.container.tags'
       postgres:

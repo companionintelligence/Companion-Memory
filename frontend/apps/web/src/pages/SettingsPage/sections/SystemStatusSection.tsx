@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import { fetchJson, formatBytes, IEC_UNITS } from '@ci/common';
+import { fetchJson, formatBytes, IEC_UNITS, isTauriPlatform } from '@ci/common';
 import { Button } from '@ci/shadcn';
 import { AlertCircle, Check } from '@ci/shadcn/icons';
 import { Link, useLocation } from 'react-router-dom';
@@ -316,7 +316,9 @@ export function SystemStatusSection() {
               )}
               <p className="text-muted-foreground">
                 {status.backup.coverage ??
-                  'Configure the complete appliance backup schedule and mount its status file to monitor recovery readiness.'}
+                  (isTauriPlatform()
+                    ? 'Memory Desktop doesn’t make backups. You can export your data in Settings > Your data, but that file can only be imported into this same account, not into a new installation.'
+                    : 'Configure the complete appliance backup schedule and mount its status file to monitor recovery readiness.')}
               </p>
             </div>
           )}

@@ -6,7 +6,8 @@
  *
  * An archive that cannot be read as a zip (a truncated download) is moved to
  * `.rejected/` and reported through `onRejected` — it no longer sits in place
- * being silently skipped, and it no longer blocks its readable siblings. The
+ * being silently skipped, and it no longer blocks its readable siblings. One
+ * that opens but does not come out whole is reported as well, and kept. The
  * disk preflight still fails the whole pass before anything extracts, since
  * there is nothing to set aside and retrying cannot help.
  */
@@ -19,6 +20,8 @@ import AdmZip from 'adm-zip';
 import config from '@ci/configuration';
 
 import { freeBytesAt, unpackArchives, InsufficientDiskError, type RejectedArchive } from '../unpack';
+
+import { buildZip } from './zipFixtures';
 
 function zipWith(entries: Record<string, string>): Buffer {
   const zip = new AdmZip();
@@ -119,6 +122,70 @@ describe('unpackArchives', () => {
     expect(fs.existsSync(path.join(d, 'part-3.zip'))).toBe(false);
     expect(fs.existsSync(path.join(d, '.rejected', 'part-1.zip'))).toBe(true);
     expect(fs.existsSync(path.join(d, '.rejected', 'part-2.zip'))).toBe(true);
+  });
+
+  it.each([
+    ['needs a password', [{ name: 'taxes.pdf', contents: 'pdf', locked: true }], []],
+    [
+      'gives only some of its files',
+      [
+        { name: 'open.txt', contents: 'open' },
+        { name: 'taxes.pdf', contents: 'pdf', locked: true },
+      ],
+      ['open.txt'],
+    ],
+  ])('keeps a zip that %s, says so and uses what did come out', async (_what, entries, cameOut) => {
+    const d = dir();
+    const locked = path.join(d, 'backup.zip');
+    fs.writeFileSync(locked, buildZip(entries));
+    fs.writeFileSync(path.join(d, 'letter.txt'), 'a letter');
+    fs.writeFileSync(path.join(d, 'holiday.zip'), zipWith({ 'beach.txt': 'sand' }));
+
+    const rejected: RejectedArchive[] = [];
+    const out = await unpackArchives(d, undefined, {
+      deleteArchives: true,
+      onRejected: (r) => rejected.push(r),
+    });
+
+    // This run's folder can hold the only copy there is, so nothing may delete it.
+    expect(fs.readFileSync(locked)).toEqual(buildZip(entries));
+    expect(rejected).toEqual([
+      { archive: locked, movedTo: locked, reason: expect.stringMatching(/It may have a password/) },
+    ]);
+    expect(out.map((r) => path.basename(r.archive))).toEqual(['holiday.zip']);
+    expect(fs.readdirSync(d).sort()).toEqual(['backup.zip', 'beach.txt', 'letter.txt', ...cameOut].sort());
+  });
+
+  it('tries an archive that did not come out whole again, and ends with the same files', async () => {
+    const d = dir();
+    fs.writeFileSync(
+      path.join(d, 'backup.zip'),
+      buildZip([
+        { name: 'open.txt', contents: 'open' },
+        { name: 'taxes.pdf', contents: 'pdf', locked: true },
+      ]),
+    );
+
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const rejected: RejectedArchive[] = [];
+
+      await unpackArchives(d, undefined, { onRejected: (r) => rejected.push(r) });
+
+      expect(rejected).toHaveLength(1);
+      expect(fs.readdirSync(d).sort()).toEqual(['backup.zip', 'open.txt']);
+    }
+  });
+
+  it('keeps both files when a zip holds another one of a name that is there already', async () => {
+    const d = dir();
+    fs.writeFileSync(path.join(d, 'notes.txt'), 'the notes in the folder');
+    fs.writeFileSync(path.join(d, 'backup.zip'), zipWith({ 'notes.txt': 'the notes in the zip' }));
+
+    await unpackArchives(d, undefined, { deleteArchives: true });
+
+    expect(fs.readdirSync(d).sort()).toEqual(['notes(1).txt', 'notes.txt']);
+    expect(fs.readFileSync(path.join(d, 'notes.txt'), 'utf8')).toBe('the notes in the folder');
+    expect(fs.readFileSync(path.join(d, 'notes(1).txt'), 'utf8')).toBe('the notes in the zip');
   });
 
   it('reports per-archive progress: a leading zero tick, then one per settled archive', async () => {

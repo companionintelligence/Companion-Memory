@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { localHubPlugin } from '@ci/common/src/utils/localHub';
@@ -993,7 +993,7 @@ describe('the committed iOS project matches its sources', () => {
         entry.isDirectory()
           ? swiftFiles(join(dir, entry.name), base)
           : entry.name.endsWith('.swift')
-            ? [join(dir, entry.name).slice(base.length + 1)]
+            ? [relative(base, join(dir, entry.name)).split(sep).join('/')]
             : [],
       )
       .sort();

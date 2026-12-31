@@ -4,6 +4,7 @@ import { LoggerService } from '@ci/common/logging';
 
 import { seedReviewedVisits } from '../../../__tests__/support/reviewedVisits';
 import { ScratchDatabase, scratchDatabaseAvailability } from '../../../__tests__/support/scratchDatabase';
+import { PURGE_IMPORT_FILES } from '../../purge/importFiles';
 import type { PurgeObjectStore } from '../../purge/objectStore';
 import { AccountPurgeService } from '../AccountPurgeService';
 
@@ -11,8 +12,15 @@ import { AccountPurgeService } from '../AccountPurgeService';
  * The purge refuses to run without a grant revoker (`ACCOUNT_GRANT_REVOKER`). These accounts hold no
  * provider grants, so this one finds nothing to revoke; the revocations themselves are covered by
  * `AccountPurgeService.grants.test.ts` and the privacy domain's suites.
+ *
+ * The import folders are deleted through a token too (`PURGE_IMPORT_FILES`). The folders themselves
+ * are covered by the import domain's `AccountImportFilesService.test.ts`; `deleteFilesOf` stands in.
  */
-const noGrantsToRevoke = { get: () => ({ revokePendingGrants: async () => [] }) } as never;
+const noGrantsToRevoke = (deleteFilesOf: (userId: string) => Promise<void> = async () => undefined) =>
+  ({
+    get: (token: string) =>
+      token === PURGE_IMPORT_FILES ? { deleteFilesOf } : { revokePendingGrants: async () => [] },
+  }) as never;
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
@@ -59,6 +67,8 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
   let scratch: ScratchDatabase;
   let service: AccountPurgeService;
   let deletedObjects: Array<{ bucket: string; keys: string[] }>;
+  /** Whose import folders the purge deleted, with the account rows and notes there were at the time. */
+  let deletedFolders: Array<{ userId: string; users: number; notes: number }>;
   /** Chunks of ci.position the fixture compressed. */
   let compressedChunks: number;
 
@@ -98,6 +108,7 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
     await scratch.assertOwn();
 
     deletedObjects = [];
+    deletedFolders = [];
 
     const objectStore: PurgeObjectStore = {
       deleteObjects: async (bucket, keys) => {
@@ -105,7 +116,18 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
       },
     };
 
-    service = new AccountPurgeService(scratch.dataSource, new LoggerService(), objectStore, noGrantsToRevoke);
+    service = new AccountPurgeService(
+      scratch.dataSource,
+      new LoggerService(),
+      objectStore,
+      noGrantsToRevoke(async (userId) => {
+        deletedFolders.push({
+          userId,
+          users: await countWhere('ci.users', 'id = $1', [userId]),
+          notes: await countWhere('ci.notes', 'user_id = $1', [userId]),
+        });
+      }),
+    );
 
     // ── Two accounts, one of which created the other ────────────────────────
     // ci.users.created_by is NO ACTION and points at ci.users: the single most
@@ -407,6 +429,10 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
     it('deletes the stored objects, not just the rows that point at them', async () => {
       expect(deletedObjects).toEqual([{ bucket: 'companion', keys: [victimObjectKey] }]);
       expect(await countWhere('ci.files', 'user_id = $1', [victim])).toBe(0);
+    });
+
+    it('deletes the import folders once only the account row is left', async () => {
+      expect(deletedFolders).toEqual([{ userId: victim, users: 1, notes: 0 }]);
     });
   });
 
@@ -752,7 +778,7 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
             throw new Error('connect ECONNREFUSED 127.0.0.1:9000');
           },
         },
-        noGrantsToRevoke,
+        noGrantsToRevoke(),
       );
 
       const outcome = await down.purgeAccount(victim.id, new Date(), new Date());

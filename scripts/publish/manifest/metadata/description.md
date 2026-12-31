@@ -9,7 +9,7 @@
 Companion Memory is the private, self-hosted system of record for your digital
 life. It captures what you read, say, and do across your apps, stores it in a
 personal database that only you control, and turns it into a searchable,
-predictive memory your companion can reason over. No cloud. No data brokers.
+predictive memory your companion can reason over. No data brokers.
 Just your data, on your device.
 
 [**▶ Install from the Companion store**](https://hub.ci.computer/store/ci-memory)
@@ -23,8 +23,8 @@ Just your data, on your device.
 > Player not showing? [**Watch the demo »**](./media/companion-memory-demo.mp4)
 
 A short tour of how Companion Memory captures your day, builds a private
-knowledge base, and answers questions about your own life — all without a single
-request leaving your machine.
+knowledge base, and answers questions about your own life with models that run on
+your own hardware.
 
 ---
 
@@ -41,8 +41,8 @@ request leaving your machine.
 - **On-device behavioral prediction (HBPE)** — the Human Behavioral Prediction
   Engine runs as a local ONNX INT8 sidecar that anticipates your habits and needs
   from your own patterns — never a shared model.
-- **Local AI, end to end** — Ollama powers both the language model and the
-  embeddings. Nothing is sent to a third-party API.
+- **Local AI, end to end** — by default, Ollama on your own hardware powers both
+  the language model and the embeddings.
 - **Automatic summarization** — long articles, transcripts, and threads are
   condensed into recall-ready notes in the background.
 - **Connectors** — ingest from the CI Browser Extension, CI-Connect,
@@ -107,17 +107,22 @@ one install:
 | **hbpe**       | Behavioral-prediction sidecar (ONNX INT8)                     |
 | **object-store** | MinIO S3-compatible file storage                            |
 
-Everything reads and writes the same local Postgres instance, and everything
-stays on your appliance.
+Everything reads and writes the same Postgres instance on your appliance.
 
 ---
 
 ## Privacy & ownership
 
-- **Local-first.** Core functionality has zero cloud dependencies.
+- **Local-first.** Search, recall and chat run on your own hardware by default.
 - **Your data, your disk.** The database, the files, and the models all live on
   hardware you control.
 - **No telemetry of your memories.** Your captured life is never the product.
+- **Place lookups.** To find place names, your server can send place names and
+  exact positions from your records, including where your phone has been, to a
+  lookup service. By default this is Companion Intelligence, which may pass them to
+  an outside map service. Lookups are on until an administrator turns them off in
+  Settings > Privacy > Place lookups. The same page lists the other optional
+  connections.
 
 ---
 

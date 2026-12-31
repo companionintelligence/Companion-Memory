@@ -25,6 +25,8 @@ import { test, type TestContext } from 'node:test';
 
 import { isSeq, parseDocument } from 'yaml';
 
+import { WINDOWS_BASH } from '../stand-ins';
+
 const ROOT = process.cwd();
 const DESKTOP_OVERLAY = 'frontend/apps/desktop/src-tauri/resources/docker-compose.desktop.yml';
 /** The three files, in order, that stack_manager.rs's compose_command passes (with the `production` profile). */
@@ -184,6 +186,28 @@ test('rendered as `make production` runs it, the api gets the production issuer 
 
   assert.equal(set.services.api.environment?.OIDC_ISSUER_URL, 'https://issuer.example.test');
   assert.equal(set.services.api.environment?.APP_BASE_URL, 'https://memory.example.com');
+});
+
+test('rendered as `make production` and as the desktop app run it, the api gets CORS_ALLOWED_ORIGINS', (t) => {
+  if (!composeAvailable) {
+    t.skip('docker compose is not installed');
+
+    return;
+  }
+
+  // The setting the guides name for a web client at an address of its own, such as a Compass that a person
+  // hosts. Memory Desktop writes no line for it into its .env: compose takes it from the app's environment.
+  for (const files of [PRODUCTION_STACK, DESKTOP_STACK]) {
+    const allowed = (origins: string) =>
+      render(t, files, ['production'], {
+        CI_SERVER_IMAGE_TAG: '2026.10.2',
+        CORS_ALLOWED_ORIGINS: origins,
+      }).services.api.environment?.CORS_ALLOWED_ORIGINS;
+
+    assert.equal(allowed('https://compass.example.com'), 'https://compass.example.com');
+    // Unset, the api gets an empty value, which its configuration reads as "no other address".
+    assert.equal(allowed(''), '');
+  }
 });
 
 test('rendered as the desktop app runs it, the issuer stays the desktop overlay’s', (t) => {
@@ -428,7 +452,11 @@ function publishSh(script: string): { status: number | null; stdout: string; std
     lift(/^check_bundle\(\) \{[\s\S]*?^\}/m, 'check_bundle()'),
   ].join('\n');
 
-  const res = spawnSync('bash', ['-c', `set -euo pipefail\n${functions}\n${script}`], { encoding: 'utf8' });
+  // On stdin: Windows cuts an argument this long off.
+  const res = spawnSync(WINDOWS_BASH ?? 'bash', ['-s'], {
+    encoding: 'utf8',
+    input: `set -euo pipefail\n${functions}\n${script}`,
+  });
 
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };
 }
@@ -441,6 +469,12 @@ test('publish.sh: the store bundle leaves signup codes at the server default', (
 });
 
 test('publish.sh: check_bundle passes the generated bundle and refuses one that sets ENABLE_REQUIRE_SIGNUP_CODES', (t) => {
+  if (process.platform === 'win32' && spawnSync('jq', ['--version']).status !== 0) {
+    t.skip('needs jq, which Git Bash does not bring');
+
+    return;
+  }
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-bundle-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 

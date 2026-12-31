@@ -264,6 +264,16 @@ export interface ImportRun {
 
 export interface ImportRunDetail extends ImportRun {
   readonly stages: readonly ImportStage[];
+  /** What this finished run could not store or unpack. Absent on older servers. */
+  readonly keptFiles?: KeptFiles | null;
+}
+
+/** Files a finished run left on the server because they can be the only copy. */
+export interface KeptFiles {
+  /** Items with a file that is not stored yet: a photo, or a message's attachment. */
+  readonly items: number;
+  /** Archives in the import that could not be unpacked in full. */
+  readonly archives: number;
 }
 
 export interface StagedDrop {
@@ -711,6 +721,16 @@ export function useImportApi() {
     [authHeaders],
   );
 
+  /**
+   * Delete the files a finished run kept (`keptFiles`). No undo here either: they
+   * can be the only copy. The run stays, and so does what it saved.
+   */
+  const deleteKeptFiles = useCallback(
+    async (runId: string) =>
+      del<{ deleted: boolean }>(`/api/import/runs/${runId}/files?confirm=delete`, authHeaders()),
+    [authHeaders],
+  );
+
   /** What is waiting in the appliance's inbox folder. */
   const scanInbox = useCallback(
     async (): Promise<InboxScan | null> =>
@@ -788,6 +808,7 @@ export function useImportApi() {
       startPush,
       cancelRun,
       discardRun,
+      deleteKeptFiles,
       retryStage,
       retryFailedPush,
       scanInbox,
@@ -814,6 +835,7 @@ export function useImportApi() {
       startPush,
       cancelRun,
       discardRun,
+      deleteKeptFiles,
       retryStage,
       retryFailedPush,
       scanInbox,

@@ -149,8 +149,9 @@ function pdftotextAvailable(): boolean {
     execFileSync('pdftotext', ['-v'], { stdio: 'ignore' });
 
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // The one that comes with Git for Windows ends with 99 after `-v`, and still reads a PDF.
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
   }
 }
 

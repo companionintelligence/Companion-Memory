@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   pending: 0,
   pendingByKind: {} as Record<string, number>,
   uploads: {} as Record<string, number>,
+  captures: 0,
   plugin: {
     getStatus: vi.fn(),
     configure: vi.fn(),
@@ -41,6 +42,10 @@ vi.mock('@/api/powersync/pendingUploads', () => ({
   usePendingUploadsByTable: () => mocks.uploads,
 }));
 
+vi.mock('@/lib/waitingUploads', () => ({
+  useWaitingUploads: () => ({ waiting: mocks.captures }),
+}));
+
 const status = (locked: boolean) => ({
   enabled: true,
   grace: '30s' as const,
@@ -56,6 +61,7 @@ beforeEach(() => {
   mocks.pending = 0;
   mocks.pendingByKind = {};
   mocks.uploads = {};
+  mocks.captures = 0;
   mocks.lockListener = null;
   mocks.plugin.getStatus.mockReset().mockResolvedValue(status(true));
   mocks.plugin.unlock.mockReset().mockResolvedValue(status(false));
@@ -131,8 +137,10 @@ describe('AppLockGate', () => {
   it("counts PowerSync's own upload queue -- offline notes and saved searches -- beside the outbox", async () => {
     mocks.pending = 18;
     // 17 fixes plus one note the outbox holds; an outbox row under a kind the note does
-    // not name is still reported, as a capture.
+    // not name is still reported, as a capture. So are the photos and recordings, which wait
+    // outside the outbox.
     mocks.pendingByKind = { positions: 16, note: 1, 'voice-memo': 1 };
+    mocks.captures = 2;
     mocks.uploads = { notes: 1, saved_searches: 2 };
     mocks.plugin.getStatus.mockResolvedValue(status(false));
 
@@ -144,7 +152,7 @@ describe('AppLockGate', () => {
 
     await waitFor(() =>
       expect(mocks.plugin.setLockScreenNote).toHaveBeenCalledWith({
-        text: '16 locations, 2 notes, 2 saved searches and 1 capture waiting to sync',
+        text: '16 locations, 2 notes, 2 saved searches and 3 captures waiting to sync',
       }),
     );
   });

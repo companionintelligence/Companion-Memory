@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { parse } from 'yaml';
+
 import {
   DEFAULT_BASELINE_PATH,
   MAX_KNOWN_VIOLATIONS,
@@ -81,6 +83,16 @@ test('docs-check catches broken markdown links and non-existent workflow referen
 
   const gatedProblems = checkGatedWorkflowsInvariant(ROOT);
   assert.deepEqual(gatedProblems, []);
+});
+
+test('a CodeQL run uploads what it finds', () => {
+  const { jobs } = parse(readFileSync(join(ROOT, '.github/workflows/codeql.yml'), 'utf8'));
+
+  assert.equal(jobs.analyze.permissions['security-events'], 'write');
+
+  // While the repository was private the upload was switched off, so a green run told nobody anything.
+  const analyze = jobs.analyze.steps.find((step: { uses?: string }) => step.uses?.includes('/analyze@'));
+  assert.equal(analyze.with.upload, undefined);
 });
 
 test('only the free workflows may trigger themselves, and only on standard runners', () => {

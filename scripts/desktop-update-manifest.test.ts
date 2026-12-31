@@ -31,6 +31,7 @@ import {
   publicKeyHex,
   signManifest,
 } from './release/sign-desktop-manifest.mjs';
+import { standInEnv, WINDOWS_BASH } from './stand-ins';
 
 const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const BUILD = path.join(repoRoot, 'scripts/release/build-desktop-manifest.mjs');
@@ -428,11 +429,11 @@ echo '{}'
 `,
       { mode: 0o755 },
     );
-    const result = spawnSync('bash', [UPLOAD], {
+    const result = spawnSync(WINDOWS_BASH ?? 'bash', [UPLOAD], {
       cwd: dir,
       env: {
         ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
+        ...standInEnv(bin),
         R2_BUCKET: 'dl-dev',
         DOWNLOAD_BASE_URL: BASE,
         RELEASE_VERSION: '2026.11.26',

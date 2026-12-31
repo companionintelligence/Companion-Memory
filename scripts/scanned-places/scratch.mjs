@@ -6,8 +6,14 @@ import { PGlite } from '@electric-sql/pglite';
 // requires an explicit local socket and permission to create a temporary database.
 export async function scratch() {
   const host = process.env.SPACES_TEST_SOCKET;
-  if (!host) return new PGlite();
-  if (!isAbsolute(host)) throw new Error('Expected an absolute PostgreSQL socket directory');
+  if (!host) {
+    return new PGlite();
+  }
+
+  if (!isAbsolute(host)) {
+    throw new Error('Expected an absolute PostgreSQL socket directory');
+  }
+
   const { default: pg } = await import('pg');
   const database = 'test_spaces_' + randomUUID().replaceAll('-', '');
   const admin = new pg.Client({ host, database: 'postgres' });
@@ -18,6 +24,7 @@ export async function scratch() {
     await admin.end();
     throw e;
   }
+
   const client = new pg.Client({ host, database });
   const close = async () => {
     try {
@@ -27,12 +34,14 @@ export async function scratch() {
       await admin.end();
     }
   };
+
   try {
     await client.connect();
   } catch (e) {
     await close();
     throw e;
   }
+
   const db = {
     close,
     query: (sql, params) => client.query(sql, params),
@@ -42,6 +51,7 @@ export async function scratch() {
       try {
         const result = await work(db);
         await client.query('COMMIT');
+
         return result;
       } catch (e) {
         await client.query('ROLLBACK');
@@ -50,6 +60,7 @@ export async function scratch() {
     },
   };
   console.log('Scratch server', (await client.query('SHOW server_version')).rows[0].server_version);
+
   return db;
 }
 
@@ -65,9 +76,11 @@ export async function restoreCheck(db, migration) {
         );
         image.push(rows.map((row) => row.record));
       }
+
       return image;
     });
   }
+
   const before = await snapshot();
   await db.exec(migration[1]);
   await db.exec(migration[0]);
@@ -81,6 +94,9 @@ export async function restoreCheck(db, migration) {
     }
   });
   const after = await snapshot();
-  if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error('Restore changed Place data');
+  if (JSON.stringify(before) !== JSON.stringify(after)) {
+    throw new Error('Restore changed Place data');
+  }
+
   console.log('Restored identical rows', Object.fromEntries(tables.map((t, i) => [t, after[i].length])));
 }

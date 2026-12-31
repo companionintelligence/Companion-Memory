@@ -465,6 +465,7 @@ fn main() {
             // Looks for a new version now and every four hours; installs nothing by itself.
             app.manage(app_update::AppUpdate::new(&data_dir));
             app_update::spawn_checks(app.handle().clone());
+            app_update::spawn_old_image_removal(app.handle().clone());
 
             // Before the first `compose up`: the api reads this file from its
             // first request on (see presence.rs). The first beat is written
@@ -842,18 +843,26 @@ fn main_window_config(app: &tauri::AppHandle) -> tauri::utils::config::WindowCon
 }
 
 /// A builder for a window from `config` with the handler for links that ask for a new
-/// window ([`open_new_window`]). Only a builder takes one. The main window and every
-/// Memory window get it, so a link in a Memory window is routed the same way.
+/// window ([`open_new_window`]) and, on macOS, one that lets downloads through. Only a
+/// builder takes them. The main window and every Memory window get them, so a link in a
+/// Memory window is routed the same way.
 fn window_builder<'a>(
     app: &'a tauri::AppHandle,
     config: &tauri::utils::config::WindowConfig,
 ) -> tauri::Result<tauri::WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>> {
     let handle = app.clone();
-
-    Ok(tauri::WebviewWindowBuilder::from_config(app, config)?.on_new_window(move |url, _features| {
+    let builder = tauri::WebviewWindowBuilder::from_config(app, config)?.on_new_window(move |url, _features| {
         open_new_window(&handle, &url);
         tauri::webview::NewWindowResponse::Deny
-    }))
+    });
+
+    // Without a download handler WKWebView saves nothing, so Settings > Your data said that the
+    // export was downloaded and there was no file. With one a file goes to Downloads under a name
+    // that is still free. A Memory window replaces it with its own ([`memory_window_download`]).
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_download(|_webview, _event| true);
+
+    Ok(builder)
 }
 
 /// Where a link that asks for a new window goes.

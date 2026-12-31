@@ -542,12 +542,12 @@ def test_no_text_uses_only_chunkable_section_bodies(
 
 
 @pytest.mark.skipif(
-    sys.platform == "darwin",
+    sys.platform in ("darwin", "win32"),
     reason=(
         "the conversion child caps its own address space with "
         "setrlimit(RLIMIT_AS), which Darwin refuses (Python raises ValueError: "
-        "current limit exceeds maximum limit), so the child dies before it "
-        "converts anything. Linux enforces it; CI runs this test there."
+        "current limit exceeds maximum limit) and Windows lacks, so the child dies "
+        "before it converts anything. Linux enforces it; CI runs this test there."
     ),
 )
 def test_parse_converts_a_real_docx_in_the_child(client: TestClient) -> None:

@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import {
   addAppStateListener,
   addBackButtonListener,
+  addNotificationTapListener,
   exitApp,
   hideSplashScreen,
   isIosPlatform,
@@ -12,6 +13,8 @@ import {
   syncNativeIntentConfig,
 } from '@ci/common';
 import { useNavigate } from 'react-router-dom';
+
+import { renewDeviceReminders } from '@/lib/reminderNotifications';
 
 /**
  * Convert a CSS `rgb()`/`rgba()` color string to `#rrggbb`. Used to feed the app's
@@ -117,6 +120,8 @@ export function useNativeShell(): void {
     let disposed = false;
     let unsubscribe = () => {};
 
+    let disposeTaps = () => {};
+
     void addBackButtonListener((canGoBack) => {
       if (canGoBack) {
         navigate(-1);
@@ -131,12 +136,36 @@ export function useNativeShell(): void {
       }
     });
 
+    void addNotificationTapListener((path) => navigate(path)).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        disposeTaps = fn;
+      }
+    });
+
     return () => {
       disposed = true;
       themeObserver.disconnect();
       disposeAppState();
       unsubscribe();
+      disposeTaps();
       document.documentElement.classList.remove('ci-native', 'ci-ios', 'ci-android');
     };
   }, [navigate]);
+
+  useEffect(() => {
+    // On start, and on return because the person may have been in the system settings.
+    const renew = () => {
+      if (document.visibilityState === 'visible') {
+        // Tried again at the next return to the app.
+        renewDeviceReminders().catch(() => undefined);
+      }
+    };
+
+    renew();
+    document.addEventListener('visibilitychange', renew);
+
+    return () => document.removeEventListener('visibilitychange', renew);
+  }, []);
 }

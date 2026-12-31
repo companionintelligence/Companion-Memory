@@ -1,5 +1,6 @@
 import { createSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const API_ROOT = 'https://api.appstoreconnect.apple.com/v1';
 const APP_ID = '6803774762';
@@ -294,7 +295,7 @@ async function main() {
   console.log(`Distribution complete for iOS build ${process.env.BUILD_NUMBER} (${result.buildId}).`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;

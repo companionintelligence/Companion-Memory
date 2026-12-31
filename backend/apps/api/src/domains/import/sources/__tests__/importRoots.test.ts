@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import config from '@ci/configuration';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import {
   PathOutsideImportRootsError,
   realUserInboxDir,
@@ -123,7 +124,7 @@ describe('resolveWithinImportRoots', () => {
     });
   });
 
-  it('refuses a symlink inside the root that points outside it', async () => {
+  itOnUnix('refuses a symlink inside the root that points outside it', async () => {
     // The bypass a naive check misses: the literal path is contained, and only
     // following the link reveals where it actually leads. Hence realpath BEFORE
     // the containment test.
@@ -325,7 +326,7 @@ describe('realUserInboxDir', () => {
    * folder a unit sits in went missing from what its run declared, and how a
    * claim recorded on the resolved path matched no unit the scan listed.
    */
-  it('agrees with what the resolver returns, symlinked mount and all', async () => {
+  itOnUnix('agrees with what the resolver returns, symlinked mount and all', async () => {
     const real = await mkdtemp(path.join(os.tmpdir(), 'ci-inbox-real-'));
     const link = `${real}-link`;
 

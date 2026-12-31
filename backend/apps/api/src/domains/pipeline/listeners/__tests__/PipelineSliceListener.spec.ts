@@ -1,3 +1,4 @@
+import { OutboundPolicyStore } from '@ci/common/outbound';
 import { REDELIVERED_JOB_MIN_SILENCE_SECONDS, runInJobDelivery } from '@ci/domains/events';
 
 import { CLAIM_LEASE_SECONDS } from '../../constants';
@@ -310,6 +311,36 @@ describe('PipelineSliceListener', () => {
     expect(h.stage.run).not.toHaveBeenCalled();
     expect(h.stateService.complete).not.toHaveBeenCalled();
   });
+
+  // The location disclosure says an administrator can turn place lookups off, so that has to reach
+  // work that was already queued. Nothing is claimed or recorded, so nothing is lost either.
+  it.each([
+    ['enrich.position_reverse', 'position'],
+    ['enrich.event_reverse', 'event'],
+    ['enrich.geocode', 'event'],
+  ])(
+    'leaves a queued %s slice alone while place lookups are off, and runs it after',
+    async (id, entityType) => {
+      const h = makeListener({ stage: { id, queue: QUEUE, entityTypes: [entityType] } });
+      const slice = { stage: id, entityType, userId: USER, ids: [srcId(1)] };
+      const placeLookups = (enabled: boolean) =>
+        OutboundPolicyStore.applyLocal({ key: 'place_lookups', enabled, updatedAt: null, updatedBy: null });
+
+      try {
+        placeLookups(false);
+        await h.handle(slice);
+
+        expect(h.stage.run).not.toHaveBeenCalled();
+        expect(h.ledgerCalls).toEqual([]);
+      } finally {
+        placeLookups(true);
+      }
+
+      await h.handle(slice);
+
+      expect(h.stage.run).toHaveBeenCalledWith(expect.anything(), [srcId(1)]);
+    },
+  );
 
   it('commits exactly what the stage returned for the ids it answered', async () => {
     const h = makeListener();

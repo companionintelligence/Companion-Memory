@@ -46,8 +46,8 @@ It depends on the web app only as a build artifact (`webDir`), never as an npm i
 
 ## Prerequisites
 
-- **Android Studio** (bundles a JDK + SDK), or a standalone **JDK 21** +
-  Android SDK with `platform-tools`, `platforms;android-36`, `build-tools;36.0.0`.
+- **JDK 21**, and an Android SDK with `platform-tools`, `platforms;android-36`,
+  `build-tools;36.0.0` (**Android Studio** installs the SDK).
   Play requires target API 36. The project compiles with compileSdk 36, AGP 8.10.0,
   JDK 21 — install `platforms;android-36` before building.
 - Backend CORS already allows the native origins (`backend/apps/api/src/main.ts`:
@@ -73,7 +73,8 @@ iOS is a separate package — build it from [`frontend/apps/ios`](../ios).
 
 ## Run in an emulator
 
-Android Studio's bundled JBR is a convenient JDK 21:
+`JAVA_HOME` has to point to a JDK 21. The one inside Android Studio is Java 25 in newer versions, so
+look first: `"$JAVA_HOME/bin/java" -version`.
 
 ```bash
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
@@ -88,7 +89,26 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.ci.memory/com.companionintelligence.app.MainActivity
 ```
 
+The same on Windows, in PowerShell:
+
+```powershell
+$env:JAVA_HOME = "C:\path\to\jdk-21"
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:PATH = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\emulator;$env:PATH"
+$env:VITE_DISABLE_PWA = "true"
+yarn workspace "@ci/fe-web" build
+cd frontend\apps\android
+yarn cap sync android
+cd android
+.\gradlew.bat assembleDebug
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb shell am start -n com.ci.memory/com.companionintelligence.app.MainActivity
+```
+
 (Debug builds need no release keystore. List AVDs with `emulator -list-avds`.)
+
+The app needs Android System WebView 111 or newer (`minWebViewVersion` in `capacitor.config.ts`). An
+emulator image with an older one shows `webview-update.html` first.
 
 ## Tests
 
@@ -96,7 +116,7 @@ Two kinds, and the difference is whether a device is involved.
 
 ### Unit tests (JVM — no emulator, no device)
 
-**100 tests across four modules**, run from the repo root:
+**About 500 tests across five modules**, run from the repo root:
 
 ```bash
 make test-android
@@ -105,22 +125,25 @@ make test-android
 That checks the prerequisites first (JDK 21; an Android SDK with
 `platforms;android-36`, found through `ANDROID_HOME`, then `ANDROID_SDK_ROOT`, then
 `android/local.properties`'s `sdk.dir`; and this project's own `yarn install`, which is
-what materializes the `portal:` symlinks the three plugin modules reach the build
+what materializes the `portal:` symlinks the plugin modules reach the build
 through) and then runs, from `frontend/apps/android/android`:
 
 ```bash
 ./gradlew testDebugUnitTest
 ```
 
+Windows has no `make`: run `.\gradlew.bat testDebugUnitTest` there yourself.
+
 No module prefix, so every module with a unit-test source set is picked up — a new
 plugin package needs no edit anywhere.
 
-| Module | Source set | Tests |
-|---|---|---|
-| `:app` | `app/src/test/java/com/companionintelligence/app` | 14 |
-| `:ci-capacitor-local-hub` | [`frontend/packages/capacitor-local-hub/android/src/test`](../../packages/capacitor-local-hub/android/src/test) | 35 |
-| `:ci-capacitor-local-llm` | [`frontend/packages/capacitor-local-llm/android/src/test`](../../packages/capacitor-local-llm/android/src/test) | 35 |
-| `:ci-capacitor-speech` | [`frontend/packages/capacitor-speech/android/src/test`](../../packages/capacitor-speech/android/src/test) | 16 |
+| Module | Source set |
+|---|---|
+| `:app` | `app/src/test/java/com/companionintelligence/app` |
+| `:ci-capacitor-app-lock` | [`frontend/packages/capacitor-app-lock/android/src/test`](../../packages/capacitor-app-lock/android/src/test) |
+| `:ci-capacitor-local-hub` | [`frontend/packages/capacitor-local-hub/android/src/test`](../../packages/capacitor-local-hub/android/src/test) |
+| `:ci-capacitor-local-llm` | [`frontend/packages/capacitor-local-llm/android/src/test`](../../packages/capacitor-local-llm/android/src/test) |
+| `:ci-capacitor-speech` | [`frontend/packages/capacitor-speech/android/src/test`](../../packages/capacitor-speech/android/src/test) |
 
 Reports land in each module's `build/reports/tests/testDebugUnitTest/index.html`.
 Pass extra Gradle flags through the make target, e.g.
@@ -138,6 +161,11 @@ pin declarations that span the two sides of a boundary. Those files are declared
 task `inputs` in the relevant `build.gradle` so an edit on the far side actually
 re-runs the check; without that, Gradle would report the task UP-TO-DATE through
 exactly the change the test exists to catch.
+
+### Lint
+
+`./gradlew lintRelease` (Windows: `.\gradlew.bat lintRelease`) fails on an error, for example a call
+that needs a newer Android than `minSdkVersion` and has no check around it. It needs no signing key.
 
 ### Instrumented tests (need a booted device)
 
@@ -184,11 +212,12 @@ fails the job if any `arm64-v8a` or `x86_64` library is not 16 KB page-size comp
 (ELF alignment, RELRO placement and zip offsets; Play's rule for apps that target
 Android 15+, see `DELIVERY.md`, the edge-to-edge and 16 KB item), and the SDK's
 `zipalign -c -P 16 -v 4`, both before anything is uploaded. Then it runs
-`./gradlew testDebugUnitTest --continue`, the same 100 JVM
+`./gradlew testDebugUnitTest --continue`, the same JVM
 tests as `make test-android`. It is nearly free — the JDK, the SDK and the Gradle
 cache are already warm from the build above — and on a red run it uploads the HTML
-and XML reports from all four modules as **`android-unit-test-reports`**. On a green
+and XML reports from every module as **`android-unit-test-reports`**. On a green
 run it uploads nothing, because the log already says everything the reports would.
+Then it runs `./gradlew lintRelease --continue`.
 The 16 KB check also runs by hand on any build: `node scripts/check-android-16kb.mjs
 path/to/app-debug.apk`.
 
@@ -452,7 +481,14 @@ light bar in light mode — and re-applies on theme change via a `MutationObserv
 **Local notifications.** `@capacitor/local-notifications` is wired through `@ci/common`
 (`requestNotificationPermission`, `hasNotificationPermission`, `scheduleLocalNotification`)
 with a web no-op fallback. Android 13+ needs the `POST_NOTIFICATIONS` runtime permission
-(declared). All native-bridge helpers are unit-tested in
+(declared). A task reminder is set with `allowWhileIdle`, so it also comes while an unused phone is in
+Doze. Android 14+ does not give a new install `SCHEDULE_EXACT_ALARM`. Without it, Android gives a
+reminder a window of up to an hour, and battery saving can delay it further; the plan says so and has a
+button that explains the system page "Alarms & reminders" and then opens it. Adding a reminder never
+opens that page: the plugin does so for any notification without `isExactNotification: false`, also one
+without a time. Alarms are set again when the app starts or comes back, because Android deletes exact
+ones when the permission is taken back.
+All native-bridge helpers are unit-tested in
 `frontend/apps/web/src/test/nativeBridge.test.ts`.
 
 **Location (Always mode).** One recorder, the LocalHub plugin's background monitor, and no
@@ -605,8 +641,10 @@ photo input on Gemma 4, whether the tool-result budget leaves a small model room
 Agent Skills, Mobile Actions (FunctionGemma), audio input, the benchmark screen, importing a model file,
 and NPU backends.
 
-- minSdk stays 24 (Play's automatic protection needs at least 24); the plugin itself gates on `Build.VERSION.SDK_INT >= 31`
-  (LiteRT-LM's AAR requires Android 12), so older devices keep the rest of the app.
+- minSdk stays 24 (Play's automatic protection needs at least 24), but the on-device model needs Android 8.0: LiteRT-LM's
+  native library is built for API 26 and does not load on Android 7. `isAvailable()` says so (`LocalLlmPolicy.MIN_SDK_INT`),
+  settings then offers no download, and older devices keep the rest of the app. Android 8 and 9 do not report how hot
+  the phone is, so on those two the model answers without the heat check.
 - The package declares itself **Android-only** — it has no `ios/` folder and does not
   appear in the iOS Podfile. iOS ships its own in-app Swift implementation of the same
   JS contract; see the iOS README.

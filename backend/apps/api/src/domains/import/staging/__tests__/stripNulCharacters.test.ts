@@ -39,6 +39,31 @@ describe('stripNulCharacters', () => {
     expect(graph.edges?.[0].metadata).toEqual({ via: 'dm' });
   });
 
+  it('replaces half an emoji with U+FFFD and leaves whole ones alone', () => {
+    const graph: Graph = {
+      item: {
+        content: { filename: 'cut\uD83D.txt' },
+        metadata: {
+          text: 'see you \uD83D',
+          low: '\uDE00\uDE00 tomorrow',
+          ['bad\uD83Dkey']: 'whole \u{1F600} stays',
+          // Stripping the NUL first would join the halves into an emoji nobody sent.
+          split: '\uD83D\u0000\uDE00',
+        },
+      },
+    };
+
+    stripNulCharacters(graph);
+
+    expect(graph.item?.content?.filename).toBe('cut\uFFFD.txt');
+    expect(graph.item?.metadata).toEqual({
+      text: 'see you \uFFFD',
+      low: '\uFFFD\uFFFD tomorrow',
+      ['bad\uFFFDkey']: 'whole \u{1F600} stays',
+      split: '\uFFFD\uFFFD',
+    });
+  });
+
   it('leaves other control characters, Dates and the lazy content loader alone', () => {
     const timestamp = new Date('2021-12-21T00:00:00Z');
     const data = async () => Buffer.from('bytes');

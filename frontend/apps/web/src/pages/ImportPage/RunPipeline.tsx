@@ -1,3 +1,5 @@
+import { useState } from 'react';
+
 import { Badge, Button, Card, cn } from '@ci/shadcn';
 import { AlertTriangle, Check, ChevronUp, RefreshCcw, X } from '@ci/shadcn/icons';
 
@@ -27,6 +29,8 @@ export interface RunPipelineProps {
    * would ever look at them again.
    */
   onRetryFailedPush?: () => void;
+  /** Delete the files this run could not store or unpack, for good. */
+  onDeleteKeptFiles?: () => void;
   /** Collapse this run back to its summary card in the list. */
   onClose?: () => void;
   /** Detected services, already resolved to display titles. */
@@ -53,6 +57,7 @@ export function RunPipeline({
   onCancel,
   onRetryStage,
   onRetryFailedPush,
+  onDeleteKeptFiles,
   onClose,
   services = [],
   sources = [],
@@ -102,6 +107,8 @@ export function RunPipeline({
         ))}
       </ol>
 
+      <KeptFilesNotice run={run} onRetryStage={onRetryStage} onDelete={onDeleteKeptFiles} />
+
       {/* Bottom-centre, mirroring the View button that opened it: the way back
           out of a run has to be where the eye already is after reading the
           stages, not back up at the header.
@@ -119,6 +126,89 @@ export function RunPipeline({
         </div>
       ) : null}
     </Card>
+  );
+}
+
+/**
+ * The files an import could not store or unpack and this server still has.
+ *
+ * They can be the only copy, so nothing deletes them until their owner does, and
+ * they fill the disk until then. Both ways out are here. A media stage that
+ * failed has its own Try again, so the one here is for a stage that finished
+ * without them.
+ */
+function KeptFilesNotice({
+  run,
+  onRetryStage,
+  onDelete,
+}: {
+  run: ImportRunDetail;
+  onRetryStage?: (stageId: string) => void;
+  onDelete?: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const { items, archives } = run.keptFiles ?? { items: 0, archives: 0 };
+  const media = run.stages.find((stage) => stage.kind === 'media' && stage.status === 'completed');
+
+  if (!items && !archives) {
+    return null;
+  }
+
+  return (
+    <div role="alert" className="space-y-1 rounded-md border border-destructive/40 p-2 text-sm">
+      {items ? (
+        <p className="font-medium text-destructive">
+          {items.toLocaleString()} {items === 1 ? 'item has a file' : 'items have files'} that could not be
+          stored yet
+        </p>
+      ) : null}
+      {archives ? (
+        <p className="font-medium text-destructive">
+          {archives.toLocaleString()} {archives === 1 ? 'archive' : 'archives'} could not be unpacked
+          completely
+        </p>
+      ) : null}
+      <p className="text-xs text-muted-foreground">
+        {confirming
+          ? 'This deletes these files from this server for good. They may be the only copy. What this import has saved stays in your memory.'
+          : `These files are still on this server and use its disk space until ${
+              items ? 'they are stored or ' : ''
+            }you delete them${onDelete ? '' : ' in History'}.`}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {confirming ? (
+          <>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                setConfirming(false);
+                onDelete?.();
+              }}
+            >
+              Delete permanently
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+              Keep
+            </Button>
+          </>
+        ) : (
+          <>
+            {items && media && onRetryStage ? (
+              <Button size="sm" variant="outline" onClick={() => onRetryStage(media.id)}>
+                <RefreshCcw className="mr-1 h-3 w-3" />
+                Try to store them again
+              </Button>
+            ) : null}
+            {onDelete ? (
+              <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
+                Delete these files
+              </Button>
+            ) : null}
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -448,8 +538,8 @@ function MediaOutcome({ detail }: { detail: Record<string, unknown> }) {
             </p>
           )}
           <p className="text-xs text-muted-foreground">
-            A saved record can still lack its file. Keep the original export and recover only the affected
-            files. Retrying record writes cannot restore them.
+            A saved record can still lack its file. Keep the original export: a file that is no longer on this
+            server can only come from there. Retrying record writes cannot restore it.
           </p>
         </div>
       ) : null}

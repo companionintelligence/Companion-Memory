@@ -3,11 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'path';
 
+import type { StagedItem } from '../../entities/StagedItemEntity';
+import { toCanonical } from '../../push/canonical';
+import { toCommunicationInput } from '../../push/inputs';
+import { hashItem } from '../../staging/identity';
 import { SmsBackupRestoreFileImporter } from '../sms_backup_restore';
 import type { ImportParams, Timeframe } from '../timeline';
 import { mimeForFile } from '../timeline';
 
-import type { EmittedGraph } from './support/emitted';
+import type { EmittedGraph, EmittedItem } from './support/emitted';
 
 const FIXTURES_DIR = path.join(__dirname, 'fixtures');
 const EXPORT_DIR = path.join(FIXTURES_DIR, 'sms-backup-restore-export');
@@ -617,6 +621,127 @@ describe('SMS Backup & Restore datasource', () => {
       expect(after).toEqual([]);
     } finally {
       fs.unlinkSync(tmp);
+    }
+  });
+});
+
+/** The items an export with these entries is read into. */
+async function itemsOf(entries: string): Promise<EmittedItem[]> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbr-entries-'));
+  const file = path.join(dir, 'sms.xml');
+
+  fs.writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?><smses>${entries}</smses>`);
+
+  try {
+    const pipeline: EmittedGraph[] = [];
+
+    await new SmsBackupRestoreFileImporter().fileImport({}, { filename: 'sms.xml', fullPath: file }, {
+      pipeline,
+      timeframe: {},
+      mediaStoreDir: path.join(dir, 'media'),
+    } as unknown as ImportParams);
+
+    return pipeline.map(({ item }) => item);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A text has no id of its own, and its time is not one: two messages can share it. The second of
+ * them used to count as a copy of the first and was left out (#2967).
+ */
+describe('the id of a message', () => {
+  const idsOf = async (entries: string) =>
+    (await itemsOf(entries)).map((item) => hashItem(item, 'sms_backup_restore'));
+  const picture = (bytes: number) =>
+    `<parts><part ct="image/jpeg" name="p.jpg" data="${Buffer.alloc(bytes, 7).toString('base64')}" /></parts>`;
+
+  it('tells apart different messages of the same time', async () => {
+    const ids = await idsOf(`
+      <sms address="+15551234567" date="1609502400000" type="1" body="Are you coming?" contact_name="Alice" />
+      <sms address="+15551234567" date="1609502400000" type="1" body="Your code is 4821" contact_name="Alice" />
+      <sms address="+15557654321" date="1609502400000" type="1" body="Are you coming?" contact_name="Bob" />
+      <sms address="+15551234567" date="1609502400000" type="2" body="Are you coming?" contact_name="Alice" />
+      <mms address="+15551234567" date="1609502400000" msg_box="1">${picture(30)}</mms>
+      <mms address="+15551234567" date="1609502400000" msg_box="1">${picture(60)}</mms>
+      <mms address="+15551234567" date="1609502400000" msg_box="1" m_id="A1">${picture(30)}</mms>
+      <mms address="+15551234567" date="1609502400000" msg_box="1" m_id="A2">${picture(30)}</mms>`);
+
+    expect(ids).toHaveLength(8);
+    expect(new Set(ids).size).toBe(8);
+  });
+
+  it('tells apart words that differ only in a vowel sign', async () => {
+    const sms = (body: string) =>
+      `<sms address="+15551234567" date="1609502400000" type="1" body="${body}" contact_name="Alice" />`;
+    const [ki, ku, heart, plainHeart] = await idsOf(
+      // The last two are one emoji, with and without the sign that says to draw it in colour.
+      [sms('\u0915\u093F'), sms('\u0915\u0941'), sms('Yes \u2764\uFE0F'), sms('Yes \u2764')].join(''),
+    );
+
+    expect(ku).not.toBe(ki);
+    expect(plainHeart).toBe(heart);
+  });
+
+  it('is the same in every backup of the message', async () => {
+    // The contact was renamed, the number is written another way, the line break and the emoji are too.
+    const [text, again, copy] = await idsOf(`
+      <sms address="+1 (555) 123-4567" date="1609502400000" type="1" body="On my way &#128512;&#10;5 min" contact_name="Alice" />
+      <sms address="5551234567" date="1609502400000" type="1" body="On my way &#55357;&#56832; 5 min" contact_name="Alice Smith" />
+      <sms address="5551234567" date="1609502400000" type="1" body="On my way &#55357;&#56832; 5 min" contact_name="Alice Smith" />`);
+
+    expect(again).toBe(text);
+    expect(copy).toBe(text);
+
+    // A phone that a backup was restored to numbers its messages again, and lists a group in another order.
+    const [group, restored] = await idsOf(`
+      <mms _id="7" address="+15551234567~+15557654321" date="1609502400000" msg_box="1">
+        <parts><part ct="text/plain" text="Dinner?" /></parts></mms>
+      <mms _id="90" address="+15557654321~+15551234567" date="1609502400000" msg_box="1">
+        <parts><part ct="text/plain" text="Dinner?" /></parts></mms>`);
+
+    expect(restored).toBe(group);
+  });
+});
+
+/** `Contact` is read as the sender, and the person who was called did not make the call (#3295). */
+describe('who a call is from and to', () => {
+  const partiesOf = async (type: number, name = 'Alex Rivera') => {
+    const [item] = await itemsOf(
+      `<call number="+15551234567" date="1609502400000" type="${type}" duration="42" contact_name="${name}" />`,
+    );
+    const { direction, participants_metadata: parties } = toCommunicationInput(
+      toCanonical({
+        dataSource: 'sms_backup_restore',
+        classification: item.classification,
+        contentHash: 'call',
+        occurredAt: item.timestamp,
+        createdAt: new Date(),
+        filename: item.content.filename,
+        metadata: item.metadata,
+      } as StagedItem),
+    );
+
+    return { direction, parties };
+  };
+
+  it('is a call from the owner to the contact when the owner made it', async () => {
+    expect(await partiesOf(2)).toEqual({
+      direction: 'outbound',
+      parties: { from: 'Me', to: ['Alex Rivera'] },
+    });
+    expect(await partiesOf(2, '(Unknown)')).toEqual({
+      direction: 'outbound',
+      parties: { from: 'Me', to: ['+15551234567'] },
+    });
+    // One person, not two.
+    expect(await partiesOf(2, 'Rivera, Alex')).toMatchObject({ parties: { to: ['Rivera, Alex'] } });
+  });
+
+  it('is a call from the contact when they made it', async () => {
+    for (const type of [1, 3, 4]) {
+      expect(await partiesOf(type)).toEqual({ direction: 'inbound', parties: { from: 'Alex Rivera' } });
     }
   });
 });

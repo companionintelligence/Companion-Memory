@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 
 import type { UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
-import { UnfurlService } from '@ci/domains/embed';
+import { isOutboundEnabled } from '@ci/common/outbound';
+import { carriesPlaceToGoogle, UnfurlService } from '@ci/domains/embed';
 import { FileService } from '@ci/domains/files';
 
 import { Loader } from './Loader';
@@ -17,7 +18,7 @@ export interface UnfurlView {
   siteName: string | null;
   description: string | null;
   canonicalUrl: string | null;
-  /** Local poster copy (signed object-store path) when cached; else the provider's URL. */
+  /** Local poster copy (signed object-store path) when cached; else the provider's URL while link previews are on. */
   thumbnailUrl: string | null;
   durationSeconds: number | null;
   externalRef: string | null;
@@ -58,6 +59,8 @@ export class UnfurlLoader extends Loader<UnfurlView | null, string> {
       posters.filter((file) => file != null).map((file) => [file.id, file.url ?? null]),
     );
 
+    const previewsOn = isOutboundEnabled('link_previews');
+
     return keys.map((key) => {
       const row = rows.get(key);
       if (!row) {
@@ -65,6 +68,15 @@ export class UnfurlLoader extends Loader<UnfurlView | null, string> {
       }
 
       const local = row.posterFileId ? (posterUrlById.get(row.posterFileId) ?? null) : null;
+      // With no local copy the browser requests the provider's URL itself. Withheld: every one while
+      // link previews are off, a Google map image, and any picture stored for a place link, or for a
+      // link that led to one, before such links were refused.
+      const withheld =
+        !previewsOn ||
+        [key.replace(/^og:/, ''), row.canonicalUrl, row.thumbnailUrl].some((url) =>
+          carriesPlaceToGoogle(url ?? ''),
+        );
+      const remote = withheld ? null : row.thumbnailUrl;
 
       return {
         status: row.status,
@@ -75,7 +87,7 @@ export class UnfurlLoader extends Loader<UnfurlView | null, string> {
         siteName: row.siteName,
         description: row.description,
         canonicalUrl: row.canonicalUrl,
-        thumbnailUrl: local ?? row.thumbnailUrl,
+        thumbnailUrl: local ?? remote,
         durationSeconds: row.durationSeconds,
         externalRef: row.externalRef,
         payload: row.payload ?? {},

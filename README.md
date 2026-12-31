@@ -237,6 +237,23 @@ Select Memory provider
 
 ### Install pre-requisites
 
+#### Windows
+
+For the whole development stack, use [WSL](https://learn.microsoft.com/windows/wsl/install): `make dev` needs Overmind and `tmux`, which don't run on Windows itself. Clone the repository inside WSL and follow the Linux steps below.
+
+To build and to run the tests that need no stack, Windows alone is enough. Use Git Bash, because `bash` in PowerShell starts WSL. With Git for Windows, NodeJS and the [GitHub CLI](https://cli.github.com/) installed, and after `gh auth login`:
+
+```bash
+npm install --global corepack && corepack enable  # starts the Yarn version that package.json names
+winget install astral-sh.uv                       # then open a new terminal
+scripts/gh-packages-auth.sh --install             # runs yarn install
+yarn prepare                                      # sets up the Git hook and the merge driver for uv.lock
+uv sync --all-packages --locked
+yarn test
+```
+
+Tests that need something Windows doesn't have, such as Unix signals, are skipped there.
+
 #### Homebrew
 
 If you're on MacOS, install Homebrew with the instructions found [here](https://brew.sh/).
@@ -697,7 +714,7 @@ workflows `ci.yml`, `e2e.yml`, `desktop-e2e.yml`,
 and `codeql.yml`, is `workflow_dispatch`-only, so an absent or green check
 means nobody dispatched it, not that anything passed. (`codeql.yml` used to run
 on push/PR plus a weekly cron and was **red on every run by baseline**; it was
-gated to dispatch for exactly that reason, so it no longer reports at all.)
+gated to dispatch for exactly that reason, so it does not report on pull requests.)
 `pr-gate.yml` — the one workflow that ran on every PR — was deleted to cut the
 GitHub Actions bill; `benchmark-unit.yml`, `mobile-release.yml` and
 `desktop-release.yml`, the other three that used to run on their own, were

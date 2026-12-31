@@ -1,10 +1,14 @@
 name: CodeQL
 
-# Dispatch-only. This private repo does not have GitHub Code Security, so a
-# SARIF upload 403s (`Code Security must be enabled for this repository to use
-# code scanning`) and the job goes red. Push/PR/cron triggers were added in
-# #2261 and failed every run; do not restore them until Code Security is on
-# and `upload` below is flipped back to true.
+# Started by hand. What it finds is under Security > Code scanning.
+#
+# The push/PR/cron triggers from #2261 went, and the upload was switched off,
+# because GitHub refused every upload while this repository was private (`Code
+# Security must be enabled for this repository to use code scanning`). It is public
+# now: code scanning needs no licence, and `ubuntu-latest` is not billed.
+#
+# GitHub also refuses the upload while its own "default setup" for CodeQL is on.
+# Leave that off: Settings > Advanced Security > CodeQL analysis.
 #
 #   gh workflow run codeql.yml --ref <branch>
 on:
@@ -45,5 +49,3 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
-          # Analysis still runs. Upload is what 403s without Code Security.
-          upload: false

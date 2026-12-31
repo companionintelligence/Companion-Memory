@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const native = vi.hoisted(() => ({ schedule: vi.fn(), cancel: vi.fn() }));
+const native = vi.hoisted(() => ({ schedule: vi.fn(), cancel: vi.fn(), permitted: vi.fn() }));
 vi.mock('@ci/common', () => ({
   scheduleLocalNotification: native.schedule,
   cancelLocalNotification: native.cancel,
+  hasNotificationPermission: native.permitted,
   isNativePlatform: () => true,
 }));
 
@@ -12,6 +13,7 @@ import {
   clearDeviceReminders,
   reconcileDeviceReminders,
   reminderNotificationId,
+  renewDeviceReminders,
   scheduleDeviceReminder,
 } from './reminderNotifications';
 
@@ -22,6 +24,7 @@ beforeEach(() => {
   localStorage.clear();
   native.schedule.mockReset().mockResolvedValue(true);
   native.cancel.mockReset().mockResolvedValue(true);
+  native.permitted.mockReset().mockResolvedValue(true);
 });
 
 describe('phone reminder reconciliation', () => {
@@ -78,5 +81,74 @@ describe('identity cleanup', () => {
     expect(localStorage.getItem(key('current-owner'))).toBeNull();
     expect(await clearDeviceReminders()).toBe(true);
     expect(localStorage.getItem(key('old-owner'))).toBeNull();
+  });
+});
+
+describe('signing out while a reminder is being added', () => {
+  it('waits for the new alarm and removes it too', async () => {
+    let added = () => {};
+
+    native.schedule.mockImplementation(() => new Promise((resolve) => (added = () => resolve(true))));
+
+    const adding = scheduleDeviceReminder('owner', { id: 'new', at: future(), title: 'Private task' });
+    const clearing = clearDeviceReminders();
+    await vi.waitFor(() => expect(native.schedule).toHaveBeenCalled());
+    // Time for the removal to go as far as it can while the alarm is being set.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    added();
+
+    expect(await adding).toBe(true);
+    expect(await clearing).toBe(true);
+    expect(native.cancel).toHaveBeenCalledWith(reminderNotificationId('new'));
+    expect(localStorage.getItem(key('owner'))).toBeNull();
+  });
+});
+
+describe('setting the alarms again', () => {
+  it('sets coming reminders with their page and leaves past ones alone', async () => {
+    await scheduleDeviceReminder('owner', { id: 'coming', at: future(), title: 'Coming' });
+    localStorage.setItem(
+      key('another'),
+      JSON.stringify([{ id: 'past', at: '2000-01-01T00:00:00Z', title: 'Past' }]),
+    );
+    native.schedule.mockClear();
+
+    await renewDeviceReminders();
+
+    expect(native.schedule).toHaveBeenCalledTimes(1);
+    expect(native.schedule).toHaveBeenCalledWith('Task reminder', 'Coming', {
+      id: reminderNotificationId('coming'),
+      at: expect.any(Date),
+      path: '/plan',
+    });
+  });
+
+  it('does nothing without the notification permission, so nobody is asked out of the blue', async () => {
+    await scheduleDeviceReminder('owner', { id: 'r1', at: future(), title: 'Task' });
+    native.schedule.mockClear();
+    native.permitted.mockResolvedValue(false);
+
+    await renewDeviceReminders();
+
+    expect(native.schedule).not.toHaveBeenCalled();
+  });
+
+  it('does not bring back a reminder that is being removed at the same moment', async () => {
+    await scheduleDeviceReminder('owner', { id: 'r1', at: future(), title: 'Private task' });
+    native.schedule.mockClear();
+    let removed = () => {};
+
+    native.cancel.mockImplementation(() => new Promise((resolve) => (removed = () => resolve(true))));
+
+    const clearing = clearDeviceReminders();
+    const renewing = renewDeviceReminders();
+    await vi.waitFor(() => expect(native.cancel).toHaveBeenCalled());
+    // Time for the renewal to go as far as it can while the alarm is being removed.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    removed();
+
+    expect(await clearing).toBe(true);
+    await renewing;
+    expect(native.schedule).not.toHaveBeenCalled();
   });
 });

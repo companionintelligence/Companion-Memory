@@ -6,6 +6,7 @@ import AdmZip from 'adm-zip';
 import config from '@ci/configuration';
 
 import { tempDirsRemovedAfterEach } from '../../__tests__/support/tempDirs';
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import type { StageRunContext } from '../../types';
 import { UnpackStage } from '../UnpackStage';
 
@@ -124,7 +125,7 @@ async function chatInScratch(): Promise<string> {
 }
 
 describe('trying an Unpack again after the upload was expanded', () => {
-  it('carries on from what the first attempt expanded', async () => {
+  itOnUnix('carries on from what the first attempt expanded', async () => {
     const archive = await stageUpload('whatsapp-export.zip');
     const { run, source } = stageFor(archive);
 
@@ -176,7 +177,7 @@ describe('trying an Unpack again after the upload was expanded', () => {
     expect((await lstat(leftBehind)).isDirectory()).toBe(true);
   });
 
-  it('still takes the archive on a first attempt', async () => {
+  itOnUnix('still takes the archive on a first attempt', async () => {
     const archive = await stageUpload('whatsapp-export.zip');
     const { run } = stageFor(archive);
 

@@ -39,6 +39,19 @@ function makeDataSource(initial: Record<string, Row[]>) {
   const run = async (sql: string, params: unknown[] = []): Promise<unknown> => {
     const value = params[0] as string;
 
+    // The nightly sweep's question to each table: which of these connections do you name?
+    const probe =
+      /^SELECT DISTINCT (\S+) AS id FROM (?:"(\w+)"\."(\w+)"|\(SELECT properties FROM )?(ci\.\w+)?/.exec(sql);
+    if (probe) {
+      const [, column, schema, table, plain] = probe;
+      const mark = column.startsWith('properties') ? 'graphConnection' : 'connection';
+      const ids = (store[plain ?? `${schema}.${table}`] ?? []).map((r) => r[mark]);
+
+      return [...new Set(ids)]
+        .filter((id) => id && (params[0] as string[]).includes(id))
+        .map((id) => ({ id }));
+    }
+
     // Drop only this owner's arrivals.
     if (sql.startsWith('DELETE FROM ci.record_sources WHERE user_id')) {
       const key = 'ci.record_sources';
@@ -233,6 +246,8 @@ function makeService(opts: {
   };
   /** What `AccountPurgeService.purgeAccount` answers, call by call (the last one repeats). */
   purgeOutcomes?: Array<Record<string, unknown> | Promise<Record<string, unknown>>>;
+  /** Accounts that have been ended and wait for their purge. */
+  endedAccounts?: string[];
 }) {
   const { dataSource, store, run, query, audits } = makeDataSource(opts.store);
 
@@ -246,6 +261,29 @@ function makeService(opts: {
   }));
 
   query.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.startsWith('UPDATE ci.connections SET active = false, sync_paused_at')) {
+      journal.push('pause');
+
+      return [[], 1];
+    }
+
+    if (sql === 'SELECT id FROM ci.connections WHERE id = $1 FOR KEY SHARE') {
+      return connections.filter((c) => c.id === params[0]).map((c) => ({ id: c.id }));
+    }
+
+    if (sql === 'SELECT id FROM ci.users WHERE id = $1 AND deleted_at IS NULL') {
+      return opts.endedAccounts?.includes(params[0] as string) ? [] : [{ id: params[0] }];
+    }
+
+    // The deleted connections, as the audit trail has them.
+    if (sql.includes('FROM ci.data_deletion_audit a')) {
+      return savedAudits
+        .filter((a) => a.scope === 'connection' && a.status === 'completed')
+        .filter((a) => (params[0] as string[]).some((table) => table in (a.deletedCounts as object)))
+        .filter((a) => !connections.some((c) => c.id === a.connectionId))
+        .map((a) => ({ userId: a.subjectUserId, connectionId: a.connectionId }));
+    }
+
     // Ending the account: every connection inactive and revocation-pending, tokens kept.
     if (/WITH marked AS \(\s*UPDATE ci\.connections/.test(sql)) {
       return connections
@@ -432,6 +470,11 @@ function makeService(opts: {
     };
   });
   const accountPurgeService = { purgeAccount };
+  const importRuns = {
+    cancelForConnection: jest.fn(async (_ctx: unknown, _connectionId: string) => {
+      journal.push('imports:cancel');
+    }),
+  };
 
   // Journalled: what ran in which order is the point of several tests.
   const originalSave = auditRepository.save.getMockImplementation()!;
@@ -457,10 +500,12 @@ function makeService(opts: {
     logger as never,
     userService as never,
     accountPurgeService as never,
+    importRuns as never,
   );
 
   return {
     service,
+    importRuns,
     journal,
     txManager,
     userService,
@@ -545,7 +590,8 @@ describe('DataDeletionService.disconnectConnection', () => {
 
     const result = await service.disconnectConnection({ userId: 'user-1' }, 'conn-1');
 
-    expect(journal.slice(0, 2)).toEqual(['provider:revoke', 'tx:begin']);
+    // No new sync and no more imports before anything else, then the provider, then the rows.
+    expect(journal.slice(0, 4)).toEqual(['pause', 'imports:cancel', 'provider:revoke', 'tx:begin']);
     expect(journal.slice(-3)).toEqual(['tx:audit:completed', 'tx:commit', 'sweep']);
     // Revocation was attempted for this connection.
     expect((client as FakeGoogleClient).revoke).toHaveBeenCalledTimes(1);
@@ -657,6 +703,202 @@ describe('DataDeletionService.disconnectConnection', () => {
     expect(result.tokenRevoked).toBe(false);
     expect(store['ci.communications']).toEqual([]);
     expect(savedAudits[0]).toMatchObject({ tokenRevoked: false });
+  });
+});
+
+/**
+ * A disconnect does not wait for running work, so a sync job or an import can
+ * store records for a connection that is already gone.
+ */
+describe('DataDeletionService: what a job stores for a connection after it was deleted', () => {
+  /** Account user-1 with conn-1 already deleted, and what a job stored for it since. */
+  const afterDeletion = async (opts: { endedAccounts?: string[]; late?: Record<string, Row[]> } = {}) => {
+    const made = makeService({
+      connections: ['conn-1', 'conn-2'].map((id) => ({ id, userId: 'user-1', providerId: 'google' })),
+      store: {
+        'ci.communications': [{ user: 'user-1', connection: 'conn-2', id: 'other-account' }],
+        'ci.entities': [{ user: 'user-1', graphConnection: 'conn-2', id: 'other-node' }],
+      },
+      endedAccounts: opts.endedAccounts,
+    });
+    await made.service.disconnectConnection({ userId: 'user-1' }, 'conn-1');
+
+    const late = opts.late ?? {
+      'ci.communications': [
+        { user: 'user-1', connection: 'conn-1', id: 'late-mail' },
+        // Also in an import: the late sync is not its only source.
+        { user: 'user-1', connection: 'conn-1', id: 'late-and-imported' },
+      ],
+      'ci.content': [{ user: 'user-1', connection: 'conn-1', id: 'late-photo' }],
+      'ci_etl.connection_sync_jobs': [{ user: 'user-1', connection: 'conn-1' }],
+      'ci.record_sources': [
+        { user: 'user-1', connection: 'conn-1', recordTable: 'communications', recordId: 'late-mail' },
+        {
+          user: 'user-1',
+          connection: 'conn-1',
+          recordTable: 'communications',
+          recordId: 'late-and-imported',
+        },
+        { user: 'user-1', recordTable: 'communications', recordId: 'late-and-imported' },
+      ],
+      'ci.entities': [{ user: 'user-1', graphConnection: 'conn-1', id: 'late-node' }],
+    };
+    for (const [table, rows] of Object.entries(late)) {
+      made.store[table] = [...(made.store[table] ?? []), ...rows];
+    }
+
+    made.journal.length = 0;
+    made.savedAudits.length = 0;
+    made.cleanOrphans.mockClear();
+    made.importRuns.cancelForConnection.mockClear();
+
+    return made;
+  };
+
+  /** Every row that still names the connection, by table. */
+  const naming = (store: Record<string, Row[]>, connection: string) =>
+    Object.entries(store)
+      .filter(([, rows]) => rows.some((r) => r.connection === connection || r.graphConnection === connection))
+      .map(([table]) => table);
+
+  it('goes when the job asks, and nothing else does', async () => {
+    const { service, store, savedAudits, cleanOrphans } = await afterDeletion();
+
+    await expect(service.purgeLateRows('user-1', 'conn-1')).resolves.toBe(6);
+
+    expect(naming(store, 'conn-1')).toEqual([]);
+    expect(store['ci.communications']).toEqual([
+      { user: 'user-1', connection: 'conn-2', id: 'other-account' },
+      { user: 'user-1', id: 'late-and-imported' },
+    ]);
+    expect(store['ci.record_sources']).toEqual([
+      { user: 'user-1', recordTable: 'communications', recordId: 'late-and-imported' },
+    ]);
+    expect(store['ci.entities']).toEqual([{ user: 'user-1', graphConnection: 'conn-2', id: 'other-node' }]);
+
+    // On the record like the deletion itself, and out of search like the rest.
+    expect(savedAudits).toEqual([
+      expect.objectContaining({
+        scope: 'connection',
+        status: 'completed',
+        subjectUserId: 'user-1',
+        connectionId: 'conn-1',
+        tokenRevoked: null,
+        totalDeleted: 6,
+      }),
+    ]);
+    expect(cleanOrphans).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops an import that the job had just started, before the rows go', async () => {
+    const { service, importRuns, journal } = await afterDeletion();
+
+    await service.purgeLateRows('user-1', 'conn-1');
+
+    expect(importRuns.cancelForConnection).toHaveBeenCalledWith({ userId: 'user-1' }, 'conn-1');
+    expect(journal.slice(0, 2)).toEqual(['imports:cancel', 'tx:begin']);
+  });
+
+  it('touches nothing while the connection exists', async () => {
+    const { service, store, journal } = await afterDeletion();
+    const before = structuredClone(store);
+
+    await expect(service.purgeLateRows('user-1', 'conn-2')).resolves.toBe(0);
+
+    expect(store).toEqual(before);
+    expect(journal).toEqual([]);
+  });
+
+  it('records nothing and leaves the search index alone when nothing was stored', async () => {
+    const { service, savedAudits, cleanOrphans } = await afterDeletion({ late: {} });
+
+    await expect(service.purgeLateRows('user-1', 'conn-1')).resolves.toBe(0);
+
+    expect(savedAudits).toEqual([]);
+    expect(cleanOrphans).not.toHaveBeenCalled();
+  });
+
+  it('leaves an ended account to its own purge', async () => {
+    const { service, store, journal } = await afterDeletion({ endedAccounts: ['user-1'] });
+    const before = structuredClone(store);
+
+    await expect(service.purgeLateRows('user-1', 'conn-1')).resolves.toBe(0);
+
+    expect(store).toEqual(before);
+    expect(journal).toEqual([]);
+  });
+
+  describe('found by the nightly sweep', () => {
+    /** The audit rows of deletions that were made earlier. */
+    const deleted = (...connectionIds: string[]) =>
+      connectionIds.map((connectionId) => ({
+        scope: 'connection',
+        status: 'completed',
+        subjectUserId: 'user-1',
+        connectionId,
+        deletedCounts: { 'ci.connections': 1, 'ci.content': 0, 'ci.events': 0 },
+      }));
+
+    it('goes, for every connection the audit trail has as deleted', async () => {
+      const { service, store, savedAudits } = await afterDeletion();
+      store['ci.relationships'] = [{ user: 'user-1', graphConnection: 'conn-0', id: 'old-edge' }];
+      savedAudits.push(...deleted('conn-0', 'conn-1'));
+
+      await expect(service.purgeDeletedConnections()).resolves.toBe(7);
+
+      expect(naming(store, 'conn-0')).toEqual([]);
+      expect(naming(store, 'conn-1')).toEqual([]);
+      expect(naming(store, 'conn-2')).toEqual(['ci.communications', 'ci.entities']);
+    });
+
+    it('leaves an id alone that it does not know as a deleted connection', async () => {
+      const { service, store } = await afterDeletion();
+      // An API client may file messages under an id of its own.
+      store['ci.communications'].push({ user: 'user-1', connection: 'my-script', id: 'scripted' });
+      const before = structuredClone(store);
+
+      await expect(service.purgeDeletedConnections()).resolves.toBe(0);
+
+      expect(store).toEqual(before);
+    });
+
+    it('leaves what v2026.8.26 kept: its deletions counted no events and no content', async () => {
+      const { service, store, savedAudits } = await afterDeletion();
+      savedAudits.push({
+        ...deleted('conn-1')[0],
+        deletedCounts: { 'ci.communications': 2, 'ci.connections': 1 },
+      });
+      const before = structuredClone(store);
+
+      await expect(service.purgeDeletedConnections()).resolves.toBe(0);
+
+      expect(store).toEqual(before);
+    });
+
+    it('opens no transaction for a deleted connection that left nothing', async () => {
+      const { service, savedAudits, journal } = await afterDeletion({ late: {} });
+      savedAudits.push(...deleted('conn-1'));
+
+      await expect(service.purgeDeletedConnections()).resolves.toBe(0);
+
+      expect(journal).toEqual([]);
+    });
+
+    it('goes on to the next connection when one fails, and still reports the failure', async () => {
+      const { service, store, savedAudits, importRuns, logger } = await afterDeletion();
+      store['ci.events'] = [{ user: 'user-1', connection: 'conn-0', id: 'old-event' }];
+      savedAudits.push(...deleted('conn-0', 'conn-1'));
+      importRuns.cancelForConnection.mockRejectedValueOnce(new Error('connection lost'));
+
+      await expect(service.purgeDeletedConnections()).rejects.toThrow('1 deleted connection(s)');
+
+      expect(naming(store, 'conn-0')).toEqual(['ci.events']);
+      expect(naming(store, 'conn-1')).toEqual([]);
+      expect(logger.error).toHaveBeenCalledWith(
+        'Could not delete the rows left of a deleted connection',
+        expect.objectContaining({ connectionId: 'conn-0' }),
+      );
+    });
   });
 });
 

@@ -1,4 +1,9 @@
-import { cancelLocalNotification, isNativePlatform, scheduleLocalNotification } from '@ci/common';
+import {
+  cancelLocalNotification,
+  hasNotificationPermission,
+  isNativePlatform,
+  scheduleLocalNotification,
+} from '@ci/common';
 
 interface LocalReminder {
   id: string;
@@ -35,23 +40,40 @@ function write(userId: string, rows: LocalReminder[]) {
   localStorage.setItem(STORE + userId, JSON.stringify(rows));
 }
 
+function setAlarm(reminder: LocalReminder): Promise<boolean> {
+  return scheduleLocalNotification('Task reminder', reminder.title, {
+    id: reminderNotificationId(reminder.id),
+    at: new Date(reminder.at),
+    path: '/plan',
+  });
+}
+
+let lastTurn: Promise<unknown> = Promise.resolve();
+
+/** One after the other, so that setting alarms again cannot bring back one that is being removed. */
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const turn = lastTurn.then(work);
+  lastTurn = turn.catch(() => undefined);
+
+  return turn;
+}
+
 export async function scheduleDeviceReminder(userId: string, reminder: LocalReminder): Promise<boolean> {
   if (!Number.isFinite(Date.parse(reminder.at)) || Date.parse(reminder.at) <= Date.now()) {
     return false;
   }
 
-  const ok = await scheduleLocalNotification('Task reminder', reminder.title, {
-    id: reminderNotificationId(reminder.id),
-    at: new Date(reminder.at),
-  });
-  if (ok) {
-    write(userId, [...read(userId).filter((row) => row.id !== reminder.id), reminder]);
-  }
+  return inTurn(async () => {
+    const ok = await setAlarm(reminder);
+    if (ok) {
+      write(userId, [...read(userId).filter((row) => row.id !== reminder.id), reminder]);
+    }
 
-  return ok;
+    return ok;
+  });
 }
 
-export async function cancelDeviceReminder(userId: string, id: string): Promise<boolean> {
+async function removeAlarm(userId: string, id: string): Promise<boolean> {
   const ok = await cancelLocalNotification(reminderNotificationId(id));
   if (ok) {
     write(
@@ -61,6 +83,38 @@ export async function cancelDeviceReminder(userId: string, id: string): Promise<
   }
 
   return ok;
+}
+
+export function cancelDeviceReminder(userId: string, id: string): Promise<boolean> {
+  return inTurn(() => removeAlarm(userId, id));
+}
+
+function rememberedUsers(): string[] {
+  return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+    .filter((key): key is string => Boolean(key?.startsWith(STORE)))
+    .map((key) => key.slice(STORE.length));
+}
+
+/**
+ * Set the alarms of this phone's coming reminders again. Android deletes them when the person takes
+ * back the permission for exact times, keeps them late after the person gives it, and ones that an
+ * earlier version set wait until an unused phone wakes up. Never asks for a permission.
+ */
+export async function renewDeviceReminders(): Promise<void> {
+  if (!isNativePlatform() || !(await hasNotificationPermission())) {
+    return;
+  }
+
+  for (const userId of rememberedUsers()) {
+    for (const { id } of read(userId)) {
+      await inTurn(async () => {
+        const reminder = read(userId).find((row) => row.id === id);
+        if (reminder && Date.parse(reminder.at) > Date.now()) {
+          await setAlarm(reminder);
+        }
+      });
+    }
+  }
 }
 
 /** Remote cancellations reconcile when this device next reads the plan. */
@@ -81,27 +135,26 @@ export async function clearDeviceReminders(): Promise<boolean> {
     return true;
   }
 
-  try {
-    const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)).filter(
-      (key): key is string => Boolean(key?.startsWith(STORE)),
-    );
-    let ok = true;
-    for (const key of keys) {
-      const userId = key.slice(STORE.length);
-      for (const reminder of read(userId)) {
-        ok = (await cancelDeviceReminder(userId, reminder.id)) && ok;
+  // All in one turn: an alarm that is being set right now is remembered first, and then removed too.
+  return inTurn(async () => {
+    try {
+      let ok = true;
+      for (const userId of rememberedUsers()) {
+        for (const reminder of read(userId)) {
+          ok = (await removeAlarm(userId, reminder.id)) && ok;
+        }
+
+        if (read(userId).length === 0) {
+          localStorage.removeItem(STORE + userId);
+        }
       }
 
-      if (read(userId).length === 0) {
-        localStorage.removeItem(key);
-      }
+      return ok;
+    } catch {
+      // Unknown storage state is not proof that this phone has no alarms.
+      return false;
     }
-
-    return ok;
-  } catch {
-    // Unknown storage state is not proof that this phone has no alarms.
-    return false;
-  }
+  });
 }
 
 export class DeviceReminderCleanupError extends Error {

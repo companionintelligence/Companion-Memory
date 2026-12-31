@@ -10,6 +10,9 @@ interface FakeRow {
   id: string;
   time: Date;
   participants_metadata: Record<string, unknown> | null;
+  /** Postgres answers these for every row: does it point at a sender, or a recipient, who is gone? */
+  sender_deleted?: boolean;
+  recipient_deleted?: boolean;
 }
 
 function makeDataSource(rows: FakeRow[]) {
@@ -189,6 +192,55 @@ describe('PersonStubBackfillService.backfill', () => {
     const [, payload] = ingest.ingest.mock.calls[0];
     expect(payload.entities).toHaveLength(1);
     expect(payload.entities[0].properties?.emails).toEqual(['new@example.com']);
+  });
+
+  it('does not create a deleted person again from the messages they were on', async () => {
+    // Deleting a person in the app frees their address (#3917), and their messages still name it.
+    const rows: FakeRow[] = [
+      {
+        id: 'row-1',
+        time: new Date('2026-01-07T00:00:00.000Z'),
+        participants_metadata: { from: 'dana@example.com', cc: 'sam@example.com' },
+        sender_deleted: true,
+      },
+      {
+        id: 'row-2',
+        time: new Date('2026-01-06T00:00:00.000Z'),
+        participants_metadata: { from: 'Me', to: ['dana@example.com'] },
+        recipient_deleted: true,
+      },
+    ];
+
+    const { service, ingest } = makeService(rows, {});
+
+    await service.backfill(USER, { startTime: START, endTime: END });
+
+    const [, payload] = ingest.ingest.mock.calls[0];
+
+    expect(payload.entities.map(({ properties }) => properties?.emails)).toEqual([['sam@example.com']]);
+  });
+
+  it('creates a deleted person again from a message that arrived since', async () => {
+    const rows: FakeRow[] = [
+      {
+        id: 'row-2',
+        time: new Date('2026-01-07T00:00:00.000Z'),
+        participants_metadata: { from: 'dana@example.com' },
+        sender_deleted: false,
+        recipient_deleted: false,
+      },
+      {
+        id: 'row-1',
+        time: new Date('2026-01-06T00:00:00.000Z'),
+        participants_metadata: { from: 'dana@example.com' },
+        sender_deleted: true,
+        recipient_deleted: false,
+      },
+    ];
+
+    const { service } = makeService(rows, {});
+
+    expect((await service.backfill(USER, { startTime: START, endTime: END })).peopleCreated).toBe(1);
   });
 
   it('dedups identifiers across rows so the same email is ingested once', async () => {

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchJson, getApiBaseUrl, usePageTitle } from '@ci/common';
 
 import { PageContent } from '@/components/layout';
+import { useNeedsWebSignIn, WebSignInRequired } from '@/components/WebSignInRequired';
 import { useAuth } from '@/hooks/useAuth';
 import './SpacesPage.css';
 
@@ -265,6 +266,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
   const [error, fail] = useState('');
   const [busy, lock] = useState(false);
   const [key, show] = useState('');
+  const [readable, reveal] = useState(false);
   const [history, viewHistory] = useState<Grant[]>([]);
   const [message, report] = useState('');
   const path = '/' + space.id;
@@ -322,6 +324,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
               ...(purpose === 'person' ? { recipientId: String(values.get('recipientId')).trim() } : {}),
               ...(purpose === 'peer' ? { peerId: values.get('peerId') } : {}),
             });
+            reveal(false);
             show(token ?? '');
             report(
               token
@@ -404,7 +407,12 @@ function Access({ space, api }: { space: Space; api: Api }) {
           <p>
             {purpose === 'agent'
               ? 'Use Streamable HTTP with a Bearer token. Keep the key in your client’s secret store.'
-              : 'Choose Companion Memory in Compass under Imported, then paste this origin and key.'}
+              : 'Choose Companion Memory in Compass under Imported, then paste this origin and key. Compass accepts only an https address, or Memory on the same device.'}
+          </p>
+          <p>
+            If this Memory runs on a Companion Hub, first exempt /api/spaces/
+            {purpose === 'agent' ? 'mcp' : 'compass'} from the Hub login in the settings of this app there.
+            Otherwise the Hub refuses the key.
           </p>
           <code>
             {origin}
@@ -413,7 +421,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
           <label>
             Private key
             <input
-              type="password"
+              type={readable ? 'text' : 'password'}
               autoComplete="off"
               readOnly
               value={key}
@@ -421,22 +429,35 @@ function Access({ space, api }: { space: Space; api: Api }) {
             />
           </label>
           <button
-            onClick={() =>
+            onClick={() => {
+              const manual = () =>
+                report(
+                  'Could not copy the key. Choose Show key, then copy it by hand. It will only appear once.',
+                );
+
+              // Browsers offer no clipboard on a page opened over plain http.
+              if (!navigator.clipboard?.writeText) {
+                manual();
+
+                return;
+              }
+
               void navigator.clipboard
-                ?.writeText(key)
+                .writeText(key)
                 .then(() => report('Copied. Clear the clipboard after setup.'))
-                .catch(() => fail('Select and copy the private key manually.'))
-            }
+                .catch(manual);
+            }}
           >
             Copy key
           </button>
+          <button onClick={() => reveal(!readable)}>{readable ? 'Hide key' : 'Show key'}</button>
           <button
             onClick={() => {
               show('');
               report('');
             }}
           >
-            Hide
+            I saved this key
           </button>
         </div>
       )}
@@ -481,7 +502,10 @@ function Access({ space, api }: { space: Space; api: Api }) {
       )}
       <details>
         <summary>Remove published Place</summary>
-        <p>Deletes all published revisions and access on this server. The original Scan files remain.</p>
+        <p>
+          Deletes all published revisions and access on this server. The original Scan files remain. The
+          current version of Companion Scan cannot publish this Place here again.
+        </p>
         <button
           disabled={busy}
           onClick={() => {
@@ -691,6 +715,7 @@ function Questions({ space, api }: { space: Space; api: Api }) {
 export default function SpacesPage() {
   usePageTitle('Scanned Places');
   const [{ authToken, subject }] = useAuth();
+  const needsWebSignIn = useNeedsWebSignIn();
   const [library, load] = useState<Library>();
   const [id, choose] = useState(() => new URLSearchParams(location.search).get('place') ?? '');
   const [error, fail] = useState('');
@@ -718,6 +743,10 @@ export default function SpacesPage() {
   const [linked, showLinked] = useState(false);
   const [serial, reload] = useState(0);
   useEffect(() => {
+    if (needsWebSignIn) {
+      return;
+    }
+
     let active = true;
     load(undefined);
     fail('');
@@ -736,8 +765,24 @@ export default function SpacesPage() {
     return () => {
       active = false;
     };
-  }, [api, serial, subject]);
+  }, [api, needsWebSignIn, serial, subject]);
   const selected = library?.spaces.find((s) => s.id === id) ?? (!id ? library?.spaces[0] : undefined);
+
+  if (needsWebSignIn) {
+    return (
+      <PageContent>
+        <div className="memory-spaces">
+          <header>
+            <h1>Scanned Places</h1>
+          </header>
+          <WebSignInRequired>
+            Scanned Places can only be opened from a web sign-in. A device key, which is all this app signs in
+            with, cannot read or share them. Open Companion Memory in a web browser and sign in to see them.
+          </WebSignInRequired>
+        </div>
+      </PageContent>
+    );
+  }
 
   return (
     <PageContent>

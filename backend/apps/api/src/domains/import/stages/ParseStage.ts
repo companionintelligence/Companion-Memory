@@ -14,7 +14,12 @@ import {
   type DirEntry,
 } from '../datasources/registry';
 import { MEDIA_STORE_DIRNAME } from '../datasources/timeline';
-import { COLLAPSED_DISTINCT_PATH, StagedWriter, type StagedCounts } from '../staging/StagedWriter';
+import {
+  COLLAPSED_DISTINCT_PATH,
+  DEFAULT_FLUSH_THRESHOLD,
+  StagedWriter,
+  type StagedCounts,
+} from '../staging/StagedWriter';
 import { describeStageFailure, withStageContext } from '../telemetry/stageError';
 import { buildStageSummary, SUMMARY_KEY, type StageUnitInput } from '../telemetry/stageSummary';
 import type { ImportStageRunner, StageOutcome, StageRunContext } from '../types';
@@ -196,11 +201,17 @@ export class ParseStage implements ImportStageRunner {
 
   /** The writer one source stages through. Held by `run` so a throw cannot lose its counts. */
   private writerFor(context: StageRunContext, dataSource: string): StagedWriter {
-    return new StagedWriter(this.dataSource.manager, {
-      userId: context.userId,
-      runId: context.runId,
-      dataSource,
-    });
+    return new StagedWriter(
+      this.dataSource.manager,
+      { userId: context.userId, runId: context.runId, dataSource },
+      DEFAULT_FLUSH_THRESHOLD,
+      (error) =>
+        this.logger.warn('The database refused a record; staging the source without it', {
+          runId: context.runId,
+          dataSource,
+          error: error.message,
+        }),
+    );
   }
 
   /**

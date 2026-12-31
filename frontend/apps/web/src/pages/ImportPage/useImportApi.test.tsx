@@ -771,4 +771,17 @@ describe('useImportApi on the native shell', () => {
     expect(init?.method).toBe('DELETE');
     expect(new Headers(init?.headers).get('x-api-key')).toBe('native-key');
   });
+
+  it('deletes only the kept files of a run, on the paired Memory origin', async () => {
+    const fetchMock = stubFetch();
+    const api = useProbeApi();
+
+    await api.deleteKeptFiles('run-1');
+
+    const [url, init] = fetchMock.mock.calls[0];
+
+    expect(url).toBe(`${NATIVE_MEMORY_ORIGIN}/api/import/runs/run-1/files?confirm=delete`);
+    expect(init?.method).toBe('DELETE');
+    expect(new Headers(init?.headers).get('x-api-key')).toBe('native-key');
+  });
 });

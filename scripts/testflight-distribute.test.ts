@@ -1,4 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, verify } from 'node:crypto';
+import { cpSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -336,4 +340,17 @@ test('refuses to resend an invitation after the tester has accepted', async () =
     /exactly one pending internal tester entry with build access/,
   );
   assert.equal(invitationPosts, 0);
+});
+
+test('running the script does the work, also on Windows and in a folder with a space in its name', (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'test flight-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'assign-testflight-build.mjs');
+  cpSync('scripts/release/assign-testflight-build.mjs', script);
+
+  // Without its input it must stop with an error, not end as if the build had been handed out.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'BUILD_NUMBER'));
+  const result = spawnSync(process.execPath, [script], { encoding: 'utf8', env });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /BUILD_NUMBER/);
 });

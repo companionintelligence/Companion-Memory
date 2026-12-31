@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SystemStatusSection } from './SystemStatusSection';
 
@@ -38,6 +38,9 @@ const renderSection = () =>
   );
 
 beforeEach(() => h.fetchJson.mockReset());
+afterEach(() => {
+  delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+});
 
 describe('SystemStatusSection', () => {
   it('shows every component as ready, and the jobs it is waiting on', async () => {
@@ -138,6 +141,29 @@ describe('SystemStatusSection', () => {
     expect(await screen.findByText(/Appliance backup · Needs attention/)).toBeInTheDocument();
     expect(screen.getByText(/Last complete backup:/)).toBeInTheDocument();
     expect(screen.getByText('5.0 MB in the last snapshot')).toBeInTheDocument();
+  });
+
+  it('tells an administrator of a server without backups how to set them up', async () => {
+    h.fetchJson.mockResolvedValue(operations({ backup: { state: 'not_configured' } }));
+
+    renderSection();
+
+    expect(await screen.findByText(/Appliance backup · Not configured/)).toBeInTheDocument();
+    expect(screen.getByText(/mount its status file/)).toBeInTheDocument();
+  });
+
+  it('says in Memory Desktop, which has no such setup, that it makes no backups', async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    h.fetchJson.mockResolvedValue(operations({ backup: { state: 'not_configured' } }));
+
+    renderSection();
+
+    expect(
+      await screen.findByText(
+        'Memory Desktop doesn’t make backups. You can export your data in Settings > Your data, but that file can only be imported into this same account, not into a new installation.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/mount its status file/)).toBeNull();
   });
 
   it('shows no backup section to anyone else', async () => {

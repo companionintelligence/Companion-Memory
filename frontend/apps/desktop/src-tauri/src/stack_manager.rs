@@ -1680,16 +1680,16 @@ fn parse_gateway_inspect(inspect_json: &str) -> Option<GatewayContainer> {
     })
 }
 
+/// The name of this project's gateway container.
+pub(crate) fn gateway_container() -> String {
+    format!("{PROJECT_NAME}-gateway-1")
+}
+
 /// This project's gateway container, or None when it does not exist or Docker
 /// cannot be asked.
 fn inspect_gateway() -> Option<GatewayContainer> {
     let output = docker_command()
-        .args([
-            "inspect",
-            "--type",
-            "container",
-            &format!("{PROJECT_NAME}-gateway-1"),
-        ])
+        .args(["inspect", "--type", "container", &gateway_container()])
         .output()
         .ok()?;
 

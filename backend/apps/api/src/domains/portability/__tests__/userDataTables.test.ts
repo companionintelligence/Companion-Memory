@@ -225,6 +225,28 @@ describe('findLinkTables', () => {
     ).toEqual([]);
   });
 
+  it('leaves a published Place to its own screens, with the versions and shares that hang off it', () => {
+    // Carried without them, the Place row went back to an older revision while its shares stayed valid,
+    // so people saw objects its owner had removed; an archive without Places deleted all three.
+    const carried = groupUserTables([
+      { schema: 'ci', table: 'notes', user_column: 'user_id', columns: ['id'] },
+      { schema: 'ci', table: 'scan_spaces', user_column: 'user_id', columns: ['id', 'revision'] },
+    ]);
+
+    expect(names(carried)).toEqual(['ci.notes']);
+    expect(
+      findLinkTables(
+        [
+          reference('ci.scan_space_versions', 'space_id', 'ci.scan_spaces', 'c'),
+          reference('ci.scan_space_grants', 'space_id', 'ci.scan_spaces', 'c'),
+          reference('ci.scan_space_grants', 'recipient_id', 'ci.users', 'c'),
+          reference('ci.scan_space_grants', 'peer_id', 'ci.peer_links', 'c'),
+        ],
+        carried,
+      ),
+    ).toEqual([]);
+  });
+
   it('finds a table whose rows go with an account row by cascade', () => {
     // ci.message_files: the import's delete would take a message's attachments
     // with it, and an archive does not carry them.

@@ -9,7 +9,7 @@ import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 
 import { extractUploadedArchive, isExtractableArchive } from '../archive/extract';
-import { freeBytesAt, unpackArchives, type RejectedArchive } from '../archive/unpack';
+import { freeBytesAt, NOT_WHOLE, quarantine, unpackArchives, type RejectedArchive } from '../archive/unpack';
 import { leftBehindRunDir } from '../services/ImportScratchService';
 import { StagedSourceService } from '../services/StagedSourceService';
 import { resolveWithinStaging } from '../sources/importRoots';
@@ -83,6 +83,7 @@ export class UnpackStage implements ImportStageRunner {
     let extractedFiles: number;
     let method: string | null = null;
     let extractionLoss: string | null = null;
+    let keptSource: RejectedArchive | null = null;
 
     if (resumed) {
       // An earlier attempt expanded the archive and deleted it, then failed
@@ -129,6 +130,8 @@ export class UnpackStage implements ImportStageRunner {
           filename,
           reason: extractionLoss,
         });
+        // Out of the way of the nested pass, which would unpack it a second time.
+        keptSource = quarantine(localPath, context.scratchDir, NOT_WHOLE);
       }
     } else {
       this.logger.debug('Source is not an archive; leaving it in place', {
@@ -226,7 +229,7 @@ export class UnpackStage implements ImportStageRunner {
         scratchFreeBytes: freeBytesAt(context.scratchDir),
         databaseFreeBytes: databaseSpace.freeBytes,
         databaseBytes: databaseSpace.databaseBytes,
-        rejected: rejected.map((entry) => ({
+        rejected: [...(keptSource == null ? [] : [keptSource]), ...rejected].map((entry) => ({
           archive: path.basename(entry.archive),
           reason: entry.reason,
         })),

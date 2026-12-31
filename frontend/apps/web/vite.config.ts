@@ -8,6 +8,7 @@ import { defaultAllowedOrigins, defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 import { scanAssets } from './scanAssets';
+import { thirdPartyLicenses } from './thirdPartyLicenses';
 
 function getAllowedHosts(): string[] {
   // `.ts.net` permits Tailscale MagicDNS hostnames (e.g. <machine>.<tailnet>.ts.net)
@@ -71,6 +72,8 @@ function brandTokens(): Plugin {
 // on native is provided by the on-device SQLite/local-first layer instead.
 const disablePwa = process.env.VITE_DISABLE_PWA === 'true';
 
+const licenses = thirdPartyLicenses();
+
 /**
  * The navigations the service worker answers: from the network, with the
  * precached app shell only when the network fails (offline).
@@ -102,6 +105,7 @@ export default defineConfig({
     tailwindcss(),
     brandTokens(),
     scanAssets(),
+    licenses.page,
     !disablePwa &&
       VitePWA({
         registerType: 'autoUpdate',
@@ -329,11 +333,18 @@ export default defineConfig({
     // build handles `new URL(..., import.meta.url)` workers itself.
     exclude: ['@powersync/web', '@powersync/capacitor', '@capacitor-community/sqlite'],
   },
+  build: {
+    // A small font would become a `data:` address in the stylesheet, which the
+    // gateway's `font-src 'self'` refuses. Undefined leaves every other file to
+    // Vite's own size limit.
+    assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
+  },
   worker: {
     // @powersync/web ships its SQLite worker as an ES module; the default
     // 'iife' format can't be code-split and fails the production build with
     // "UMD and IIFE output formats are not supported for code-splitting
     // builds." This is PowerSync's own documented Vite integration step.
     format: 'es',
+    plugins: () => [licenses.worker],
   },
 });

@@ -37,6 +37,9 @@ services:
       # For a Memory added by hand in the Portal, which shows the value to set
       # (Settings > Companion account needs nothing here). Empty is unset.
       PORTAL_APPLIANCE_AUDIENCE: ${PORTAL_APPLIANCE_AUDIENCE:-}
+      # Web apps at other addresses that may call this API, comma-separated
+      # (.env.example says which need it). Empty adds none.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       # Who answers place lookups. Empty is the default, the Portal. Set the
       # same on the worker below, which runs the lookups for imported records.
       GEOCODING_PROVIDER: ${GEOCODING_PROVIDER:-}

@@ -14,6 +14,7 @@ import {
   getApiBaseUrl,
   getPersistedApiBaseUrl,
   persistApiBaseUrl,
+  publishLocationTrackingMode,
   setApiBaseUrl,
   syncNativeIntentConfig,
   getApiKey,
@@ -40,6 +41,7 @@ import {
   secureStorageRemove,
   secureStorageSet,
   takePendingNativeOidcSignIn,
+  writeLocationTrackingMode,
 } from '@ci/common';
 import { jwtDecode } from 'jwt-decode';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -48,6 +50,7 @@ import { disconnectAndClearPowerSyncForLogout } from '@/api/powersync/session';
 import { forgetFeatures } from '@/common/feature/rememberedFeatures';
 import { registerNativePushToken } from '@/lib/registerNativePushToken';
 import { DeviceReminderCleanupError, requireDeviceRemindersCleared } from '@/lib/reminderNotifications';
+import { clearWaitingUploads, countWaitingUploads } from '@/lib/waitingUploads';
 
 import { DeviceKeyNotSavedError } from './deviceKeyNotSaved';
 import { forgetUser, MEMORY_ANSWER_DEADLINE_MS } from './rememberedUser';
@@ -797,7 +800,7 @@ type ReturnValue = [
     unreachable: boolean;
     error: unknown | null;
     /**
-     * The question a phone sign-out asks when captures are still queued after its last
+     * The question a sign-out asks when captures are still queued after its last
      * upload try (`UnsentCapturesSignOutDialog` shows it). `unsentCaptures` keeps its value
      * after the answer, so the closing dialog does not change its text.
      */
@@ -812,7 +815,7 @@ type ReturnValue = [
   {
     login: (username: string, password: string) => Promise<void>;
     /**
-     * Sign out. On a phone with captures that never reached this account, it asks first:
+     * Sign out. With captures on the device that never reached this account, it asks first:
      * `signOutPrompt` opens, and nothing is signed out or deleted until `confirmSignOut`.
      */
     logout: (options?: LogoutOptions) => Promise<void>;
@@ -1036,6 +1039,14 @@ function useAuth(): ReturnValue {
       setNativeKeyId(null);
     }
 
+    if (isNativePlatform()) {
+      // Whether this phone records where it goes is kept on the phone. Left on, it recorded the next
+      // person to sign in here, who had not agreed to it: Settings > Location showed Always as chosen
+      // already, so its dialog never told them who gets their positions.
+      writeLocationTrackingMode('off');
+      publishLocationTrackingMode('off');
+    }
+
     // Revoke it on the server while the app still knows which server that is (the
     // native branch below forgets the origin). Without this, signing out only forgot
     // the key on this device and it kept working for whoever else had a copy. An access
@@ -1047,6 +1058,10 @@ function useAuth(): ReturnValue {
     // Bounded: a replica that cannot be dropped (worker never came up) must not
     // leave the user stuck signed in. Everything below still runs on timeout.
     await disconnectAndClearPowerSyncForLogout();
+
+    // Photos and recordings that never reached this account (`logout` asked before deleting
+    // them): they must not stay on the device, or go to whoever signs in next.
+    await clearWaitingUploads();
 
     if (isTauriPlatform()) {
       // The desktop keeps its key in the OS keychain (tauri-plugin-ci-auth); a revoked key
@@ -1122,15 +1137,21 @@ function useAuth(): ReturnValue {
       const run = (async () => {
         // Discarding: the captures can never upload (the account is gone), so there is
         // nothing to upload first and nothing to ask about.
-        if (isNativePlatform() && !options.discardUnsentCaptures) {
-          // One last, bounded upload of what this account queued while offline, while its
-          // key is still the one requests carry.
-          await drainOutboxBeforeSignOut();
+        if (!options.discardUnsentCaptures) {
+          let unsentCaptures = 0;
+
+          if (isNativePlatform()) {
+            // One last, bounded upload of what this account queued while offline, while its
+            // key is still the one requests carry.
+            await drainOutboxBeforeSignOut();
+            unsentCaptures = await countUnsentBeforeSignOut();
+          }
 
           // Signing out deletes whatever is still queued. When some of it is this account's,
           // ask first, and touch nothing until the answer: Cancel keeps the session and the
-          // queue, so the captures can still upload once the phone is back online.
-          const unsentCaptures = await countUnsentBeforeSignOut();
+          // queue, so the captures can still upload once the device is back online. Photos and
+          // recordings can wait in a browser too.
+          unsentCaptures += await countWaitingUploads();
 
           if (unsentCaptures > 0) {
             setSignOutPrompt({ open: true, unsentCaptures });

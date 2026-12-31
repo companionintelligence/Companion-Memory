@@ -1,20 +1,20 @@
 import type { ReactNode } from 'react';
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import SpacesPage from './SpacesPage';
 
 const request = vi.hoisted(() => vi.fn());
+const signedIn = vi.hoisted(() => vi.fn());
 
 vi.mock('@ci/common', () => ({
   fetchJson: request,
   getApiBaseUrl: () => '',
   usePageTitle: vi.fn(),
 }));
-vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => [{ authToken: 'test-session', subject: 'reader' }],
-}));
+vi.mock('@/hooks/useAuth', () => ({ useAuth: () => [signedIn()] }));
+vi.mock('@/hooks', () => ({ useAuth: () => [signedIn()] }));
 vi.mock('@/components/layout', () => ({
   PageContent: ({ children }: { children: ReactNode }) => children,
 }));
@@ -25,6 +25,7 @@ const citation = { scanId: 'source', objectId: 'one', capturedAt: null, confiden
 describe('Scanned Places', () => {
   beforeEach(() => {
     request.mockReset();
+    signedIn.mockReturnValue({ authenticated: true, authToken: 'test-session', subject: 'reader' });
   });
 
   it('can ask a linked Memory with no local Places and clears replies when switching accounts', async () => {
@@ -142,5 +143,64 @@ describe('Scanned Places', () => {
       recipientId: 'guest',
     });
     expect(screen.queryByLabelText('Private key')).toBeNull();
+  });
+
+  it.each([
+    // Browsers offer no clipboard on a page opened over plain http.
+    ['has no clipboard', undefined],
+    ['refuses the clipboard', { writeText: () => Promise.reject(new Error('refused')) }],
+  ])('lets a person read and select the key when the browser %s', async (_case, clipboard) => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    const key = 'space_' + 'k'.repeat(43);
+    request
+      .mockResolvedValueOnce({ recipientId: 'reader', spaces: [{ ...place, owner: true }] })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ token: key })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ token: key.replaceAll('k', 'n') })
+      .mockResolvedValueOnce([]);
+    render(<SpacesPage />);
+    fireEvent.change(await screen.findByLabelText('Share with'), { target: { value: 'agent' } });
+    fireEvent.change(screen.getByLabelText('Access name'), { target: { value: 'Hermes' } });
+    fireEvent.click(screen.getByText('Create key'));
+    const field = await screen.findByLabelText<HTMLInputElement>('Private key');
+    expect(field.type).toBe('password');
+    expect(
+      screen.getByText(/Companion Hub, first exempt \/api\/spaces\/mcp from the Hub login/),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Copy key'));
+    expect(await screen.findByText(/^Could not copy the key/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Show key'));
+    expect(field.type).toBe('text');
+    expect(field.value).toBe(key);
+
+    // The next key starts hidden again.
+    fireEvent.click(screen.getByText('Create key'));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>('Private key').value).toBe(key.replaceAll('k', 'n')),
+    );
+    expect(screen.getByLabelText<HTMLInputElement>('Private key').type).toBe('password');
+  });
+
+  it('names the Hub path to exempt for a Compass key, and what removing a Place means for Scan', async () => {
+    request
+      .mockResolvedValueOnce({ recipientId: 'reader', spaces: [{ ...place, owner: true }] })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ token: 'space_' + 'k'.repeat(43) })
+      .mockResolvedValueOnce([]);
+    render(<SpacesPage />);
+    fireEvent.change(await screen.findByLabelText('Share with'), { target: { value: 'compass' } });
+    fireEvent.change(screen.getByLabelText('Access name'), { target: { value: 'Compass' } });
+    fireEvent.click(screen.getByText('Create key'));
+    expect(await screen.findByText(/first exempt \/api\/spaces\/compass from the Hub login/)).toBeTruthy();
+    expect(screen.getByText(/current version of Companion Scan cannot publish this Place here/)).toBeTruthy();
+  });
+
+  it('says that a device key cannot open Places, and asks the server for nothing', () => {
+    signedIn.mockReturnValue({ authenticated: true, authToken: null, subject: 'reader' });
+    render(<SpacesPage />);
+    expect(screen.getByRole('note').textContent).toContain('Needs a web sign-in');
+    expect(request).not.toHaveBeenCalled();
   });
 });

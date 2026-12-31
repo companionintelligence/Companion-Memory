@@ -147,6 +147,19 @@ export function HistoryTab() {
     }
   }, [activeRunId, api, refresh]);
 
+  const handleDeleteKeptFiles = useCallback(async () => {
+    if (activeRunId == null) {
+      return;
+    }
+
+    try {
+      await api.deleteKeptFiles(activeRunId);
+      await refresh();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [activeRunId, api, refresh]);
+
   return (
     <div className="space-y-6">
       {error ? (
@@ -180,6 +193,7 @@ export function HistoryTab() {
           onCancel={() => void handleCancel()}
           onRetryStage={(stageId) => void handleRetryStage(stageId)}
           onRetryFailedPush={() => void handleRetryFailedPush()}
+          onDeleteKeptFiles={() => void handleDeleteKeptFiles()}
           onClose={() => setActiveRunId(null)}
           services={serviceLabels(run.dataSources, sources)}
           sources={sources}

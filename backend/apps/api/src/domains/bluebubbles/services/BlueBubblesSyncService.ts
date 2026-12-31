@@ -99,6 +99,9 @@ const PROGRESS_SAMPLE_MS = 2_000;
  */
 const WEBHOOK_COALESCE_MS = 2_000;
 
+/** What a {@link BlueBubblesSyncService.runSync} pass is called. Its runs may move the sync cursor. */
+const SYNC_LABEL = 'BlueBubbles sync';
+
 /** Backoff before retrying a flush that lost the sync claim to a bulk pass. */
 const WEBHOOK_CLAIM_RETRY_MS = 30_000;
 
@@ -188,18 +191,86 @@ export class BlueBubblesSyncService implements OnModuleDestroy {
       return;
     }
 
-    await this.withSyncClaim(config, 'BlueBubbles sync', () =>
-      this.runIngest(config, 'BlueBubbles sync', {
+    await this.withSyncClaim(config, SYNC_LABEL, async () => {
+      if (!(await this.finishStoppedRuns(config))) {
+        return;
+      }
+
+      // Read again: finishing an earlier run can have moved the cursor.
+      const current = await this.configService.getOrCreate();
+
+      await this.runIngest(current, SYNC_LABEL, {
         advanceCursor: true,
         recordsConnectionHealth: true,
         populate: (writer, scratchDir) =>
-          new BlueBubblesAPIImporter().apiImport(this.settingsFor(config), {
+          new BlueBubblesAPIImporter().apiImport(this.settingsFor(current), {
             pipeline: writer,
             mediaStoreDir: scratchDir,
             log: (level, msg, meta) => this.forwardLog(level, msg, meta),
           }),
-      }),
-    );
+      });
+    });
+  }
+
+  /**
+   * Finish the earlier passes whose media stage failed and whose files are still
+   * on disk, before a new pass fetches anything.
+   *
+   * The cursor did not move past such a pass, so a new one would download all of
+   * its files again, into a folder of its own, every ten minutes for as long as
+   * the object store is away. False when one of them failed again: there is no
+   * use in fetching more until it can be stored.
+   *
+   * A run whose folder is gone, because its owner deleted the files, is left as
+   * it is: the new pass fetches its messages and files again.
+   */
+  private async finishStoppedRuns(config: BlueBubblesConfigEntity): Promise<boolean> {
+    const userId = await this.resolveOwnerUserId(config);
+
+    if (!userId) {
+      return true;
+    }
+
+    for (const run of await this.importRunService.runsStoppedAtMedia(userId, 'bluebubbles')) {
+      const { runId, label, mediaStageId, pushStageId } = run;
+
+      if (!(await this.scratchService.holdsFiles(userId, runId))) {
+        continue;
+      }
+
+      if (!(await this.importRunService.retryStage({ userId }, runId, mediaStageId, { inProcess: true }))) {
+        // Someone pressed "Try again" at this moment: a worker has it now.
+        return false;
+      }
+
+      try {
+        const scratchDir = this.scratchService.dirFor(userId, runId);
+
+        await this.runStage(this.mediaStage, { userId, runId, stageId: mediaStageId, scratchDir });
+        await this.runStage(this.pushStage, { userId, runId, stageId: pushStageId, scratchDir });
+
+        // Never for a run of live messages: see flushWebhookQueue.
+        if (label === SYNC_LABEL) {
+          await this.advanceCursor(runId, config.id);
+        }
+
+        await this.importRunService.finishRun(runId);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+
+        await this.configService.recordConnectionResult(config.id, 'error', message);
+        this.logger.error(`${label} could not be finished; not fetching more until it is`, {
+          error: message,
+          runId,
+        });
+
+        return false;
+      } finally {
+        await this.reclaimScratch(userId, runId);
+      }
+    }
+
+    return true;
   }
 
   /**
@@ -654,14 +725,15 @@ export class BlueBubblesSyncService implements OnModuleDestroy {
   /**
    * Free the run's scratch tree — but only once nothing still needs it.
    *
-   * `hasUnstoredMedia` is the same invariant the archive path reclaims under:
-   * a staged row whose bytes exist ONLY here (a media stage that failed, or
-   * never ran) must keep them, or a retry has nothing to upload. Best-effort;
-   * the retention sweep is the backstop.
+   * A staged row whose bytes exist ONLY here (a media stage that failed, or
+   * never ran) must keep them, or a retry has nothing to upload. That includes
+   * the attachments nothing tried yet: a retry without them would save their
+   * messages with no photos, and no later sync adds those. Best-effort; the
+   * retention sweep is the backstop.
    */
   private async reclaimScratch(userId: string, runId: string): Promise<void> {
     try {
-      if (await this.importRunService.hasUnstoredMedia(runId)) {
+      if (await this.importRunService.hasFilesToStore(runId)) {
         return;
       }
 

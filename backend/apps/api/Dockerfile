@@ -126,11 +126,9 @@ RUN apt-get update && \
 # There is deliberately no standalone dbmate binary in this image. `yarn migrate`
 # runs the `dbmate` npm package — a production dependency of @ci/be-api, installed
 # by the `workspaces focus` below with the binary for the build's architecture —
-# and bin/dbmate.js reaches it only through the PATH yarn builds for the scripts
-# it runs. The curl-installed copy this step used to put in /usr/local/bin was
-# never the one that ran, yet it read like the pin for what migrates. Inside the
-# image, run `yarn dbmate …`: a bare `node bin/dbmate.js` bypasses yarn and finds
-# no dbmate at all.
+# and bin/dbmate.js starts that package's own program, whatever is on the PATH.
+# The curl-installed copy this step used to put in /usr/local/bin was never the
+# one that ran, yet it read like the pin for what migrates.
 
 # Yarn's copy lives outside root's home, readable by everyone: the entrypoint runs
 # Memory, and `yarn migrate` in migrate-database, as the `node` user, which could

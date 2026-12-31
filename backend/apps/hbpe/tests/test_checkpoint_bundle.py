@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from contextvars import Context
 from pathlib import Path
 from unittest.mock import Mock
@@ -14,6 +15,13 @@ from ci.hbpe.model import lora, training_inputs
 from ci.hbpe.model.train_io import AdapterMismatch
 from ci.hbpe.model.vocab import _SPECIAL, _make_vocab
 from ci.hbpe.pipeline import inference_engine as ie
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Bundles are locked with flock and synced through their folder, which "
+    "Windows has no call for. The service runs in a Linux container; Linux CI "
+    "runs these tests.",
+)
 
 USER = "00000000-0000-0000-0000-000000000001"
 OTHER = "00000000-0000-0000-0000-000000000002"

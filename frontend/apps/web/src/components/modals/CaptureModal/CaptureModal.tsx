@@ -33,10 +33,12 @@ import {
   chooseFromLibrary,
   type CameraMode,
 } from '@/lib/captureMedia';
-import { enqueueMemoryUpload } from '@/lib/memoryUploadQueue';
+import { enqueueMemoryUpload, UploadWaitingError } from '@/lib/memoryUploadQueue';
 import { pickPhotosFromLibrary } from '@/lib/pickPhotosFromLibrary';
 import { canRecordAudio, startAudioRecording, type AudioRecordingSession } from '@/lib/recordAudio';
 import { getMediaType } from '@/lib/utils';
+
+import { WaitingCaptures } from './WaitingCaptures';
 
 interface Props {
   open?: boolean;
@@ -596,6 +598,12 @@ function MobileMemoryCapture({ open = false, onClose }: Props) {
           toast.success(t('CAPTURE_SAVED'));
         },
         (error: unknown) => {
+          if (error instanceof UploadWaitingError) {
+            toast.message(t('CAPTURE_WAITING'));
+
+            return;
+          }
+
           const message = error instanceof FetchJsonError ? error.message : t('CAPTURE_SAVE_FAILED');
 
           toast.error(message);
@@ -825,6 +833,7 @@ function CaptureActions({
         <ScanLine className="size-4" />
         Scan document
       </Link>
+      <WaitingCaptures />
       <p className="pt-4 text-center text-xs text-zinc-500" data-testid="capture-background-hint">
         {t('CAPTURE_BACKGROUND_HINT')}
       </p>

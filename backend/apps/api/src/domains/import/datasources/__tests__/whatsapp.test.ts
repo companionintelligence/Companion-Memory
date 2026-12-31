@@ -2,6 +2,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import type { StagedItem } from '../../entities/StagedItemEntity';
+import { destinationsFor, toCanonical } from '../../push/canonical';
+import { isWhatsAppRecord, toPositionInput, toWhatsAppCommunicationInput } from '../../push/inputs';
 import type { Graph, ImportParams } from '../timeline';
 import { WhatsAppFileImporter } from '../whatsapp';
 
@@ -385,28 +388,88 @@ describe('WhatsApp datasource', () => {
       return pushed;
     }
 
-    it('classifies a maps.google.com "?q=" link as location and extracts the coordinates', async () => {
+    /** What the push makes of an imported message, staged with the columns `StagedWriter` fills. */
+    const recordOf = ({ item }: EmittedGraph) =>
+      toCanonical({
+        dataSource: 'whatsapp',
+        contentHash: item.id!,
+        classification: item.classification!,
+        occurredAt: item.timestamp!,
+        timespanEnd: null,
+        createdAt: new Date('2026-09-15T12:00:00Z'),
+        metadata: JSON.parse(JSON.stringify(item.metadata)),
+        filename: item.content.filename ?? null,
+        mediaType: item.content.mediaType ?? null,
+        latitude: item.location?.latitude ?? null,
+        longitude: item.location?.longitude ?? null,
+        originalLocation: null,
+        intermediateLocation: null,
+      } as StagedItem);
+
+    it('puts a pin in the conversation, and never makes it a position of the owner', async () => {
+      // A pin can be any place, and the export doesn't say whether the owner was there. Stored as a
+      // position it claims that, and the owner's photos and events around that time borrow the place.
+      const pushed = await importLines([
+        '[1/1/21, 12:00:00 AM] Alice: location: https://maps.google.com/?q=37.7749,-122.4194',
+        '[1/1/21, 12:01:00 AM] Robin Owner: location: https://maps.google.com/?q=48.2082,16.3738',
+      ]);
+      const records = pushed.map(recordOf);
+
+      expect(records.map((record) => destinationsFor(record))).toEqual([
+        ['communications'],
+        ['communications'],
+      ]);
+      expect(records.map((record) => toPositionInput(record))).toEqual([null, null]);
+      expect(records.map((record) => isWhatsAppRecord(record))).toEqual([true, true]);
+      expect(
+        records.map((record) => toWhatsAppCommunicationInput(record, (name) => name === 'Robin Owner')),
+      ).toMatchObject([
+        {
+          content: 'location: https://maps.google.com/?q=37.7749,-122.4194',
+          direction: 'inbound',
+          metadata: { Sender: 'Alice', Location: '37.7749, -122.4194' },
+        },
+        {
+          content: 'location: https://maps.google.com/?q=48.2082,16.3738',
+          direction: 'outbound',
+          metadata: { Sender: 'Robin Owner', Location: '48.2082, 16.3738' },
+        },
+      ]);
+    });
+
+    it('keeps a maps.google.com "?q=" link as a message that states its place', async () => {
       const pushed = await importLines([
         '[1/1/21, 12:00:00 AM] Alice: location: https://maps.google.com/?q=37.7749,-122.4194',
       ]);
 
       expect(pushed.length).toBe(1);
       const [graph] = pushed;
-      expect(graph.item.classification).toBe('location');
-      expect(graph.item.location).toEqual({ latitude: 37.7749, longitude: -122.4194 });
+      expect(graph.item.classification).toBe('message');
+      expect(graph.item.location).toBeUndefined();
       expect(graph.item.metadata.Location).toBe('37.7749, -122.4194');
       // The original transcript text is still preserved in content/metadata.
       expect(graph.item.metadata.Text).toContain('maps.google.com');
     });
 
-    it('extracts coordinates from a "maps/@lat,long" style link too', async () => {
+    it('reads the place out of a "maps/@lat,long" style link too', async () => {
       const pushed = await importLines([
         '[1/1/21, 12:00:00 AM] Bob: https://maps.google.com/maps/@37.77,-122.41,15z',
       ]);
 
       expect(pushed.length).toBe(1);
-      expect(pushed[0].item.classification).toBe('location');
-      expect(pushed[0].item.location).toEqual({ latitude: 37.77, longitude: -122.41 });
+      expect(pushed[0].item.classification).toBe('message');
+      expect(pushed[0].item.location).toBeUndefined();
+      expect(pushed[0].item.metadata.Location).toBe('37.77, -122.41');
+    });
+
+    it('keeps the line a live location leaves, which has no coordinates', async () => {
+      const pushed = await importLines(['[1/1/21, 12:00:00 AM] Alice: \u200eLive location shared']);
+
+      expect(pushed.length).toBe(1);
+      expect(pushed[0].item.classification).toBe('message');
+      expect(pushed[0].item.location).toBeUndefined();
+      expect(pushed[0].item.metadata.Sender).toBe('Alice');
+      expect(pushed[0].item.metadata.Text).toContain('Live location shared');
     });
 
     it('does not classify a plain-text mention of "location" with no coordinates as a location', async () => {

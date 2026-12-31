@@ -266,6 +266,29 @@ describe('Google Voice datasource', () => {
     expect(placed!.metadata.Direction).toBe('outgoing');
     expect(placed!.metadata.Duration).toBe(30);
 
+    // The person the owner called did not make the call (#3295).
+    const partiesOf = (item: EmittedGraph['item']) =>
+      toCommunicationInput(
+        toCanonical({
+          dataSource: 'google_voice',
+          classification: item.classification,
+          contentHash: 'call',
+          occurredAt: item.timestamp,
+          createdAt: new Date(),
+          filename: item.content.filename,
+          metadata: item.metadata,
+        } as StagedItem),
+      );
+    expect(partiesOf(placed!)).toMatchObject({
+      direction: 'outbound',
+      participants_metadata: { to: ['Alice Jones'] },
+    });
+    expect(partiesOf(placed!).participants_metadata).not.toHaveProperty('from');
+    expect(partiesOf(missed!)).toMatchObject({
+      direction: 'inbound',
+      participants_metadata: { from: 'Alice Jones' },
+    });
+
     const voicemail = calls.find((c) => c.metadata.CallType === 'Voicemail');
     expect(voicemail).toBeDefined();
     expect(voicemail!.metadata.Direction).toBe('incoming');
@@ -1285,9 +1308,8 @@ describe('the owner is not a contact', () => {
   });
 
   it('does not let the owner token reach a call log as the contact', async () => {
-    // `Contact` is read AHEAD of `Sender` by push/inputs.ts, so the call lane
-    // is a second door to the same fake Person. The filename label names the
-    // other end of the call and is the honest answer here.
+    // The call lane is a second door to the same fake Person. The filename label
+    // names the other end of the call and is the honest answer here.
     const pipeline = await importHtml(
       `<html><body><div class="haudio">
          <span class="fn">Placed call to ${OWNER_BLOCK}</span>
@@ -1298,7 +1320,7 @@ describe('the owner is not a contact', () => {
 
     const call = pipeline.find((p) => p.item?.classification === 'call')!;
     expect(call).toBeDefined();
-    expect(call.item.metadata.Contact).toBe('Dana Wu');
+    expect(call.item.metadata.To).toEqual(['Dana Wu']);
     // The owner's own number is not this call's Number either.
     expect(call.item.metadata.Number).toBeUndefined();
     expect(pipeline.flatMap((g) => (g.entity ? [g.entity.name] : []))).toEqual([]);

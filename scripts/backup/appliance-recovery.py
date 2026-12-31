@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
-import fcntl
 import gzip
 import hashlib
 import json
@@ -18,6 +17,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -26,6 +26,11 @@ import time
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 # Not datetime.UTC: that alias needs Python 3.11, and this script runs on the host's own Python.
 UTC = dt.timezone.utc  # noqa: UP017
@@ -40,6 +45,19 @@ DATA_PATHS = {
     "/var/lib/ci-import",
 }
 NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+EXTERNAL_LINK = "Snapshot contains an external link; back up its target separately."
+# How a service manager, a closed terminal or Ctrl+C ends a program, where the system has it.
+STOP_SIGNALS = [
+    getattr(signal, name)
+    for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK")
+    if hasattr(signal, name)
+]
+# Out of reach of a second Ctrl+C, which goes to every program of the terminal.
+OWN_GROUP: dict[str, Any] = (
+    {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    if sys.platform == "win32"
+    else {"start_new_session": True}
+)
 PUBLIC_STATUS_KEYS = {
     "project",
     "state",
@@ -56,7 +74,9 @@ def docker(*args: str, **kwargs: Any) -> subprocess.CompletedProcess:
 
 def docker_json(*args: str) -> Any:
     return json.loads(
-        docker(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout
+        docker(
+            *args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8"
+        ).stdout
     )
 
 
@@ -193,18 +213,28 @@ def lock(directory: Path, project: str) -> Iterator[None]:
     with (directory / f".{project}.lock").open("a") as handle:
         os.chmod(handle.name, 0o600)
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+            if sys.platform == "win32":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError) as exc:
             raise ValueError(
                 f"A backup or restore for {project} is already running."
             ) from exc
-        yield
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                # Windows may release a lock late when only the file is closed.
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def atomic_json(path: Path, value: Any, *, mode: int = 0o600) -> None:
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        os.fchmod(fd, mode)
+        os.chmod(name, mode)
         with os.fdopen(fd, "w") as handle:
             json.dump(value, handle, indent=2)
             handle.write("\n")
@@ -247,6 +277,14 @@ def prepare_status_directory(path: Path | None, root: Path) -> Path | None:
     return path
 
 
+def read_status(root: Path, project: str) -> dict[str, Any]:
+    try:
+        value = json.loads((root / f"{project}.status.json").read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def write_status(
     root: Path, project: str, value: dict[str, Any], status_directory: Path | None
 ) -> None:
@@ -268,11 +306,84 @@ def digest(path: Path) -> str:
 
 
 @contextlib.contextmanager
+def signals_held() -> Iterator[None]:
+    """Finish the code inside first, then act on a signal to stop that came meanwhile."""
+    held: list[int] = []
+    handlers = {
+        number: signal.signal(number, lambda received, _: held.append(received))
+        for number in STOP_SIGNALS
+        if signal.getsignal(number) != signal.SIG_IGN
+    }
+    try:
+        yield
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+        for number in held[:1]:
+            signal.raise_signal(number)
+
+
+def start_again(ident: str, *, stop_cut_short: bool = False) -> bool:
+    # Docker carries on with a stop whose client is gone. A start could come too early and
+    # change nothing; a restart waits for that stop first.
+    command = ["restart", "-t", "60"] if stop_cut_short else ["start"]
+    # Twice: the signal that ends this run may also have reached the first attempt.
+    for _ in range(2):
+        try:
+            docker(*command, ident, stdout=subprocess.DEVNULL, **OWN_GROUP)
+            return True
+        except subprocess.CalledProcessError:
+            continue
+    return False
+
+
+def stopped_marker(root: Path, project: str) -> Path:
+    """Names the containers a snapshot has stopped and not started again yet."""
+    return root / f".{project}.stopped.json"
+
+
+def start_left_stopped(marker: Path) -> None:
+    """Start what a snapshot stopped before it was killed or the power failed.
+
+    Docker does not: it treats those containers as stopped on purpose, also after a reboot.
+    """
+    if not marker.exists():
+        return
+    try:
+        left = json.loads(marker.read_text())
+    except ValueError:
+        left = {}  # Cut short while it was written, which is before anything was stopped.
+    states = {c["Id"]: c["State"] for c in all_containers()}
+    failures = []
+    for ident, started_at in left.items():
+        state = states.get(ident)
+        # One that has been started since is no longer ours to start.
+        if state and not state["Running"] and state.get("StartedAt") == started_at:
+            print(
+                f"Starting {ident[:12]}, left stopped by an interrupted snapshot.",
+                flush=True,
+            )
+            if not start_again(ident):
+                failures.append(ident[:12])
+    if failures:
+        # The marker stays, so the next run tries again.
+        raise RuntimeError(
+            "Could not start what an interrupted snapshot left stopped: "
+            + ", ".join(failures)
+        )
+    marker.unlink()
+
+
+@contextlib.contextmanager
 def stopped(
-    items: list[dict[str, Any]], *, restart_on_failure: bool = True
+    items: list[dict[str, Any]],
+    *,
+    marker: Path | None = None,
+    restart_on_failure: bool = True,
 ) -> Iterator[None]:
     running = [c["Id"] for c in items if c["State"]["Running"]]
     halted: list[str] = []
+    stopping = None
     succeeded = False
     try:
         # Include the object store and database: these are raw volume snapshots,
@@ -283,34 +394,64 @@ def stopped(
                 service(c) == "database" for c in items if c["Id"] == ident
             ),
         )
+        if marker is not None:
+            started = {c["Id"]: c["State"].get("StartedAt") for c in items}
+            with marker.open("w") as handle:
+                json.dump(
+                    {ident: started[ident] for ident in reversed(ordered)}, handle
+                )
+                handle.flush()
+                os.fsync(handle.fileno())
         for ident in ordered:
             # Register before stopping so interruption still restores this process.
             halted.append(ident)
+            stopping = ident
             docker("stop", "--time", "60", ident, stdout=subprocess.DEVNULL)
+            stopping = None
         yield
         succeeded = True
     finally:
-        if not succeeded and not restart_on_failure:
-            print(
-                "Restore incomplete: target remains stopped. Correct the failure and retry the full restore.",
-                file=sys.stderr,
-            )
-        failures = []
-        # Start database first; only restart containers that were running before.
-        for ident in reversed(halted) if succeeded or restart_on_failure else []:
-            try:
-                docker("start", ident, stdout=subprocess.DEVNULL)
-            except subprocess.CalledProcessError:
-                failures.append(ident[:12])
-        if failures:
-            raise RuntimeError(
-                "Could not restart original containers: " + ", ".join(failures)
-            )
+        with signals_held():
+            if not succeeded and not restart_on_failure:
+                print(
+                    "Restore incomplete: target remains stopped. Correct the failure and retry the full restore.",
+                    file=sys.stderr,
+                )
+            # Start database first; only restart containers that were running before.
+            failures = [
+                ident[:12]
+                for ident in reversed(halted)
+                if (succeeded or restart_on_failure)
+                and not start_again(ident, stop_cut_short=ident == stopping)
+            ]
+            if failures:
+                raise RuntimeError(
+                    "Could not restart original containers: " + ", ".join(failures)
+                )
+            if marker is not None:
+                marker.unlink(missing_ok=True)
+
+
+def stays_inside(
+    name: PurePosixPath, target: PurePosixPath, links: set[PurePosixPath]
+) -> bool:
+    here = name.parent
+    for part in target.parts:
+        if part != "..":
+            here /= part
+        elif not here.parts or links.intersection((here, *here.parents)):
+            # Up from the top of the store, or from below another link, which may lead anywhere.
+            return False
+        else:
+            here = here.parent
+    return not target.is_absolute()
 
 
 def validate_tar(path: Path) -> None:
     # Docker creates the archive, but restore must also reject a modified or
     # untrusted snapshot. Permit only members and links confined to the mount.
+    symlinks: list[tuple[PurePosixPath, PurePosixPath]] = []
+    hard_links: list[PurePosixPath] = []
     with tarfile.open(path, "r:gz") as archive:
         for member in archive:
             name = PurePosixPath(member.name)
@@ -318,15 +459,22 @@ def validate_tar(path: Path) -> None:
                 raise ValueError("Snapshot contains an unsafe archive path.")
             if member.isdev() or member.isfifo():
                 raise ValueError("Snapshot contains a device or pipe.")
-            if member.issym() or member.islnk():
+            if member.issym():
+                symlinks.append((name, PurePosixPath(member.linkname)))
+            elif member.islnk():
+                # Named from the top of the archive, so it never needs a parent reference.
                 target = PurePosixPath(member.linkname)
-                # Refuse any parent reference, even one that might normalize
-                # inside the mount: PostgreSQL tablespaces outside the volume
-                # require an explicitly managed backup rather than guessed links.
                 if target.is_absolute() or ".." in target.parts:
-                    raise ValueError(
-                        "Snapshot contains an external link; back up its target separately."
-                    )
+                    raise ValueError(EXTERNAL_LINK)
+                hard_links.append(target)
+        # A model cache links between its own folders, which is safe to restore. A PostgreSQL
+        # tablespace outside the volume needs its own managed backup, never a guessed link.
+        links = {name for name, _ in symlinks}
+        if not all(stays_inside(name, target, links) for name, target in symlinks):
+            raise ValueError(EXTERNAL_LINK)
+        # A hard link to one of them is that link again at another place, where it can lead out.
+        if any(links.intersection((target, *target.parents)) for target in hard_links):
+            raise ValueError(EXTERNAL_LINK)
         # tarfile can stop at its footer before gzip's CRC. Drain the compressed
         # stream separately so a corrupt trailer is rejected as well.
     with gzip.open(path, "rb") as handle:
@@ -360,6 +508,16 @@ def capture(entry: dict[str, Any], target: Path) -> None:
     validate_tar(target)
 
 
+def remove_unfinished(root: Path, project: str) -> None:
+    """Delete copies of this project that were cut short. The lock rules out a live one."""
+    name = re.compile(
+        rf"\.{re.escape(project)}-[0-9]{{8}}T[0-9]{{6}}\.[0-9]{{6}}Z\.partial"
+    )
+    for path in root.iterdir():
+        if name.fullmatch(path.name) and path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+
+
 def backup(
     project: str,
     root: Path,
@@ -374,8 +532,25 @@ def backup(
         stamp = dt.datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
         partial = root / f".{project}-{stamp}.partial"
         complete = root / f"{project}-{stamp}"
+        marker = stopped_marker(root, project)
+        old = read_status(root, project)
         try:
+            start_left_stopped(marker)
+            remove_unfinished(root, project)
+            # The last snapshot is the best guess at the size of this one. The first has none.
+            needed, free = old.get("bytes", 0), shutil.disk_usage(root).free
+            if free < needed:
+                raise ValueError(
+                    f"Not enough space for a snapshot: the last one took {needed / 1e9:.1f} GB and {free / 1e9:.1f} GB is free. Nothing was stopped. Free up space or delete an old snapshot."
+                )
             items = containers(project)
+            if not any(c["State"]["Running"] for c in items):
+                # After a power cut, the marker can be on a disk that is not connected yet.
+                print(
+                    f"Nothing of {project} is running, so nothing is started after this snapshot either. If Memory should be on, start it yourself.",
+                    file=sys.stderr,
+                    flush=True,
+                )
             mounts = data_mounts(items)
             assert_separate_destination(root, mounts)
             assert_unshared_mounts(items, mounts)
@@ -383,7 +558,8 @@ def backup(
                 if not secrets_file.is_file() or secrets_file.is_symlink():
                     raise ValueError("Deployment secrets must be a real file.")
                 if not re.search(
-                    r"(?m)^AUTH_FIELD_ENCRYPTION_KEY=.+$", secrets_file.read_text()
+                    r"(?m)^AUTH_FIELD_ENCRYPTION_KEY=.+$",
+                    secrets_file.read_text(encoding="utf-8", errors="replace"),
                 ):
                     raise ValueError(
                         "Deployment secrets do not contain AUTH_FIELD_ENCRYPTION_KEY."
@@ -403,7 +579,7 @@ def backup(
                 ],
                 "mounts": [],
             }
-            with stopped(items):
+            with stopped(items, marker=marker):
                 for index, entry in enumerate(mounts):
                     filename = f"{index:03d}.tar.gz"
                     capture(entry, partial / filename)
@@ -466,10 +642,8 @@ def backup(
             )
             return complete
         except BaseException as exc:
-            old: dict[str, Any] = {}
-            status = root / f"{project}.status.json"
-            if status.exists():
-                old = json.loads(status.read_text())
+            # First, because the status goes to the same disk and that may be full.
+            shutil.rmtree(partial, ignore_errors=True)
             write_status(
                 root,
                 project,
@@ -482,8 +656,6 @@ def backup(
                 },
                 status_directory,
             )
-            if partial.exists():
-                shutil.rmtree(partial)
             raise
 
 
@@ -576,6 +748,8 @@ def restore(
             raise ValueError(
                 "This snapshot includes deployment.env. Restore it to the deployment environment path, then use --environment-restored to acknowledge before restoring data."
             )
+        # A target that is only half restored must stay stopped, whatever an earlier snapshot left.
+        stopped_marker(snapshot.parent, project).unlink(missing_ok=True)
         with stopped(items, restart_on_failure=False):
             for entry, target in plan:
                 mount = target["mount"]
@@ -745,6 +919,19 @@ def main() -> int:
     command.add_argument("snapshot", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
+    received: list[int] = []
+
+    def stop(number: int, _: Any) -> None:
+        # The first signal ends the run as Ctrl+C does, through the code that starts the appliance
+        # again. A closed terminal or a shutdown can send more, and none may end that code.
+        received.append(number)
+        if len(received) == 1:
+            raise KeyboardInterrupt
+
+    for number in STOP_SIGNALS:
+        # One that the caller has set to be ignored, as nohup does, stays ignored.
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, stop)
     try:
         if args.command == "verify":
             manifest = load_manifest(args.snapshot)
@@ -811,7 +998,8 @@ def main() -> int:
                     if args.command == "serve":
                         prune(root, project, args.keep)
                 except Exception:
-                    if args.command != "serve":
+                    # A run that was told to stop also ends here when the appliance did not start.
+                    if args.command != "serve" or received:
                         raise
                     print(
                         "Scheduled backup failed; see project status file. Previous successful snapshots retained.",
@@ -820,7 +1008,16 @@ def main() -> int:
                     )
                 if args.command != "serve":
                     break
-                time.sleep(args.interval_hours * 3600)
+                if stopped_marker(root, project).exists():
+                    time.sleep(60)  # Containers are still stopped, so try again soon.
+                else:
+                    time.sleep(args.interval_hours * 3600)
+    except KeyboardInterrupt:
+        print("Interrupted.", file=sys.stderr)
+        # End by the signal, which a service manager counts as a clean stop.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.raise_signal(signal.SIGINT)
+        return 130
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
         print("Error:", exc, file=sys.stderr)
         return 1

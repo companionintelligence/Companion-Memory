@@ -55,14 +55,16 @@ const sighting = z.strictObject({
   confidence: z.number().min(0).max(1),
   capturedAt: z.string().datetime({ offset: true }).nullable(),
 });
+const MAX_OBJECTS = 5000;
+const MAX_SIGHTINGS = 10000;
 const snapshot = z
   .strictObject({
     name: text,
     version: id,
     simulated: z.boolean(),
     frame: id,
-    objects: z.array(object).max(5000),
-    sightings: z.array(sighting).max(10000),
+    objects: z.array(object).max(MAX_OBJECTS),
+    sightings: z.array(sighting).max(MAX_SIGHTINGS),
   })
   .refine((s) => new Set(s.objects.map((o) => o.id)).size === s.objects.length, 'Repeated object identity');
 const publish = z.strictObject({ source: id, expected: z.number().int().safe().nonnegative(), snapshot });
@@ -95,13 +97,43 @@ type Access = { userId: string; space: string } | { token: string; purpose: 'age
 export class SpaceError extends Error {
   readonly status: number;
 
-  constructor(status: number, message: string) {
+  // On a refused publication: the revision Memory has, 0 when it has no such Place. The publisher
+  // can't learn it any other way, and has to name it to publish after its owner agreed.
+  readonly currentRevision?: number;
+
+  constructor(status: number, message: string, currentRevision?: number) {
     super(message);
     this.status = status;
+    this.currentRevision = currentRevision;
   }
 }
 function deny(): never {
   throw new SpaceError(404, 'Space unavailable or access ended.');
+}
+
+// What the owner can change in Scan, in their words. Anything else is a fault of the app that sent it.
+function publishProblem({ issues }: z.ZodError) {
+  const nameRule = 'must have 1 to 140 characters, without <, > or hidden control characters.';
+  for (const { code, path } of issues) {
+    const field = path.filter((part) => typeof part === 'string').join('.');
+    if (field === 'snapshot.name') {
+      return 'The Place name ' + nameRule;
+    }
+
+    if (field === 'snapshot.objects.label') {
+      return 'An object name ' + nameRule;
+    }
+
+    if (field === 'snapshot.objects' && code === 'too_big') {
+      return `Memory takes up to ${MAX_OBJECTS.toLocaleString('en-US')} objects in a Place.`;
+    }
+
+    if (field === 'snapshot.sightings' && code === 'too_big') {
+      return `Memory takes up to ${MAX_SIGHTINGS.toLocaleString('en-US')} camera detections in a Place.`;
+    }
+  }
+
+  return 'Invalid space request.';
 }
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -257,6 +289,10 @@ export function answer(v: Version, input: unknown) {
   );
 }
 
+// An account that has ended answers nobody. Ending it revokes its shares (UserService.closeSharedAccess);
+// this also covers one that ended before that was added, and a share written while it was ending.
+const liveOwner = 'JOIN ci.users u ON u.id=s.user_id AND u.deleted_at IS NULL';
+
 export class SpaceStore {
   private readonly db: Session;
 
@@ -265,7 +301,12 @@ export class SpaceStore {
   }
 
   async publish(user: string, input: unknown) {
-    const { source, expected, snapshot: data } = publish.parse(input);
+    const request = publish.safeParse(input);
+    if (!request.success) {
+      throw new SpaceError(400, publishProblem(request.error));
+    }
+
+    const { source, expected, snapshot: data } = request.data;
     const encoded = JSON.stringify(data);
     if (Buffer.byteLength(encoded) > 4000000) {
       throw new SpaceError(413, 'Space too large.');
@@ -291,7 +332,13 @@ export class SpaceStore {
       }
 
       if (current.revision !== expected) {
-        throw new SpaceError(409, 'The published revision changed. Check Memory.');
+        throw new SpaceError(
+          409,
+          current.revision
+            ? `Memory has revision ${current.revision} of this Place.`
+            : 'This Memory account has no such Place.',
+          current.revision,
+        );
       }
 
       const revision = expected + 1;
@@ -310,6 +357,7 @@ export class SpaceStore {
       `SELECT s.id,s.revision,s.user_id=$1 AS owner,v.snapshot->>'name' AS name,
       (v.snapshot->>'simulated')::boolean AS simulated,v.published_at AS "publishedAt"
       FROM ci.scan_spaces s JOIN ci.scan_space_versions v ON (v.space_id,v.revision)=(s.id,s.revision)
+      ${liveOwner}
       WHERE s.user_id=$1 OR EXISTS (SELECT 1 FROM ci.scan_space_grants g WHERE g.space_id=s.id
       AND g.recipient_id=$1 AND g.expires_at>now() AND g.revoked_at IS NULL) ORDER BY v.published_at DESC`,
       [user],
@@ -329,6 +377,7 @@ export class SpaceStore {
       .parse(input);
     const filter = `FROM ci.scan_space_grants g
       JOIN ci.scan_spaces s ON g.space_id=s.id
+      ${liveOwner}
       JOIN ci.peer_links p ON p.id=g.peer_id AND p.owner_user_id=s.user_id
       JOIN ci.scan_space_versions v ON (v.space_id,v.revision)=(s.id,s.revision)
       WHERE g.purpose='peer' AND p.peer_issuer='ck1' AND p.peer_subject=$1 AND g.peer_subject=p.peer_subject
@@ -369,13 +418,19 @@ export class SpaceStore {
       throw new SpaceError(400, 'Choose another Memory account.');
     }
 
+    // UserService locks the owner FOR UPDATE before revoking existing grants.
+    // Hold a shared row lock across each insert so it either precedes
+    // revocation or rechecks deleted_at after waiting for deletion to commit.
     if (g.purpose === 'peer') {
       const [row] = await this.db.query(
         `INSERT INTO ci.scan_space_grants(space_id,peer_id,peer_subject,purpose,scope,label,expires_at)
         SELECT s.id,p.id,p.peer_subject,'peer',$4,$5,now()+$6::integer*interval '1 day'
         FROM ci.scan_spaces s JOIN ci.peer_links p ON p.owner_user_id=s.user_id
+        ${liveOwner}
         WHERE s.user_id=$1 AND s.id=$2 AND p.id=$3 AND p.peer_issuer='ck1'
-          AND p.status='active' AND p.revoked_at IS NULL RETURNING id,expires_at AS "expiresAt"`,
+          AND p.status='active' AND p.revoked_at IS NULL
+        FOR SHARE OF u
+        RETURNING id,expires_at AS "expiresAt"`,
         [user, z.string().uuid().parse(space), g.peerId, g.scope, g.label, g.days],
       );
       if (!row) {
@@ -388,8 +443,11 @@ export class SpaceStore {
     const token = g.purpose === 'person' ? null : 'space_' + randomBytes(32).toString('base64url');
     const [row] = await this.db.query(
       `INSERT INTO ci.scan_space_grants(space_id,recipient_id,purpose,scope,label,secret_hash,expires_at)
-      SELECT id,$3,$4,$5,$6,$7,now()+$8::integer*interval '1 day' FROM ci.scan_spaces
-      WHERE user_id=$1 AND id=$2 AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.users WHERE id=$3))
+      SELECT s.id,$3,$4,$5,$6,$7,now()+$8::integer*interval '1 day' FROM ci.scan_spaces s
+      ${liveOwner}
+      WHERE s.user_id=$1 AND s.id=$2
+        AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.users WHERE id=$3 AND deleted_at IS NULL))
+      FOR SHARE OF u
       RETURNING id,expires_at AS "expiresAt"`,
       [
         user,
@@ -492,6 +550,7 @@ export class SpaceStore {
       CASE WHEN ${personal ? 's.user_id=$2 OR ' : ''}EXISTS(SELECT 1 FROM active WHERE space_id=s.id AND scope='spatial')
        THEN 'spatial' ELSE 'facts' END AS scope
       FROM ci.scan_spaces s JOIN ci.scan_space_versions v ON v.space_id=s.id AND v.revision=s.revision
+      ${liveOwner}
       LEFT JOIN ci.scan_space_versions prior ON prior.space_id=s.id AND prior.revision=s.revision-1
       WHERE ${personal ? 's.id=$1 AND (s.user_id=$2 OR ' : ''}EXISTS (SELECT 1 FROM active WHERE space_id=s.id)${personal ? ')' : ''}`,
       personal

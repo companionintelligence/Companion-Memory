@@ -205,8 +205,16 @@ interface StatusBarPlugin {
 interface LocalNotificationsPlugin {
   checkPermissions(): Promise<{ display: string }>;
   requestPermissions(): Promise<{ display: string }>;
+  /** Android only: whether the person allows this app alarms at the exact minute. */
+  checkExactNotificationSetting?(): Promise<{ exact_alarm: string }>;
+  /** Android only: opens the system page "Alarms & reminders" and settles when the person is back. */
+  changeExactNotificationSetting?(): Promise<{ exact_alarm: string }>;
   schedule(options: { notifications: LocalNotification[] }): Promise<unknown>;
   cancel?(options: { notifications: Array<{ id: number }> }): Promise<unknown>;
+  addListener?(
+    eventName: 'localNotificationActionPerformed',
+    listener: (event: { notification?: { extra?: { path?: unknown } } }) => void,
+  ): Promise<PluginListenerHandle>;
 }
 
 /**
@@ -305,7 +313,14 @@ export interface LocalNotification {
   title: string;
   body: string;
   /** Optional fire time; omit to deliver immediately. */
-  schedule?: { at: Date };
+  schedule?: { at: Date; allowWhileIdle?: boolean };
+  /**
+   * Android only. The plugin takes a missing value as `true`, and then opens the system page
+   * "Alarms & reminders" when the app may not set exact alarms, even for a notification without a time.
+   */
+  isExactNotification?: boolean;
+  /** Handed back when the person taps the notification. */
+  extra?: { path: string };
 }
 
 const noop = () => {};
@@ -1608,14 +1623,51 @@ export async function requestNotificationPermission(): Promise<boolean> {
 }
 
 /**
+ * Whether a notification with a time comes at that minute. Android 14 and later do not allow it to a
+ * new install until the person turns it on, and then a reminder can come an hour late, sometimes more. True on
+ * iOS and on Android 11 and older, which have no such setting.
+ */
+export async function canScheduleExactNotifications(): Promise<boolean> {
+  const notifications = plugins()?.LocalNotifications;
+
+  if (!isAndroidPlatform()) {
+    return true;
+  }
+
+  try {
+    const setting = await notifications?.checkExactNotificationSetting?.();
+
+    return setting?.exact_alarm === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Open Android's page "Alarms & reminders" for this app. Resolves when the person is back, with
+ * whether exact times are allowed now. Say what the page is for before calling this.
+ */
+export async function openExactNotificationSettings(): Promise<boolean> {
+  try {
+    await plugins()?.LocalNotifications?.changeExactNotificationSetting?.();
+  } catch {
+    // No such page on this phone. The answer below says what is allowed.
+  }
+
+  return canScheduleExactNotifications();
+}
+
+/**
  * Deliver a local notification (immediately, or at `at`). Requests permission first if
- * needed. Returns whether it was scheduled. No-op → false on web. For server-pushed
+ * needed. Returns whether it was scheduled. One with a time also comes while an unused phone
+ * sleeps (Android's Doze), and at its minute if {@link canScheduleExactNotifications}. It never
+ * opens a settings page. A tap on it opens the app at `path`. No-op → false on web. For server-pushed
  * notifications the backend needs APNs/FCM wiring + a device-token endpoint (deferred).
  */
 export async function scheduleLocalNotification(
   title: string,
   body: string,
-  options: { id?: number; at?: Date } = {},
+  options: { id?: number; at?: Date; path?: string } = {},
 ): Promise<boolean> {
   const notifications = plugins()?.LocalNotifications;
 
@@ -1633,13 +1685,46 @@ export async function scheduleLocalNotification(
     const id = options.id ?? (Math.abs(hashString(title)) % 2_000_000_000) + 1;
 
     await notifications.schedule({
-      notifications: [{ id, title, body, ...(options.at ? { schedule: { at: options.at } } : {}) }],
+      notifications: [
+        {
+          id,
+          title,
+          body,
+          isExactNotification: options.at !== undefined && (await canScheduleExactNotifications()),
+          ...(options.at ? { schedule: { at: options.at, allowWhileIdle: true } } : {}),
+          ...(options.path ? { extra: { path: options.path } } : {}),
+        },
+      ],
     });
 
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Subscribe to taps on local notifications that name a page (see {@link scheduleLocalNotification}).
+ * A tap that started the app is delivered too. Returns an unsubscribe function. No-op on web.
+ */
+export async function addNotificationTapListener(handler: (path: string) => void): Promise<() => void> {
+  const notifications = plugins()?.LocalNotifications;
+
+  if (!isNativePlatform() || !notifications?.addListener) {
+    return noop;
+  }
+
+  const handle = await notifications.addListener('localNotificationActionPerformed', (event) => {
+    const path = event.notification?.extra?.path;
+
+    if (typeof path === 'string') {
+      handler(path);
+    }
+  });
+
+  return () => {
+    void handle.remove();
+  };
 }
 
 /** Cancel a previously scheduled native reminder; false when the shell cannot cancel. */

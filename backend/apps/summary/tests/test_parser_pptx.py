@@ -274,8 +274,8 @@ def test_a_deck_without_words_is_reported_as_having_no_text(
 
 
 @pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="Darwin refuses the child's address-space cap (see test_parser_limits.py)",
+    sys.platform in ("darwin", "win32"),
+    reason="Darwin refuses the child's address-space cap, and Windows has none (see test_parser_limits.py)",
 )
 def test_the_conversion_child_reads_a_deck(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PARSER_AUTH_SECRET", "s3cret")

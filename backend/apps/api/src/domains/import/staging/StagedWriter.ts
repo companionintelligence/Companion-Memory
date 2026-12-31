@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 
 import type { EntityManager } from 'typeorm';
 
-import type { Entity, Graph, ImportPipeline, Item, Metadata } from '../datasources/timeline';
+import { summarizeDatabaseError } from '@ci/common/persistence';
+
+import type { Entity, Graph, ImportPipeline, Item, Location, Metadata } from '../datasources/timeline';
 
 import { digestFile, type ContentDigest } from './contentDigest';
 import {
@@ -133,9 +135,9 @@ export class StagedWriter implements ImportPipeline {
    * bad row took down every import on the appliance, and the staleness sweep
    * then re-queued the stage into a crash loop.
    *
-   * It is reachable from parser data, not just infrastructure: several location
-   * parsers validate coordinates with `isNaN` only, while `staged_items` has
-   * CHECK constraints on latitude/longitude — so a malformed GPX is enough.
+   * A record Postgres refuses does not get here: {@link writeOrSplit} skips it
+   * and counts it. What does is a failure no other record would survive either —
+   * the database away, its disk full, the run deleted under the parse.
    *
    * Captured rather than rethrown so the chain always settles, and re-raised at
    * `settled()`, which is where the contract always said it should surface.
@@ -146,6 +148,8 @@ export class StagedWriter implements ImportPipeline {
     private readonly manager: EntityManager,
     private readonly scope: { userId: string; runId: string; dataSource: string },
     private readonly flushThreshold: number = DEFAULT_FLUSH_THRESHOLD,
+    /** Told what Postgres said about each record it refused, since the ledger only counts them. */
+    private readonly onRefused: (error: Error) => void = () => undefined,
   ) {}
 
   /**
@@ -163,13 +167,37 @@ export class StagedWriter implements ImportPipeline {
    * other, which is the trade this shape is making.
    */
   push(graph: Graph): void {
-    // U+0000 is legal in the exports but not in Postgres text/jsonb; one
-    // NUL-bearing record used to fail its batch and every batch after it.
-    this.buffer.push(stripNulCharacters(graph));
+    // U+0000 and half characters are legal in the exports but not in Postgres
+    // text/jsonb; one record bearing either used to fail its batch and every
+    // batch after it. So did one impossible coordinate.
+    this.buffer.push(this.withoutImpossibleCoordinates(stripNulCharacters(graph)));
 
     if (this.buffer.length >= this.flushThreshold) {
       this.scheduleFlush();
     }
+  }
+
+  /**
+   * Take out the coordinates `staged_items` CHECKs would refuse.
+   *
+   * A record that is nothing but a fix has nothing left without them, so it is
+   * skipped under the slug the location parsers use for a point with no usable
+   * fix. Any other record — a photo, a post, a visit to a named place — keeps
+   * everything else it says.
+   */
+  private withoutImpossibleCoordinates(graph: Graph): Graph {
+    if (graph.item?.classification === 'location' && !isPossible(graph.item.location)) {
+      this.drop('position_without_fix');
+      delete graph.item;
+    }
+
+    for (const item of collectItems([graph])) {
+      if (!isPossible(item.location)) {
+        delete item.location;
+      }
+    }
+
+    return graph;
   }
 
   /** Queue a flush behind whatever is already draining. Never rejects the caller. */
@@ -180,7 +208,7 @@ export class StagedWriter implements ImportPipeline {
       .then(async () => {
         // Once one batch has failed the parse is going to fail at `settled`;
         // writing the rest would only add rows to a run that is about to be
-        // reported as broken, and would compound one bad record into many.
+        // reported as broken.
         if (this.failure != null) {
           return;
         }
@@ -285,7 +313,45 @@ export class StagedWriter implements ImportPipeline {
     // holding a Postgres transaction open across that would pin a pooled
     // connection for the length of the slowest read in the batch.
     const digests = await this.digestBatch(batch);
-    const plan = this.planBatch(batch, digests);
+
+    await this.writeOrSplit(batch, digests);
+  }
+
+  /**
+   * Write these records, and when Postgres refuses one of them leave out that
+   * one instead of all of them.
+   *
+   * The transaction is all or nothing and does not say which record it choked
+   * on, so the batch is halved until the refused record stands alone: about
+   * twenty transactions for one bad record in 500, not 500. The halves go in push
+   * order, which is what `ORDER BY id` means to every later stage.
+   */
+  private async writeOrSplit(batch: Graph[], digests: BatchDigests): Promise<void> {
+    try {
+      await this.commit(this.planBatch(batch, digests));
+
+      return;
+    } catch (err: unknown) {
+      if (!isRefusedRecord(err)) {
+        throw err;
+      }
+
+      if (batch.length === 1) {
+        this.drop('row_stage_failed');
+        this.onRefused(err);
+
+        return;
+      }
+    }
+
+    const half = Math.ceil(batch.length / 2);
+
+    await this.writeOrSplit(batch.slice(0, half), digests);
+    await this.writeOrSplit(batch.slice(half), digests);
+  }
+
+  private async commit(plan: BatchPlan): Promise<void> {
+    const tally = emptyTally();
 
     // Three set-based statements per flush, not three per record. The first
     // shape of this writer ran one single-row INSERT per item, per entity on
@@ -299,11 +365,27 @@ export class StagedWriter implements ImportPipeline {
     // statements below never carry two rows for one key; the ON CONFLICT
     // clauses only ever meet rows an EARLIER flush or attempt wrote.
     await this.manager.transaction(async (tx) => {
-      const itemIds = await this.writeItems(tx, plan.items);
-      const entityIds = await this.writeEntities(tx, plan.entities);
+      const itemIds = await this.writeItems(tx, plan.items, tally);
+      const entityIds = await this.writeEntities(tx, plan.entities, tally);
 
-      await this.writeRelationships(tx, plan.relationships, itemIds, entityIds);
+      await this.writeRelationships(tx, plan.relationships, itemIds, entityIds, tally);
     });
+
+    // Only now: a batch that rolled back wrote nothing, and is about to be
+    // counted again half by half.
+    this.counts.items += tally.items;
+    this.counts.itemsDeduped += tally.itemsDeduped;
+    this.counts.entities += tally.entities;
+    this.counts.entitiesGrown += tally.entitiesGrown;
+    this.counts.relationships += tally.relationships;
+
+    for (let collapsed = 0; collapsed < tally.collapsedDistinctPath; collapsed += 1) {
+      this.drop(COLLAPSED_DISTINCT_PATH);
+    }
+
+    for (const [cacheKey, id] of tally.handleless) {
+      this.handleless.set(cacheKey, id);
+    }
   }
 
   /**
@@ -492,7 +574,11 @@ export class StagedWriter implements ImportPipeline {
    * keeps insertion in push order, which is what `ORDER BY id` on the uuid v7
    * primary key means to every later stage.
    */
-  private async writeItems(tx: EntityManager, planned: PlannedItem[]): Promise<Map<string, string>> {
+  private async writeItems(
+    tx: EntityManager,
+    planned: PlannedItem[],
+    tally: BatchTally,
+  ): Promise<Map<string, string>> {
     const ids = new Map<string, string>();
 
     if (planned.length === 0) {
@@ -551,7 +637,7 @@ export class StagedWriter implements ImportPipeline {
       insertedKeys.add(key);
     }
 
-    this.counts.items += inserted.length;
+    tally.items += inserted.length;
 
     // `DO NOTHING` returns nothing on conflict, so the duplicates are read back
     // in one go. This is the album-replicated photo collapsing, and it is counted
@@ -590,8 +676,8 @@ export class StagedWriter implements ImportPipeline {
         }
 
         ids.set(entry.key, existing.id);
-        this.counts.itemsDeduped += 1;
-        this.recordCollapse(entry.item, entry.digest, existing);
+        tally.itemsDeduped += 1;
+        this.recordCollapse(entry.item, entry.digest, existing, tally);
       }
 
       // A repeat within the batch collapsed onto the first sighting — or, when
@@ -603,8 +689,8 @@ export class StagedWriter implements ImportPipeline {
       };
 
       for (const repeat of entry.repeats) {
-        this.counts.itemsDeduped += 1;
-        this.recordCollapse(repeat.item, repeat.digest, collapsedOnto);
+        tally.itemsDeduped += 1;
+        this.recordCollapse(repeat.item, repeat.digest, collapsedOnto, tally);
       }
     }
 
@@ -631,6 +717,7 @@ export class StagedWriter implements ImportPipeline {
     item: Item,
     digest: ContentDigest | null,
     existing: { intermediate_location: string | null; content_sha256: string | null } | undefined,
+    tally: BatchTally,
   ): void {
     if (existing == null) {
       return;
@@ -644,7 +731,7 @@ export class StagedWriter implements ImportPipeline {
       return;
     }
 
-    this.drop(COLLAPSED_DISTINCT_PATH);
+    tally.collapsedDistinctPath += 1;
   }
 
   /**
@@ -661,7 +748,11 @@ export class StagedWriter implements ImportPipeline {
    * revisited. So is the union of the sightings' `accumulate` lists, since the
    * keys this batch grew must be unioned — not replaced — at push time too.
    */
-  private async writeEntities(tx: EntityManager, planned: PlannedEntity[]): Promise<Map<string, string>> {
+  private async writeEntities(
+    tx: EntityManager,
+    planned: PlannedEntity[],
+    tally: BatchTally,
+  ): Promise<Map<string, string>> {
     const ids = new Map<string, string>();
 
     if (planned.length === 0) {
@@ -800,7 +891,7 @@ export class StagedWriter implements ImportPipeline {
       const existing = existingByKey.get(entry.key);
 
       if (inserted) {
-        this.counts.entities += 1;
+        tally.entities += 1;
       } else {
         if (existing == null) {
           throw new Error(
@@ -814,7 +905,7 @@ export class StagedWriter implements ImportPipeline {
       }
 
       if (entry.cacheKey != null) {
-        this.handleless.set(entry.cacheKey, ids.get(entry.key)!);
+        tally.handleless.set(entry.cacheKey, ids.get(entry.key)!);
       }
 
       let current: { metadata: Record<string, unknown>; accumulate: string[] | null } = inserted
@@ -831,7 +922,7 @@ export class StagedWriter implements ImportPipeline {
 
         current = { metadata: merged, accumulate: declaredAccumulate(sighting, current.accumulate) };
         dirty = true;
-        this.counts.entitiesGrown += 1;
+        tally.entitiesGrown += 1;
       }
 
       if (dirty) {
@@ -863,6 +954,7 @@ export class StagedWriter implements ImportPipeline {
     planned: PlannedRelationship[],
     itemIds: Map<string, string>,
     entityIds: Map<string, string>,
+    tally: BatchTally,
   ): Promise<void> {
     const rows = planned.map((edge, ord) => ({
       ord,
@@ -903,7 +995,7 @@ export class StagedWriter implements ImportPipeline {
         [JSON.stringify(target.rows)],
       );
 
-      this.counts.relationships += inserted.length;
+      tally.relationships += inserted.length;
     }
   }
 }
@@ -947,6 +1039,31 @@ interface BatchPlan {
   relationships: PlannedRelationship[];
 }
 
+/** What one batch adds to {@link StagedCounts} and to the handle-less cache, once it commits. */
+interface BatchTally {
+  items: number;
+  itemsDeduped: number;
+  /** The {@link COLLAPSED_DISTINCT_PATH} share of `itemsDeduped`. */
+  collapsedDistinctPath: number;
+  entities: number;
+  entitiesGrown: number;
+  relationships: number;
+  /** {@link entityKey} to staged id. */
+  handleless: Map<string, string>;
+}
+
+function emptyTally(): BatchTally {
+  return {
+    items: 0,
+    itemsDeduped: 0,
+    collapsedDistinctPath: 0,
+    entities: 0,
+    entitiesGrown: 0,
+    relationships: 0,
+    handleless: new Map(),
+  };
+}
+
 interface ExistingItemRow {
   id: string;
   data_source: string;
@@ -957,6 +1074,32 @@ interface ExistingItemRow {
 
 /** What a collapse is judged against: the row the duplicate landed on. */
 type ExistingLike = { intermediate_location: string | null; content_sha256: string | null };
+
+/** Within the ranges `staged_items` CHECKs. A record with no coordinates at all is, too. */
+function isPossible(location: Location | undefined): boolean {
+  const within = (degrees: number | null | undefined, limit: number) =>
+    degrees == null || Math.abs(degrees) <= limit;
+
+  return within(location?.latitude, 90) && within(location?.longitude, 180);
+}
+
+/**
+ * SQLSTATEs that say Postgres could not take a VALUE: one it cannot read (class
+ * 22), one a CHECK forbids (23514), one too big to store or index (class 54).
+ */
+const REFUSED_VALUE = /^(?:22|54|23514$)/;
+
+/**
+ * Is this failure about one record? Everything else — the run deleted under the
+ * parse (23503), a full disk, a server that went away, a column this build does
+ * not have — meets every record alike, and skipping them one by one would report
+ * an import that lost everything as one that worked.
+ */
+function isRefusedRecord(err: unknown): err is Error {
+  const failure = summarizeDatabaseError(err);
+
+  return failure?.kind === 'refused' && REFUSED_VALUE.test(failure.code);
+}
 
 /** Every item a batch will write, including the far side of each edge. */
 function collectItems(batch: Graph[]): Item[] {

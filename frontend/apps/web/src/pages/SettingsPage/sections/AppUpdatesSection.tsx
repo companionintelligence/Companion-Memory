@@ -20,7 +20,7 @@ import {
 } from '../kit';
 
 /** Where every Memory Desktop release can be downloaded, for a Memory Desktop that can't say. */
-const RELEASES_PAGE = 'https://github.com/companionintelligence/CI-Server/releases';
+const RELEASES_PAGE = 'https://github.com/companionintelligence/Companion-Memory/releases';
 
 /** A link that opens in the browser, not in the app's window. */
 function OutsideLink({ href, children }: { href: string; children: ReactNode }) {
@@ -66,16 +66,19 @@ function ReadyCard({ status, onUpdate }: { status: DesktopUpdateStatus; onUpdate
 
   if (!update.canInstall) {
     return (
-      <SettingsNotice
-        tone="info"
-        icon={CircleArrowUp}
-        title={t('DESKTOP_UPDATE_READY_TITLE', { version: update.version })}
-      >
-        {t('DESKTOP_UPDATE_MANUAL_ONLY')}{' '}
-        <OutsideLink href={update.releasePage}>
-          {t('DESKTOP_UPDATE_DOWNLOAD', { version: update.version })}
-        </OutsideLink>
-      </SettingsNotice>
+      <div className="space-y-2">
+        <SettingsNotice
+          tone="info"
+          icon={CircleArrowUp}
+          title={t('DESKTOP_UPDATE_READY_TITLE', { version: update.version })}
+        >
+          {t('DESKTOP_UPDATE_MANUAL_ONLY')}{' '}
+          <OutsideLink href={update.releasePage}>
+            {t('DESKTOP_UPDATE_DOWNLOAD', { version: update.version })}
+          </OutsideLink>
+        </SettingsNotice>
+        <SettingsHint>{t('DESKTOP_UPDATE_NO_BACKUP')}</SettingsHint>
+      </div>
     );
   }
 
@@ -111,6 +114,7 @@ function ReadyCard({ status, onUpdate }: { status: DesktopUpdateStatus; onUpdate
           {sizes} <OutsideLink href={update.releasePage}>{t('DESKTOP_UPDATE_WHATS_NEW')}</OutsideLink>
         </span>
       </SettingsNotice>
+      <SettingsHint>{t('DESKTOP_UPDATE_NO_BACKUP')}</SettingsHint>
       {update.asksForPassword ? <SettingsHint>{t('DESKTOP_UPDATE_PASSWORD_HINT')}</SettingsHint> : null}
     </div>
   );

@@ -1,3 +1,5 @@
+import { ModuleRef } from '@nestjs/core';
+
 import type { TransientRetryPolicy } from '@ci/common/persistence';
 
 import { DatabaseCrashedDuringPushError } from '../../stages/DatabaseCrashedDuringPushError';
@@ -37,15 +39,24 @@ function makeListener(
     pushRun?: jest.Mock;
     pulled?: boolean;
     unstoredMedia?: boolean;
+    holdsFiles?: boolean;
+    /** Archives that are still in the scratch tree when the run ends. */
+    archives?: string[];
+    /** Whether the run has an unpack stage to note them on. */
+    unpacked?: boolean;
     runBelongsTo?: boolean;
     closedAs?: string | null;
+    /** The connection that fetched the run's files; none for an upload. */
+    originConnectionId?: string;
   } = {},
 ) {
   const runs = {
     runBelongsTo: jest.fn(async () => overrides.runBelongsTo ?? true),
+    getRun: jest.fn(async () => ({ originConnectionId: overrides.originConnectionId ?? null })),
     closedAs: jest.fn(async () => (overrides.closedAs === undefined ? 'completed' : overrides.closedAs)),
     pulledRecords: jest.fn(async () => overrides.pulled ?? true),
     hasUnstoredMedia: jest.fn(async () => overrides.unstoredMedia ?? false),
+    noteKeptArchives: jest.fn(async () => overrides.unpacked ?? true),
     getStage: jest.fn(async () =>
       overrides.stage === undefined
         ? { id: payload.stageId, runId: payload.runId, kind: 'unpack', seq: 0, status: 'queued' }
@@ -67,6 +78,8 @@ function makeListener(
 
   const scratch = {
     ensureDir: jest.fn(async () => '/var/tmp/ci-import/user/run'),
+    holdsFiles: jest.fn(async () => overrides.holdsFiles ?? true),
+    archives: jest.fn(async () => overrides.archives ?? []),
     reclaim: jest.fn(async () => true),
   };
 
@@ -98,6 +111,9 @@ function makeListener(
     error: jest.fn(),
   };
 
+  // What `DELETED_CONNECTION_PURGER` resolves to.
+  const purger = { purgeLateRows: jest.fn(async (_userId: string, _connectionId: string) => 0) };
+
   const listener = new ImportStageListener(
     runs as never,
     scratch as never,
@@ -106,12 +122,13 @@ function makeListener(
     mediaStage as never,
     pushStage as never,
     logger as never,
+    { get: () => purger } as never,
   );
   const clock = fakeClock();
 
   listener.failureRecordRetry = clock;
 
-  return { listener, runs, scratch, unpackStage, pushStage, logger, clock };
+  return { listener, runs, scratch, unpackStage, pushStage, purger, logger, clock };
 }
 
 /** A clock that never really sleeps, with the listener's own budget and crash rule. */
@@ -222,6 +239,58 @@ describe('ImportStageListener claiming', () => {
   });
 });
 
+/**
+ * Deleting a connection cancels its imports and does not wait for the stage
+ * that is running, so the stage asks for what it stored since to be removed.
+ */
+describe('ImportStageListener when the connection behind the files was deleted', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('asks once the stage has stopped, however it ended', async () => {
+    const done = makeListener({ originConnectionId: 'conn-1' });
+    await done.listener.runStage(payload);
+
+    const failed = makeListener({
+      originConnectionId: 'conn-1',
+      run: jest.fn(async () => Promise.reject(new Error('archive is damaged'))),
+    });
+    await expect(failed.listener.runStage(payload)).rejects.toThrow('archive is damaged');
+
+    for (const [made, last] of [
+      [done, done.runs.completeStage],
+      [failed, failed.runs.failStage],
+    ] as const) {
+      expect(made.purger.purgeLateRows).toHaveBeenCalledTimes(1);
+      expect(made.purger.purgeLateRows).toHaveBeenCalledWith(payload.userId, 'conn-1');
+      expect(made.purger.purgeLateRows.mock.invocationCallOrder[0]).toBeGreaterThan(
+        last.mock.invocationCallOrder[0],
+      );
+    }
+  });
+
+  it('has nothing to ask for an upload', async () => {
+    const { listener, purger } = makeListener();
+
+    await listener.runStage(payload);
+
+    expect(purger.purgeLateRows).not.toHaveBeenCalled();
+  });
+
+  it('keeps the outcome of the stage when the run cannot be read back', async () => {
+    const { listener, runs, purger } = makeListener({ originConnectionId: 'conn-1' });
+    runs.getRun.mockRejectedValue(new Error('connection lost'));
+
+    await expect(listener.runStage(payload)).resolves.toBe('ran');
+
+    expect(purger.purgeLateRows).not.toHaveBeenCalled();
+  });
+
+  it('is given the module reference that it asks through', () => {
+    // Imported as a type only, an optional dependency would be left out without a word.
+    expect(Reflect.getMetadata('design:paramtypes', ImportStageListener)).toContain(ModuleRef);
+  });
+});
+
 describe('ImportStageListener throttling progress', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -302,6 +371,40 @@ describe('ImportStageListener advancing', () => {
     await listener.runStage(payload);
 
     expect(scratch.reclaim).not.toHaveBeenCalled();
+  });
+
+  it('does not keep an empty scratch tree for media that is gone', async () => {
+    // Its owner deleted the files, and a retry made the folder again. Kept, it
+    // would stop retention from ever collecting the run.
+    const { listener, scratch } = makeListener({ next: null, unstoredMedia: true, holdsFiles: false });
+
+    await listener.runStage(payload);
+
+    expect(scratch.reclaim).toHaveBeenCalledWith(payload.userId, payload.runId);
+  });
+
+  it('keeps the archives that did not come out whole, and nothing else of the scratch tree', async () => {
+    const locked = '/var/tmp/ci-import/user/run/Drive/taxes.zip';
+    const { listener, scratch, runs } = makeListener({ next: null, archives: [locked] });
+
+    await listener.runStage(payload);
+
+    expect(runs.noteKeptArchives).toHaveBeenCalledWith(payload.runId, 1);
+    expect(scratch.reclaim).toHaveBeenCalledTimes(1);
+    expect(scratch.reclaim).toHaveBeenCalledWith(payload.userId, payload.runId, [locked]);
+  });
+
+  it('keeps no archive for a run that had none to unpack', async () => {
+    // A connection's run. A zip in its folder is an attachment, and stored like one.
+    const { listener, scratch } = makeListener({
+      next: null,
+      archives: ['/var/tmp/ci-import/user/run/attachments/slides.zip'],
+      unpacked: false,
+    });
+
+    await listener.runStage(payload);
+
+    expect(scratch.reclaim).toHaveBeenCalledWith(payload.userId, payload.runId);
   });
 
   it('keeps the scratch tree when the run was cancelled just after its last stage completed', async () => {

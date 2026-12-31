@@ -1,7 +1,7 @@
 import { DeviceLayoutProvider, fetchJson } from '@ci/common';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import UncloudPage from './UncloudPage';
 
@@ -27,6 +27,9 @@ describe('Uncloud and organize', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     flags.imports = true;
+  });
+  afterEach(() => {
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
   it.each([
     ['Paper records', 'Scan a document', '/scan'],
@@ -58,5 +61,16 @@ describe('Uncloud and organize', () => {
       expect.objectContaining({ headers: {} }),
     );
     expect(fetchJson).toHaveBeenCalledTimes(1);
+  });
+  it('sends Memory Desktop, which has no Hub administrator or backups, to the export', () => {
+    (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    show('/uncloud?from=paper&step=verify');
+    expect(screen.getByText(/Memory Desktop doesn’t make backups/)).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Your data' })).toHaveAttribute('href', '/settings/data');
+    // A new installation gives the person a new account, and the import refuses the file there.
+    expect(screen.getByText(/^Keep your original\. .* not into a new installation\.$/)).toBeVisible();
+    expect(screen.queryByText(/separate test system/)).toBeNull();
+    expect(screen.queryByText(/Hub administrator/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Check backup status' })).toBeNull();
   });
 });

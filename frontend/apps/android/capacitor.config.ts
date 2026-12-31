@@ -14,9 +14,17 @@ const config: CapacitorConfig = {
   webDir: '../web/dist',
   server: {
     androidScheme: 'https',
-    ...(process.env.CAP_SERVER_URL ? { url: process.env.CAP_SERVER_URL, cleartext: true } : {}),
+    // errorPath is the page for a WebView older than minWebViewVersion. It is in the web app's public
+    // folder, so it is in the bundle. Not with a live-reload server: it would also show when that is down.
+    ...(process.env.CAP_SERVER_URL
+      ? { url: process.env.CAP_SERVER_URL, cleartext: true }
+      : { errorPath: 'webview-update.html' }),
   },
   android: {
+    // The oldest Chrome the web build supports (Vite's default). An older WebView shows the app without its
+    // colors, and one from before 94 cannot read its script, so the splash screen below stayed up for good.
+    // Capacitor checks this first and loads errorPath instead, without the splash screen.
+    minWebViewVersion: 111,
     allowMixedContent: true,
     // Pinch-zoom. It defaults to false, and then Bridge.java calls
     // WebSettings.setBuiltInZoomControls(false), which turns the pinch gesture off whatever the
@@ -48,7 +56,9 @@ const config: CapacitorConfig = {
       launchFadeOutDuration: 0,
     },
     StatusBar: {
-      style: 'DARK',
+      // LIGHT is dark icons, for this white bar. The web app sets its own style when it starts, but the page
+      // for an old WebView (errorPath) does not, and with DARK its clock and icons went white on white.
+      style: 'LIGHT',
       backgroundColor: '#ffffff',
       overlaysWebView: false,
     },
@@ -58,6 +68,10 @@ const config: CapacitorConfig = {
       // call fails with "No Encryption set in capacitor.config". The key lives in
       // the plugin's EncryptedSharedPreferences, wrapped by an AndroidKeyStore key.
       androidIsEncryption: true,
+    },
+    // Memory's own status icon; without it a reminder shows Android's general "i".
+    LocalNotifications: {
+      smallIcon: 'ic_stat_memory',
     },
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert'],

@@ -1,4 +1,6 @@
-import { createPublicKey, generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
+import { generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
+
+import { ed25519 } from '@noble/curves/ed25519.js';
 
 import {
   encodePoint,
@@ -11,6 +13,13 @@ import {
   WEAK,
 } from './__tests__/weakEd25519';
 import { isWeakEd25519PublicKey, LocalEd25519Signer, publicKeyFromSeed, verifyEd25519 } from './ed25519';
+
+// The real one, watched: Node refuses a weak key itself now, so an answer alone does not show who refused.
+jest.mock('node:crypto', () => {
+  const actual = jest.requireActual<typeof import('node:crypto')>('node:crypto');
+
+  return { ...actual, verify: jest.fn(actual.verify) };
+});
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
 const fromHex = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'hex'));
@@ -187,17 +196,6 @@ describe('isWeakEd25519PublicKey (a copy of peers/ed25519Weak.ts)', () => {
 
 describe('verifyEd25519 refuses a small-order or non-canonical key', () => {
   const message = new TextEncoder().encode('any message at all');
-  const spki = (key: Uint8Array) =>
-    createPublicKey({
-      key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), key]),
-      format: 'der',
-      type: 'spki',
-    });
-
-  // node:crypto accepted these signatures for every message until nodejs/node#64026 (first in Node
-  // 24.19.0 and 26.5.0, not in 22.x), which refuses a small-order key or R itself. The control, that
-  // they verify without this module's key check, can only be shown on a Node from before that change.
-  const nodeAcceptsKeyless = cryptoVerify(null, message, spki(IDENTITY_KEY), KEYLESS_SIGNATURES[0][1]);
 
   it.each(KEYLESS_SIGNATURES)(
     'refuses %s under the identity key, which node:crypto accepted for every message before nodejs/node#64026',
@@ -206,17 +204,24 @@ describe('verifyEd25519 refuses a small-order or non-canonical key', () => {
     },
   );
 
-  (nodeAcceptsKeyless ? it.each(KEYLESS_SIGNATURES) : it.skip.each(KEYLESS_SIGNATURES))(
-    'CONTROL: on a Node from before nodejs/node#64026, node:crypto alone accepts %s under the identity key',
+  // Shown with the plain verification equation, small-order points allowed (ZIP 215), and not with
+  // `node:crypto`: since nodejs/node#64026 (Node 24.19.0 and 26.5.0) that refuses a small-order key or R
+  // itself, so on the Node this repository runs a control on it could only be skipped.
+  it.each(KEYLESS_SIGNATURES)(
+    'CONTROL: %s satisfies the verification equation under the identity key',
     (_name, signature) => {
-      expect(cryptoVerify(null, message, spki(IDENTITY_KEY), signature)).toBe(true);
+      expect(ed25519.verify(signature, message, IDENTITY_KEY, { zip215: true })).toBe(true);
     },
   );
 
-  it.each(WEAK)('verifies nothing under %s', (_name, key) => {
+  it.each(WEAK)('verifies nothing under %s, and does not leave that to node:crypto', (_name, key) => {
+    jest.mocked(cryptoVerify).mockClear();
+
     for (const [, signature] of KEYLESS_SIGNATURES) {
       expect(verifyEd25519(fromHex(key), message, signature)).toBe(false);
     }
+
+    expect(cryptoVerify).not.toHaveBeenCalled();
   });
 });
 

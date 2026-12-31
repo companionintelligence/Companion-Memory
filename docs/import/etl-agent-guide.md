@@ -144,7 +144,7 @@ way round.
 |---|---|---|---|
 | `unpack` | 20 | Acquires the source **by rename**, expands through the guarded extractor (zip-slip, entry/byte caps), recursively expands nested archives, flattens the `Takeout/` wrapper, puts the parts of one Takeout export back into one tree, strips symlinks | `detail.rejected[]`, `detail.extractionLoss`, `detail.symlinksRemoved` |
 | `parse` | 35 | Recognises data sources under the tree, then runs one parser per match into `StagedWriter` | `detail.failures[]` (a parser that threw), `detail.sources[N].drops` (records a parser deliberately discarded), `detail.sources[N].itemsDeduped`. Its opposite, `detail.sources[N].keeps`, counts records a gate would have discarded and the parser rescued — deliberately NOT folded into `drops` |
-| `media` | 30 | Uploads every staged row's bytes to the object store and stamps `metadata.FileId` | `detail.failed`; a row whose bytes could not be read gets `metadata.FileMediaError` and is skipped by the resume query |
+| `media` | 30 | Uploads every staged row's bytes to the object store and stamps `metadata.FileId`. While the object store or the database does not answer it waits, for up to three minutes, and then fails with its rows as they were | `detail.failed`; a row whose file is missing gets `metadata.FileMediaError` and is skipped by the resume query. One that failed while both answered (`metadata.FileMediaErrorReason` is `media_upload_failed`) is tried again when the stage runs again |
 | `push` | 15 | Fans each staged row through `destinationsFor` into the in-process `ci.*` services | `staged_items.push_status='failed'` + `.push_error`; `detail.entities.unresolved` |
 
 Those per-stage keys are the originals and still mean what they meant. **Every
@@ -335,7 +335,8 @@ database is one the database caused (a push that crashed Postgres, below), and
 unrecorded it would crash the database again every sweep. Past the wait the
 failure is logged unrecorded and the staleness rule applies as before.
 Re-running a failed stage is a user action —
-`POST /import/runs/:runId/stages/:stageId/retry`, or
+`POST /import/runs/:runId/stages/:stageId/retry` (which also takes the `media`
+stage of a finished run while a file of it is still to be stored), or
 `POST /import/runs/:runId/push/retry` (`ci push --run <id> --retry-failed`) for
 individual rows the push could not write. The push retry also re-drives a push
 stage that ran and failed — rows still `pending`, or all settled and it died in
@@ -488,7 +489,7 @@ event and should have. Fixed in commit `a02540179`.
 | …any `commerce.purchase` carrying `metadata.ReceiptRollupId` | the `receipts` half is dropped — the per-order aggregate already itemises this line (`amazon.ts` stamps the marker) |
 | `commerce.receipt` (a detected order-confirmation email) | `receipts`, plus `communications` when `metadata.HumanCorrespondence === true` |
 | any other `commerce.*` | `events`, plus `receipts` when the record carries `metadata.LineItems` |
-| `communication.*` | `communications`, plus `position` if geotagged |
+| `communication.*` | `communications`, plus `position` if geotagged (a tweet). A place shared in a chat is not a geotag: it stays in the message |
 | `web.bookmark` | `content` |
 | `web.page_view`, `web.search` | `browser_activity`, plus `position` if geotagged |
 | `calendar.event` | `events`, plus `content` **only** if it carries a real file |
@@ -694,6 +695,13 @@ Every input carries `(source_type, source_system, source_id)`:
 - `source_id` is **`staged_items.content_hash`**, *not* `staged_items.id`. The
   staging id is a fresh uuid per run; using it would make an identical re-import
   a brand new record instead of the no-op the triple exists to produce.
+
+**An importer that changes an id needs a way back to the stored one.** Texts from
+`sms_backup_restore` were told apart by their time alone, so of two texts of one
+second only the first was stored. Their id now says who and what as well. `push`
+works out the id a text had before, and a text that is stored under it keeps it
+(`push/savedTexts.ts`), so importing the same backup again adds only what was left
+out.
 
 Idempotency belongs to the destination, not to the push. Nothing in `PushStage`
 checks whether a record already exists; the database decides:
@@ -1388,10 +1396,17 @@ and leaves the original alone.
 
 There is one deliberate exception that saves you: `ImportStageListener` will
 **not** reclaim the scratch tree when the run staged no records, or when any
-staged media row's bytes were never uploaded. Keeping tens of gigabytes costs
-disk; the alternative costs the archive. If you see
+staged media row's bytes were never uploaded, or could not be. Keeping tens of
+gigabytes costs disk; the alternative costs the archive. If you see
 `Import staged no records; keeping its scratch tree rather than reclaiming it` in
-the logs, your data is still on disk under `CI_IMPORT_SCRATCH_DIR`.
+the logs, your data is still on disk under `CI_IMPORT_SCRATCH_DIR`. An archive
+inside the import that did not come out whole (it has a password, say) is named in
+`detail.rejected[]`, the run is `partial`, and that archive alone is kept.
+
+What a finished run kept is `keptFiles` on `GET /import/runs/:runId`, and the
+import page shows it. **Nothing deletes it on its own, however old it gets.** It
+goes when the `media` stage, run again, has stored the files, or when the person
+deletes it (`DELETE /import/runs/:runId/files?confirm=delete`).
 
 `ci inbox` also **scans by default** and imports only with `--start`, for
 the same reason — a mistake is not a re-run away.
@@ -1865,6 +1880,11 @@ the per-record free-text detail is deliberately discarded so the ledger stays a
 comparable set of stable slugs rather than growing with the import. If a parser
 you are touching discards a record and does **not** call `drop()`, that is a bug
 in its own right: it is the difference between a decided record and silent loss.
+
+The writer itself drops in two cases, and only that one record: a bare location
+fix whose coordinates cannot exist (`position_without_fix`), and a record Postgres
+refuses to store (`row_stage_failed`; its message is in the server log). A failure
+that is not about one record, such as a full disk, still fails the source.
 
 `COLLAPSED_DISTINCT_PATH` (the slug `collapsed-distinct-path`) is the one you
 should never ignore: it means two records hashed alike from different paths with

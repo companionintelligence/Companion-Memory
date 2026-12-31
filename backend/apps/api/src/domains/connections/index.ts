@@ -101,6 +101,11 @@ export { ConnectionEntity, ProviderEntity, ProviderKeyEntity };
 export { ConnectionService, ProviderService, ProviderKeyService, CloudOAuthProxyService };
 export type { PortalDeviceApplication } from './services/CloudOAuthProxyService';
 export { ClientFactory } from './clients';
+export {
+  DELETED_CONNECTION_PURGER,
+  purgeIfConnectionDeleted,
+  type DeletedConnectionPurger,
+} from './deletedConnectionPurger';
 
 // Clients
 export {

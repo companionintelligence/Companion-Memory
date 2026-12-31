@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import { fetchJson } from '@ci/common';
+import { fetchJson, isTauriPlatform } from '@ci/common';
 import { Button } from '@ci/shadcn';
 import { HardDrive } from '@ci/shadcn/icons';
 import { Link } from 'react-router-dom';
@@ -34,6 +34,8 @@ export function backupMessage(backup?: Snapshot | null) {
 export function BackupGuide({ headers, ready }: { headers: Record<string, string>; ready: boolean }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  // Memory Desktop runs its own server on this computer, and nothing there makes backups.
+  const desktop = isTauriPlatform();
   async function check() {
     setBusy(true);
     setMessage('');
@@ -64,28 +66,45 @@ export function BackupGuide({ headers, ready }: { headers: Record<string, string
           </Link>
           . Check every page and search for a distinctive phrase.
         </li>
+        {desktop ? (
+          <li>
+            Memory Desktop doesn’t make backups. Export your data in{' '}
+            <Link className="underline" to="/settings/data">
+              Your data
+            </Link>{' '}
+            and keep the file on a separate encrypted drive.
+          </li>
+        ) : (
+          <>
+            <li>
+              Have your Hub administrator schedule Memory backups to a separate encrypted drive. Include the
+              database, file storage and recovery keys.
+            </li>
+            <li>
+              In{' '}
+              <Link className="underline" to="/settings/status">
+                System status
+              </Link>
+              , look for a complete backup made after the import. Only administrators can see backup status.
+            </li>
+          </>
+        )}
         <li>
-          Have your Hub administrator schedule Memory backups to a separate encrypted drive. Include the
-          database, file storage and recovery keys.
-        </li>
-        <li>
-          In{' '}
-          <Link className="underline" to="/settings/status">
-            System status
-          </Link>
-          , look for a complete backup made after the import. Only administrators can see backup status.
-        </li>
-        <li>
-          Restore a copy to a separate test system and open the document. Keep your original until you’ve
-          checked it.
+          {desktop
+            ? 'Keep your original. The export can only be imported into this same account, not into a new installation.'
+            : 'Restore a copy to a separate test system and open the document. Keep your original until you’ve checked it.'}
         </li>
       </ol>
-      <Button variant="outline" onClick={() => void check()} disabled={!ready || busy}>
-        {busy ? 'Checking…' : 'Check backup status'}
-      </Button>
-      <p role="status" className="text-sm text-muted-foreground">
-        {message || 'Saving to your Hub alone leaves one copy. This check only reads the latest status.'}
-      </p>
+      {desktop ? null : (
+        <>
+          <Button variant="outline" onClick={() => void check()} disabled={!ready || busy}>
+            {busy ? 'Checking…' : 'Check backup status'}
+          </Button>
+          <p role="status" className="text-sm text-muted-foreground">
+            {message || 'Saving to your Hub alone leaves one copy. This check only reads the latest status.'}
+          </p>
+        </>
+      )}
     </section>
   );
 }

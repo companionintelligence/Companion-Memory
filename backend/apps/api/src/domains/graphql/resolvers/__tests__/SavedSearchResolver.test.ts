@@ -105,7 +105,7 @@ describe('SavedSearchResolver.setSavedSearchSharing', () => {
   it('passes a declared ceiling and expiry through to the service', async () => {
     const { resolver, savedSearchService } = makeResolver();
     savedSearchService.setSharing.mockResolvedValue(sampleEntity);
-    const expiresAt = new Date('2027-01-01T00:00:00.000Z');
+    const expiresAt = new Date('2099-01-01T00:00:00.000Z');
 
     await resolver.setSavedSearchSharing(ownerCtx, {
       id: GlobalUID.encode('saved-search', RAW_ID),

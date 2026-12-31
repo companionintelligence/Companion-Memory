@@ -12,6 +12,7 @@ import config from '@ci/configuration';
 import { FILE_CLASSIFICATIONS } from '../push/canonical';
 import { realUserInboxDir } from '../sources/importRoots';
 import { inboxStillHolds, inboxUnitInScratch, returnInboxUnit } from '../sources/localAcquire';
+import { failedUploadExistsSql, waitingAttachmentsSql, waitingMediaSql } from '../stages/unstoredFiles';
 
 import { pushableRunSql, unstoredMediaExistsSql } from './ImportRunService';
 import { ImportScratchService } from './ImportScratchService';
@@ -76,6 +77,13 @@ interface DiscardCandidate extends RetentionCandidate {
    */
   readonly unstoredMedia: boolean;
   /**
+   * {@link failedUploadExistsSql} — was a file of this run tried and not
+   * stored? Its scratch tree is kept so that the file can be tried again.
+   */
+  readonly failedUploads: boolean;
+  /** Is the run's scratch tree kept for an archive that did not come out whole? */
+  readonly keptArchives: boolean;
+  /**
    * The run has at least one `staged_sources` row and every one of them is an
    * upload. Such a run's scratch tree holds a copy of an archive the user sent
    * over HTTP, never the only copy of a file from their inbox folder, so a
@@ -123,6 +131,14 @@ interface MediaAlreadyStored {
   readonly mediaFilesKept: number;
   /** Distinct `ci.content` rows its attachment pass created over them. */
   readonly attachmentContentsKept: number;
+}
+
+/** What the folder of a finished run is still there for. */
+export interface KeptFiles {
+  /** Items with a file that is not stored yet: a photo, or a message's attachment. */
+  readonly items: number;
+  /** Archives in the import that could not be unpacked in full. */
+  readonly archives: number;
 }
 
 /** What retiring one run settled in `staged_sources`, alongside its payload. */
@@ -202,6 +218,15 @@ const UNSTORED_MEDIA_NO_STAGE_REASON =
   'Staged media rows still name bytes that nothing has stored, so those rows are the only record ' +
   'that the files exist. This run was started without a media stage, so nothing will store them. ' +
   'They may be the only copy, so the files and the run are kept.';
+
+/**
+ * Why a discard leaves a run whose scratch tree is kept for files that could
+ * not be stored or unpacked, when that tree is not the discard's to take. Unlike
+ * {@link SCRATCH_TREE_REASON} there is something its owner can do.
+ */
+const KEPT_FILES_REASON =
+  'some of its files could not be stored or unpacked, and the copies still on this server may be the ' +
+  'only ones. Delete those files first, then discard it.';
 
 /**
  * What a half-finished discard leaves on the run row.
@@ -384,8 +409,35 @@ export class ImportRetentionService {
 
     let stagedRowsDeleted = 0;
     let payloadPurgedRuns = 0;
+    let runsDeleted = 0;
+    let sourceRowsDeleted = 0;
+    let uploadsRestaged = 0;
 
-    // Before anything is deleted, say what CANNOT be. A run whose media never
+    // First what belongs to a connection that its owner deleted. The deletion cancelled the run and said
+    // that what the connection fetched goes. Nobody else takes it: both sweeps below keep a run that has
+    // unpacked files or unpushed rows, and the app offers no discard for a cancelled one.
+    for (const candidate of await this.runsOfDeletedConnections(now, maxRunsPerSweep)) {
+      // The files first. The run is the only record of where they are, so it stays, for the next
+      // night, when they could not all be deleted.
+      await this.scratch.reclaim(candidate.userId, candidate.id);
+      if (await this.blockedByBytes(candidate, skip)) {
+        continue;
+      }
+
+      const retired = await this.retire(candidate.id);
+
+      stagedRowsDeleted += retired.stagedRowsDeleted;
+      sourceRowsDeleted += retired.sourceRowsDeleted;
+      uploadsRestaged += retired.uploadsRestaged;
+      runsDeleted += 1;
+
+      this.logger.log('Deleted a cancelled import of a deleted connection', {
+        runId: candidate.id,
+        userId: candidate.userId,
+      });
+    }
+
+    // Before anything else is deleted, say what CANNOT be. A run whose media never
     // reached MediaStage is pinned open until someone runs it, and it is
     // excluded from both candidate queries — so without this it would be
     // silently absent from the sweep forever rather than reported as stuck.
@@ -419,9 +471,6 @@ export class ImportRetentionService {
       });
     }
 
-    let runsDeleted = 0;
-    let sourceRowsDeleted = 0;
-    let uploadsRestaged = 0;
     const historyCutoff = cutoff(now, runHistoryDays);
 
     // Same reason as the media report above: these runs are kept FOREVER, and
@@ -537,8 +586,9 @@ export class ImportRetentionService {
    *    discarded with that tree, so the rows and the bytes they name go
    *    together. That is a run started without a media stage (a parse-only
    *    run), since nothing else could ever store those bytes, or a cancelled
-   *    one, whose owner stopped its Store files and wants it gone. Those bytes
-   *    are this appliance's copy of what the person uploaded.
+   *    one, whose owner stopped its Store files and wants it gone. Or it is a
+   *    run that finished and kept its tree for files it could not store or
+   *    unpack. Those bytes are this appliance's copy of what the person uploaded.
    *
    * ### What it does NOT undo: media this run already stored
    *
@@ -643,6 +693,122 @@ export class ImportRetentionService {
     };
   }
 
+  /** What a finished run's folder was kept for, or null when it holds nothing of the kind. */
+  async keptFiles(run: { id: string; userId: string }): Promise<KeptFiles | null> {
+    if (!(await this.scratch.holdsFiles(run.userId, run.id))) {
+      return null;
+    }
+
+    const [kept] = await this.dataSource.query<KeptFiles[]>(
+      `SELECT (SELECT count(*)::int
+                 FROM ci_import.staged_items
+                WHERE (${waitingMediaSql('$1::uuid', '$2')})
+                   OR (${waitingAttachmentsSql('$1::uuid')})) AS items,
+              (SELECT COALESCE(max((detail->>'keptArchives')::int), 0)
+                 FROM ci_import.import_stages
+                WHERE run_id = $1::uuid AND kind = 'unpack') AS archives`,
+      [run.id, [...FILE_CLASSIFICATIONS]],
+    );
+
+    return kept.items > 0 || kept.archives > 0 ? kept : null;
+  }
+
+  /**
+   * Is this the media stage of a message sync whose files are gone?
+   *
+   * Running it again would settle every one of them as missing, and the push
+   * behind it would save the messages without their photos, which no later sync
+   * adds. Left failed, the run saves nothing, and the next sync fetches the same
+   * messages and files again: the cursor did not move past them.
+   *
+   * Only for a sync. Nothing fetches the files of an uploaded archive again.
+   */
+  async syncFilesAreGone(ctx: UserServiceContext, runId: string, stageId: string): Promise<boolean> {
+    const [row] = await this.dataSource.query<Array<{ waiting: boolean }>>(
+      `SELECT EXISTS (
+                SELECT 1 FROM ci_import.staged_items
+                 WHERE (${waitingMediaSql('$1::uuid', '$4')})
+                    OR (${waitingAttachmentsSql('$1::uuid')})
+              ) AS waiting
+         FROM ci_import.import_runs r
+         JOIN ci_import.import_stages s ON s.run_id = r.id
+        WHERE r.id = $1::uuid AND r.user_id = $2::uuid AND s.id = $3::uuid
+          AND s.kind = 'media' AND s.status = 'failed'
+          AND r.source = 'connections' AND r.declared_sources = ARRAY['bluebubbles']::text[]`,
+      [runId, ctx.userId, stageId, [...FILE_CLASSIFICATIONS]],
+    );
+
+    return row?.waiting === true && !(await this.scratch.holdsFiles(ctx.userId, runId));
+  }
+
+  /**
+   * Delete the files a finished run kept because they are not stored or not
+   * unpacked, and keep the run and its records.
+   *
+   * A run closes without deleting such a file, because it can be the only copy.
+   * Nothing removes it on its own, however old it gets. It goes when another
+   * attempt stores it, or here, when its owner says it can go. Nothing has to be
+   * written to the rows: another attempt finds the files missing and says so.
+   *
+   * Under the run's row lock, which a push and a discard take as well, so none
+   * of them starts on a folder that is being deleted.
+   *
+   * Returns whether there were files to delete, or null when there is no such
+   * run for this user; throws `ConflictException` when something still needs
+   * the folder.
+   */
+  async deleteKeptFiles(ctx: UserServiceContext, runId: string): Promise<boolean | null> {
+    return this.dataSource.transaction(async (manager) => {
+      const [locked] = await manager.query<Array<{ id: string }>>(
+        `SELECT r.id
+           FROM ci_import.import_runs r
+          WHERE r.id = $1::uuid AND r.user_id = $2::uuid
+            FOR UPDATE OF r`,
+        [runId, ctx.userId],
+      );
+
+      if (locked == null) {
+        return null;
+      }
+
+      const [run] = await manager.query<Array<{ quiet: boolean; parsed: boolean }>>(
+        `SELECT r.finished_at IS NOT NULL AND NOT ${liveStageExistsSql('r', '$2')} AS quiet,
+                EXISTS (SELECT 1 FROM ci_import.import_stages p
+                         WHERE p.run_id = r.id AND p.kind = 'parse' AND p.status = 'completed') AS parsed
+           FROM ci_import.import_runs r
+          WHERE r.id = $1::uuid`,
+        [runId, [...LIVE_STAGE_STATUSES]],
+      );
+
+      if (!run.quiet) {
+        throw new ConflictException(`Import run ${runId} is still working with its files.`);
+      }
+
+      if (!run.parsed) {
+        throw new ConflictException(
+          `Import run ${runId} has not read all of its files yet. Try it again, or discard it.`,
+        );
+      }
+
+      if (!(await this.scratch.holdsFiles(ctx.userId, runId))) {
+        return false;
+      }
+
+      if (!(await this.scratch.reclaim(ctx.userId, runId))) {
+        throw new InternalServerErrorException(
+          `Import run ${runId}: not all of its files could be deleted. Try again.`,
+        );
+      }
+
+      this.logger.warn('Deleted the files an import run kept, at its owner’s request', {
+        runId,
+        userId: ctx.userId,
+      });
+
+      return true;
+    });
+  }
+
   /**
    * Move a discarded run's inbox unit back into its owner's inbox. Its claim
    * row was marked `released` by the claim and goes with the run like any
@@ -733,6 +899,10 @@ export class ImportRetentionService {
                 ${pushableRunSql('r')} AS pushable,
                 NOT ${liveStageExistsSql('r', '$2')} AS quiet,
                 ${unstoredMediaExistsSql('r.id', '$3')} AS "unstoredMedia",
+                ${failedUploadExistsSql('r.id')} AS "failedUploads",
+                EXISTS (SELECT 1 FROM ci_import.import_stages us
+                         WHERE us.run_id = r.id AND us.kind = 'unpack'
+                           AND (us.detail->>'keptArchives')::int > 0) AS "keptArchives",
                 EXISTS (SELECT 1 FROM ci_import.staged_sources s WHERE s.run_id = r.id)
                   AND NOT EXISTS (SELECT 1 FROM ci_import.staged_sources s
                                    WHERE s.run_id = r.id AND s.origin <> 'upload') AS "uploadsOnly",
@@ -778,15 +948,18 @@ export class ImportRetentionService {
       // run's files are unstored. Its owner stopped it to be rid of it. A
       // discard that stopped part way also left the run cancelled, so a retry
       // of it finishes here.
+      // The same goes for a run that finished with files it could not store or
+      // unpack: the tree was kept only for those.
       // Still refused: a run fed by the inbox, whose tree may hold the only
       // copy of the person's files. Also a failed run that HAS a media stage,
       // which stores those files by retrying it.
+      const keptFiles = candidate.failedUploads || candidate.keptArchives;
       const takesUnstoredUploads =
-        candidate.unstoredMedia &&
+        (candidate.unstoredMedia || keptFiles) &&
         candidate.uploadsOnly &&
         holdsTree &&
         ((candidate.status === 'cancelled' && !candidate.pushStarted) ||
-          (candidate.noMediaStage && candidate.pushable));
+          (candidate.pushable && (candidate.noMediaStage || !candidate.unstoredMedia)));
 
       // The byte guards come before the "not pushable" answer, because that
       // answer promises the sweep will collect the run, and the sweep refuses
@@ -818,8 +991,8 @@ export class ImportRetentionService {
       //    discard is refused.
       //
       // A pushable run's tree is not what its discard is about, so it is still
-      // refused. The one exception is the parse-only run of uploads above,
-      // whose tree holds the bytes its unstored media rows name.
+      // refused. The one exception is the run of uploads above, whose tree
+      // holds the bytes its unstored media rows name.
       const inbox =
         holdsTree && !candidate.pushable && !candidate.uploadsOnly
           ? await this.inboxReturnFor(manager, candidate)
@@ -839,7 +1012,9 @@ export class ImportRetentionService {
 
       if (holdsTree && !reclaimScratch) {
         throw new ConflictException(
-          `${SCRATCH_TREE_REASON} (${this.scratch.dirFor(candidate.userId, candidate.id)})`,
+          keptFiles
+            ? `Import run ${runId}: ${KEPT_FILES_REASON}`
+            : `${SCRATCH_TREE_REASON} (${this.scratch.dirFor(candidate.userId, candidate.id)})`,
         );
       }
 
@@ -1235,6 +1410,19 @@ export class ImportRetentionService {
       cutoffAt,
       limit,
       seen,
+    );
+  }
+
+  /** Cancelled runs whose files were fetched by a connection that no longer exists. Those are uploads only. */
+  private async runsOfDeletedConnections(now: Date, limit: number): Promise<RetentionCandidate[]> {
+    return this.selectRuns(
+      `${TERMINAL_AND_QUIET}
+       AND r.status = 'cancelled'
+       AND r.origin_connection_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM ci.connections c WHERE c.id = r.origin_connection_id)
+       AND $5::text[] IS NOT NULL`,
+      now,
+      limit,
     );
   }
 

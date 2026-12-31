@@ -33,7 +33,7 @@ function status(overrides: Partial<DesktopUpdateStatus> = {}): DesktopUpdateStat
     update: null,
     progress: null,
     reminders: true,
-    releasesPage: 'https://github.com/companionintelligence/CI-Server/releases',
+    releasesPage: 'https://github.com/companionintelligence/Companion-Memory/releases',
     ...overrides,
   };
 }
@@ -45,7 +45,7 @@ const READY = {
   imageCount: 9,
   canInstall: true,
   asksForPassword: true,
-  releasePage: 'https://github.com/companionintelligence/CI-Server/releases/tag/desktop-v2026.11.26',
+  releasePage: 'https://github.com/companionintelligence/Companion-Memory/releases/tag/desktop-v2026.11.26',
 };
 
 /** A desktop that answers get_desktop_update_command with `current` and the other commands as given. */
@@ -129,6 +129,26 @@ describe('AppUpdatesSection', () => {
 
     expect(await screen.findByText('Version 2026.11.26 is ready')).toBeInTheDocument();
     expect(screen.queryByText(/ask for your password/)).not.toBeInTheDocument();
+  });
+
+  it('says that an update makes no backup and what an export can do instead', async () => {
+    const hint =
+      "Memory Desktop doesn't back up your data before an update. You can export it in Settings > Your data, but that file can only be imported into this same account, not into a new installation.";
+    desktop(status({ update: READY }));
+    const ready = render(<AppUpdatesSection />);
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    ready.unmount();
+
+    // Installing by hand changes the same data.
+    desktop(status({ update: { ...READY, canInstall: false } }));
+    const byHand = render(<AppUpdatesSection />);
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    byHand.unmount();
+
+    desktop(status());
+    render(<AppUpdatesSection />);
+    expect(await screen.findByText('This is the newest version.')).toBeInTheDocument();
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
   });
 
   it('links to the download when this copy cannot install the update itself', async () => {
@@ -290,7 +310,7 @@ describe('AppUpdatesSection', () => {
     expect(await screen.findByText(/can't update itself/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Memory Desktop releases' }));
     expect(h.openLinkOutsideApp).toHaveBeenCalledWith(
-      'https://github.com/companionintelligence/CI-Server/releases',
+      'https://github.com/companionintelligence/Companion-Memory/releases',
     );
   });
 });

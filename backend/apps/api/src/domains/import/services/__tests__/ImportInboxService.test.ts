@@ -4,6 +4,7 @@ import path from 'node:path';
 import config from '@ci/configuration';
 
 import { tempDirsRemovedAfterEach } from '../../__tests__/support/tempDirs';
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { acquireLocalUnit } from '../../sources/localAcquire';
 import { ImportInboxService, MAX_INBOX_BATCH_UNITS, SCAN_RECOGNITION_TIMING } from '../ImportInboxService';
 
@@ -189,7 +190,7 @@ describe('ImportInboxService.scan', () => {
     });
   });
 
-  it('creates a missing user subtree world-writable with the sticky bit, like /tmp', async () => {
+  itOnUnix('creates a missing user subtree world-writable with the sticky bit, like /tmp', async () => {
     // The api container runs as root: without the chmod the folder lands on
     // the host root-owned 755 and the desktop user cannot move archives in —
     // which is the entire point of the folder.
@@ -206,7 +207,7 @@ describe('ImportInboxService.scan', () => {
     expect((await stat(inbox)).mode & 0o7777).toBe(0o1777);
   });
 
-  it('leaves an existing inbox mode alone — a tightened operator mode stays tightened', async () => {
+  itOnUnix('leaves an existing inbox mode alone — a tightened operator mode stays tightened', async () => {
     const inbox = await freshInbox();
 
     await chmod(inbox, 0o750);
@@ -342,7 +343,7 @@ describe('ImportInboxService.scan', () => {
     });
   }, 120_000);
 
-  it('never follows symlinks, and counts what it skipped', async () => {
+  itOnUnix('never follows symlinks, and counts what it skipped', async () => {
     const inbox = await freshInbox();
     const outside = await tempDir('ci-outside-');
 
@@ -378,7 +379,7 @@ describe('ImportInboxService.scan', () => {
     });
   });
 
-  it('matches those claims through a SYMLINKED inbox path, where the two disagree', async () => {
+  itOnUnix('matches those claims through a SYMLINKED inbox path, where the two disagree', async () => {
     // The claim half of the same namespace split the declaration test pins:
     // a run records the path the resolver produced — a realpath — so a lookup
     // spelled the configured way matches nothing once the inbox crosses a
@@ -532,7 +533,7 @@ const runningAsRoot = process.getuid?.() === 0;
 const NO_PERMISSION = 'the server does not have permission to read it';
 
 describe('what the server cannot read', () => {
-  it('reports a folder it cannot read instead of treating it as empty', async () => {
+  itOnUnix('reports a folder it cannot read instead of treating it as empty', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -557,7 +558,7 @@ describe('what the server cannot read', () => {
     );
   });
 
-  it('names a folder deep inside one that holds nothing else', async () => {
+  itOnUnix('names a folder deep inside one that holds nothing else', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -581,7 +582,7 @@ describe('what the server cannot read', () => {
     );
   });
 
-  it('lists a folder it can only partly read, and says so on the unit', async () => {
+  itOnUnix('lists a folder it can only partly read, and says so on the unit', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -610,7 +611,7 @@ describe('what the server cannot read', () => {
     );
   });
 
-  it('reports a folder it can list but not open, and does not offer it', async () => {
+  itOnUnix('reports a folder it can list but not open, and does not offer it', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -633,7 +634,7 @@ describe('what the server cannot read', () => {
     );
   });
 
-  it('reports the entries it cannot look at, instead of failing the whole scan', async () => {
+  itOnUnix('reports the entries it cannot look at, instead of failing the whole scan', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -717,7 +718,7 @@ describe('what the server cannot read', () => {
     }
   });
 
-  it('lists only so many, and says there are more', async () => {
+  itOnUnix('lists only so many, and says there are more', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -775,7 +776,7 @@ async function acquire(inbox: string, unit: string, scratchDir: string) {
 }
 
 describe('what the server cannot move', () => {
-  it('offers nothing that unpack then fails to take out of the inbox', async () => {
+  itOnUnix('offers nothing that unpack then fails to take out of the inbox', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -795,7 +796,7 @@ describe('what the server cannot move', () => {
     );
   });
 
-  it('names a folder it can read but not write, with why, instead of offering it', async () => {
+  itOnUnix('names a folder it can read but not write, with why, instead of offering it', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -836,7 +837,7 @@ describe('what the server cannot move', () => {
     });
   });
 
-  it('offers nothing while the folder the items are in cannot be written', async () => {
+  itOnUnix('offers nothing while the folder the items are in cannot be written', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -862,7 +863,7 @@ describe('what the server cannot move', () => {
     );
   });
 
-  it('knows that in a sticky folder only the owner may move an entry', async () => {
+  itOnUnix('knows that in a sticky folder only the owner may move an entry', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -918,7 +919,7 @@ describe('what the server cannot move', () => {
     );
   });
 
-  it('refuses to start one by name, with why, and starts the rest', async () => {
+  itOnUnix('refuses to start one by name, with why, and starts the rest', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -939,7 +940,7 @@ describe('what the server cannot move', () => {
     );
   });
 
-  it('refuses a file in a folder it cannot write, by name', async () => {
+  itOnUnix('refuses a file in a folder it cannot write, by name', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -963,7 +964,7 @@ describe('what the server cannot move', () => {
     );
   });
 
-  it('leaves them out of an import of everything', async () => {
+  itOnUnix('leaves them out of an import of everything', async () => {
     if (runningAsRoot) {
       return;
     }
@@ -983,7 +984,7 @@ describe('what the server cannot move', () => {
 });
 
 describe('ImportInboxService.startBatch', () => {
-  it.each([
+  itOnUnix.each([
     ['cannot be listed', 0o000],
     ['lists but cannot be searched', 0o400],
   ])('refuses a folder that %s, rather than consuming it as an empty one', async (_case, mode) => {
@@ -1202,7 +1203,9 @@ describe('service drop folders', () => {
       ctx,
       expect.objectContaining({
         declaredSources: ['reddit'],
-        localSource: expect.objectContaining({ path: expect.stringContaining('reddit/export.zip') }),
+        localSource: expect.objectContaining({
+          path: expect.stringContaining(path.join('reddit', 'export.zip')),
+        }),
       }),
     );
     expect(startRun).toHaveBeenCalledWith(
@@ -1214,7 +1217,7 @@ describe('service drop folders', () => {
     );
   });
 
-  it('declares through a SYMLINKED inbox path, where the two paths disagree', async () => {
+  itOnUnix('declares through a SYMLINKED inbox path, where the two paths disagree', async () => {
     // The regression this pins: `resolveWithinRoots` resolves symlinks before
     // its containment check, so the resolved unit path is a realpath, while the
     // inbox directory is composed from config and is not. Where the configured
@@ -1302,7 +1305,7 @@ describe('ImportInboxService.onModuleInit', () => {
     });
   });
 
-  it('provisions a single new account without touching boot', async () => {
+  itOnUnix('provisions a single new account without touching boot', async () => {
     // The onboarding path: a user row was just created, and their folders
     // must exist without a restart or a first visit to the Inbox panel.
     const root = await tempDir('ci-inbox-scan-');
@@ -1654,7 +1657,7 @@ describe('folder-scoped recognition', () => {
 
     // The reddit FOLDER is the unit, recognized with only its importer —
     // the all-importers fan-out is the scan's dominant cost.
-    expect(optsFor('/reddit').only).toEqual(new Set(['reddit']));
+    expect(optsFor(`${path.sep}reddit`).only).toEqual(new Set(['reddit']));
     // loose.zip sits at the root, where the location says nothing.
     expect(optsFor('loose.zip').only).toBeUndefined();
   });
@@ -1672,7 +1675,7 @@ describe('folder-scoped recognition', () => {
     });
 
     const call = dataSourcesRecognize.mock.calls.find((c) =>
-      (c[1] as { fullPath: string }).fullPath.endsWith('/amazon'),
+      (c[1] as { fullPath: string }).fullPath.endsWith(`${path.sep}amazon`),
     );
     expect(call).toBeDefined();
     const only = (call![3] as { only?: ReadonlySet<string> }).only;

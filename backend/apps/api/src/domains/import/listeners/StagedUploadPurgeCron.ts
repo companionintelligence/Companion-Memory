@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { LoggerService } from '@ci/common/logging';
 import { Cron } from '@ci/common/schedule';
 
+import { AccountImportFilesService } from '../services/AccountImportFilesService';
 import { StagedSourceService } from '../services/StagedSourceService';
 
 /**
@@ -15,7 +16,7 @@ export const STAGED_UPLOAD_PURGE_CRON = '0 17 * * * *';
 /**
  * Reclaim upload bytes nobody will ever import.
  *
- * Two sweeps, because two different things go stale:
+ * Three sweeps, because three different things go stale:
  *
  *  - `purgeExpired` — registered uploads past their TTL. This is the
  *    registry's promise made true: an archive can sit staged between being
@@ -26,14 +27,17 @@ export const STAGED_UPLOAD_PURGE_CRON = '0 17 * * * *';
  *    directory whose request died before the registration. Registration
  *    cannot cover its own crash windows; the sweep is what makes "staged
  *    bytes cannot leak" structural rather than a happy-path claim.
+ *  - `sweepPurgedAccounts` — the import folders of an account that has been
+ *    deleted. The account purge deletes them itself; this is for what it left.
  *
- * The inbox is deliberately not swept: its folder belongs to the user, and
- * its contents wait until a batch consumes them.
+ * The inbox of a live account is deliberately not swept: its folder belongs to
+ * the user, and its contents wait until a batch consumes them.
  */
 @Injectable()
 export class StagedUploadPurgeCron {
   constructor(
     private readonly sources: StagedSourceService,
+    private readonly accountFiles: AccountImportFilesService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(StagedUploadPurgeCron.name);
@@ -70,7 +74,8 @@ export class StagedUploadPurgeCron {
   async purgeOnce(): Promise<number> {
     const expired = await this.sources.purgeExpired();
     const orphans = await this.sources.sweepUploadOrphans();
+    const accounts = await this.accountFiles.sweepPurgedAccounts();
 
-    return expired + orphans;
+    return expired + orphans + accounts;
   }
 }
