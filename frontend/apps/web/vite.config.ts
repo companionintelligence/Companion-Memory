@@ -329,6 +329,12 @@ export default defineConfig({
     // build handles `new URL(..., import.meta.url)` workers itself.
     exclude: ['@powersync/web', '@powersync/capacitor', '@capacitor-community/sqlite'],
   },
+  build: {
+    // A small font would become a `data:` address in the stylesheet, which the
+    // gateway's `font-src 'self'` refuses. Undefined leaves every other file to
+    // Vite's own size limit.
+    assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
+  },
   worker: {
     // @powersync/web ships its SQLite worker as an ES module; the default
     // 'iife' format can't be code-split and fails the production build with

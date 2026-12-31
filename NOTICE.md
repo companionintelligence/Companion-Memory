@@ -41,6 +41,10 @@ The licence texts named below are in [`LICENSES/`](LICENSES/).
   is the `territory="001"` rows of `common/supplemental/windowsZones.xml` from
   [unicode-org/cldr](https://github.com/unicode-org/cldr) (commit `c4bb2c199c53`), Copyright © 1991-2013
   Unicode, Inc., under the Unicode License V3 (`LICENSES/Unicode-3.0.txt`).
+- **Manrope.** The web app ships the font files of
+  [`@fontsource/manrope`](https://fontsource.org/fonts/manrope), unmodified. Copyright 2019 The Manrope
+  Project Authors (<https://github.com/googlefonts/manrope>), under the SIL Open Font License 1.1
+  (`LICENSES/OFL-1.1-manrope.txt`).
 <!-- end hand-authored -->
 
 ## Copyleft and reciprocal-licence dependencies

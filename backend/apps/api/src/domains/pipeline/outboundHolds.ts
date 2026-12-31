@@ -25,7 +25,8 @@ const STAGE_OUTBOUND_PATH: Readonly<Record<string, OutboundPathKey>> = {
 
 /**
  * The outbound switch that is holding this stage right now, or `null` when the
- * stage may run.
+ * stage may run. Local-only mode (`CI_LOCAL_ONLY`) holds the link preview stage
+ * the same way as its switch does.
  *
  * ── Why a HOLD, and why it sits before the ledger ──────────────────────────
  *

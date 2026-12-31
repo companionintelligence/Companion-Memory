@@ -170,7 +170,8 @@ function buildRoute(
   // as eval — without it the worker's init throws and anything awaiting the local
   // database (logout's disconnectAndClear()) hangs. Mirrors nginx.conf.
   // No third-party script or connection is allowed: the map draws its own route
-  // lines, so no place leaves the browser for them.
+  // lines, so no place leaves the browser for them. Nor is a third-party stylesheet
+  // or font: the web build carries Manrope.
   // Copy 3 of 3 of this policy. The other two are the http{} block and the
   // /assets/ location in infrastructure/gateway/nginx.conf. They already drift
   // (this one carries 'unsafe-inline' and the ws:// dev origins); change all
@@ -178,8 +179,8 @@ function buildRoute(
   // nothing in the gateway-served and desktop builds. The gateway's /static/
   // location sends a sandboxed policy of its own that this dev route does not.
   const csp =
-    "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' " +
-    "https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src * data: blob:; " +
+    "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
+    "font-src 'self'; img-src * data: blob:; " +
     "media-src 'self' blob:; connect-src 'self' " +
     `ws://${host} wss://${host}${powersyncConnectSrc}; worker-src 'self'; ` +
     "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; " +

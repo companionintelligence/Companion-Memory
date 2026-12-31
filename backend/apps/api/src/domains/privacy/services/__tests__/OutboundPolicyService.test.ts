@@ -1,7 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
 
-import { OutboundPolicyStore } from '@ci/common/outbound';
+import { isOutboundEnabled, OutboundPolicyStore } from '@ci/common/outbound';
 
 import { OutboundPolicyService } from '../OutboundPolicyService';
 
@@ -47,21 +47,48 @@ describe('OutboundPolicyService', () => {
     });
   });
 
-  it('refuses to switch on a path the operator has locked', async () => {
+  describe('in local-only mode (CI_LOCAL_ONLY=true)', () => {
     const original = process.env.CI_LOCAL_ONLY;
-    process.env.CI_LOCAL_ONLY = 'true';
 
-    try {
-      const { service, query } = build();
+    beforeEach(() => {
+      process.env.CI_LOCAL_ONLY = 'true';
+    });
 
-      await expect(service.set('crash_reports', true, 'user-1')).rejects.toBeInstanceOf(ConflictException);
-      expect(query).not.toHaveBeenCalled();
-    } finally {
+    afterEach(() => {
       if (original === undefined) {
         delete process.env.CI_LOCAL_ONLY;
       } else {
         process.env.CI_LOCAL_ONLY = original;
       }
-    }
+    });
+
+    it.each(['crash_reports', 'link_previews'] as const)(
+      'refuses to switch on a path the operator has locked: %s',
+      async (key) => {
+        const { service, query } = build();
+
+        await expect(service.set(key, true, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+        expect(query).not.toHaveBeenCalled();
+      },
+    );
+
+    it('shows link previews as off, says why, and keeps what the person chose', () => {
+      const { paths } = build().service.get();
+
+      expect(paths.find((p) => p.key === 'link_previews')).toMatchObject({
+        enabled: true,
+        effective: false,
+        locked: true,
+        lockedReason: expect.stringContaining('CI_LOCAL_ONLY'),
+      });
+    });
+
+    it('leaves place lookups and sign-in through Portal to the person', () => {
+      const { paths } = build().service.get();
+
+      expect(paths.filter((p) => !p.locked).map((p) => p.key)).toEqual(['place_lookups', 'portal_oauth']);
+      expect(isOutboundEnabled('place_lookups')).toBe(true);
+      expect(isOutboundEnabled('portal_oauth')).toBe(true);
+    });
   });
 });

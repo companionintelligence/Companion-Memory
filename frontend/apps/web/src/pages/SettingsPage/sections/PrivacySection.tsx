@@ -42,7 +42,7 @@ export const OUTBOUND_COPY: Record<OutboundKey, { label: string; sends: string }
   link_previews: {
     label: 'Link previews',
     sends:
-      'The appliance fetches linked pages from the open web to read their title, image and description. Without this, links show as plain URLs.',
+      "The appliance opens the links of saved items, such as bookmarks, posts and songs, to read their title, description and picture, and looks up film and show titles on Wikidata and Wikipedia. Those sites see the link or title and the appliance's IP address. Links to Google Maps, Google Search and Waze are not opened, apart from a few rare forms. When this is off, it opens no links. Saved previews stay, but a picture that was never copied to the appliance, such as a Spotify cover, is not shown.",
   },
   portal_oauth: {
     label: 'Sign-in through Portal',
