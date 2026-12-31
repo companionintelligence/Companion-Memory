@@ -578,6 +578,40 @@ describeWithDb(`Connection evidence and ownership (${availability.target})`, () 
     expect(await runner.query('SELECT id FROM ci.communications WHERE id = $1', [id])).toEqual([]);
   });
 
+  it('frees the address of a contact that leaves with its connection', async () => {
+    const contact = await node('Person', owner, first);
+    const keptContact = await node('Person', owner, second);
+    for (const [id, mail] of [
+      [contact, 'gone@example.invalid'],
+      [keptContact, 'kept@example.invalid'],
+    ]) {
+      await runner.query(
+        `INSERT INTO ci.entity_identifiers (entity_id, owner_user_id, kind, value_normalized, raw_value)
+         VALUES ($1, $2, 'email', $3, $3)`,
+        [id, owner, mail],
+      );
+    }
+
+    const text = await node('Communication', owner, null);
+    await runner.query(
+      `INSERT INTO ci.communications (id, time, user_id, communication_type, direction, content, from_entity_id, to_entity_ids)
+       VALUES ($1, now(), $2, 'chat', 'inbound', 'fixture', $3, $4::uuid[])`,
+      [text, owner, contact, [contact, keptContact]],
+    );
+    await disconnect();
+    const [left] = await runner.query(
+      'SELECT from_entity_id AS f, to_entity_ids AS t FROM ci.communications WHERE id = $1',
+      [text],
+    );
+    expect(left).toEqual({ f: null, t: [keptContact] });
+    expect(await runner.query('SELECT 1 FROM ci.entities WHERE entity_id = $1', [contact])).toEqual([]);
+    const held = await runner.query(
+      'SELECT value_normalized AS v FROM ci.entity_identifiers WHERE owner_user_id = $1 ORDER BY 1',
+      [owner],
+    );
+    expect(held).toEqual([{ v: 'kept@example.invalid' }]);
+  });
+
   it('detaches evidenced children, clears HBPE links, and requeues only deleted UTC days', async () => {
     const doomed = await event('2023-01-03T01:00Z');
     await event('2023-01-03T02:00Z');

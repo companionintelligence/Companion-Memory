@@ -329,6 +329,8 @@ export const DROP_SLUG_REASONS: Readonly<Record<string, DropReason>> = {
   duplicate_in_run: 'duplicate_in_run',
   /** A repeat sighting of an entity, merged into the row already staged. StagedCounts.entitiesGrown. */
   entity_merged: 'duplicate_in_run',
+  /** StagedWriter: Postgres refused this one record; the rest of its batch was staged. */
+  row_stage_failed: 'row_failed',
   /** PushStage: every destination for this row already held it. */
   already_in_destination: 'already_present',
   /**

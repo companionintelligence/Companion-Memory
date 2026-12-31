@@ -17,7 +17,13 @@ import {
   type DeletedConnectionPurger,
 } from '@ci/domains/connections';
 import { ImportRunService } from '@ci/domains/import';
-import { clearHbpeLinks, lockFiles, readFileTrail } from '@ci/domains/memory';
+import {
+  clearHbpeLinks,
+  lockFiles,
+  PERSON_REFERENCES,
+  readFileTrail,
+  releaseIdentifiers,
+} from '@ci/domains/memory';
 import { OrphanCleanupService } from '@ci/domains/search-ingress';
 import {
   AccountPurgeService,
@@ -1528,6 +1534,21 @@ export class DataDeletionService implements AccountGrantRevoker, DeletedConnecti
         }
 
         countDeleted(counts, `ci.${table}`, removed);
+        if (table === 'entities') {
+          // A person the connection brought may be named by what another source still holds.
+          await releaseIdentifiers(manager, ids, PERSON_REFERENCES);
+          await manager.query(
+            'UPDATE ci.communications SET from_entity_id = NULL WHERE user_id = $1 AND from_entity_id = ANY($2::uuid[])',
+            [userId, ids],
+          );
+          await manager.query(
+            `UPDATE ci.communications
+                SET to_entity_ids = ARRAY(SELECT x FROM unnest(to_entity_ids) AS x WHERE x <> ALL($2::uuid[]))
+              WHERE user_id = $1 AND to_entity_ids && $2::uuid[]`,
+            [userId, ids],
+          );
+        }
+
         // GraphDeltaWriter history outlives its subjects. A separate statement
         // also sees any tombstones produced by a legacy AFTER DELETE trigger.
         countDeleted(

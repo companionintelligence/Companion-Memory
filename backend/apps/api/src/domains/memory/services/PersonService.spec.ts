@@ -1,4 +1,5 @@
 import type { UserServiceContext } from '@ci/common/context';
+import { PersonRemovedEvent } from '@ci/domains/memory/events';
 
 import { PersonEntity } from '../entities/PersonEntity';
 
@@ -231,6 +232,75 @@ describe('PersonService single create still emits', () => {
       { emitCreated: false },
     );
 
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('PersonService remove', () => {
+  const ALEX = '11111111-1111-7111-8111-111111111111';
+
+  /** A service whose delete runs in a transaction that writes down what it was asked, in order. */
+  function makeRemoveService(stored: PersonEntity | null) {
+    const statements: Array<{ sql: string; params?: unknown[] }> = [];
+    const transactional = {
+      findOne: jest.fn(async () => stored),
+      remove: jest.fn(async (entity: PersonEntity) => {
+        statements.push({ sql: 'the person' });
+
+        return entity;
+      }),
+    };
+    const manager = {
+      getRepository: jest.fn(() => transactional),
+      query: jest.fn(async (sql: string, params?: unknown[]) => {
+        statements.push({ sql: sql.replace(/\s+/g, ' ').trim(), params });
+      }),
+    };
+    const repository = {
+      target: PersonEntity,
+      metadata: { target: PersonEntity, primaryColumns: [{ propertyName: 'id' }] },
+      manager: { transaction: jest.fn(async (work: (m: unknown) => unknown) => work(manager)) },
+    };
+    const send = jest.fn(async () => []);
+    const service = new PersonService(
+      repository as never,
+      { setContext: jest.fn() } as never,
+      { send } as never,
+    );
+
+    return { service, statements, send };
+  }
+
+  it('frees their addresses in the transaction that deletes them, and remembers none of them', async () => {
+    const alex = Object.assign(new PersonEntity(), { id: ALEX, name: 'Alex', userId: USER });
+    const { service, statements, send } = makeRemoveService(alex);
+
+    await expect(service.remove(CONTEXT, ALEX)).resolves.toBe(true);
+
+    const about = (pattern: RegExp) => statements.filter(({ sql }) => pattern.test(sql));
+
+    // What the address resolved to, what the messages resolved to, and what Alex said about themselves.
+    expect(about(/^DELETE FROM ci\.entity_identifiers/)).toEqual([
+      expect.objectContaining({ params: [[ALEX]] }),
+    ]);
+    expect(about(/^UPDATE ci\.identifier_claims SET entity_id = NULL/)).toEqual([
+      expect.objectContaining({ params: [[ALEX]] }),
+    ]);
+    expect(about(/^DELETE FROM ci\.identifier_claims/)).toEqual([
+      expect.objectContaining({ params: [[ALEX], 'person'] }),
+    ]);
+    expect(about(/^the person$/)).toHaveLength(1);
+    // A delete is not a forget.
+    expect(about(/forgotten_identifiers/)).toEqual([]);
+    expect(send).toHaveBeenCalledWith(PersonRemovedEvent, { personId: ALEX });
+  });
+
+  it('frees nothing when there is no such person of the caller’s', async () => {
+    const { service, statements, send } = makeRemoveService(null);
+
+    await expect(service.remove(CONTEXT, ALEX)).resolves.toBe(false);
+
+    expect(statements).toEqual([]);
     expect(send).not.toHaveBeenCalled();
   });
 });

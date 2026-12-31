@@ -3,7 +3,14 @@ import type { Graph } from '../datasources/timeline';
 const NUL = '\u0000';
 
 /**
- * Strip U+0000 from every string a graph carries, before anything reads it.
+ * Half an emoji: a UTF-16 surrogate without its other half. Under the `u` flag
+ * a whole pair is one code point, so this only ever matches a lone one.
+ */
+const HALF_CHARACTER = /\p{Surrogate}/gu;
+
+/**
+ * Strip U+0000 from every string a graph carries, and replace half characters
+ * with U+FFFD, before anything reads it.
  *
  * JSON allows `\u0000` and the parsers pass it through faithfully — a real
  * Discord export contained one message with a pasted WebGL shader log, whose
@@ -14,12 +21,17 @@ const NUL = '\u0000';
  * channel after the poisoned one was discarded: one character cost ~2,600 of
  * 13,613 messages.
  *
+ * Half a character is the same trap: an export that cut a post through an emoji
+ * is legal JavaScript, and Postgres refuses it in `jsonb` ("invalid input
+ * syntax for type json"). U+FFFD is what the push writes for one too
+ * (push/canonical.ts sanitizeText).
+ *
  * Stripped at push, not at parameter-binding time, so the identity functions
  * (`hashItem`, `entityKey`, `entityIdentityKey`) hash the same bytes the row
  * stores — `identity_key` is itself a text column, so an unsanitized hash
  * input would not even have made it to disk to disagree with.
  *
- * Only U+0000 is removed. Every other control character is legal in Postgres,
+ * Nothing else is touched. Every other control character is legal in Postgres,
  * and staging is deliberately the lane that preserves records as the export
  * had them; the push side already narrows further for its own lanes
  * (push/canonical.ts).
@@ -61,20 +73,21 @@ function scrub(value: object, seen: WeakSet<object>): void {
   for (const key of Object.keys(record)) {
     const cleaned = scrubbed(record[key], seen);
 
-    // jsonb refuses U+0000 in KEY position too, and a parser that put NUL in a
+    // jsonb refuses both in KEY position too, and a parser that put one in a
     // value could put it in a key.
-    if (key.includes(NUL)) {
+    const storableKey = storable(key);
+
+    if (storableKey !== key) {
       delete record[key];
-      record[key.replaceAll(NUL, '')] = cleaned;
-    } else {
-      record[key] = cleaned;
     }
+
+    record[storableKey] = cleaned;
   }
 }
 
 function scrubbed(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === 'string') {
-    return value.includes(NUL) ? value.replaceAll(NUL, '') : value;
+    return storable(value);
   }
 
   if (value != null && typeof value === 'object') {
@@ -82,4 +95,9 @@ function scrubbed(value: unknown, seen: WeakSet<object>): unknown {
   }
 
   return value;
+}
+
+/** Halves first: removing the NUL between two of them would join them into a character nobody wrote. */
+function storable(text: string): string {
+  return text.replace(HALF_CHARACTER, '\uFFFD').replaceAll(NUL, '');
 }

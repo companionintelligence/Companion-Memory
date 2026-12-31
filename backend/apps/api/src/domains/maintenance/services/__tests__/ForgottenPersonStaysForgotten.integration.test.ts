@@ -42,6 +42,8 @@ import { PersonStubBackfillService } from '../PersonStubBackfillService';
  *  - everybody else on the same mail is created as before;
  *  - it is the owner's record: another account that has the same address on its mail is unaffected;
  *  - a person known only by a display name can come back, because names are not recorded;
+ *  - a person who was only deleted in the app, and so is on no record, comes back with a new message
+ *    from them and not with the old ones;
  *  - the limit that is documented: a contact card imported again is a source arriving again.
  *
  * Opt-in like its neighbours: set `MEMORY_TEST_DATABASE_URL` to a migrated database of your OWN, or run
@@ -377,6 +379,45 @@ describeWithDb(`a forgotten person stays forgotten against Postgres (${availabil
 
     expect(reborn).toHaveLength(1);
     expect(reborn[0]).not.toBe(dana);
+  });
+
+  it('links a new message to a new person after a plain delete, and not to the one who is gone', async () => {
+    const { dana } = await mailbox();
+
+    // The app's delete, which is not a forget: the address is anybody's again.
+    await people.remove(owner, dana);
+
+    const arrived = await message(ownerId, { from: `Dana Quill <${email('dana')}>`, to: [email('sam')] });
+
+    await listener.handleCreated({ communicationId: arrived } as never);
+
+    const known = await peopleKnownBy(ownerId, email('dana'));
+    const [{ from_entity_id: sender }] = await dataSource.query(
+      'SELECT from_entity_id FROM ci.communications WHERE id = $1',
+      [arrived],
+    );
+
+    expect(known).toHaveLength(1);
+    expect(known[0]).not.toBe(dana);
+    expect(sender).toBe(known[0]);
+  });
+
+  it('does not bring a person back after a plain delete from what they had sent before it', async () => {
+    const dana = await importContact(owner, 'dana', 'Dana Quill');
+    const text = { from: `Dana Quill <${email('dana')}>` };
+
+    // A text says nothing about who it was sent to, so every pass looks at it again.
+    await message(ownerId, text, { from: dana });
+    await people.remove(owner, dana);
+    await stubs.backfill(ownerId);
+
+    expect(await peopleKnownBy(ownerId, email('dana'))).toEqual([]);
+
+    // One that is imported later has no sender yet.
+    await message(ownerId, text, {}, 5);
+    await stubs.backfill(ownerId);
+
+    expect(await peopleKnownBy(ownerId, email('dana'))).toHaveLength(1);
   });
 
   it('is the owner’s record: another account with the same address on its mail is unaffected', async () => {

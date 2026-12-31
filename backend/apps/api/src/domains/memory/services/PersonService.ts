@@ -33,6 +33,7 @@ import { EntityService } from './EntityService';
 import { GraphDeltaWriter, changedFieldsBetween } from './GraphDeltaWriter';
 import { type JsonbLeafPatch, buildJsonbLeafPatchSql } from './jsonbLeafPatch';
 import { type PurgedPeople, purgePersonAggregates } from './personPurge';
+import { PERSON_REFERENCES, releaseIdentifiers } from './purgeTeardown';
 
 /**
  * Keys a sync stamps into a person's bag on every run, whatever else it changes:
@@ -1046,8 +1047,17 @@ export class PersonService extends EntityService<PersonEntity, Person> {
     return this.findById(context, id);
   }
 
+  /**
+   * Deletes a person in the app. Their email addresses, phone numbers and names are
+   * free for somebody else from then on ({@link releaseIdentifiers}). The messages they
+   * were on still point at them, which is how the people pass knows not to create them
+   * again from those. A message that arrives later does create them again: what stops
+   * that too is {@link purge}.
+   */
   async remove(context: ServiceContext, id: string): Promise<boolean> {
-    const removed = await this.delete(context, id);
+    const removed = await this.delete(context, id, (manager) =>
+      releaseIdentifiers(manager, [id], PERSON_REFERENCES),
+    );
 
     if (!removed) {
       return false;

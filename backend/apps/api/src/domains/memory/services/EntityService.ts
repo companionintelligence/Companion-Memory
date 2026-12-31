@@ -157,9 +157,17 @@ export abstract class EntityService<E extends ObjectLiteral, T> {
    * keeping TypeORM lifecycle subscribers firing and giving the caller a place
    * to observe the prior state.
    *
+   * `withinTx` runs in the same transaction, once the entity is found and
+   * before it is removed. It is for the rows that name the entity and have no
+   * foreign key to go with it.
+   *
    * @returns `true` if a matching entity was found and removed, `false` otherwise.
    */
-  async delete(context: ServiceContext, id: string): Promise<boolean> {
+  async delete(
+    context: ServiceContext,
+    id: string,
+    withinTx?: (manager: EntityManager) => Promise<void>,
+  ): Promise<boolean> {
     const where: Record<string, unknown> = {
       [this.primaryKey]: id,
       ...this.scopeToUser(context),
@@ -173,6 +181,7 @@ export abstract class EntityService<E extends ObjectLiteral, T> {
         return false;
       }
 
+      await withinTx?.(manager);
       await repository.remove(before);
 
       return true;

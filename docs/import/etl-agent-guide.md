@@ -696,6 +696,13 @@ Every input carries `(source_type, source_system, source_id)`:
   staging id is a fresh uuid per run; using it would make an identical re-import
   a brand new record instead of the no-op the triple exists to produce.
 
+**An importer that changes an id needs a way back to the stored one.** Texts from
+`sms_backup_restore` were told apart by their time alone, so of two texts of one
+second only the first was stored. Their id now says who and what as well. `push`
+works out the id a text had before, and a text that is stored under it keeps it
+(`push/savedTexts.ts`), so importing the same backup again adds only what was left
+out.
+
 Idempotency belongs to the destination, not to the push. Nothing in `PushStage`
 checks whether a record already exists; the database decides:
 
@@ -1873,6 +1880,11 @@ the per-record free-text detail is deliberately discarded so the ledger stays a
 comparable set of stable slugs rather than growing with the import. If a parser
 you are touching discards a record and does **not** call `drop()`, that is a bug
 in its own right: it is the difference between a decided record and silent loss.
+
+The writer itself drops in two cases, and only that one record: a bare location
+fix whose coordinates cannot exist (`position_without_fix`), and a record Postgres
+refuses to store (`row_stage_failed`; its message is in the server log). A failure
+that is not about one record, such as a full disk, still fails the source.
 
 `COLLAPSED_DISTINCT_PATH` (the slug `collapsed-distinct-path`) is the one you
 should never ignore: it means two records hashed alike from different paths with
