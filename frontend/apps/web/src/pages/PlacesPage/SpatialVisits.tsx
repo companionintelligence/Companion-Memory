@@ -241,6 +241,7 @@ function SessionVisits({
       path === 'review/check' ||
       path === 'dialogue/read' ||
       path === 'dialogue/room-read' ||
+      path === 'dialogue/design-read' ||
       path === 'review/close';
     if (allowOffline && applianceWritesBlocked()) {
       requestConnectionRefresh();

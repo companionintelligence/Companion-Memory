@@ -6,6 +6,7 @@ import { z } from 'zod/v3';
 import type { UserServiceContext } from '@ci/common/context';
 
 import type { SpatialVisitService } from './services/SpatialVisitService';
+import type { DesignRequest } from './spatialDesign';
 import type { DialogueRequest } from './spatialDialogue';
 import type { RoomRequest } from './spatialRoom';
 import { spatialId, spatialReviewGrant, spatialRevision, type SpatialVisit } from './spatialVisit';
@@ -20,10 +21,13 @@ export const reviewSelection = z
     afterRevision: spatialRevision,
     dialogue: z.literal(true).optional(),
     room: z.literal(true).optional(),
+    design: z.literal(true).optional(),
   })
   .strict()
   .refine(
-    (input) => (!input.dialogue || input.viewer === 'oscar') && (!input.room || input.dialogue === true),
+    (input) =>
+      (!input.dialogue || input.viewer === 'oscar') &&
+      (!(input.room || input.design) || input.dialogue === true),
   );
 export const reviewHandle = z.object({ viewer, grant: spatialReviewGrant }).strict();
 type Selection = z.infer<typeof reviewSelection>;
@@ -68,6 +72,7 @@ type Review = {
   owner: string;
   selection: Selection;
   fingerprint: string;
+  scopes?: string;
   expiresAt: number;
   timer: NodeJS.Timeout;
 };
@@ -80,7 +85,7 @@ type Review = {
 export class SpatialReviews {
   private readonly active = new Map<string, Review>();
 
-  constructor(private readonly visits: Pick<SpatialVisitService, 'compare'>) {}
+  constructor(private readonly visits: Pick<SpatialVisitService, 'compare' | 'designScopes'>) {}
 
   private async snapshot(context: UserServiceContext, selection: Selection) {
     // One owner-filtered database snapshot. compare validates both rows, their
@@ -99,11 +104,13 @@ export class SpatialReviews {
     // a copy of any names, coordinates or other observations in the registry.
     const fingerprint = fingerprintOf(before, after);
 
-    return { before, after, fingerprint };
+    const scopes = selection.design ? await this.visits.designScopes(context, selection) : undefined;
+
+    return { before, after, fingerprint, scopes };
   }
 
   async open(context: UserServiceContext, selection: Selection) {
-    const { before, after, fingerprint } = await this.snapshot(context, selection);
+    const { before, after, fingerprint, scopes } = await this.snapshot(context, selection);
     const owner = context.userId;
     // Check capacity after the asynchronous read, just before reserving the slot.
     // One account cannot evict another owner's active review.
@@ -114,7 +121,7 @@ export class SpatialReviews {
     const grant = randomBytes(32).toString('hex');
     const expiresAt = Date.now() + lifetime;
     const timer = setTimeout(() => this.active.delete(grant), lifetime).unref();
-    this.active.set(grant, { owner, selection: { ...selection }, fingerprint, expiresAt, timer });
+    this.active.set(grant, { owner, selection: { ...selection }, fingerprint, scopes, expiresAt, timer });
 
     return {
       grant,
@@ -130,13 +137,17 @@ export class SpatialReviews {
   }
 
   /** Only the Memory tab can use the handle. Existing viewer approvals
-   * never confer permission to share a conversation. All room requests
-   * require a record key and the additional grant for 3D data. */
-  dialogueAccess(context: UserServiceContext, input: DialogueRequest | RoomRequest) {
+   * never confer permission to share a conversation. A design grant
+   * cannot disclose a mesh or a room grant disclose a design. */
+  dialogueAccess(
+    context: UserServiceContext,
+    input: DialogueRequest | RoomRequest | DesignRequest,
+    operation?: 'room' | 'design',
+  ) {
     const review = this.lookup(context, { grant: input.grant, viewer: 'oscar' });
     if (
       !review?.selection.dialogue ||
-      ('record' in input && !review.selection.room) ||
+      ('record' in input && (!operation || !review.selection[operation])) ||
       review.selection.before !== input.before ||
       review.selection.after !== input.after ||
       review.selection.beforeRevision !== input.beforeRevision ||
@@ -155,6 +166,8 @@ export class SpatialReviews {
       ) {
         throw new NotFoundException();
       }
+
+      return review.scopes;
     };
   }
 
@@ -165,12 +178,13 @@ export class SpatialReviews {
     }
 
     try {
-      const { fingerprint } = await this.snapshot(context, entry.selection);
+      const { fingerprint, scopes } = await this.snapshot(context, entry.selection);
       // Close or expiry may have won while the database read was in flight.
       if (
         this.active.get(handle.grant) !== entry ||
         Date.now() >= entry.expiresAt ||
-        entry.fingerprint !== fingerprint
+        entry.fingerprint !== fingerprint ||
+        entry.scopes !== scopes
       ) {
         throw new NotFoundException();
       }

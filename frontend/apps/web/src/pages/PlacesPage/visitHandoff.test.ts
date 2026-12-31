@@ -31,13 +31,13 @@ const comparison = compareEvidence(visit(1), visit(2));
 const selection = { objectId: id(6), record: 'b' as const };
 const grant = 'a'.repeat(64);
 const origin = 'https://atlas.ci.computer';
-const open = (viewer: Viewer = 'atlas', guide?: Guide, room = false) => {
+const open = (viewer: Viewer = 'atlas', guide?: Guide, room = false, design = false) => {
   const popup = {} as Window;
   const launch = vi.spyOn(window, 'open').mockReturnValue(popup);
   const log = vi.fn();
   const load = vi.fn();
   const port = { postMessage: vi.fn(), close: vi.fn() } as unknown as MessagePort;
-  const stop = openVisitReview(viewer, comparison, load, log, selection, guide, room);
+  const stop = openVisitReview(viewer, comparison, load, log, selection, guide, room, design);
   function ready(source: Window = popup, from = new URL(destinations[viewer]).origin) {
     window.dispatchEvent(
       new MessageEvent('message', { source, origin: from, data: 'companion.review.ready.v1', ports: [port] }),
@@ -168,15 +168,162 @@ describe('private guide conversations', () => {
   const send = (port: MessagePort, data: object) =>
     port.onmessage!.call(port, new MessageEvent('message', { data: { ...request, ...data } }));
 
-  async function connect(viewer: Viewer, guide?: Guide, room = false) {
+  async function connect(viewer: Viewer, guide?: Guide, room = false, design = false) {
     vi.useFakeTimers();
-    const review = open(viewer, guide, room);
+    const review = open(viewer, guide, room, design);
     review.load.mockResolvedValueOnce(review.result).mockResolvedValue({ closed: true });
     review.ready();
     await vi.advanceTimersByTimeAsync(1);
 
     return review;
   }
+
+  const appliance = {
+    id: request.id,
+    kind: 'dishwasher',
+    x: 1.25,
+    z: -1.5,
+    width: 0.6,
+    depth: 0.6,
+    height: 0.84,
+    rotation: 90,
+    projection: 0.6,
+    open: true,
+  };
+  const layout = { name: 'Galley', items: [appliance] };
+  const design = {
+    layouts: [{ name: 'Baseline', items: [] }, layout],
+    selected: 1,
+    decision: 'preferred',
+    note: 'Confirm the opposite cabinet.',
+    aisle: 1,
+    tolerance: 0.02,
+  };
+  const summary = { name: layout.name, decision: design.decision, note: design.note, version: 1 };
+  const read = { action: 'design-read', record: 'a' };
+  const write = { action: 'design-save', record: 'a', scope: turn.id, version: 0, design };
+  const empty = { scope: turn.id, version: 0, design: null, history: [] };
+  const receipt = { scope: turn.id, version: 1, design, history: [summary] };
+
+  it('authorizes a single plan design channel independently of measured room data', async () => {
+    const { load, port, launch, stop } = await connect('scan', 'oscar', false, true);
+    expect(launch.mock.lastCall?.[0]).toContain('/editor?voiceReview=1&designReview=1#spatial-review?from=');
+    expect(JSON.parse(load.mock.calls[0]![2].body)).toEqual({
+      ...pairKey,
+      viewer: 'oscar',
+      dialogue: true,
+      design: true,
+    });
+    expect(port.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dialogue: { guide: 'oscar', design: true } }),
+    );
+    for (const [cmd, state] of [
+      [read, empty],
+      [write, receipt],
+      [read, receipt],
+      [
+        { ...write, version: 1, design: null },
+        { ...empty, version: 2 },
+      ],
+    ] as const) {
+      load.mockResolvedValueOnce(state);
+      send(port, cmd);
+      await vi.advanceTimersByTimeAsync(1);
+      const [path, , init] = load.mock.lastCall!;
+      const { action, ...data } = cmd;
+      expect(path).toBe('dialogue/' + action);
+      expect(JSON.parse(init.body)).toEqual({ ...pairKey, grant, ...data });
+      expect(port.postMessage).toHaveBeenLastCalledWith({ ...reply, state });
+    }
+
+    send(port, { action: 'room-read', record: 'a' });
+    expect(port.close).toHaveBeenCalledOnce();
+    stop();
+  });
+  it('keeps design grants off maps and denies design access to an ordinary room grant', async () => {
+    for (const viewer of ['scan', 'compass', 'atlas'] as const) {
+      const { load, port, launch } = await connect(viewer, 'june', true, viewer !== 'scan');
+      expect(launch.mock.lastCall?.[0]).not.toContain('designReview');
+      expect(JSON.parse(load.mock.calls[0]![2].body)).not.toHaveProperty('design');
+      send(port, read);
+      expect(load.mock.calls.map((c) => c[0])).toEqual(['review', 'review/close']);
+      expect(port.close).toHaveBeenCalledOnce();
+    }
+  });
+  it('retains both opt-ins, reports a conflict without replay and drops a late design after revocation', async () => {
+    const { load, port, launch, stop } = await connect('scan', 'iris', true, true);
+    expect(launch.mock.lastCall?.[0]).toContain('voiceReview=1&roomReview=1&designReview=1');
+    expect(port.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dialogue: { guide: 'iris', room: true, design: true } }),
+    );
+    load.mockRejectedValueOnce(new FetchJsonError(409, 'private details'));
+    send(port, write);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.postMessage).toHaveBeenLastCalledWith({ ...reply, error: true });
+    let resolve!: (value: unknown) => void;
+    load.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    send(port, { ...read, record: 'b' });
+    stop();
+    resolve(receipt);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(load.mock.calls.map(([path]) => path)).toEqual([
+      'review',
+      'dialogue/design-save',
+      'dialogue/design-read',
+      'review/close',
+    ]);
+    expect(port.postMessage).toHaveBeenCalledTimes(3);
+    expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+  });
+  it('rejects invalid proposals and prevents the editor from overriding the pair or grant', async () => {
+    const altered = (items: unknown[]) => ({
+      ...write,
+      design: { ...design, selected: 0, layouts: [{ ...layout, items }] },
+    });
+    for (const cmd of [
+      { ...read, grant },
+      { ...read, record: 'other' },
+      { ...write, before: id(9) },
+      { ...write, scope: 'bad' },
+      { ...write, design: { ...design, selected: 2 } },
+      { ...write, design: { ...design, note: 'a\u202eb' } },
+      { ...write, design: { ...design, note: 'a\u061cb' } },
+      { ...write, design: { ...design, tolerance: 1.01 } },
+      altered([{ ...appliance, gps: [0, 1] }]),
+      altered([appliance, { ...appliance, id: appliance.id.toUpperCase() }]),
+      altered([{ ...appliance, x: Infinity }]),
+      altered([{ ...appliance, projection: 0 }]),
+      altered([{ ...appliance, rotation: 45 }]),
+    ]) {
+      const { load, port } = await connect('scan', 'june', false, true);
+      send(port, cmd);
+      expect(load.mock.calls.map(([path]) => path)).toEqual(['review', 'review/close']);
+      expect(port.close).toHaveBeenCalledOnce();
+    }
+  });
+  it('discards leaked fields, inconsistent history and mismatched save receipts', async () => {
+    for (const state of [
+      { ...receipt, grant },
+      { ...receipt, scope: request.id },
+      { ...receipt, history: [{ ...summary, name: 'Other' }] },
+      { ...receipt, history: [{ ...summary, account: 'extra' }] },
+      { ...receipt, version: 2, history: [{ ...summary, version: 2 }] },
+      { ...receipt, design: { ...design, aisle: 2 } },
+      { ...receipt, design: null },
+    ]) {
+      const { port, load } = await connect('scan', 'june', false, true);
+      load.mockResolvedValueOnce(state);
+      send(port, write);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(port.postMessage).toHaveBeenCalledTimes(2);
+      expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+    }
+  });
 
   it('keeps room grants separate and never sends guide scope to maps', async () => {
     const { load, port } = await connect('scan', 'june');

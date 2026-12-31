@@ -45,6 +45,11 @@ class FailureFixture {
     throw new BadRequestException({ message: 'Validation failed', errors: [{ key: marker }] });
   }
 
+  @Post('v1/spatial/dialogue/design-save')
+  design() {
+    throw new QueryFailedError('UPDATE ci.spatial_designs ...', [marker], new Error('write failed'));
+  }
+
   @Post('v1/spatial/dialogue/room-save')
   room() {
     throw new ConflictException(marker);
@@ -87,6 +92,7 @@ describe('private dialogue failures', () => {
     ['read', '{"question":"private-sentinel"oops}', 400],
     ['append', '{}', 500],
     ['plans', '{}', 400],
+    ['design-save', '{}', 500],
     ['CLEAR/?recheck=1', '{}', 409],
     ['missing?draft=private-sentinel', '{}', 404],
   ] as const)('keeps %s failures private and preserves the HTTP status', async (operation, body, status) => {
@@ -130,6 +136,16 @@ describe('private dialogue failures', () => {
       expect(reply.headers['cache-control']).toBe('private, no-store');
       expect(Sentry.captureException).not.toHaveBeenCalled();
     }
+  });
+
+  it('bounds designs before parsing and keeps oversized requests private', async () => {
+    const reply = await request(app.getHttpServer())
+      .post('/v1/spatial/dialogue/DESIGN-SAVE/?v=1')
+      .send({ note: marker, pad: 'x'.repeat(65536) })
+      .expect(413);
+    expect(reply.text).not.toContain(marker);
+    expect(reply.headers['cache-control']).toBe('private, no-store');
+    expect(Sentry.captureException).not.toHaveBeenCalled();
   });
 
   it('retains diagnostics on unrelated requests', async () => {

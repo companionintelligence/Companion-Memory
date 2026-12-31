@@ -81,10 +81,85 @@ const roomState = z
   .refine((r) => !!r.marks || (!r.position && !!r.mesh))
   .nullable();
 const roomResponse = z.strictObject({ version, scope: uuid, room: roomState });
+// Proposed layouts live in a visit's plan frame. Keep their scope, version and history
+// independent of both the measured room and observations. Only bounded values cross the port.
+const dimension = z.number().min(0.05).max(6);
+const item = z
+  .strictObject({
+    id: uuid,
+    kind: z.enum(['dishwasher', 'fridge', 'oven', 'cabinet', 'island', 'table', 'chair', 'counter']),
+    x: metres,
+    z: metres,
+    width: dimension,
+    depth: dimension,
+    height: dimension,
+    rotation: z.literal([0, 90, 180, 270]),
+    projection: z.number().min(0).max(3),
+    open: z.boolean(),
+  })
+  .refine((i) => !i.open || i.projection > 0);
+const designText = (limit: number) =>
+  z
+    .string()
+    .max(limit)
+    .refine((s) => s === s.trim() && !/[\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(s));
+const name = designText(48).min(1);
+const layout = z.strictObject({
+  name,
+  items: z
+    .array(item)
+    .max(24)
+    .refine((items) => new Set(items.map((i) => i.id.toLowerCase())).size === items.length),
+});
+const decision = z.enum(['draft', 'preferred']);
+const note = designText(300);
+const designValue = z
+  .strictObject({
+    layouts: z.array(layout).min(1).max(3),
+    selected: z.int().nonnegative(),
+    decision,
+    note,
+    aisle: z.number().min(0.05).max(10).nullable(),
+    tolerance: z.number().min(0).max(1),
+  })
+  .refine((d) => d.selected < d.layouts.length)
+  .nullable();
+const designResponse = z
+  .strictObject({
+    scope: uuid,
+    version,
+    design: designValue,
+    history: z.array(z.strictObject({ version: version.positive(), name, decision, note })).max(12),
+  })
+  .refine(({ version: current, design, history }) => {
+    if (design === null) {
+      return history.length === 0;
+    }
+
+    const latest = history.at(-1);
+
+    return (
+      latest?.version === current &&
+      latest.name === design.layouts[design.selected]?.name &&
+      latest.decision === design.decision &&
+      latest.note === design.note &&
+      history.every((entry, index) => entry.version === current - history.length + index + 1)
+    );
+  });
+
 const recordKey = z.enum(['a', 'b']);
 const envelope = { type: z.literal('companion.dialogue.request.v1'), id: uuid };
 const dialogueRequest = z.discriminatedUnion('action', [
   z.strictObject({ ...envelope, action: z.literal('read') }),
+  z.strictObject({ ...envelope, action: z.literal('design-read'), record: recordKey }),
+  z.strictObject({
+    ...envelope,
+    action: z.literal('design-save'),
+    record: recordKey,
+    scope: uuid,
+    version,
+    design: designValue,
+  }),
   z.strictObject({ ...envelope, action: z.literal('room-read'), record: recordKey }),
   z.strictObject({
     ...envelope,
@@ -140,6 +215,7 @@ export function openVisitReview(
   selection: { objectId: string; record: 'a' | 'b' },
   startWith?: Guide,
   allowRoom = false,
+  allowDesign = false,
 ) {
   const { before, after } = comparison;
   const pairKey = {
@@ -153,11 +229,17 @@ export function openVisitReview(
   const viewer = app === 'scan' ? 'oscar' : app;
   const dialogue = app === 'scan' && startWith ? { guide: startWith } : undefined;
   const room = !!dialogue && allowRoom;
+  const design = !!dialogue && allowDesign;
+  const permissions = { ...(room && { room: true }), ...(design && { design: true }) };
   const destination = new URL(destinations[app]);
   if (dialogue) {
     destination.searchParams.set('voiceReview', '1');
     if (room) {
       destination.searchParams.set('roomReview', '1');
+    }
+
+    if (design) {
+      destination.searchParams.set('designReview', '1');
     }
   }
 
@@ -222,7 +304,8 @@ export function openVisitReview(
 
     const input = request.data;
     const forRoom = input.action === 'room-read' || input.action === 'room-save';
-    if (forRoom && !room) {
+    const forDesign = input.action === 'design-read' || input.action === 'design-save';
+    if ((forRoom && !room) || (forDesign && !design)) {
       return close();
     }
 
@@ -242,13 +325,33 @@ export function openVisitReview(
           ...pairKey,
           grant,
           ...('version' in input && { version: input.version }),
-          ...(forRoom && { record: input.record }),
+          ...((forRoom || forDesign) && { record: input.record }),
+          ...(input.action === 'design-save' && { scope: input.scope, design: input.design }),
           ...(input.action === 'room-save' && { room: input.room }),
           ...(input.action === 'append' && { turn: input.turn }),
           ...(input.action === 'plans' && { plans: input.plans }),
         },
         AbortSignal.any([signal, AbortSignal.timeout(12000)]),
       );
+      if (forDesign) {
+        const saved = designResponse.safeParse(result);
+        if (
+          signal.aborted ||
+          expired() ||
+          !saved.success ||
+          (input.action === 'design-save' &&
+            (saved.data.scope !== input.scope ||
+              saved.data.version !== input.version + 1 ||
+              JSON.stringify(saved.data.design) !== JSON.stringify(input.design)))
+        ) {
+          return close('unavailable');
+        }
+
+        port?.postMessage({ ...response, state: saved.data });
+
+        return;
+      }
+
       if (forRoom) {
         const saved = roomResponse.safeParse(result);
         if (signal.aborted || expired() || !saved.success) {
@@ -339,7 +442,7 @@ export function openVisitReview(
       const reply = permission.parse(
         await post(
           'review',
-          { ...pairKey, viewer, ...(dialogue && { dialogue: true }), ...(room && { room: true }) },
+          { ...pairKey, viewer, ...(dialogue && { dialogue: true }), ...permissions },
           AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         ),
       );
@@ -373,7 +476,7 @@ export function openVisitReview(
         type: 'companion.review.open.v1',
         pair: reply.pair,
         selection,
-        ...(dialogue && { dialogue: { ...dialogue, ...(room && { room: true }) } }),
+        ...(dialogue && { dialogue: { ...dialogue, ...permissions } }),
       });
       status('active');
       timer = window.setInterval(() => void renew(), 20000);

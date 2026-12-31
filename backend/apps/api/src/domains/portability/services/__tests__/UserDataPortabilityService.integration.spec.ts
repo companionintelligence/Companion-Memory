@@ -556,6 +556,9 @@ describeWithDatabase(
       expect(archive.tables['ci.spatial_dialogues']).toBeUndefined();
       expect(stream.some((row) => row.table === 'ci.spatial_rooms')).toBe(false);
       expect(archive.tables['ci.spatial_rooms']).toBeUndefined();
+      expect(stream.some((row) => row.table === 'ci.spatial_designs')).toBe(false);
+      expect(archive.tables['ci.spatial_designs']).toBeUndefined();
+      expect(JSON.stringify([stream, archive])).not.toContain('Private design note');
       expect(JSON.stringify([stream, archive])).not.toContain('Private test flat');
       expect(JSON.stringify([stream, archive])).not.toContain('Private test question');
     });
@@ -564,6 +567,7 @@ describeWithDatabase(
       const { active, withdrawn, dialogue } = await seedReviewedVisits(dataSource, testUserId);
       const table = 'ci.reviewed_spatial_visits';
       const roomTable = 'ci.spatial_rooms';
+      const designTable = 'ci.spatial_designs';
       const dialogueTable = 'ci.spatial_dialogues';
       const replaced = { ...dialogue, version: 2, turns: [] };
       const context = { userId: testUserId } as never;
@@ -578,11 +582,16 @@ describeWithDatabase(
           ]),
           dataSource.query('SELECT * FROM ci.spatial_dialogues WHERE review_owner = $1', [testUserId]),
           dataSource.query('SELECT * FROM ci.spatial_rooms WHERE review_owner = $1', [testUserId]),
+          dataSource.query('SELECT * FROM ci.spatial_designs WHERE review_owner = $1 ORDER BY record', [
+            testUserId,
+          ]),
         ]);
       const expected = await current();
       expect(expected[0]).toHaveLength(3);
       expect(expected[1]).toEqual([dialogue]);
       expect(expected[2]).toHaveLength(1);
+      expect(expected[3]).toHaveLength(2);
+      const staleDesign = { ...expected[3][0], design: null, history: [], version: 2 };
       const staleRoom = { ...expected[2][0], room: null, version: 2 };
       noopServices.userService.findById = jest.fn().mockResolvedValue({ email: 'jane@example.com' });
       await service.importNdjsonStream(
@@ -592,6 +601,7 @@ describeWithDatabase(
           ...rows.map((row) => ({ type: 'row', table, row })),
           { type: 'row', table: dialogueTable, row: replaced },
           { type: 'row', table: roomTable, row: staleRoom },
+          { type: 'row', table: designTable, row: staleDesign },
         ]),
         'jane@example.com',
       );
@@ -602,7 +612,12 @@ describeWithDatabase(
         exportedAt: new Date().toISOString(),
         userId: testUserId,
         profile: null,
-        tables: { [table]: rows, [dialogueTable]: [replaced], [roomTable]: [staleRoom] },
+        tables: {
+          [table]: rows,
+          [dialogueTable]: [replaced],
+          [roomTable]: [staleRoom],
+          [designTable]: [staleDesign],
+        },
         fileBlobs: [],
       });
       expect(await current()).toEqual(expected);

@@ -1,8 +1,9 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { DataSource, type EntityManager } from 'typeorm';
+import { DataSource, type EntityManager, QueryFailedError } from 'typeorm';
 
 import type { UserServiceContext } from '@ci/common/context';
 
+import { designState, nextDesign, type DesignRequest } from '../spatialDesign';
 import { dialogueState, nextDialogue, type DialogueRequest } from '../spatialDialogue';
 import { nextRoom, roomState, type RoomRequest } from '../spatialRoom';
 import {
@@ -15,7 +16,7 @@ import {
   type SpatialVisit,
 } from '../spatialVisit';
 
-type Authorize = (pair?: { before: SpatialVisit; after: SpatialVisit }) => void;
+type Authorize = (pair?: { before: SpatialVisit; after: SpatialVisit }) => string | undefined;
 type SnapshotRow = { snapshot: unknown };
 type Receipt = Pick<SpatialVisit, 'visitId' | 'revision'>;
 
@@ -54,7 +55,7 @@ export class SpatialVisitService {
 
   private async inReview<T>(
     context: UserServiceContext,
-    input: DialogueRequest | RoomRequest,
+    input: DialogueRequest | RoomRequest | DesignRequest,
     authorize: Authorize,
     run: (
       manager: EntityManager,
@@ -80,7 +81,12 @@ export class SpatialVisitService {
         throw new NotFoundException();
       }
 
-      authorize({ before, after });
+      // Pin the plans shown alongside a design even if another device
+      // replaces a plan between dialogue-read and the first design-read.
+      const scopes = authorize({ before, after });
+      if (scopes !== undefined && scopes !== (await this.designScopes(context, input, manager))) {
+        throw new NotFoundException();
+      }
 
       const result = await run(manager, key, before, after);
       authorize();
@@ -111,13 +117,89 @@ export class SpatialVisitService {
 
       const next = nextDialogue(parsed.data, input, before, after);
       if (next !== parsed.data) {
-        await manager.query(
-          `INSERT INTO ci.spatial_dialogues
+        try {
+          await manager.query(
+            `INSERT INTO ci.spatial_dialogues
              (review_owner, before_id, after_id, before_revision, after_revision, version, turns, plans)
            VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)
            ON CONFLICT (review_owner, before_id, after_id) DO UPDATE
               SET version = excluded.version, turns = excluded.turns, plans = excluded.plans`,
-          [...key, next.version, JSON.stringify(next.turns), next.plans ? JSON.stringify(next.plans) : null],
+            [
+              ...key,
+              next.version,
+              JSON.stringify(next.turns),
+              next.plans ? JSON.stringify(next.plans) : null,
+            ],
+          );
+        } catch (error) {
+          if (
+            error instanceof QueryFailedError &&
+            'constraint' in error.driverError &&
+            error.driverError.constraint === 'spatial_design_attached'
+          ) {
+            throw new ConflictException('Clear affected designs before replacing a plan.');
+          }
+
+          throw error;
+        }
+      }
+
+      return next;
+    });
+  }
+
+  async designScopes(
+    context: UserServiceContext,
+    input: Pick<DesignRequest, 'before' | 'after' | 'beforeRevision' | 'afterRevision'>,
+    manager: EntityManager = this.dataSource.manager,
+  ) {
+    const rows = await manager.query<Array<{ scope: string }>>(
+      `SELECT s.scope FROM ci.spatial_designs s
+         JOIN ci.spatial_dialogues d USING (review_owner, before_id, after_id)
+        WHERE s.review_owner = $1 AND s.before_id = $2 AND s.after_id = $3
+          AND d.before_revision = $4 AND d.after_revision = $5 AND d.plans IS NOT NULL
+        ORDER BY s.record`,
+      [context.userId, input.before, input.after, input.beforeRevision, input.afterRevision],
+    );
+
+    return rows.map(({ scope }) => scope).join(',');
+  }
+
+  async design(context: UserServiceContext, input: DesignRequest, authorize: Authorize) {
+    return this.inReview(context, input, authorize, async (manager, key) => {
+      const [stored] = await manager.query<unknown[]>(
+        `SELECT s.version, s.scope, s.design, s.history
+           FROM ci.spatial_designs s
+           JOIN ci.spatial_dialogues d USING (review_owner, before_id, after_id)
+          WHERE s.review_owner = $1 AND s.before_id = $2 AND s.after_id = $3
+            AND d.before_revision = $4 AND d.after_revision = $5 AND d.plans IS NOT NULL
+            AND s.record = $6 FOR UPDATE OF s`,
+        [...key, input.record],
+      );
+      if (!stored) {
+        throw new ConflictException('Attach a plan before designing.');
+      }
+
+      const parsed = designState.safeParse(stored);
+      if (!parsed.success) {
+        throw new NotFoundException();
+      }
+
+      const next = nextDesign(parsed.data, input);
+      if (next !== parsed.data) {
+        await manager.query(
+          `UPDATE ci.spatial_designs SET version = $6, design = $7::jsonb, history = $8::jsonb
+            WHERE review_owner = $1 AND before_id = $2 AND after_id = $3 AND record = $4 AND scope = $5`,
+          [
+            context.userId,
+            input.before,
+            input.after,
+            input.record,
+            next.scope,
+            next.version,
+            next.design ? JSON.stringify(next.design) : null,
+            JSON.stringify(next.history),
+          ],
         );
       }
 
