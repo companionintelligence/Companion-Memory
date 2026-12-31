@@ -1,14 +1,21 @@
-import { FetchJsonError } from '@ci/common';
+import { FetchJsonError, setApiKey } from '@ci/common';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { uploadFilesToMemory } from '@/lib/memoryUpload';
-import { enqueueMemoryUpload, flushMemoryUploadQueue } from '@/lib/memoryUploadQueue';
+import {
+  enqueueMemoryUpload,
+  flushMemoryUploadQueue,
+  rehydrateMemoryUploadQueue,
+} from '@/lib/memoryUploadQueue';
 import {
   clearWaitingUploads,
   countWaitingUploads,
   countWaitingUploadsFor,
   deleteRefusedUploads,
+  getWaitingUpload,
+  retryRefusedUploads,
+  waitingUploadIds,
 } from '@/lib/waitingUploads';
 import { fakeIndexedDb } from '@/test/fakeIndexedDb';
 
@@ -28,14 +35,16 @@ async function saveFailing(error: Error) {
 
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubGlobal('indexedDB', fakeIndexedDb().factory);
+  await countWaitingUploadsFor(h.session);
   upload.mockReset();
   upload.mockResolvedValue([]);
 });
 
 afterEach(async () => {
   await flushMemoryUploadQueue();
+  setApiKey(null);
   await clearWaitingUploads();
   await countWaitingUploadsFor(null);
   vi.unstubAllGlobals();
@@ -76,6 +85,53 @@ it('keeps the captures of another account apart, and lets nobody else delete wha
 
   await deleteRefusedUploads();
   expect(await countWaitingUploads()).toBe(2);
+});
+
+it.each([null, 'unverified-device-key'])(
+  'hides refusals and blocks retry and deletion without a matching owner (key %s)',
+  async (key) => {
+    const reason = 'The private attachment is too large.';
+    await saveFailing(new FetchJsonError(413, 'Payload Too Large', reason));
+    const [id] = await waitingUploadIds();
+
+    setApiKey(key);
+    await countWaitingUploadsFor(null);
+    render(<WaitingCaptures />);
+
+    expect(screen.getByRole('status')).not.toHaveTextContent(reason);
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    await deleteRefusedUploads();
+    await retryRefusedUploads();
+    expect((await getWaitingUpload(id))?.refused).toBe(reason);
+  },
+);
+
+it('does not apply a pending deletion to an account that just signed in', async () => {
+  await saveFailing(new FetchJsonError(413, 'Payload Too Large', 'Too large.'));
+  await countWaitingUploadsFor(`head.${btoa(JSON.stringify({ sub: 'someone else' }))}.signature`);
+  const deletion = deleteRefusedUploads();
+  await countWaitingUploadsFor(h.session);
+  await deletion;
+
+  expect(await countWaitingUploads()).toBe(1);
+});
+
+it('shows a refusal again after Memory identifies a new key for the same account', async () => {
+  const reason = 'The attachment is too large.';
+  await saveFailing(new FetchJsonError(413, 'Payload Too Large', reason));
+  setApiKey('replacement-key');
+  await countWaitingUploadsFor(null);
+  vi.stubGlobal('fetch', async () => ({
+    ok: true,
+    text: async () => JSON.stringify({ data: { me: { id: 'me' } } }),
+  }));
+  upload.mockClear();
+
+  await rehydrateMemoryUploadQueue();
+  render(<WaitingCaptures />);
+
+  expect(screen.getByRole('status')).toHaveTextContent(reason);
+  expect(upload).not.toHaveBeenCalled();
 });
 
 it('gives the reason Memory turned a capture down, and sends it again when asked', async () => {

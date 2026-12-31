@@ -14,6 +14,7 @@ import {
 import {
   clearWaitingUploads,
   countWaitingUploads,
+  countWaitingUploadsFor,
   deleteRefusedUploads,
   getWaitingUpload,
   retryRefusedUploads,
@@ -51,10 +52,11 @@ async function saveOffline(name: string, authToken: string | null = ME) {
 
 let device: FakeIndexedDb;
 
-beforeEach(() => {
+beforeEach(async () => {
   device = fakeIndexedDb();
   vi.stubGlobal('indexedDB', device.factory);
   localStorage.clear();
+  await countWaitingUploadsFor(ME);
   upload.mockReset();
   upload.mockResolvedValue([]);
 });

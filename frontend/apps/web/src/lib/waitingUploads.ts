@@ -92,7 +92,7 @@ export interface WaitingUploadCounts {
   refused: number;
   /** What Memory said about the last one it turned down. */
   reason: string | null;
-  /** Made by someone else who signed in on this device: they wait for that account. */
+  /** Waiting for a confirmed owner on this device. */
   others: number;
   /** Left by an earlier version, nobody knows by whom: sent, or deleted, when the person asks. */
   unowned: Array<Pick<EarlierUpload, 'id' | 'createdAt'>>;
@@ -168,24 +168,15 @@ export function forgetEarlierUpload(id: string): Promise<void> {
     localStorage.setItem(EARLIER_STORAGE_KEY, JSON.stringify(rest));
   }
 
-  return announce();
-}
-
-/** Whether a capture is known to be another account's than the one that is signed in now. */
-function isAnothers(upload: WaitingUpload): boolean {
-  const current = currentOwner(session);
-
-  // Not known while nobody is signed in, or before Memory has named the account of a new key.
-  if (!current || (current.account == null && upload.owner.origin === current.origin)) {
-    return false;
-  }
-
-  return !sameOwner(upload.owner, current);
+  return refreshWaitingUploadCounts();
 }
 
 async function readCounts(): Promise<WaitingUploadCounts> {
   const uploads = await transact<WaitingUpload[]>('readonly', (store) => store.getAll()).catch(() => []);
-  const own = uploads.filter((upload) => !isAnothers(upload));
+  // Refusal messages can contain private filenames. Use the same positive match as
+  // the sender, including while a replacement device key is still being identified.
+  const current = currentOwner(session);
+  const own = uploads.filter((upload) => sameOwner(upload.owner, current));
   const refused = own.filter((upload) => upload.refused != null);
 
   return {
@@ -200,18 +191,22 @@ async function readCounts(): Promise<WaitingUploadCounts> {
 /** Count for the account of this browser session, now that it has signed in or out. */
 export function countWaitingUploadsFor(authToken: string | null): Promise<void> {
   session = authToken;
+  // Clear the previous account's reason before waiting on IndexedDB.
+  publishCounts(NOTHING);
 
-  return announce();
+  return refreshWaitingUploadCounts();
 }
 
-/** Read the counts again and tell the screens that show them. */
-async function announce(): Promise<void> {
-  const next = await readCounts();
-
+function publishCounts(next: WaitingUploadCounts): void {
   if (JSON.stringify(next) !== JSON.stringify(counts)) {
     counts = next;
     listeners.forEach((listener) => listener());
   }
+}
+
+/** Read the counts again and tell the screens that show them. */
+export async function refreshWaitingUploadCounts(): Promise<void> {
+  publishCounts(await readCounts());
 }
 
 export async function addWaitingUpload(upload: WaitingUpload): Promise<void> {
@@ -222,7 +217,7 @@ export async function addWaitingUpload(upload: WaitingUpload): Promise<void> {
   }
 
   await transact('readwrite', (uploads) => uploads.put(upload));
-  await announce();
+  await refreshWaitingUploadCounts();
 }
 
 /** Oldest first: an id starts with the time it was made. */
@@ -247,19 +242,29 @@ export async function changeWaitingUpload(id: string, change: Partial<WaitingUpl
 
     return found;
   });
-  await announce();
+  await refreshWaitingUploadCounts();
 }
 
 export async function removeWaitingUpload(id: string): Promise<void> {
   await transact('readwrite', (uploads) => uploads.delete(id));
-  await announce();
+  await refreshWaitingUploadCounts();
 }
 
 async function forEachRefused(action: (id: string) => Promise<void>): Promise<void> {
+  const owner = currentOwner(session);
+  if (!owner) {
+    return;
+  }
+
   for (const id of await waitingUploadIds()) {
     const upload = await getWaitingUpload(id);
 
-    if (upload?.refused != null && !isAnothers(upload)) {
+    // A session switch while reading must not redirect an earlier Delete or Retry.
+    if (!sameOwner(owner, currentOwner(session))) {
+      return;
+    }
+
+    if (upload?.refused != null && sameOwner(upload.owner, owner)) {
       await action(id);
     }
   }
@@ -294,12 +299,12 @@ export async function clearWaitingUploads(): Promise<void> {
     // Nothing kept, or storage that is blocked.
   }
 
-  await announce();
+  await refreshWaitingUploadCounts();
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  void announce();
+  void refreshWaitingUploadCounts();
 
   return () => listeners.delete(listener);
 }

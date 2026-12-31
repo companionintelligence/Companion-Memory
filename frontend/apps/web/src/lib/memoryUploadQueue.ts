@@ -20,6 +20,7 @@ import {
   forgetEarlierUpload,
   getWaitingUpload,
   readEarlierUploads,
+  refreshWaitingUploadCounts,
   removeWaitingUpload,
   sameOwner,
   waitingUploadIds,
@@ -191,6 +192,8 @@ async function sendWaiting(authToken?: string | null): Promise<FileData[][]> {
   if (currentOutboxOwner()?.account === null) {
     // Has Memory name the account of this key, which is asked once for each key.
     await adoptEarlierOutboxRows();
+    // Refused captures remain on the device after an owner is confirmed.
+    await refreshWaitingUploadCounts();
   }
 
   const owner = currentOwner(authToken);
