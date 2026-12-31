@@ -43,6 +43,13 @@ interface TGMessage {
   media_type?: string;
   /** The preview Telegram writes beside a video or sticker. Not attached, but not a file of its own either. */
   thumbnail?: string;
+  /** The point of a pin, a live location or a venue. `null` when the export has none for it. */
+  location_information?: { latitude?: number; longitude?: number } | null;
+  /** Only on a live location: for how long it was shared. */
+  live_location_period_seconds?: number;
+  /** A venue's name and address. */
+  place_name?: string;
+  address?: string;
 }
 
 interface TGChat {
@@ -142,6 +149,30 @@ function telegramAttachments(
   }
 
   return { attached, leftOut };
+}
+
+/**
+ * The place a message shares (a pin, a live location or a venue): the line the
+ * conversation shows for it, and its coordinates. Telegram leaves `text` empty
+ * for all three, so without this line they were dropped as empty messages.
+ *
+ * A pin or a venue can be any place, and a live location is where its sender
+ * was, who is often not the owner. So none of them becomes the item's
+ * `location`, which the push stores as a position of the owner.
+ */
+function sharedPlace(msg: TGMessage): { text: string; coordinates?: string } | undefined {
+  const name = [msg.place_name, msg.address].filter((part) => typeof part === 'string' && part).join(', ');
+  if (msg.location_information === undefined && !name) {
+    return undefined;
+  }
+
+  const { latitude, longitude } = msg.location_information ?? {};
+  const coordinates =
+    typeof latitude === 'number' && typeof longitude === 'number' ? `${latitude}, ${longitude}` : undefined;
+  const label = msg.live_location_period_seconds ? 'Live location' : 'Location';
+  const place = name && coordinates ? `${name} (${coordinates})` : name || coordinates;
+
+  return { text: place ? `${label}: ${place}` : label, coordinates };
 }
 
 /** `ref` as a regular file inside `exportDir`, or undefined. */
@@ -364,7 +395,8 @@ export class TelegramFileImporter implements FileImporter {
           continue;
         }
 
-        const text = this.extractText(msg.text);
+        const place = sharedPlace(msg);
+        const text = [this.extractText(msg.text), place?.text].filter(Boolean).join('\n');
         // A photo or file sent without a caption is still a message.
         const { attached, leftOut } = telegramAttachments(msg, path.dirname(fpath));
         if (!text && attached.length === 0 && leftOut.length === 0) {
@@ -398,6 +430,7 @@ export class TelegramFileImporter implements FileImporter {
               Conversation: chat.name || undefined,
               Source: 'Telegram',
               Text: text || undefined,
+              Location: place?.coordinates,
               // Uploaded with the message and catalogued as content of their
               // own, as Messenger's are: a photo someone sent is worth finding
               // by itself, not only by reading the chat.

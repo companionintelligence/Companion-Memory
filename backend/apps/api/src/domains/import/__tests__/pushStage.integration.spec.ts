@@ -1223,6 +1223,45 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
     expect(row.pushed_ref.destinations).toEqual(['communications', 'position']);
   });
 
+  it('puts a place shared on WhatsApp in the conversation, and never in the positions', async () => {
+    // The first row is what the importer stages now. The second is what it staged before, which a
+    // later push or a retry can still meet.
+    const runId = await harness.startRun();
+    const text = 'location: https://maps.google.com/?q=37.7749,-122.4194';
+    const metadata = {
+      Sender: 'Alice',
+      Conversation: 'Family',
+      Source: 'WhatsApp',
+      Text: text,
+      Location: '37.7749, -122.4194',
+    };
+
+    await harness.dataSource.query(
+      `INSERT INTO ci_import.staged_items
+         (run_id, user_id, data_source, classification, content_hash, occurred_at, latitude, longitude, metadata)
+       VALUES ($1::uuid, $2::uuid, 'whatsapp', 'message', 'pin-now', now(), NULL, NULL, $3::jsonb),
+              ($1::uuid, $2::uuid, 'whatsapp', 'location', 'pin-before', now(), 37.7749, -122.4194, $3::jsonb)`,
+      [runId, harness.userId, JSON.stringify(metadata)],
+    );
+
+    const { stage, sent, positions } = makeStage();
+
+    const outcome = await stage.run(contextFor(runId));
+
+    expect(outcome.detail).toMatchObject({ pushed: 2, failed: 0 });
+    expect(positions.create).not.toHaveBeenCalled();
+    expect(
+      sent.map(({ destination, input }) => [destination, input.source_id, input.content]).sort(),
+    ).toEqual([
+      ['communications', 'pin-before', text],
+      ['communications', 'pin-now', text],
+    ]);
+    expect(sent.map(({ input }) => input.metadata)).toEqual([
+      expect.objectContaining({ Sender: 'Alice', Location: '37.7749, -122.4194' }),
+      expect.objectContaining({ Sender: 'Alice', Location: '37.7749, -122.4194' }),
+    ]);
+  });
+
   it('pushes positions without emitting position.created per point', async () => {
     // Every other destination's batch path already defers indexing to the
     // post-load machinery; PositionService defers only when ASKED

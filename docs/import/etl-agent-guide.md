@@ -488,7 +488,7 @@ event and should have. Fixed in commit `a02540179`.
 | …any `commerce.purchase` carrying `metadata.ReceiptRollupId` | the `receipts` half is dropped — the per-order aggregate already itemises this line (`amazon.ts` stamps the marker) |
 | `commerce.receipt` (a detected order-confirmation email) | `receipts`, plus `communications` when `metadata.HumanCorrespondence === true` |
 | any other `commerce.*` | `events`, plus `receipts` when the record carries `metadata.LineItems` |
-| `communication.*` | `communications`, plus `position` if geotagged |
+| `communication.*` | `communications`, plus `position` if geotagged (a tweet). A place shared in a chat is not a geotag: it stays in the message |
 | `web.bookmark` | `content` |
 | `web.page_view`, `web.search` | `browser_activity`, plus `position` if geotagged |
 | `calendar.event` | `events`, plus `content` **only** if it carries a real file |

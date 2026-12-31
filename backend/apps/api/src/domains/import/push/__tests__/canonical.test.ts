@@ -231,6 +231,31 @@ describe('destinationsFor', () => {
     expect(destinationsFor(tweet)).toEqual(['communications', 'position']);
   });
 
+  it('sends a place shared on WhatsApp to the conversation, also when it was staged as a location', () => {
+    // The importer used to stage a message with a map link as a 'location' with coordinates. Such a
+    // row can still be waiting for its push, or for a retry. It doesn't say whether the owner was there.
+    const stagedPin = (overrides: Partial<StagedItem> = {}) =>
+      recordFor({
+        dataSource: 'whatsapp',
+        classification: 'location',
+        latitude: 37.7749,
+        longitude: -122.4194,
+        metadata: {
+          Sender: 'Alice',
+          Conversation: 'Family',
+          Source: 'WhatsApp',
+          Text: 'location: https://maps.google.com/?q=37.7749,-122.4194',
+          Location: '37.7749, -122.4194',
+        },
+        ...overrides,
+      });
+
+    expect(stagedPin()).toMatchObject({ kind: 'communication.message', coordinates: null });
+    expect(destinationsFor(stagedPin())).toEqual(['communications']);
+    // Without a date it reached no table at all.
+    expect(destinationsFor(stagedPin({ occurredAt: null }))).toEqual(['communications']);
+  });
+
   it('gives a subscription fee its receipt and nothing else', () => {
     // A Prime or Kindle Unlimited charge is a service, not a thing: neither
     // content nor things. It is still a real purchase, so it keeps the
