@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
 
-import { render } from '@testing-library/react';
+import { Button, Card, Input, Select, Textarea } from '@ci/shadcn';
+import { render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-// Guards the canonical design-system token from @companionintelligence/tokens v1.8:
+// Guards the canonical design-system token from @companionintelligence/tokens:
 // `--primary` must resolve to #0a6358 in light mode and #3ae7ba in dark mode.
 // We assert against the shared token CSS and in jsdom after mounting under those tokens.
 
@@ -109,9 +109,41 @@ describe('canonical --primary token (source of truth)', () => {
   });
 });
 
+describe('shared spacing', () => {
+  it('uses installed tokens for default cards and buttons', () => {
+    const css = readFileSync(TOKENS_CSS, 'utf8');
+    for (const token of ['--ci-panel-padding', '--ci-section-gap', '--ci-icon-gap', '--ci-icon-size']) {
+      expect(declarationIn(css, ':root', token)).toBeTruthy();
+    }
+
+    render(
+      <Card data-testid="panel">
+        <Button>Continue</Button>
+      </Card>,
+    );
+
+    expect(screen.getByTestId('panel')).toHaveClass('py-(--ci-panel-padding)', 'gap-(--ci-section-gap)');
+    expect(screen.getByRole('button')).toHaveClass('gap-(--ci-icon-gap)');
+  });
+
+  it('lets compact views replace the default spacing without conflicting utilities', () => {
+    render(
+      <Card data-testid="panel" className="py-2 gap-0">
+        <Button className="gap-1">Continue</Button>
+      </Card>,
+    );
+
+    const panel = screen.getByTestId('panel');
+    expect(panel).toHaveClass('py-2', 'gap-0');
+    expect(panel).not.toHaveClass('py-(--ci-panel-padding)');
+    expect(panel).not.toHaveClass('gap-(--ci-section-gap)');
+    expect(screen.getByRole('button')).not.toHaveClass('gap-(--ci-icon-gap)');
+  });
+});
+
 // Text fields once took --input, the border token, as their fill. Tokens 1.8 darkened it to a mid grey
 // and every field on a light page turned into a dark slab, the sign-in form included.
-describe('text field fill on a light page', () => {
+describe('text field fill in both themes', () => {
   const luminance = (rgb: number[]) => {
     const [r, g, b] = rgb.map((c) =>
       c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4,
@@ -127,15 +159,25 @@ describe('text field fill on a light page', () => {
   };
 
   const css = readFileSync(TOKENS_CSS, 'utf8');
-  const token = (name: string) => parseColor(declarationIn(css, ':root', name));
+  it('reserves the input token for the edge of every field', () => {
+    render(
+      <>
+        <Input aria-label="Title" />
+        <Textarea aria-label="Notes" />
+        <Select>
+          <Select.Trigger aria-label="Source" />
+        </Select>
+      </>,
+    );
 
-  it.each([
-    ['the app', 'src/styles/index.css'],
-    ['@ci/shadcn', '../../packages/shadcn/src/styles/globals.css'],
-  ])('leaves typed text, placeholders and the edge easy to see in %s', (_name, file) => {
-    const fill = declarationIn(readFileSync(resolve(process.cwd(), file), 'utf8'), ':root', '--input-fill');
-    const reference = /^var\((--[\w-]+)\)$/.exec(fill);
-    const color = reference ? token(reference[1]) : parseColor(fill);
+    for (const label of ['Title', 'Notes', 'Source']) {
+      expect(screen.getByLabelText(label)).toHaveClass('bg-popover', 'border-input');
+    }
+  });
+
+  it.each([':root', '.dark'])('leaves typed text, placeholders and the edge easy to see in %s', (mode) => {
+    const token = (name: string) => parseColor(declarationIn(css, mode, name));
+    const color = token('--popover');
 
     expect(contrast(color, token('--foreground'))).toBeGreaterThanOrEqual(7);
     expect(contrast(color, token('--muted-foreground'))).toBeGreaterThanOrEqual(4.5);

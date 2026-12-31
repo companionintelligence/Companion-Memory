@@ -3,7 +3,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Badge, Button, Card, Checkbox, Skeleton, cn } from '@ci/shadcn';
 import { AlertTriangle, RotateCcw } from '@ci/shadcn/icons';
 
-import { FoldBody, FoldCard, FoldTrigger, cardPad, usePhone } from './Fold';
+import { FoldBody, FoldCard, FoldTrigger, cardPad, JobCardTitle, usePhone } from './Fold';
 import { DEAD_LETTER_PAGE } from './useDeadLetters';
 import type { DeadLetterGroup, DeadLetterReplayResponse } from './useDeadLetters';
 
@@ -156,7 +156,7 @@ export function DeadLettersCard({ groups, total, loading, error, onReplay }: Pro
         )}
       >
         <FoldTrigger>
-          <Card.Title className="text-base">Dead letters</Card.Title>
+          <JobCardTitle section="Dead letters" />
           <Card.Description>
             {loading && groups.length === 0
               ? 'Loading…'

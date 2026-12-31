@@ -585,7 +585,7 @@ export function DeviceConnectPage() {
               <LoadingButton
                 type="button"
                 size="lg"
-                className={`w-full px-10 shadow-glow-ci ${TOUCH}`}
+                className={`w-full px-10 ${TOUCH}`}
                 onClick={() => void handleOidcLogin()}
                 loading={busy}
                 disabled={busy}

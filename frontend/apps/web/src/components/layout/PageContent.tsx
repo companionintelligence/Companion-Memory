@@ -21,7 +21,9 @@ interface Props {
 export function PageContent({ children, className, relativeBoundary = true, scroll = true, ref }: Props) {
   const { isMobile } = useDeviceLayout();
 
-  const spacing = isMobile ? 'p-2 gap-2' : 'p-6 gap-6 pt-[max(1.5rem,env(safe-area-inset-top))]';
+  const spacing = isMobile
+    ? 'p-3 gap-(--ci-section-gap)'
+    : 'p-(--ci-panel-padding) gap-(--ci-section-gap) pt-[max(var(--ci-panel-padding),env(safe-area-inset-top))]';
 
   return (
     <div

@@ -1,11 +1,4 @@
-/*
- * CI-Server web app styles.
- *
- * Canonical design tokens from @companionintelligence/tokens v0.3
- * (phthalo-mist palette, Manrope, WCAG-tuned muted text, --ci-* surfaces).
- * Server-only extensions: color-scheme, --input-fill, autofill repaint,
- * primary CTA surfaces, checkbox/switch chrome, texture + PWA utilities.
- */
+/* Companion Memory web and native shells. Shared theme and typography from CI-Common. */
 @import "tailwindcss";
 @import "tw-animate-css";
 
@@ -17,16 +10,13 @@
 @source "../../../../packages/shadcn";
 
 @import "@companionintelligence/tokens/globals.css";
+@import "@ci/shadcn/src/styles/surfaces.css";
 
 /* The app's own copy of Manrope, so that opening the app asks no font service for it. */
 @import "@fontsource/manrope/400.css";
 @import "@fontsource/manrope/500.css";
 @import "@fontsource/manrope/600.css";
 @import "@fontsource/manrope/700.css";
-
-@theme inline {
-  --color-input-fill: var(--input-fill);
-}
 
 @theme {
   /*
@@ -55,10 +45,6 @@
 :root {
   /* Browser-drawn control chrome follows color-scheme, not our tokens. */
   color-scheme: light;
-  /* --input is the input border token; --input-fill is the opaque fill counterpart. Not --input
-     itself: since tokens 1.8 that is a mid grey (3:1 against the page, so the edge shows), and
-     typed text on it is hard to read. */
-  --input-fill: var(--popover);
   --safe-area-top: env(safe-area-inset-top, 0px);
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
   /* Keyboard overlap. `usePreventOverscroll` updates these from visualViewport. */
@@ -86,9 +72,6 @@
 .dark {
   color-scheme: dark;
   --server-ambient-light: #d6e4e2;
-  /* Pre-rendered fallback — see color-mix upgrade below. */
-  --input-fill: #0a2e38;
-
   /* The same seven hues re-stepped for the dark surface (not an automatic
      flip), validated against the dark card. */
   --activity-1: #3987e5;
@@ -119,39 +102,6 @@
   --tw-prose-code: currentColor;
   --tw-prose-th-borders: currentColor;
   --tw-prose-td-borders: currentColor;
-}
-
-/*
- * Primary button gradient — a Server override of the canon surface.
- *
- * Canon's --gradient-button ends on --ci-button-end (#064741), which reads
- * near-black next to the mist surfaces, so the right stop is lifted to the
- * phthalo primary; canon ships no hover gradient at all. Both are local, so
- * they carry the --server-* prefix: the --ci-* namespace is reserved for what
- * @companionintelligence/tokens ships, and redefining a canon token (as this
- * block once did with --ci-button-end) is a fork the canon lint reports
- * (CI-Common UI-STYLE-GUIDE §11). Candidates to upstream into tokens.json.
- *
- * One rule for both modes: canon declares --ci-button-start in `.dark` too, so
- * a scoped `.dark` subtree would otherwise resolve the gradient against the
- * inherited light-mode value.
- */
-:root,
-.dark {
-  --server-button-end: var(--phthalo);
-  --server-button-end-hover: #08665c;
-  --gradient-button: linear-gradient(135deg, var(--ci-button-start), var(--server-button-end));
-  --server-gradient-button-hover: linear-gradient(
-    135deg,
-    var(--phthalo-hover),
-    var(--server-button-end-hover)
-  );
-}
-
-@supports (color: color-mix(in lab, red, red)) {
-  .dark {
-    --input-fill: color-mix(in oklab, var(--input) 20%, var(--background));
-  }
 }
 
 @layer base {
@@ -198,8 +148,8 @@
   textarea:-webkit-autofill,
   select:-webkit-autofill {
     -webkit-text-fill-color: var(--foreground);
-    -webkit-box-shadow: 0 0 0 1000px var(--input-fill) inset;
-    box-shadow: 0 0 0 1000px var(--input-fill) inset;
+    -webkit-box-shadow: 0 0 0 1000px var(--popover) inset;
+    box-shadow: 0 0 0 1000px var(--popover) inset;
     caret-color: var(--foreground);
     transition: background-color 9999s ease-in-out 0s;
   }
@@ -256,46 +206,6 @@ html.ci-native #root {
   height: 100%;
   max-height: 100%;
 }
-
-/*
- * Primary fills are one flat phthalo ink. The canon gradient ran from one teal
- * to a darker teal and glowed on hover; a flat fill with a one-step hover tone
- * and a top hairline reads as printed ink instead.
- */
-.ci-primary-surface {
-  background-color: var(--phthalo);
-  background-image: none;
-  border-color: transparent;
-  color: var(--ci-button-foreground);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-.ci-primary-surface:hover {
-  background-color: var(--phthalo-hover);
-  background-image: none;
-  color: var(--ci-button-foreground);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-/* No coloured glow under any control. Depth comes from the hairline above. */
-.shadow-glow-ci {
-  box-shadow: none;
-}
-
-[data-slot='checkbox'] {
-  border-color: var(--border);
-  background-color: var(--background);
-}
-
-[data-slot='checkbox'][data-state='checked'],
-[data-slot='switch'][data-state='checked'] {
-  background-color: var(--phthalo);
-  background-image: none;
-  border-color: transparent;
-  color: var(--ci-button-foreground);
-  box-shadow: none;
-}
-
 
 /*
  * The animated background — CI-Portal's, so the platform reads as one product.
@@ -410,8 +320,8 @@ html.ci-native #root {
 .constellation-mist {
   pointer-events: none;
   background:
-    radial-gradient(ellipse 75% 60% at 50% 45%, transparent 55%, hsl(var(--background) / 0.28) 100%),
-    radial-gradient(circle at 30% 40%, hsl(var(--primary) / 0.03), transparent 45%);
+    radial-gradient(ellipse 75% 60% at 50% 45%, transparent 55%, color-mix(in srgb, var(--background) 28%, transparent) 100%),
+    radial-gradient(circle at 30% 40%, color-mix(in srgb, var(--primary) 3%, transparent), transparent 45%);
   opacity: 0.65;
 }
 

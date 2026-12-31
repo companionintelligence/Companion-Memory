@@ -13,8 +13,8 @@ import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
 import { describeCron } from './cronDescriptor';
 import { describeCronExpression } from './cronSchedule';
 import { DeadLettersCard } from './DeadLettersCard';
-import { FoldBody, FoldCard, FoldTrigger, cardPad, usePhone } from './Fold';
-import { categoryDot, categoryLabel, CATEGORY_LABELS } from './jobCategories';
+import { FoldBody, FoldCard, FoldTrigger, cardPad, JobCardTitle, usePhone } from './Fold';
+import { categoryChartColor, categoryLabel, CATEGORY_LABELS } from './jobCategories';
 import { JobControlsCard } from './JobControlsCard';
 import { JobHealthCard, type TerminalClearResult } from './JobHealthCard';
 import { JobHistoryCharts } from './JobHistoryCharts';
@@ -402,7 +402,7 @@ function SchedulesCard({
     <FoldCard fold>
       <Card.Header className={cardPad(phone)}>
         <FoldTrigger>
-          <Card.Title className="text-base">Schedules</Card.Title>
+          <JobCardTitle section="Schedules" />
           <Card.Description>
             {elsewhereCount > 0
               ? `Every schedule in this build (${rows.length})`
@@ -470,7 +470,7 @@ type ScheduleRow = {
 function UnnamedCronWarning() {
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400"
+      className="inline-flex shrink-0 items-center gap-1 rounded border border-ci-warning-border bg-ci-warning-bg px-1.5 py-0.5 text-xs font-medium text-ci-warning"
       title="The @Cron behind this schedule has no name, so the scheduler mints a new one every boot and its run history cannot be found. Give the decorator a { name }."
     >
       <AlertTriangle aria-hidden className="h-3 w-3" />
@@ -716,7 +716,8 @@ function SchedulesTable({
                 <span className="flex items-center gap-1.5 font-medium" title={cron.name}>
                   <span
                     aria-hidden
-                    className={`h-2 w-2 shrink-0 rounded-full ${categoryDot(descriptor.category)}`}
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: categoryChartColor(descriptor.category) }}
                   />
                   <span className="truncate">{descriptor.label}</span>
                   {descriptor.unnamed && <UnnamedCronWarning />}
@@ -789,7 +790,11 @@ function SchedulesPhoneList({
           <Accordion.Item key={category} value={category}>
             <Accordion.Trigger className="py-2.5 text-sm hover:no-underline">
               <span className="flex min-w-0 items-center gap-2">
-                <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${categoryDot(category)}`} />
+                <span
+                  aria-hidden
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: categoryChartColor(category) }}
+                />
                 <span className="truncate">{categoryLabel(category)}</span>
                 <span className="text-xs font-normal text-muted-foreground tabular-nums">{items.length}</span>
               </span>

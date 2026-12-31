@@ -5,8 +5,8 @@ import { AlertTriangle, Lock } from '@ci/shadcn/icons';
 
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 
-import { FoldBody, FoldCard, FoldTrigger, cardPad, usePhone } from './Fold';
-import { categoryDot, categoryLabel, CATEGORY_LABELS } from './jobCategories';
+import { FoldBody, FoldCard, FoldTrigger, cardPad, JobCardTitle, usePhone } from './Fold';
+import { categoryChartColor, categoryLabel, CATEGORY_LABELS } from './jobCategories';
 import type { JobControlsPatch, JobControlsResponse, JobMode, JobQueueControl } from './useJobControls';
 
 /**
@@ -56,7 +56,7 @@ export function JobControlsCard({
     <FoldCard fold>
       <Card.Header className={cardPad(phone)}>
         <FoldTrigger>
-          <Card.Title className="text-base">Controls</Card.Title>
+          <JobCardTitle section="Controls" />
           <Card.Description>
             Turn jobs off and cap how hard this box works. Saved on the appliance — these survive a restart,
             and they apply to every account on it.
@@ -121,7 +121,11 @@ export function JobControlsCard({
                       {queueGroups.map(([category, queues]) => (
                         <section key={category} aria-label={categoryLabel(category)}>
                           <h4 className="flex items-center gap-2 border-b border-border/40 pb-1 text-xs text-muted-foreground">
-                            <span aria-hidden className={`h-2 w-2 rounded-full ${categoryDot(category)}`} />
+                            <span
+                              aria-hidden
+                              className="size-2 rounded-full"
+                              style={{ backgroundColor: categoryChartColor(category) }}
+                            />
                             {categoryLabel(category)}
                           </h4>
                           <ul>
@@ -364,7 +368,7 @@ function QueueStatusLine({ queue, globallyPaused }: { queue: JobQueueControl; gl
 
   if (queue.mode === 'paused') {
     return (
-      <p className="mt-0.5 text-xs text-warning dark:text-amber-400">
+      <p className="mt-0.5 text-xs text-warning">
         {queue.pausedByGlobal && globallyPaused
           ? 'Paused by “Pause background work”. Jobs are queuing up and will run when you switch that back.'
           : 'Paused — jobs are queuing up and nothing is being worked.'}
@@ -442,7 +446,7 @@ function ModeControl({
               ? option.mode === 'enabled'
                 ? 'bg-muted font-medium'
                 : option.mode === 'paused'
-                  ? 'bg-amber-500/20 font-medium text-amber-700 dark:text-amber-400'
+                  ? 'bg-ci-warning-bg font-medium text-ci-warning'
                   : 'bg-destructive/20 font-medium text-destructive'
               : 'text-muted-foreground hover:bg-muted/60',
           )}
@@ -577,9 +581,7 @@ function NumberControl({
           was typed and something tighter overruled it. Saying "effective: 6"
           under every box that already says 6 trains people to stop reading it. */}
       {control.value != null && control.value !== control.effective ? (
-        <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-          Running at {control.effective} — a lower ceiling applies.
-        </p>
+        <p className="mt-1 text-xs text-warning">Running at {control.effective} — a lower ceiling applies.</p>
       ) : null}
     </div>
   );

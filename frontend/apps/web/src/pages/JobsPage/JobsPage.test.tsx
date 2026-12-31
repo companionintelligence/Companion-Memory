@@ -295,17 +295,9 @@ describe('JobsPage summary', () => {
    * as a state tab, so assertions here scope to the tile that carries the count.
    */
   function tile(label: string): HTMLElement {
-    const heading = screen
-      .getAllByText(label)
-      .find((node) => node.className.includes('text-[11px]') && node.tagName === 'SPAN');
+    const filters = screen.getByRole('group', { name: 'Filter by job state' });
 
-    const button = heading?.closest('button');
-
-    if (!button) {
-      throw new Error(`No summary tile for "${label}"`);
-    }
-
-    return button;
+    return within(filters).getByRole('button', { name: new RegExp(`^${label} `) });
   }
 
   it('reports pending and dead-lettered as separate figures', () => {

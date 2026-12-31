@@ -13,6 +13,7 @@ import {
   openExternalUrl,
 } from '@ci/common';
 import { Button } from '@ci/shadcn';
+import { CircleUserRound } from '@ci/shadcn/icons';
 
 const OIDC_URL_PATH = '/api/authenticate/oidc';
 
@@ -114,9 +115,10 @@ export function OidcButton({
 
   return (
     <>
-      <Button variant={variant} className="w-full" asChild>
+      <Button variant={variant} className="h-auto min-h-11 w-full whitespace-normal text-center" asChild>
         <a href={webHref} onClick={handleClick}>
-          {label}
+          <CircleUserRound aria-hidden />
+          <span className="text-balance">{label}</span>
         </a>
       </Button>
       {/* `role="alert"` so the failure is announced: focus stays on the link

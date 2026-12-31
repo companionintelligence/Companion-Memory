@@ -1,0 +1,12 @@
+/* Keep the foreground and fill paired when the theme changes. Leave box-shadow
+   to the control so its keyboard focus ring remains visible. */
+.ci-primary-surface {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+@media (hover: hover) {
+  .ci-primary-surface:hover {
+    background-color: color-mix(in srgb, var(--primary) 90%, transparent);
+  }
+}

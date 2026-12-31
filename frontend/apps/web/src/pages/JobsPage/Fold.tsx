@@ -4,6 +4,7 @@ import { useDeviceLayout } from '@ci/common';
 import { Card, Collapsible, cn } from '@ci/shadcn';
 import { ChevronDown } from '@ci/shadcn/icons';
 
+import { JOB_ICONS } from './jobsSections';
 import { COMPACT_CARD, PHONE_CARD, PHONE_PAD } from './layout';
 
 /** True only after layout has resolved to the phone chrome (< 896px). */
@@ -37,6 +38,18 @@ export function FoldCard({
   }
 
   return <Collapsible defaultOpen={defaultOpen}>{card}</Collapsible>;
+}
+
+/** A consistent visual landmark in both the desktop and folded phone views. */
+export function JobCardTitle({ section }: { section: keyof typeof JOB_ICONS }) {
+  const Icon = JOB_ICONS[section];
+
+  return (
+    <Card.Title className="mb-1 flex items-center gap-(--ci-icon-gap)">
+      <Icon aria-hidden className="size-ci-icon-size-lg shrink-0 text-primary" />
+      {section}
+    </Card.Title>
+  );
 }
 
 /** Title block that becomes the fold control on a phone. Desktop: a title cluster. */

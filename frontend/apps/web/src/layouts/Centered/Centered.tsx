@@ -10,7 +10,7 @@ export function Centered() {
     // sign-up at 125% text size lost its last buttons below the window. `--vv-height` is the
     // visible height, which on iOS also leaves out the keyboard (`dvh` does not). The phone
     // column in layouts/Main is sized the same way.
-    <div className="safe-area-inset flex h-[var(--vv-height,100dvh)] w-full flex-col overflow-y-auto px-6 pb-6 md:px-10 md:pb-10">
+    <div className="safe-area-inset flex h-[var(--vv-height,100dvh)] w-full flex-col gap-3 overflow-y-auto px-4 pb-6 md:px-10 md:pb-10">
       <div className="flex justify-end">
         <ThemeToggle />
       </div>

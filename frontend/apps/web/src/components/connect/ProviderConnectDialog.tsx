@@ -3,6 +3,7 @@ import { useCallback, useEffect } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { GlobalUID, LoadingPage } from '@ci/common';
 import {
+  Button,
   Dialog,
   Form,
   formDataResolver,
@@ -17,7 +18,6 @@ import {
 import { Info } from '@ci/shadcn/icons';
 import { useTranslation } from 'react-i18next';
 
-import { BrandPrimaryButton } from '@/components/BrandPrimaryButton/BrandPrimaryButton';
 import { ONBOARDING_OAUTH_RESUME_KEY } from '@/pages/OnboardingPage/constants';
 import { Endpoints } from '@/pages/ProviderPage/Endpoints';
 import { GET_PROVIDER } from '@/pages/ProviderPage/ProviderPage';
@@ -190,14 +190,14 @@ export function ProviderConnectDialog({
                 </div>
               )}
 
-              <BrandPrimaryButton
+              <Button
                 type="button"
                 className="w-full"
                 disabled={isConnectDisabled || connectLoading}
                 onClick={handleConnect}
               >
                 {connectLoading ? 'Connecting…' : 'Connect'}
-              </BrandPrimaryButton>
+              </Button>
             </form>
           </Form>
         )}

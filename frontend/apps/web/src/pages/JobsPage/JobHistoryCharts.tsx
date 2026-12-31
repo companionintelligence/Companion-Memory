@@ -18,7 +18,7 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
 
-import { FoldBody, FoldCard, FoldTrigger, cardPad, usePhone } from './Fold';
+import { FoldBody, FoldCard, FoldTrigger, cardPad, JobCardTitle, usePhone } from './Fold';
 import { categoryChartColor, categoryLabel } from './jobCategories';
 import { useJobCategoryHistory, type JobCategoryHistoryResponse } from './useJobCategoryHistory';
 import { HISTORY_WINDOWS, type JobHistoryPoint, type JobHistoryResponse } from './useJobHistory';
@@ -204,7 +204,7 @@ export function JobHistoryCharts({ data, loading, error, windowHours, onWindowCh
         )}
       >
         <FoldTrigger>
-          <Card.Title className="text-base">History</Card.Title>
+          <JobCardTitle section="History" />
           <Card.Description>
             {queue ? `${queue} — ` : 'All queues — '}
             {data ? `${data.bucketMinutes}-minute buckets` : 'loading'}

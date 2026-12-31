@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 
 import { fetchJson, isNativePlatform } from '@ci/common';
 import { Button, Input, Label, PasswordInput } from '@ci/shadcn';
+import { ChevronDown, KeyRound } from '@ci/shadcn/icons';
 
 /** Recovery is unauthenticated and never sends a phone's stale API key. */
 export async function recoverWithCode(email: string, code: string, newPassword: string): Promise<void> {
@@ -59,8 +60,15 @@ export function RecoveryForm() {
   };
 
   return (
-    <details className="mt-4 border-t border-border pt-4 text-sm">
-      <summary className="min-h-11 cursor-pointer font-medium">Recover with a recovery code</summary>
+    <details className="group mt-4 border-t border-hairline pt-2 text-sm">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 font-medium [&::-webkit-details-marker]:hidden">
+        <KeyRound aria-hidden className="size-4 shrink-0 text-primary" />
+        Recover with a recovery code
+        <ChevronDown
+          aria-hidden
+          className="ml-auto size-4 shrink-0 text-muted-foreground group-open:rotate-180"
+        />
+      </summary>
       <p className="mb-4 text-muted-foreground">
         Use an unused code saved from Account settings. This resets your local Memory password and signs out
         your other sessions and signed-in apps. Companion account sign-in is managed separately.

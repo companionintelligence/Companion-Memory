@@ -458,7 +458,7 @@ function StageDetail({
 
 function StageStatusIcon({ status }: { status: string }) {
   if (status === 'completed') {
-    return <Check className="h-4 w-4 shrink-0 text-emerald-500" />;
+    return <Check className="h-4 w-4 shrink-0 text-success" />;
   }
 
   if (status === 'failed') {

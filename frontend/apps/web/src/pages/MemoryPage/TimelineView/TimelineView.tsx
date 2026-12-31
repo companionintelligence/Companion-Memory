@@ -61,7 +61,7 @@ const TimelineRow = memo(function TimelineRow({
       ref={setRef}
       className={cn(
         'relative rounded-md transition-shadow duration-150',
-        active && 'ring-2 ring-[#58ebbf]/80 ring-offset-0',
+        active && 'ring-2 ring-ring/80 ring-offset-0',
       )}
       onClickCapture={() => onSelect?.(entity)}
       onMouseEnter={() => onHover?.(entity)}
@@ -70,7 +70,7 @@ const TimelineRow = memo(function TimelineRow({
       <div
         className={cn(
           'absolute left-[-18px] top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full',
-          active ? 'bg-[#82ffe1] ring-2 ring-[#58ebbf]/60 shadow-glow-ci' : 'bg-[#58ebbf] shadow-glow-ci',
+          active ? 'bg-primary ring-2 ring-ring/60' : 'bg-primary/80',
         )}
       />
       <MemoryChatAbout entity={entity}>

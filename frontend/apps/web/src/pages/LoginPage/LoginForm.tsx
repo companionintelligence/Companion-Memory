@@ -10,7 +10,7 @@ import {
   formDataResolver,
   formDataSchema as s,
 } from '@ci/shadcn';
-import { AlertCircleIcon } from '@ci/shadcn/icons';
+import { AlertCircleIcon, ArrowRight } from '@ci/shadcn/icons';
 
 import { useAuth } from '@/hooks';
 
@@ -41,7 +41,7 @@ export function LoginForm({ onSubmit }: LoginFormProps) {
 
   return (
     <Form {...form}>
-      <form noValidate onSubmit={form.handleSubmit(handleSubmit)} className="w-full space-y-6">
+      <form noValidate onSubmit={form.handleSubmit(handleSubmit)} className="w-full space-y-4">
         <Form.Field
           control={form.control}
           name="email"
@@ -49,7 +49,7 @@ export function LoginForm({ onSubmit }: LoginFormProps) {
             <Form.Item>
               <Form.Label>Email</Form.Label>
               <Form.Control>
-                <EmailInput {...field} autoComplete="username" />
+                <EmailInput {...field} autoComplete="username" className="min-h-11" />
               </Form.Control>
               <Form.Message />
             </Form.Item>
@@ -63,7 +63,7 @@ export function LoginForm({ onSubmit }: LoginFormProps) {
             <Form.Item>
               <Form.Label>Password</Form.Label>
               <Form.Control>
-                <PasswordInput {...field} autoComplete="current-password" />
+                <PasswordInput {...field} autoComplete="current-password" className="min-h-11" />
               </Form.Control>
               <Form.Message />
             </Form.Item>
@@ -77,7 +77,8 @@ export function LoginForm({ onSubmit }: LoginFormProps) {
           </Alert>
         )}
 
-        <LoadingButton className="w-full" type="submit" loading={loading}>
+        <LoadingButton className="min-h-11 w-full" type="submit" loading={loading}>
+          {!loading && <ArrowRight aria-hidden />}
           Log in
         </LoadingButton>
       </form>
