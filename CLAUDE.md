@@ -104,7 +104,9 @@ Makefile's text the same way, and throws if a pin has gone missing.
 `caddy` (admin API live on `:2019`) and `ollama` (on `:11434`) are present — those three
 checks now live in `scripts/xtask/commands/dev.ts`.
 
-**CI is `workflow_dispatch`-only except for four free workflows.**
+**CI is `workflow_dispatch`-only except for five free workflows.**
+`quick-checks.yml` (lint, formatting, type checks and the Python checks) runs on
+pull requests, and `ci.yml` calls it.
 `spec-check.yml` also runs on pull requests and pushes to `main`.
 `critical-capture.yml` runs on pull requests and nightly. `ios-podfile-lock.yml`
 runs on Dependabot's iOS pull requests and commits the `Podfile.lock` they leave
@@ -253,8 +255,8 @@ SDL carries counts. `v2026.9.23` was blocked by a single reworded `/** ... */` c
 (fixed in #2733). If you touched a resolver, a `*Type.ts`, or a `.graphql` document at all,
 regenerate.
 
-**Nothing will catch this before the release tag.** Per the CI section above, no workflow runs
-on a PR or on a push to `main`, and this job is in `ci.yml`, one of the `required` gates in
+**Nothing will catch this before the release tag.** The checks that run on a PR don't include
+it, and this job is in `ci.yml`, one of the `required` gates in
 `publish.yml`. So uncommitted codegen merges green, sits in `main`, and first surfaces as a
 failed release — burning the tag, since a pushed tag is not moved onto the fix but re-cut as
 `vYYYY.M.D.N`.

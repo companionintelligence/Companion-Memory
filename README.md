@@ -708,7 +708,9 @@ docker compose exec hbpe-service python -c \
 the legs into a multi-arch manifest list, and registers the result with CI-Portal.
 
 **Image publish is not triggered by pushing a tag — and, as of 2026-09-17,
-nothing else is either.** Every workflow in this repo, including the *check*
+nothing else is either.** Lint, type checks and the Python checks run on every pull
+request (`quick-checks.yml`), and a few small workflows start themselves
+([`docs/CI.md`](docs/CI.md) lists them). Every other workflow, including the *check*
 workflows `ci.yml`, `e2e.yml`, `desktop-e2e.yml`,
 `migration-integrity-check.yml`, `style-canon-lint.yml`, `consent-path-gate.yml`
 and `codeql.yml`, is `workflow_dispatch`-only, so an absent or green check

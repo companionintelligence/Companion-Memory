@@ -6,22 +6,15 @@ name: CI
 #   gh workflow run <file> --ref <branch>
 # Restore a trigger by re-adding it to the `on:` block below.
 #
-# The cheap half of this file — the `lint` and `typecheck` lanes, identically
-# defined — used to also run on every PR from a separate file, `pr-gate.yml`,
-# kept apart so the cost decision that gated THIS workflow stayed revertible in
-# a single move. That's exactly what happened: `pr-gate.yml` was deleted
-# 2026-09-17 to cut the GitHub Actions bill back down (see docs/CI.md), so
-# nothing in this repo runs automatically any more, including those two lanes.
-# It also carried a copy of `test-frontend` (without `--coverage`, since only
-# this file uploads the report) plus two jobs with no twin here: a `build-web`
-# PWA guard and a third `Type check packages` lane over `frontend/packages/*`.
-# Neither is mirrored here, and there is now no automated equivalent of either
-# anywhere: `publish.yml`'s release gate reads whether THIS workflow concluded
-# success, so every lane added here is a lane that can block a release —
-# mirroring one is a release decision to take deliberately, once it has a green
-# history on `main`.
-# The remaining expensive lanes here (`test`, `python`, `imports`, `graphql`)
-# are dispatch-only, same as everything else now.
+# The lint, type check and Python jobs live in quick-checks.yml, which also runs on
+# every pull request. This workflow calls it, so the release gate in publish.yml,
+# which reads whether THIS workflow succeeded, still covers them. Every lane added
+# here or there can block a release.
+#
+# Two lanes of the deleted `pr-gate.yml` have no twin: a `build-web` PWA guard and a
+# type check over `frontend/packages/*`.
+# The other lanes here (`test`, `test-frontend`, `imports`, `graphql`) are
+# dispatch-only.
 on:
   workflow_dispatch:
   # release.yml runs this itself, as its "Tests: CI" job, when the commit it
@@ -647,174 +640,14 @@ jobs:
             exit 1
           fi
 
-  typecheck:
-    name: Type check ${{ matrix.name }}
+  # The lint, type check and Python jobs, which also run on every pull request.
+  quick-checks:
+    name: Quick checks
     needs: install
-    runs-on: ubuntu-latest
-    container:
-      image: node:26
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: backend
-            command: yarn workspace @ci/be-api typecheck
-          - name: tool-core
-            command: yarn workspace @ci/tool-core typecheck
-          - name: frontend
-            command: yarn workspace @ci/fe-web typecheck
-          # Same gap as the `Run CLI tests` step in the `test` job above, and
-          # closed here for the same reason. @ci/cli used to be typechecked on
-          # every PR regardless — `pr-gate.yml`'s `packages` lane ran
-          # `yarn workspaces foreach --all run typecheck`, which picks up any
-          # workspace declaring the script — but that lane was advisory in
-          # BOTH directions even while it still existed, so a CLI type error
-          # could already reach a release unchallenged:
-          #   * it could not block a merge. `main` required six status check
-          #     contexts at the time (`Lint root`, `Lint backend`, `Lint
-          #     frontend`, `Lint format`, `Type check backend`, `Type check
-          #     frontend`) and `Type check packages` was deliberately not
-          #     among them. `main` requires none of them any more as of
-          #     2026-09-17 (`pr-gate.yml` deleted, nothing put in its place),
-          #     so this point holds even more now: nothing gates a merge.
-          #   * it could not block a release either: `publish.yml`'s
-          #     `GATED_WORKFLOWS` reads `ci.yml`, and `pr-gate.yml` was never
-          #     in that list.
-          # So the workspace the release gate reads was typechecked by no lane
-          # in this file at all — and, with `pr-gate.yml` gone, isn't
-          # typechecked automatically ANYWHERE unless this file is dispatched.
-          #
-          # A `cli` entry rather than mirroring pr-gate's old `foreach --all`
-          # lane: this file's header notes that every lane added here can
-          # block a release, so mirroring is a decision to take deliberately
-          # per lane. This one is scoped to the workspace with the
-          # demonstrated gap and
-          # exits 0 on this branch, measured 2026-09-07. Note it reports a NEW
-          # context, `Type check cli`, which is not in the six required above —
-          # adding it here gates the RELEASE, not the merge. Making it block a
-          # merge too is a separate, deliberate branch-protection change.
-          - name: cli
-            command: yarn workspace @ci/cli typecheck
-          # The root tsconfig.json: scripts/**, tests/** and the three
-          # playwright*.config.ts files. No workspace lane above reads them.
-          - name: root
-            command: yarn typecheck
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Enable Corepack
-        run: npm install --global corepack@0.36.0 && corepack enable
-
-      - name: Restore node modules
-        uses: actions/cache@v6
-        with:
-          path: |
-            **/node_modules
-            .yarn/cache
-          key: ${{ runner.os }}-modules-${{ hashFiles('**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-modules-
-
-      - name: Install dependencies
-        run: yarn install --immutable
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Type check ${{ matrix.name }}
-        run: ${{ matrix.command }}
-
-  lint:
-    name: Lint ${{ matrix.name }}
-    needs: install
-    runs-on: ubuntu-latest
-    container:
-      image: node:26
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: root
-            command: yarn lint
-          - name: backend
-            command: yarn workspace @ci/be-api lint
-          - name: tool-core
-            command: yarn workspace @ci/tool-core lint
-          - name: frontend
-            command: yarn workspace @ci/fe-web lint
-          - name: format
-            command: yarn format:check
-          # No `cli` lane on purpose, unlike `typecheck` above. @ci/cli declares
-          # no `lint` script, and it does not need one: the `root` lane's
-          # `eslint` ignore list names `backend/apps/api/*` and
-          # `frontend/apps/web/*` — the two workspaces with their own lanes — but
-          # not `backend/apps/cli`, and `.oxlintrc.json` does not ignore it
-          # either, so `yarn lint` already covers all 75 files under it (counted
-          # 2026-09-07 with `yarn eslint --no-cache backend/apps/cli`, 0
-          # problems). Adding a script and a lane would lint that tree twice.
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Enable Corepack
-        run: npm install --global corepack@0.36.0 && corepack enable
-
-      - name: Restore node modules
-        uses: actions/cache@v6
-        with:
-          path: |
-            **/node_modules
-            .yarn/cache
-          key: ${{ runner.os }}-modules-${{ hashFiles('**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-modules-
-
-      - name: Install dependencies
-        run: yarn install --immutable
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Lint ${{ matrix.name }}
-        run: ${{ matrix.command }}
-        env:
-          # The backend lane's type-aware ESLint holds 1.75 to 2 GB of live
-          # heap, and Node's default limit on this runner is about 2 GB, so it
-          # died with "JavaScript heap out of memory" (exit 129) on some runs
-          # and passed on a rerun. Each lane has its own runner, so the others
-          # lose nothing by sharing the setting.
-          NODE_OPTIONS: --max-old-space-size=4096
-
-  python:
-    name: Check Python
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          # The floor in pyproject.toml is the version the images use.
-          resolution-strategy: lowest
-
-      # --locked fails when uv.lock does not match the manifests, which is
-      # the guard against a member changing its dependencies without
-      # relocking. Regenerate with `uv lock`; never hand-merge the lockfile.
-      - name: Install workspace
-        run: uv sync --all-packages --locked
-
-      - name: Lint
-        run: uv run ruff check .
-
-      - name: Check formatting
-        run: uv run ruff format --check .
-
-      - name: Type check
-        run: uv run mypy
-
-      - name: Run tests
-        run: uv run pytest
+    uses: ./.github/workflows/quick-checks.yml
+    permissions:
+      contents: read
+      packages: read
 
   imports:
     name: Check backend imports

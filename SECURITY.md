@@ -45,8 +45,9 @@ Dependency-vulnerability scanning runs through Dependabot
 GitHub Actions workflows. It opens PRs; bumps are reviewed and merged
 deliberately rather than auto-merged.
 
-Note that **check workflows in `.github/workflows/` are `workflow_dispatch`-only**
-as of 2026-08-17 — no check runs on push, pull request, tag or schedule, so an
+Note that **most check workflows in `.github/workflows/` are `workflow_dispatch`-only**.
+Pull requests get lint, type checks, the Python checks, the spec check and the capture
+recovery check. The test suites and CodeQL run only when someone starts them, so an
 absent check is not evidence that anything passed. `mobile-release.yml` is the
 store-upload exception (`ios-v*` / `android-v*` / `mobile-release-v*` tags).
 See [`docs/CI.md`](docs/CI.md).
