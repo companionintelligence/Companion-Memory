@@ -143,6 +143,9 @@ const marks = z.tuple([point, point, point]).refine(([a, b, c]) => {
   return Math.min(...sides) >= 0.75 && Math.abs(u * y - v * x) / Math.max(...sides) >= 0.45;
 });
 
+// References for the plan only. A reconstructed room may use a different origin.
+export const planRegistration = z.object({ marks, position: point.nullable() }).strict();
+
 // The room frame is y-up with its floor at y=0. Only a shared floor spot
 // and three local references travel between devices, never XR handles,
 // camera frames, map coordinates, transforms from a prior session or URLs.

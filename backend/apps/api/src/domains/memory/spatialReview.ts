@@ -158,7 +158,7 @@ export class SpatialReviews {
     }
 
     // A close or expiry can race a database lock, a write or its commit.
-    return (pair?: { before: SpatialVisit; after: SpatialVisit }) => {
+    const authorize = (pair?: { before: SpatialVisit; after: SpatialVisit }) => {
       if (
         this.active.get(input.grant) !== review ||
         Date.now() >= review.expiresAt ||
@@ -169,6 +169,13 @@ export class SpatialReviews {
 
       return review.scopes;
     };
+
+    // Bind both permissions to this exact live handle. Two separate review
+    // windows, one for rooms and one for designs, cannot combine authority.
+    return Object.assign(authorize, {
+      allowRegistration:
+        operation === 'design' && review.selection.room === true && review.selection.design === true,
+    });
   }
 
   async check(context: UserServiceContext, handle: Handle) {

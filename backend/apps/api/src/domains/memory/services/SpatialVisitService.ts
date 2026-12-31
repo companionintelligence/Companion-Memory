@@ -3,7 +3,7 @@ import { DataSource, type EntityManager, QueryFailedError } from 'typeorm';
 
 import type { UserServiceContext } from '@ci/common/context';
 
-import { designState, nextDesign, type DesignRequest } from '../spatialDesign';
+import { designState, nextDesign, onPlan, visibleDesign, type DesignRequest } from '../spatialDesign';
 import { dialogueState, nextDialogue, type DialogueRequest } from '../spatialDialogue';
 import { nextRoom, roomState, type RoomRequest } from '../spatialRoom';
 import {
@@ -165,10 +165,15 @@ export class SpatialVisitService {
     return rows.map(({ scope }) => scope).join(',');
   }
 
-  async design(context: UserServiceContext, input: DesignRequest, authorize: Authorize) {
+  async design(
+    context: UserServiceContext,
+    input: DesignRequest,
+    authorize: Authorize & { allowRegistration: boolean },
+  ) {
     return this.inReview(context, input, authorize, async (manager, key) => {
-      const [stored] = await manager.query<unknown[]>(
-        `SELECT s.version, s.scope, s.design, s.history
+      const [stored] = await manager.query<Array<{ plan: unknown }>>(
+        `SELECT s.version, s.scope, s.design, s.history,
+                d.plans -> (CASE WHEN s.record = 'a' THEN 0 ELSE 1 END) AS plan
            FROM ci.spatial_designs s
            JOIN ci.spatial_dialogues d USING (review_owner, before_id, after_id)
           WHERE s.review_owner = $1 AND s.before_id = $2 AND s.after_id = $3
@@ -180,12 +185,16 @@ export class SpatialVisitService {
         throw new ConflictException('Attach a plan before designing.');
       }
 
-      const parsed = designState.safeParse(stored);
-      if (!parsed.success) {
+      const { plan, ...state } = stored;
+      const parsed = designState.safeParse(state);
+      if (
+        !parsed.success ||
+        (parsed.data.design?.registration && !onPlan(parsed.data.design.registration, plan))
+      ) {
         throw new NotFoundException();
       }
 
-      const next = nextDesign(parsed.data, input);
+      const next = nextDesign(parsed.data, input, authorize.allowRegistration, plan);
       if (next !== parsed.data) {
         await manager.query(
           `UPDATE ci.spatial_designs SET version = $6, design = $7::jsonb, history = $8::jsonb
@@ -203,7 +212,7 @@ export class SpatialVisitService {
         );
       }
 
-      return next;
+      return visibleDesign(next, authorize.allowRegistration);
     });
   }
 

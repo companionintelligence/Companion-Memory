@@ -681,11 +681,11 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
             .expect(200);
         }
       });
-      const openDesign = async (auth = a) => {
+      const openDesign = async (auth = a, room = false) => {
         const { body } = await http()
           .post(review)
           .set(auth)
-          .send({ ...selection, dialogue: true, design: true })
+          .send({ ...selection, dialogue: true, design: true, ...(room && { room: true }) })
           .expect(200);
         handles.push({ grant: body.grant, auth });
 
@@ -712,6 +712,88 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       };
 
       const empty = { version: 0, design: null, history: [] };
+
+      it('keeps registration per plan, requiring both grants on a single review even after a lost save response', async () => {
+        await attachPlans();
+        const dual = await openDesign(a, true);
+        const limited = await openDesign();
+        const fresh = await http().post(fetchDesign).set(a).send(dual).expect(200);
+        const { scope } = fresh.body;
+        const registration = {
+          marks: [
+            [0, 0],
+            [2, 0],
+            [0, 2],
+          ],
+          position: [1, 1],
+        };
+        const registered = { ...design, registration };
+        const save = { ...dual, scope, version: 0, design: registered };
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...save, ...limited })
+          .expect(404);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...save, design: { ...design, registration: { ...registration, position: [3.2, 1] } } })
+          .expect(400);
+        const saved = await http().post(saveDesign).set(a).send(save).expect(200);
+        expect(saved.body.design).toEqual(registered);
+        await http().post(saveDesign).set(a).send(save).expect(200, saved.body);
+        const other = await http()
+          .post(fetchDesign)
+          .set(a)
+          .send({ ...dual, record: 'b' })
+          .expect(200);
+        expect(other.body).toEqual({ ...empty, scope: expect.any(String) });
+        expect(other.body.scope).not.toBe(scope);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...save, record: 'b' })
+          .expect(409);
+
+        const reopened = await openDesign(headers(jwt.sign({ sub: owner, jti: randomUUID() })), true);
+        await http().post(fetchDesign).set(a).send(reopened).expect(200, saved.body);
+        await http()
+          .post(fetchDesign)
+          .set(a)
+          .send(limited)
+          .expect(200, { ...saved.body, design });
+        const plain = { ...limited, scope, version: 1, design: { ...design, note: 'New choice' } };
+        const changed = await http().post(saveDesign).set(a).send(plain).expect(200);
+        expect(changed.body.design).toEqual(plain.design);
+        await http().post(saveDesign).set(a).send(plain).expect(200, changed.body);
+        const reread = await http().post(fetchDesign).set(a).send(dual).expect(200);
+        expect(reread.body.design).toEqual({ ...plain.design, registration });
+        const erase = { ...limited, version: 2, scope, design: null };
+        await http().post(saveDesign).set(a).send(erase).expect(409);
+        const unmark = { ...erase, design: { ...design, registration: null } };
+        await http().post(saveDesign).set(a).send(unmark).expect(404);
+        const cleared = await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...unmark, ...dual })
+          .expect(200);
+        expect(cleared.body.design).toEqual(design);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...unmark, ...dual })
+          .expect(200, cleared.body);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...erase, version: 3 })
+          .expect(200);
+        await http()
+          .post(fetchDesign)
+          .set(a)
+          .send(dual)
+          .expect(200, { ...empty, scope, version: 4 });
+      });
 
       it('requires independent consent, a current plan and the right owner on every operation', async () => {
         const original = await openDesign();

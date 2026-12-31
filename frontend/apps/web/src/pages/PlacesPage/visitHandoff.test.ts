@@ -204,6 +204,79 @@ describe('private guide conversations', () => {
   const write = { action: 'design-save', record: 'a', scope: turn.id, version: 0, design };
   const empty = { scope: turn.id, version: 0, design: null, history: [] };
   const receipt = { scope: turn.id, version: 1, design, history: [summary] };
+  const registration = {
+    marks: [
+      [0, 0],
+      [2, 0],
+      [0, 2],
+    ],
+    position: [1, 1],
+  };
+  const registered = { ...design, registration };
+
+  it('transports only dual-granted floor marks and confirms explicit removal without a phantom registration', async () => {
+    const { load, port, stop } = await connect('scan', 'june', true, true);
+    const marked = { ...receipt, design: registered };
+    for (const [cmd, state] of [
+      [{ ...write, design: registered }, marked],
+      [read, marked],
+      [
+        { ...write, version: 1, design: { ...design, registration: null } },
+        { ...receipt, version: 2, history: [summary, { ...summary, version: 2 }] },
+      ],
+    ] as const) {
+      load.mockResolvedValueOnce(state);
+      send(port, cmd);
+      await vi.advanceTimersByTimeAsync(1);
+      const { action, ...data } = cmd;
+      expect(load.mock.lastCall![0]).toBe('dialogue/' + action);
+      expect(JSON.parse(load.mock.lastCall![2].body)).toEqual({ ...pairKey, grant, ...data });
+      expect(port.postMessage).toHaveBeenLastCalledWith({ ...reply, state });
+    }
+
+    stop();
+  });
+
+  it('never forwards a registration edit without both grants, malformed triangles or headset handles', async () => {
+    for (const [allowRoom, change] of [
+      [false, registration],
+      [false, null],
+      [
+        true,
+        {
+          ...registration,
+          marks: [
+            [0, 0],
+            [1, 0],
+            [2, 0],
+          ],
+        },
+      ],
+      [true, { ...registration, anchorHandle: turn.id }],
+      [true, { ...registration, position: [0, 0, 1] }],
+    ] as const) {
+      const { load, port } = await connect('scan', 'june', allowRoom, true);
+      send(port, { ...write, design: { ...design, registration: change } });
+      expect(load.mock.calls.map(([path]) => path)).toEqual(['review', 'review/close']);
+      expect(port.close).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('closes on leaked registrations, mismatched positions or unconfirmed removal', async () => {
+    for (const [room, cmd] of [
+      [false, read],
+      [false, write],
+      [true, { ...write, design: { ...design, registration: { ...registration, position: null } } }],
+      [true, { ...write, design: { ...design, registration: null } }],
+    ] as const) {
+      const { load, port } = await connect('scan', 'iris', room, true);
+      load.mockResolvedValueOnce({ ...receipt, design: registered });
+      send(port, cmd);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(port.postMessage).toHaveBeenCalledTimes(2);
+      expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
+    }
+  });
 
   it('authorizes a single plan design channel independently of measured room data', async () => {
     const { load, port, launch, stop } = await connect('scan', 'oscar', false, true);

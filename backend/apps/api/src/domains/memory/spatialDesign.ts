@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { z } from 'zod/v3';
 
-import { dialogueRead } from './spatialDialogue';
+import { dialogueRead, spatialPlan } from './spatialDialogue';
+import { planRegistration } from './spatialRoom';
 
 // Local plan coordinates only. A proposal can overlap a wall or another
-// item while it is being edited. It is never a measured obstacle, an XR
-// reference, an item of inventory or evidence that something moved.
+// item while it is being edited. Only separately selected floor marks can
+// locate it in XR. Furniture never serves as a measured obstacle or reference.
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
 const centre = z.number().finite().min(-500).max(500);
 const dimension = z.number().finite().min(0.05).max(6);
@@ -38,7 +39,7 @@ const layout = z
   .strict()
   .refine(({ items }) => items.length === new Set(items.map((i) => i.id.toLowerCase())).size);
 const decision = z.enum(['draft', 'preferred']);
-const design = z
+const layoutSet = z
   .object({
     layouts: z.array(layout).min(1).max(3),
     selected: z.number().int().min(0).max(2),
@@ -47,14 +48,18 @@ const design = z
     aisle: z.number().finite().min(0.05).max(10).nullable(),
     tolerance: z.number().finite().min(0).max(1),
   })
-  .strict()
-  .refine((d) => d.selected < d.layouts.length);
+  .strict();
+const hasSelection = (d: z.infer<typeof layoutSet>) => d.selected < d.layouts.length;
+const design = layoutSet.extend({ registration: planRegistration.optional() }).refine(hasSelection);
+// An omitted field preserves the saved registration. Only an explicit null
+// on a dual-granted request removes it without clearing the entire design.
+const edit = layoutSet.extend({ registration: planRegistration.nullable().optional() }).refine(hasSelection);
 
 const version = z.number().int().min(0).max(2147483647);
 const summary = z.object({ version: version.positive(), name, decision, note }).strict();
 const keep = 12;
 export const designRead = dialogueRead.extend({ record: z.enum(['a', 'b']) });
-export const designSave = designRead.extend({ scope: uuid, version, design: design.nullable() });
+export const designSave = designRead.extend({ scope: uuid, version, design: edit.nullable() });
 export const designState = z
   .object({ scope: uuid, version, design: design.nullable(), history: z.array(summary).max(keep) })
   .strict()
@@ -75,15 +80,83 @@ export const designState = z
 export type DesignRequest = z.infer<typeof designRead> | z.infer<typeof designSave>;
 type State = z.infer<typeof designState>;
 
-export function nextDesign(state: State, input: DesignRequest): State {
+type Point = [number, number];
+
+// Same boundary tolerance as Scan's insideFloor. Test the actual polygon, not
+// the bounding box, so a room with a recess cannot accept marks in the recess.
+function onFloor(poly: Point[], [x, z]: Point) {
+  let inside = false;
+  let area = 0;
+  let boundary = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [a, b] = poly[j];
+    const [c, d] = poly[i];
+    const u = c - a;
+    const v = d - b;
+    const length2 = u * u + v * v;
+    const t = length2 ? Math.min(1, Math.max(0, ((x - a) * u + (z - b) * v) / length2)) : 0;
+    area += a * d - c * b;
+    if (Math.hypot(a + t * u - x, b + t * v - z) < 0.001) {
+      boundary = true;
+    }
+
+    if (b > z !== d > z && x < a + ((z - b) * u) / v) {
+      inside = !inside;
+    }
+  }
+
+  return Math.abs(area) > 1e-8 && (inside || boundary);
+}
+
+export function onPlan(registration: z.infer<typeof planRegistration>, value: unknown) {
+  const plan = spatialPlan.safeParse(value);
+  const points = registration.position ? [...registration.marks, registration.position] : registration.marks;
+
+  return plan.success && points.every((p) => plan.data.outlines.some((poly) => onFloor(poly, p)));
+}
+
+export function visibleDesign(state: State, allowRegistration: boolean): State {
+  if (allowRegistration || !state.design?.registration) {
+    return state;
+  }
+
+  const { registration: _registration, ...layout } = state.design;
+
+  return { ...state, design: layout };
+}
+
+export function nextDesign(
+  state: State,
+  input: DesignRequest,
+  allowRegistration = false,
+  plan?: unknown,
+): State {
   if (!('version' in input)) {
     return state;
+  }
+
+  if (!allowRegistration && input.design?.registration !== undefined) {
+    throw new NotFoundException();
+  }
+
+  if (!allowRegistration && !input.design && state.design?.registration) {
+    throw new ConflictException('Open with room and design permissions to clear this design.');
+  }
+
+  if (input.design?.registration && !onPlan(input.design.registration, plan)) {
+    throw new BadRequestException('Check the floor marks and guide position on this plan.');
+  }
+
+  let design: State['design'] = null;
+  if (input.design) {
+    const { registration = state.design?.registration, ...layout } = input.design;
+    design = registration ? { ...layout, registration } : layout;
   }
 
   if (
     input.scope === state.scope &&
     input.version + 1 === state.version &&
-    isDeepStrictEqual(input.design, state.design)
+    isDeepStrictEqual(design, state.design)
   ) {
     return state; // Retry of a lost receipt, including a clear.
   }
@@ -93,7 +166,6 @@ export function nextDesign(state: State, input: DesignRequest): State {
   }
 
   const version = state.version + 1;
-  const { design } = input;
   const history = design
     ? [
         ...state.history,

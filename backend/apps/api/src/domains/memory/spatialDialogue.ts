@@ -29,7 +29,7 @@ const turn = z
 // Do not accept references, labels, geographic positions or transforms.
 const metre = z.number().finite().min(-500).max(500);
 const segment = z.tuple([metre, metre, metre, metre]);
-const plan = z
+export const spatialPlan = z
   .object({
     outlines: z
       .array(
@@ -44,7 +44,7 @@ const plan = z
     openings: z.array(segment).max(128),
   })
   .strict();
-const plans = z.tuple([plan, plan]);
+const plans = z.tuple([spatialPlan, spatialPlan]);
 
 export const dialogueRead = z
   .object({

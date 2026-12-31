@@ -113,6 +113,16 @@ const layout = z.strictObject({
 });
 const decision = z.enum(['draft', 'preferred']);
 const note = designText(300);
+const registration = z.strictObject({
+  marks: z.tuple([floorPoint, floorPoint, floorPoint]).refine(([a, b, c]) => {
+    const [u, v] = [b[0] - a[0], b[1] - a[1]];
+    const [x, y] = [c[0] - a[0], c[1] - a[1]];
+    const sides = [Math.hypot(u, v), Math.hypot(x, y), Math.hypot(x - u, y - v)];
+
+    return Math.min(...sides) >= 0.75 && Math.abs(u * y - v * x) / Math.max(...sides) >= 0.45;
+  }),
+  position: floorPoint.nullable(),
+});
 const designValue = z
   .strictObject({
     layouts: z.array(layout).min(1).max(3),
@@ -121,9 +131,26 @@ const designValue = z
     note,
     aisle: z.number().min(0.05).max(10).nullable(),
     tolerance: z.number().min(0).max(1),
+    registration: registration.nullable().optional(),
   })
   .refine((d) => d.selected < d.layouts.length)
   .nullable();
+function matchesEdit(saved: z.infer<typeof designValue>, edit: z.infer<typeof designValue>) {
+  // Omission leaves a prior registration intact. Null clears it and the
+  // server omits the field on readback. Compare every explicitly sent point.
+  if (!edit || !saved) {
+    return edit === saved;
+  }
+
+  return (
+    JSON.stringify({ ...edit, registration: edit.registration ?? undefined }) ===
+    JSON.stringify({
+      ...saved,
+      registration: edit.registration === undefined ? undefined : saved.registration,
+    })
+  );
+}
+
 const designResponse = z
   .strictObject({
     scope: uuid,
@@ -305,7 +332,11 @@ export function openVisitReview(
     const input = request.data;
     const forRoom = input.action === 'room-read' || input.action === 'room-save';
     const forDesign = input.action === 'design-read' || input.action === 'design-save';
-    if ((forRoom && !room) || (forDesign && !design)) {
+    if (
+      (forRoom && !room) ||
+      (forDesign && !design) ||
+      (input.action === 'design-save' && input.design?.registration !== undefined && !room)
+    ) {
       return close();
     }
 
@@ -339,10 +370,12 @@ export function openVisitReview(
           signal.aborted ||
           expired() ||
           !saved.success ||
+          saved.data.design?.registration === null ||
+          (!room && saved.data.design?.registration !== undefined) ||
           (input.action === 'design-save' &&
             (saved.data.scope !== input.scope ||
               saved.data.version !== input.version + 1 ||
-              JSON.stringify(saved.data.design) !== JSON.stringify(input.design)))
+              !matchesEdit(saved.data.design, input.design)))
         ) {
           return close('unavailable');
         }
