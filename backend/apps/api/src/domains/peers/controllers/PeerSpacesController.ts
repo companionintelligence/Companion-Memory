@@ -16,7 +16,7 @@ import { z } from 'zod/v3';
 import { Context, type RequestContext } from '@ci/common/context';
 import { FeatureService } from '@ci/common/feature';
 import { JwtOrPortalAuthGuard } from '@ci/common/guards';
-import { question } from '@ci/domains/memory/spaces/SpaceStore';
+import { spaceQuestion } from '@ci/domains/memory';
 
 import { PeerIdentityService } from '../services/PeerIdentityService';
 import { PeerSignatureService } from '../services/PeerSignatureService';
@@ -29,7 +29,7 @@ const queryInput = z.strictObject({
     z.strictObject({
       action: z.literal('ask'),
       id: z.string().uuid(),
-      question: question.refine((q) => !!q.revision && q.mode !== 'changes'),
+      question: spaceQuestion.refine((q) => !!q.revision && q.mode !== 'changes'),
     }),
   ]),
 });

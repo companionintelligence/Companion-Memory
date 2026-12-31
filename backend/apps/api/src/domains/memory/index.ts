@@ -420,6 +420,8 @@ export {
   SOURCE_NATIVE_EXTERNAL_ID_KIND,
 } from './externalIdKind';
 export type { ExternalIdKind } from './externalIdKind';
+// Scanned Places. The peers domain answers a linked Memory's questions about one through these.
+export { question as spaceQuestion, SpaceError, SpaceStore } from './spaces/SpaceStore';
 // The remaining ingest DTOs, exported for the same reason as the ones above:
 // they are the shapes other domains hand to this one's services, so they belong
 // on the public surface rather than behind a reach into ./types.
