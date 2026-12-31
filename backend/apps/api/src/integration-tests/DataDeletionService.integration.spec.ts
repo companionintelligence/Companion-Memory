@@ -637,7 +637,7 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
         livePlaceShares: 4,
       });
 
-      return { owner, reachable };
+      return { owner, reachable, places, place, reader, share };
     };
 
     const closed = {
@@ -684,6 +684,29 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
       expect(await count('ci.saved_searches', 'user_id = $1', [owner])).toBe(1);
 
       expect((await purgeService.purgeAccount(owner, new Date(), new Date())).status).toBe('purged');
+    });
+
+    it('refuses late Place shares and keeps the old keys closed when the owner is restored', async () => {
+      const { owner, reachable, places, place, reader, share } = await shared();
+
+      expect(await userService.requestDeletion(OWN(owner), owner)).toBe(true);
+
+      // Simulate writes from requests authenticated just before deletion.
+      for (const recipient of [
+        { purpose: 'person', recipientId: reader },
+        { purpose: 'agent' },
+        { purpose: 'compass', scope: 'spatial' },
+      ]) {
+        await expect(places.share(owner, place, { ...share, ...recipient })).rejects.toMatchObject({
+          status: 404,
+        });
+      }
+
+      await query('UPDATE ci.users SET deleted_at = NULL, purge_after = NULL WHERE id = $1', [owner]);
+      expect(await reachable()).toEqual(closed);
+
+      const fresh = await places.share(owner, place, { ...share, purpose: 'compass', scope: 'spatial' });
+      await expect(places.compass(fresh.token)).resolves.toBeDefined();
     });
   });
 

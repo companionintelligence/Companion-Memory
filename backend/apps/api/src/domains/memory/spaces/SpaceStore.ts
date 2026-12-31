@@ -418,13 +418,19 @@ export class SpaceStore {
       throw new SpaceError(400, 'Choose another Memory account.');
     }
 
+    // UserService locks the owner FOR UPDATE before revoking existing grants.
+    // Hold a shared row lock across each insert so it either precedes
+    // revocation or rechecks deleted_at after waiting for deletion to commit.
     if (g.purpose === 'peer') {
       const [row] = await this.db.query(
         `INSERT INTO ci.scan_space_grants(space_id,peer_id,peer_subject,purpose,scope,label,expires_at)
         SELECT s.id,p.id,p.peer_subject,'peer',$4,$5,now()+$6::integer*interval '1 day'
         FROM ci.scan_spaces s JOIN ci.peer_links p ON p.owner_user_id=s.user_id
+        ${liveOwner}
         WHERE s.user_id=$1 AND s.id=$2 AND p.id=$3 AND p.peer_issuer='ck1'
-          AND p.status='active' AND p.revoked_at IS NULL RETURNING id,expires_at AS "expiresAt"`,
+          AND p.status='active' AND p.revoked_at IS NULL
+        FOR SHARE OF u
+        RETURNING id,expires_at AS "expiresAt"`,
         [user, z.string().uuid().parse(space), g.peerId, g.scope, g.label, g.days],
       );
       if (!row) {
@@ -437,8 +443,11 @@ export class SpaceStore {
     const token = g.purpose === 'person' ? null : 'space_' + randomBytes(32).toString('base64url');
     const [row] = await this.db.query(
       `INSERT INTO ci.scan_space_grants(space_id,recipient_id,purpose,scope,label,secret_hash,expires_at)
-      SELECT id,$3,$4,$5,$6,$7,now()+$8::integer*interval '1 day' FROM ci.scan_spaces
-      WHERE user_id=$1 AND id=$2 AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.users WHERE id=$3))
+      SELECT s.id,$3,$4,$5,$6,$7,now()+$8::integer*interval '1 day' FROM ci.scan_spaces s
+      ${liveOwner}
+      WHERE s.user_id=$1 AND s.id=$2
+        AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.users WHERE id=$3 AND deleted_at IS NULL))
+      FOR SHARE OF u
       RETURNING id,expires_at AS "expiresAt"`,
       [
         user,
