@@ -67,9 +67,9 @@ export interface SystemExtractOptions {
    * `destDir` holds the output of THIS archive and nothing else, so the name
    * repair may delete the mangled copies it replaces (see
    * `NameRepairOptions.sweep`). `extract.ts` extracts into a directory named
-   * after the archive and passes this, and so does `unpack.ts` for a part of a
-   * Takeout export. Other archives it expands into the folder that CONTAINS
-   * them, and there it must not.
+   * after the archive and passes this, and so does `unpack.ts`, which gives each
+   * archive a folder of its own first. An extraction into a folder that holds
+   * anything else must not: see also `extractedAnything`.
    */
   exclusiveDest?: boolean;
 }

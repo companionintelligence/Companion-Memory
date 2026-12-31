@@ -112,7 +112,7 @@ tmp="$HOSTS_CONF.tmp"
         .*)
           # Every name under the domain after the dot. Its dots are escaped,
           # so the pattern matches them and nothing else.
-          echo "  \"~\\$(printf '%s' "$name" | sed 's/\./\\./g')\$\" 1;"
+          printf '  "~%s$" 1;\n' "$(printf '%s' "$name" | sed 's/\./\\./g')"
           ;;
         *)
           # A dotless name already passes as a single label.

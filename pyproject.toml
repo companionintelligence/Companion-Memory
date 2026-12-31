@@ -17,7 +17,7 @@
 #
 # The lockfile. There is exactly one uv.lock, here, covering every
 # member. Never resolve a merge conflict in it by hand: a git merge
-# driver (scripts/merge-uv-lock.sh, registered by `yarn install`) keeps
+# driver (scripts/merge-uv-lock.sh, registered by `yarn prepare`) keeps
 # one side automatically; run `uv lock` afterward to reconcile. A
 # forgotten relock is caught by `uv lock --check` in `make lint` and
 # `make build`, and by `uv sync --locked` in CI.
@@ -140,6 +140,8 @@ extend-immutable-calls = [
 
 [tool.mypy]
 python_version = "3.11"
+# The services run in Linux containers, and use calls that only Unix has.
+platform = "linux"
 strict = true
 namespace_packages = true
 explicit_package_bases = true

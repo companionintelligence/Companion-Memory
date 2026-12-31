@@ -78,6 +78,7 @@ export { CLIENT_TIMEZONE_HEADER, ClientTimezoneInterceptor };
 
 // Account purge
 export { removeFromAskAudit, type AskAuditRemoval } from './purge/askAudit';
+export { PURGE_IMPORT_FILES, type PurgeImportFiles } from './purge/importFiles';
 export {
   deleteSoleOwnedObjects,
   OBJECT_DELETE_DEADLINE_MS,

@@ -1,3 +1,5 @@
+import { ModuleRef } from '@nestjs/core';
+
 import type { FeatureService } from '@ci/common/feature';
 import type { ClientFactory, Connection } from '@ci/domains/connections';
 import { EventListenerRegistry } from '@ci/domains/events';
@@ -107,6 +109,8 @@ function buildOrchestrator(
     endpointServiceMap?: Record<string, jest.Mock>;
     clientFactory?: Record<string, jest.Mock>;
     syncFeatureEnabled?: boolean;
+    /** What `DELETED_CONNECTION_PURGER` resolves to. */
+    purger?: { purgeLateRows: jest.Mock };
   } = {},
 ) {
   const connectionService = {
@@ -163,6 +167,7 @@ function buildOrchestrator(
     clientFactory as unknown as ClientFactory,
     featureService as unknown as FeatureService,
     logger as never,
+    overrides.purger && ({ get: () => overrides.purger } as never),
   );
 
   return {
@@ -429,6 +434,107 @@ describe('SyncOrchestrator.handleSyncJobExecuteEvent — claim check and lifecyc
       'failed',
       { error: 'provider rate limited' },
     );
+  });
+});
+
+/**
+ * Deleting a connection does not wait for the job that is running for it, so
+ * the job itself asks for what it stored since to be removed.
+ */
+describe('SyncOrchestrator — a connection deleted while its job ran', () => {
+  const run = {
+    fetch: (orchestrator: SyncOrchestrator) =>
+      orchestrator.handleSyncJobExecuteEvent({ connectionSyncJobId: 'job-1' }),
+    transform: (orchestrator: SyncOrchestrator) =>
+      orchestrator.handleSyncJobTransformEvent({ connectionSyncJobId: 'job-1' }),
+  };
+
+  /** An orchestrator whose job does `work`, and what it did in which order. */
+  function running(work: () => Promise<unknown>, claimed = true) {
+    const journal: string[] = [];
+    const write = (what: string) =>
+      jest.fn(async () => {
+        journal.push(what);
+
+        return makeSyncJob();
+      });
+    const purger = {
+      purgeLateRows: jest.fn(async () => {
+        journal.push('purge');
+
+        return 0;
+      }),
+    };
+    const built = buildOrchestrator({
+      connectionService: { update: write('connection') },
+      connectionSyncJobService: {
+        update: write('job'),
+        markAsCompleted: write('job'),
+        claimPending: jest.fn(async () => claimed),
+        claimTransform: jest.fn(async () => claimed),
+      },
+      endpointServiceMap: {
+        getSyncFunction: jest.fn(() => work),
+        getTransformFunction: jest.fn(() => work),
+      },
+      purger,
+    });
+
+    return { ...built, purger, journal };
+  }
+
+  it.each<[keyof typeof run, string, () => Promise<unknown>]>([
+    ['fetch', 'finishes', async () => ({ data: {}, nextCursor: {} })],
+    ['fetch', 'fails', async () => Promise.reject(new Error('provider rate limited'))],
+    ['transform', 'finishes', async () => undefined],
+    ['transform', 'fails', async () => Promise.reject(new Error('attachment download failed'))],
+    ['transform', 'is deferred', async () => Promise.reject(new CloudDownloadDeferred('disk reserve'))],
+  ])('asks once a %s that %s has written its last row', async (kind, _how, work) => {
+    const { orchestrator, purger, journal } = running(work);
+
+    await run[kind](orchestrator);
+
+    expect(purger.purgeLateRows).toHaveBeenCalledTimes(1);
+    expect(purger.purgeLateRows).toHaveBeenCalledWith('user-1', 'conn-1');
+    expect(journal.length).toBeGreaterThan(1);
+    expect(journal.at(-1)).toBe('purge');
+  });
+
+  it('asks as well when the job row went with the connection and cannot be written', async () => {
+    const { orchestrator, purger, connectionSyncJobService } = running(async () => undefined);
+    connectionSyncJobService.update.mockRejectedValue(new Error('Connection sync job not found'));
+
+    await expect(run.transform(orchestrator)).rejects.toThrow('Connection sync job not found');
+
+    expect(purger.purgeLateRows).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['fetch', 'transform'] as const)(
+    'leaves a %s that another delivery runs to that one',
+    async (kind) => {
+      const { orchestrator, purger } = running(async () => undefined, false);
+
+      await run[kind](orchestrator);
+
+      expect(purger.purgeLateRows).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not fail the job when the rows cannot be removed, and says so', async () => {
+    const { orchestrator, purger, logger } = running(async () => undefined);
+    purger.purgeLateRows.mockRejectedValue(new Error('connection lost'));
+
+    await expect(run.transform(orchestrator)).resolves.toBeUndefined();
+
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('deleted connection'),
+      expect.objectContaining({ connectionId: 'conn-1' }),
+    );
+  });
+
+  it('is given the module reference that it asks through', () => {
+    // Imported as a type only, an optional dependency would be left out without a word.
+    expect(Reflect.getMetadata('design:paramtypes', SyncOrchestrator)).toContain(ModuleRef);
   });
 });
 

@@ -35,7 +35,7 @@ track in Play Console before promoting beyond internal testing.
 | Is there a passed deadline we blew? | ❌ **No.** The 2024-08-31 date is a cutover for *then-published* apps, not a standing date we missed. |
 | What does non-compliance actually cost? | Blocked updates — you cannot submit anything for review until the form is filed. Escalates from there. See §2.5. |
 | Effort to comply | **~10 minutes**, one person, one form, no engineering. |
-| Correct answer for us today | **"My app doesn't provide any health features."** — and per §3 that is **true**, not merely convenient. |
+| Correct answer for us today | **"My app doesn't provide any health features."** — and per §3 that is **true**, not merely convenient. 🔴 Not settled since the health imports came: see the note at the top of §3. |
 | Anything to fix first? | 🟠 **One thing.** Onboarding copy that ships in the APK promises *"Track workouts, monitor progress"* and *"align food choices with your health goals."* The certification survives it, but reword it first — **§3.3a**. |
 
 > 🟠 **Reclassification.** `DEVICE_DATA_COMPLIANCE.md` §9 says *"Health apps declaration is
@@ -238,15 +238,21 @@ Because §2.5 makes an inaccurate declaration worse than a late one, "we have no
 features" has to be **verified, not assumed**. Recall the two-limbed test from §2.3: no health
 features **and** no *"access [to] health data to support non-health features."*
 
-> 🟠 **Dated snapshot — the permission surface is moving under this section.** As of
-> 2026-08-13 there is uncommitted work in this tree adding **foreground location**
-> (`ACCESS_COARSE_LOCATION` + `ACCESS_FINE_LOCATION`, `NSLocationWhenInUseUsageDescription`) —
-> `DEVICE_DATA_COMPLIANCE.md`'s Phase 2. **This does not change the health answer:** location
-> is not health data, maps to no category in §2.3, and the change adds no
-> `ACTIVITY_RECOGNITION`, no `android.permission.health.*` and no motion API. It *does* add a
-> Play **location** Permissions Declaration and a `Location → Precise location` row on the
-> Data safety form, both of which are `DEVICE_DATA_COMPLIANCE.md` §3.4's problem, not this
-> document's.
+> 🟠 **Dated snapshot — the permission surface is moving under this section.** The Android
+> permissions in §3.1 are from 2026-12-30, the rest is from 2026-08-13. Two things changed in
+> between:
+>
+> - **Location**, also in the background. **This does not change the health answer:** location is
+>   not health data, maps to no category in §2.3, and comes without `ACTIVITY_RECOGNITION` or
+>   `android.permission.health.*`. The one sensor it reads, `TYPE_STATIONARY_DETECT`, only tells
+>   that the phone lies still. It *does* need a Play **location** Permissions Declaration and a
+>   `Location → Precise location` row on the Data safety form, both of which are
+>   `DEVICE_DATA_COMPLIANCE.md` §3.4's problem, not this document's.
+> - 🔴 **[acct] Health imports.** Since 2026-08-16, three days after that check, the import page takes
+>   the export files of Apple Health, Garmin, Fitbit, Google Fit, Oura, Strava, Withings and
+>   MyFitnessPal. They hold workouts, steps, heart rate, sleep, weight and meals, among others. §3.1
+>   to §3.4 were written without these imports, and the word search in §3.1 no longer comes back
+>   empty. **Decide §3.4 again before filing.**
 >
 > **The general point stands: re-run this section against whatever is actually in the release
 > candidate.** The permission to watch is `ACTIVITY_RECOGNITION`, queued for Phase 2 in
@@ -261,22 +267,27 @@ features **and** no *"access [to] health data to support non-health features."*
 ### 3.1 Limb one — no health data capability. ✅ Verified mechanically.
 
 **Android permission surface — the *merged* manifest, which is what actually ships** (the
-hand-written `AndroidManifest.xml` lists only 6 of these; the rest arrive from plugin
-manifests via the merger):
+hand-written `AndroidManifest.xml` lists only 9 of these; the rest arrive from plugin
+manifests via the merger). `MergedManifestPermissionsTest` fails when this table and the merged
+manifest differ:
 
-`INTERNET` · `ACCESS_NETWORK_STATE` · `CAMERA` · `RECORD_AUDIO` · `MODIFY_AUDIO_SETTINGS` ·
-`POST_NOTIFICATIONS` · `RECEIVE_BOOT_COMPLETED` · `WAKE_LOCK` · `FOREGROUND_SERVICE` ·
-`FOREGROUND_SERVICE_DATA_SYNC`
+| For | Permissions |
+|---|---|
+| The server | `INTERNET` · `ACCESS_NETWORK_STATE` |
+| Photos, video and voice | `CAMERA` · `RECORD_AUDIO` · `MODIFY_AUDIO_SETTINGS` |
+| Location | `ACCESS_COARSE_LOCATION` · `ACCESS_FINE_LOCATION` · `ACCESS_BACKGROUND_LOCATION` · `FOREGROUND_SERVICE_LOCATION` |
+| Reminders | `POST_NOTIFICATIONS` · `SCHEDULE_EXACT_ALARM` · `RECEIVE_BOOT_COMPLETED` · `WAKE_LOCK` |
+| Push notifications | `com.google.android.c2dm.permission.RECEIVE` |
+| App lock | `USE_BIOMETRIC` · `USE_FINGERPRINT` |
+| On-device AI, model download included | `FOREGROUND_SERVICE` · `FOREGROUND_SERVICE_DATA_SYNC` |
 
-**Ten permissions, that is the complete list.** The last four come from
-`@capacitor/local-notifications` and `@ci/capacitor-local-llm`. Plus a non-required
-`<uses-feature android:name="android.hardware.camera">` and two `<queries>` entries
-(`TTS_SERVICE`, `CustomTabsService`).
+**Eighteen permissions, that is the complete list**, next to the app's own
+`com.ci.memory.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`, which keeps other apps from sending it
+broadcasts. No `<uses-feature>` is required, and no `<queries>` entry names a health app.
 
 > ⚠️ **Read the merged manifest, not the source one, when you fill in any Play declaration.**
-> `frontend/apps/android/android/app/src/main/AndroidManifest.xml:45-51` shows 6 permissions;
-> the build merges in 4 more. Declaring from the source file under-reports by 40%. The merged
-> output lands at
+> `frontend/apps/android/android/app/src/main/AndroidManifest.xml` shows 9 permissions; the build
+> merges in 9 more. Declaring from the source file under-reports by half. The merged output lands at
 > `frontend/apps/android/android/app/build/intermediates/merged_manifest/…/AndroidManifest.xml`.
 
 **Absent and confirmed absent:** `android.permission.health.*`, `BODY_SENSORS`,

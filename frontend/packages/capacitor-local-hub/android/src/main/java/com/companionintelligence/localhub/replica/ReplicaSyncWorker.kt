@@ -13,8 +13,7 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.companionintelligence.localhub.CompanionSecureStore
 import com.companionintelligence.localhub.DeviceCredentialBinding
-import java.time.Instant
-import java.time.temporal.ChronoUnit
+import com.companionintelligence.localhub.location.PositionRecordJson
 import java.util.concurrent.TimeUnit
 
 /**
@@ -47,7 +46,8 @@ class ReplicaSyncWorker(context: Context, params: WorkerParameters) : Worker(con
                 Log.i(TAG, "skipped: the sync origin is not the one the key is stored for")
                 return Result.success()
             }
-            val cutoff = Instant.now().minus(config.lookbackDays.toLong(), ChronoUnit.DAYS).toString()
+            // Not java.time, which Android 7 does not have.
+            val cutoff = PositionRecordJson.isoTime(started - TimeUnit.DAYS.toMillis(config.lookbackDays.toLong()))
             val outcome = ReplicaSyncRunner(
                 transport = HttpReplicaTransport(config.apiBaseUrl, apiKey, cutoff),
                 openCore = { AndroidReplicaCore.open(context, config.databaseFile) },

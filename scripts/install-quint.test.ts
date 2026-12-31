@@ -4,13 +4,16 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
+import { WINDOWS_BASH } from './stand-ins';
+
 // Run from the repository root, as the root `yarn test` does.
 const repo = process.cwd();
 const script = path.join(repo, 'scripts/spec/install-quint.sh');
+const BASH = WINDOWS_BASH ?? 'bash';
 
 /** What the script reads out of spec-check.yml, without installing anything. */
 function pins(): Record<string, string> {
-  const out = execFileSync('bash', [script, '--print-pins'], { encoding: 'utf8' });
+  const out = execFileSync(BASH, [script, '--print-pins'], { encoding: 'utf8' });
 
   return Object.fromEntries(
     out
@@ -40,7 +43,7 @@ describe('scripts/spec/install-quint.sh', () => {
 
   it('refuses an argument it does not know', () => {
     assert.throws(
-      () => execFileSync('bash', [script, '--bogus'], { encoding: 'utf8', stdio: 'pipe' }),
+      () => execFileSync(BASH, [script, '--bogus'], { encoding: 'utf8', stdio: 'pipe' }),
       /unknown argument --bogus/,
     );
   });

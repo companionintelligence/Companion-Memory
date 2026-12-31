@@ -1,10 +1,16 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 
 import { SYSTEM_USER } from '@ci/common/context';
 import { FeatureService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { Cron } from '@ci/common/schedule';
-import { ConnectionService, ClientFactory, type Connection } from '@ci/domains/connections';
+import {
+  ConnectionService,
+  ClientFactory,
+  purgeIfConnectionDeleted,
+  type Connection,
+} from '@ci/domains/connections';
 import { OnEvent, EventService } from '@ci/domains/events';
 
 import type { ConnectionSyncJobEntity } from '../entities/ConnectionSyncJobEntity';
@@ -12,7 +18,7 @@ import { ConnectionSyncJobExecuteEvent, ConnectionSyncJobTransformEvent } from '
 import { CloudDownloadDeferred } from '../services/CloudDownloadBudget';
 import { ConnectionSyncJobService } from '../services/ConnectionSyncJobService';
 import { EndpointServiceMap } from '../services/EndpointServiceMap';
-import { LIVE_JOB_STATUSES } from '../types';
+import { LIVE_JOB_STATUSES, type ConnectionSyncJob } from '../types';
 
 /** Sync jobs allowed in flight across the appliance at once. */
 const MAX_SYNC_JOBS_IN_FLIGHT = 5;
@@ -82,6 +88,8 @@ export class SyncOrchestrator {
     private readonly clientFactory: ClientFactory,
     private readonly featureService: FeatureService,
     private readonly logger: LoggerService,
+    /** For `DELETED_CONNECTION_PURGER` (bound by PrivacyModule), resolved when a job ends. */
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {
     this.logger.setContext(SyncOrchestrator.name);
   }
@@ -470,6 +478,15 @@ export class SyncOrchestrator {
       return;
     }
 
+    try {
+      await this.fetchClaimed(syncJob);
+    } finally {
+      await purgeIfConnectionDeleted(this.moduleRef, this.logger, syncJob);
+    }
+  }
+
+  /** The claimed half of {@link handleSyncJobExecuteEvent}: fetch the page and keep it on the job row. */
+  private async fetchClaimed(syncJob: ConnectionSyncJob): Promise<void> {
     let connection = await this.connectionService.findById({ userId: SYSTEM_USER }, syncJob.connectionId);
 
     if (!connection) {
@@ -715,6 +732,15 @@ export class SyncOrchestrator {
       return;
     }
 
+    try {
+      await this.transformClaimed(syncJob, connection);
+    } finally {
+      await purgeIfConnectionDeleted(this.moduleRef, this.logger, syncJob);
+    }
+  }
+
+  /** The claimed half of {@link handleSyncJobTransformEvent}: write the page's records. */
+  private async transformClaimed(syncJob: ConnectionSyncJob, connection: Connection): Promise<void> {
     const providerName = connection!.provider!.name;
 
     const serviceFunction = this.endpointServiceMap.getTransformFunction(providerName!, syncJob.endpointName);

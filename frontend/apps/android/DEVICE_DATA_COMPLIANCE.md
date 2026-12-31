@@ -272,8 +272,8 @@ app is backgrounded — iOS by significant-change monitoring, Android by the mot
 tracker below. Android shows the "Recording location" notification only while the phone is
 moving (the OS's price of admission for a location foreground service); iOS shows the blue
 status-bar indicator. Writes `ci.position` only — Places still come from existing server
-enrichment. There is no home geofence; Android's exit geofence around wherever the phone
-came to rest is the restart signal, not a place.
+enrichment, which can send exact positions to Companion Portal (§6.1). There is no home geofence;
+Android's exit geofence around wherever the phone came to rest is the restart signal, not a place.
 
 > 🟢 **[code] Update 2026-10-19: the Android service is `@ci/capacitor-local-hub`'s own
 > (`location/LocationService.kt`), not the community plugin's.** The plugin's service was
@@ -426,7 +426,8 @@ period longer than what is necessary to service the transmitted request in real 
 nothing is collected** — which is exactly what the existing `PrivacyInfo.xcprivacy` comment
 argues. **But `DELIVERY.md` §1b requires a Lifescope-hosted demo server, and data flowing to
 that instance IS developer-accessible.** The moment the demo server exists, the clean
-"nothing collected" answer stops being true for the shipped binary.
+"nothing collected" answer stops being true for the shipped binary. For location it is not true
+of a person's own server either: place lookups send exact positions to Companion Portal (§6.1).
 
 ### What comparable self-hosted apps actually answered
 
@@ -436,12 +437,12 @@ Real Play Data Safety declarations, read 2026-08-13:
 |---|---|---|
 | **Nextcloud** (`com.nextcloud.client`) | *"doesn't collect user data"* / *"doesn't share"* | **Aggressive.** Files demonstrably leave the device. Defensible only if you read "collect" as "the developer collects." Not the position I'd defend for a health-data app. |
 | **Home Assistant** (`io.homeassistant.companion.android`) | Collects **Device or other IDs** only; no sharing; **encrypted in transit: yes**; deletion path: yes | **Inconsistent.** Their own docs describe Sentry crash reporting in the full flavour, yet crash logs aren't declared. Also declares TLS while HA is routinely reached over LAN http — the same problem this repo has. |
-| **Immich** (`app.alextran.immich`) | Collects **Photos and Videos** + **Device or other IDs**, both optional, purpose *App functionality*; no sharing; encrypted in transit | **Correct, and the model to copy.** Immich is architecturally identical to Companion — user-owned server, no vendor cloud — and it still declares the payload as collected. |
+| **Immich** (`app.alextran.immich`) | Collects **Photos and Videos** + **Device or other IDs**, both optional, purpose *App functionality*; no sharing; encrypted in transit | **Correct, and the model to copy.** Immich's server is the user's own, as Companion's is, and it still declares the payload as collected. |
 | **Bitwarden** (`com.x8bit.bitwarden`) | Collects email, user IDs, files, photos, audio; **shares crash logs for analytics** | Shows what honest declaration looks like even for a zero-knowledge product. |
 
 **Precedent verdict: follow Immich.** Declaring collection is not an admission that Lifescope
-sees the data — Play's form has no "user-owned destination" checkbox, and the *sharing*
-question is where you get to say "no third parties." Under-declaring is the failure mode
+sees the data — Play's form has no "user-owned destination" checkbox. The *sharing* question is
+separate, and place lookups decide it for location (§6.1). Under-declaring is the failure mode
 that gets apps pulled; over-declaring costs nothing but a paragraph in the listing.
 
 ---
@@ -480,7 +481,7 @@ Answer **"Yes, this app collects or shares user data."** Then, per phase:
 | Photos and videos → Photos, Videos | ✅ (P1) | ❌ | App functionality | **Optional** | No |
 | Files and docs | ✅ (P1) | ❌ | App functionality | **Optional** | No |
 | Calendar → Calendar events | ✅ (P2) | ❌ | App functionality | **Optional** | No |
-| Location → Precise location | ✅ (P2) | ❌ | App functionality | **Optional** | No |
+| Location → Precise location | ✅ (P2) | ✅ (place lookups, see below) | App functionality | **Optional** | No |
 | Health and fitness → Fitness info | ✅ (P2, motion) | ❌ | App functionality | **Optional** | No |
 | Health and fitness → Health info | ✅ (P3) | ❌ | App functionality | **Optional** | No |
 | Contacts → Contacts | ✅ (P3) | ❌ | App functionality | **Optional** | No |
@@ -491,7 +492,7 @@ Security section:
 
 - **"Data is encrypted in transit"** — 🔴 **You cannot answer Yes today.** `usesCleartextTraffic="true"` permits plaintext to a LAN appliance. Options: (a) answer **No** and disclose accurately, (b) fix §9 first and answer **Yes**. **Recommendation: fix, then Yes.** Answering "Yes" while shipping app-wide cleartext is a false declaration.
 - **"Users can request data deletion"** — **Yes**, but only once the purge job in `DELIVERY.md` §1a exists. Until then the honest answer is that access is revoked, not that data is deleted. **Do not overstate.**
-- **Data shared with third parties** — **No**, across the board. This is the strong claim and it is true.
+- **Data shared with third parties** — **Yes for Precise location.** With **Place lookups** on (the default), a server that holds a Companion Portal key sends exact positions there: the one read by **Use my location** when someone adds a place, the one the phone recorded nearest to a photo or video that has no GPS of its own, and once a day those of places where the phone recorded a stay. Lifescope runs Portal, so that part is collection. Portal may then pass them to an outside geocoding service, and Play counts a transfer from server to server as sharing. Play lets the answer be **No** if the geocoder works for Lifescope as a service provider, on its instructions, or if people agreed after a prominent in-app disclosure. That second case does not cover everyone: people who turned location on before this disclosure shipped have not seen it, and **Use my location** says who gets the position but does not ask for an **Agree**. Lookups send the place text of events too, so **Calendar events** needs the same answer once that source ships. An administrator can turn lookups off in Settings > Privacy ([`third-party-egress.md`](../../../docs/architecture/third-party-egress.md), #2).
 
 **Health apps declaration:** 🔴 **[acct] you must file this even today.** Google requires the
 form from *every* developer with a published app — including closed and open testing tracks
@@ -511,6 +512,7 @@ Declare, do not rely on the "nothing collected" reading:
 | Location → Precise Location | ✅ Linked | ❌ | App Functionality |
 | Contacts → Contacts (**only if** full-store access ships) | ✅ Linked | ❌ | App Functionality |
 
+- **Precise Location** is developer-accessible on a person's own server too: place lookups send it to Companion Portal (§6.1).
 - **Tracking: No.** No ad SDKs, no analytics SDKs, no data brokers, no third-party linkage → the definition is not met. No ATT prompt needed.
 - The **"optional disclosure"** exception does not rescue you: it requires collection be *"infrequent … not part of the app's primary functionality"* — memory capture **is** the primary functionality.
 - 🟠 **[code]** Reconcile `PrivacyInfo.xcprivacy`. Its `NSPrivacyCollectedDataTypes` is empty with a comment explaining the self-hosted argument. That argument is defensible for the *manifest* (which is about developer/SDK collection) while the *label* declares transmitted categories — but the two artifacts pointing opposite directions invites a reviewer question. **At minimum, update the comment to name the demo server as the reason the label and the manifest differ.** Revisit if App Review ever queries the mismatch.
@@ -518,11 +520,13 @@ Declare, do not rely on the "nothing collected" reading:
 ### 6.3 Review notes — say this, once, clearly
 
 > Companion is a client for a server the user owns and operates. Device data selected by the
-> user is transmitted only to that user-controlled appliance; Lifescope operates no cloud
-> service and has no access to it. The demo credentials below point at a seeded,
-> throwaway Lifescope-hosted instance provided solely for review; production users connect
-> to their own hardware. No data is shared with third parties, no advertising or analytics
-> SDKs are present, and no data is used for tracking.
+> user is transmitted to that user-controlled appliance. To find place names, an appliance paired
+> with a Companion account can send place names and exact positions to Companion Portal, which
+> Lifescope operates and which may pass them to an outside geocoding service. This is on by
+> default; an administrator of the appliance can turn it off in Settings > Privacy > Place
+> lookups. The demo credentials below point at a seeded, throwaway Lifescope-hosted instance
+> provided solely for review; production users connect to their own hardware. No advertising or
+> analytics SDKs are present, and no data is used for tracking.
 
 ---
 
@@ -584,7 +588,7 @@ right**, independent of whether the permission is granted. Requirements, from th
   in the app description or on a website"*, and *cannot* be satisfied by the privacy policy.
 - Must appear during normal use **without navigating a menu**.
 - Must answer four things: **why** the capability is needed, **what** data it collects,
-  **how** that data is used, in language *"a 13-year-old"* can read.
+  **how** that data is used and who it is shared with, in language *"a 13-year-old"* can read.
 - Consent must be **affirmative** — a tap on a button reading **"Agree"** (Play explicitly
   calls out *"Allow access"* and *"Got it"* as insufficient), never implied by navigation,
   never auto-dismissing.

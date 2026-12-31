@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import resource
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,6 +10,11 @@ import pytest
 from pdfminer.pdfdocument import PDFPasswordIncorrect
 
 from ci.summary import parser_worker
+
+resource = pytest.importorskip(
+    "resource",
+    reason="The child limits its memory with setrlimit, which Windows lacks.",
+)
 
 
 def _run_child(monkeypatch: pytest.MonkeyPatch, failure: Exception) -> tuple[str, str]:

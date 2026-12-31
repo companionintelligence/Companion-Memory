@@ -126,9 +126,19 @@ and restarts into the new version, which recreates the containers in seconds.
 Your memories, sources and settings stay in their Docker volumes. If anything
 fails before the install, the version you have keeps running.
 
+No backup is made first, and the new version may change the database in place.
+You can export your data in Settings > Your data before you update, but that file
+goes back only into the same account of the same installation. What it covers:
+[Memory Desktop](../../../docs/operations/backup-and-recovery.md#memory-desktop).
+
+A version's server images take about 10 GB of disk. The app keeps those of the
+previous version and removes older ones once the new version has stayed up. An
+update that Docker has no room for stops before it downloads anything and says
+how much space it needs.
+
 **Installs from before the first release with the updater need one manual
 update.** Download the newest `desktop-v*` release from
-[GitHub](https://github.com/companionintelligence/CI-Server/releases) and
+[GitHub](https://github.com/companionintelligence/Companion-Memory/releases) and
 install it over the old one. Updates after that come through the app.
 
 How it works, what it trusts, the release side and how to test it:
@@ -293,6 +303,16 @@ rpm use our own template, `src-tauri/linux/companion-memory.desktop`. Without
 it the browser's "Open Companion Memory" starts the app with no URL and sign-in
 never finishes. A test in `src/main.rs` checks both the template and the config
 that points at it.
+
+## Web apps at another address
+
+Compass at `https://xr.ci.computer` can read a Scanned Place with the key you
+create for it. Nothing has to be set. To let a Compass that you host yourself,
+or another web app, call this Memory, set `CORS_ALLOWED_ORIGINS` to its exact
+address before `yarn dev` / launching the packaged app. Separate several with
+commas. `docker compose` reads it from the app's environment. A line in the
+generated `.env` does not last, because the app writes that file anew at each
+start.
 
 ## Connecting Google, Microsoft and other services
 

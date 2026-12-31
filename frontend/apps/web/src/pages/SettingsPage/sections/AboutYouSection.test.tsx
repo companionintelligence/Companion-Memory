@@ -72,9 +72,15 @@ beforeEach(() => {
   h.error = null;
 });
 
+async function expectLoadedProfile() {
+  // The loading and error states also render the section title.
+  expect(await screen.findByPlaceholderText(/I prefer short meetings/)).toBeInTheDocument();
+  expect(screen.getByText('About you')).toBeInTheDocument();
+}
+
 async function renderSection() {
   render(<AboutYouSection />);
-  await waitFor(() => expect(screen.getByText('About you')).toBeInTheDocument());
+  await expectLoadedProfile();
 }
 
 describe('AboutYouSection', () => {
@@ -219,7 +225,7 @@ describe('AboutYouSection', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await waitFor(() => expect(screen.getByText('About you')).toBeInTheDocument());
+    await expectLoadedProfile();
   });
 });
 

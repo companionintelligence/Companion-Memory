@@ -18,6 +18,7 @@ describe('visibleRailDestinations', () => {
       'widgets',
       'plan',
       'memory',
+      'spaces',
       'saved-searches',
       'sources',
       'jobs',
@@ -110,6 +111,12 @@ describe('visibleRailDestinations', () => {
 
 describe('isRailDestinationActive', () => {
   const byId = Object.fromEntries(allRailDestinations().map((destination) => [destination.id, destination]));
+
+  it('opens Scanned Places separately from the Memory hub', () => {
+    expect(byId.spaces.to).toBe('/spaces');
+    expect(isRailDestinationActive(byId.spaces, '/spaces')).toBe(true);
+    expect(isRailDestinationActive(byId.memory, '/spaces')).toBe(false);
+  });
 
   it('treats Memory hub and legacy people routes as Memory', () => {
     expect(byId.memory.to).toBe('/memory');
@@ -251,11 +258,11 @@ describe('Approvals and Activity', () => {
 describe('railClusters', () => {
   const ids = (clusters: RailDestination[][]) => clusters.map((cluster) => cluster.map((d) => d.id));
 
-  it('puts Widgets, Planning, Memory and Saved Searches above Sources, Jobs, Approvals and Forecast', () => {
+  it('groups Scanned Places with the other work destinations', () => {
     const rows = visibleRailDestinations(() => true).filter((d) => d.id !== 'self');
 
     expect(ids(railClusters(rows))).toEqual([
-      ['widgets', 'plan', 'memory', 'saved-searches'],
+      ['widgets', 'plan', 'memory', 'spaces', 'saved-searches'],
       ['sources', 'jobs', 'approvals', 'forecast'],
     ]);
   });
@@ -266,7 +273,7 @@ describe('railClusters', () => {
     );
 
     expect(ids(railClusters(rows))).toEqual([
-      ['widgets', 'plan', 'memory', 'saved-searches'],
+      ['widgets', 'plan', 'memory', 'spaces', 'saved-searches'],
       ['sources', 'approvals'],
     ]);
   });

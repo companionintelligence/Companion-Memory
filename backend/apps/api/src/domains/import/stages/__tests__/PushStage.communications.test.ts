@@ -1,6 +1,14 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import type { CreateCommunicationDto, CreateContentDto } from '@ci/domains/memory';
 
+import type { EmittedGraph } from '../../datasources/__tests__/support/emitted';
+import { SmsBackupRestoreFileImporter } from '../../datasources/sms_backup_restore';
+import type { ImportParams } from '../../datasources/timeline';
 import type { StagedItem } from '../../entities/StagedItemEntity';
+import { hashItem } from '../../staging/identity';
 import type { StageRunContext } from '../../types';
 import { PushStage } from '../PushStage';
 
@@ -80,6 +88,16 @@ interface Harness {
   warnings: Array<[string, unknown]>;
 }
 
+/** A stored text, as the stage reads it. */
+interface SavedText {
+  sourceId: string;
+  sent: boolean;
+  address: string | null;
+  text: string | null;
+  phoneId: string | null;
+  files: string[] | null;
+}
+
 /**
  * A PushStage over a stubbed database, serving exactly the queries `run()`
  * issues. Entity resolution is empty, so `participants` is supplied directly as
@@ -95,6 +113,8 @@ function makeStage(
     failFirstCommunicationBatch?: boolean;
     /** Return one fewer content result than inputs, to exercise the alignment check. */
     shortContentResults?: boolean;
+    /** The texts that are stored under one of the ids the stage asks for. */
+    savedTexts?: SavedText[];
   } = {},
 ): Harness {
   let servedBatch = false;
@@ -202,6 +222,10 @@ function makeStage(
         servedBatch = true;
 
         return rows;
+      }
+
+      if (sql.includes('FROM ci.communications')) {
+        return (options.savedTexts ?? []).filter(({ sourceId }) => params?.flat().includes(sourceId));
       }
 
       throw new Error(`unexpected query: ${sql}`);
@@ -617,5 +641,160 @@ describe('participant edges', () => {
       expect(input.from_entity_id).toBe('entity-from');
       expect(input.to_entity_ids).toEqual(['entity-to', 'entity-cc']);
     }
+  });
+});
+
+/**
+ * The id of a text used to be made from its time alone, so a second one of that time was left
+ * out (#2967). Its id says who and what as well now, and the texts people already have keep the
+ * id they were stored under: importing the backup again must not store them twice.
+ */
+describe('texts from an SMS Backup & Restore file', () => {
+  /** What a text and a picture message of 1 January 2021, 12:00 UTC are stored under. In people's databases. */
+  const STORED_TEXT = '2807549fa536d46b952ac30b4990fc0f214fc192';
+  const STORED_PICTURE = '3f81045ad4d36c2624a22f55ef31dbd05e845ed5';
+  const ALICE = '+15551234567';
+
+  /** The rows an export with these entries is staged as. */
+  async function staged(entries: string): Promise<StagedItem[]> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbr-push-'));
+    const file = path.join(dir, 'sms.xml');
+    const pipeline: EmittedGraph[] = [];
+
+    fs.writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?><smses>${entries}</smses>`);
+
+    try {
+      await new SmsBackupRestoreFileImporter().fileImport({}, { filename: 'sms.xml', fullPath: file }, {
+        pipeline,
+        timeframe: {},
+        mediaStoreDir: path.join(dir, 'media'),
+      } as unknown as ImportParams);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    return pipeline.map(({ item }) =>
+      stagedRow({
+        dataSource: 'sms_backup_restore',
+        classification: item.classification,
+        contentHash: hashItem(item, 'sms_backup_restore'),
+        occurredAt: item.timestamp ?? null,
+        filename: item.content.filename ?? null,
+        mediaType: item.content.mediaType ?? null,
+        metadata: item.metadata as StagedItem['metadata'],
+      }),
+    );
+  }
+
+  const sms = (address: string, body: string, type = 1) =>
+    `<sms address="${address}" date="1609502400000" type="${type}" body="${body}" contact_name="Alice" />`;
+  const saved = (over: Partial<SavedText>): SavedText => ({
+    sourceId: STORED_TEXT,
+    sent: false,
+    address: ALICE,
+    text: 'On my way',
+    phoneId: null,
+    files: null,
+    ...over,
+  });
+
+  /** The ids the texts of an export are stored under, given what an earlier import stored. */
+  async function idsOf(entries: string | StagedItem[], savedTexts: SavedText[]): Promise<string[]> {
+    const rows = typeof entries === 'string' ? await staged(entries) : entries;
+    const { stage, sent } = makeStage(rows, { savedTexts });
+
+    await stage.run(context);
+
+    return sent.map(({ source_id: id }) => String(id));
+  }
+
+  it('keeps the id of the text that is stored, and stores the one that was left out', async () => {
+    // In either order: a backup can list them the other way round.
+    for (const entries of [
+      [sms(ALICE, 'On my way'), sms('+15557654321', 'Your code is 4821')],
+      [sms('+15557654321', 'Your code is 4821'), sms(ALICE, 'On my way')],
+    ]) {
+      const ids = await idsOf(entries.join(''), [saved({})]);
+
+      expect(ids).toHaveLength(2);
+      expect(ids.filter((id) => id === STORED_TEXT)).toHaveLength(1);
+      expect(ids.indexOf(STORED_TEXT)).toBe(entries.findIndex((entry) => entry.includes('On my way')));
+    }
+  });
+
+  it('knows a stored text by what it says, however an earlier version read it', async () => {
+    // Before the numbers of an emoji were read as one, and before a message kept its number.
+    expect(
+      await idsOf(sms('5551234567', 'On my way &#128512;'), [saved({ text: 'On my way &#128512;' })]),
+    ).toEqual([STORED_TEXT]);
+    expect(await idsOf(sms(ALICE, 'On my way'), [saved({ address: null })])).toEqual([STORED_TEXT]);
+  });
+
+  it('never gives a text the id of another one', async () => {
+    const mine = sms(ALICE, 'On my way');
+
+    for (const other of [
+      saved({ text: 'Running late' }),
+      saved({ address: '+15557654321' }),
+      saved({ sent: true }),
+    ]) {
+      const [id] = await idsOf(mine, [other]);
+
+      expect(id).not.toBe(STORED_TEXT);
+      // The same one in every import, so that the second one finds it.
+      expect(await idsOf(mine, [other])).toEqual([id]);
+    }
+  });
+
+  it('gives a stored text whose number is not known to one text only', async () => {
+    const wish = 'Happy New Year';
+    const [first, second] = await idsOf(sms(ALICE, wish) + sms('+15557654321', wish), [
+      saved({ address: null, text: wish }),
+    ]);
+
+    expect(first).toBe(STORED_TEXT);
+    expect(second).not.toBe(STORED_TEXT);
+  });
+
+  it('tells two pictures without a word apart by their files', async () => {
+    const picture = (bytes: number) =>
+      `<mms address="${ALICE}" date="1609502400000" msg_box="1"><parts><part ct="image/jpeg" data="${Buffer.alloc(
+        bytes,
+        7,
+      ).toString('base64')}" /></parts></mms>`;
+    const files = ['file-30', 'file-60'];
+    // The media stage stores the files of a message before the push.
+    const rows = (await staged(picture(30) + picture(60))).map((row, index) => ({
+      ...row,
+      metadata: { ...row.metadata, AttachmentFileIds: [files[index]] },
+    }));
+
+    const [first, second] = await idsOf(rows, [
+      saved({ sourceId: STORED_PICTURE, text: `Received MMS from ${ALICE}`, files: ['file-60'] }),
+    ]);
+
+    expect(second).toBe(STORED_PICTURE);
+    expect(first).not.toBe(STORED_PICTURE);
+  });
+
+  it('knows a stored picture by the phone’s own number when its file is another one now', async () => {
+    const picture = `<mms _id="17" address="${ALICE}" date="1609502400000" msg_box="1"><parts><part ct="image/jpeg" data="BwcH" /></parts></mms>`;
+    const rows = (await staged(picture)).map((row) => ({
+      ...row,
+      metadata: { ...row.metadata, AttachmentFileIds: ['stored-again'] },
+    }));
+    const before = { sourceId: STORED_PICTURE, text: `Received MMS from ${ALICE}`, files: ['deleted'] };
+
+    expect(await idsOf(rows, [saved({ ...before, phoneId: '17' })])).toEqual([STORED_PICTURE]);
+    expect(await idsOf(rows, [saved({ ...before, phoneId: '18' })])).not.toEqual([STORED_PICTURE]);
+  });
+
+  it('leaves calls as they were', async () => {
+    const [id] = await idsOf(
+      `<call number="${ALICE}" date="1609502400000" type="1" duration="42" contact_name="Alice" />`,
+      [],
+    );
+
+    expect(id).toBe('41e1b05f83750e0ea444fa88534195ad1d1e5cb9');
   });
 });

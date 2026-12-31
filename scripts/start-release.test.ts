@@ -21,6 +21,7 @@ import {
   startRelease,
 } from './release/start-release.mjs';
 import { TESTS } from './release/tests-in-run.mjs';
+import { WINDOWS_BASH } from './stand-ins';
 
 const ROOT = process.cwd();
 const SHA = 'a'.repeat(40);
@@ -289,7 +290,8 @@ test('a release runs on main only', () => {
   const guard = workflow('start-release.yml').jobs.plan.steps[0];
   assert.equal(guard.if, '${{ !inputs.dry_run }}');
   const status = (ref: string) =>
-    spawnSync('bash', ['-c', guard.run ?? ''], { env: { ...process.env, GITHUB_REF: ref } }).status;
+    spawnSync(WINDOWS_BASH ?? 'bash', ['-c', guard.run ?? ''], { env: { ...process.env, GITHUB_REF: ref } })
+      .status;
   assert.equal(status('refs/heads/main'), 0);
   assert.equal(status('refs/heads/feat/x'), 1);
   assert.equal(status('refs/tags/v2026.12.30'), 1);

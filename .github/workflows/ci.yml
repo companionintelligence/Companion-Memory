@@ -110,9 +110,10 @@ jobs:
       # public image carries that combination. This package is PUBLIC, so the
       # pull needs no credentials.
       #
-      # Same image and same pin as `consent-path-gate.yml` — a floating tag
-      # would let an unrelated release change what the suite runs against,
-      # silently. Bump the two together:
+      # Same image and same pin as `consent-path-gate.yml` and
+      # `product-safety.yml` — a floating tag would let an unrelated release
+      # change what the suite runs against, silently. Bump all of them together
+      # (scripts/database-image.test.ts checks that, and how old the pin is):
       #   gh api orgs/companionintelligence/packages/container/companion%2Fdatabase/versions \
       #     --jq '.[0].metadata.container.tags'
       postgres:
@@ -614,6 +615,10 @@ jobs:
             echo "::error::Root tests skipped (listed above), or the output had no '# skipped 0' line. Install what the skipped tests need in this job."
             exit 1
           fi
+
+      - name: Check Scanned Places access, migration and MCP
+        timeout-minutes: 3
+        run: bash scripts/scanned-places/check.sh
 
   # Memory Desktop's update manifest is signed with SLH-DSA as well as Ed25519. The signer's tests
   # that make an SLH-DSA signature are in a file of their own, plain JavaScript run without Yarn on

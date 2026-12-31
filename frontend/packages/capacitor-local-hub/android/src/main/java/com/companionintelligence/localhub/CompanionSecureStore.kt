@@ -6,6 +6,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.annotation.RequiresApi
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
@@ -283,6 +284,7 @@ class CompanionSecureStore(
      * Isolated in its own method so the `StrongBoxUnavailableException` reference is only ever
      * resolved on API 28+, where the class exists.
      */
+    @RequiresApi(Build.VERSION_CODES.P)
     private fun generateStrongBoxKeyOrNull(): SecretKey? = try {
         generateKey(strongBox = true)
     } catch (e: android.security.keystore.StrongBoxUnavailableException) {

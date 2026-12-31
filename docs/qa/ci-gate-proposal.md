@@ -174,7 +174,7 @@ ci-local run --repo CI-Server
 Both are pre-existing baselines. Neither should be treated as a signal, and neither should be added to branch protection until fixed:
 
 - **`App | BuildTestFlight`** — leftover Xcode Cloud check, reported from App Store Connect, not GitHub Actions. This repo no longer ships `ci_scripts/ci_post_clone.sh` or `xcode-cloud-manual-only.yml`. TestFlight is `mobile-release.yml` (tag or dispatch). Delete `App | BuildTestFlight` in App Store Connect → Xcode Cloud → Manage Workflows so it stops reporting on PRs. Until that happens a Cloud start may still fire and fail later in the build (no abort script). Do not add it to branch protection.
-- **CodeQL** — historically failed every run because SARIF upload is rejected with `Code Security must be enabled for this repository`. It is now dispatch-only, so it no longer reports on PRs. Restore `push`/`pull_request` only after GitHub Code Security is enabled for the repo.
+- **CodeQL** — failed every run while the repository was private, because the SARIF upload was rejected with `Code Security must be enabled for this repository`. It has been dispatch-only since, so it does not report on PRs. The repository is public now, so a run uploads what it finds.
 
 > `docs/architecture/test-strategy.md` and the root `CLAUDE.md` **both said** CodeQL ran on push/PR plus a weekly cron. Both have since been corrected, and `codeql.yml`'s own header now carries the reason inline; re-verified 2026-09-07 that the file is `workflow_dispatch:` only.
 

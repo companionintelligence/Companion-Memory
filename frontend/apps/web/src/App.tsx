@@ -33,6 +33,7 @@ import { RedirectKnownUser } from '@/components/RedirectKnownUser';
 import { RequireOnboarded } from '@/components/RequireOnboarded';
 import { ThemeProvider, BackgroundProvider } from '@/components/ThemePicker';
 import { UnsentCapturesSignOutDialog } from '@/components/UnsentCapturesSignOutDialog';
+import { WaitingUploadSender } from '@/components/WaitingUploadSender';
 import { WidgetDeepLinkRouter } from '@/components/WidgetDeepLinkRouter';
 import { WidgetSnapshotSync } from '@/components/WidgetSnapshotSync';
 import {
@@ -67,6 +68,7 @@ const ConnectionPage = lazy(() => import('@/pages/ConnectionPage'));
 const ContentPage = lazy(() => import('@/pages/ContentPage'));
 const EventPage = lazy(() => import('@/pages/EventPage'));
 const FeedPage = lazy(() => import('@/pages/FeedPage'));
+const SpacesPage = lazy(() => import('@/pages/SpacesPage'));
 const AsksPage = lazy(() => import('@/pages/AsksPage'));
 const ForecastPage = lazy(() => import('@/pages/ForecastPage'));
 const ItemPage = lazy(() => import('@/pages/ItemPage'));
@@ -205,9 +207,12 @@ function Providers({ children }: { children: ReactNode }) {
               <OfflineWriteDialog />
               <OutboxQueueProvider args={[]}>
                 <AuthProvider args={[]}>
-                  {/* The phone's sign-out asks here when captures have not uploaded, whichever
-                      Log out started it. */}
+                  {/* A sign-out asks here when captures have not uploaded, whichever Log out
+                      started it. */}
                   <UnsentCapturesSignOutDialog />
+                  {/* Inside ConnectionModeProvider and AuthProvider: photos and recordings that
+                      could not be uploaded go out once Memory answers and someone is signed in. */}
+                  <WaitingUploadSender />
                   <FeaturesProvider args={[]}>
                     <ModelProvider args={[]}>
                       {/* Beside the model list: whether Memory Desktop is closed, which is why the model is gone
@@ -741,6 +746,14 @@ function AppRoutes() {
             />
           )}
 
+          <Route
+            path="/spaces"
+            element={
+              <ProtectedRoute>
+                <SpacesPage />
+              </ProtectedRoute>
+            }
+          />
           {/* Asks — interpersonal questions between Companions. Gated on `ask`,
               the same flag the backend resolvers check: with it off every ask
               mutation returns `success: false`, so a registered route would be

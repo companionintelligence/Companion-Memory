@@ -26,6 +26,7 @@ function ReviewPermission({
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [share, setShare] = useState(false);
   const [room, setRoom] = useState(false);
+  const [design, setDesign] = useState(false);
   const [guide, setGuide] = useState<Guide>('oscar');
   const dialogue = canDialogue && share ? guide : undefined;
   const viewerName = (v: Viewer) =>
@@ -51,6 +52,7 @@ function ReviewPermission({
               onChange={(e) => {
                 setShare(e.target.checked);
                 setRoom(false);
+                setDesign(false);
               }}
             />
             Save conversations with my guides in Memory
@@ -75,6 +77,21 @@ function ReviewPermission({
                 Allow Scan to open and update the room surfaces, three floor marks and guide position for each
                 visit. The guides share a spot. Headset anchor handles stay on that device. On a new device,
                 match the floor marks again. Nothing here shares your photos or live camera.
+              </p>
+              <label className="flex min-h-11 items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  disabled={pending}
+                  checked={design}
+                  onChange={(e) => setDesign(e.target.checked)}
+                />
+                Save What if kitchen designs in Memory
+              </label>
+              <p>
+                Allow Scan and your guides to read and change proposed layouts, appliance dimensions, notes
+                and decisions for each attached floor plan. Proposals stay separate from observations. Ending
+                access keeps the designs and up to 12 save summaries per visit. Clear a design in Scan to
+                remove its history. If the plans change, reopen the review.
               </p>
               <label>
                 Start with
@@ -113,11 +130,13 @@ function ReviewPermission({
                   if (next === 'ended' || next === 'unavailable') {
                     setShare(false);
                     setRoom(false);
+                    setDesign(false);
                   }
                 },
                 { objectId, record },
                 v === 'scan' ? dialogue : undefined,
                 v === 'scan' && !!dialogue && room,
+                v === 'scan' && !!dialogue && design,
               );
             }}
           >

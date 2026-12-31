@@ -128,7 +128,7 @@ describe('AccountSection — delete', () => {
     render(<AccountSection />);
 
     expect(screen.getByText(/permanently deleted from this server after 30 days/i)).toBeInTheDocument();
-    expect(screen.getByText(/files you uploaded/i)).toBeInTheDocument();
+    expect(screen.getByText(/files you uploaded and everything in its inbox folder/i)).toBeInTheDocument();
 
     openDialog();
 

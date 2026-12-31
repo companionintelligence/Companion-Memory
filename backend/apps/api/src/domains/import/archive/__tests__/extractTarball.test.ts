@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { ArchiveEscapeError } from '../containment';
 import { extractUploadedArchive, isExtractableArchive } from '../extract';
 import { CorruptArchiveError } from '../unpack';
@@ -311,7 +312,7 @@ describe('extractUploadedArchive on a tarball', () => {
     expect(fs.readFileSync(path.join(res.destDir, 'media', 'a.jpg'), 'utf8')).toBe('jpeg');
   });
 
-  it('refuses to write through a link a previous attempt left in the destination', async () => {
+  itOnUnix('refuses to write through a link a previous attempt left in the destination', async () => {
     const outside = fs.mkdtempSync(path.join(TMP, 'outside-'));
     const { dir, archive } = write('export.tar.gz', [{ name: 'link/pwned.txt', body: 'x' }]);
     fs.mkdirSync(path.join(dir, 'export'));

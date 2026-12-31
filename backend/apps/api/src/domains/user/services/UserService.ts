@@ -668,14 +668,17 @@ export class UserService {
    * Close every way another person reads account `id`'s memory without signing in as it, in the
    * transaction that ends the account. Hiding the user row stops the account's own sign-ins, but
    * these paths never resolve the owner through it: a shared saved search runs as its owner from the
-   * token alone (`SavedSearchService.findByShareToken`), and an inbound peer ask is answered as the
-   * owner of whichever live `ci.peer_links` row matches the peer (`PeerAskService.resolveLink`).
+   * token alone (`SavedSearchService.findByShareToken`), an inbound peer ask is answered as the
+   * owner of whichever live `ci.peer_links` row matches the peer (`PeerAskService.resolveLink`), and
+   * a scanned Place is read by whoever its share names or whoever holds the share's agent or Compass
+   * key (`SpaceStore`).
    * Left alone they kept answering until the purge reached those tables, which is hours into an
    * immediate delete of a large account and the whole 30-day grace period of `DELETE /account`.
    *
    * Each write is the one the owner's own control makes: unsharing (`setSharing(false)`), revoking a
-   * peer link, revoking a grant. They are not undone by an operator restoring the account inside
-   * the grace period; its owner shares and links again, which also rotates the share tokens.
+   * peer link, revoking a grant, revoking a Place share. They are not undone by an operator restoring
+   * the account inside the grace period; its owner shares and links again, which also rotates the
+   * share tokens and the Place keys.
    * Raw SQL for the reason the invitations above are: those tables belong to domains that depend on
    * this one.
    */
@@ -696,6 +699,13 @@ export class UserService {
       `UPDATE ci.ask_grants
           SET revoked_at = now(), revocation_reason = 'revoked', updated_at = now()
         WHERE owner_user_id = $1 AND revoked_at IS NULL`,
+      [id],
+    );
+    await manager.query(
+      `UPDATE ci.scan_space_grants g
+          SET revoked_at = now()
+         FROM ci.scan_spaces s
+        WHERE s.id = g.space_id AND s.user_id = $1 AND g.revoked_at IS NULL`,
       [id],
     );
   }

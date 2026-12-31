@@ -199,20 +199,31 @@ export class BodyParserMiddleware implements NestMiddleware {
     // caps this route at 1 MiB. Never forward parser errors carrying a copy
     // of private conversations to the exception logger. Apply this smaller
     // bound to room meshes instead of the usual 10 MiB bulk-ingest limit.
+    // Design proposals fit in 64 KiB even with all three alternatives.
+    // Reject excessive inputs before array validation can allocate errors.
+    const designRoute =
+      /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+dialogue\/+design-(?:read|save)\/*$/i.test(
+        routePath,
+      );
     if (
+      designRoute ||
       routePath === SYNC_PATH ||
       /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+dialogue\/+room-save\/*$/i.test(routePath)
     ) {
-      json({ limit: '1mb', inflate: false })(req, res, (error?: { status?: number }) => {
-        if (error) {
-          res.setHeader('Cache-Control', 'private, no-store');
-          res.status(error.status === 413 ? 413 : 400).end();
+      json({ limit: designRoute ? '64kb' : '1mb', inflate: false })(
+        req,
+        res,
+        (error?: { status?: number }) => {
+          if (error) {
+            res.setHeader('Cache-Control', 'private, no-store');
+            res.status(error.status === 413 ? 413 : 400).end();
 
-          return;
-        }
+            return;
+          }
 
-        next();
-      });
+          next();
+        },
+      );
 
       return;
     }
@@ -233,10 +244,10 @@ export class BodyParserMiddleware implements NestMiddleware {
       path.toLowerCase(),
     );
 
-    // Use the route's own limit, then the GraphQL / v1 bulk-ingest limits,
-    // else default to 100kb.
-    const bodyLimit =
-      limit || (isGraphql ? GRAPHQL_BODY_LIMIT : isBulkIngest ? BULK_INGEST_BODY_LIMIT : '100kb');
+    // Keep the snapshot limit in sync with the gateway. Questions and grants stay small.
+    const isPublication = requestPaths.some((path) => /^\/spaces\/publish\/?$/.test(path));
+    const defaultLimit = isGraphql ? GRAPHQL_BODY_LIMIT : isBulkIngest ? BULK_INGEST_BODY_LIMIT : '100kb';
+    const bodyLimit = limit || (isPublication ? '4mb' : defaultLimit);
 
     // Retain the exact bytes for the signed peer surface only. `verify` runs
     // before parsing and receives the raw buffer, which is the only hook that

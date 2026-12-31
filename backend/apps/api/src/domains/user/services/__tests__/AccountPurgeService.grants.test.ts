@@ -1,3 +1,4 @@
+import { PURGE_IMPORT_FILES } from '../../purge/importFiles';
 import {
   ACCOUNT_GRANT_REVOKER,
   type AccountGrantRevoker,
@@ -88,6 +89,10 @@ function makePurge(options: { locked?: boolean; revoker?: Partial<AccountGrantRe
   const moduleRef = revoker
     ? {
         get: jest.fn((token: string) => {
+          if (token === PURGE_IMPORT_FILES) {
+            return { deleteFilesOf: async () => undefined };
+          }
+
           if (token !== ACCOUNT_GRANT_REVOKER) {
             throw new Error(`no provider for ${token}`);
           }

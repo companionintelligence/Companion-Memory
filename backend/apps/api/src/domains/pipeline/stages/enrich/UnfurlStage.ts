@@ -153,7 +153,7 @@ export class UnfurlStage implements Stage {
         // until the stage version moves, exactly as before.
         return { outcome: 'skipped', reason: outcome.detail };
       case 'held':
-        // The USER's switch (`link_previews`), which is temporary by definition —
+        // The USER's switch (`link_previews`) or local-only mode, temporary by definition —
         // so NOT `skipped`, whose rows only a version bump re-selects. A transient
         // failure is retried on the ledger's backoff without spending the
         // quarantine budget, which is what lets previews resume once the switch

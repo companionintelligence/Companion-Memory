@@ -18,6 +18,16 @@ buildscript {
 
 apply from: "variables.gradle"
 
+// Match the SDK that make test-android and the mobile workflows provision.
+// Otherwise AGP 8.10 requests Build Tools 35 even with compileSdk 36.
+subprojects { p ->
+    ['com.android.application', 'com.android.library'].each { androidPlugin ->
+        p.pluginManager.withPlugin(androidPlugin) {
+            p.android.buildToolsVersion = '36.0.0'
+        }
+    }
+}
+
 allprojects {
     repositories {
         google()

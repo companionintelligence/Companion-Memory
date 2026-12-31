@@ -1,9 +1,15 @@
 # Back up, restore and update a Memory appliance
 
-An account export moves one person's information between appliances. A complete
-appliance snapshot also preserves uploaded files, the database, model/corpus
-volumes and the encryption key needed to read encrypted fields. Keep snapshots
-on a separate encrypted disk with access limited to the appliance owner.
+An account export holds one person's information and goes back only into the same
+account. A new installation gives that person a new account and refuses the file
+([`UserDataPortabilityService.test.ts`](../../backend/apps/api/src/domains/portability/services/__tests__/UserDataPortabilityService.test.ts),
+"refuses the same person's export from another installation, where their account
+has another id"). A complete appliance snapshot also preserves uploaded files,
+the database, model/corpus volumes and the encryption key needed to read
+encrypted fields. Keep snapshots on a separate encrypted disk with access limited
+to the appliance owner.
+
+Memory Desktop makes neither by itself: see [Memory Desktop](#memory-desktop).
 
 ## Take a complete snapshot
 
@@ -13,8 +19,36 @@ stores. Run from the deployment checkout. Select the exact Compose project;
 stop. It stops every running container in that project, copies its persistent
 stores, checks the archives, then restarts only containers that were running.
 Plan a maintenance window: larger stores take longer and Memory is unavailable
-while the copy runs. A failed backup resumes the original containers and never
-publishes a partial snapshot as successful.
+while the copy runs. A failed or interrupted backup starts the original
+containers again and never publishes a partial snapshot as successful. On
+Windows, keep the console window open until the backup ends. Closing it ends the
+tool at once, and Memory stays off until the next run.
+
+When the tool is killed or the power fails during a copy, the containers stay
+stopped, also after a reboot: Docker takes them for stopped on purpose. The next
+`backup`, `serve` or `update` run with the same project and destination starts
+them again and deletes the unfinished copy. After such a break, run `backup`
+once or start the `serve` service instead of waiting for the next scheduled run.
+
+Connect the backup disk first, because the list of stopped containers is on it.
+Without the list the tool starts nothing. It says that nothing of the project is
+running and takes a snapshot of the stopped appliance.
+
+If one of those containers doesn't start, for example because another program has
+taken its port, the run fails without a snapshot. Docker's own message says why.
+Every later run tries again, and `serve` does so after a minute.
+
+Before it stops anything, the tool refuses a destination with less free space
+than the last snapshot took. Free up space there or delete an old snapshot. If
+your data has become much smaller since then, use a new folder: the tool compares
+only with the snapshots in the folder it writes to. The first snapshot has
+nothing to compare with, so check the space yourself.
+
+Tests: `InterruptedSnapshotTests`,
+`test_a_snapshot_of_an_appliance_that_is_off_says_that_it_stays_off`,
+`test_a_container_that_does_not_start_is_tried_again_at_every_run` and
+`test_too_little_space_is_refused_before_anything_stops` in
+[`test_appliance_recovery.py`](../../scripts/backup/tests/test_appliance_recovery.py).
 
 ```bash
 ./scripts/backup/appliance-backup.sh --project my-memory /Volumes/MemoryBackup/snapshots
@@ -68,8 +102,14 @@ python3 /absolute/path/Companion-Memory/scripts/backup/appliance-recovery.py ser
 `serve` attempts a snapshot immediately and then every 24 hours. It retains the
 newest seven snapshot directories for this project after a successful copy;
 other projects, unrelated directories and previous successful snapshots after a
-failure are left alone. Preserve another copy offline. Stop the service before
-an update or restore so a scheduled snapshot cannot overlap maintenance.
+failure are left alone. The oldest goes only after the new one has succeeded, so
+keep room for one more than `--keep`. Preserve another copy offline. Stop the
+service before an update or restore so a scheduled snapshot cannot overlap
+maintenance.
+
+When the service is stopped during a copy, it starts Memory again before it ends.
+Give it three minutes for that (`TimeoutStopSec=180` in systemd) and start it
+after Docker (`After=docker.service`).
 
 Every run, scheduled or not, writes `my-memory.status.json` beside the
 snapshots. That file is private to the backup directory: it names the latest
@@ -149,6 +189,40 @@ newer schema: restore into a matching prepared deployment using the procedure
 above. Direct Compose and Hub updates can bypass this wrapper; integrate it
 with the host's update procedure. This repository cannot enforce a Hub updater
 hook in another repository.
+
+## Memory Desktop
+
+Memory Desktop makes no backups on Windows, macOS or Linux: not on a schedule
+and not before an update. A new version may change the database in place when it
+starts, and that is the only copy. The app never goes back to an older version.
+The update page says that no backup is made (`AppUpdatesSection.test.tsx`, "says
+that an update makes no backup and what an export can do instead").
+
+An account export doesn't replace a backup. It goes back only into the same
+account of the same installation. After a lost database, or on another computer,
+you get a new account and Memory refuses the file.
+
+**Settings > Your data > Export all my data** saves one file with that account's
+memories, files, graph, schedule and settings. **Import from file** on the same
+page puts it back, in place of everything the account holds at that moment.
+Sign-ins, API keys, MCP servers, links with other people and room scans are among
+the things it leaves out. Export every account before an update all the same, and
+keep the files on another disk.
+
+The snapshot tool on this page also starts and locks on Windows, but the app
+doesn't include it, run it or show its status. A restore of Memory Desktop with
+it hasn't been tried on Windows, so don't rely on a snapshot until you have
+restored one. From a checkout of this repository, with Python from python.org:
+
+```powershell
+py scripts\backup\appliance-recovery.py backup --project ci-server-desktop D:\MemoryBackup
+```
+
+Use Python 3.13 or newer there. It makes every snapshot folder private to you
+and the computer's administrators, as `chmod` does elsewhere. Older versions may
+leave it readable for everyone who uses the computer, encryption key included. A
+restore needs a second Compose project with the same database image, so keep the
+Memory Desktop version that the snapshot came from.
 
 ## Verify the recovery system
 

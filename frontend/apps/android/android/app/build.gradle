@@ -80,6 +80,7 @@ def crossBoundaryTestInputs = files(
     "${projectDir}/../../../../apps/ios/ios/App/App/Info.plist",
     "${projectDir}/../../../../apps/web/src/lib/registerNativePushToken.ts",
     "${projectDir}/../../capacitor.config.ts",
+    "${projectDir}/../../GOOGLE_HEALTH_DECLARATION.md",
     "${projectDir}/../../../../../backend/apps/api/config/default.json"
 )
 tasks.withType(Test).configureEach {
@@ -87,9 +88,11 @@ tasks.withType(Test).configureEach {
 }
 
 // Fail at configuration time rather than shipping an unsigned release artifact that
-// only gets rejected once it reaches Play. Debug builds are unaffected.
+// only gets rejected once it reaches Play. Debug builds are unaffected, and so are lintRelease and
+// testReleaseUnitTest: they build the plugins' release libraries, but not this app's APK or App Bundle,
+// which these two tasks make.
 gradle.taskGraph.whenReady { graph ->
-    def buildingRelease = graph.allTasks.any { it.name ==~ /(?i).*(assemble|bundle)Release.*/ }
+    def buildingRelease = graph.hasTask(':app:packageRelease') || graph.hasTask(':app:packageReleaseBundle')
     if (buildingRelease && !hasKeystore) {
         throw new GradleException(
             "A release build was requested but no signing keystore is configured.\n" +

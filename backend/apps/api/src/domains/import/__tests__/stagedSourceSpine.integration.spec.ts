@@ -20,6 +20,7 @@ import config from '@ci/configuration';
 import { UnpackStage } from '../stages/UnpackStage';
 
 import { createStagingHarness, importDatabase, type StagingHarness } from './support/stagingHarness';
+import { itOnUnix } from './support/unixOnly';
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
@@ -302,7 +303,7 @@ describeWithDatabase(`staged source runs (${importDatabase.target})`, () => {
   });
 
   describe('the move', () => {
-    it('unpack moves an inbox directory out of the inbox into scratch and marks it moved', async () => {
+    itOnUnix('unpack moves an inbox directory out of the inbox into scratch and marks it moved', async () => {
       const source = await seedInboxUnit('takeout', 'directory');
       const { run, stages } = await startInbox(source, 'directory');
       const scratchDir = path.join(scratchParent, run.id);
@@ -323,7 +324,7 @@ describeWithDatabase(`staged source runs (${importDatabase.target})`, () => {
       await rm(scratchDir, { recursive: true, force: true });
     });
 
-    it('unpack moves a staged upload the same way — one acquisition for both origins', async () => {
+    itOnUnix('unpack moves a staged upload the same way — one acquisition for both origins', async () => {
       const { dropId, sourcePath } = await seedUpload('upload-moves.bin');
       const { run, stages } = await startUpload(dropId);
       const scratchDir = path.join(scratchParent, run.id);
@@ -368,7 +369,7 @@ describeWithDatabase(`staged source runs (${importDatabase.target})`, () => {
   });
 
   describe('a move across filesystems that cannot remove the whole unit', () => {
-    it('goes on with the finished copy, and says what stayed in the inbox', async () => {
+    itOnUnix('goes on with the finished copy, and says what stayed in the inbox', async () => {
       // Root ignores the folder mode, so the removal cannot be made to fail.
       if (process.getuid?.() === 0) {
         return;

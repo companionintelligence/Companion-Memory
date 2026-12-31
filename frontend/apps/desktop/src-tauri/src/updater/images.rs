@@ -9,6 +9,9 @@
 //! keeps running, so the restart only has to recreate the containers. A pull that fails stops the
 //! update before the installer is even downloaded: nothing changes and the old version keeps
 //! running.
+//!
+//! Each release's images take about 10 GB and carry its own tag, so the ones of earlier versions go
+//! again: [`remove_old_images`], once this version's server has stayed up.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -17,6 +20,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use super::version::compare_versions;
 
 /// The server images of one release: what its compose files name, at its image tag.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -177,13 +182,19 @@ pub(crate) struct PullProgress {
     pub images: usize,
 }
 
-/// The two things the pulls need from Docker, so tests can stand in for it.
+/// What this module needs from Docker, so tests can stand in for it.
 pub(crate) trait ImageEngine {
     /// Whether the image is here already (a retry after a failed update, or a release whose
     /// images an earlier one shares).
     fn has_image(&mut self, reference: &str) -> bool;
     /// Pulls `reference`, handing each line `docker pull` prints to `on_line`.
     fn pull(&mut self, reference: &str, on_line: &mut dyn FnMut(&str)) -> Result<(), String>;
+    /// Every image here that has a tag, as `repository:tag`.
+    fn tagged_images(&mut self) -> Vec<String>;
+    /// Removes the tag, and the image with its last one. Docker refuses while a container uses it.
+    fn remove(&mut self, reference: &str) -> Result<(), String>;
+    /// Bytes free for new images, or None when that can't be told.
+    fn free_space(&mut self) -> Option<u64>;
 }
 
 /// Pulls every image in `server` that isn't here yet, reporting progress as layers finish.
@@ -246,6 +257,175 @@ pub(crate) fn pull_images(
         on_progress(report(done));
     }
     Ok(())
+}
+
+/// Where Memory's own server images are published. The other images its compose files name, such as
+/// PowerSync's, are not Memory's to remove.
+const SERVER_REPOSITORIES: &str = "ghcr.io/companionintelligence/companion/";
+
+/// The release a server image belongs to, `2026.11.26` or `2026.11.26.1`. None for another
+/// product's image and for a tag that isn't a release's (`latest`, a test build).
+fn release_of(reference: &str) -> Option<&str> {
+    let (name, tag) = reference
+        .strip_prefix(SERVER_REPOSITORIES)?
+        .split_once(':')?;
+    (!name.contains('/') && is_release(tag)).then_some(tag)
+}
+
+fn is_release(tag: &str) -> bool {
+    let parts: Vec<&str> = tag.split('.').collect();
+    matches!(parts.len(), 3 | 4)
+        && parts[0].len() == 4
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Removes the server images of releases older than `current`, except the newest of those when
+/// `keep_previous`: going back to it then needs no download. An image a container uses stays, also
+/// one of Companion Hub's.
+pub(crate) fn remove_old_images(
+    current: &str,
+    keep_previous: bool,
+    engine: &mut dyn ImageEngine,
+    log: &dyn Fn(&str),
+) {
+    if !is_release(current) {
+        return;
+    }
+    let here = engine.tagged_images();
+    let mut old: Vec<(&str, &str)> = here
+        .iter()
+        .filter_map(|reference| Some((release_of(reference)?, reference.as_str())))
+        .filter(|(release, _)| compare_versions(release, current).is_lt())
+        .collect();
+    if keep_previous {
+        let previous = old
+            .iter()
+            .map(|(release, _)| *release)
+            .max_by(|a, b| compare_versions(a, b));
+        old.retain(|(release, _)| Some(*release) != previous);
+    }
+    for (_, reference) in old {
+        match engine.remove(reference) {
+            Ok(()) => log(&format!("Removed {reference}, from an earlier version")),
+            Err(error) => log(&format!("Kept {reference}: {error}")),
+        }
+    }
+}
+
+/// [`remove_old_images`] once this version's server has been up twice in a row, `wait` apart. A
+/// version whose server doesn't stay up removes nothing.
+pub(crate) fn remove_old_images_once_settled(
+    current: &str,
+    is_up: &mut dyn FnMut() -> bool,
+    wait: &mut dyn FnMut(),
+    engine: &mut dyn ImageEngine,
+    log: &dyn Fn(&str),
+) {
+    let mut was_up = false;
+    loop {
+        wait();
+        let up = is_up();
+        if up && was_up {
+            break;
+        }
+        was_up = up;
+    }
+    remove_old_images(current, true, engine, log);
+}
+
+/// What an image takes on disk for each byte downloaded: about 3.3 unpacked (10 GB for the 3 GB of
+/// 2026.12.23) and the download itself, which newer Docker versions keep.
+const DISK_PER_DOWNLOADED_BYTE: u64 = 4;
+
+/// Left free for Memory itself, which keeps running and saving during the download.
+const SPARE_BYTES: u64 = 2_000_000_000;
+
+/// What the person can do when space is short. On a Mac only the size that Docker Desktop allows its
+/// own disk is measured, so room made on the Mac changes nothing.
+fn how_to_make_room(os: &str) -> &'static str {
+    if os == "macos" {
+        "Give Docker more disk space in Docker Desktop > Settings > Resources and try again."
+    } else {
+        "Free up some space and try again."
+    }
+}
+
+/// Refuses an update that Docker has no room for. A disk that fills up during the pulls also keeps
+/// the running Memory from saving anything. When space is short, the images of every version before
+/// `current` go first. Nothing is refused when the sizes or the free space can't be told.
+pub(crate) fn check_room(
+    server: &ServerImages,
+    platform: &str,
+    current: &str,
+    engine: &mut dyn ImageEngine,
+    log: &dyn Fn(&str),
+) -> Result<(), String> {
+    let needed = match server.missing_size(platform, engine) {
+        None | Some(0) => return Ok(()),
+        Some(download) => download * DISK_PER_DOWNLOADED_BYTE + SPARE_BYTES,
+    };
+    let short = |free: Option<u64>| free.filter(|free| *free < needed);
+    if short(engine.free_space()).is_none() {
+        return Ok(());
+    }
+    remove_old_images(current, false, engine, log);
+    match short(engine.free_space()) {
+        None => Ok(()),
+        Some(free) => Err(format!(
+            "The update needs about {} GB of free disk space, and Docker has {} GB. {}",
+            needed.div_ceil(1_000_000_000),
+            free / 1_000_000_000,
+            how_to_make_room(std::env::consts::OS)
+        )),
+    }
+}
+
+/// What `df -Pk` says about one disk, in bytes.
+#[derive(Debug, PartialEq, Eq)]
+struct DiskSpace {
+    used: u64,
+    free: u64,
+}
+
+/// The last line of `df -Pk <path>`: file system, size, used, available, percent, mount point.
+fn parse_df(output: &str) -> Option<DiskSpace> {
+    let mut columns = output.lines().last()?.split_whitespace().skip(2);
+    let mut kilobytes = || Some(columns.next()?.parse::<u64>().ok()? * 1024);
+    Some(DiskSpace {
+        used: kilobytes()?,
+        free: kilobytes()?,
+    })
+}
+
+/// What Docker Desktop can still take of this computer's drive: what the drive has free, plus the
+/// room inside Docker's disk file, which doesn't shrink when images go. None when the file isn't
+/// where Docker Desktop puts it: the person moved it, so it is on a drive this doesn't know.
+#[cfg(target_os = "windows")]
+fn room_on_drive(used_in_docker: u64) -> Option<u64> {
+    let app_data = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let disk = std::fs::metadata(app_data.join(r"Docker\wsl\disk\docker_data.vhdx")).ok()?;
+    Some(free_on_drive_of(&app_data)? + disk.len().saturating_sub(used_in_docker))
+}
+
+#[cfg(target_os = "windows")]
+fn free_on_drive_of(folder: &std::path::Path) -> Option<u64> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // The path goes in through the environment, never into the script text.
+    let output = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[IO.DriveInfo]::new($env:CI_MEMORY_DRIVE_TO_MEASURE).AvailableFreeSpace",
+        ])
+        .env("CI_MEMORY_DRIVE_TO_MEASURE", folder)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
 }
 
 /// Layer sizes by the short id `docker pull` prints: the first 12 hex digits of the layer digest.
@@ -348,14 +528,71 @@ impl ImageEngine for DockerCli {
         if status.success() {
             return Ok(());
         }
-        let reason = errors
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("docker pull failed");
-        Err(reason.to_string())
+        Err(why_it_failed(&errors, "docker pull"))
     }
+
+    fn tagged_images(&mut self) -> Vec<String> {
+        crate::stack_manager::docker_command()
+            .args(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(|line| line.trim().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Without `--force`: that would also remove the image of a stopped container.
+    fn remove(&mut self, reference: &str) -> Result<(), String> {
+        let output = crate::stack_manager::docker_command()
+            .args(["image", "rm", reference])
+            .output()
+            .map_err(|e| format!("could not run docker image rm: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(why_it_failed(
+            &String::from_utf8_lossy(&output.stderr),
+            "docker image rm",
+        ))
+    }
+
+    /// Read inside the running gateway: its files are on the disk Docker keeps all images,
+    /// containers and volumes on. On Windows the drive that disk grows on counts too. On a Mac only
+    /// the size Docker Desktop limits its disk to does.
+    fn free_space(&mut self) -> Option<u64> {
+        let output = crate::stack_manager::docker_command()
+            .args([
+                "exec",
+                &crate::stack_manager::gateway_container(),
+                "df",
+                "-Pk",
+                "/",
+            ])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())?;
+        let docker = parse_df(&String::from_utf8_lossy(&output.stdout))?;
+        #[cfg(target_os = "windows")]
+        if let Some(room) = room_on_drive(docker.used) {
+            return Some(docker.free.min(room));
+        }
+        Some(docker.free)
+    }
+}
+
+/// The last line of a command's error output that says something.
+fn why_it_failed(errors: &str, command: &str) -> String {
+    errors
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map_or_else(|| format!("{command} failed"), str::to_string)
 }
 
 #[cfg(test)]
@@ -420,6 +657,13 @@ mod tests {
         lines: HashMap<&'static str, Vec<&'static str>>,
         failing: Option<&'static str>,
         pulled: Vec<String>,
+        tagged: Vec<String>,
+        /// The image a container uses.
+        in_use: Option<&'static str>,
+        removed: Vec<String>,
+        free: Option<u64>,
+        /// What each removed image adds to `free`.
+        image_size: u64,
     }
 
     impl ImageEngine for FakeDocker {
@@ -436,6 +680,23 @@ mod tests {
                 return Err("manifest unknown".to_string());
             }
             Ok(())
+        }
+
+        fn tagged_images(&mut self) -> Vec<String> {
+            self.tagged.clone()
+        }
+
+        fn remove(&mut self, reference: &str) -> Result<(), String> {
+            if self.in_use == Some(reference) {
+                return Err("conflict: container 1a2b is using its referenced image".to_string());
+            }
+            self.removed.push(reference.to_string());
+            self.free = self.free.map(|free| free + self.image_size);
+            Ok(())
+        }
+
+        fn free_space(&mut self) -> Option<u64> {
+            self.free
         }
     }
 
@@ -546,6 +807,198 @@ mod tests {
             .iter()
             .all(|p| p.total_bytes.is_none() && p.done_bytes == 0));
         assert_eq!(seen.last().map(|p| p.image), Some(3));
+    }
+
+    /// Docker's images after two updates, beside ones that aren't this app's to remove.
+    fn three_versions() -> Vec<String> {
+        let mut here: Vec<String> = ["2026.12.29.1", "2026.12.18", "2026.12.29"]
+            .iter()
+            .flat_map(|release| {
+                ["api", "database"].map(|name| format!("{SERVER_REPOSITORIES}{name}:{release}"))
+            })
+            .collect();
+        here.extend(
+            [
+                // Companion Hub names Memory's images by digest, so Docker may list them without a tag.
+                "ghcr.io/companionintelligence/companion/api:<none>",
+                // Downloaded for an update that isn't installed yet.
+                "ghcr.io/companionintelligence/companion/api:2026.12.30",
+                "ghcr.io/companionintelligence/companion/api:latest",
+                "ghcr.io/companionintelligence/companion/api:pr-onboarding-test",
+                "ghcr.io/companionintelligence/companion/tools/api:2026.1.1",
+                "ghcr.io/companionintelligence/companion-hub:2026.1.1",
+                "journeyapps/powersync-service:1.23.0",
+                "clickhouse:2025.1.1",
+            ]
+            .map(str::to_string),
+        );
+        here
+    }
+
+    #[test]
+    fn removes_the_images_of_versions_before_the_previous_one() {
+        let mut docker = FakeDocker {
+            tagged: three_versions(),
+            ..FakeDocker::default()
+        };
+        remove_old_images("2026.12.29.1", true, &mut docker, &|_| {});
+        assert_eq!(
+            docker.removed,
+            [
+                "ghcr.io/companionintelligence/companion/api:2026.12.18",
+                "ghcr.io/companionintelligence/companion/database:2026.12.18"
+            ]
+        );
+
+        // A local build runs on a tag that isn't a release's: nothing counts as older.
+        docker.removed.clear();
+        for current in ["dev-abc123", "latest", ""] {
+            remove_old_images(current, false, &mut docker, &|_| {});
+        }
+        assert!(docker.removed.is_empty(), "{:?}", docker.removed);
+    }
+
+    #[test]
+    fn an_old_image_a_container_uses_stays() {
+        let mut docker = FakeDocker {
+            tagged: three_versions(),
+            in_use: Some("ghcr.io/companionintelligence/companion/api:2026.12.18"),
+            ..FakeDocker::default()
+        };
+        let logged = std::cell::RefCell::new(Vec::new());
+        remove_old_images("2026.12.29.1", true, &mut docker, &|line| {
+            logged.borrow_mut().push(line.to_string())
+        });
+        assert_eq!(
+            docker.removed,
+            ["ghcr.io/companionintelligence/companion/database:2026.12.18"]
+        );
+        let logged = logged.into_inner();
+        assert_eq!(logged.len(), 2);
+        assert!(logged[0].contains("api:2026.12.18: conflict"), "{logged:?}");
+    }
+
+    #[test]
+    fn old_images_stay_until_the_new_version_has_stayed_up() {
+        let mut docker = FakeDocker {
+            tagged: three_versions(),
+            ..FakeDocker::default()
+        };
+        let mut waits = 0;
+        // Starting, up, down again (a restart), up and still up at the next look.
+        let mut up = [false, true, false, true, true].into_iter();
+        remove_old_images_once_settled(
+            "2026.12.29.1",
+            &mut || up.next().expect("not asked again once settled"),
+            &mut || waits += 1,
+            &mut docker,
+            &|_| {},
+        );
+        assert_eq!((up.next(), waits), (None, 5));
+        assert_eq!(docker.removed.len(), 2);
+    }
+
+    /// An update that downloads 3 GB.
+    fn large_release() -> ServerImages {
+        ServerImages {
+            image_tag: "2026.12.30".to_string(),
+            images: vec![image(
+                "ghcr.io/companionintelligence/companion/hbpe-service:2026.12.30",
+                Some(vec![layer("aaaaaaaaaaaa", 3_000_000_000)]),
+            )],
+        }
+    }
+
+    #[test]
+    fn an_update_docker_has_no_room_for_is_refused_with_what_it_needs() {
+        let mut docker = FakeDocker {
+            free: Some(9_900_000_000),
+            ..FakeDocker::default()
+        };
+        let check = |docker: &mut FakeDocker, platform| {
+            check_room(&large_release(), platform, "2026.12.29.1", docker, &|_| {})
+        };
+        assert_eq!(
+            check(&mut docker, "linux/amd64").unwrap_err(),
+            format!(
+                "The update needs about 14 GB of free disk space, and Docker has 9 GB. {}",
+                how_to_make_room(std::env::consts::OS)
+            )
+        );
+
+        // The manifest has no sizes for this computer, or Docker can't say what is free.
+        assert_eq!(check(&mut docker, "linux/arm64"), Ok(()));
+        docker.free = None;
+        assert_eq!(check(&mut docker, "linux/amd64"), Ok(()));
+
+        // Already downloaded.
+        docker.free = Some(0);
+        docker.present = vec!["ghcr.io/companionintelligence/companion/hbpe-service:2026.12.30"];
+        assert_eq!(check(&mut docker, "linux/amd64"), Ok(()));
+    }
+
+    #[test]
+    fn only_a_mac_is_told_to_give_docker_a_larger_disk() {
+        assert_eq!(
+            how_to_make_room("macos"),
+            "Give Docker more disk space in Docker Desktop > Settings > Resources and try again."
+        );
+        for os in ["windows", "linux"] {
+            assert_eq!(how_to_make_room(os), "Free up some space and try again.");
+        }
+    }
+
+    #[test]
+    fn older_versions_make_room_for_an_update_only_when_it_is_short() {
+        let mut docker = FakeDocker {
+            tagged: three_versions(),
+            free: Some(14_000_000_000),
+            image_size: 3_000_000_000,
+            ..FakeDocker::default()
+        };
+        let check = |docker: &mut FakeDocker| {
+            check_room(
+                &large_release(),
+                "linux/amd64",
+                "2026.12.29.1",
+                docker,
+                &|_| {},
+            )
+        };
+        assert_eq!(check(&mut docker), Ok(()));
+        assert!(docker.removed.is_empty(), "{:?}", docker.removed);
+
+        // The previous version goes too. The one that is running stays.
+        docker.free = Some(5_000_000_000);
+        assert_eq!(check(&mut docker), Ok(()));
+        assert_eq!(docker.removed.len(), 4, "{:?}", docker.removed);
+        assert!(docker
+            .removed
+            .iter()
+            .all(|image| image.ends_with(":2026.12.18") || image.ends_with(":2026.12.29")));
+    }
+
+    #[test]
+    fn reads_what_df_says_about_dockers_disk() {
+        let output = "Filesystem           1024-blocks    Used Available Capacity Mounted on\n\
+                      overlay              1055762868 23437500 978666488   2% /\n";
+        assert_eq!(
+            parse_df(output),
+            Some(DiskSpace {
+                used: 24_000_000_000,
+                free: 1_002_154_483_712
+            })
+        );
+        for other in ["", "df: /: can't find mount point", "overlay 1 x 2 3% /"] {
+            assert_eq!(parse_df(other), None, "{other}");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn reads_the_free_space_of_the_computers_drive() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        assert!(free_on_drive_of(folder.path()).is_some_and(|free| free > 0));
     }
 
     #[test]

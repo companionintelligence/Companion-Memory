@@ -54,7 +54,12 @@ const API = {
   getRun: async () => LIVE_RUN,
   cancelRun: vi.fn(),
   retryStage: vi.fn(),
+  deleteKeptFiles: vi.fn(async (_runId: string) => ({ deleted: true })),
 };
+
+const refresh = vi.fn();
+/** What the opened run kept on the server. */
+let keptFiles: { items: number; archives: number } | null = null;
 
 vi.mock('./useImportApi', () => ({
   useImportApi: () => API,
@@ -65,14 +70,57 @@ vi.mock('./useImportApi', () => ({
     run:
       runId == null
         ? null
-        : { ...LIVE_RUN, status: 'completed', percent: 100, finishedAt: '2026-08-13T00:30:00Z' },
+        : {
+            ...LIVE_RUN,
+            status: 'completed',
+            percent: 100,
+            finishedAt: '2026-08-13T00:30:00Z',
+            keptFiles,
+          },
     error: null,
-    refresh: vi.fn(),
+    refresh,
   }),
 }));
 
 describe('HistoryTab', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    keptFiles = null;
+  });
+
+  it('deletes the files the opened run kept, and reads the run again', async () => {
+    keptFiles = { items: 0, archives: 1 };
+    render(
+      <MemoryRouter>
+        <HistoryTab />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete these files' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+
+    expect(API.deleteKeptFiles).toHaveBeenCalledWith('run-live');
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+  });
+
+  it('says why the files of the opened run could not be deleted', async () => {
+    keptFiles = { items: 2, archives: 0 };
+    API.deleteKeptFiles.mockRejectedValueOnce(
+      new Error('Import run run-live is still working with its files.'),
+    );
+    render(
+      <MemoryRouter>
+        <HistoryTab />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete these files' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+
+    expect(
+      await screen.findByText('Import run run-live is still working with its files.'),
+    ).toBeInTheDocument();
+  });
 
   it('restores a selected older run instead of automatically opening a live one', async () => {
     const id = '12345678-1234-1234-1234-123456789012';

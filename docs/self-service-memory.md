@@ -76,7 +76,8 @@ include retained failures; use Jobs to inspect and retry the appropriate work.
 
 Administrators also see complete-appliance backup status when `CI_BACKUP_STATUS_FILE`
 names the sanitized status file the backup scheduler publishes. No status file shows as
-**Not configured**. A backup that failed, is overdue (its last success is more than 48
+**Not configured**. Memory Desktop, which makes no backups, says so there and what the
+account export can do. A backup that failed, is overdue (its last success is more than 48
 hours old) or cannot be read shows **Needs attention**. This surface exposes the outcome,
 last successful time, size, and coverage, without exposing backup paths or errors. See the
 [complete backup and recovery guide](operations/backup-and-recovery.md) for scheduling,

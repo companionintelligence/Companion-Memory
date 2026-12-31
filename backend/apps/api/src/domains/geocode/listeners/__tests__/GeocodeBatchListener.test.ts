@@ -1,3 +1,4 @@
+import { OutboundPolicyStore } from '@ci/common/outbound';
 import { EVENT_HAPPENED_SQL } from '@ci/domains/memory';
 
 import { VIRTUAL_STATUS } from '../../services/GeocodeService';
@@ -208,6 +209,39 @@ describe('GeocodeBatchListener.handleBatch', () => {
     expect(updates[0].data.metadata).toMatchObject({ location_source: 'virtual' });
     expect(updates[0].data.location_coordinates).toBeUndefined();
   });
+});
+
+describe('GeocodeBatchListener when place lookups are off', () => {
+  it.each(['forward', 'reverse'] as const)(
+    'asks and writes nothing for a queued %s batch',
+    async (direction) => {
+      const rows = [{ event_id: 'e1', location_name: '1600 Amphitheatre Pkwy', lat: 37.4, lng: -122.1 }];
+      const { listener, geocodeCalls, reverseCalls, updates } = makeListener(rows, () => okOutcome());
+
+      try {
+        OutboundPolicyStore.applyLocal({
+          key: 'place_lookups',
+          enabled: false,
+          updatedAt: null,
+          updatedBy: null,
+        });
+        await listener.handleBatch({ userId: USER, direction });
+      } finally {
+        OutboundPolicyStore.applyLocal({
+          key: 'place_lookups',
+          enabled: true,
+          updatedAt: null,
+          updatedBy: null,
+        });
+      }
+
+      expect([...geocodeCalls, ...reverseCalls, ...updates]).toEqual([]);
+
+      await listener.handleBatch({ userId: USER, direction });
+
+      expect([...geocodeCalls, ...reverseCalls]).toHaveLength(1);
+    },
+  );
 });
 
 describe('GeocodeBatchListener candidate selection', () => {

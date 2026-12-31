@@ -868,8 +868,8 @@ the 6-field schedules were deliberately staggered off.
 | `15 * * * * *` | `SyncOrchestrator.executeTransformJobs` | web | Every minute — dispatch at most **2** transforms appliance-wide, oldest-first |
 | `15 * * * * *` | `ImportStageListener.reapOrphansOnSchedule` | **worker** | The orphan reaper (`ImportRunService.reclaimOrphanedStages`): a `running` stage claimed through a pg-boss job, silent for `IMPORT_STAGE_ORPHAN_SECONDS` (180 s) and not running in this process, goes back to `queued` and its job is failed through pg-boss — retried in place, or at the retry limit dead-lettered with the stage failed to match. Reads a partial index of running stages. `exclusive` |
 | `30 */5 * * * *` | `ImportStageListener.sweepOnSchedule` | **worker** | The reaper pass above first; then reclaim stages stuck `running` >10 min back to `queued` (the backstop, for claims no pg-boss job holds), then re-enqueue **at most one** stage per unfinished run — the lowest-`seq` queued one, picked by a `LEFT JOIN LATERAL … ORDER BY s.seq LIMIT 1`, and only when no stage of that run is currently `running` (a queued stage behind a running one is waiting *by design*). Stages this process is running are exempt from both reclaims |
-| `0 17 * * * *` | `StagedUploadPurgeCron.runOnSchedule` | **worker** | Restage orphaned claims, purge expired staged uploads, walk the uploads root for orphans |
-| `50 40 6 * * *` | `ImportRetentionCron.runOnSchedule` | **worker** | Reclaim staged payload for drained runs >7 d, prune run history >90 d |
+| `0 17 * * * *` | `StagedUploadPurgeCron.runOnSchedule` | **worker** | Restage orphaned claims, purge expired staged uploads, walk the uploads root for orphans, delete the import folders of purged accounts |
+| `50 40 6 * * *` | `ImportRetentionCron.runOnSchedule` | **worker** | Delete cancelled imports of deleted connections, reclaim staged payload for drained runs >7 d, prune run history >90 d |
 | `0 */10 * * * *` | `BlueBubblesSyncCron.runOnSchedule` | **worker** | iMessage pull for the first onboarded account. Guard is a claim on the config row (`BlueBubblesConfigService.claimSync`), not an in-process flag — the old per-process flag couldn't span the web/worker split and double-ran |
 
 ### Python sidecars — every one is an unbounded per-user fan-out
@@ -924,6 +924,7 @@ per-owner dispatch gate it shares with `AnswerInferenceCron` (see
 | Schedule | Registry name | What it does |
 |---|---|---|
 | `35 50 2 * * *` | `OrphanCleanupCron.sweepOnSchedule` | **The heaviest recurring sweep.** One anti-join per (index table × indexable type), batches of 5000 under a 120 s statement timeout. Deliberately does **not** catch — a failure must be visible |
+| `2 45 2 * * *` | `DeletedConnectionSweepCron.sweepOnSchedule` | Delete the rows that still name a connection its owner deleted: what a sync or an import stored after the deletion, when its worker stopped before it could remove them. One query per connection-scoped table when nothing is left. `exclusive` |
 | `50 40 3 * * *` | `RetrievalHealthCron.captureRetrievalHealth` | Whole-table counts per indexable type into `ci.retrieval_health_snapshots`; alerting gated on `actions`. Depends on orphan cleanup having already run at 02:50 |
 | `25 40 4 * * *` | `DerivationCron.deriveNightly` | Fan out one `derivation-run` job per onboarded user, `singletonKey derive:<user>:<day>` |
 | `43 45 4 * * *` | `ToolInvocationRetentionCron.pruneOnSchedule` | Delete `ci.tool_invocations` older than 365 days. **Unbounded DELETE** |

@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { gql } from '@/graphql';
+import { OUTBOUND_COPY } from '@/pages/SettingsPage/sections/PrivacySection';
 import { renderWithProviders } from '@/test/renderWithProviders';
 
 import { CurrentLocationField } from './CurrentLocationField';
@@ -70,6 +71,28 @@ function renderField(
 }
 
 describe('CurrentLocationField', () => {
+  // Either button asks Android or the browser for the position at once, and their prompts do not say
+  // who gets it. So the field has to, before the tap.
+  it.each([
+    { button: 'Use my location', draft: emptyPlaceDraft() },
+    { button: 'Replace with device pin', draft: { ...emptyPlaceDraft(), latitude: '1', longitude: '2' } },
+  ])('says at "$button" who else gets the exact position, and what turns it off', ({ button, draft }) => {
+    location.getCurrentDeviceLocation.mockClear();
+    renderField(draft);
+
+    const note = screen.getByText(/can send this exact position to a lookup service/);
+
+    expect(note).toHaveTextContent(/By default this is Companion Intelligence, the maker of this app/);
+    expect(note).toHaveTextContent(/may pass it to an outside map service/);
+    expect(note).toHaveTextContent(
+      `on until an administrator turns them off in Settings > Privacy > ${OUTBOUND_COPY.place_lookups.label}`,
+    );
+    expect(screen.getByRole('button', { name: new RegExp(button) })).toHaveAccessibleDescription(
+      note.textContent ?? undefined,
+    );
+    expect(location.getCurrentDeviceLocation).not.toHaveBeenCalled();
+  });
+
   it('drops an exact pin and fills the address from reverse geocode', async () => {
     location.getCurrentDeviceLocation.mockResolvedValue(FIX);
     const { onChange } = renderField();

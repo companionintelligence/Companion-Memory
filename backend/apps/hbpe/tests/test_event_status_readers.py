@@ -181,7 +181,9 @@ def test_every_reader_of_ci_events_is_accounted_for():
     found = Counter(
         path.relative_to(PACKAGE).as_posix()
         for path in sorted(PACKAGE.rglob("*.py"))
-        for _ in re.finditer(r"\b(?:FROM|JOIN)\s+ci\.events\b", path.read_text())
+        for _ in re.finditer(
+            r"\b(?:FROM|JOIN)\s+ci\.events\b", path.read_text(encoding="utf-8")
+        )
     )
 
     assert dict(found) == _EVENT_READERS

@@ -377,6 +377,35 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
       expect((await service.getStage(stages[0].id))?.status).toBe('cancelled');
     });
 
+    it('cancels the unfinished runs that one connection started, and no others', async () => {
+      const connectionId = randomUUID();
+      const start = async (originConnectionId: string | null) => {
+        const { run } = await service.startRun({ userId }, { dropId: await stageDrop(), originConnectionId });
+
+        return run.id;
+      };
+
+      const status = async (runId: string) => (await service.getRun({ userId }, runId))?.status;
+
+      const [first, second, other, upload] = [
+        await start(connectionId),
+        await start(connectionId),
+        await start(randomUUID()),
+        await start(null),
+      ];
+
+      await service.cancelForConnection({ userId: randomUUID() }, connectionId);
+      expect(await status(first)).toBe('queued');
+
+      await service.cancelForConnection({ userId }, connectionId);
+      expect(await Promise.all([first, second, other, upload].map(status))).toEqual([
+        'cancelled',
+        'cancelled',
+        'queued',
+        'queued',
+      ]);
+    });
+
     it('closes only a stage whose claim a cancel took, of a run that is still cancelled', async () => {
       const { run, stages } = await startRun(await stageDrop());
 
@@ -992,16 +1021,103 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
       expect(await service.hasUnstoredMedia(run.id)).toBe(false);
     });
 
-    it('turns false once MediaStage stamps FileMediaError instead', async () => {
-      // A row MediaStage tried and gave up on is SETTLED, not pending — the
-      // stage's own skip query reads the same way (see MediaStage's row
-      // selection), so a permanently-broken file must not wedge the reclaim
-      // guard forever.
+    it('turns false once MediaStage found the file missing', async () => {
+      // A row whose file is not there is SETTLED, not pending — the stage's own
+      // skip query reads the same way (see MediaStage's row selection), so a
+      // permanently-broken file must not wedge the reclaim guard forever.
       const { run } = await startRun(await stageDrop());
 
-      await stageRow(run.id, { mediaType: 'image/jpeg', metadata: { FileMediaError: 'ENOENT' } });
+      await stageRow(run.id, {
+        mediaType: 'image/jpeg',
+        metadata: { FileMediaError: 'ENOENT', FileMediaErrorReason: 'media_path_missing' },
+      });
+      await stageRow(run.id, {
+        classification: 'email',
+        metadata: {
+          MediaAttachments: [{ path: '/scratch/a.pdf' }],
+          AttachmentFileIds: [],
+          AttachmentDrops: { media_path_missing: 1 },
+        },
+      });
 
       expect(await service.hasUnstoredMedia(run.id)).toBe(false);
+    });
+
+    /** What a failed upload leaves on a row. The file is still in the run's folder. */
+    const FAILED_UPLOADS = {
+      'a photo': {
+        mediaType: 'image/jpeg',
+        metadata: { FileMediaError: 'socket hang up', FileMediaErrorReason: 'media_upload_failed' },
+      },
+      'a photo marked before a failure had a reason': {
+        mediaType: 'image/jpeg',
+        metadata: { FileMediaError: 'socket hang up' },
+      },
+      'an attachment': {
+        classification: 'email',
+        metadata: {
+          MediaAttachments: [{ path: '/scratch/a.pdf' }],
+          AttachmentFileIds: [],
+          AttachmentDrops: { media_upload_failed: 1 },
+        },
+      },
+    };
+
+    it.each(Object.entries(FAILED_UPLOADS))('is true while %s could not be stored', async (_name, row) => {
+      const { run } = await startRun(await stageDrop());
+
+      await stageRow(run.id, row);
+
+      expect(await service.hasUnstoredMedia(run.id)).toBe(true);
+    });
+
+    describe('running the media stage of a finished run again', () => {
+      async function finishedRun(row: Parameters<typeof stageRow>[1]) {
+        const { run, stages } = await harness.startRunForDrop(await stageDrop(), [
+          'unpack',
+          'parse',
+          'media',
+        ]);
+
+        await stageRow(run.id, row);
+
+        for (const stage of stages) {
+          await service.beginStage(stage.id);
+          await service.completeStage(stage.id, { processed: 1, total: 1, detail: {} });
+        }
+
+        await service.finishRun(run.id);
+
+        return { runId: run.id, parse: stages[1].id, media: stages[2].id };
+      }
+
+      it.each(Object.entries(FAILED_UPLOADS))(
+        'is possible while %s could not be stored',
+        async (_name, row) => {
+          const { runId, parse, media } = await finishedRun(row);
+
+          // Only that stage: nothing is wrong with the ones before it.
+          expect(await service.retryStage({ userId }, runId, parse)).toBe(false);
+          expect(await service.retryStage({ userId: randomUUID() }, runId, media)).toBe(false);
+          expect(await service.retryStage({ userId }, runId, media)).toBe(true);
+
+          expect((await service.getStage(media))?.status).toBe('queued');
+          expect(await service.isFinished(runId)).toBe(false);
+
+          // Already on its way.
+          expect(await service.retryStage({ userId }, runId, media)).toBe(false);
+        },
+      );
+
+      it('is refused when every file is stored or missing', async () => {
+        const { runId, media } = await finishedRun({
+          mediaType: 'image/jpeg',
+          metadata: { FileMediaError: 'ENOENT', FileMediaErrorReason: 'media_path_missing' },
+        });
+
+        expect(await service.retryStage({ userId }, runId, media)).toBe(false);
+        expect(await service.isFinished(runId)).toBe(true);
+      });
     });
 
     it('is false for a media row with no path on disk to lose', async () => {
@@ -1034,6 +1150,30 @@ describeWithDatabase(`the import spine (${importDatabase.target})`, () => {
 
       expect(await service.hasUnstoredMedia(runA.id)).toBe(false);
       expect(await service.hasUnstoredMedia(runB.id)).toBe(true);
+    });
+  });
+
+  describe('noteKeptArchives', () => {
+    it('adds the number to what the unpack recorded', async () => {
+      const { run, stages } = await startRun(await stageDrop());
+      const rejected = [{ archive: 'letters.zip', reason: 'It may have a password.' }];
+
+      await service.beginStage(stages[0].id);
+      await service.completeStage(stages[0].id, {
+        processed: 1,
+        total: 1,
+        partial: true,
+        detail: { rejected },
+      });
+
+      expect(await service.noteKeptArchives(run.id, 2)).toBe(true);
+      expect((await service.getStage(stages[0].id))?.detail).toMatchObject({ rejected, keptArchives: 2 });
+    });
+
+    it('is not for a run without an unpack stage', async () => {
+      const { run } = await harness.startRunForDrop(await stageDrop(), ['parse', 'media', 'push']);
+
+      expect(await service.noteKeptArchives(run.id, 1)).toBe(false);
     });
   });
 

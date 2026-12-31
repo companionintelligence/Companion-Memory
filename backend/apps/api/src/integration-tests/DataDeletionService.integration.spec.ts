@@ -8,13 +8,20 @@ import config from '@ci/configuration';
 import { SavedSearchEntity, SavedSearchService } from '@ci/domains/files';
 import { PeerLinkEntity, PeerLinkService } from '@ci/domains/peers';
 import { DataDeletionAuditEntity, DataDeletionService } from '@ci/domains/privacy';
-import { AccountPurgeService, LastAdminDeletionRefused, UserEntity, UserService } from '@ci/domains/user';
+import {
+  AccountPurgeService,
+  LastAdminDeletionRefused,
+  PURGE_IMPORT_FILES,
+  UserEntity,
+  UserService,
+} from '@ci/domains/user';
 
 import {
   resolveAdminConnection,
   ScratchDatabase,
   scratchDatabaseAvailability,
 } from '../domains/__tests__/support/scratchDatabase';
+import { SpaceError, SpaceStore } from '../domains/memory/spaces/SpaceStore';
 
 /**
  * `POST /users/me/delete`, against the real schema: every migration, in a
@@ -100,7 +107,10 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
     // As PrivacyModule binds it: the deletion service below is the grant revoker both of these
     // resolve at call time (`ACCOUNT_GRANT_REVOKER`).
     let deletion: DataDeletionService | undefined;
-    const moduleRef = { get: () => deletion } as never;
+    const importFiles = { deleteFilesOf: async () => undefined };
+    const moduleRef = {
+      get: (token: string) => (token === PURGE_IMPORT_FILES ? importFiles : deletion),
+    } as never;
     const users = new UserService(
       source.getRepository(UserEntity),
       { send: async () => undefined } as never,
@@ -132,6 +142,8 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
         new LoggerService(),
         users,
         purge,
+        // No connections, so no imports of one to cancel.
+        {} as never,
       )),
     };
   };
@@ -533,10 +545,11 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
   });
 
   describe('what other people can read through the account', () => {
-    // A share link runs the saved search as its owner from the token alone, and an inbound peer
-    // ask is answered as the owner of the live peer link that matches the peer. Neither resolves
-    // the owner through the hidden user row, so both kept serving the account's memory until the
-    // purge reached their tables: hours into an immediate delete of a large account, and the whole
+    // A share link runs the saved search as its owner from the token alone, an inbound peer ask is
+    // answered as the owner of the live peer link that matches the peer, and a scanned Place is
+    // read by whoever its share names or whoever holds the share's key. None resolves the owner
+    // through the hidden user row, so they kept serving the account's memory until the purge
+    // reached their tables: hours into an immediate delete of a large account, and the whole
     // grace period of `DELETE /account`. The purge is held off here (switched off, or not yet due)
     // so that what is checked is the end of the account and not the purge.
     const shared = async () => {
@@ -558,12 +571,37 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
          VALUES ($1, $2, 'saved_search', 'auto', 'saved_search', $3)`,
         [owner, reader, searchId],
       );
-      await query(
+      const [link] = await query<{ id: string }>(
         `INSERT INTO ci.peer_links
            (owner_user_id, peer_handle, memory_endpoint, peer_issuer, peer_subject, peer_key_set)
-         VALUES ($1, 'friend', 'https://friend.example.test', $2, $3, '{"ed25519":"x","mlDsa65":"y"}')`,
+         VALUES ($1, 'friend', 'https://friend.example.test', $2, $3, '{"ed25519":"x","mlDsa65":"y"}')
+         RETURNING id`,
         [owner, issuer, subject],
       );
+
+      // One Place, shared with a person, an agent key, a Compass key and the linked Memory.
+      const places = new SpaceStore(dataSource);
+      const { id: place } = await places.publish(owner, {
+        source: randomUUID(),
+        expected: 0,
+        snapshot: { name: 'Flat', version: 'v1', simulated: true, frame: 'a', objects: [], sightings: [] },
+      });
+      const share = { label: 'test', days: 90, scope: 'facts' };
+      await places.share(owner, place, { ...share, purpose: 'person', recipientId: reader });
+      await places.share(owner, place, { ...share, purpose: 'peer', peerId: link.id });
+      const agent = await places.share(owner, place, { ...share, purpose: 'agent' });
+      const compass = await places.share(owner, place, { ...share, purpose: 'compass', scope: 'spatial' });
+      const answers = (read: Promise<unknown>) =>
+        read.then(
+          () => true,
+          (error) => {
+            if (error instanceof SpaceError && error.status === 404) {
+              return false;
+            }
+
+            throw error;
+          },
+        );
 
       const searches = new SavedSearchService(dataSource.getRepository(SavedSearchEntity), {} as never);
       const links = new PeerLinkService(
@@ -577,15 +615,43 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
         peerByIdentity: (await links.findActiveByPeerIdentity(issuer, subject)).length,
         peerByKey: (await links.findActiveByKeySetId(subject)).length,
         liveGrants: await count('ci.ask_grants', 'owner_user_id = $1 AND revoked_at IS NULL', [owner]),
+        placesListed: (await places.list(reader)).spaces.length,
+        placeByPerson: await answers(places.read({ userId: reader, space: place })),
+        placeByAgentKey: await answers(places.read({ token: agent.token, purpose: 'agent' })),
+        placeByCompassKey: await answers(places.compass(compass.token)),
+        placeByPeer: (await places.peerQuery(subject, { action: 'list' })) as { spaces: unknown[] },
+        livePlaceShares: await count('ci.scan_space_grants', 'space_id = $1 AND revoked_at IS NULL', [place]),
       });
 
       // Reachable before, or the checks below would prove nothing.
-      expect(await reachable()).toEqual({ shareLink: true, peerByIdentity: 1, peerByKey: 1, liveGrants: 1 });
+      expect(await reachable()).toMatchObject({
+        shareLink: true,
+        peerByIdentity: 1,
+        peerByKey: 1,
+        liveGrants: 1,
+        placesListed: 1,
+        placeByPerson: true,
+        placeByAgentKey: true,
+        placeByCompassKey: true,
+        placeByPeer: { spaces: [{ id: place }] },
+        livePlaceShares: 4,
+      });
 
-      return { owner, reachable };
+      return { owner, reachable, places, place, reader, share };
     };
 
-    const closed = { shareLink: false, peerByIdentity: 0, peerByKey: 0, liveGrants: 0 };
+    const closed = {
+      shareLink: false,
+      peerByIdentity: 0,
+      peerByKey: 0,
+      liveGrants: 0,
+      placesListed: 0,
+      placeByPerson: false,
+      placeByAgentKey: false,
+      placeByCompassKey: false,
+      placeByPeer: { spaces: [] },
+      livePlaceShares: 0,
+    };
 
     it('closes them when the immediate delete ends the account, before the purge reaches them', async () => {
       const { owner, reachable } = await shared();
@@ -604,6 +670,7 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
       // The rows are still there: it is the end of the account that closed them, not the purge.
       expect(await count('ci.saved_searches', 'user_id = $1', [owner])).toBe(1);
       expect(await count('ci.peer_links', 'owner_user_id = $1', [owner])).toBe(1);
+      expect(await count('ci.scan_spaces', 'user_id = $1', [owner])).toBe(1);
 
       expect((await purgeService.purgeAccount(owner, new Date(), new Date())).status).toBe('purged');
     });
@@ -617,6 +684,29 @@ describeWithDatabase(`immediate account delete, against the real schema (${avail
       expect(await count('ci.saved_searches', 'user_id = $1', [owner])).toBe(1);
 
       expect((await purgeService.purgeAccount(owner, new Date(), new Date())).status).toBe('purged');
+    });
+
+    it('refuses late Place shares and keeps the old keys closed when the owner is restored', async () => {
+      const { owner, reachable, places, place, reader, share } = await shared();
+
+      expect(await userService.requestDeletion(OWN(owner), owner)).toBe(true);
+
+      // Simulate writes from requests authenticated just before deletion.
+      for (const recipient of [
+        { purpose: 'person', recipientId: reader },
+        { purpose: 'agent' },
+        { purpose: 'compass', scope: 'spatial' },
+      ]) {
+        await expect(places.share(owner, place, { ...share, ...recipient })).rejects.toMatchObject({
+          status: 404,
+        });
+      }
+
+      await query('UPDATE ci.users SET deleted_at = NULL, purge_after = NULL WHERE id = $1', [owner]);
+      expect(await reachable()).toEqual(closed);
+
+      const fresh = await places.share(owner, place, { ...share, purpose: 'compass', scope: 'spatial' });
+      await expect(places.compass(fresh.token)).resolves.toBeDefined();
     });
   });
 

@@ -5,6 +5,18 @@ import { isLocalOnly, isTelemetryOptedOut } from '../telemetry';
 import type { OutboundPathKey } from './types';
 
 /**
+ * The paths local-only mode (`CI_LOCAL_ONLY=true`) switches off. Memory Desktop
+ * always sets it. Place lookups and sign-in through Portal are not among them:
+ * they stay with the person's own switch.
+ */
+const OFF_IN_LOCAL_ONLY_MODE: ReadonlySet<OutboundPathKey> = new Set(['crash_reports', 'link_previews']);
+
+/** Whether local-only mode is what keeps this path off right now. */
+export function isOffInLocalOnlyMode(key: OutboundPathKey, env: NodeJS.ProcessEnv = process.env): boolean {
+  return OFF_IN_LOCAL_ONLY_MODE.has(key) && isLocalOnly(env);
+}
+
+/**
  * Whether the OPERATOR has already forced a path off, and if so, in words the
  * Settings card can show.
  *
@@ -33,7 +45,7 @@ export function outboundLockedReason(
     case 'crash_reports':
       // Local-only first: it is the stronger statement ("nothing leaves"), and
       // it is the one the startup log reports first as well.
-      if (isLocalOnly(env)) {
+      if (isOffInLocalOnlyMode(key, env)) {
         return 'Local-only mode is on for this appliance (CI_LOCAL_ONLY), so it never sends crash reports. This is set by whoever runs the appliance.';
       }
 
@@ -44,6 +56,10 @@ export function outboundLockedReason(
       return null;
 
     case 'link_previews':
+      if (isOffInLocalOnlyMode(key, env)) {
+        return 'Local-only mode is on for this appliance (CI_LOCAL_ONLY), so it never opens links to make previews. Memory Desktop always runs in this mode. Elsewhere, whoever runs the appliance sets it.';
+      }
+
       return unfurlEnabled
         ? null
         : 'Link previews are turned off in the configuration of this appliance (UNFURL_ENABLED=false), which is set by whoever runs it.';

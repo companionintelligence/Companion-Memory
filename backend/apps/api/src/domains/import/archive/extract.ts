@@ -83,7 +83,7 @@ export interface ExtractResult {
   files: number;
   /** Which extractor ran: in-memory adm-zip, streaming system `unzip`, or `tar` for a tarball. */
   method: 'adm-zip' | 'system-unzip' | 'tar';
-  /** The staged archive was deleted after a fully-successful extraction. */
+  /** The staged archive was deleted, because everything in it is out. */
   archiveDeleted?: boolean;
   /**
    * An extractor errored but still produced a tree, so SOME entries are
@@ -635,8 +635,9 @@ function deleteAfterExtract(
   limits: ExtractLimits,
 ): ExtractResult {
   // Reclaim the staged copy the moment the extraction fully succeeded — any
-  // throw above leaves the archive untouched for a retry.
-  if (limits.deleteArchiveAfterExtract) {
+  // throw above leaves the archive untouched for a retry. One that came out only
+  // in part is kept: it can be the only copy of what did not.
+  if (limits.deleteArchiveAfterExtract && !result.partial) {
     try {
       fs.rmSync(archivePath, { force: true });
       result.archiveDeleted = true;

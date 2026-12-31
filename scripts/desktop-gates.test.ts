@@ -15,6 +15,8 @@ import { test, type TestContext } from 'node:test';
 
 import { parse } from 'yaml';
 
+import { standInEnv, WINDOWS_BASH } from './stand-ins';
+
 const ROOT = process.cwd();
 const FILE = 'desktop-release.yml';
 
@@ -331,11 +333,11 @@ function runStep(dir: string, script: string | undefined, env: Record<string, st
   }
 
   writeFileSync(join(dir, 'step.sh'), script);
-  const result = spawnSync('/bin/bash', ['-e', join(dir, 'step.sh')], {
+  const result = spawnSync(WINDOWS_BASH ?? '/bin/bash', ['-e', join(dir, 'step.sh')], {
     cwd,
     encoding: 'utf8',
     env: {
-      PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+      ...standInEnv(join(dir, 'bin')),
       RUNNER_TEMP: join(dir, 'temp'),
       GITHUB_OUTPUT: join(dir, 'output'),
       GITHUB_ENV: join(dir, 'env'),
@@ -454,7 +456,7 @@ test('the certificate import hands signing-identity.sh no key material', (t) => 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(
     readFileSync(join(dir, 'temp', 'identity-args'), 'utf8'),
-    `${join(dir, 'temp', 'signing.keychain-db')}|Developer ID Application|APPLE_SIGNING_IDENTITY|`,
+    `${join(dir, 'temp')}/signing.keychain-db|Developer ID Application|APPLE_SIGNING_IDENTITY|`,
   );
   assert.equal(existsSync(join(dir, 'temp', 'dist.p12')), false);
 });

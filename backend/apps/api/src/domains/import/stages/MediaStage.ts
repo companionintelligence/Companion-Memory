@@ -8,8 +8,10 @@ import plimit from 'p-limit';
 import { DataSource } from 'typeorm';
 
 import { LoggerService } from '@ci/common/logging';
+import type { TransientRetryPolicy } from '@ci/common/persistence';
 import { FileService } from '@ci/domains/files';
 import {
+  CommunicationService,
   ContentService,
   type CreateContentDto,
   type SourceIdentity,
@@ -20,6 +22,7 @@ import {
 
 import { freeBytesAt } from '../archive/unpack';
 import type { MediaAttachment } from '../datasources/timeline';
+import { StagedItemEntity } from '../entities/StagedItemEntity';
 import {
   communicationAttachmentsFrom,
   FILE_CLASSIFICATIONS,
@@ -27,9 +30,19 @@ import {
   wantsAttachmentContentFrom,
 } from '../push/canonical';
 import { FACEBOOK_MESSENGER_SOURCE_SYSTEM, isFacebookMessengerRow } from '../push/inputs';
+import { putAttachmentsOnSavedMessage, putFileOnSavedRecord } from '../push/lateFiles';
+import { isOutOfDiskError } from '../storage/databaseSpace';
 import { dropReasonFor } from '../telemetry/dropReasons';
 import { buildStageSummary, SUMMARY_KEY, type StageSummary } from '../telemetry/stageSummary';
 import type { ImportStageRunner, StageOutcome, StageRunContext } from '../types';
+
+import {
+  RETRYABLE_MEDIA_REASON,
+  settledAttachmentsSql,
+  settledMediaSql,
+  waitingAttachmentsSql,
+  waitingMediaSql,
+} from './unstoredFiles';
 
 /** Staged media rows read per batch. Files are uploaded one at a time within it. */
 const MEDIA_BATCH = 200;
@@ -53,6 +66,7 @@ interface MediaRow {
   mediaType: string | null;
   sizeBytes: string | number | null;
   localPath: string;
+  pushStatus: string;
 }
 
 /** One staged row whose metadata carries attachments for the message it becomes. */
@@ -63,6 +77,7 @@ interface AttachmentRow {
   mediaType?: string | null;
   contentHash: string;
   metadata: Record<string, unknown> | null;
+  pushStatus: string;
 }
 
 /** What one row's attachment pass settled, before it is stamped back onto the row. */
@@ -103,9 +118,20 @@ interface AttachmentOutcome {
  * Per row, like the push, and for the same reason — but keyed on the work's own
  * output rather than a separate ledger column: a row is done when its metadata
  * carries a `FileId`, so the selection query IS the resume point and shrinks as
- * the stage drains. A row whose bytes could not be read is stamped with
+ * the stage drains. A row whose file is missing is stamped with
  * `FileMediaError` and skipped by the same query, so one unreadable file cannot
  * spin the stage forever.
+ *
+ * ## A store that is away is a WAIT, then a stage failure
+ *
+ * The same trap `PushStage` describes for its database. While the object store
+ * restarted, or stood at its free-space floor, every photo that was tried failed,
+ * was stamped as failed for good, and then lost its only copy when the run ended.
+ * So a store or database that does not answer is waited for, and past
+ * {@link STORAGE_WAIT} the stage fails with its rows untouched ({@link
+ * MediaStage.upload}). And a file that failed while both answered is stamped with
+ * a reason that lets it be tried again (`unstoredFiles.ts`): the end of the run
+ * keeps the folder for it, and running this stage again takes it up.
  *
  * Dedup is the store's answer, not ours: `uploadWithDedupInfo` hashes the bytes
  * and returns the existing file when they are already held, which is what makes
@@ -170,6 +196,31 @@ const PREFLIGHT_HEADROOM_FACTOR = 0.5;
 const STORE_RESERVE_FRACTION = 0.02;
 const STORE_RESERVE_CAP_BYTES = 100 * 1024 ** 3; // 100 GiB
 
+/**
+ * How long the stage waits for the object store and the database to answer
+ * again: from one second, doubling to thirty, for three minutes in all. That
+ * covers a restart. Anything longer fails the stage, which loses nothing.
+ */
+const STORAGE_WAIT: TransientRetryPolicy = { initialDelayMs: 1_000, maxDelayMs: 30_000, budgetMs: 180_000 };
+
+/** How often one file is sent, while the store answers, before it counts as that file's failure. */
+const UPLOAD_ATTEMPTS = 3;
+
+/** Raised once a batch has settled when the files have nowhere to go: no file is to blame. */
+export class MediaStorageError extends Error {
+  constructor(isFull: boolean, cause: unknown) {
+    super(
+      isFull
+        ? 'There is no room left to store this import’s files, so it stopped. The files it has not ' +
+            'stored yet are still on this server. Free up space, then try again.'
+        : 'Memory’s file storage or database is not available, so this import stopped. The files it ' +
+            'has not stored yet are still on this server. Try again once it is running.',
+      { cause },
+    );
+    this.name = 'MediaStorageError';
+  }
+}
+
 /** Raised once a batch has settled when the stage was told to stop part way through it. */
 export class MediaStageStoppedError extends Error {
   constructor(pass: 'media' | 'attachment') {
@@ -178,7 +229,7 @@ export class MediaStageStoppedError extends Error {
   }
 }
 
-/** A progress report that failed inside a batch, held until the batch has settled. */
+/** What went wrong inside a batch for every row of it, held until the batch has settled. */
 interface BatchFailure {
   error?: { err: unknown };
 }
@@ -213,7 +264,7 @@ function batchIsStopping(context: StageRunContext, failure: BatchFailure): boole
 
 /**
  * End the stage between batches when it was told to stop. Otherwise rethrow
- * a progress report that failed inside the batch.
+ * what failed inside the batch.
  */
 function stopIfStopping(context: StageRunContext, pass: 'media' | 'attachment', failure: BatchFailure): void {
   if (context.stopping?.()) {
@@ -229,10 +280,14 @@ function stopIfStopping(context: StageRunContext, pass: 'media' | 'attachment', 
 export class MediaStage implements ImportStageRunner {
   readonly kind = 'media' as const;
 
+  /** {@link STORAGE_WAIT}, as a property so a test can hand it a clock that does not really sleep. */
+  storageWait: TransientRetryPolicy = STORAGE_WAIT;
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly files: FileService,
     private readonly contents: ContentService,
+    private readonly communications: CommunicationService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(MediaStage.name);
@@ -280,12 +335,12 @@ export class MediaStage implements ImportStageRunner {
     let deduped = 0;
     let failed = 0;
 
-    // Keyset over `id`: every row this pass touches is stamped (FileId or
-    // FileMediaError) and so leaves the predicate, but a page that always
-    // started from the top of the run still had to read and JSONB-filter every
-    // row the earlier pages had stamped before it found its 200 — O(n²/200)
-    // over a 100k-photo library. Carrying the last id forward makes each page
-    // read only what is left. `remaining` still bounds the loop.
+    // Keyset over `id`: a page that always started from the top of the run
+    // had to read and JSONB-filter every row the earlier pages had stamped
+    // before it found its 200 — O(n²/200) over a 100k-photo library. Carrying
+    // the last id forward makes each page read only what is left. It is also
+    // what ends the loop: a row whose upload failed is still in the predicate,
+    // for the next run of this stage to try. `remaining` still bounds the loop.
     let after: string | null = null;
 
     while (remaining > 0) {
@@ -319,7 +374,17 @@ export class MediaStage implements ImportStageRunner {
               return 'stopped' as const;
             }
 
-            const outcome = await this.uploadOne(context, row, attachmentPaths);
+            const outcome = await this.uploadOne(context, row, attachmentPaths, failure).catch(
+              (err: unknown) => {
+                failure.error ??= { err };
+
+                return 'stopped' as const;
+              },
+            );
+
+            if (outcome === 'stopped') {
+              return outcome;
+            }
 
             // Counted here, inside the limiter, so progress advances as each
             // file lands rather than jumping a whole batch at a time.
@@ -346,11 +411,11 @@ export class MediaStage implements ImportStageRunner {
         ),
       );
 
-      // `uploadOne` resolves every row to an outcome and never rejects — it
-      // marks a failure on the row and returns 'failed' — so Promise.all here
-      // cannot abandon a partly-uploaded batch. Asserting it rather than
-      // trusting it: a future refactor that lets it throw would otherwise lose
-      // the rest of the batch silently.
+      // Every row resolves to an outcome and none rejects — a file's failure is
+      // marked on its row, and anything else is held in `failure` — so
+      // Promise.all here cannot abandon a partly-uploaded batch. Asserting it
+      // rather than trusting it: a future refactor that lets it throw would
+      // otherwise lose the rest of the batch silently.
       if (results.length !== batch.length) {
         throw new Error(`media batch resolved ${results.length} of ${batch.length} rows`);
       }
@@ -529,7 +594,15 @@ export class MediaStage implements ImportStageRunner {
               return null;
             }
 
-            const outcome = await this.settleAttachments(context, row);
+            const outcome = await this.settleAttachments(context, row, failure).catch((err: unknown) => {
+              failure.error ??= { err };
+
+              return null;
+            });
+
+            if (outcome == null) {
+              return null;
+            }
 
             rows += 1;
             files += outcome.fileIds.length;
@@ -574,12 +647,19 @@ export class MediaStage implements ImportStageRunner {
   /**
    * Attempt every attachment on one row, then stamp the result onto it.
    *
-   * Never throws. A descriptor this leg cannot store is COUNTED — under the same
+   * A descriptor this leg cannot store is COUNTED — under the same
    * closed vocabulary the media pass uses, since the causes are the same ones —
    * rather than skipped, because a silent skip here is the bug: the twitter run
    * reported `dropped: 0, dropsByReason: {}` over 566 files it never opened.
+   *
+   * Null when the batch has to stop: the row is left as it was, to be taken
+   * whole by the next run of this stage.
    */
-  private async settleAttachments(context: StageRunContext, row: AttachmentRow): Promise<AttachmentOutcome> {
+  private async settleAttachments(
+    context: StageRunContext,
+    row: AttachmentRow,
+    failure: BatchFailure,
+  ): Promise<AttachmentOutcome | null> {
     const metadata = row.metadata ?? {};
     const outcome: AttachmentOutcome = { fileIds: [], contentIds: [], drops: {}, firstError: null };
     const decline = (slug: string, detail: string) => {
@@ -602,7 +682,11 @@ export class MediaStage implements ImportStageRunner {
     const stored: StoredAttachment[] = [];
 
     for (const [index, descriptor] of descriptors.entries()) {
-      const storedFile = await this.storeAttachment(context, descriptor, decline);
+      const storedFile = await this.storeAttachment(context, descriptor, decline, failure);
+
+      if (failure.error != null) {
+        return null;
+      }
 
       if (storedFile == null) {
         continue;
@@ -635,9 +719,44 @@ export class MediaStage implements ImportStageRunner {
       }
     }
 
+    if (metadata.AttachmentFileIds != null) {
+      keepEarlierAttachments(outcome, metadata);
+    }
+
+    try {
+      const saved = await this.savedItem(row);
+
+      if (saved != null) {
+        await putAttachmentsOnSavedMessage(
+          this.communications,
+          { userId: context.userId },
+          {
+            ...saved,
+            metadata: {
+              ...saved.metadata,
+              AttachmentFileIds: outcome.fileIds,
+              AttachmentContentIds: outcome.contentIds,
+            },
+          },
+        );
+      }
+    } catch (err) {
+      decline(RETRYABLE_MEDIA_REASON, (err as Error).message);
+    }
+
     await this.markAttachments(row.id, outcome);
 
     return outcome;
+  }
+
+  /**
+   * The whole staged row, when a push already saved the record it became: a file
+   * stored now has to be put on that record. Null while the push is still to come.
+   */
+  private async savedItem(row: { id: string; pushStatus: string }): Promise<StagedItemEntity | null> {
+    return row.pushStatus === 'pushed' || row.pushStatus === 'skipped'
+      ? this.dataSource.getRepository(StagedItemEntity).findOneBy({ id: row.id })
+      : null;
   }
 
   /**
@@ -717,6 +836,7 @@ export class MediaStage implements ImportStageRunner {
     context: StageRunContext,
     descriptor: MediaAttachment,
     decline: (slug: string, detail: string) => void,
+    failure: BatchFailure,
   ): Promise<{ fileId: string; sha256: string | null } | null> {
     const resolved = path.resolve(descriptor.path);
 
@@ -738,25 +858,22 @@ export class MediaStage implements ImportStageRunner {
         return null;
       }
 
-      const { file } = await this.files.uploadWithDedupInfo(
-        { userId: context.userId },
-        {
-          path: resolved,
-          // The name the user had, not the retained basename: twitter's
-          // `retainAttachment` prefixes its copies `twitter-<id>-<hash>.jpg`.
-          filename: descriptor.filename ?? path.basename(resolved),
-          contentType: descriptor.mimetype,
-          size: stats.size,
-          // Same reason as the media pass: a description is an Ollama round trip
-          // per file, and the enrichment pipeline reaches these on its own.
-          skipDescription: true,
-        },
-      );
+      const stored = await this.upload(context, failure, {
+        path: resolved,
+        // The name the user had, not the retained basename: twitter's
+        // `retainAttachment` prefixes its copies `twitter-<id>-<hash>.jpg`.
+        filename: descriptor.filename ?? path.basename(resolved),
+        contentType: descriptor.mimetype,
+        size: stats.size,
+        // Same reason as the media pass: a description is an Ollama round trip
+        // per file, and the enrichment pipeline reaches these on its own.
+        skipDescription: true,
+      });
 
       // The store's SHA-256 of the bytes, which is the attachment's identity
       // (attachmentContentInput). Null only if the store did not hash — it
       // always does for a path upload — and then the row keys on its index.
-      return { fileId: file.id, sha256: file.hash ?? null };
+      return stored && { fileId: stored.file.id, sha256: stored.file.hash ?? null };
     } catch (err) {
       const message = (err as Error).message;
 
@@ -772,16 +889,14 @@ export class MediaStage implements ImportStageRunner {
 
   /** Rows carrying attachments that this pass has not settled yet. */
   private attachmentPredicate(): string {
-    return `run_id = $1::uuid
-        AND (metadata->'MediaAttachments' IS NOT NULL OR metadata->'MediaFilePaths' IS NOT NULL)
-        AND metadata->'AttachmentFileIds' IS NULL`;
+    return waitingAttachmentsSql('$1::uuid');
   }
 
   /** @param after the last id of the previous page, or null for the first. */
   private async nextAttachmentBatch(runId: string, after: string | null): Promise<AttachmentRow[]> {
     return this.dataSource.query<AttachmentRow[]>(
       `SELECT id, data_source AS "dataSource", classification, media_type AS "mediaType",
-              content_hash AS "contentHash", metadata
+              content_hash AS "contentHash", metadata, push_status AS "pushStatus"
          FROM ci_import.staged_items
         WHERE ${this.attachmentPredicate()}
           AND ($2::uuid IS NULL OR id > $2::uuid)
@@ -805,7 +920,7 @@ export class MediaStage implements ImportStageRunner {
     const [row] = (await this.dataSource.query(
       `SELECT count(*)::int AS count
          FROM ci_import.staged_items
-        WHERE run_id = $1::uuid AND metadata->'AttachmentFileIds' IS NOT NULL`,
+        WHERE ${settledAttachmentsSql('$1::uuid')}`,
       [runId],
     )) as Array<{ count: number }>;
 
@@ -822,6 +937,9 @@ export class MediaStage implements ImportStageRunner {
    * `AttachmentFileIds` is ALWAYS written, empty array included — it is what the
    * resume predicate tests, so a row that settled with nothing stored must still
    * carry it or the stage would re-attempt it on every run forever.
+   *
+   * What an earlier attempt said about the row is replaced, not merged: a file
+   * it could not store may be stored now.
    */
   private async markAttachments(id: string, outcome: AttachmentOutcome): Promise<void> {
     const patch: Record<string, unknown> = { AttachmentFileIds: outcome.fileIds };
@@ -840,7 +958,7 @@ export class MediaStage implements ImportStageRunner {
 
     await this.dataSource.query(
       `UPDATE ci_import.staged_items
-          SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+          SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'AttachmentDrops' - 'AttachmentError') || $2::jsonb
         WHERE id = $1::uuid`,
       [id, JSON.stringify(patch)],
     );
@@ -1009,8 +1127,10 @@ export class MediaStage implements ImportStageRunner {
     context: StageRunContext,
     row: MediaRow,
     attachmentPaths: ReadonlySet<string> | null,
-  ): Promise<'uploaded' | 'deduped' | 'failed'> {
+    failure: BatchFailure,
+  ): Promise<'uploaded' | 'deduped' | 'failed' | 'stopped'> {
     const resolved = path.resolve(row.localPath);
+    let stored: UploadedFile | null;
 
     if (!withinScratch(context.scratchDir, resolved)) {
       await this.markFailed(
@@ -1031,25 +1151,23 @@ export class MediaStage implements ImportStageRunner {
         return 'failed';
       }
 
-      const { file, deduped } = await this.files.uploadWithDedupInfo(
-        { userId: context.userId },
-        {
-          path: resolved,
-          filename: row.filename ?? path.basename(resolved),
-          contentType: row.mediaType ?? undefined,
-          size: stats.size,
-          // The description pass is an Ollama round trip per file. An archive
-          // import is tens of thousands of files that the enrichment pipeline
-          // will reach on its own schedule; doing it inline would make this
-          // stage LLM-bound rather than store-bound.
-          skipDescription: true,
-        },
-      );
+      stored = await this.upload(context, failure, {
+        path: resolved,
+        filename: row.filename ?? path.basename(resolved),
+        contentType: row.mediaType ?? undefined,
+        size: stats.size,
+        // The description pass is an Ollama round trip per file. An archive
+        // import is tens of thousands of files that the enrichment pipeline
+        // will reach on its own schedule; doing it inline would make this
+        // stage LLM-bound rather than store-bound.
+        skipDescription: true,
+      });
 
-      await this.markUploaded(row.id, file.id, file.hash ?? null);
-      await this.reclaimScratchCopy(context, row, resolved, attachmentPaths);
+      const saved = stored == null ? null : await this.savedItem(row);
 
-      return deduped ? 'deduped' : 'uploaded';
+      if (stored != null && saved != null) {
+        await putFileOnSavedRecord(this.contents, { userId: context.userId }, saved, stored.file);
+      }
     } catch (err) {
       const reason = (err as Error).message;
 
@@ -1063,6 +1181,91 @@ export class MediaStage implements ImportStageRunner {
 
       return 'failed';
     }
+
+    if (stored == null) {
+      return 'stopped';
+    }
+
+    await this.markUploaded(row.id, stored.file.id, stored.file.hash ?? null);
+    await this.reclaimScratchCopy(context, row, resolved, attachmentPaths);
+
+    return stored.deduped ? 'deduped' : 'uploaded';
+  }
+
+  /**
+   * Send one file to the object store, and when that fails find out whether the
+   * file is to blame.
+   *
+   * It is the store and the database that are asked, not the error, because the
+   * error cannot tell: a reset connection is what a restart looks like, and also
+   * what one file the store chokes on looks like. While either does not answer,
+   * this waits ({@link STORAGE_WAIT}) and then sends the file again. If they stay
+   * away, or the store is full, nothing is said about the file: the batch stops
+   * with the reason in `failure` and this returns null. A file that failed
+   * {@link UPLOAD_ATTEMPTS} times while both answered is thrown for the caller to
+   * record, so that one bad file cannot hold up an import.
+   */
+  private async upload(
+    context: StageRunContext,
+    failure: BatchFailure,
+    file: UploadFileDto,
+  ): Promise<UploadedFile | null> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.files.uploadWithDedupInfo({ userId: context.userId }, file);
+      } catch (err) {
+        const isFull = isStorageFull(err);
+
+        if (isFull || !(await this.storageAnswers(context, failure))) {
+          failure.error ??= { err: new MediaStorageError(isFull, err) };
+
+          return null;
+        }
+
+        if (attempt === UPLOAD_ATTEMPTS) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  /**
+   * Whether the object store and the database both answer, waiting for them if
+   * they do not. False once the wait is spent or the batch has to stop.
+   */
+  private async storageAnswers(context: StageRunContext, failure: BatchFailure): Promise<boolean> {
+    const { initialDelayMs, maxDelayMs, budgetMs, sleep = pause } = this.storageWait;
+    let delayMs = initialDelayMs;
+    let waitedMs = 0;
+
+    while (!batchIsStopping(context, failure)) {
+      try {
+        await this.files.checkStorage();
+        await this.dataSource.query('SELECT 1');
+
+        return true;
+      } catch (err) {
+        if (waitedMs + delayMs > budgetMs) {
+          return false;
+        }
+
+        this.logger.warn(
+          'The object store or the database is not answering; waiting to store the next file',
+          {
+            runId: context.runId,
+            waitedMs,
+            delayMs,
+            error: (err as Error).message,
+          },
+        );
+      }
+
+      await sleep(delayMs);
+      waitedMs += delayMs;
+      delayMs = Math.min(delayMs * 2, maxDelayMs);
+    }
+
+    return false;
   }
 
   /**
@@ -1181,16 +1384,11 @@ export class MediaStage implements ImportStageRunner {
   /**
    * Rows with bytes on disk that this stage has not settled.
    *
-   * The predicate mirrors `isMediaItem` — a binary MIME, or one of the
-   * file-backed classifications — expressed in SQL so the selection stays a
-   * single indexed scan rather than a fetch-and-filter over a whole run.
+   * One whose upload failed in an earlier attempt is not settled: see
+   * `unstoredFiles.ts`.
    */
   private mediaPredicate(): string {
-    return `run_id = $1::uuid
-        AND (media_type ~ '^(image|video|audio)/' OR classification = ANY($2::text[]))
-        AND COALESCE(intermediate_location, original_location) IS NOT NULL
-        AND metadata->>'FileId' IS NULL
-        AND metadata->>'FileMediaError' IS NULL`;
+    return waitingMediaSql('$1::uuid', '$2');
   }
 
   private get classifications(): string[] {
@@ -1201,7 +1399,8 @@ export class MediaStage implements ImportStageRunner {
   private async nextBatch(runId: string, after: string | null): Promise<MediaRow[]> {
     return this.dataSource.query<MediaRow[]>(
       `SELECT id, filename, media_type AS "mediaType", size_bytes AS "sizeBytes",
-              COALESCE(intermediate_location, original_location) AS "localPath"
+              COALESCE(intermediate_location, original_location) AS "localPath",
+              push_status AS "pushStatus"
          FROM ci_import.staged_items
         WHERE ${this.mediaPredicate()}
           AND ($3::uuid IS NULL OR id > $3::uuid)
@@ -1225,8 +1424,7 @@ export class MediaStage implements ImportStageRunner {
     const [row] = (await this.dataSource.query(
       `SELECT count(*)::int AS count
          FROM ci_import.staged_items
-        WHERE run_id = $1::uuid
-          AND (metadata->>'FileId' IS NOT NULL OR metadata->>'FileMediaError' IS NOT NULL)`,
+        WHERE ${settledMediaSql('$1::uuid')}`,
       [runId],
     )) as Array<{ count: number }>;
 
@@ -1245,12 +1443,13 @@ export class MediaStage implements ImportStageRunner {
    * kind — docs/design/cross-pipeline-identity.md §3.2) so the same photo or
    * document converges whichever archive or connection delivered it. Absent
    * when the store did not hash, and then the row keys on its staged triple
-   * as before.
+   * as before. An earlier attempt's failure goes with it.
    */
   private async markUploaded(id: string, fileId: string, sha256: string | null): Promise<void> {
     await this.dataSource.query(
       `UPDATE ci_import.staged_items
-          SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{FileId}', to_jsonb($2::text), true)
+          SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb) - 'FileMediaError' - 'FileMediaErrorReason',
+                                   '{FileId}', to_jsonb($2::text), true)
                       || CASE WHEN $3::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('FileSha256', $3::text) END
         WHERE id = $1::uuid`,
       [id, fileId, sha256],
@@ -1290,6 +1489,49 @@ function withinScratch(scratchDir: string, resolved: string): boolean {
   const relative = path.relative(path.resolve(scratchDir), resolved);
 
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/** What the object store answered for one file. */
+type UploadedFile = Awaited<ReturnType<FileService['uploadWithDedupInfo']>>;
+type UploadFileDto = Parameters<FileService['uploadWithDedupInfo']>[1];
+
+/**
+ * Keep every attachment an earlier attempt stored for this row, also when the
+ * copy in the run's folder is gone by now and could not be stored again.
+ *
+ * File i and content i are a pair, so the attempt that has contents goes first.
+ */
+function keepEarlierAttachments(outcome: AttachmentOutcome, metadata: Record<string, unknown>): void {
+  const earlier = {
+    fileIds: stringsIn(metadata.AttachmentFileIds),
+    contentIds: stringsIn(metadata.AttachmentContentIds),
+  };
+  const [first, second] = outcome.contentIds.length > 0 ? [outcome, earlier] : [earlier, outcome];
+
+  outcome.fileIds = [...new Set([...first.fileIds, ...second.fileIds])];
+  outcome.contentIds = [...new Set([...first.contentIds, ...second.contentIds])];
+}
+
+function stringsIn(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Whether a write was refused for want of room, by the object store (MinIO's
+ * free-space floor is a 507) or by the database's disk. Waiting does not help.
+ */
+function isStorageFull(err: unknown): boolean {
+  const answer = err as { name?: string; $metadata?: { httpStatusCode?: number } } | undefined;
+
+  return (
+    answer?.$metadata?.httpStatusCode === 507 ||
+    /StorageFull|QuotaExceeded/.test(answer?.name ?? '') ||
+    isOutOfDiskError(err)
+  );
 }
 
 /** Sum a slug-keyed drop ledger. */
@@ -1445,17 +1687,22 @@ function attachmentContentInput(row: AttachmentRow, plan: StoredAttachment): Cre
  * store refusing work (capacity, credentials, a service that is down —
  * re-runnable). Everything else lands in the last of those, because guessing
  * finer from an exception message is how a vocabulary stops being closed.
+ *
+ * The first two settle the row for good and let its copy go with the run's
+ * folder, so only the stage's own look at the path (`stat`) may say them. The
+ * same code from anywhere else, such as a helper program that is not installed,
+ * says nothing about the file.
  */
 function mediaFailureReason(err: unknown): string {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  const { code, syscall } = (err ?? {}) as NodeJS.ErrnoException;
 
-  if (code === 'ENOENT') {
+  if (syscall === 'stat' && code === 'ENOENT') {
     return 'media_path_missing';
   }
 
-  if (code === 'EISDIR' || code === 'ENOTDIR') {
+  if (syscall === 'stat' && code === 'ENOTDIR') {
     return 'media_not_a_file';
   }
 
-  return 'media_upload_failed';
+  return RETRYABLE_MEDIA_REASON;
 }

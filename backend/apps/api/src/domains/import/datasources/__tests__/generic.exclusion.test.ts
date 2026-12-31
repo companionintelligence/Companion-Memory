@@ -66,7 +66,7 @@ describe('GenericFileImporter — exclusion-aware walk', () => {
 
     const staged = await runGeneric(root);
 
-    expect(staged.sort()).toEqual(['a.txt', 'sub/b.txt']);
+    expect(staged.sort()).toEqual(['a.txt', path.join('sub', 'b.txt')]);
   });
 
   it("skips Synology's @eaDir thumbnails and the litter Windows leaves in a folder", async () => {
@@ -84,7 +84,7 @@ describe('GenericFileImporter — exclusion-aware walk', () => {
 
     const staged = await runGeneric(root);
 
-    expect(staged.sort()).toEqual(['2026-10 Hallstatt/DSC01201.JPG', 'album notes.txt']);
+    expect(staged.sort()).toEqual([path.join('2026-10 Hallstatt', 'DSC01201.JPG'), 'album notes.txt']);
   });
 
   it('skips every file under an excluded subtree, staging what is outside it', async () => {

@@ -11,6 +11,7 @@ function build() {
     purgeExpired: jest.fn(async () => 2),
     sweepUploadOrphans: jest.fn(async () => 1),
   };
+  const accountFiles = { sweepPurgedAccounts: jest.fn(async () => 1) };
   const logger = {
     setContext: jest.fn(),
     log: jest.fn(),
@@ -18,9 +19,9 @@ function build() {
     debug: jest.fn(),
     error: jest.fn(),
   };
-  const cron = new StagedUploadPurgeCron(sources as never, logger as never);
+  const cron = new StagedUploadPurgeCron(sources as never, accountFiles as never, logger as never);
 
-  return { cron, sources, logger };
+  return { cron, sources, accountFiles, logger };
 }
 
 describe('StagedUploadPurgeCron', () => {
@@ -28,12 +29,13 @@ describe('StagedUploadPurgeCron', () => {
     expect(STAGED_UPLOAD_PURGE_CRON).toBe('0 17 * * * *');
   });
 
-  it('runs both sweeps and reports how many it reclaimed', async () => {
-    const { cron, sources } = build();
+  it('runs every sweep and reports how many it reclaimed', async () => {
+    const { cron, sources, accountFiles } = build();
 
-    expect(await cron.purgeOnce()).toBe(3);
+    expect(await cron.purgeOnce()).toBe(4);
     expect(sources.purgeExpired).toHaveBeenCalled();
     expect(sources.sweepUploadOrphans).toHaveBeenCalled();
+    expect(accountFiles.sweepPurgedAccounts).toHaveBeenCalled();
   });
 
   it('swallows a failing sweep — a crashed cron exits the process, a missed sweep costs an hour', async () => {

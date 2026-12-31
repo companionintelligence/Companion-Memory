@@ -28,6 +28,7 @@ interface AttachmentStub {
   classification?: string;
   contentHash: string;
   metadata: Record<string, unknown>;
+  pushStatus?: string;
 }
 
 /**
@@ -51,6 +52,16 @@ function makeStage(
     sharedPathStillPending?: boolean;
     /** Paths the attachment pass still has to be able to read, so the reclaim defers. */
     attachmentPathsInUse?: string[];
+    /** `FileService.checkStorage`; by default the object store answers. */
+    checkStorage?: jest.Mock;
+    /** Make the UPDATE that records a stored photo on its row fail with this. */
+    failMarkUploaded?: Error;
+    /** The staged row the stage reads to find the record it was saved as. */
+    stagedItem?: Record<string, unknown>;
+    /** The content row that record is, as `findBySource` answers for its key. */
+    savedContent?: Record<string, unknown> | null;
+    /** The message an attachment's row was saved as. */
+    savedMessage?: Record<string, unknown> | null;
     /** The class under test, for a copy loaded with a different concurrency. */
     stageClass?: typeof MediaStage;
   } = {},
@@ -63,11 +74,16 @@ function makeStage(
   const attachmentRows = options.attachments ?? [];
 
   const dataSource = {
+    getRepository: jest.fn(() => ({ findOneBy: jest.fn(async () => options.stagedItem ?? null) })),
     query: jest.fn(async (sql: string, params: unknown[]) => {
       if (sql.includes('UPDATE')) {
+        if (options.failMarkUploaded && sql.includes("'{FileId}'")) {
+          throw options.failMarkUploaded;
+        }
+
         updates.push({ sql, params });
 
-        if (sql.includes("metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb")) {
+        if (sql.includes('|| $2::jsonb')) {
           settled.set(params[0] as string, JSON.parse(params[1] as string));
         }
 
@@ -163,6 +179,7 @@ function makeStage(
 
   const files = {
     uploadWithDedupInfo: options.upload ?? jest.fn(async () => ({ file: { id: 'file-1' }, deduped: false })),
+    checkStorage: options.checkStorage ?? jest.fn(async () => undefined),
   };
 
   const contents = {
@@ -172,6 +189,13 @@ function makeStage(
         inputs.map((_input, i) => ({ entity: { id: `content-${i + 1}` } })),
       ),
     rekeySourceSystem: options.rekey ?? jest.fn(async () => [] as string[]),
+    findBySource: jest.fn(async () => options.savedContent ?? null),
+    update: jest.fn(async () => ({})),
+  };
+
+  const communications = {
+    findBySource: jest.fn(async () => options.savedMessage ?? null),
+    update: jest.fn(async () => ({})),
   };
 
   const logger = {
@@ -182,19 +206,25 @@ function makeStage(
     error: jest.fn(),
   };
 
-  return {
-    stage: new (options.stageClass ?? MediaStage)(
-      dataSource as never,
-      files as never,
-      contents as never,
-      logger as never,
-    ),
-    updates,
-    settled,
-    files,
-    contents,
-    logger,
+  const stage = new (options.stageClass ?? MediaStage)(
+    dataSource as never,
+    files as never,
+    contents as never,
+    communications as never,
+    logger as never,
+  );
+
+  // A clock that never really sleeps, with the stage's own wait.
+  const slept: number[] = [];
+
+  stage.storageWait = {
+    ...stage.storageWait,
+    sleep: async (ms) => {
+      slept.push(ms);
+    },
   };
+
+  return { stage, updates, settled, files, contents, communications, logger, slept };
 }
 
 function contextFor(scratchDir: string): StageRunContext {
@@ -334,6 +364,401 @@ describe('MediaStage', () => {
       // landed and stamped its row.
       expect(landed).toBe(3);
       expect(updates.filter((update) => update.sql.includes('FileId'))).toHaveLength(3);
+    });
+  });
+
+  describe('when a file cannot be stored', () => {
+    const photo = (n: number, extra: Record<string, unknown> = {}) => {
+      const localPath = path.join(scratchDir, `photo-${n}.jpg`);
+
+      fs.writeFileSync(localPath, `jpeg-${n}`);
+
+      return {
+        id: `row-${n}`,
+        filename: `photo-${n}.jpg`,
+        mediaType: 'image/jpeg',
+        sizeBytes: 6,
+        localPath,
+        ...extra,
+      };
+    };
+
+    /** What the object store's client throws while the store's container is down. */
+    const refused = () =>
+      Object.assign(new Error('connect ECONNREFUSED 172.18.0.5:9000'), {
+        code: 'ECONNREFUSED',
+        syscall: 'connect',
+      });
+
+    /** What MinIO answers a PUT with once its disk reaches the free-space floor. */
+    const storeFull = () =>
+      Object.assign(new Error('Storage backend has reached its minimum free drive threshold.'), {
+        name: 'XMinioStorageFull',
+        $metadata: { httpStatusCode: 507 },
+      });
+
+    const marks = (updates: Array<{ sql: string; params: unknown[] }>) =>
+      updates.filter((update) => update.sql.includes("'{FileMediaError}'"));
+
+    it('fails the stage and blames no photo when the object store stays away', async () => {
+      const photos = [photo(1), photo(2)];
+      const { stage, updates, slept } = makeStage(photos, {
+        upload: jest.fn(async () => {
+          throw refused();
+        }),
+        checkStorage: jest.fn(async () => {
+          throw refused();
+        }),
+      });
+
+      await expect(stage.run(contextFor(scratchDir))).rejects.toThrow(/storage or database is not available/);
+
+      // Nothing was written to the rows, so running the stage again picks both,
+      // and the photos are still there to be read.
+      expect(updates).toEqual([]);
+      expect(photos.every((row) => fs.existsSync(row.localPath))).toBe(true);
+      // It gave the store time to come back first.
+      expect(slept.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThan(120_000);
+    });
+
+    it('waits for an object store that restarts, then stores the same photo', async () => {
+      const row = photo(1);
+      const upload = jest
+        .fn(async (): Promise<unknown> => ({ file: { id: 'file-1' }, deduped: false }))
+        .mockRejectedValueOnce(refused());
+      const checkStorage = jest
+        .fn(async (): Promise<void> => undefined)
+        .mockRejectedValueOnce(refused())
+        .mockRejectedValueOnce(refused());
+      const { stage, updates, slept } = makeStage([row], { upload, checkStorage });
+
+      const outcome = await stage.run(contextFor(scratchDir));
+
+      expect(outcome.detail).toMatchObject({ uploaded: 1, failed: 0 });
+      expect(outcome.partial).toBe(false);
+      expect(slept).toEqual([1_000, 2_000]);
+      expect(updates.map((update) => update.params)).toEqual([['row-1', 'file-1', null]]);
+    });
+
+    it('stops without waiting when the object store is full', async () => {
+      const row = photo(1);
+      const { stage, updates, slept } = makeStage([row], {
+        upload: jest.fn(async () => {
+          throw storeFull();
+        }),
+      });
+
+      await expect(stage.run(contextFor(scratchDir))).rejects.toThrow(/no room left to store/);
+
+      expect(updates).toEqual([]);
+      expect(slept).toEqual([]);
+      expect(fs.existsSync(row.localPath)).toBe(true);
+    });
+
+    it('blames no photo for a database that is away', async () => {
+      const row = photo(1);
+      const { stage, updates } = makeStage([row], {
+        upload: jest.fn(async () => {
+          throw Object.assign(new Error('the database system is starting up'), { code: '57P03' });
+        }),
+      });
+      const query = (stage as unknown as { dataSource: { query: jest.Mock } }).dataSource.query;
+      const answer = query.getMockImplementation()!;
+
+      query.mockImplementation(async (sql: string, params: unknown[]) => {
+        if (sql === 'SELECT 1') {
+          throw Object.assign(new Error('the database system is starting up'), { code: '57P03' });
+        }
+
+        return answer(sql, params);
+      });
+
+      await expect(stage.run(contextFor(scratchDir))).rejects.toThrow(/storage or database is not available/);
+
+      expect(updates).toEqual([]);
+    });
+
+    it('records a photo that fails while the store answers, keeps its copy and goes on', async () => {
+      const bad = photo(1);
+      const good = photo(2);
+      const upload = jest.fn(async (_ctx: unknown, file: { filename: string }) => {
+        if (file.filename === 'photo-1.jpg') {
+          throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        }
+
+        return { file: { id: 'file-2' }, deduped: false };
+      });
+      const { stage, updates } = makeStage([bad, good], { upload });
+
+      const outcome = await stage.run(contextFor(scratchDir));
+
+      expect(outcome.detail).toMatchObject({ uploaded: 1, failed: 1 });
+      expect(outcome.partial).toBe(true);
+      // Tried more than once, because one reset connection says little.
+      expect(upload.mock.calls.filter(([, file]) => file.filename === 'photo-1.jpg')).toHaveLength(3);
+      // The reason that lets it be tried again later.
+      expect(marks(updates).map((update) => update.params)).toEqual([
+        ['row-1', 'socket hang up', 'media_upload_failed'],
+      ]);
+      expect(fs.existsSync(bad.localPath)).toBe(true);
+    });
+
+    it('does not call a photo missing because something else was not found', async () => {
+      // A helper program that is not installed raises the same ENOENT a missing
+      // photo does. The photo is there, so another attempt can store it.
+      const row = photo(1);
+      const { stage, updates } = makeStage([row], {
+        upload: jest.fn(async () => {
+          throw Object.assign(new Error('spawn ffmpeg ENOENT'), { code: 'ENOENT', syscall: 'spawn ffmpeg' });
+        }),
+      });
+
+      await stage.run(contextFor(scratchDir));
+
+      expect(marks(updates).map((update) => update.params[2])).toEqual(['media_upload_failed']);
+    });
+
+    it('settles a photo the export does not contain as missing, without asking the store', async () => {
+      const checkStorage = jest.fn(async () => undefined);
+      const { stage, updates, files } = makeStage(
+        [{ ...photo(1), localPath: path.join(scratchDir, 'never-exported.jpg') }],
+        { checkStorage },
+      );
+
+      const outcome = await stage.run(contextFor(scratchDir));
+
+      expect(outcome.detail).toMatchObject({ failed: 1 });
+      expect(marks(updates).map((update) => update.params[2])).toEqual(['media_path_missing']);
+      expect(files.uploadWithDedupInfo).not.toHaveBeenCalled();
+      expect(checkStorage).not.toHaveBeenCalled();
+    });
+
+    it('blames no photo when the photo is stored but its row cannot be written', async () => {
+      const row = photo(1);
+      const { stage, updates } = makeStage([row], {
+        failMarkUploaded: new Error('Connection terminated unexpectedly'),
+      });
+
+      await expect(stage.run(contextFor(scratchDir))).rejects.toThrow('Connection terminated unexpectedly');
+
+      expect(updates).toEqual([]);
+      expect(fs.existsSync(row.localPath)).toBe(true);
+    });
+
+    it('clears the old failure from a photo it stores after all', async () => {
+      const { stage, updates } = makeStage([photo(1)]);
+
+      await stage.run(contextFor(scratchDir));
+
+      expect(updates).toHaveLength(1);
+      expect(updates[0].sql).toContain("- 'FileMediaError' - 'FileMediaErrorReason'");
+    });
+
+    it('leaves a message as it was when the store goes away during its attachments', async () => {
+      const attached = ['a.jpg', 'b.jpg'].map((name) => {
+        const file = path.join(scratchDir, name);
+
+        fs.writeFileSync(file, name);
+
+        return { path: file, filename: name, type: 'image' };
+      });
+      const { stage, settled } = makeStage([], {
+        attachments: [
+          {
+            id: 'msg-1',
+            dataSource: 'imessage',
+            contentHash: 'imsg:1',
+            metadata: { MediaAttachments: attached },
+          },
+        ],
+        // The first is stored, then the store goes away.
+        upload: jest
+          .fn(async (): Promise<unknown> => {
+            throw refused();
+          })
+          .mockResolvedValueOnce({ file: { id: 'file-a' }, deduped: false }),
+        checkStorage: jest.fn(async () => {
+          throw refused();
+        }),
+      });
+
+      await expect(stage.run(contextFor(scratchDir))).rejects.toThrow(/storage or database is not available/);
+
+      // Not settled with one of its two files: the next run takes the message whole.
+      expect(settled.size).toBe(0);
+      expect(attached.every((file) => fs.existsSync(file.path))).toBe(true);
+    });
+
+    it('stores the attachment an earlier run could not, and keeps the ones it had', async () => {
+      const file = path.join(scratchDir, 'late.jpg');
+
+      fs.writeFileSync(file, 'late');
+
+      const { stage, settled } = makeStage([], {
+        attachments: [
+          {
+            id: 'msg-1',
+            dataSource: 'imessage',
+            contentHash: 'imsg:1',
+            metadata: {
+              MediaAttachments: [
+                { path: file, filename: 'late.jpg', type: 'image' },
+                { path: path.join(scratchDir, 'stored-before.jpg'), type: 'image' },
+              ],
+              AttachmentFileIds: ['file-before'],
+              AttachmentDrops: { media_upload_failed: 1 },
+              AttachmentError: 'media_upload_failed: connect ECONNREFUSED 172.18.0.5:9000',
+            },
+          },
+        ],
+        upload: jest.fn(async () => ({ file: { id: 'file-late' }, deduped: false })),
+      });
+
+      await stage.run(contextFor(scratchDir));
+
+      expect(settled.get('msg-1')).toMatchObject({
+        AttachmentFileIds: ['file-before', 'file-late'],
+        AttachmentDrops: { media_path_missing: 1 },
+      });
+    });
+  });
+
+  describe('when the record was already saved without its file', () => {
+    // The push writes a record once. A photo stored after that has to be put on
+    // the record here, or it is in the store and nothing shows it.
+    const SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const stagedItem = () => ({
+      id: 'row-1',
+      runId: RUN_ID,
+      userId: USER_ID,
+      dataSource: 'google_photos',
+      classification: 'photo',
+      mediaType: 'image/jpeg',
+      filename: 'late.jpg',
+      contentHash: 'photo-hash-1',
+      intermediateLocation: path.join(scratchDir, 'late.jpg'),
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+      occurredAt: new Date('2020-06-01T00:00:00Z'),
+      metadata: { FileMediaError: 'socket hang up', FileMediaErrorReason: 'media_upload_failed' },
+    });
+    const saved = (pushStatus: string) => {
+      const localPath = path.join(scratchDir, 'late.jpg');
+
+      fs.writeFileSync(localPath, 'late');
+
+      return {
+        id: 'row-1',
+        filename: 'late.jpg',
+        mediaType: 'image/jpeg',
+        sizeBytes: 4,
+        localPath,
+        pushStatus,
+      };
+    };
+
+    const upload = () => jest.fn(async () => ({ file: { id: 'file-late', hash: SHA }, deduped: false }));
+
+    it('puts the photo on the record the push wrote', async () => {
+      const { stage, contents, updates } = makeStage([saved('pushed')], {
+        upload: upload(),
+        stagedItem: stagedItem(),
+        savedContent: { id: 'content-1', externalId: null, externalIdKind: null },
+      });
+
+      const outcome = await stage.run(contextFor(scratchDir));
+
+      expect(outcome.detail).toMatchObject({ uploaded: 1, failed: 0 });
+      // Looked up by the key it was saved under, before it had a file.
+      expect(contents.findBySource).toHaveBeenCalledWith(
+        { userId: USER_ID },
+        expect.objectContaining({ source_system: 'google_photos', source_id: 'photo-hash-1' }),
+      );
+      // And moved onto the key of its bytes, where the next import looks for it.
+      expect(contents.update).toHaveBeenCalledWith({ userId: USER_ID }, 'content-1', {
+        external_id: 'file-late',
+        external_id_kind: 'file',
+        source_system: 'file',
+        source_id: `sha256:${SHA}`,
+      });
+      expect(updates.map((update) => update.params)).toEqual([['row-1', 'file-late', SHA]]);
+    });
+
+    it('leaves the key alone when another record already has it', async () => {
+      const { stage, contents } = makeStage([saved('pushed')], {
+        upload: upload(),
+        stagedItem: stagedItem(),
+        savedContent: { id: 'content-1', externalId: null, externalIdKind: null },
+      });
+
+      contents.update.mockRejectedValueOnce(
+        new Error('duplicate key value violates unique constraint "content_source_identity_uniq"'),
+      );
+
+      const outcome = await stage.run(contextFor(scratchDir));
+
+      expect(outcome.detail).toMatchObject({ uploaded: 1, failed: 0 });
+      expect(contents.update).toHaveBeenLastCalledWith({ userId: USER_ID }, 'content-1', {
+        external_id: 'file-late',
+        external_id_kind: 'file',
+      });
+    });
+
+    it.each([
+      ['has a file already', { id: 'content-1', externalId: 'file-other', externalIdKind: 'file' }],
+      ['was deleted since', null],
+    ])('changes nothing when the record %s', async (_case, savedContent) => {
+      const { stage, contents } = makeStage([saved('pushed')], {
+        upload: upload(),
+        stagedItem: stagedItem(),
+        savedContent,
+      });
+
+      await stage.run(contextFor(scratchDir));
+
+      expect(contents.update).not.toHaveBeenCalled();
+    });
+
+    it('leaves a row the push has yet to write to the push', async () => {
+      const { stage, contents } = makeStage([saved('pending')], { upload: upload() });
+
+      await stage.run(contextFor(scratchDir));
+
+      expect(contents.findBySource).not.toHaveBeenCalled();
+    });
+
+    it('puts a late attachment on the message the push wrote', async () => {
+      const file = path.join(scratchDir, 'dm.jpg');
+
+      fs.writeFileSync(file, 'dm');
+
+      const row = {
+        id: 'msg-1',
+        dataSource: 'twitter',
+        classification: 'message',
+        contentHash: 'twitter:dm:9',
+        pushStatus: 'pushed',
+        metadata: {
+          MediaAttachments: [{ path: file, filename: 'dm.jpg', type: 'image' }],
+          AttachmentFileIds: [],
+          AttachmentDrops: { media_upload_failed: 1 },
+        },
+      };
+      const { stage, communications } = makeStage([], {
+        attachments: [row],
+        stagedItem: { ...row, runId: RUN_ID, userId: USER_ID, occurredAt: null, createdAt: new Date(0) },
+        // A mail or chat connection can have saved the message too, with a file of its own.
+        savedMessage: { id: 'message-1', attachments: [{ type: 'file', id: 'file-0' }] },
+      });
+
+      await stage.run(contextFor(scratchDir));
+
+      expect(communications.findBySource).toHaveBeenCalledWith(
+        { userId: USER_ID },
+        { source_system: 'twitter', source_id: 'twitter:dm:9' },
+      );
+      expect(communications.update).toHaveBeenCalledWith({ userId: USER_ID }, 'message-1', {
+        attachments: [{ type: 'file', id: 'file-0' }, expect.objectContaining({ id: expect.any(String) })],
+      });
     });
   });
 

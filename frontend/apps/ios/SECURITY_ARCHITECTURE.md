@@ -54,7 +54,7 @@ Every row below was read, not assumed.
 | The appliance base URL is *also* mirrored into the keystore so native App Intents can read it | `nativeBridge.ts:579-597` (`syncNativeIntentConfig`) | **[V]** |
 | **iOS**: the plugin writes with `withAccessibility: .afterFirstUnlock` — *not* `…ThisDeviceOnly` | `node_modules/capacitor-secure-storage-plugin/ios/Plugin/SecureStoragePluginPlugin.swift:15` | **[V]** — see §2.4 |
 | **Android**: an RSA/ECB/PKCS1 keypair in AndroidKeyStore (alias `<pkg>_cap_sec`) wraps values stored in the `cap_sec` SharedPreferences file — with a **silent fallback to unencrypted Base64 in the same file** if Keystore init throws | `node_modules/capacitor-secure-storage-plugin/android/…/PasswordStorageHelper.java:53-67, 102-146` | **[V]** — see §2.4 |
-| `android:allowBackup="false"` keeps that SharedPreferences file out of adb/cloud backup | [`AndroidManifest.xml`](../android/android/app/src/main/AndroidManifest.xml) | **[V]** |
+| `android:allowBackup="false"` keeps that SharedPreferences file out of adb/cloud backup, and `android:dataExtractionRules` out of a copy to a new phone (Android 12+) | [`AndroidManifest.xml`](../android/android/app/src/main/AndroidManifest.xml), [`data_extraction_rules.xml`](../android/android/app/src/main/res/xml/data_extraction_rules.xml) | **[V]** |
 | **On-device LLM tool calling reuses this exact credential** — `configureIntentTools({baseUrl, apiKey})` is handed the same key from the web layer, not read from the Keychain/Keystore by this plugin itself — so it inherits D1/D2 as-is. See §11 | [`LocalLLMPlugin.swift`](./ios/App/App/LocalLLM/LocalLLMPlugin.swift), [`LocalLlmPlugin.kt`](../../packages/capacitor-local-llm/android/src/main/java/com/companionintelligence/localllm/LocalLlmPlugin.kt) | **[V]** |
 
 ### 1b. Local durable stores
@@ -67,6 +67,7 @@ Every row below was read, not assumed.
 | Hard caps of 100,000 location fixes and 5,000 other items, rejects rather than evicts (HTTP 507) | `MAX_POSITIONS` and `MAX_ITEMS` in `OutboxStore.kt`, [`outbox.ts`](../../packages/common/src/utils/outbox.ts) | **[V]** |
 | ~~**iOS has no outbox at all yet**~~ **SUPERSEDED.** iOS has a real outbox: `OutboxStore.swift`, SQLCipher-backed from commit one (S2's stated goal), verified on an iOS 27 simulator to create the database in the app container — `sqlite_sequence` present, `journal_mode=wal` | [`OutboxStore.swift`](../../packages/capacitor-local-hub/ios/Sources/LocalHubPlugin/OutboxStore.swift) | **[V]** exists · **[P]** ciphertext |
 | PowerSync keeps a local SQLite copy in the WebView via `IDBBatchAtomicVFS` (IndexedDB), file `ci-powersync.db`. The comment states this is the only VFS that works without cross-origin-isolation headers the Capacitor webview can't set; native uses Capacitor SQLite instead | [`webDatabase.ts:5-16`](../web/src/api/powersync/webDatabase.ts), [`nativeDatabase.ts`](../web/src/api/powersync/nativeDatabase.ts) | **[V]** |
+| A photo, video, recording or file from the Capture sheet that Memory does not have yet waits in the WebView's IndexedDB, database `ci-waiting-uploads`, with the account it belongs to. **The app does not encrypt it**: it has the protection §2.3 describes for that storage, and no more. It is deleted once Memory has it, when the person deletes it, and at sign-out. Earlier versions kept captures of up to 2 MB in `localStorage`, without the account and past a sign-out, and never sent them. Those stay there, also not encrypted by the app, until the person who is signed in saves or deletes each one in the Capture sheet, or signs out | [`waitingUploads.ts`](../web/src/lib/waitingUploads.ts), [`memoryUploadQueue.ts`](../web/src/lib/memoryUploadQueue.ts) | **[V]** |
 | Installed version is `@powersync/web@1.39.1` | `.yarn/cache/@powersync-web-npm-1.39.1-…zip` | **[V]** |
 | Logout calls `database.disconnect()`, **not** `disconnectAndClear()` — locally synced rows survive logout. Flagged in-source as a known gap | `PowerSyncProvider.tsx:43-51` | **[V]** — this is the wipe primitive, see §4 |
 | `PowerSyncProvider` is mounted unconditionally in the app tree — no feature flag | `App.tsx:101` | **[V]** |
@@ -98,7 +99,7 @@ underneath: the data the boundary protects is on disk in the clear.
 
 | Fact | Where | Status |
 |---|---|---|
-| `android:usesCleartextTraffic="true"` app-wide; **no** `networkSecurityConfig`; `res/xml/` contains only `config.xml` and `file_paths.xml` | `AndroidManifest.xml`, `android/app/src/main/res/xml/` (in [`frontend/apps/android`](../android)) | **[V]** |
+| `android:usesCleartextTraffic="true"` app-wide; **no** `networkSecurityConfig`; nothing in `res/xml/` sets network rules | `AndroidManifest.xml`, `android/app/src/main/res/xml/` (in [`frontend/apps/android`](../android)) | **[V]** |
 | `androidScheme: 'https'` + `android.allowMixedContent: true` | [`capacitor.config.ts`](./capacitor.config.ts) | **[V]** |
 | iOS ATS carries **two** exceptions — `NSAllowsArbitraryLoadsInWebContent` (WKWebView content only) and `NSAllowsLocalNetworking` (`.local` + unqualified/private-range LAN, for the plain-`URLSession` App Intents clients). Still narrower than the app-wide `NSAllowsArbitraryLoads`, and neither needs a review justification. Reaching a LAN address additionally requires `NSLocalNetworkUsageDescription`, which is set — Local Network Privacy is a separate gate from ATS | [`Info.plist`](./ios/App/App/Info.plist) | **[V]** |
 
@@ -259,8 +260,9 @@ in place on its first open. The IndexedDB placeholder the provider used to open
 on native while the file loaded is gone as of 2026-10-26: `PowerSyncProvider`
 opens no web database on any platform, hands consumers `null` until the
 encrypted file is open, and deletes the `ci-powersync.db` IndexedDB database
-earlier builds left behind (`legacyIndexedDb.ts`). No rows reach IndexedDB on a
-phone, and no IndexedDB database exists for them to reach.
+earlier builds left behind (`legacyIndexedDb.ts`). No rows of the replica
+reach IndexedDB on a phone, and no IndexedDB database exists for them to reach.
+What does wait there is a capture that Memory does not have yet (§1b).
 
 What this does and does not close:
 
@@ -277,6 +279,9 @@ What this does and does not close:
   A key lost while the file stays encrypted still makes the replica unreadable; the
   app reports it and does not delete anything (`ReplicaKeyLostError`); clearing app
   storage starts over.
+- **Open:** captures that wait to be sent are files in IndexedDB, which the app
+  does not encrypt (§1b). The encrypted outbox cannot take them: it holds JSON
+  only. Moving them behind the outbox's key needs a native change.
 - **Closed on 2026-10-20 — the browser no longer syncs at all.** Until then
   the web app in a desktop browser held its replica in plaintext IndexedDB,
   exactly as described above, and `ci_search.mobile_search_documents` had
@@ -305,7 +310,8 @@ phone.** `capacitor-secure-storage-plugin` writes with
 iTunes/Finder backups** and restore onto new hardware. The `…ThisDeviceOnly` variants are
 the ones excluded. So the app's long-lived, non-expiring appliance credential migrates
 with a backup — silently, with no re-authentication and no device record on the server
-learning about it. Android's side of this is covered by `allowBackup="false"` **[V]**;
+learning about it. Android's side of this is covered by `allowBackup="false"` and, for a
+copy to a new phone on Android 12+, `dataExtractionRules` **[V]**;
 iOS has no equivalent lever for a keychain item in that class.
 
 🔴 **D2 — Android: silent fallback to unencrypted storage.** `PasswordStorageHelper`
@@ -470,7 +476,7 @@ validity window, because nothing background needs it.
 
 | Event | Behaviour | Mechanism |
 |---|---|---|
-| Android cloud/adb backup | Nothing app-private is backed up | `allowBackup="false"` **[V]** — already correct |
+| Android cloud/adb backup, copy to a new phone | Nothing app-private is backed up or copied | `allowBackup="false"` and, on Android 12+, `dataExtractionRules` **[V]** |
 | iOS encrypted backup | DB file excluded; key excluded | `NSURLIsExcludedFromBackupKey` + `…ThisDeviceOnly` |
 | **Restore onto a new device** | The DB is unopenable and the API key is absent → the app lands on the server/sign-in screen and re-syncs from the user's own appliance | Follows from the two rows above. **This is the designed outcome, not a bug**, and the onboarding copy must say so: "your memories live on your server; a new phone re-downloads them." |
 | Android biometric enrolment change / screen-lock removal | `KeyPermanentlyInvalidatedException` on the wrapping key | **Catch it explicitly.** The DB is now unrecoverable. Handle it as a local-only reset: delete the DB, keep the API key, resync — **but first count the unflushed outbox rows and warn the user by name**, because those captures never reached any server and are about to be lost. Never swallow this exception. |

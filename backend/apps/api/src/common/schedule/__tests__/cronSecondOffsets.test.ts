@@ -41,8 +41,9 @@ import { AnswerInferenceCron } from '@ci/domains/smart-rotation/cron/AnswerInfer
  * minutes at xx:x7:58, `role: 'worker'` — a subject below, not a pre-existing
  * entry). 7 is claimed by `StoredObjectDeletionSweepCron.sweepOnSchedule`
  * (hourly at xx:41:07, `role: 'worker'`). 12 is claimed below by
- * `SearchIndexDeadLetterRerunCron`. The next cron to want a second takes an
- * unclaimed off-grid one (e.g. 2, 14).
+ * `SearchIndexDeadLetterRerunCron`, and 2 by `DeletedConnectionSweepCron`
+ * (02:45:02, `role: 'worker'`). The next cron to want a second takes an
+ * unclaimed off-grid one (e.g. 14).
  *
  * Not listed, deliberately: `DerivationCron.deriveNightly` (`25 40 4 * * *`)
  * and `OrphanCleanupCron.sweepOnSchedule` (`35 50 2 * * *`) reuse seconds 25
@@ -51,6 +52,7 @@ import { AnswerInferenceCron } from '@ci/domains/smart-rotation/cron/AnswerInfer
  * frequent schedules, where the second alone decides.
  */
 const PREEXISTING_OFFSETS: Record<string, string> = {
+  '2': 'DeletedConnectionSweepCron.sweepOnSchedule',
   '10': 'PipelineControlService.tickOnSchedule',
   '20': 'PipelineTickCron.runOnSchedule',
   '30': 'ImportStageListener.sweepOnSchedule',

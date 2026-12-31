@@ -186,7 +186,7 @@ queue controls to decide how much work it tries to do inside that.
 
 ## Which jobs refuse to be switched off
 
-Six schedules and one queue, out of 63 schedules and 44 queues with a listener. The bar is deliberately high,
+Seven schedules and one queue, out of 65 schedules and 44 queues with a listener. The bar is deliberately high,
 because the point of the feature is that the operator is in charge. Something is
 on the list only if switching it off would **break the appliance's ability to
 tell you it is broken**, or **fail an obligation to the user rather than to the
@@ -198,7 +198,8 @@ appliance**.
 | `JobMetricsCollector.purgeOnSchedule` | Retention for `ci.job_metrics`; without it that table grows unbounded. |
 | `DeadLetterReaperListener.reapOnSchedule` | Copies exhausted jobs into `ci.pipeline_dead_letters` before pg-boss expires them. |
 | `AccountPurgeCron.purgeDueAccounts` | Carries out deletions the user already requested. An obligation to the person, not a workload knob. |
-| `StagedUploadPurgeCron.runOnSchedule` | Frees the disk that abandoned uploads sit on. |
+| `DeletedConnectionSweepCron.sweepOnSchedule` | Removes what a sync or an import saved for a connection after the user deleted it. An obligation to the person, like the account purge. |
+| `StagedUploadPurgeCron.runOnSchedule` | Frees the disk that abandoned uploads sit on, and deletes import folders left of deleted accounts. |
 | `McpController.reapStaleSessions` | Closes abandoned MCP sessions; each holds a transport open. |
 | the `dead-letter` queue | Where failures go to stay diagnosable. Nothing works this queue: the reaper above polls it. The entry is currently unreachable, because the queue has no listener and so is never offered on the card. It stays so that a handler registered there later would arrive protected. |
 

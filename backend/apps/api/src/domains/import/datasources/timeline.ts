@@ -199,6 +199,11 @@ export interface Item {
   classification?: string;
   timestamp?: Date;
   timespanEnd?: Date;
+  /**
+   * Where this happened. On a message, a post, a photo or a GPS fix, the push also
+   * stores it as a position of the owner. So a place somebody shares in a chat does
+   * not go here: it stays in the message's text and `metadata.Location`.
+   */
   location?: Location;
   originalLocation?: string;
   intermediateLocation?: string;

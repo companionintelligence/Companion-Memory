@@ -235,6 +235,47 @@ export async function deleteLedgerRows(
 }
 
 /**
+ * Deletes the identifier claims made about these nodes and the identifiers they
+ * own, and turns the claims that resolved to them back into unresolved ones, in
+ * the caller's transaction. Part of {@link deleteBareReferences}, and shared with
+ * the app's delete of a person (`PersonService.remove`), which frees their
+ * addresses the same way and remembers none of them: a delete is not a forget.
+ */
+export async function releaseIdentifiers(
+  manager: EntityManager,
+  ids: string[],
+  kind: BareReferenceKind,
+): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+
+  if (kind.claimSubjectType !== undefined) {
+    await manager.query(
+      `DELETE FROM ci.identifier_claims
+        WHERE subject_type = $2 AND subject_id = ANY($1::uuid[])`,
+      [ids, kind.claimSubjectType],
+    );
+  }
+
+  if (kind.ownsIdentifiers === true) {
+    await manager.query('DELETE FROM ci.entity_identifiers WHERE entity_id = ANY($1::uuid[])', [ids]);
+    // The claims that RESOLVED to the node, made about some message or event that stays. They go back to
+    // being what they were before anyone owned the identifier: an unresolved observation. That is
+    // `confidence_iff_resolved`'s pair, so all three columns together. A human's verdict goes with the
+    // resolution it was about: a `rejected` left on an unresolved claim would silence the NEXT person
+    // to own the address, and a `confirmed` would vouch for one who is gone.
+    await manager.query(
+      `UPDATE ci.identifier_claims
+          SET entity_id = NULL, confidence = NULL, method = NULL,
+              disposition = NULL, disposed_at = NULL
+        WHERE entity_id = ANY($1::uuid[])`,
+      [ids],
+    );
+  }
+}
+
+/**
  * Deletes every row that names one of these event, content, communication, item,
  * file, product, person, place or concept ids and has no foreign key to say so, in
  * the caller's transaction.
@@ -286,28 +327,7 @@ export async function deleteBareReferences(
     await deleteLedgerRows(manager, ids, kind.ledgerTable);
   }
 
-  if (kind.claimSubjectType !== undefined) {
-    await manager.query(
-      `DELETE FROM ci.identifier_claims
-        WHERE subject_type = $2 AND subject_id = ANY($1::uuid[])`,
-      [ids, kind.claimSubjectType],
-    );
-  }
-
-  if (kind.ownsIdentifiers === true) {
-    await exec('DELETE FROM ci.entity_identifiers WHERE entity_id = ANY($1::uuid[])');
-    // The claims that RESOLVED to the node, made about some message or event that stays. They go back to
-    // being what they were before anyone owned the identifier: an unresolved observation. That is
-    // `confidence_iff_resolved`'s pair, so all three columns together. A human's verdict goes with the
-    // resolution it was about: a `rejected` left on an unresolved claim would silence the NEXT person
-    // to own the address, and a `confirmed` would vouch for one who is gone.
-    await exec(
-      `UPDATE ci.identifier_claims
-          SET entity_id = NULL, confidence = NULL, method = NULL,
-              disposition = NULL, disposed_at = NULL
-        WHERE entity_id = ANY($1::uuid[])`,
-    );
-  }
+  await releaseIdentifiers(manager, ids, kind);
 
   await exec('DELETE FROM ci.pipeline_state WHERE entity_id = ANY($1::uuid[])');
   await exec('DELETE FROM ci.pipeline_dead_letters WHERE entity_id = ANY($1::uuid[])');

@@ -4,7 +4,7 @@ How Memory Desktop updates itself, how a release reaches it and how to test it.
 
 Installs from before the first release with the updater can't update themselves. Their owners
 install one release by hand from
-[GitHub](https://github.com/companionintelligence/CI-Server/releases) (the `desktop-v*`
+[GitHub](https://github.com/companionintelligence/Companion-Memory/releases) (the `desktop-v*`
 releases). From then on updates come through the app.
 
 ## The feed
@@ -92,7 +92,14 @@ lets the page choose what is installed").
    the progress counts the layers as `docker pull` finishes them (test:
    `updater::images::tests::pulls_only_the_missing_images_and_counts_finished_layers`). The pulls use
    the same `docker` and daemon the stack runs on (`stack_manager::docker_command`; no test covers
-   this).
+   this). First it checks that Docker has room for about four times the download and 2 GB for Memory
+   itself, which keeps saving meanwhile. On Windows the room left on the computer's drive counts too.
+   On a Mac only the size that Docker Desktop allows its disk counts. When space is short, the images
+   of all earlier versions go first. If that isn't enough, the update stops here and says what it
+   needs and what to do. It goes on when the sizes or the free space can't be told. Tests:
+   `updater::images::tests::an_update_docker_has_no_room_for_is_refused_with_what_it_needs`,
+   `updater::images::tests::only_a_mac_is_told_to_give_docker_a_larger_disk`,
+   `updater::images::tests::older_versions_make_room_for_an_update_only_when_it_is_short`.
 3. It downloads the installer for this computer, in the format it was installed from: the `.dmg`
    on macOS, the `.msi` when the app is under Program Files and the NSIS `-setup.exe` otherwise on
    Windows. On Linux it's the `.deb` or `.rpm`, whichever package owns the running program
@@ -127,6 +134,21 @@ new version is installed and the page says to open the app again
 (`updater::install::tests::a_failed_relaunch_says_the_update_is_installed`;
 `AppUpdatesSection.test.tsx`, "says the update is installed, without Try again, when only the restart
 failed"). Images pulled before a failure stay and the next try reuses them.
+
+No backup is made before an update. The new version may change the database in place when it starts,
+and the app never goes back to an older one. Settings > App updates says that no backup is made with
+every update it offers, and so does the reminder (`AppUpdatesSection.test.tsx`, "says that an update
+makes no backup and what an export can do instead"; `DesktopUpdateReminder.test.tsx`, "reminds once per
+version and Later puts it away"). What the export covers:
+[Memory Desktop](../../../docs/operations/backup-and-recovery.md#memory-desktop).
+
+A release's server images take about 10 GB and carry a tag of their own. Once the installed version's
+server has been up at two looks in a row, 10 minutes apart, the app removes the images of versions
+before the previous one. An image that a container uses stays, also one of Companion Hub's, and so
+does everything that isn't a release of Memory's server. Tests:
+`updater::images::tests::removes_the_images_of_versions_before_the_previous_one`,
+`updater::images::tests::an_old_image_a_container_uses_stays`,
+`updater::images::tests::old_images_stay_until_the_new_version_has_stayed_up`.
 
 There is no "update listener" as Companion Hub has, since no browser tab needs to update Memory
 Desktop from outside its window.

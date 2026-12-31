@@ -24,6 +24,13 @@ const h = vi.hoisted(() => ({
   exitApp: vi.fn(async () => {}),
   addAppStateListener: vi.fn(),
   addBackButtonListener: vi.fn(),
+  addNotificationTapListener: vi.fn(),
+  renewDeviceReminders: vi.fn(async () => {}),
+}));
+
+vi.mock('@/lib/reminderNotifications', () => ({
+  // A promise of its own: vitest handles a rejection of the one that a mock returns.
+  renewDeviceReminders: async () => h.renewDeviceReminders(),
 }));
 
 vi.mock('@ci/common', async (importOriginal) => ({
@@ -37,6 +44,7 @@ vi.mock('@ci/common', async (importOriginal) => ({
   exitApp: h.exitApp,
   addAppStateListener: h.addAppStateListener,
   addBackButtonListener: h.addBackButtonListener,
+  addNotificationTapListener: h.addNotificationTapListener,
 }));
 
 /** Captures the handler `useNativeShell` registers and hands back a controllable unsubscribe. */
@@ -74,6 +82,8 @@ beforeEach(() => {
   h.exitApp.mockReset().mockResolvedValue(undefined);
   h.addAppStateListener.mockReset();
   h.addBackButtonListener.mockReset();
+  h.addNotificationTapListener.mockReset().mockResolvedValue(vi.fn());
+  h.renewDeviceReminders.mockReset().mockResolvedValue(undefined);
   navigate.mockReset();
   document.documentElement.className = '';
   document.body.style.backgroundColor = '';
@@ -324,5 +334,51 @@ describe('useNativeShell — cleanup', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(h.setStatusBarStyle.mock.calls.length).toBe(callsAtUnmount);
+  });
+});
+
+describe('useNativeShell — reminders', () => {
+  beforeEach(() => {
+    h.addAppStateListener.mockResolvedValue(vi.fn());
+    h.addBackButtonListener.mockResolvedValue(vi.fn());
+  });
+
+  it('opens the page of a tapped notification, and stops listening on unmount', async () => {
+    const taps = deferredListener<(path: string) => void>();
+    h.addNotificationTapListener.mockImplementation(taps.register);
+
+    const { unmount } = renderHook(() => useNativeShell());
+    await act(async () => taps.registered);
+    act(() => taps.handler()?.('/plan'));
+
+    expect(navigate).toHaveBeenCalledWith('/plan');
+
+    unmount();
+    expect(taps.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('sets the alarms of coming reminders again on start and on return to the app', () => {
+    const { unmount } = renderHook(() => useNativeShell());
+    expect(h.renewDeviceReminders).toHaveBeenCalledTimes(1);
+
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(h.renewDeviceReminders).toHaveBeenCalledTimes(2);
+
+    unmount();
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(h.renewDeviceReminders).toHaveBeenCalledTimes(2);
+  });
+
+  it('goes on without an unhandled error when the alarms cannot be set again', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    h.renewDeviceReminders.mockRejectedValue(new Error('storage'));
+
+    renderHook(() => useNativeShell());
+    // Node reports an unhandled rejection only after the waiting promises have settled.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    process.off('unhandledRejection', unhandled);
+
+    expect(unhandled).not.toHaveBeenCalled();
   });
 });

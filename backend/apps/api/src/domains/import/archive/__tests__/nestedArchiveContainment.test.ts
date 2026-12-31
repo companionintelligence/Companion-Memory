@@ -16,10 +16,11 @@ import path from 'node:path';
 
 import AdmZip from 'adm-zip';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { systemExtract } from '../systemExtract';
 import { unpackArchives } from '../unpack';
 
-import { buildZip, buildZip64Eocd } from './zipFixtures';
+import { buildZip } from './zipFixtures';
 
 jest.mock('../systemExtract', () => ({
   ...jest.requireActual('../systemExtract'),
@@ -53,7 +54,7 @@ describe('nested archive containment', () => {
     }
   });
 
-  it('never writes through a symlink already in the tree', async () => {
+  itOnUnix('never writes through a symlink already in the tree', async () => {
     const work = scratch();
     const staged = path.join(work, 'staged');
     const outside = path.join(work, 'outside');
@@ -65,14 +66,12 @@ describe('nested archive containment', () => {
       zipWith({ 'link/pwned.txt': 'x', 'link/deeper/pwned.txt': 'y' }),
     );
 
-    const log: string[] = [];
-    const out = await unpackArchives(staged, (m) => log.push(m));
+    await unpackArchives(staged);
 
     expect(fs.readdirSync(outside)).toEqual([]);
-    expect(out).toHaveLength(0);
-    expect(log.join('\n')).toMatch(/through a link/);
-    // Not marked done: nothing of it is trusted, and a retry gets the same answer.
-    expect(fs.existsSync(path.join(staged, 'b.zip.unpacked'))).toBe(false);
+    // Its files are beside the link, inside the tree.
+    expect(fs.readFileSync(path.join(staged, 'link(1)', 'pwned.txt'), 'utf8')).toBe('x');
+    expect(fs.readFileSync(path.join(staged, 'link(1)', 'deeper', 'pwned.txt'), 'utf8')).toBe('y');
   });
 
   it('refuses a ../ entry outright and does not hand it to the system extractor', async () => {
@@ -107,18 +106,20 @@ describe('nested archive containment', () => {
     fs.mkdirSync(staged);
     fs.mkdirSync(outside);
 
-    // A ZIP64 central directory is what adm-zip cannot read, so this archive
-    // takes the system path. The (mocked) extractor does what the real one
-    // does with a symlink entry: recreates it.
+    // A locked entry is what adm-zip cannot read, so this archive takes the
+    // system path. The (mocked) extractor does what the real one does with a
+    // symlink entry: recreates it. A junction, because Windows lets anyone
+    // make one; elsewhere it is a symlink.
     fs.writeFileSync(
       path.join(staged, 'a.zip'),
-      buildZip64Eocd([
-        { name: 'link', contents: outside },
+      buildZip([
+        { name: 'locked.pdf', contents: 'pdf', locked: true },
+        { name: 'link', symlinkTo: outside },
         { name: 'data.txt', contents: 'hello' },
       ]),
     );
     mockedSystemExtract.mockImplementation(async (_archive, destDir) => {
-      fs.symlinkSync(outside, path.join(destDir, 'link'));
+      fs.symlinkSync(outside, path.join(destDir, 'link'), 'junction');
       fs.writeFileSync(path.join(destDir, 'data.txt'), 'hello');
 
       return { ok: true, tool: 'unzip', detail: 'ok' } as Awaited<ReturnType<typeof systemExtract>>;

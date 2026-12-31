@@ -56,7 +56,7 @@ describe('recognising an export nested inside a Takeout', () => {
 
     const matches = await recognise();
 
-    expect(matches.get('facebook')).toBe(exportDir);
+    expect(matches.get('facebook')).toBe(path.normalize(exportDir));
     // The Takeout's own parts are still recognised beside it.
     expect(matches.get('google_photos')).toBe('Google Photos');
   });
@@ -67,7 +67,7 @@ describe('recognising an export nested inside a Takeout', () => {
     layOut(Array.from({ length: 450 }, (_, i) => `Drive/Folder ${String(i).padStart(3, '0')}/note.txt`));
     layOut(FACEBOOK.map((file) => `Drive/zz-facebook-export/${file}`));
 
-    expect((await recognise()).get('facebook')).toBe('Drive/zz-facebook-export');
+    expect((await recognise()).get('facebook')).toBe(path.join('Drive', 'zz-facebook-export'));
     // Every recogniser looks at each of the 450 folders: 5.5 to 11 s on a
     // 16-core workstation, so Jest's default 5 s fails it everywhere.
   }, 60_000);

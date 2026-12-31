@@ -37,12 +37,12 @@ export const OUTBOUND_COPY: Record<OutboundKey, { label: string; sends: string }
   place_lookups: {
     label: 'Place lookups',
     sends:
-      'Lookups send place names or coordinates to the configured service. Previously cached matches can still appear when this is off. Map imagery is controlled separately below.',
+      'To find place names and addresses, the appliance sends place names and exact positions from your records to the service shown below. That can include where your phone is or has been. Lookups happen for things you add or import, and up to once a day for events and places where you stayed. CI Portal belongs to Companion Intelligence, the maker of this app, and may pass lookups to an outside map service. When this is off, no new lookups are sent, but names found earlier can still appear. Map imagery is controlled separately below.',
   },
   link_previews: {
     label: 'Link previews',
     sends:
-      'The appliance fetches linked pages from the open web to read their title, image and description. Without this, links show as plain URLs.',
+      "The appliance opens the links of saved items, such as bookmarks, posts and songs, to read their title, description and picture, and looks up film and show titles on Wikidata and Wikipedia. Those sites see the link or title and the appliance's IP address. Links to Google Maps, Google Search and Waze are not opened, apart from a few rare forms. When this is off, it opens no links. Saved previews stay, but a picture that was never copied to the appliance, such as a Spotify cover, is not shown.",
   },
   portal_oauth: {
     label: 'Sign-in through Portal',

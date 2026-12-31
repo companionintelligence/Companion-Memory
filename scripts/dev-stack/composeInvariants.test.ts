@@ -32,6 +32,8 @@ import { test } from 'node:test';
 
 import { parse } from 'yaml';
 
+import { WINDOWS_BASH } from '../stand-ins';
+
 const ROOT = process.cwd();
 
 /** Seconds in a compose/runtipi duration such as `10s`, `1m30s`, `500ms`. */
@@ -157,8 +159,10 @@ function generatePublishedManifest(): {
 
   assert.ok(fn, 'found generate_compose() in scripts/publish/publish.sh');
 
-  const res = spawnSync('bash', ['-c', `${fn[0]}\ngenerate_compose registry.example version-1`], {
+  // On stdin: Windows cuts an argument this long off.
+  const res = spawnSync(WINDOWS_BASH ?? 'bash', ['-s'], {
     encoding: 'utf8',
+    input: `${fn[0]}\ngenerate_compose registry.example version-1`,
   });
 
   assert.equal(res.status, 0, `generate_compose failed: ${res.stderr}`);

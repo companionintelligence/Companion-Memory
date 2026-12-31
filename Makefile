@@ -551,9 +551,16 @@ health: ## Check the repository for prerequisites
 	@# and `staging` take it as a prerequisite (`publish` does not — it depends
 	@# on `init` alone), so a non-zero exit here refuses to start a stack, and a
 	@# missing hook is not a reason to do that.
+	@#
+	@# Without core.hooksPath git uses the repository's own hooks folder, and in a
+	@# fresh clone that holds samples only: no hook runs until `yarn prepare` has.
 	@hooks=$$(git config --get core.hooksPath 2>/dev/null); \
-	if [ -z "$$hooks" ]; then \
+	if [ -z "$$hooks" ] && [ -x "$$(git rev-parse --git-path hooks 2>/dev/null)/pre-commit" ]; then \
 		printf "$(GREEN)✓$(RESET) git hooks: repository default (no core.hooksPath override)\n\n"; \
+	elif [ -z "$$hooks" ]; then \
+		printf "$(YELLOW)•$(RESET) No git hooks are installed, so commits here run NO pre-commit checks\n"; \
+		printf "  (no migration-version guard, no plist or Capacitor sync check). Install them with:\n"; \
+		printf "    $(YELLOW)yarn prepare$(RESET)\n\n"; \
 	else \
 		case "$$hooks" in \
 			/*) resolved="$$hooks" ;; \
@@ -918,11 +925,9 @@ smoke-api: ## Verify the API image can run `migrate` with production-only depend
 #
 # The dbmate half goes through yarn, the way migrate does, and asks the binary for
 # its `--version`:
-#   - bin/dbmate.js spawns a bare `dbmate`, and the only one in the image is the
-#     npm package's, which yarn puts first on the PATH of the scripts it runs. A
-#     bare `node bin/dbmate.js` skips yarn, so it would test a different
-#     resolution than production uses — it once reached a curl-installed 2.27.0
-#     that migrate never ran.
+#   - bin/dbmate.js starts the `dbmate` npm package's own program. While it still
+#     looked for a `dbmate` on the PATH, a smoke test that skipped yarn once reached
+#     a curl-installed 2.27.0 that migrate never ran.
 #   - `--help` is answered by the wrapper's own argument parser, which exits before
 #     it spawns anything, so it passes with no dbmate in the image at all.
 #     `--version` is forwarded to the binary, so a missing or wrong-architecture

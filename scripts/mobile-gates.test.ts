@@ -29,6 +29,7 @@ import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
 
 import { decide, LANES, main, SECRET_NAMES } from './release/mobile-gates.mjs';
+import { standInEnv, WINDOWS_BASH } from './stand-ins';
 
 const ROOT = process.cwd();
 
@@ -476,11 +477,11 @@ function runStep(dir: string, script: string, env: Record<string, string> = {}, 
   }
 
   writeFileSync(join(dir, 'step.sh'), script);
-  const result = spawnSync('/bin/bash', ['-e', join(dir, 'step.sh')], {
+  const result = spawnSync(WINDOWS_BASH ?? '/bin/bash', ['-e', join(dir, 'step.sh')], {
     cwd,
     encoding: 'utf8',
     env: {
-      PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+      ...standInEnv(join(dir, 'bin')),
       HOME: join(dir, 'home'),
       RUNNER_TEMP: join(dir, 'temp'),
       GITHUB_OUTPUT: files.output ?? '',
@@ -571,6 +572,12 @@ test('release.yml looks for the Xcode on the iOS runner before anything is publi
 });
 
 test('provisioning profile and team names are masked before the log can show them', (t) => {
+  if (process.platform === 'win32' && spawnSync('python3', ['--version']).status !== 0) {
+    t.skip('needs python3, which on Windows often only opens the Microsoft Store');
+
+    return;
+  }
+
   const dir = sandbox(t);
   const group = 'group.com.companionintelligence.memory.widgets';
   const profile = (uuid: string, name: string, groups: string[]) =>

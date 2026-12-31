@@ -244,7 +244,9 @@ const forwardArgs = program.args;
 
     process.exit(0);
   } else {
-    const result = spawnSync('dbmate', forwardArgs, {
+    // The package's own program, not a bare `dbmate` from the PATH: on Windows that is a `dbmate.cmd`,
+    // which cannot be started without a shell.
+    const result = spawnSync(process.execPath, [require.resolve('dbmate/dist/cli.js'), ...forwardArgs], {
       stdio: 'inherit',
       env: {
         ...process.env,
@@ -254,10 +256,10 @@ const forwardArgs = program.args;
       },
     });
 
-    // status is null when the child never ran (dbmate missing, wrong arch) or
-    // died on a signal (OOM kill mid-migration). Exiting on it would report
-    // success: compose treats migrate-database as completed and boots the api
-    // against an unmigrated database.
+    // status is null when the child never ran or died on a signal (OOM kill
+    // mid-migration). Exiting on it would report success: compose treats
+    // migrate-database as completed and boots the api against an unmigrated
+    // database.
     if (result.error) {
       console.error(`Failed to run dbmate: ${result.error.message}`);
       process.exit(1);

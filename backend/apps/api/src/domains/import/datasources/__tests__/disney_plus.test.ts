@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { popplerOnPath } from '../../../__tests__/support/popplerCli';
 import {
   linesOf,
   parseDisneyDate,
@@ -24,19 +24,9 @@ const PDF_FILE = path.join(EXPORT_DIR, 'A1B2C3D4E5_Final.pdf');
 // same directory: the parser tests read it so they run without poppler.
 const TSV_FILE = path.join(EXPORT_DIR, 'A1B2C3D4E5_Final.tsv');
 
-function pdftotextAvailable(): boolean {
-  try {
-    execFileSync('pdftotext', ['-v'], { stdio: 'ignore' });
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // The PDF-level tests need the binary the appliance image ships; a developer
 // machine without poppler skips them and still runs everything below the read.
-const describeIfPdftotext = pdftotextAvailable() ? describe : describe.skip;
+const describeIfPdftotext = popplerOnPath() ? describe : describe.skip;
 
 function testParams(overrides: Partial<ImportParams> = {}): {
   params: ImportParams;

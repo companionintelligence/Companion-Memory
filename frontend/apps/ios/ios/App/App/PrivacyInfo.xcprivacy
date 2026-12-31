@@ -22,11 +22,13 @@
      build as frameworks (use_frameworks!), so each of those carries its own manifest.
 
   2. NSPrivacyCollectedDataTypes — data the DEVELOPER collects. Companion is a client
-     for the user's OWN self-hosted CI-Server: captured content is transmitted only to
-     that user-controlled appliance, which the developer (Lifescope) has no access to.
-     Under Apple's access-based definition of "collect" that reading argues for an empty
-     list, and this manifest does not take it. The list declares every category that the
-     App Store Connect "App Privacy" nutrition label declares, and the two must agree. The
+     for the user's OWN self-hosted CI-Server: captured content is transmitted to that
+     user-controlled appliance, which the developer (Lifescope) has no access to. Place
+     lookups are the exception: unless an administrator turned them off, an appliance paired
+     with Companion Portal sends it exact positions to find place names, and Lifescope runs
+     Portal. For the rest, Apple's access-based definition of "collect" argues for an empty
+     list, and this manifest does not take that reading. The list declares every category
+     that the App Store Connect "App Privacy" nutrition label declares, and the two must agree. The
      label is a separate artifact. If a Lifescope-hosted demo server is stood up for App
      Review, data flowing to THAT instance is developer-accessible and must be reflected in
      the label.
@@ -35,8 +37,8 @@
      is the failure mode that gets apps pulled, and over-declaring costs a paragraph. The
      most sensitive is location. The device-native location source (see @ci/common
      utils/deviceSources/location.ts) transmits continuous position fixes off the device.
-     DEVICE_DATA_COMPLIANCE.md §4 works the precedent: Immich, architecturally identical
-     (user-owned server, no vendor cloud), still declares its payload as collected. The demo
+     DEVICE_DATA_COMPLIANCE.md §4 works the precedent: Immich, whose server is the user's own
+     as well, still declares its payload as collected. The demo
      server DELIVERY.md §1b requires also makes the clean "developer cannot access it"
      reading untrue for the shipped binary, so that reading cannot justify omitting any
      category. Each entry is Linked (the data rides the user's account), not used for

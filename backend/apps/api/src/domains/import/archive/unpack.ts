@@ -4,7 +4,7 @@
  * unpacked tree, so we expand every archive found in a staging directory before
  * recognition. By default the original zip is kept (idempotent via a sibling
  * `.unpacked` marker); the unpack stage passes `deleteArchives` so each staged
- * copy is reclaimed the moment its extraction succeeds — a 350GB Takeout used
+ * copy is reclaimed the moment everything in it is out — a 350GB Takeout used
  * to hold zips + extracted tree simultaneously (~650GB transient) and ENOSPC'd
  * a 500GB-free disk mid-import.
  *
@@ -51,22 +51,21 @@ export interface UnpackResult {
 
 export interface UnpackOptions {
   /**
-   * Delete each archive after ITS extraction succeeds (and write no `.unpacked`
+   * Delete each archive once EVERYTHING in it is out (and write no `.unpacked`
    * marker — a gone zip can't be re-extracted). Pass ONLY for paths the
    * importer owns (a run's scratch directory), never for a user-supplied path:
    * scratch is consume-and-delete territory anyway (the whole path is reclaimed
    * after the run), this just reclaims each zip's bytes ~an import earlier,
-   * halving the peak disk a big export needs. A FAILED extraction keeps its zip
-   * (and writes no marker), so a retry — e.g. after freeing disk — picks up
-   * where it left off.
+   * halving the peak disk a big export needs. An archive of which anything
+   * stayed behind is kept (and gets no marker): it can be the only copy, and a
+   * retry — e.g. after freeing disk — picks up where it left off.
    */
   deleteArchives?: boolean;
   /**
-   * Called once per archive moved to `.rejected/` (see {@link RejectedArchive}),
-   * so the caller can surface it: the unpack stage folds them into the run's
-   * ledger. Purely a reporting hook — the unpack continues either way.
-   * Also called for a part of a Takeout export that did not come out whole,
-   * because nobody would notice what is missing among the files of the others.
+   * Called once per archive that could not be read, or did not come out whole
+   * (see {@link RejectedArchive}), so the caller can surface it: the unpack stage
+   * folds them into the run's ledger. Purely a reporting hook — the archive is
+   * kept and the unpack continues either way.
    */
   onRejected?: (rejected: RejectedArchive) => void;
   /**
@@ -95,16 +94,18 @@ export interface RejectedArchive {
   /** Where the archive was when it failed (its original staged path). */
   archive: string;
   /**
-   * Where it was moved to — `<dir>/.rejected/<name>`, kept for inspection. The
-   * original path when it was not moved.
+   * Where it is now: `<dir>/.rejected/<name>`, out of sight of the importers,
+   * or its original path when it was not moved. An archive that opened but did
+   * not come out whole stays among the files it came with, as one of them,
+   * unless it is a part of a Takeout export.
    */
   movedTo: string;
-  /** Human-readable defect, from {@link diagnoseArchive}. */
+  /** Human-readable defect: {@link diagnoseArchive}'s, or that it did not come out whole. */
   reason: string;
 }
 
 /**
- * Quarantine directory for unreadable archives, inside the folder they were
+ * Quarantine directory for archives nobody should import, inside the folder they were
  * staged in. Dot-prefixed so the recursive collect below skips it (no
  * re-diagnosing what we already set aside) and so importer recognition never
  * sees the bytes.
@@ -239,7 +240,7 @@ export function diagnoseArchive(archivePath: string, size?: number): string | nu
 }
 
 /**
- * Move an unreadable archive into `<dir>/.rejected/`, beside a `.txt` naming
+ * Move an archive into `<dir>/.rejected/`, beside a `.txt` naming
  * the defect — the only place a user without shell access can see WHY their
  * upload produced nothing. Same filesystem, so the rename is atomic; a name
  * already taken there gets a `-2`, `-3`, … suffix rather than clobbering the
@@ -249,7 +250,7 @@ export function diagnoseArchive(archivePath: string, size?: number): string | nu
  * archive is left where it is and reported anyway. It will be re-diagnosed and
  * re-reported next pass — noisy, but never fatal and never silent.
  */
-function quarantine(archivePath: string, dir: string, reason: string): RejectedArchive {
+export function quarantine(archivePath: string, dir: string, reason: string): RejectedArchive {
   const rejectedDir = path.join(dir, REJECTED_DIR);
   const base = path.basename(archivePath);
   let target = path.join(rejectedDir, base);
@@ -264,11 +265,11 @@ function quarantine(archivePath: string, dir: string, reason: string): RejectedA
     fs.renameSync(archivePath, target);
     fs.writeFileSync(
       `${target}.txt`,
-      `${base} was not imported.\n\nReason: ${reason}\nSet aside: ${new Date().toISOString()}\n\n` +
+      `${base} was not imported, or not all of it.\n\nReason: ${reason}\n` +
+        `Set aside: ${new Date().toISOString()}\n\n` +
         `Nothing under ${REJECTED_DIR}/ is imported, scanned for readiness, or counted as\n` +
         `pending input — re-upload a good copy of the export instead. These bytes are kept\n` +
-        `so you can inspect or recover them, until the next import of this source reclaims\n` +
-        `the folder along with everything else it consumes.\n`,
+        `so you can inspect or recover them, until you delete the files of this import.\n`,
     );
   } catch {
     // Could not move it — report against its original location.
@@ -536,17 +537,25 @@ async function extractArchive(
   };
 }
 
-/** What a person reads about a part of a Takeout export that did not come out whole. */
+/** What a person reads about an archive that did not come out whole. */
+export const NOT_WHOLE =
+  'not all of its files could be unpacked. It may have a password, be damaged, ' +
+  'or be packed in a way this server does not support.';
+
+/** The same for a part of a Takeout export. */
 const PART_NOT_WHOLE =
   'not all of its files could be unpacked, so it may be damaged. ' +
   'Download it again, then import all parts together.';
 
 /**
- * Extract a Takeout part into a folder of its own, then merge that into
- * `target`. Extracted straight into `target`, a file that two parts both have
- * would be left out or overwritten, depending on the size of the part.
+ * Extract an archive into a folder of its own, then merge that into `target`.
+ *
+ * Extracted straight into `target`, a file that two archives both have would be
+ * left out or overwritten, depending on the size of the archive. And there would
+ * be no telling whether anything came out: `target` holds the archive itself, so
+ * one with a password, of which nothing did, passed for partly unpacked.
  */
-async function extractTakeoutPart(full: string, target: string, size: number): Promise<UnpackResult> {
+async function extractIntoOwnFolder(full: string, target: string, size: number): Promise<UnpackResult> {
   // The dot keeps the folder out of every scan while it is being filled.
   const own = path.join(path.dirname(full), `.${path.basename(full)}.part`);
 
@@ -667,7 +676,8 @@ function takeoutTargets(dir: string, archives: Array<{ full: string }>): Map<str
 
 /**
  * Recursively unpack every `*.zip` under `dir`. Each archive expands into the
- * folder that contains it, without overwriting existing files; large/ZIP64
+ * folder that contains it, without overwriting existing files
+ * ({@link extractIntoOwnFolder}); large/ZIP64
  * archives stream via the system `unzip`. After a directory's archives are
  * expanded, a Google `Takeout/` wrapper (if any) is flattened up. An archive
  * already unpacked (its `<name>.zip.unpacked` marker exists) is skipped.
@@ -689,13 +699,15 @@ function takeoutTargets(dir: string, archives: Array<{ full: string }>): Map<str
  *     half an export. This one still throws: unlike a bad archive, there is
  *     nothing to set aside and retrying without freeing space cannot help.
  *
- * A per-archive failure that survives both preflights (a damaged entry found
- * mid-extraction) is still logged and skipped: that archive keeps its bytes and
- * gets no `.unpacked` marker, so a retry picks it up. A part of a Takeout export
- * is also reported through `opts.onRejected`.
+ * A per-archive failure that survives both preflights (a password, a damaged
+ * entry found mid-extraction) is reported through `opts.onRejected` as well.
+ * What did come out is used. The archive keeps its bytes and gets no
+ * `.unpacked` marker. It stays where it is, so it comes in like any other file
+ * wherever loose files do. A part of a Takeout export is not such a file and can
+ * be 50 GB, so that one is moved to `.rejected/`.
  *
  * With `opts.deleteArchives` (run-owned scratch only — see UnpackOptions) each
- * archive is deleted the moment its own extraction succeeds, so peak disk is
+ * archive is deleted the moment everything in it is out, so peak disk is
  * ~one archive + the growing tree instead of all archives + the whole tree.
  */
 export async function unpackArchives(
@@ -856,36 +868,40 @@ async function unpackFound(
       let whole = false;
 
       try {
-        const res =
-          target == null ? await extractArchive(full, d, size) : await extractTakeoutPart(full, target, size);
-        if (opts.deleteArchives) {
-          // The staged copy is spent — reclaim it now (not at end-of-run
-          // cleanup) so the next archive extracts into the space this one
-          // freed. No marker: a deleted zip can't be re-extracted.
-          fs.rmSync(full, { force: true });
-        } else {
-          fs.writeFileSync(`${full}.unpacked`, '');
-        }
+        const res = await extractIntoOwnFolder(full, target ?? d, size);
 
         extractedHere = true;
         whole = res.incomplete == null;
 
-        if (whole || target == null) {
+        if (whole) {
           out.push(res);
+
+          if (opts.deleteArchives) {
+            // The staged copy is spent — reclaim it now (not at end-of-run
+            // cleanup) so the next archive extracts into the space this one
+            // freed. No marker: a deleted zip can't be re-extracted.
+            fs.rmSync(full, { force: true });
+          } else {
+            fs.writeFileSync(`${full}.unpacked`, '');
+          }
         }
 
         log?.(
           `unpacked ${path.basename(full)} → ${res.files} files` +
             (res.method === 'system-unzip' ? ' (system unzip)' : '') +
-            (opts.deleteArchives ? ' (archive reclaimed)' : '') +
-            (res.incomplete != null ? `, not all of them: ${res.incomplete}` : ''),
+            (whole && opts.deleteArchives ? ' (archive reclaimed)' : '') +
+            (whole ? '' : `, not all of them, archive kept: ${res.incomplete}`),
         );
       } catch (err) {
-        log?.(`skipped ${path.basename(full)}: ${(err as Error).message}`);
+        log?.(`skipped ${path.basename(full)}, archive kept: ${(err as Error).message}`);
       }
 
-      if (!whole && target != null) {
-        opts.onRejected?.({ archive: full, movedTo: full, reason: PART_NOT_WHOLE });
+      if (!whole) {
+        opts.onRejected?.(
+          target == null
+            ? { archive: full, movedTo: full, reason: NOT_WHOLE }
+            : quarantine(full, d, PART_NOT_WHOLE),
+        );
       }
 
       done += 1;

@@ -38,6 +38,9 @@ use sha2::{Digest, Sha256};
 /// OLLAMA_HOST override.
 pub const OLLAMA_PORT: u16 = 11434;
 
+/// How long a started `ollama serve` may take to answer.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Ungated tags Ollama pulls without authentication — unlike LiteRT-LM's
 /// Android binding (see the desktop-local-model-runner research), Ollama's own
 /// Gemma tags need no account.
@@ -234,7 +237,7 @@ pub fn ensure_available(
         *guard = Some(child);
     }
 
-    if !wait_until_ready(OLLAMA_PORT, Duration::from_secs(30)) {
+    if !wait_until_ready(OLLAMA_PORT, READY_TIMEOUT) {
         return Err("The local model server did not become ready within 30s — check ollama-sidecar.log.".to_string());
     }
 
@@ -1581,10 +1584,11 @@ mod tests {
         let log_path = dir.path().join("ollama-test.log");
         let mut child = spawn_serve(&binary, port, None, &log_path).expect("spawn should succeed");
 
-        assert!(wait_until_ready(port, Duration::from_secs(20)), "server should become ready");
-        assert!(is_running(port));
-
+        // Stopped before the check, so a server that is not ready in time is not left running.
+        let ready = wait_until_ready(port, READY_TIMEOUT);
         let _ = child.kill();
         let _ = child.wait();
+
+        assert!(ready, "server should become ready");
     }
 }

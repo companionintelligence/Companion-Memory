@@ -54,7 +54,8 @@ def atomic_write(path: str | Path, writer: Callable[[Path], None]) -> Path:
     tmp = Path(tmp_name)
     try:
         writer(tmp)
-        with open(tmp, "rb") as fh:
+        # Windows flushes only a file that is open for writing.
+        with open(tmp, "r+b") as fh:
             os.fsync(fh.fileno())
         os.replace(tmp, dest)
     except BaseException:

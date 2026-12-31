@@ -11,7 +11,9 @@
  * xtask. Nothing in a unit test can see this happen, so the recipe text is what is pinned.
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -63,6 +65,59 @@ for (const command of ['test', 'test-db']) {
     assert.match(xtask[0], /\bnode --import tsx\b/, `'${command}' must run xtask as \`node --import tsx\``);
   });
 }
+
+test('make health ticks the git hooks only where one runs', (t) => {
+  const lines = makefile.split('\n');
+  const first = lines.findIndex((line) => line.startsWith('\t@hooks=$$(git config --get core.hooksPath'));
+  const last = lines.findIndex((line, index) => index >= first && !line.endsWith('\\'));
+  assert.notEqual(first, -1, 'the git hooks check is gone from the Makefile');
+
+  // What make hands to the shell, without the colours.
+  const script = lines
+    .slice(first, last + 1)
+    .join('\n')
+    .replace('\t@', '')
+    .replace(/\$\((GREEN|YELLOW|RESET)\)/g, '')
+    .replaceAll('$$', '$');
+
+  const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'health-hooks-'));
+  t.after(() => fs.rmSync(clone, { recursive: true, force: true }));
+  // Not the developer's own git settings, which may name a hooks folder for every repository.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: path.join(clone, 'none'),
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
+  let sh = 'sh';
+
+  if (process.platform === 'win32') {
+    // Only Git Bash has `sh` and its programs on PATH; PowerShell has git alone, which comes with them.
+    const tools = path.resolve(
+      execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(),
+      '../../../usr/bin',
+    );
+
+    sh = path.join(tools, 'sh.exe');
+    env.PATH = [tools, process.env.PATH].join(path.delimiter);
+  }
+
+  const health = () => execFileSync(sh, ['-c', script], { cwd: clone, encoding: 'utf8', env });
+
+  execFileSync('git', ['init', '--quiet'], { cwd: clone, env });
+  assert.match(health(), /^• No git hooks are installed, so commits here run NO pre-commit checks\n/);
+
+  // As `yarn prepare` leaves it.
+  fs.mkdirSync(path.join(clone, '.husky/_'), { recursive: true });
+  fs.writeFileSync(path.join(clone, '.husky/_/pre-commit'), '#!/bin/sh\n', { mode: 0o755 });
+  execFileSync('git', ['config', 'core.hooksPath', '.husky/_'], { cwd: clone, env });
+  assert.match(health(), /^✓ git hooks resolve \(/);
+
+  // A hook of the developer's own, in the folder git uses without core.hooksPath.
+  execFileSync('git', ['config', '--unset', 'core.hooksPath'], { cwd: clone, env });
+  fs.mkdirSync(path.join(clone, '.git/hooks'), { recursive: true });
+  fs.writeFileSync(path.join(clone, '.git/hooks/pre-commit'), '#!/bin/sh\n', { mode: 0o755 });
+  assert.match(health(), /^✓ git hooks: repository default/);
+});
 
 test('every make variable `test-db --help` shows is passed on by the Makefile, as the flag it stands for', () => {
   const line = recipe(makefile, 'test-db').find((l) => l.includes('scripts/xtask/index.ts')) ?? '';

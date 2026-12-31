@@ -100,11 +100,11 @@ describe('CalibrationStore', () => {
       ),
     ).toEqual([
       '/etc/ci/calib.json',
-      '/app-data/data/llm-residency-calibration.json',
-      '/srv/api/.llm-residency-calibration.json',
+      join('/app-data', 'data', 'llm-residency-calibration.json'),
+      join('/srv/api', '.llm-residency-calibration.json'),
     ]);
     expect(CalibrationStore.defaultPaths({}, '/srv/api')).toEqual([
-      '/srv/api/.llm-residency-calibration.json',
+      join('/srv/api', '.llm-residency-calibration.json'),
     ]);
   });
 

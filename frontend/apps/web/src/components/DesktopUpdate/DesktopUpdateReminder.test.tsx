@@ -37,7 +37,7 @@ const READY = {
   imageCount: 9,
   canInstall: true,
   asksForPassword: false,
-  releasePage: 'https://github.com/companionintelligence/CI-Server/releases/tag/desktop-v2026.11.26',
+  releasePage: 'https://github.com/companionintelligence/Companion-Memory/releases/tag/desktop-v2026.11.26',
 };
 
 function status(overrides: Partial<DesktopUpdateStatus> = {}): DesktopUpdateStatus {
@@ -49,7 +49,7 @@ function status(overrides: Partial<DesktopUpdateStatus> = {}): DesktopUpdateStat
     update: READY,
     progress: null,
     reminders: true,
-    releasesPage: 'https://github.com/companionintelligence/CI-Server/releases',
+    releasesPage: 'https://github.com/companionintelligence/Companion-Memory/releases',
     ...overrides,
   };
 }
@@ -117,7 +117,7 @@ describe('DesktopUpdateReminder', () => {
     const reminder = await screen.findByTestId('desktop-update-reminder');
     expect(reminder).toHaveTextContent('Memory Desktop 2026.11.26 is ready');
     expect(reminder).toHaveTextContent(
-      "It restarts the app when it's done. Your memories stay where they are.",
+      "It restarts the app when it's done. Your memories stay where they are, but no backup is made first.",
     );
     expect(window.localStorage.getItem(REMINDED_VERSION_KEY)).toBe('2026.11.26');
 

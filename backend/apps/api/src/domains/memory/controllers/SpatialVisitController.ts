@@ -27,6 +27,7 @@ import { ValidationPipe } from '@ci/common/pipes';
 
 import { answerRoomQuestion, roomQuestion } from '../roomQuestions';
 import { SpatialVisitService } from '../services/SpatialVisitService';
+import { designRead, designSave, type DesignRequest } from '../spatialDesign';
 import {
   dialogueAppend,
   dialogueClear,
@@ -254,10 +255,40 @@ export class SpatialVisitController {
     return this.dialogue(context, request, input);
   }
 
+  private design(context: RequestContext, request: SpatialRequest, input: DesignRequest) {
+    const owner = reviewOwner(context, request);
+
+    return this.visits.design(owner, input, this.reviews.dialogueAccess(owner, input, 'design'));
+  }
+
+  @Post('dialogue/design-read')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  readDesign(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(designRead)) input: z.infer<typeof designRead>,
+  ) {
+    return this.design(context, request, input);
+  }
+
+  @Post('dialogue/design-save')
+  @HttpCode(200)
+  @SpatialOperation('ask')
+  @noStore()
+  saveDesign(
+    @Context() context: RequestContext,
+    @Req() request: SpatialRequest,
+    @Body(new ValidationPipe(designSave)) input: z.infer<typeof designSave>,
+  ) {
+    return this.design(context, request, input);
+  }
+
   private room(context: RequestContext, request: SpatialRequest, input: RoomRequest) {
     const owner = reviewOwner(context, request);
 
-    return this.visits.room(owner, input, this.reviews.dialogueAccess(owner, input));
+    return this.visits.room(owner, input, this.reviews.dialogueAccess(owner, input, 'room'));
   }
 
   @Post('dialogue/room-read')

@@ -21,7 +21,9 @@ set -eu
 # next start; the master's values are never rewritten.
 #
 # Idempotent — an existing master keeps every value, gains
-# any key it is missing, and is re-projected.
+# any key a later version added, and is re-projected. One
+# that has lost a key of the first version was cut short;
+# it stops the start and nothing in it is replaced.
 # ──────────────────────────────────────────────────
 
 SECRETS_FILE="${SECRETS_FILE:-/run/secrets/.env.secrets}"
@@ -32,6 +34,22 @@ SECRETS_FILE="${SECRETS_FILE:-/run/secrets/.env.secrets}"
 # service then mounts its own folder as /run/secrets and reads
 # /run/secrets/.env.secrets exactly as before.
 PROJECTION_ROOT="${SECRETS_PROJECTION_ROOT:-/run/secrets/services}"
+
+# In every master since the first version of this script, and the services that
+# read them refuse to start without a value.
+REQUIRED_SECRETS="DATABASE_ADMIN_PASSWORD DATABASE_PASSWORD
+  OBJECT_STORE_USERNAME OBJECT_STORE_PASSWORD
+  AUTH_TOKEN_SECRET AUTH_REFRESH_TOKEN_SECRET AUTH_SESSION_PEPPER
+  AUTH_FIELD_ENCRYPTION_KEY AUTH_CSRF_TOKEN_SECRET"
+
+# The required keys that have no value in the file $1.
+missing_secrets() {
+  local missing="" key
+  for key in $REQUIRED_SECRETS; do
+    grep -q "^${key}=." "$1" || missing="$missing $key"
+  done
+  echo "$missing"
+}
 
 random_password() {
   head -c 32 /dev/urandom | base64 | tr -d '/+=\n'
@@ -45,6 +63,8 @@ ensure_secret() {
   local key="$1" value="$2"
   if ! grep -q "^${key}=" "$SECRETS_FILE"; then
     echo "[bootstrap] Adding missing secret ${key} to ${SECRETS_FILE}"
+    # An edited file may not end its last line, and the key needs a line of its own.
+    [ -z "$(tail -c 1 "$SECRETS_FILE")" ] || echo >> "$SECRETS_FILE"
     printf '%s=%s\n' "$key" "$value" >> "$SECRETS_FILE"
   fi
 }
@@ -125,6 +145,16 @@ if [ -f "$SECRETS_FILE" ]; then
   # 0600 now that only this container mounts the master (it was 0644 while
   # every service read it directly).
   chmod 600 "$SECRETS_FILE"
+  missing=$(missing_secrets "$SECRETS_FILE")
+  if [ -n "$missing" ]; then
+    {
+      echo "[bootstrap] Error: ${SECRETS_FILE} has no value for:${missing}"
+      echo "[bootstrap] It was probably cut short by a full disk or a power cut. Nothing was changed."
+      echo "[bootstrap] If this Memory has data, put the file back from a backup: new secrets could not open that data."
+      echo "[bootstrap] If this is a new Memory without data, delete the file and start again to generate new secrets."
+    } >&2
+    exit 1
+  fi
   echo "[bootstrap] Secrets file exists at ${SECRETS_FILE}, skipping generation."
   ensure_secret POWERSYNC_DATABASE_USERNAME powersync
   ensure_secret POWERSYNC_DATABASE_PASSWORD "$(random_password)"
@@ -162,7 +192,9 @@ PARSER_SECRET=$(random_password)
 
 # ── Write Secrets File ───────────────────────────
 
-cat > "$SECRETS_FILE" <<EOF
+# Under a temporary name first. A full disk or a power cut then leaves no master,
+# and the next start generates one, instead of a master with keys missing.
+cat > "$SECRETS_FILE.tmp" <<EOF
 # Companion Intelligence Secrets
 #
 # Auto-generated on $(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -215,6 +247,13 @@ SIDECAR_AUTH_SECRET=${SIDECAR_SECRET}
 PARSER_AUTH_SECRET=${PARSER_SECRET}
 EOF
 
-chmod 600 "$SECRETS_FILE"
+chmod 600 "$SECRETS_FILE.tmp"
+missing=$(missing_secrets "$SECRETS_FILE.tmp")
+if [ -n "$missing" ]; then
+  echo "[bootstrap] Error: could not write all secrets to ${SECRETS_FILE}.tmp. Free some disk space and start again." >&2
+  exit 1
+fi
+sync
+mv -f "$SECRETS_FILE.tmp" "$SECRETS_FILE"
 echo "[bootstrap] Secrets generated and stored at ${SECRETS_FILE}"
 project_all

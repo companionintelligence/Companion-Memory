@@ -17,13 +17,16 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::updater::{self, images, UpdateCheck, UpdatePhase};
-use crate::{stack_manager, tray, StackPathsState};
+use crate::{stack_manager, tray, BundledImageTag, StackPathsState};
 
 /// How often the app asks the feed while it runs.
 pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// The first check waits this long after launch, so it doesn't compete with the stack's start.
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(20);
+
+/// How long this version's server has to stay up before older versions' images are removed.
+const SETTLED_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Present in the data folder when the person turned "Tell me when an update is ready" off.
 const REMINDERS_OFF_MARKER: &str = "update-reminders-off";
@@ -345,6 +348,24 @@ pub(crate) fn spawn_checks(app: AppHandle) {
     });
 }
 
+/// Removes the server images of versions before the previous one, once this version's server has
+/// stayed up for [`SETTLED_AFTER`]. At every launch, so what one launch leaves the next one gets.
+pub(crate) fn spawn_old_image_removal(app: AppHandle) {
+    std::thread::spawn(move || {
+        let image_tag = app.state::<BundledImageTag>().0.clone();
+        images::remove_old_images_once_settled(
+            &image_tag,
+            &mut || {
+                stack_manager::wait_until_healthy(Duration::ZERO, || true)
+                    && stack_manager::gateway_runs_image_tag(&image_tag)
+            },
+            &mut || std::thread::sleep(SETTLED_AFTER),
+            &mut images::DockerCli,
+            &|message| log(&app, message),
+        );
+    });
+}
+
 pub(crate) fn set_reminders(app: &AppHandle, enabled: bool) -> Result<DesktopUpdateStatus, String> {
     let update = app.state::<AppUpdate>();
     write_reminders(&update.data_dir, enabled)?;
@@ -469,7 +490,8 @@ fn run(app: &AppHandle) -> Result<String, String> {
         }
     };
     let log_line = |message: &str| log(app, message);
-    updater::perform_update(&check, &report, &log_line)?;
+    let image_tag = app.state::<BundledImageTag>().0.clone();
+    updater::perform_update(&check, &image_tag, &report, &log_line)?;
     Ok(version)
 }
 

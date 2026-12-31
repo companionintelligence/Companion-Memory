@@ -1,3 +1,5 @@
+import { useId } from 'react';
+
 import { useLazyQuery } from '@apollo/client/react';
 import {
   getCurrentDeviceLocation,
@@ -34,6 +36,9 @@ interface Props {
 /**
  * One-tap "where I am" for the add-place sheet: native iOS GPS when the app
  * is running in the shell, then reverse-geocode so the address and pin match.
+ *
+ * The tap asks Android or the browser for the position at once, and their prompts do not say who
+ * gets it, so the note under the button does.
  */
 export function CurrentLocationField({ value, onChange, disabled }: Props) {
   const { state, setState, begin } = usePinRequest<PlaceDraft, LocateState>(
@@ -44,6 +49,7 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
   );
   const accuracy = value.deviceFix?.accuracy;
   const [reverseGeocode] = useLazyQuery(REVERSE_GEOCODE);
+  const recipientsId = useId();
 
   const coords = parseCoordinates(value.latitude, value.longitude);
   const locating = state === 'locating';
@@ -123,6 +129,7 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
               size="sm"
               onClick={() => void locate()}
               disabled={disabled || locating}
+              aria-describedby={recipientsId}
             >
               {locating ? <Spinner className="h-4 w-4" /> : <LocateFixed className="h-4 w-4" />}
               {value.deviceFix ? 'Update' : 'Replace with device pin'}
@@ -134,6 +141,7 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
           type="button"
           onClick={() => void locate()}
           disabled={disabled || locating}
+          aria-describedby={recipientsId}
           className={cn(
             'flex w-full items-center gap-4 px-4 py-4 text-left transition-colors',
             'hover:bg-muted/50 disabled:pointer-events-none disabled:opacity-60',
@@ -148,6 +156,13 @@ export function CurrentLocationField({ value, onChange, disabled }: Props) {
           </div>
         </button>
       )}
+
+      <p id={recipientsId} className="border-t border-border/60 px-4 py-3 text-xs text-muted-foreground">
+        To find the address, your Companion server can send this exact position to a lookup service. By
+        default this is Companion Intelligence, the maker of this app, which may pass it to an outside map
+        service. Lookups are on until an administrator turns them off in Settings &gt; Privacy &gt; Place
+        lookups.
+      </p>
 
       {state === 'denied' && (
         <div className="flex flex-col gap-2 border-t border-border/60 px-4 py-3">

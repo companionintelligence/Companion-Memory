@@ -204,6 +204,92 @@ describe('Telegram datasource', () => {
   });
 });
 
+describe('Telegram shared places', () => {
+  // Telegram Desktop leaves `text` empty for a pin, a live location and a venue, and writes the
+  // place beside it. `location_information` is null when the export has no point for it.
+  const EXPORT = {
+    about: 'Here is the data you requested.',
+    personal_information: { user_id: 6120034581, first_name: 'Owner', last_name: 'Person' },
+    chats: {
+      list: [
+        {
+          name: 'Allotment Committee',
+          type: 'private_group',
+          id: 2002,
+          messages: [
+            { location_information: { latitude: 48.2082, longitude: 16.3738 } },
+            {
+              from: 'Owner Person',
+              from_id: 'user6120034581',
+              location_information: { latitude: 48.2101, longitude: 16.3699 },
+              live_location_period_seconds: 3600,
+            },
+            {
+              place_name: 'Plot 7',
+              address: '1 Example Lane',
+              location_information: { latitude: 48.2104, longitude: 16.3655 },
+            },
+            { place_name: 'Plot 8', address: '' },
+            { location_information: null },
+          ].map((extra, i) => ({
+            id: i + 1,
+            type: 'message',
+            date: '2026-07-14T19:22:05',
+            date_unixtime: String(1784056925 + i),
+            from: 'Ivo Brackenridge',
+            from_id: 'user7311982204',
+            text: '',
+            text_entities: [],
+            ...extra,
+          })),
+        },
+      ],
+    },
+  };
+
+  it('puts each in the conversation with its sender and its place, and never makes it a position', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-places-'));
+    const fpath = path.join(dir, 'result.json');
+    fs.writeFileSync(fpath, JSON.stringify(EXPORT));
+    const drops: string[] = [];
+    const pipeline: TestPipeline = Object.assign([] as EmittedGraph[], {
+      drop: (reason: string) => {
+        drops.push(reason);
+      },
+    });
+
+    try {
+      await new TelegramFileImporter().fileImport({}, { filename: 'result.json', fullPath: fpath }, {
+        pipeline,
+        timeframe: {},
+        log: () => {},
+      } as unknown as ImportParams);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    expect(drops).toEqual([]);
+    expect(
+      pipeline.map(({ item }) => [item.id, item.metadata.Sender, item.metadata.Text, item.metadata.Location]),
+    ).toEqual([
+      ['telegram:2002:1', 'Ivo Brackenridge', 'Location: 48.2082, 16.3738', '48.2082, 16.3738'],
+      ['telegram:2002:2', 'Owner Person', 'Live location: 48.2101, 16.3699', '48.2101, 16.3699'],
+      [
+        'telegram:2002:3',
+        'Ivo Brackenridge',
+        'Location: Plot 7, 1 Example Lane (48.2104, 16.3655)',
+        '48.2104, 16.3655',
+      ],
+      ['telegram:2002:4', 'Ivo Brackenridge', 'Location: Plot 8', undefined],
+      ['telegram:2002:5', 'Ivo Brackenridge', 'Location', undefined],
+    ]);
+    // Each can be a place where the owner never was. `item.location` would make it a position of the owner.
+    expect(pipeline.map(({ item }) => [item.classification, item.location])).toEqual(
+      pipeline.map(() => ['message', undefined]),
+    );
+  });
+});
+
 describe('Telegram media messages', () => {
   // Telegram Desktop's JSON export: `photo` and `file` are paths relative to
   // the folder holding result.json, or a note when the export left them out.

@@ -22,7 +22,8 @@ import { ImportRunsController } from '../ImportRunsController';
  *  - an unknown stage name is refused BEFORE the run starts, where the caller
  *    can still fix it, rather than failing mid-import;
  *  - only a failed or cancelled stage can be re-run, because re-running a
- *    completed one would redo work that already landed in ci.*;
+ *    completed one would redo work that already landed in ci.*. The media stage
+ *    is the exception, while it has files left to store;
  *  - another user's run is a 404, not someone else's data.
  */
 
@@ -89,6 +90,9 @@ function makeController(
     retry?: boolean;
     batch?: null;
     discarded?: null;
+    keptFiles?: { items: number; archives: number } | null;
+    syncFilesAreGone?: boolean;
+    filesDeleted?: boolean | null;
     retryFailedPush?: { items: number; entities: number; requeued: boolean } | null;
   } = {},
 ) {
@@ -144,6 +148,11 @@ function makeController(
   };
 
   const retention = {
+    keptFiles: jest.fn(async () => overrides.keptFiles ?? null),
+    syncFilesAreGone: jest.fn(async () => overrides.syncFilesAreGone ?? false),
+    deleteKeptFiles: jest.fn(async () =>
+      overrides.filesDeleted === undefined ? true : overrides.filesDeleted,
+    ),
     discardRun: jest.fn(async () =>
       overrides.discarded === undefined
         ? {
@@ -332,6 +341,15 @@ describe('ImportRunsController.cancel and retry', () => {
     expect(runs.retryStage).toHaveBeenCalledWith({ userId: 'user-1' }, 'run-1', 'stage-parse');
   });
 
+  it('refuses to store the files of a sync that are gone, which would save its messages without them', async () => {
+    const { controller, runs } = makeController({ syncFilesAreGone: true });
+
+    await expect(controller.retryStage(ctx, 'run-1', 'stage-media')).rejects.toThrow(
+      'The next sync fetches these messages and their files again.',
+    );
+    expect(runs.retryStage).not.toHaveBeenCalled();
+  });
+
   it('refuses to re-run a stage that did not fail', async () => {
     // Re-running a completed stage would redo work already in ci.*.
     const { controller } = makeController({ retry: false });
@@ -396,6 +414,58 @@ describe('ImportRunsController.retryFailedPush', () => {
       BadRequestException,
     );
     expect(runs.retryFailedPush).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The files a run keeps because they are not stored. They can be the only
+ * copies, so the run says that they are there, and only its owner's explicit
+ * word deletes them.
+ */
+describe('ImportRunsController kept files', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('says how many items of a finished run still have files to store', async () => {
+    const run = { ...RUN, status: 'partial', finishedAt: new Date('2026-08-12T00:09:00Z') };
+    const { controller, retention } = makeController({
+      detail: { run: run as never, stages: STAGES },
+      keptFiles: { items: 3, archives: 1 },
+    });
+
+    expect((await controller.get(ctx, 'run-1')).keptFiles).toEqual({ items: 3, archives: 1 });
+    expect(retention.keptFiles).toHaveBeenCalledWith(run);
+  });
+
+  it('does not ask while the run is still working with its files', async () => {
+    const { controller, retention } = makeController({ keptFiles: { items: 3, archives: 1 } });
+
+    expect((await controller.get(ctx, 'run-1')).keptFiles).toBeNull();
+    expect(retention.keptFiles).not.toHaveBeenCalled();
+  });
+
+  it('deletes nothing without an explicit confirmation', async () => {
+    const { controller, retention } = makeController();
+
+    await expect(controller.deleteKeptFiles(ctx, 'run-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(controller.deleteKeptFiles(ctx, 'run-1', 'discard')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(retention.deleteKeptFiles).not.toHaveBeenCalled();
+  });
+
+  it('deletes them once confirmed, for the caller only', async () => {
+    const { controller, retention } = makeController();
+
+    expect(await controller.deleteKeptFiles(ctx, 'run-1', 'delete')).toEqual({ deleted: true });
+    expect(retention.deleteKeptFiles).toHaveBeenCalledWith({ userId: 'user-1' }, 'run-1');
+  });
+
+  it('404s for a run that is not the caller’s', async () => {
+    const { controller } = makeController({ filesDeleted: null });
+
+    await expect(controller.deleteKeptFiles(ctx, 'someone-elses-run', 'delete')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 });
 

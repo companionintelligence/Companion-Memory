@@ -6,6 +6,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { tryRun } from './xtask/lib/exec';
+
 const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 
 type Task = string | ((files: string[]) => string | string[]);
@@ -62,13 +64,13 @@ test('the nested prettier task still ignores the generated GraphQL client', asyn
     '--ignore-path',
     m[1],
   ]);
-  const info = (...extra: string[]) =>
-    JSON.parse(
-      execFileSync('yarn', ['run', '-T', 'prettier', '--file-info', 'src/graphql/graphql.ts', ...extra], {
-        cwd: join(ROOT, 'frontend/apps/web'),
-        encoding: 'utf8',
-      }),
-    ).ignored;
+  const info = (...extra: string[]) => {
+    const args = ['run', '-T', 'prettier', '--file-info', 'src/graphql/graphql.ts', ...extra];
+    const result = tryRun('yarn', args, { cwd: join(ROOT, 'frontend/apps/web') });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+
+    return JSON.parse(result.stdout).ignored;
+  };
 
   assert.equal(info(), false, 'precondition: from this cwd Prettier alone does not ignore it');
   assert.equal(info(...ignorePaths), true);

@@ -7,13 +7,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
 import { parse } from 'yaml';
 
 import { listJobs } from './release/run-jobs.mjs';
 import { failedTests, main, TESTS, testState } from './release/tests-in-run.mjs';
+import { standInEnv, WINDOWS_BASH } from './stand-ins';
 
 const ROOT = process.cwd();
 
@@ -279,11 +280,11 @@ function runStep(dir: string, script: string, env: Record<string, string>) {
     writeFileSync(join(dir, name), '');
   }
 
-  const result = spawnSync('/bin/bash', ['-e', '-c', script], {
+  const result = spawnSync(WINDOWS_BASH ?? '/bin/bash', ['-e', '-c', script], {
     cwd: ROOT,
     encoding: 'utf8',
     env: {
-      PATH: `${join(dir, 'bin')}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      ...standInEnv(join(dir, 'bin')),
       GITHUB_OUTPUT: join(dir, 'output'),
       GITHUB_STEP_SUMMARY: join(dir, 'summary'),
       GITHUB_SHA: 'abc',
@@ -313,6 +314,12 @@ while [[ $# -gt 0 ]]; do if [[ "$1" == --workflow ]]; then w="$2"; fi; shift; do
 if [[ " \${GREEN:-} " == *" $w "* ]]; then echo 1; else echo 0; fi`;
 
 test('the plan runs in the release only the gates with no green run and stops on one it cannot run', (t) => {
+  if (process.platform === 'win32' && spawnSync('jq', ['--version']).status !== 0) {
+    t.skip('needs jq, which Git Bash does not bring');
+
+    return;
+  }
+
   const dir = sandbox(t, GH);
   const script = step('release.yml', 'plan', 'Find the test runs for this commit').run ?? '';
 
@@ -346,6 +353,12 @@ test('the plan runs in the release only the gates with no green run and stops on
 });
 
 test('the Tests job passes only when every test the plan picked passed and the rest were skipped', (t) => {
+  if (process.platform === 'win32' && spawnSync('jq', ['--version']).status !== 0) {
+    t.skip('needs jq, which Git Bash does not bring');
+
+    return;
+  }
+
   const dir = sandbox(t, 'exit 1');
   const script = step('release.yml', 'tests', 'Check the Tests jobs').run ?? '';
   const needs = (results: Record<string, string>) =>
@@ -389,6 +402,12 @@ test('publish.yml takes the tests a release run ran itself, from a call only', (
   assert.equal(publish.on.workflow_call?.inputs?.tests_run?.default, '');
   assert.equal(publish.on.workflow_dispatch?.inputs?.tests_run, undefined);
   assert.equal(GATED.env?.TESTS_RUN, '${{ inputs.tests_run }}');
+
+  if (process.platform === 'win32') {
+    t.skip('Node cannot start the stand-in for gh, a shell script, on Windows');
+
+    return;
+  }
 
   const dir = sandbox(t, GH);
   const gate = (env: Record<string, string>) =>
@@ -442,6 +461,12 @@ test('desktop-release.yml takes desktop-build.yml from the release run that ran 
       step('desktop-release.yml', 'verify-desktop-build-passed', name).if,
       "steps.mode.outputs.live == 'true' && inputs.tests_run != ''",
     );
+  }
+
+  if (process.platform === 'win32') {
+    t.skip('Node cannot start the stand-in for gh, a shell script, on Windows');
+
+    return;
   }
 
   const dir = sandbox(t, GH);

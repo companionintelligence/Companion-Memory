@@ -873,7 +873,28 @@ export class ObservationPromoteStage implements Stage {
 
     for (const row of rows) {
       try {
-        results.set(row.id, await this.promoteScan(ctx, row));
+        const result = await this.promoteScan(ctx, row);
+        const scanId = scanIdOf(row);
+        // File-only retries deliberately do not own the detections. Run after
+        // promotion so a late first revision can find its recovered model too.
+        if (
+          scanId &&
+          row.source_system &&
+          Array.isArray(row.metadata?.file_ids) &&
+          (this.scanFileId(row) || row.metadata?.glb_skipped_reason)
+        ) {
+          const linked = await this.observationService.linkRecoveredScanModel(ctx, {
+            eventId: row.id,
+            sourceSystem: row.source_system,
+            scanId,
+          });
+          if (linked > 0) {
+            results.set(row.id, { outcome: 'done', detail: { ...result.detail, linked } });
+            continue;
+          }
+        }
+
+        results.set(row.id, result);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
 

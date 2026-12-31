@@ -204,7 +204,7 @@ describe('GrantService.supersede', () => {
       dataClass: 'beach',
       purpose: 'wedding',
       scope: { maxDisclosure: 'count' },
-      expiresAt: new Date('2026-12-31T00:00:00Z'),
+      expiresAt: new Date('2099-01-01T00:00:00Z'),
     });
     const { service } = makeService({ grants: [previous] });
 
@@ -213,7 +213,7 @@ describe('GrantService.supersede', () => {
     expect(replacement.dataClass).toBe('beach');
     expect(replacement.purpose).toBe('wedding');
     expect(replacement.scope).toEqual({ maxDisclosure: 'count' });
-    expect(replacement.expiresAt).toEqual(new Date('2026-12-31T00:00:00Z'));
+    expect(replacement.expiresAt).toEqual(new Date('2099-01-01T00:00:00Z'));
     expect(replacement.queryType).toBe('photos');
     expect(replacement.granteeUserId).toBe('asker-1');
   });
@@ -347,7 +347,7 @@ describe('GrantService.supersede', () => {
   });
 
   it('distinguishes "clear the expiry" (explicit null) from "leave it alone" (omitted)', async () => {
-    const withExpiry = () => grantRow({ expiresAt: new Date('2026-12-31T00:00:00Z') });
+    const withExpiry = () => grantRow({ expiresAt: new Date('2099-01-01T00:00:00Z') });
 
     const cleared = await makeService({ grants: [withExpiry()] }).service.supersede(OWNER, 'grant-1', {
       expiresAt: null,
@@ -357,7 +357,7 @@ describe('GrantService.supersede', () => {
     const untouched = await makeService({ grants: [withExpiry()] }).service.supersede(OWNER, 'grant-1', {
       mode: 'review',
     });
-    expect(untouched.expiresAt).toEqual(new Date('2026-12-31T00:00:00Z'));
+    expect(untouched.expiresAt).toEqual(new Date('2099-01-01T00:00:00Z'));
   });
 
   it('SECURITY: cascades like a revoke — asks riding the OLD grant lose their pre-authorization', async () => {

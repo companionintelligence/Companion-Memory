@@ -5,6 +5,7 @@ import java.io.RandomAccessFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -90,6 +91,7 @@ class PlaintextShredderTest {
      */
     @Test
     fun shred_scrubsEachSidecarBeforeItUnlinksIt() {
+        assumeFalse("Windows does not delete an open file", System.getProperty("os.name").startsWith("Windows"))
         val database = fileContaining("rows", name = "hot.db")
         // A hot -wal is the worst of the three to leave readable: it holds committed row
         // images of the captures the database itself was carrying.

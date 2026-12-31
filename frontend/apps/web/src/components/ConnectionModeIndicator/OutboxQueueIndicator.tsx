@@ -2,6 +2,8 @@ import { useOutboxQueue } from '@ci/common';
 import { Badge } from '@ci/shadcn';
 import { useTranslation } from 'react-i18next';
 
+import { useWaitingUploads } from '@/lib/waitingUploads';
+
 /**
  * Queue-depth chips sitting beside {@link ConnectionModeIndicator}, in the same minimal
  * style: a dot plus a number.
@@ -11,11 +13,16 @@ import { useTranslation } from 'react-i18next';
  * `needs_attention` is not ambient: flushing has given up on those items and only the user
  * can resolve them, so it gets the destructive variant to be unmistakably distinct.
  *
- * Renders nothing when the queue is empty (and on web, where there is no sidecar and so no
- * queue at all) — the chip is a signal, not permanent chrome.
+ * Both include the photos, recordings and files from the Capture sheet, which wait in the page's
+ * own storage because the outbox holds no files.
+ *
+ * Renders nothing when nothing waits — the chip is a signal, not permanent chrome.
  */
 export function OutboxQueueIndicator() {
-  const { pending, needsAttention } = useOutboxQueue();
+  const queue = useOutboxQueue();
+  const uploads = useWaitingUploads();
+  const pending = queue.pending + uploads.waiting;
+  const needsAttention = queue.needsAttention + uploads.refused + uploads.unowned.length;
   const { t } = useTranslation();
 
   if (pending === 0 && needsAttention === 0) {

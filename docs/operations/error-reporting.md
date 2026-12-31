@@ -42,7 +42,7 @@ an operator can turn it off without a rebuild:
 | Variable | Effect |
 |---|---|
 | `CI_TELEMETRY=off` | Explicit opt-out (also `false`, `0`, `no`, `disabled`). |
-| `CI_LOCAL_ONLY=true` | Local-only mode means zero phone-home. See local-only-mode (CI-Engineering). |
+| `CI_LOCAL_ONLY=true` | Local-only mode means zero phone-home. See local-only-mode (CI-Engineering). It also turns off [link previews](../architecture/third-party-egress.md#the-switches). |
 
 `CI_LOCAL_ONLY` takes precedence over `CI_TELEMETRY`, which takes precedence
 over the DSN.

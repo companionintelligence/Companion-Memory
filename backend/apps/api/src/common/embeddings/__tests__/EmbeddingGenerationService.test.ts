@@ -647,9 +647,10 @@ describe('EmbeddingGenerationService', () => {
 
       await service.generateEmbedding('first');
 
-      for (let n = 0; n < RECENT_VECTORS_MAX; n += 1) {
-        await service.generateEmbedding(`text-${n}`);
-      }
+      // All at once: one after the other, each would wait for a coalescing window of its own, 4 s in all.
+      await Promise.all(
+        Array.from({ length: RECENT_VECTORS_MAX }, (_, n) => service.generateEmbedding(`text-${n}`)),
+      );
 
       const calls = embedMock.mock.calls.length;
       await service.generateEmbedding('first'); // evicted: embedded again

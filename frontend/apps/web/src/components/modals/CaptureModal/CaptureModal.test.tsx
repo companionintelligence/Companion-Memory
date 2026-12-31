@@ -1,10 +1,11 @@
 import { DeviceLayoutProvider, isNativePlatform } from '@ci/common';
+import { toast } from '@ci/shadcn';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { captureFromCamera, chooseAudioFiles, chooseFiles, chooseFromLibrary } from '@/lib/captureMedia';
-import { enqueueMemoryUpload } from '@/lib/memoryUploadQueue';
+import { enqueueMemoryUpload, UploadWaitingError } from '@/lib/memoryUploadQueue';
 import { canRecordAudio, startAudioRecording } from '@/lib/recordAudio';
 
 import { CaptureModal } from './CaptureModal';
@@ -30,7 +31,8 @@ vi.mock('@/lib/captureMedia', () => ({
   chooseFromLibrary: vi.fn(),
 }));
 
-vi.mock('@/lib/memoryUploadQueue', () => ({
+vi.mock('@/lib/memoryUploadQueue', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/memoryUploadQueue')>()),
   enqueueMemoryUpload: vi.fn(async () => []),
 }));
 
@@ -175,6 +177,23 @@ describe('CaptureModal', () => {
       ),
     );
     expect(screen.queryByPlaceholderText('Ask about this content...')).not.toBeInTheDocument();
+  });
+
+  it('says a capture is kept, not lost, when Memory cannot be reached', async () => {
+    const message = vi.spyOn(toast, 'message');
+    const failed = vi.spyOn(toast, 'error');
+    mockedCaptureFromCamera.mockResolvedValue(new File(['p'], 'IMG.jpg', { type: 'image/jpeg' }));
+    mockedEnqueue.mockRejectedValueOnce(new UploadWaitingError(new TypeError('Failed to fetch')));
+
+    renderCapture();
+    fireEvent.click(await screen.findByTestId('capture-stage'));
+
+    await waitFor(() =>
+      expect(message).toHaveBeenLastCalledWith(
+        'Not saved to Memory yet. It is kept on this device and sent again when this app is open and can reach Memory.',
+      ),
+    );
+    expect(failed).not.toHaveBeenCalled();
   });
 
   it('switching the mode bar only switches the tab; the stage runs the mode', async () => {

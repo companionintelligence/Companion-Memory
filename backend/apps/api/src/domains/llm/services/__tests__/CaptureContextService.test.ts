@@ -164,6 +164,25 @@ describe('CaptureContextService', () => {
     );
   });
 
+  // The app says so before anyone turns location on (`LocationSection.tsx`, the iPhone's Info.plist), so
+  // whatever joins or leaves this list has to change those texts too.
+  it.each(['photo', 'video'] as const)(
+    'looks up the exact recorded position for a %s without GPS when no place of the user’s is near it',
+    async (kind) => {
+      const fix = { time: TAKEN_AT, location: { type: 'Point', coordinates: [13.3562123, 38.1146789] } };
+      const { service, geocodeService } = makeService(null, {
+        positions: [fix],
+        geocode: { status: 'OK', placeName: 'Palermo, Sicily, Italy' },
+      });
+
+      const context = await service.buildFromCapture(USER, DATED, FILE_ID, kind);
+
+      expect(context?.source).toBe('position');
+      expect(context?.text).toContain('puts them at Palermo, Sicily, Italy at that moment');
+      expect(geocodeService.reverseGeocode).toHaveBeenCalledWith(38.1146789, 13.3562123);
+    },
+  );
+
   it('falls back to nearby calendar locations, nearest first and de-duplicated, capped at three', async () => {
     const day = 24 * 60 * 60 * 1000;
     const events = [

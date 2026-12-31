@@ -81,7 +81,9 @@ async function runFixture(
   }
 }
 
-describe('xtask test: a real signal stops the run instead of starting the next step', () => {
+const skip = process.platform === 'win32' && 'Windows has no signal for a group of processes';
+
+describe('xtask test: a real signal stops the run instead of starting the next step', { skip }, () => {
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     test(signal, async () => {
       const { outcomes, ran } = await runFixture(signal);

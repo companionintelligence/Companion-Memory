@@ -94,10 +94,14 @@ export interface SkipContext {
 }
 
 export function hostContext(): SkipContext {
+  // PowerShell and cmd have no `which`. Asking it there made every program look missing, which forgives
+  // every skip that waits for one.
+  const finder = process.platform === 'win32' ? 'where.exe' : 'which';
+
   return {
     platform: process.platform,
     env: process.env,
-    hasBinary: (name) => spawnSync('which', [name], { stdio: 'ignore' }).status === 0,
+    hasBinary: (name) => spawnSync(finder, [name], { stdio: 'ignore' }).status === 0,
   };
 }
 

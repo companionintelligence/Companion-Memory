@@ -35,7 +35,7 @@ Play *closed testing*, *open testing*, or *production* track.** The obligation b
 | Is there a passed deadline we blew? | ❌ **No.** The 2024-08-31 date is a cutover for *then-published* apps, not a standing date we missed. |
 | What does non-compliance actually cost? | Blocked updates — you cannot submit anything for review until the form is filed. Escalates from there. See §2.5. |
 | Effort to comply | **~10 minutes**, one person, one form, no engineering. |
-| Correct answer for us today | **"My app doesn't provide any health features."** — and per §3 that is **true**, not merely convenient. |
+| Correct answer for us today | **"My app doesn't provide any health features."** — and per §3 that is **true**, not merely convenient. 🔴 Not settled since the health imports came: see §3 of [the Android app's copy](../android/GOOGLE_HEALTH_DECLARATION.md). |
 | Anything to fix first? | 🟠 **One thing.** Onboarding copy that ships in the APK promises *"Track workouts, monitor progress"* and *"align food choices with your health goals."* The certification survives it, but reword it first — **§3.3a**. |
 
 > 🟠 **Reclassification.** `DEVICE_DATA_COMPLIANCE.md` §9 says *"Health apps declaration is
@@ -238,15 +238,9 @@ Because §2.5 makes an inaccurate declaration worse than a late one, "we have no
 features" has to be **verified, not assumed**. Recall the two-limbed test from §2.3: no health
 features **and** no *"access [to] health data to support non-health features."*
 
-> 🟠 **Dated snapshot — the permission surface is moving under this section.** As of
-> 2026-08-13 there is uncommitted work in this tree adding **foreground location**
-> (`ACCESS_COARSE_LOCATION` + `ACCESS_FINE_LOCATION`, `NSLocationWhenInUseUsageDescription`) —
-> `DEVICE_DATA_COMPLIANCE.md`'s Phase 2. **This does not change the health answer:** location
-> is not health data, maps to no category in §2.3, and the change adds no
-> `ACTIVITY_RECOGNITION`, no `android.permission.health.*` and no motion API. It *does* add a
-> Play **location** Permissions Declaration and a `Location → Precise location` row on the
-> Data safety form, both of which are `DEVICE_DATA_COMPLIANCE.md` §3.4's problem, not this
-> document's.
+> 🔴 **Dated snapshot, from 2026-08-13.** Fill in Google's form from
+> [the Android app's copy](../android/GOOGLE_HEALTH_DECLARATION.md): it has the permissions that ship
+> and what changed since.
 >
 > **The general point stands: re-run this section against whatever is actually in the release
 > candidate.** The permission to watch is `ACTIVITY_RECOGNITION`, queued for Phase 2 in
@@ -260,24 +254,7 @@ features **and** no *"access [to] health data to support non-health features."*
 
 ### 3.1 Limb one — no health data capability. ✅ Verified mechanically.
 
-**Android permission surface — the *merged* manifest, which is what actually ships** (the
-hand-written `AndroidManifest.xml` lists only 6 of these; the rest arrive from plugin
-manifests via the merger):
-
-`INTERNET` · `ACCESS_NETWORK_STATE` · `CAMERA` · `RECORD_AUDIO` · `MODIFY_AUDIO_SETTINGS` ·
-`POST_NOTIFICATIONS` · `RECEIVE_BOOT_COMPLETED` · `WAKE_LOCK` · `FOREGROUND_SERVICE` ·
-`FOREGROUND_SERVICE_DATA_SYNC`
-
-**Ten permissions, that is the complete list.** The last four come from
-`@capacitor/local-notifications` and `@ci/capacitor-local-llm`. Plus a non-required
-`<uses-feature android:name="android.hardware.camera">` and two `<queries>` entries
-(`TTS_SERVICE`, `CustomTabsService`).
-
-> ⚠️ **Read the merged manifest, not the source one, when you fill in any Play declaration.**
-> `frontend/apps/ios/android/app/src/main/AndroidManifest.xml:45-51` shows 6 permissions;
-> the build merges in 4 more. Declaring from the source file under-reports by 40%. The merged
-> output lands at
-> `frontend/apps/ios/android/app/build/intermediates/merged_manifest/…/AndroidManifest.xml`.
+**Android permission surface:** see [§3.1 of the Android app's copy](../android/GOOGLE_HEALTH_DECLARATION.md).
 
 **Absent and confirmed absent:** `android.permission.health.*`, `BODY_SENSORS`,
 `BODY_SENSORS_BACKGROUND`, `ACTIVITY_RECOGNITION`, `FOREGROUND_SERVICE_HEALTH`, any

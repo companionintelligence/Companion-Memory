@@ -3,6 +3,8 @@ import { PassThrough } from 'node:stream';
 
 import { DataSource } from 'typeorm';
 
+import { SpaceStore } from '@ci/domains/memory';
+
 import { databaseAvailability, resolveConnection } from '../../../__tests__/support/databaseConnection';
 import { seedReviewedVisits } from '../../../__tests__/support/reviewedVisits';
 import type { UserDataArchive } from '../../types';
@@ -117,6 +119,7 @@ describeWithDatabase(
       await dataSource.query('DELETE FROM ci.reviewed_spatial_visits WHERE user_id = ANY($1::uuid[])', [
         users,
       ]);
+      await dataSource.query('DELETE FROM ci.scan_spaces WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.position WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.objects WHERE user_id = ANY($1::uuid[])', [users]);
       await dataSource.query('DELETE FROM ci.receipts WHERE user_id = ANY($1::uuid[])', [users]);
@@ -553,6 +556,9 @@ describeWithDatabase(
       expect(archive.tables['ci.spatial_dialogues']).toBeUndefined();
       expect(stream.some((row) => row.table === 'ci.spatial_rooms')).toBe(false);
       expect(archive.tables['ci.spatial_rooms']).toBeUndefined();
+      expect(stream.some((row) => row.table === 'ci.spatial_designs')).toBe(false);
+      expect(archive.tables['ci.spatial_designs']).toBeUndefined();
+      expect(JSON.stringify([stream, archive])).not.toContain('Private design note');
       expect(JSON.stringify([stream, archive])).not.toContain('Private test flat');
       expect(JSON.stringify([stream, archive])).not.toContain('Private test question');
     });
@@ -561,6 +567,7 @@ describeWithDatabase(
       const { active, withdrawn, dialogue } = await seedReviewedVisits(dataSource, testUserId);
       const table = 'ci.reviewed_spatial_visits';
       const roomTable = 'ci.spatial_rooms';
+      const designTable = 'ci.spatial_designs';
       const dialogueTable = 'ci.spatial_dialogues';
       const replaced = { ...dialogue, version: 2, turns: [] };
       const context = { userId: testUserId } as never;
@@ -575,11 +582,16 @@ describeWithDatabase(
           ]),
           dataSource.query('SELECT * FROM ci.spatial_dialogues WHERE review_owner = $1', [testUserId]),
           dataSource.query('SELECT * FROM ci.spatial_rooms WHERE review_owner = $1', [testUserId]),
+          dataSource.query('SELECT * FROM ci.spatial_designs WHERE review_owner = $1 ORDER BY record', [
+            testUserId,
+          ]),
         ]);
       const expected = await current();
       expect(expected[0]).toHaveLength(3);
       expect(expected[1]).toEqual([dialogue]);
       expect(expected[2]).toHaveLength(1);
+      expect(expected[3]).toHaveLength(2);
+      const staleDesign = { ...expected[3][0], design: null, history: [], version: 2 };
       const staleRoom = { ...expected[2][0], room: null, version: 2 };
       noopServices.userService.findById = jest.fn().mockResolvedValue({ email: 'jane@example.com' });
       await service.importNdjsonStream(
@@ -589,6 +601,7 @@ describeWithDatabase(
           ...rows.map((row) => ({ type: 'row', table, row })),
           { type: 'row', table: dialogueTable, row: replaced },
           { type: 'row', table: roomTable, row: staleRoom },
+          { type: 'row', table: designTable, row: staleDesign },
         ]),
         'jane@example.com',
       );
@@ -599,10 +612,98 @@ describeWithDatabase(
         exportedAt: new Date().toISOString(),
         userId: testUserId,
         profile: null,
-        tables: { [table]: rows, [dialogueTable]: [replaced], [roomTable]: [staleRoom] },
+        tables: {
+          [table]: rows,
+          [dialogueTable]: [replaced],
+          [roomTable]: [staleRoom],
+          [designTable]: [staleDesign],
+        },
         fileBlobs: [],
       });
       expect(await current()).toEqual(expected);
+    });
+
+    // An archive written before the table was left out holds the Place's row, with its revision then,
+    // but neither its content nor its shares. One written before Places existed holds none at all.
+    it.each([
+      ['holds the Place at an earlier revision', true],
+      ['holds no Place', false],
+    ])('leaves published Places and their shares alone when the archive %s', async (_name, holdsPlace) => {
+      const context = { userId: testUserId } as never;
+      const places = new SpaceStore(dataSource);
+      const source = randomUUID();
+      const publish = (expected: number, ...labels: string[]) =>
+        places.publish(testUserId, {
+          source,
+          expected,
+          snapshot: {
+            name: 'Private test flat',
+            version: 'v' + expected,
+            simulated: true,
+            frame: 'a',
+            objects: labels.map((label) => ({
+              id: label,
+              label,
+              position: null,
+              geo: null,
+              observations: [
+                { scanId: 's', objectId: label, capturedAt: null, confidence: null, source: 'manual' },
+              ],
+            })),
+            sightings: [],
+          },
+        });
+
+      await publish(0, 'chair');
+      const { id: space } = await publish(1, 'chair', 'safe');
+      await places.share(testUserId, space, {
+        purpose: 'person',
+        recipientId: otherUserId,
+        label: 'Friend',
+        scope: 'facts',
+        days: 1,
+      });
+      const older = await dataSource.query('SELECT * FROM ci.scan_spaces WHERE id = $1', [space]);
+      expect(older).toMatchObject([{ revision: 2 }]);
+
+      const stream = await exportRecords();
+      const archive = await service.exportArchive(context);
+      expect(stream.some((row) => row.table?.startsWith('ci.scan_space'))).toBe(false);
+      expect(Object.keys(archive.tables).filter((name) => name.startsWith('ci.scan_space'))).toEqual([]);
+
+      // The owner takes the safe out and goes on publishing.
+      await publish(2, 'chair');
+      await publish(3, 'chair', 'lamp');
+      await publish(4, 'chair', 'lamp', 'sofa');
+      const seenByFriend = () => places.read({ userId: otherUserId, space });
+      const before = await seenByFriend();
+      expect(before).toMatchObject({
+        revision: 5,
+        snapshot: { objects: [{ label: 'chair' }, { label: 'lamp' }, { label: 'sofa' }] },
+      });
+
+      const rows = holdsPlace ? older : [];
+      noopServices.userService.findById = jest.fn().mockResolvedValue({ email: 'jane@example.com' });
+      await service.importNdjsonStream(
+        context,
+        streamOf([
+          manifest(),
+          ...rows.map((row: unknown) => ({ type: 'row', table: 'ci.scan_spaces', row })),
+        ]),
+        'jane@example.com',
+      );
+      expect(await seenByFriend()).toEqual(before);
+
+      await service.importArchive(context, {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        userId: testUserId,
+        profile: null,
+        tables: holdsPlace ? { 'ci.scan_spaces': rows } : {},
+        fileBlobs: [],
+      });
+      expect(await seenByFriend()).toEqual(before);
+      expect(await publish(5, 'chair', 'lamp', 'sofa', 'desk')).toEqual({ id: space, revision: 6 });
     });
 
     it("neither exports BlueBubbles' password nor restores a BlueBubbles connection from an archive", async () => {

@@ -14,8 +14,16 @@ import {
   ProviderKeyService,
   type BaseClient,
   type Connection,
+  type DeletedConnectionPurger,
 } from '@ci/domains/connections';
-import { clearHbpeLinks, lockFiles, readFileTrail } from '@ci/domains/memory';
+import { ImportRunService } from '@ci/domains/import';
+import {
+  clearHbpeLinks,
+  lockFiles,
+  PERSON_REFERENCES,
+  readFileTrail,
+  releaseIdentifiers,
+} from '@ci/domains/memory';
 import { OrphanCleanupService } from '@ci/domains/search-ingress';
 import {
   AccountPurgeService,
@@ -140,9 +148,13 @@ export interface AccountDeletionResult {
  * marks the grants pending when it ends the account and revokes them after the
  * commit, as {@link deleteAccount} does, and the account purge asks again for
  * any still pending before it deletes a row.
+ *
+ * And the connections domain's {@link DeletedConnectionPurger}
+ * (`DELETED_CONNECTION_PURGER`): a disconnect does not wait for a sync or an
+ * import that is running, so each asks for {@link purgeLateRows} when it ends.
  */
 @Injectable()
-export class DataDeletionService implements AccountGrantRevoker {
+export class DataDeletionService implements AccountGrantRevoker, DeletedConnectionPurger {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(ConnectionEntity)
@@ -156,6 +168,7 @@ export class DataDeletionService implements AccountGrantRevoker {
     private readonly logger: LoggerService,
     private readonly userService: UserService,
     private readonly accountPurgeService: AccountPurgeService,
+    private readonly importRuns: ImportRunService,
   ) {
     this.logger.setContext(DataDeletionService.name);
   }
@@ -167,6 +180,9 @@ export class DataDeletionService implements AccountGrantRevoker {
    * Owner-scoped: throws NotFoundException if the connection does not exist OR is
    * not owned by the caller (so a caller can never disconnect another user's
    * connection, and enumeration is not possible).
+   *
+   * Work that is already running for the connection is stopped, not waited for.
+   * What it still stores goes when it ends ({@link purgeLateRows}).
    */
   async disconnectConnection(context: UserServiceContext, requestedId: string): Promise<DisconnectResult> {
     const { userId } = context;
@@ -190,19 +206,23 @@ export class DataDeletionService implements AccountGrantRevoker {
     const connectionId = connection.id;
     const providerId = connection.providerId ?? null;
 
+    // Paused first, so no new sync starts while the rows go. If the deletion
+    // fails, the account is still listed, as paused, and can be deleted again.
+    await this.dataSource.query(
+      `UPDATE ci.connections SET active = false, sync_paused_at = clock_timestamp(), updated_at = now()
+        WHERE id = $1 AND user_id = $2 AND active`,
+      [connectionId, userId],
+    );
+    await this.importRuns.cancelForConnection({ userId }, connectionId);
+
     // Provider revocation is best-effort and precedes all database locks.
     const tokenRevoked = (await this.revocationOutcome(connection)) === 'revoked';
 
     const deletedCounts: Record<string, number> = {};
     const retainedCounts: Record<string, number> = {};
 
-    // Serialize disconnects per owner so simultaneous removals cannot each
-    // count the other as surviving evidence.
     const auditId = await this.dataSource.transaction(async (manager) => {
-      await manager.query(
-        `SELECT pg_advisory_xact_lock(hashtextextended('ci.disconnect:' || $1::uuid::text, 0))`,
-        [userId],
-      );
+      await this.lockDisconnects(manager, userId);
       const owned = await manager.query<Array<{ id: string }>>(
         'SELECT id FROM ci.connections WHERE id = $1 AND user_id = $2 FOR UPDATE',
         [connectionId, userId],
@@ -211,35 +231,7 @@ export class DataDeletionService implements AccountGrantRevoker {
         throw new NotFoundException('Connection not found');
       }
 
-      // Keep arrivals until we have found even records whose direct link was
-      // cleared by a previous disconnect. Only other arrivals protect a row.
-      for (const scoped of CONNECTION_SCOPED_TABLES) {
-        if (scoped.recordTable != null) {
-          await this.purgeLedgeredRows(manager, scoped, userId, connectionId, deletedCounts, retainedCounts);
-        } else if (scoped.schema === 'ci' && scoped.table === 'files') {
-          await this.purgeConnectionFiles(manager, userId, connectionId, deletedCounts);
-        } else {
-          countDeleted(
-            deletedCounts,
-            `${scoped.schema}.${scoped.table}`,
-            await manager.query(
-              `DELETE FROM "${scoped.schema}"."${scoped.table}" WHERE "${scoped.connectionColumn}" = $1 AND user_id = $2`,
-              [connectionId, userId],
-            ),
-          );
-        }
-      }
-
-      countDeleted(
-        deletedCounts,
-        'ci.record_sources',
-        await manager.query('DELETE FROM ci.record_sources WHERE user_id = $1 AND connection_id = $2', [
-          userId,
-          connectionId,
-        ]),
-      );
-
-      await this.purgeConnectionGraph(manager, userId, connectionId, deletedCounts);
+      await this.purgeConnectionRows(manager, userId, connectionId, deletedCounts, retainedCounts);
 
       countDeleted(
         deletedCounts,
@@ -281,6 +273,205 @@ export class DataDeletionService implements AccountGrantRevoker {
     });
 
     return { connectionId, providerId, tokenRevoked, deletedCounts, retainedCounts, totalDeleted, auditId };
+  }
+
+  /**
+   * Delete what a sync job or an import stored for a connection after that
+   * connection was deleted. The job calls this when it has stopped writing, and
+   * {@link purgeDeletedConnections} repeats it every night for one that never
+   * got that far. Safe to repeat.
+   *
+   * Does nothing while the connection exists. The key-share lock is what makes
+   * that answer final: it waits for a deletion that has not committed yet, to
+   * which the connection would otherwise still be there. An ended account is
+   * left to its own purge, which makes its own second pass.
+   *
+   * @returns how many rows were deleted.
+   */
+  async purgeLateRows(userId: string, connectionId: string): Promise<number> {
+    const totalDeleted = await this.deleteLateRows(userId, connectionId);
+    if (totalDeleted > 0) {
+      await this.cleanupSearchIndex();
+    }
+
+    return totalDeleted;
+  }
+
+  /** {@link purgeLateRows} without the search index, which is one sweep for all accounts. */
+  private async deleteLateRows(userId: string, connectionId: string): Promise<number> {
+    const kept = await this.dataSource.query<Array<{ id: string }>>(
+      'SELECT id FROM ci.connections WHERE id = $1 FOR KEY SHARE',
+      [connectionId],
+    );
+    if (kept.length > 0) {
+      return 0;
+    }
+
+    const owner = await this.dataSource.query<Array<{ id: string }>>(
+      'SELECT id FROM ci.users WHERE id = $1 AND deleted_at IS NULL',
+      [userId],
+    );
+    if (owner.length === 0) {
+      return 0;
+    }
+
+    // First, as in the deletion: a download that was running can have started an import since.
+    await this.importRuns.cancelForConnection({ userId }, connectionId);
+
+    const deletedCounts: Record<string, number> = {};
+
+    await this.dataSource.transaction(async (manager) => {
+      await this.lockDisconnects(manager, userId);
+      await this.purgeConnectionRows(manager, userId, connectionId, deletedCounts, {});
+
+      if (sumCounts(deletedCounts) > 0) {
+        await this.writeAudit(
+          {
+            subjectUserId: userId,
+            requestedByUserId: userId,
+            scope: 'connection',
+            connectionId,
+            providerId: null,
+            tokenRevoked: null,
+            deletedCounts,
+            totalDeleted: sumCounts(deletedCounts),
+          },
+          manager,
+        );
+      }
+    });
+
+    const totalDeleted = sumCounts(deletedCounts);
+    if (totalDeleted > 0) {
+      this.logger.log('Deleted what a job had stored for a connection after it was deleted', {
+        connectionId,
+        totalDeleted,
+        deletedCounts,
+      });
+    }
+
+    return totalDeleted;
+  }
+
+  /**
+   * {@link purgeLateRows} for every deleted connection that still has rows: a
+   * worker that was stopped before it could ask, or an event that was still
+   * queued. Leaves the search index to `OrphanCleanupCron`, which runs next.
+   *
+   * Only connections the audit trail records as deleted. An id that is merely
+   * unknown here proves nothing: `ci.communications.connection_id` is free text
+   * that an API client may set.
+   *
+   * And only deletions that covered events and content ({@link COVERED}). The one
+   * in v2026.8.26 did not: it told people that this data stays, and migration
+   * 20260827185926 has since given those events and photos the connection's id. A
+   * server can go from that release straight to this one, so the age of the
+   * deletion says nothing.
+   *
+   * @returns how many rows were deleted.
+   */
+  async purgeDeletedConnections(): Promise<number> {
+    const deleted = await this.dataSource.query<Array<{ userId: string; connectionId: string }>>(
+      `SELECT DISTINCT a.subject_user_id AS "userId", a.connection_id AS "connectionId"
+         FROM ci.data_deletion_audit a
+         JOIN ci.users u ON u.id = a.subject_user_id AND u.deleted_at IS NULL
+        WHERE a.scope = 'connection' AND a.status = 'completed' AND a.connection_id IS NOT NULL
+          AND a.deleted_counts ?| $1::text[]
+          AND NOT EXISTS (SELECT 1 FROM ci.connections c WHERE c.id = a.connection_id)`,
+      [COVERED],
+    );
+    if (deleted.length === 0) {
+      return 0;
+    }
+
+    // One pass over each table for all of them, so a night with nothing left
+    // behind costs the same however many connections were ever deleted.
+    const ids = deleted.map((row) => row.connectionId);
+    const named = new Set<string>();
+    for (const { from, column } of CONNECTION_MARKS) {
+      const rows = await this.dataSource.query<Array<{ id: string }>>(
+        `SELECT DISTINCT ${column} AS id FROM ${from} WHERE ${column} = ANY($1)`,
+        [ids],
+      );
+      rows.forEach((row) => named.add(row.id));
+    }
+
+    let totalDeleted = 0;
+    let failed = 0;
+    for (const { userId, connectionId } of deleted) {
+      if (!named.has(connectionId)) {
+        continue;
+      }
+
+      // One that cannot be cleaned up must not keep the others waiting for good.
+      try {
+        totalDeleted += await this.deleteLateRows(userId, connectionId);
+      } catch (err) {
+        failed += 1;
+        this.logger.error('Could not delete the rows left of a deleted connection', { err, connectionId });
+      }
+    }
+
+    if (failed > 0) {
+      throw new Error(`${failed} deleted connection(s) still have rows; the next sweep tries again`);
+    }
+
+    return totalDeleted;
+  }
+
+  /**
+   * Serialize disconnects per owner so simultaneous removals cannot each
+   * count the other as surviving evidence.
+   */
+  private async lockDisconnects(manager: EntityManager, userId: string): Promise<void> {
+    await manager.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('ci.disconnect:' || $1::uuid::text, 0))`,
+      [userId],
+    );
+  }
+
+  /** Everything derived from one connection, but not the connection itself. */
+  private async purgeConnectionRows(
+    manager: EntityManager,
+    userId: string,
+    connectionId: string,
+    deletedCounts: Record<string, number>,
+    retainedCounts: Record<string, number>,
+  ): Promise<void> {
+    // Counted even when there are none: the audit row must show that they were covered.
+    for (const table of COVERED) {
+      deletedCounts[table] ??= 0;
+    }
+
+    // Keep arrivals until we have found even records whose direct link was
+    // cleared by a previous disconnect. Only other arrivals protect a row.
+    for (const scoped of CONNECTION_SCOPED_TABLES) {
+      if (scoped.recordTable != null) {
+        await this.purgeLedgeredRows(manager, scoped, userId, connectionId, deletedCounts, retainedCounts);
+      } else if (scoped.schema === 'ci' && scoped.table === 'files') {
+        await this.purgeConnectionFiles(manager, userId, connectionId, deletedCounts);
+      } else {
+        countDeleted(
+          deletedCounts,
+          `${scoped.schema}.${scoped.table}`,
+          await manager.query(
+            `DELETE FROM "${scoped.schema}"."${scoped.table}" WHERE "${scoped.connectionColumn}" = $1 AND user_id = $2`,
+            [connectionId, userId],
+          ),
+        );
+      }
+    }
+
+    countDeleted(
+      deletedCounts,
+      'ci.record_sources',
+      await manager.query('DELETE FROM ci.record_sources WHERE user_id = $1 AND connection_id = $2', [
+        userId,
+        connectionId,
+      ]),
+    );
+
+    await this.purgeConnectionGraph(manager, userId, connectionId, deletedCounts);
   }
 
   /**
@@ -1343,6 +1534,21 @@ export class DataDeletionService implements AccountGrantRevoker {
         }
 
         countDeleted(counts, `ci.${table}`, removed);
+        if (table === 'entities') {
+          // A person the connection brought may be named by what another source still holds.
+          await releaseIdentifiers(manager, ids, PERSON_REFERENCES);
+          await manager.query(
+            'UPDATE ci.communications SET from_entity_id = NULL WHERE user_id = $1 AND from_entity_id = ANY($2::uuid[])',
+            [userId, ids],
+          );
+          await manager.query(
+            `UPDATE ci.communications
+                SET to_entity_ids = ARRAY(SELECT x FROM unnest(to_entity_ids) AS x WHERE x <> ALL($2::uuid[]))
+              WHERE user_id = $1 AND to_entity_ids && $2::uuid[]`,
+            [userId, ids],
+          );
+        }
+
         // GraphDeltaWriter history outlives its subjects. A separate statement
         // also sees any tombstones produced by a legacy AFTER DELETE trigger.
         countDeleted(
@@ -1458,6 +1664,31 @@ export class DataDeletionService implements AccountGrantRevoker {
 }
 
 const DISCONNECT_BATCH = 1000;
+
+/**
+ * Where {@link DataDeletionService.purgeDeletedConnections} looks for rows that
+ * name a deleted connection: what `purgeConnectionRows` deletes from.
+ */
+const CONNECTION_MARKS: ReadonlyArray<{ from: string; column: string }> = [
+  ...CONNECTION_SCOPED_TABLES.map(({ schema, table, connectionColumn }) => ({
+    from: `"${schema}"."${table}"`,
+    column: `"${connectionColumn}"`,
+  })),
+  { from: 'ci.record_sources', column: 'connection_id' },
+  { from: 'ci.relationships', column: "properties->>'connection_id'" },
+  // As in the purge, a record's own node goes with the record and not by its marker.
+  {
+    from: `(SELECT properties FROM ci.entities
+             WHERE entity_type NOT IN ('Communication', 'Content', 'Event', 'File')) AS nodes`,
+    column: "properties->>'connection_id'",
+  },
+];
+
+/**
+ * What v2026.8.26 kept when it deleted a connection and every later release
+ * deletes. An audit row that counts one of them is of a deletion that covered it.
+ */
+const COVERED = ['ci.content', 'ci.events'];
 
 function countDeleted(counts: Record<string, number>, table: string, result: unknown): void {
   const count = affectedRows(result);

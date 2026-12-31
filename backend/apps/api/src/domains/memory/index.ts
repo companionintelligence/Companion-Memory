@@ -114,6 +114,7 @@ import { ReceiptService } from './services/ReceiptService';
 import { SourceSystemService } from './services/SourceSystemService';
 import { SpatialVisitService } from './services/SpatialVisitService';
 import { UserContextService } from './services/UserContextService';
+import { SpaceController } from './spaces/SpaceController';
 
 /**
  * @internal
@@ -206,7 +207,7 @@ import { UserContextService } from './services/UserContextService';
     ObjectMergeService,
     ObjectDuplicateService,
   ],
-  controllers: [GraphController, SpatialVisitController, RoomVisitsController],
+  controllers: [GraphController, SpaceController, SpatialVisitController, RoomVisitsController],
   exports: [
     CommunicationService,
     ContentService,
@@ -349,7 +350,7 @@ export type { MapPin } from './services/CalendarEventService';
 // What `FileService.purge` answers with, and the error that says a purge deleted a file's stored
 // objects and then could not delete its records.
 export { lockFiles, readFileTrail, StoredObjectsDeletedError, type PurgedFiles } from './services/filePurge';
-export { clearHbpeLinks } from './services/purgeTeardown';
+export { clearHbpeLinks, PERSON_REFERENCES, releaseIdentifiers } from './services/purgeTeardown';
 // What `ProductModelService.purge` answers with: the models that went and the records only unlinked.
 export type { PurgedProducts } from './services/productPurge';
 // What a purge of content or of an event did about the stored files it wrapped: the ones it deleted,
@@ -419,6 +420,8 @@ export {
   SOURCE_NATIVE_EXTERNAL_ID_KIND,
 } from './externalIdKind';
 export type { ExternalIdKind } from './externalIdKind';
+// Scanned Places. The peers domain answers a linked Memory's questions about one through these.
+export { question as spaceQuestion, SpaceError, SpaceStore } from './spaces/SpaceStore';
 // The remaining ingest DTOs, exported for the same reason as the ones above:
 // they are the shapes other domains hand to this one's services, so they belong
 // on the public surface rather than behind a reach into ./types.

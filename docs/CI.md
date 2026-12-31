@@ -351,7 +351,7 @@ section below the second `---`; this is what a trigger alone doesn't tell you):
 
 | Workflow | Note |
 |---|---|
-| `codeql.yml` | Added in [#2261](https://github.com/companionintelligence/CI-Server/pull/2261) as push/PR/cron; that failed every run while the repo was private, because it had no GitHub Code Security (`SARIF` upload 403). Dispatch with `gh workflow run codeql.yml --ref <branch>`. Restore PR/push only after Code Security is enabled. |
+| `codeql.yml` | Scans the JavaScript, TypeScript and Python code: `gh workflow run codeql.yml --ref <branch>`. What it finds is under Security > Code scanning. It was added in [#2261](https://github.com/companionintelligence/CI-Server/pull/2261) as push/PR/cron, and while the repository was private GitHub refused every upload (`Code Security must be enabled`). It is public now, so the upload works without a licence. GitHub also refuses it while CodeQL's "default setup" is on, so leave that off (Settings > Advanced Security > CodeQL analysis). It gates nothing: neither a merge nor a release waits for it. |
 | `start-release.yml` | Starts a release from `main`: tests, tag, then `release.yml`. A dry run unless `dry_run=false`. See "Release in one run" above. |
 | `ci.yml` | The backend suite runs as eight jobs and the frontend suite as four, because one machine takes over an hour. The planning coverage floor is checked on the eight added together. `Check the phone apps install` runs the installs `mobile-release.yml` starts with, so an out-of-date phone lockfile fails here and not halfway through a release. |
 | `benchmark-unit.yml` | Runs `pytest`, then a pinned `ruff==0.16.1` `check` + `format --check` — the pin matches what the root `uv.lock` resolves, so this lane and `ci.yml`'s `python` lane agree on what a violation is. |
@@ -359,7 +359,7 @@ section below the second `---`; this is what a trigger alone doesn't tell you):
 | `testflight-distribute.yml` | `mobile-release.yml` calls it after every iOS upload. To retry or resend by hand, dispatch it with an uploaded iOS build number. It waits for App Store Connect to process the build, then adds it to the existing internal TestFlight groups; external groups are left untouched. |
 | `desktop-release.yml` | A dry run unless `dry_run=false`. **Gated by a test gate inside the workflow since 2026-09-07**: a releasing run's first job `verify-desktop-build-passed` refuses to build or publish unless a successful `desktop-build.yml` run exists for the same commit SHA (that is the only place `cargo test` runs). So the order is `gh workflow run desktop-build.yml --ref <branch>`, wait for green, *then* dispatch `desktop-release.yml` on the tag. When `release.yml` ran `desktop-build.yml` itself, it passes its run id as `tests_run`. The gate then accepts the passed `Tests: Desktop build` jobs of that run instead. A releasing run's `version` job checks `docs/release-notes/<version>.md` before the builds. Its `update-manifest` job lists the server images by digest and signs the list before the Release goes out. The installed app starts only those images, so without the update signing keys nothing is released (`scripts/desktop-gates.test.ts`). Its `package-managers` job opens the Homebrew and Scoop PRs after the Release. Emergency bypass is `skip_test_gate=true` plus a non-blank `bypass_reason`. Without its signing secrets, macOS or Windows builds unsigned and a release leaves it out. The macOS job prints the Developer ID certificate's issuer and warns unless it is Apple's G2 authority (the previous one expires on 2027-02-01). Windows is signed in a separate `windows-sign` job, the only one that is handed the Azure values and has `id-token: write`. The `signing` check, on every run, and `update-feed`, for the production feed, use the `production` Environment too. See that workflow's header comment. |
 | `consent-path-gate.yml` | The merge gate for the federated-ask consent path. `gh workflow run "Consent path gate" --ref <branch>`. Ships dispatch-only on purpose - see [`asks-system-guide.md` §7.3](asks-system-guide.md). |
-| `mobile-build.yml` | Debug APK + iOS Simulator `.app`, the latter with the Safari extension built from the pinned public source (`frontend/apps/ios/safari-extension.env`) and the `xcode_version` Xcode. The Android job checks the APK against Play's 16 KB page-size rule with `scripts/check-android-16kb.mjs` (ELF `p_align`, RELRO and 16 KiB zip offsets of every `arm64-v8a` / `x86_64` library) and with the SDK's `zipalign -c -P 16 -v 4`, straight after `assembleDebug` and before anything is uploaded. Then it also runs the Android JVM unit tests (`./gradlew testDebugUnitTest` — `:app` plus the three `:ci-capacitor-*` plugin modules; Robolectric, no emulator), and uploads the HTML/XML reports as `android-unit-test-reports` on failure only. Locally: `make test-android`, and `node scripts/check-android-16kb.mjs <file.apk>`. |
+| `mobile-build.yml` | Debug APK + iOS Simulator `.app`, the latter with the Safari extension built from the pinned public source (`frontend/apps/ios/safari-extension.env`) and the `xcode_version` Xcode. The Android job checks the APK against Play's 16 KB page-size rule with `scripts/check-android-16kb.mjs` (ELF `p_align`, RELRO and 16 KiB zip offsets of every `arm64-v8a` / `x86_64` library) and with the SDK's `zipalign -c -P 16 -v 4`, straight after `assembleDebug` and before anything is uploaded. Then it also runs the Android JVM unit tests (`./gradlew testDebugUnitTest` — `:app` plus the `:ci-capacitor-*` plugin modules; Robolectric, no emulator), and uploads the HTML/XML reports as `android-unit-test-reports` on failure only. Last comes Android lint (`./gradlew lintRelease`), which fails on a call that needs a newer Android than `minSdkVersion` and has no check around it, and needs no signing key. Locally: `make test-android`, and `node scripts/check-android-16kb.mjs <file.apk>`. |
 | `desktop-build.yml` | Unsigned dmg/deb/rpm/AppImage/msi — the desktop local-orchestrator app (`frontend/apps/desktop`). Each host-native matrix entry also runs `cargo test` before bundling (skipped for `x86_64-apple-darwin`, the one cross-compiled entry — `macos-latest` is arm64), uploading the captured log on failure only. This workflow is `desktop-release.yml`'s test gate — deleting or permanently `if:`-disabling that test step turns the desktop release gate into a rubber stamp. `-f arm=true` adds experimental Linux ARM64 (deb, rpm) and Windows ARM64 (nsis) legs; they aren't released, and their failure leaves the run green. Locally: `make test-desktop`. |
 | `desktop-e2e.yml` | Playwright against the desktop appliance: published images, empty database, no seeded account (`tests/desktop`). The deliberate opposite of `e2e.yml` (locally built, migrated, seeded), so neither substitutes for the other. A release gate to dispatch before a `v*` tag, not a merge gate. |
 | `product-safety.yml` | Restore, erasure and delivery checks that need real services: a Docker restore drill that brings a database record, an uploaded file and the master key back in disposable projects (`make test-recovery-docker`), and the account-erasure, reminder-delivery, recovery-code and memory-compaction suites against a throwaway Postgres (`make test-db`, which fails instead of skipping). `gh workflow run product-safety.yml --ref <branch>`. A **required** release gate: `publish.yml` lists it, so a release needs a successful run at its commit. `release.yml` runs it itself when there is none. |
@@ -390,27 +390,29 @@ missing:
 
 | Target | Runs | Needs |
 |---|---|---|
-| `make test-android` | `./gradlew testDebugUnitTest` in `frontend/apps/android/android` — 100 JVM tests across `:app`, `:ci-capacitor-local-hub`, `:ci-capacitor-local-llm`, `:ci-capacitor-speech` | JDK 21, an Android SDK with `platforms;android-36` located via `ANDROID_HOME` / `ANDROID_SDK_ROOT` / `local.properties`, and `yarn install` having been run inside `frontend/apps/android` |
-| `make test-desktop` | `cargo test` in `frontend/apps/desktop/src-tauri` — **42 `#[test]` declarations as counted 2026-09-07, but no single host compiles all 42.** Six are platform-gated: 4 macOS-only (`local_model/apple_bridge.rs`, whose whole module is `#[cfg(target_os = "macos")]` at `local_model/mod.rs:26`) and 2 Linux-only (the rootless-Docker tests in `stack_manager.rs`, each carrying its own `#[cfg(target_os = "linux")]`). So the count you should see is **36 cross-platform + gates: 38 on Linux, 40 on macOS, 36 on Windows.** A host-to-host disagreement is expected and those are the numbers it should land on — anything else is a lost test, not a `cfg`. This total moved twice in one afternoon — **recount, do not quote.** | A Rust toolchain, plus (Linux) the GTK/WebKit `-dev` packages `desktop-build.yml` installs |
+| `make test-android` | `./gradlew testDebugUnitTest` in `frontend/apps/android/android` — the JVM tests of `:app` and of our plugin modules: `:ci-capacitor-app-lock`, `:ci-capacitor-local-hub`, `:ci-capacitor-local-llm`, `:ci-capacitor-speech` | JDK 21, an Android SDK with `platforms;android-36` located via `ANDROID_HOME` / `ANDROID_SDK_ROOT` / `local.properties`, and `yarn install` having been run inside `frontend/apps/android` |
+| `make test-desktop` | `cargo test` in `frontend/apps/desktop/src-tauri`. **No single host compiles every test.** Some are for one system only: those in `local_model/apple_bridge.rs`, whose whole module is `#[cfg(target_os = "macos")]` in `local_model/mod.rs`, and any that carry a `#[cfg(target_os = …)]` of their own. So the number that runs differs between hosts. The commands below count the tests and find those gates: **recount, do not quote.** | A Rust toolchain, plus (Linux) the GTK/WebKit `-dev` packages `desktop-build.yml` installs |
 
 The **instrumented** Android suites (`src/androidTest`) are in neither the make
 targets nor CI: they need a booted device. Run them by hand against an emulator
 with `./gradlew connectedDebugAndroidTest`.
 
 Both counts above were re-derived 2026-09-07 and will drift the moment someone
-adds a test — the Rust one moved twice while this page was being written, so
-treat every figure here as a timestamped observation and recount. Neither recipe
-needs a JDK, an Android SDK or a Rust toolchain — they are `grep`:
+adds a test — by 2026-12-30 the Android one was about 500, in five modules
+(`:ci-capacitor-app-lock` too), and the Rust one moved twice while this page was
+being written, so treat every figure here as a timestamped observation and
+recount. Neither recipe needs a JDK, an Android SDK or a Rust toolchain — they
+are `grep`:
 
 ```bash
-# Android JVM tests (100): :app plus the three plugin modules, whose sources
+# Android JVM tests: :app plus the plugin modules, whose sources
 # live under frontend/packages/, not under the android app.
 find frontend/apps/android/android/app/src/test frontend/packages/capacitor-*/android/src/test \
   -type f \( -name '*.kt' -o -name '*.java' \) -exec grep -c '@Test' {} + \
   | awk -F: '{s+=$2} END {print s}'
 
-# Rust tests: prints the DECLARATION total across all platforms (42 on
-# 2026-09-07), which is not what any one host runs — subtract the gates below.
+# Rust tests: prints the DECLARATION total across all platforms, which is not
+# what any one host runs — subtract the gates below.
 # Two details are load-bearing: scan `src` only, never `target/` (vendored
 # build scripts carry their own #[test]s), and anchor on the start of the line
 # — stack_manager.rs's comments say "#[test]" in prose three times, which an
@@ -421,7 +423,7 @@ grep -rEc '^[[:space:]]*#\[(tokio::)?test\]' frontend/apps/desktop/src-tauri/src
 # The gates, so the per-host arithmetic above can be re-derived rather than
 # trusted. This finds a target_os cfg sitting directly above a #[test] — it
 # does NOT find a whole module gated at its `mod` declaration, which is how
-# apple_bridge.rs's four are excluded, so check `local_model/mod.rs` too.
+# apple_bridge.rs's are excluded, so check `local_model/mod.rs` too.
 grep -rn -B1 '^[[:space:]]*#\[(tokio::)?test\]' -E frontend/apps/desktop/src-tauri/src \
   --include='*.rs' | grep 'target_os'
 ```

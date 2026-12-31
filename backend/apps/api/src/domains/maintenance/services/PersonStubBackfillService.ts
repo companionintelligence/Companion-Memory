@@ -92,6 +92,9 @@ interface CandidateRow {
   id: string;
   time: Date;
   participants_metadata: Record<string, unknown> | null;
+  /** The message points at a sender who is gone, or at a recipient who is. */
+  sender_deleted: boolean;
+  recipient_deleted: boolean;
 }
 
 interface SeenIdentifier {
@@ -117,6 +120,10 @@ interface SeenIdentifier {
  * a person the owner asked `memory.forget` to erase, and the mail that names them
  * is still here. Without the skip this pass is what undoes the forget, and the
  * person-link stage then re-attaches the whole history to the new row.
+ *
+ * A person who was only deleted in the app (`PersonService.remove`) is on no list:
+ * a message that arrives later creates them again. The messages they were on do not.
+ * Those still point at the person who is gone, and the name in that place is skipped.
  *
  * Delegates entity + identifier writes to {@link GraphIngestService.ingest},
  * which is itself idempotent (entities dedupe on the linked-key partial unique
@@ -320,8 +327,15 @@ export class PersonStubBackfillService {
 
     for (;;) {
       const candidates: CandidateRow[] = await this.dataSource.query(
-        `SELECT id, time, participants_metadata
-           FROM ci.communications
+        `SELECT id, time, participants_metadata,
+                from_entity_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM ci.entities e WHERE e.entity_id = c.from_entity_id)
+                  AS sender_deleted,
+                EXISTS (SELECT 1 FROM unnest(c.to_entity_ids) AS recipient(entity_id)
+                         WHERE NOT EXISTS (SELECT 1 FROM ci.entities e
+                                            WHERE e.entity_id = recipient.entity_id))
+                  AS recipient_deleted
+           FROM ci.communications c
           WHERE user_id = $1
             AND time >= $2
             AND time < $3
@@ -360,9 +374,14 @@ export class PersonStubBackfillService {
           seenByComposite.set(composite, { key, rawName: (raw ?? '').trim() });
         };
 
-        collect(readString(meta.from));
-        for (const raw of readStringArray(meta.to)) {
-          collect(raw);
+        if (!row.sender_deleted) {
+          collect(readString(meta.from));
+        }
+
+        if (!row.recipient_deleted) {
+          for (const raw of readStringArray(meta.to)) {
+            collect(raw);
+          }
         }
 
         for (const raw of readStringArray(meta.cc)) {

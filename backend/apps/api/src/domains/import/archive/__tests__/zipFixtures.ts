@@ -50,6 +50,11 @@ export interface FixtureEntry {
   /** Deflate the payload (method 8) instead of storing it (method 0). */
   deflate?: boolean;
   /**
+   * Mark this entry as one that needs a password. Its bytes are not really
+   * encrypted: without the password no extractor gets as far as reading them.
+   */
+  locked?: boolean;
+  /**
    * Write this entry's CENTRAL directory record the way a 4GB+ split does:
    * `compressedSize`/`uncompressedSize`/local-header-offset saturated at
    * `0xffffffff`, with the true 64-bit values carried instead in a ZIP64 extra
@@ -100,9 +105,11 @@ function buildZipChunks(entries: FixtureEntry[]): ZipChunks {
           ? entry.contents
           : Buffer.from(entry.contents ?? '', 'utf8');
     const deflate = entry.deflate ?? false;
-    const payload = deflate ? zlib.deflateRawSync(raw) : raw;
+    const stored = deflate ? zlib.deflateRawSync(raw) : raw;
+    // An encrypted entry starts with a header of 12 bytes.
+    const payload = entry.locked ? Buffer.concat([Buffer.alloc(12, 7), stored]) : stored;
     const method = deflate ? 8 : 0;
-    const flags = entry.utf8Flag ? 0x0800 : 0;
+    const flags = (entry.utf8Flag ? 0x0800 : 0) | (entry.locked ? 0x0001 : 0);
     const crc = crc32(raw);
     const localHeaderOffset = offset;
 

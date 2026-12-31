@@ -8,9 +8,11 @@ import {
   getApiKey,
   needsNativeCloudConnect,
   outboxOwnerStamp,
+  readLocationTrackingMode,
   setApiBaseUrl,
   setApiKey,
   syncNativeIntentConfig,
+  writeLocationTrackingMode,
   deviceAppOutdated,
 } from '@ci/common';
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -31,6 +33,7 @@ import {
 import { DeviceKeyNotSavedError } from './deviceKeyNotSaved';
 import { MEMORY_ANSWER_DEADLINE_MS } from './rememberedUser';
 import { AuthProvider, useAuth } from './useAuth';
+import { useLocationTracking } from './useLocationTracking';
 
 vi.mock('jwt-decode', () => ({ jwtDecode: vi.fn() }));
 
@@ -976,6 +979,123 @@ describe('useAuth', () => {
       expect(localStorage.getItem('ci.apiBaseUrl')).toBeNull();
       expect(secureStore.has('ci.apiBaseUrl')).toBe(false);
       expect(secureStore.has('ci.apiKey')).toBe(false);
+    });
+  });
+
+  // Whether a phone records where it goes is kept on the phone, not with the account.
+  describe('native logout and the location choice', () => {
+    const MEMORY = 'https://core7.example.com';
+    const HUB = 'http://127.0.0.1:4100';
+
+    /** A phone signed in with `outgoing-key`, whose owner agreed to Always. */
+    function phoneThatRecords(plugin: Record<string, unknown> = {}) {
+      localStorage.setItem('ci.apiBaseUrl', MEMORY);
+      setApiBaseUrl(MEMORY);
+      writeLocationTrackingMode('always');
+      const recorder = {
+        start: vi.fn(async (_options: { owner: string | null }) => undefined),
+        stop: vi.fn(async () => undefined),
+      };
+      const hub = fakeLocalHub([
+        ['ci.apiKey', 'outgoing-key'],
+        ['ci.apiKeyId', 'outgoing-key-id'],
+        ['ci.apiBaseUrl', MEMORY],
+      ]);
+      installNativeShell({
+        LocalHub: {
+          ...hub.plugin,
+          addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })),
+          startSignificantLocationUpdates: recorder.start,
+          stopSignificantLocationUpdates: recorder.stop,
+          ...plugin,
+        },
+      });
+
+      return { ...recorder, recordedFor: () => recorder.start.mock.calls.map(([options]) => options.owner) };
+    }
+
+    const renderBoth = () =>
+      renderHook(() => ({ auth: useAuth(), location: useLocationTracking() }), { wrapper });
+
+    afterEach(() => {
+      writeLocationTrackingMode('off');
+      vi.restoreAllMocks();
+    });
+
+    it('turns location off, so the next account is not recorded before it agrees', async () => {
+      const { recordedFor, stop } = phoneThatRecords();
+      setFetch((url) =>
+        url.endsWith('/api/keys') ? jsonResponse({ id: 'next-key-id', key: 'next-key' }) : emptyResponse(),
+      );
+
+      const { result } = renderBoth();
+      await waitFor(() => expect(recordedFor()).toEqual([stampFor(MEMORY, 'outgoing-key')]));
+
+      await act(async () => {
+        await result.current.auth[1].logout();
+      });
+      await waitFor(() => expect(stop).toHaveBeenCalled());
+
+      // Somebody else signs in on the same phone.
+      await act(async () => {
+        await result.current.auth[1].completePortalMemoryConnect('portal-bearer', MEMORY);
+      });
+      expect(getApiKey()).toBe(tokenFor('next-key'));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(recordedFor()).toEqual([stampFor(MEMORY, 'outgoing-key')]);
+      // Settings > Location would otherwise show Always as chosen already, and open no dialog for it.
+      expect(result.current.location.mode).toBe('off');
+      expect(readLocationTrackingMode()).toBe('off');
+    });
+
+    it('leaves it on while the sign-out still asks about unsent captures, and after Cancel', async () => {
+      const { recordedFor, stop } = phoneThatRecords({
+        start: vi.fn(async () => ({ baseUrl: HUB, token: 'hub-token' })),
+      });
+      const row = {
+        id: 'n1',
+        kind: 'note',
+        capturedAt: '2026-10-01T00:00:00Z',
+        seq: 1,
+        status: 'pending',
+        attempts: 0,
+        lastError: null,
+        // Queued for somebody else, so the last upload leaves it where it is.
+        owner: 'another key',
+      };
+      setFetch((url, init) =>
+        url.startsWith(`${HUB}/api/outbox`) && init?.method !== 'DELETE'
+          ? jsonResponse({
+              items: [row],
+              counts: { pending: 1, needsAttention: 0, total: 1 },
+              capacity: { max: 5000, used: 1, warnAt: 4000 },
+            })
+          : jsonResponse({}),
+      );
+
+      const { result } = renderBoth();
+      await waitFor(() => expect(recordedFor()).toHaveLength(1));
+
+      await act(async () => {
+        await result.current.auth[1].logout();
+      });
+      expect(result.current.auth[0].signOutPrompt.open).toBe(true);
+      act(() => result.current.auth[1].cancelSignOut());
+
+      expect(result.current.auth[0].authenticated).toBe(true);
+      expect(result.current.location.mode).toBe('always');
+      expect(readLocationTrackingMode()).toBe('always');
+      expect(stop).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await result.current.auth[1].confirmSignOut();
+      });
+
+      expect(result.current.auth[0].authenticated).toBe(false);
+      expect(result.current.location.mode).toBe('off');
     });
   });
 

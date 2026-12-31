@@ -1,0 +1,111 @@
+.memory-spaces {
+  --edge: color-mix(in srgb, currentColor 16%, transparent);
+  --surface: color-mix(in srgb, currentColor 4%, transparent);
+  width: min(100%, 66rem);
+  margin: 0 auto;
+  padding: clamp(0.75rem, 2.6vw, 2rem);
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.memory-spaces header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.memory-spaces h1 {
+  font-size: clamp(1.5rem, 4vw, 2rem);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+.memory-spaces h2,
+.memory-spaces h3 {
+  font-size: 1.12rem;
+  font-weight: 650;
+  margin: 0.65rem 0;
+}
+.memory-spaces p:not(:empty),
+.memory-spaces code {
+  display: block;
+  margin: 0.6rem 0;
+  font-size: 0.9rem;
+  opacity: 0.85;
+}
+.memory-spaces label {
+  display: block;
+  min-width: 0;
+  margin: 0.95rem 0;
+  font-size: 0.9rem;
+  font-weight: 550;
+}
+.memory-spaces summary {
+  cursor: pointer;
+  padding: 0.6rem 0;
+}
+.memory-spaces :is(input, select, button) {
+  display: block;
+  max-width: 100%;
+  font-size: 1rem;
+  padding: 0.55rem 0.8rem;
+  line-height: 1.4;
+  min-height: 44px;
+  color: inherit;
+  border-radius: 0.65rem;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+}
+.memory-spaces :is(input, select) {
+  width: 100%;
+  margin-top: 0.4rem;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+.memory-spaces option {
+  background: Canvas;
+  color: CanvasText;
+}
+.memory-spaces button {
+  display: inline-block;
+  cursor: pointer;
+  margin: 0.25rem 0.25rem 0.25rem 0;
+}
+.memory-spaces button:hover {
+  border-color: currentColor;
+}
+.memory-spaces button.primary {
+  background: #156453;
+  color: white;
+  font-weight: 600;
+  width: 100%;
+}
+.memory-spaces .columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(18rem, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+.memory-spaces section,
+.memory-spaces .handoff {
+  border: 1px solid var(--edge);
+  border-radius: 1rem;
+  padding: clamp(0.9rem, 2vw, 1.4rem);
+  min-width: 0;
+}
+.memory-spaces article {
+  border-top: 1px solid var(--edge);
+  margin-top: 1rem;
+  padding-block: 0.9rem;
+}
+.memory-spaces .handoff {
+  background: var(--surface);
+}
+.memory-spaces [role='alert']:not(:empty) {
+  padding: 0.8rem;
+  border-inline-start: 3px solid #d97706;
+}
+@media (max-width: 780px) {
+  .memory-spaces .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

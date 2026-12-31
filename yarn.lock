@@ -2650,7 +2650,7 @@ __metadata:
     rrule: "npm:^2.8.1"
     rxjs: "npm:^7.8.1"
     supertest: "npm:^7.3.2"
-    tar: "npm:^8.2.2"
+    tar: "npm:^8.2.3"
     ts-node: "npm:^10.9.2"
     tsc-alias: "npm:^1.9.12"
     tsconfig-paths: "npm:^4.2.0"
@@ -2837,6 +2837,7 @@ __metadata:
     "@ci/shadcn": "workspace:*"
     "@companionintelligence/assets": "npm:^1.7.0"
     "@companionintelligence/tokens": "npm:^1.8.0"
+    "@fontsource/manrope": "npm:^5.3.2"
     "@geoman-io/leaflet-geoman-free": "npm:2.20.9"
     "@graphql-codegen/cli": "npm:^6.1.0"
     "@graphql-codegen/client-preset": "npm:^5.2.1"
@@ -3635,6 +3636,13 @@ __metadata:
   version: 0.2.9
   resolution: "@floating-ui/utils@npm:0.2.9"
   checksum: 10c0/48bbed10f91cb7863a796cc0d0e917c78d11aeb89f98d03fc38d79e7eb792224a79f538ed8a2d5d5584511d4ca6354ef35f1712659fd569868e342df4398ad6f
+  languageName: node
+  linkType: hard
+
+"@fontsource/manrope@npm:^5.3.2":
+  version: 5.3.2
+  resolution: "@fontsource/manrope@npm:5.3.2"
+  checksum: 10c0/fb7bacec8aea2228a728530690aa98c7b136ef716309e1cefbda5a26ba7aa557aef598227fb75382e429f1b3f9393b59a4c5f4f1d111face3cbfa0e6c7cdd6c4
   languageName: node
   linkType: hard
 
@@ -26185,10 +26193,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tar@npm:^8.2.2":
-  version: 8.2.2
-  resolution: "tar@npm:8.2.2"
-  checksum: 10c0/9a1e16ef4807cdb84dba9629dd55a23fa96fb1031cc2f6a51df464b58fe70a330c5d7cf9dd52fdd64948a2c996ca1dd7f4373247906637462b1e70f6572a29ba
+"tar@npm:^8.2.3":
+  version: 8.2.3
+  resolution: "tar@npm:8.2.3"
+  checksum: 10c0/a77d440c82e2bca987b5213d13d93cf631f8b907fc96acdc304d8ff0edb195ab37f042c891bd45f7fe9ce82c692c8ee04f2c7bdb9f370d47e70fbe827a3cc2aa
   languageName: node
   linkType: hard
 

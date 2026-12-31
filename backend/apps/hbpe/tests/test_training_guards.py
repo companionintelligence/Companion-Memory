@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
@@ -148,6 +149,11 @@ async def test_short_history_skips_before_training(monkeypatch):
     assert result["skipped"] and result["reason"] == "no_training_data"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="A rebuild locks the folder of the model with flock, which Windows has no "
+    "call for. The service runs in a Linux container; Linux CI runs this test.",
+)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pipeline", [functions.nightly, functions.bootstrap])
 @pytest.mark.parametrize(
