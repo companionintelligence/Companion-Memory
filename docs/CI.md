@@ -390,8 +390,8 @@ missing:
 
 | Target | Runs | Needs |
 |---|---|---|
-| `make test-android` | `./gradlew testDebugUnitTest` in `frontend/apps/android/android` — 100 JVM tests across `:app`, `:ci-capacitor-local-hub`, `:ci-capacitor-local-llm`, `:ci-capacitor-speech` | JDK 21, an Android SDK with `platforms;android-36` located via `ANDROID_HOME` / `ANDROID_SDK_ROOT` / `local.properties`, and `yarn install` having been run inside `frontend/apps/android` |
-| `make test-desktop` | `cargo test` in `frontend/apps/desktop/src-tauri` — **42 `#[test]` declarations as counted 2026-09-07, but no single host compiles all 42.** Six are platform-gated: 4 macOS-only (`local_model/apple_bridge.rs`, whose whole module is `#[cfg(target_os = "macos")]` at `local_model/mod.rs:26`) and 2 Linux-only (the rootless-Docker tests in `stack_manager.rs`, each carrying its own `#[cfg(target_os = "linux")]`). So the count you should see is **36 cross-platform + gates: 38 on Linux, 40 on macOS, 36 on Windows.** A host-to-host disagreement is expected and those are the numbers it should land on — anything else is a lost test, not a `cfg`. This total moved twice in one afternoon — **recount, do not quote.** | A Rust toolchain, plus (Linux) the GTK/WebKit `-dev` packages `desktop-build.yml` installs |
+| `make test-android` | `./gradlew testDebugUnitTest` in `frontend/apps/android/android` — the JVM tests of `:app` and of our plugin modules: `:ci-capacitor-app-lock`, `:ci-capacitor-local-hub`, `:ci-capacitor-local-llm`, `:ci-capacitor-speech` | JDK 21, an Android SDK with `platforms;android-36` located via `ANDROID_HOME` / `ANDROID_SDK_ROOT` / `local.properties`, and `yarn install` having been run inside `frontend/apps/android` |
+| `make test-desktop` | `cargo test` in `frontend/apps/desktop/src-tauri`. **No single host compiles every test.** Some are for one system only: those in `local_model/apple_bridge.rs`, whose whole module is `#[cfg(target_os = "macos")]` in `local_model/mod.rs`, and any that carry a `#[cfg(target_os = …)]` of their own. So the number that runs differs between hosts. The commands below count the tests and find those gates: **recount, do not quote.** | A Rust toolchain, plus (Linux) the GTK/WebKit `-dev` packages `desktop-build.yml` installs |
 
 The **instrumented** Android suites (`src/androidTest`) are in neither the make
 targets nor CI: they need a booted device. Run them by hand against an emulator
@@ -409,8 +409,8 @@ find frontend/apps/android/android/app/src/test frontend/packages/capacitor-*/an
   -type f \( -name '*.kt' -o -name '*.java' \) -exec grep -c '@Test' {} + \
   | awk -F: '{s+=$2} END {print s}'
 
-# Rust tests: prints the DECLARATION total across all platforms (42 on
-# 2026-09-07), which is not what any one host runs — subtract the gates below.
+# Rust tests: prints the DECLARATION total across all platforms, which is not
+# what any one host runs — subtract the gates below.
 # Two details are load-bearing: scan `src` only, never `target/` (vendored
 # build scripts carry their own #[test]s), and anchor on the start of the line
 # — stack_manager.rs's comments say "#[test]" in prose three times, which an
@@ -421,7 +421,7 @@ grep -rEc '^[[:space:]]*#\[(tokio::)?test\]' frontend/apps/desktop/src-tauri/src
 # The gates, so the per-host arithmetic above can be re-derived rather than
 # trusted. This finds a target_os cfg sitting directly above a #[test] — it
 # does NOT find a whole module gated at its `mod` declaration, which is how
-# apple_bridge.rs's four are excluded, so check `local_model/mod.rs` too.
+# apple_bridge.rs's are excluded, so check `local_model/mod.rs` too.
 grep -rn -B1 '^[[:space:]]*#\[(tokio::)?test\]' -E frontend/apps/desktop/src-tauri/src \
   --include='*.rs' | grep 'target_os'
 ```

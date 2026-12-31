@@ -93,7 +93,7 @@ describe('apple_photos importer', () => {
     expect(ids.every(Boolean)).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) {
-      expect(id).toMatch(/^apple_photos:originals\//);
+      expect(id?.startsWith(`apple_photos:originals${path.sep}`)).toBe(true);
     }
 
     const heic = items.find((it) => it.content.filename!.endsWith('.heic'));

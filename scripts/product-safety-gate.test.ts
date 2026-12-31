@@ -14,6 +14,8 @@ import { test } from 'node:test';
 
 import { parse } from 'yaml';
 
+import { tryRun } from './xtask/lib/exec';
+
 const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 
 /** The jest path patterns the workflow's `make test-db` step passes in `ARGS='…'`. */
@@ -27,12 +29,11 @@ function suitePatterns(): string[] {
 
 /** Whether Jest finds a test file for this pattern on its own. Jest does the matching, not us. */
 function matchesATestFile(pattern: string): boolean {
-  const listed = execFileSync('yarn', ['workspace', '@ci/be-api', 'jest', '--listTests', pattern], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  });
+  const listed = tryRun('yarn', ['workspace', '@ci/be-api', 'jest', '--listTests', pattern], { cwd: ROOT });
 
-  return listed.split('\n').some((line) => /\.(spec|test)\.ts$/.test(line));
+  assert.equal(listed.status, 0, listed.stderr || listed.stdout);
+
+  return listed.stdout.split(/\r?\n/).some((line) => /\.(spec|test)\.ts$/.test(line));
 }
 
 test('every suite product-safety.yml names still matches a be-api test file', () => {

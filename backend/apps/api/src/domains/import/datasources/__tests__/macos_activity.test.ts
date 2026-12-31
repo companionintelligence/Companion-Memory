@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import Database from 'better-sqlite3';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import type { StagedItem } from '../../entities/StagedItemEntity';
 import { destinationsFor, toCanonical } from '../../push/canonical';
 import { toBrowserActivityInput, toCommunicationInput, toEventInput } from '../../push/inputs';
@@ -272,7 +273,7 @@ it('keeps optional web domains and readable zero-valued device states', async ()
   expect(params.pipeline.drop).toHaveBeenCalledWith('invalid_timestamp');
 });
 
-it('rejects a database symlink escaping the snapshot', async () => {
+itOnUnix('rejects a database symlink escaping the snapshot', async () => {
   await manifest();
   await symlink(path.join(root, '..'), path.join(root, 'knowledge.sqlite'));
   const { params } = capture();

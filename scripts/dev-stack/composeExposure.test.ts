@@ -25,6 +25,8 @@ import { test, type TestContext } from 'node:test';
 
 import { isSeq, parseDocument } from 'yaml';
 
+import { WINDOWS_BASH } from '../stand-ins';
+
 const ROOT = process.cwd();
 const DESKTOP_OVERLAY = 'frontend/apps/desktop/src-tauri/resources/docker-compose.desktop.yml';
 /** The three files, in order, that stack_manager.rs's compose_command passes (with the `production` profile). */
@@ -450,7 +452,11 @@ function publishSh(script: string): { status: number | null; stdout: string; std
     lift(/^check_bundle\(\) \{[\s\S]*?^\}/m, 'check_bundle()'),
   ].join('\n');
 
-  const res = spawnSync('bash', ['-c', `set -euo pipefail\n${functions}\n${script}`], { encoding: 'utf8' });
+  // On stdin: Windows cuts an argument this long off.
+  const res = spawnSync(WINDOWS_BASH ?? 'bash', ['-s'], {
+    encoding: 'utf8',
+    input: `set -euo pipefail\n${functions}\n${script}`,
+  });
 
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };
 }
@@ -463,6 +469,12 @@ test('publish.sh: the store bundle leaves signup codes at the server default', (
 });
 
 test('publish.sh: check_bundle passes the generated bundle and refuses one that sets ENABLE_REQUIRE_SIGNUP_CODES', (t) => {
+  if (process.platform === 'win32' && spawnSync('jq', ['--version']).status !== 0) {
+    t.skip('needs jq, which Git Bash does not bring');
+
+    return;
+  }
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-bundle-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 

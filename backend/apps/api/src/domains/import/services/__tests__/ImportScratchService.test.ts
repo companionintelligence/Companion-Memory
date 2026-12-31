@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import config from '@ci/configuration';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { ImportScratchService, leftBehindRunDir } from '../ImportScratchService';
 
 /**
@@ -74,7 +75,7 @@ describe('leftBehindRunDir', () => {
     expect(await leftBehindRunDir('user-a', 'run-1', service.dirFor('user-a', 'run-1'))).toBeNull();
   });
 
-  it('follows no link, at the run or at its owner', async () => {
+  itOnUnix('follows no link, at the run or at its owner', async () => {
     const service = new ImportScratchService(stubLogger());
     const elsewhere = path.join(root, 'elsewhere', 'run-1');
 

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { stripListedSymlinks } from '../containment';
 import { stripSymlinks, unpackArchives } from '../unpack';
 
@@ -22,7 +23,7 @@ function scratch(): string {
 }
 
 describe('symlink containment in the staged tree', () => {
-  it('does not follow a symlinked Takeout wrapper', async () => {
+  itOnUnix('does not follow a symlinked Takeout wrapper', async () => {
     const work = scratch();
     const staged = path.join(work, 'staged');
     const outside = path.join(work, 'precious');
@@ -45,7 +46,7 @@ describe('symlink containment in the staged tree', () => {
     fs.rmSync(work, { recursive: true, force: true });
   });
 
-  it('removes symlinks left anywhere in the staged tree', () => {
+  itOnUnix('removes symlinks left anywhere in the staged tree', () => {
     const work = scratch();
     const staged = path.join(work, 'staged');
     const outside = path.join(work, 'precious');
@@ -70,7 +71,7 @@ describe('symlink containment in the staged tree', () => {
     fs.rmSync(work, { recursive: true, force: true });
   });
 
-  it('removes a link an archive left in a folder it made read-only', () => {
+  itOnUnix('removes a link an archive left in a folder it made read-only', () => {
     if (process.getuid?.() === 0) {
       return;
     }

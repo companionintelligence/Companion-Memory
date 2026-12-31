@@ -50,7 +50,8 @@ describe('streamJsonArrayItems', () => {
     for (const size of [1, 2, 3, 5, 7, 13, 64, 1 << 20]) {
       expect(await collect(file, 'locations', size)).toEqual(doc.locations);
     }
-  });
+    // One character at a time is hundreds of reads, which a busy disk stretches past 5 seconds.
+  }, 30_000);
 
   it('keeps a multi-byte character intact when a chunk boundary falls inside it', async () => {
     const file = tmpFile(JSON.stringify({ locations: [{ s: '\u00e9\ud83d\ude00\u4e2d' }] }));

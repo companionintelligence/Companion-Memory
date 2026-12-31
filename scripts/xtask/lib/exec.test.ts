@@ -6,14 +6,63 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
+import { WINDOWS_BASH } from '../../stand-ins';
 import {
   TERMINATION_SIGNALS,
   ignoreDeadTerminal,
   reapGroup,
   runAsync,
   runAsyncOrThrow,
+  tryRun,
   underTsxRelay,
+  which,
 } from './exec';
+
+/** Why a test that sends a signal is skipped: `process.kill` just ends a process on Windows, itself included. */
+const noSignals = process.platform === 'win32' && 'Windows has no signals and no process groups';
+
+test('starts yarn, which is a batch file on Windows', async () => {
+  assert.match(tryRun('yarn', ['--version']).stdout, /^\d+\.\d+\.\d+\s*$/);
+  assert.equal((await runAsync('yarn', ['--version'], { capture: true })).status, 0);
+  assert.ok(which('yarn'));
+  assert.equal(which('no-such-program'), null);
+});
+
+test('hands a program its arguments unchanged, whatever a shell would make of them', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'exec args '));
+  const before = process.env.PATH;
+  const print = path.join(dir, 'print.cjs');
+
+  fs.writeFileSync(print, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
+  // The same kind of wrapper that yarn puts on PATH.
+  fs.writeFileSync(path.join(dir, 'print-args.cmd'), `@"${process.execPath}" "${print}" %*\r\n`);
+  fs.writeFileSync(path.join(dir, 'print-args'), `#!/bin/sh\nexec "${process.execPath}" "${print}" "$@"\n`, {
+    mode: 0o755,
+  });
+  process.env.PATH = `${dir}${path.delimiter}${before}`;
+
+  try {
+    const args = [
+      'a b',
+      '',
+      'x|y',
+      '(a|b)$',
+      'c&d',
+      '<e>',
+      '%PATH%',
+      '50%',
+      '^f',
+      '!g!',
+      'say "h|i"',
+      'C:\\j k\\',
+    ];
+
+    assert.deepEqual(JSON.parse(tryRun('print-args', args).stdout), args);
+  } finally {
+    process.env.PATH = before;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('the termination signals are Ctrl-C, kill, and the terminal going away', () => {
   assert.deepEqual([...TERMINATION_SIGNALS].sort(), ['SIGHUP', 'SIGINT', 'SIGTERM']);
@@ -46,7 +95,11 @@ for (const [signal, exitCode] of [
   ['SIGTERM', 42],
   ['SIGINT', 43],
 ] as const) {
-  test(`runAsync forwards ${signal} to its child, and reports the run as interrupted`, async () => {
+  test(`runAsync forwards ${signal} to its child, and reports the run as interrupted`, async (t) => {
+    if (noSignals) {
+      return t.skip(noSignals);
+    }
+
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runasync-signal-'));
     const ready = path.join(dir, 'ready');
     const child = [
@@ -106,7 +159,11 @@ function pidAlive(pid: number): boolean {
 }
 
 for (const signal of ['SIGHUP', 'SIGTERM', 'SIGINT'] as const) {
-  test(`runAsync with group: true takes a wrapper's whole process tree down on ${signal}, not just the wrapper`, async () => {
+  test(`runAsync with group: true takes a wrapper's whole process tree down on ${signal}, not just the wrapper`, async (t) => {
+    if (noSignals) {
+      return t.skip(noSignals);
+    }
+
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runasync-group-'));
     const pidFile = path.join(dir, 'grandchild.pid');
     // The wrapper: starts the real work and does nothing about signals itself — which is what yarn does for
@@ -152,7 +209,11 @@ for (const signal of ['SIGHUP', 'SIGTERM', 'SIGINT'] as const) {
   });
 }
 
-test('without group: true the same wrapper leaves its work behind — which is the defect group: true exists to fix', async () => {
+test('without group: true the same wrapper leaves its work behind — which is the defect group: true exists to fix', async (t) => {
+  if (noSignals) {
+    return t.skip(noSignals);
+  }
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runasync-nogroup-'));
   const pidFile = path.join(dir, 'grandchild.pid');
   const wrapper = [
@@ -189,7 +250,11 @@ test('without group: true the same wrapper leaves its work behind — which is t
 // before it kills jest itself, jest forks a REPLACEMENT into the same group — after the signal was sent — and then
 // dies. Nobody signals the replacement, and it is reparented to init. Reproduced here: the wrapper answers the
 // signal by forking a straggler and exiting.
-test('runAsync with group: true also reaps a straggler forked into the group after the signal went out', async () => {
+test('runAsync with group: true also reaps a straggler forked into the group after the signal went out', async (t) => {
+  if (noSignals) {
+    return t.skip(noSignals);
+  }
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runasync-straggler-'));
   const ready = path.join(dir, 'ready');
   const stragglerFile = path.join(dir, 'straggler.pid');
@@ -329,7 +394,11 @@ test('ignoreDeadTerminal by default guards the real stdout and stderr, and undoe
 // loaded machine can take longer than a short limit just to start — which would make these tests race their own
 // handlers. `sh` is up in milliseconds.
 
-test('runAsync with timeoutMs stops a child that never finishes, and reports timedOut — not interrupted', async () => {
+test('runAsync with timeoutMs stops a child that never finishes, and reports timedOut — not interrupted', async (t) => {
+  if (noSignals) {
+    return t.skip(noSignals);
+  }
+
   const started = Date.now();
   const res = await runAsync('sh', ['-c', 'exec sleep 120'], { timeoutMs: 300, killAfterMs: 30_000 });
 
@@ -339,7 +408,11 @@ test('runAsync with timeoutMs stops a child that never finishes, and reports tim
   assert.ok(Date.now() - started < 60_000, `took ${Date.now() - started} ms`);
 });
 
-test('runAsync with timeoutMs SIGKILLs a child that ignores the polite signal', async () => {
+test('runAsync with timeoutMs SIGKILLs a child that ignores the polite signal', async (t) => {
+  if (noSignals) {
+    return t.skip(noSignals);
+  }
+
   // The limit is not tiny: the trap has to be installed before the SIGTERM arrives, or the child simply dies of it.
   // The loop ends by itself after two minutes, so a regression (a limit that is never enforced) FAILS this test
   // instead of hanging the runner for ever.
@@ -356,7 +429,11 @@ test('runAsync with timeoutMs SIGKILLs a child that ignores the polite signal', 
   assert.equal(res.signal, 'SIGKILL', 'SIGTERM was ignored, so it took the SIGKILL that follows');
 });
 
-test('runAsync with timeoutMs and group takes the whole tree down, wrapper and worker alike', async () => {
+test('runAsync with timeoutMs and group takes the whole tree down, wrapper and worker alike', async (t) => {
+  if (noSignals) {
+    return t.skip(noSignals);
+  }
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runasync-timeout-'));
   const workerPidFile = path.join(dir, 'worker.pid');
 
@@ -381,14 +458,18 @@ test('runAsync with timeoutMs and group takes the whole tree down, wrapper and w
 });
 
 test('runAsync without timeoutMs never reports timedOut, and a finished child leaves no timer behind', async () => {
-  const res = await runAsync('sh', ['-c', 'exit 0'], { timeoutMs: 600_000 });
+  const res = await runAsync(WINDOWS_BASH ?? 'sh', ['-c', 'exit 0'], { timeoutMs: 600_000 });
 
   assert.equal(res.status, 0);
   assert.equal(res.timedOut, false);
   // Were the limit's timer not cleared, this process could not exit for ten minutes and the runner would say so.
 });
 
-test('runAsyncOrThrow turns a timeout into an error that says how long it waited', async () => {
+test('runAsyncOrThrow turns a timeout into an error that says how long it waited', async (t) => {
+  if (noSignals) {
+    return t.skip(noSignals);
+  }
+
   await assert.rejects(
     runAsyncOrThrow('sh', ['-c', 'exec sleep 120'], { timeoutMs: 300 }),
     /did not finish within 300 ms and was stopped/,
@@ -412,7 +493,7 @@ test('underTsxRelay: read from the flags the tsx CLI wrapper starts its child wi
 test('underTsxRelay: tells the two real ways of starting a script apart', () => {
   // The unit above trusts flags I read off a real process; this one keeps them honest across a tsx upgrade.
   const fixture = path.join(process.cwd(), 'scripts/xtask/lib/exec.tsxrelay.fixture.ts');
-  const viaWrapper = spawnSync('yarn', ['tsx', fixture], { encoding: 'utf8', cwd: process.cwd() });
+  const viaWrapper = tryRun('yarn', ['tsx', fixture], { cwd: process.cwd() });
   const viaImport = spawnSync(process.execPath, ['--import', 'tsx', fixture], {
     encoding: 'utf8',
     cwd: process.cwd(),

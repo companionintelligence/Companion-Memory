@@ -237,6 +237,23 @@ Select Memory provider
 
 ### Install pre-requisites
 
+#### Windows
+
+For the whole development stack, use [WSL](https://learn.microsoft.com/windows/wsl/install): `make dev` needs Overmind and `tmux`, which don't run on Windows itself. Clone the repository inside WSL and follow the Linux steps below.
+
+To build and to run the tests that need no stack, Windows alone is enough. Use Git Bash, because `bash` in PowerShell starts WSL. With Git for Windows, NodeJS and the [GitHub CLI](https://cli.github.com/) installed, and after `gh auth login`:
+
+```bash
+npm install --global corepack && corepack enable  # starts the Yarn version that package.json names
+winget install astral-sh.uv                       # then open a new terminal
+scripts/gh-packages-auth.sh --install             # runs yarn install
+yarn prepare                                      # sets up the Git hook and the merge driver for uv.lock
+uv sync --all-packages --locked
+yarn test
+```
+
+Tests that need something Windows doesn't have, such as Unix signals, are skipped there.
+
 #### Homebrew
 
 If you're on MacOS, install Homebrew with the instructions found [here](https://brew.sh/).

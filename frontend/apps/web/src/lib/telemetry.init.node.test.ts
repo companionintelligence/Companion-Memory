@@ -42,5 +42,6 @@ describe('initTelemetry', () => {
     expect(options.beforeSendMetric!({ type: 'counter', name: 'x', value: 1 })).toBeNull();
     expect(options.beforeBreadcrumb).toBe(telemetry.keepBreadcrumb);
     expect(options.dataCollection).toMatchObject({ userInfo: false, urlQueryParams: false, httpBodies: [] });
-  });
+    // Loading ./telemetry afresh takes most of the usual 20 seconds on a busy machine.
+  }, 60_000);
 });

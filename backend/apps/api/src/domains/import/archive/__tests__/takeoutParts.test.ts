@@ -10,6 +10,7 @@ import path from 'node:path';
 
 import AdmZip from 'adm-zip';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { systemExtract } from '../systemExtract';
 import { mergeFolder, sidecarNames, takeoutExportOf } from '../takeoutParts';
 import { InsufficientDiskError, unpackArchives, type RejectedArchive } from '../unpack';
@@ -112,7 +113,7 @@ describe('unpackArchives with the parts of a Takeout', () => {
     return dir;
   };
 
-  /** Every file under `dir` with what is in it, by its path. */
+  /** Every file under `dir` with what is in it, by its path as Linux writes it. */
   const tree = (dir: string): Record<string, string> =>
     Object.fromEntries(
       fs
@@ -120,7 +121,7 @@ describe('unpackArchives with the parts of a Takeout', () => {
         .filter((entry) => entry.isFile())
         .map((entry) => path.join(entry.parentPath, entry.name))
         .sort()
-        .map((file) => [path.relative(dir, file), fs.readFileSync(file, 'utf8')]),
+        .map((file) => [path.relative(dir, file).split(path.sep).join('/'), fs.readFileSync(file, 'utf8')]),
     );
 
   const unpacked = async (
@@ -296,7 +297,7 @@ describe('unpackArchives with the parts of a Takeout', () => {
     });
   });
 
-  it('takes every file of a part in which `unzip` wrote a name in two ways', async () => {
+  itOnUnix('takes every file of a part in which `unzip` wrote a name in two ways', async () => {
     const dir = folderWith({
       // Damaged, because only then `unzip` opens a zip this small.
       [PART_1]: damaged(buildZip([{ name: `${YEAR}/Café.jpg`, contents: 'photo b' }])),
@@ -360,7 +361,7 @@ describe('unpackArchives with the parts of a Takeout', () => {
 });
 
 describe('mergeFolder', () => {
-  it('passes over a file that no path leads to', async () => {
+  itOnUnix('passes over a file that no path leads to', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'takeout-merge-'));
     const at = (...names: string[]) => path.join(root, ...names);
 
@@ -378,7 +379,7 @@ describe('mergeFolder', () => {
     }
   });
 
-  it('never follows a link out of the two folders', async () => {
+  itOnUnix('never follows a link out of the two folders', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'takeout-merge-'));
     const at = (...names: string[]) => path.join(root, ...names);
 

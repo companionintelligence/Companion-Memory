@@ -13,9 +13,10 @@
 # A forgotten relock is caught by the `uv lock --check` gates in
 # `make lint`, `make build`, and CI.
 #
-# Git config is per-clone and not versioned, so the driver registers itself:
-# the yarn `prepare` script runs `--register` on every install, which is
-# what makes the `merge=uv-lock` attribute in .gitattributes take effect.
+# Git config is per-clone and not versioned, so each clone registers the driver
+# once: `yarn prepare` runs `--register`, which is what makes the
+# `merge=uv-lock` attribute in .gitattributes take effect. `make init` runs
+# `yarn prepare`. `yarn install` alone does not, as Yarn 4 leaves `prepare` out.
 
 set -eu
 

@@ -13,6 +13,12 @@ import pytest
 
 ENTRYPOINT = Path(__file__).resolve().parents[1] / "entrypoint.sh"
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="These tests hand bash a script and a PATH in the form that Unix uses. "
+    "entrypoint.sh is the summary container's CMD; Linux CI runs these tests.",
+)
+
 # entrypoint.sh waits with `wait -n`, which needs bash 4.3 or newer. It is the
 # summary image's CMD and runs under that container's bash 5. macOS's /bin/bash
 # is 3.2 and refuses the flag ("wait: -n: invalid option"), so on a Mac whose

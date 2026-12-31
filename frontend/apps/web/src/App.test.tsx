@@ -413,7 +413,8 @@ describe('App routing', () => {
 
           renderAt(path);
 
-          await waitFor(() => expect(window.location.pathname).toBe('/self'));
+          // SelfPage is loaded on demand, which takes over a second on a busy computer.
+          await waitFor(() => expect(window.location.pathname).toBe('/self'), { timeout: 10_000 });
           expect(notFound()).not.toBeInTheDocument();
         },
       );

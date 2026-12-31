@@ -16,6 +16,7 @@ import path from 'node:path';
 
 import AdmZip from 'adm-zip';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { systemExtract } from '../systemExtract';
 import { unpackArchives } from '../unpack';
 
@@ -53,7 +54,7 @@ describe('nested archive containment', () => {
     }
   });
 
-  it('never writes through a symlink already in the tree', async () => {
+  itOnUnix('never writes through a symlink already in the tree', async () => {
     const work = scratch();
     const staged = path.join(work, 'staged');
     const outside = path.join(work, 'outside');

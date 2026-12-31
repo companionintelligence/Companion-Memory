@@ -1,18 +1,9 @@
-# Read by Bash, make or a container, which stop at the carriage returns that Git for Windows
-# adds on checkout. scripts/line-endings.test.ts checks that every such file is covered here.
-*.sh                 text eol=lf
-gradlew              text eol=lf
-/.husky/*            text eol=lf
-Makefile             text eol=lf
-Procfile*            text eol=lf
-Dockerfile*          text eol=lf
-.dockerignore        text eol=lf
-docker-compose*.yml  text eol=lf
-.env.*               text eol=lf
-*.env                text eol=lf
-/infrastructure/**   text=auto eol=lf
-/backend/apps/api/bin/*  text eol=lf
-/.yarn/sdks/*/bin/*  text eol=lf
+# Text files have LF line endings here and in every checkout, also with Git for Windows, whose
+# default is to write CRLF: the format check, the generated files and every script and container
+# built from the checkout need LF. scripts/line-endings.test.ts checks it. A file that has to
+# keep its own line endings, such as a test fixture, gets `-text`.
+*                    text=auto eol=lf
+*.bat                text eol=crlf
 
 /.yarn/**            linguist-vendored
 /.yarn/releases/*    binary
@@ -23,5 +14,5 @@ docker-compose*.yml  text eol=lf
 
 # Generated from the manifests; merged by keeping one side and relocking.
 # The driver is registered per-clone by scripts/merge-uv-lock.sh --register,
-# which the yarn `prepare` script runs on every install.
+# which `yarn prepare` runs. `make init` runs that; `yarn install` alone does not.
 /uv.lock             linguist-generated merge=uv-lock

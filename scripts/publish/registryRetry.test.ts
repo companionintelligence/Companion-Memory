@@ -16,14 +16,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
+import { standInEnv, WINDOWS_BASH } from '../stand-ins';
+
 // The root `yarn test` runs from the repository root, like the other script tests.
 const PUBLISH_DIR = path.join(process.cwd(), 'scripts/publish');
 const RETRY_LIB = path.join(PUBLISH_DIR, 'registry-retry.sh');
 const MERGE_SCRIPT = path.join(PUBLISH_DIR, 'merge-manifests.sh');
 const PUBLISH_SCRIPT = path.join(PUBLISH_DIR, 'publish.sh');
 
-const haveTools =
-  spawnSync('bash', ['--version']).status === 0 && spawnSync('jq', ['--version']).status === 0;
+const BASH = WINDOWS_BASH ?? 'bash';
+
+const haveTools = spawnSync(BASH, ['--version']).status === 0 && spawnSync('jq', ['--version']).status === 0;
 
 const DIGEST = `sha256:${'a'.repeat(64)}`;
 
@@ -79,7 +82,7 @@ function callCount(dir: string, kind: string): string {
 
 function callRetry(dir: string, bin: string, attempts: string, delay = '0') {
   return spawnSync(
-    'bash',
+    BASH,
     [
       '-c',
       `set -euo pipefail
@@ -92,7 +95,7 @@ echo "errors=\${REGISTRY_ERRORS}"`,
       encoding: 'utf8',
       env: {
         ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
+        ...standInEnv(bin),
         REGISTRY_ATTEMPTS: attempts,
         REGISTRY_RETRY_DELAY: delay,
       },
@@ -103,11 +106,11 @@ echo "errors=\${REGISTRY_ERRORS}"`,
 
 /** merge-manifests.sh against the fake, merging by tag, with the retry settings pinned. */
 function runMerge(dir: string, bin: string, delay = '0') {
-  return spawnSync('bash', [MERGE_SCRIPT], {
+  return spawnSync(BASH, [MERGE_SCRIPT], {
     encoding: 'utf8',
     env: {
       ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
+      ...standInEnv(bin),
       REGISTRY: 'ghcr.io/companionintelligence',
       VERSION: '2026.11.10',
       ARCHES: 'amd64 arm64',
@@ -230,11 +233,11 @@ test(
     const dir = tempDir(t);
     const digestFile = path.join(dir, 'digests', 'arm64.txt');
     fs.mkdirSync(path.dirname(digestFile));
-    const res = spawnSync('bash', [PUBLISH_SCRIPT], {
+    const res = spawnSync(BASH, [PUBLISH_SCRIPT], {
       encoding: 'utf8',
       env: {
         ...process.env,
-        PATH: `${fakeDocker(dir, 1)}:${process.env.PATH}`,
+        ...standInEnv(fakeDocker(dir, 1)),
         REGISTRY: 'ghcr.io/companionintelligence',
         VERSION: '2026.11.10',
         TAG_SUFFIX: '-arm64',

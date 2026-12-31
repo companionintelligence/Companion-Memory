@@ -3,6 +3,7 @@
  * default reporter silently drops for any file whose tests were all skipped.
  * See the header of `../skippedSuitesReporter.js`.
  */
+import path from 'node:path';
 
 interface SkippedSuite {
   file: string;
@@ -40,7 +41,7 @@ function skippedFile(file: string, messages: string[] | null): FakeTestResult {
   return { skipped: true, testFilePath: `${ROOT}/${file}`, console: messages?.map(warned) ?? null };
 }
 
-/** Run the reporter over `results` and return what it printed. */
+/** Run the reporter over `results` and return what it printed, with paths as Linux writes them. */
 function report(results: FakeTestResult[]): string {
   const printed: string[] = [];
   const write = jest.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
@@ -63,7 +64,7 @@ function report(results: FakeTestResult[]): string {
     write.mockRestore();
   }
 
-  return printed.join('');
+  return printed.join('').split(path.sep).join('/');
 }
 
 describe('skipReason', () => {

@@ -125,6 +125,8 @@ describeWithDb('create-test-user.ts — the printed credentials, against the rea
     const stdout = execFileSync('yarn', ['run', 'exec', '--', 'scripts/create-test-user.ts'], {
       cwd: apiRoot,
       encoding: 'utf8',
+      // On Windows `yarn` is a batch file, which only a shell starts.
+      shell: process.platform === 'win32',
       env: {
         ...process.env,
         DOTENV_CONFIG_PATH: '/dev/null',

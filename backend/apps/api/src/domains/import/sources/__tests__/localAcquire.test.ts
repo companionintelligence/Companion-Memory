@@ -17,6 +17,7 @@ import config from '@ci/configuration';
 
 import { acquireStoppedBeforeLastRename } from '../../__tests__/support/stoppedAcquire';
 import { tempDirsRemovedAfterEach } from '../../__tests__/support/tempDirs';
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { PathOutsideImportRootsError } from '../importRoots';
 import {
   acquireLocalUnit,
@@ -209,7 +210,7 @@ describe('acquireLocalUnit', () => {
     });
   });
 
-  it('keeps a finished copy when the delete of the source stopped part way', async () => {
+  itOnUnix('keeps a finished copy when the delete of the source stopped part way', async () => {
     // Root ignores the folder mode, so the delete cannot be made to fail.
     if (process.getuid?.() === 0) {
       return;
@@ -272,7 +273,7 @@ describe('acquireLocalUnit', () => {
     });
   });
 
-  it('goes on with the finished copy of a folder it cannot delete all of, and says what stayed', async () => {
+  itOnUnix('goes on with the copy of a folder it cannot delete all of, and says what stayed', async () => {
     // Root ignores the folder mode, so the delete cannot be made to fail.
     if (process.getuid?.() === 0) {
       return;
@@ -326,7 +327,7 @@ describe('acquireLocalUnit', () => {
     });
   });
 
-  it('goes on with the copy of a file it cannot delete, which stays whole in the inbox', async () => {
+  itOnUnix('goes on with the copy of a file it cannot delete, which stays whole in the inbox', async () => {
     // Root ignores the folder mode, so the delete cannot be made to fail.
     if (process.getuid?.() === 0) {
       return;
@@ -587,7 +588,7 @@ describe('returnInboxUnit', () => {
     expect(await readFile(source, 'utf8')).toBe('BYTES');
   });
 
-  it('does not take a link under that name for the file itself', async () => {
+  itOnUnix('does not take a link under that name for the file itself', async () => {
     // Counting it as returned would delete the only bytes the link points at.
     const { inbox, scratch } = await fixture();
     const source = path.join(inbox, 'export.zip');
@@ -602,7 +603,7 @@ describe('returnInboxUnit', () => {
     expect(await readFile(returned, 'utf8')).toBe('bytes');
   });
 
-  it('recreates the folder a unit came from, with the inbox folder mode', async () => {
+  itOnUnix('recreates the folder a unit came from, with the inbox folder mode', async () => {
     const { inbox, scratch } = await fixture();
     const unit = path.join(scratch, 'export.zip');
 
@@ -650,7 +651,7 @@ describe('returnInboxUnit', () => {
     expect(returned).toBe(path.join(inbox, 'export.zip'));
   });
 
-  it('refuses a parent folder that is a symlink out of the inbox', async () => {
+  itOnUnix('refuses a parent folder that is a symlink out of the inbox', async () => {
     const { inbox, scratch } = await fixture();
     const outside = await tempDir('ci-acquire-outside-');
 
@@ -669,7 +670,7 @@ describe('returnInboxUnit', () => {
     expect(await readFile(path.join(scratch, 'export.zip'), 'utf8')).toBe('bytes');
   });
 
-  it('makes no folder through such a symlink on the way to a deeper path', async () => {
+  itOnUnix('makes no folder through such a symlink on the way to a deeper path', async () => {
     const { inbox, scratch } = await fixture();
     const outside = await tempDir('ci-acquire-outside-');
 
@@ -753,7 +754,7 @@ describe('returnInboxUnit', () => {
     expect(await readFile(path.join(inbox, 'google'), 'utf8')).toBe('a file where the folder was');
   });
 
-  it('comes back at the top level when a dangling symlink sits where its folder was', async () => {
+  itOnUnix('comes back at the top level when a dangling symlink sits where its folder was', async () => {
     const { inbox, scratch } = await fixture();
     const unit = path.join(scratch, 'export.zip');
 
@@ -771,7 +772,7 @@ describe('returnInboxUnit', () => {
     expect(await readFile(returned, 'utf8')).toBe('bytes');
   });
 
-  it('does not place a second copy across filesystems when an earlier return stopped after the link', async () => {
+  itOnUnix('places no second copy across disks when an earlier return stopped after the link', async () => {
     // Root ignores the folder mode, so the failed scratch unlink cannot be staged.
     if (process.getuid?.() === 0) {
       return;
@@ -1045,7 +1046,7 @@ describe('a stopped acquire, with another item under the name since', () => {
     });
   });
 
-  it('does not take a link under the name for the file itself', async () => {
+  itOnUnix('does not take a link under the name for the file itself', async () => {
     const { inbox, scratch } = await fixture();
     const source = path.join(inbox, 'export.zip');
     const unit = path.join(scratch, '.acquiring-export.zip');
@@ -1056,7 +1057,7 @@ describe('a stopped acquire, with another item under the name since', () => {
     expect(await inboxStillHolds(source, unit)).toBe(false);
   });
 
-  it('stops, keeping both, when it cannot read what has the name now', async () => {
+  itOnUnix('stops, keeping both, when it cannot read what has the name now', async () => {
     // Root reads any file, so this cannot be set up for it.
     if (process.getuid?.() === 0) {
       return;

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { itOnUnix } from '../../__tests__/support/unixOnly';
 import { repairEntryNames } from '../repairEntryNames';
 
 import { buildZip } from './zipFixtures';
@@ -129,7 +130,7 @@ describe('repairEntryNames', () => {
     expect(filesUnder(dest)).toEqual([]);
   });
 
-  it("removes the archive's own links before it writes", () => {
+  itOnUnix("removes the archive's own links before it writes", () => {
     // Staged as Debian `unzip` leaves an archive that pairs a UNIX symlink
     // entry (name passed through, link restored) with an MS-DOS entry under
     // the same accented directory (name garbled). Writing `dé/main.js` at its
@@ -151,7 +152,7 @@ describe('repairEntryNames', () => {
     expect(fs.readFileSync(path.join(dest, 'dé', 'main.js'), 'utf8')).toBe('from the archive');
   });
 
-  it('refuses to write through a link the archive does not list', () => {
+  itOnUnix('refuses to write through a link the archive does not list', () => {
     // A link this archive did not carry (an earlier archive's, in the shared
     // tree `./unpack` expands into) is not this pass's to remove, and it must
     // not be written through either.
@@ -168,7 +169,7 @@ describe('repairEntryNames', () => {
     expect(fs.lstatSync(path.join(dest, 'dé')).isSymbolicLink()).toBe(true);
   });
 
-  it('never writes through a link sitting at the temp path', () => {
+  itOnUnix('never writes through a link sitting at the temp path', () => {
     // The temp file is where the payload is written before the rename. A link
     // there (left by an interrupted run, or planted) would carry that write to
     // wherever it points, so the entry is refused and the link's target is
@@ -187,7 +188,7 @@ describe('repairEntryNames', () => {
     expect(fs.existsSync(path.join(dest, 'café.txt'))).toBe(false);
   });
 
-  it('counts an entry whose directory cannot be created and still repairs the next one', () => {
+  itOnUnix('counts an entry whose directory cannot be created and still repairs the next one', () => {
     // `unzip` restores a UNIX directory's mode, so an archive can leave a
     // read-only folder in the tree. Creating a subfolder under it fails; that
     // costs the one entry, not every entry after it. Root ignores the mode,

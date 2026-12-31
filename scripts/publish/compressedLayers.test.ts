@@ -28,6 +28,8 @@ import { test, type TestContext } from 'node:test';
 
 import { parse } from 'yaml';
 
+import { standInEnv, WINDOWS_BASH } from '../stand-ins';
+
 interface Step {
   if?: string;
   run?: string;
@@ -77,7 +79,9 @@ test('the release checks the pushed layers before it hands on their digests', ()
   assert.deepEqual([steps[check]?.if, steps[check]?.['continue-on-error']], [undefined, undefined]);
 });
 
-const skip = ['bash', 'jq'].some((tool) => spawnSync(tool, ['--version']).status !== 0);
+const BASH = WINDOWS_BASH ?? 'bash';
+
+const skip = [BASH, 'jq'].some((tool) => spawnSync(tool, ['--version']).status !== 0);
 
 /** A folder with a `bin` that goes first on the PATH, and a way to run the script in it. */
 function sandbox(t: TestContext) {
@@ -90,12 +94,12 @@ function sandbox(t: TestContext) {
     command: (name: string, body: string) =>
       writeFileSync(join(dir, 'bin', name), `#!/usr/bin/env bash\ncd '${dir}'\n${body}`, { mode: 0o755 }),
     run: (...args: string[]) =>
-      spawnSync('bash', [SCRIPT, ...args], {
+      spawnSync(BASH, [SCRIPT, ...args], {
         cwd: dir,
         encoding: 'utf8',
         env: {
           ...process.env,
-          PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+          ...standInEnv(join(dir, 'bin')),
           REGISTRY: 'registry.test/ci',
           REGISTRY_ATTEMPTS: '3',
           REGISTRY_RETRY_DELAY: '0',

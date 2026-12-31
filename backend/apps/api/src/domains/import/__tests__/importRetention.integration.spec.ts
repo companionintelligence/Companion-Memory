@@ -17,6 +17,7 @@ import { StagedWriter } from '../staging/StagedWriter';
 
 import { createStagingHarness, importDatabase, type StagingHarness } from './support/stagingHarness';
 import { acquireStoppedBeforeLastRename } from './support/stoppedAcquire';
+import { itOnUnix } from './support/unixOnly';
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
@@ -1412,7 +1413,7 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
       await rm(dir, { recursive: true, force: true });
     });
 
-    it('takes nothing more from the inbox when an unpack is retried after the archive went', async () => {
+    itOnUnix('takes no more from the inbox when an unpack is retried after the archive went', async () => {
       const { runId, sourcePath, dir } = await failedInboxRun('retried.zip');
 
       await writeFile(path.join(dir, 'all.mbox'), 'mail');

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { standInEnv } from '../../stand-ins';
 import {
   CLIENT_COUNT_SQL,
   DOCKER_LIST_TIMEOUT_MS,
@@ -573,6 +574,9 @@ test('the timeout constants are sane: lookups are fast, removals are bounded, an
   assert.ok(REMOVE_ATTEMPTS * (DOCKER_RM_TIMEOUT_MS + DOCKER_QUERY_TIMEOUT_MS) <= 3 * 60_000);
 });
 
+const cannotHang =
+  process.platform === 'win32' && 'the hung docker is a shell script, which Windows cannot start';
+
 /** A `docker` on PATH that answers `run` at once and hangs on everything else. */
 function withHungDocker<T>(body: () => T): T {
   const dir = mkdtempSync(path.join(tmpdir(), 'hung-docker-'));
@@ -586,7 +590,7 @@ function withHungDocker<T>(body: () => T): T {
 
   const before = process.env.PATH;
 
-  process.env.PATH = `${dir}${path.delimiter}${before}`;
+  process.env.PATH = standInEnv(dir).PATH;
 
   try {
     return body();
@@ -596,7 +600,11 @@ function withHungDocker<T>(body: () => T): T {
   }
 }
 
-test('a docker that accepts a call and never answers fails fast: the real spawn is killed at its timeout', () => {
+test('a docker that accepts a call and never answers fails fast: the real spawn is killed at its timeout', (t) => {
+  if (cannotHang) {
+    return t.skip(cannotHang);
+  }
+
   withHungDocker(() => {
     const started = Date.now();
     const res = docker(['ps'], { timeoutMs: 150 });
@@ -607,7 +615,11 @@ test('a docker that accepts a call and never answers fails fast: the real spawn 
   });
 });
 
-test('a hung docker does not hang startContainer: port, rm and ps all time out, and the outcome is UNKNOWN, not "removed"', () => {
+test('a hung docker does not hang startContainer: port, rm and ps all time out, and the outcome is UNKNOWN, not "removed"', (t) => {
+  if (cannotHang) {
+    return t.skip(cannotHang);
+  }
+
   withHungDocker(() => {
     // The real `docker()` on a real PATH shim; only the time limits are shortened, and every call is
     // checked to carry one (a call without would sleep the shim's 60 seconds, and fail this test).

@@ -3,11 +3,13 @@
  * than one place. A part nobody runs would drop its tests without failing anything.
  */
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+
+import { tryRun } from './xtask/lib/exec';
 
 const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const API = join(ROOT, 'backend/apps/api');
@@ -76,10 +78,7 @@ function checkFloor(runs: object[], expected: number) {
       writeFileSync(join(dir, `be-coverage-${i + 1}`, 'coverage-final.json'), JSON.stringify(run));
     });
 
-    return spawnSync('yarn', ['node', 'scripts/check-coverage-floor.js', dir, String(expected)], {
-      cwd: API,
-      encoding: 'utf8',
-    });
+    return tryRun('yarn', ['node', 'scripts/check-coverage-floor.js', dir, String(expected)], { cwd: API });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

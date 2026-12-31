@@ -11,7 +11,8 @@
  * the process simply died on it with the container still running.
  *
  * The stand-in docker keeps one "container" as a file; nothing here touches a
- * real Docker daemon.
+ * real Docker daemon. On Windows these tests are skipped: Node cannot start a
+ * shell script there and would run the real docker instead.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -20,9 +21,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 
+import { standInEnv } from '../../stand-ins';
 import { DEFAULT_KEEP_FOR_MS } from '../lib/testDb';
 
 const REPO = process.cwd();
+
+const skip = process.platform === 'win32' && 'the stand-ins are shell scripts, which Windows cannot start';
 
 /*
  * Budgets. These are LOAD-SHAPED limits, not expectations: on a healthy machine the command is at
@@ -131,7 +135,7 @@ function scratchWorld(shims: Record<string, string>, args: string[] = []) {
     cwd: REPO,
     env: {
       ...process.env,
-      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      ...standInEnv(bin),
       SHIM_LOG: log,
       SHIM_STATE: state,
       TMPDIR: tmp,
@@ -232,7 +236,7 @@ async function interruptedRun(signal: NodeJS.Signals): Promise<{
   }
 }
 
-describe('an interrupted run cleans up, whichever signal it was', { concurrency: true }, () => {
+describe('an interrupted run cleans up, whichever signal it was', { concurrency: true, skip }, () => {
   for (const signal of ['SIGHUP', 'SIGTERM', 'SIGINT'] as const) {
     test(`${signal}: forwarded to jest, container removed, temp directory removed, summary printed, exit nonzero`, async () => {
       const r = await interruptedRun(signal);
@@ -268,7 +272,7 @@ touch "$SHIM_STATE/docker-called"
 exec sleep 900
 `;
 
-describe('a docker that never answers', { concurrency: true }, () => {
+describe('a docker that never answers', { concurrency: true, skip }, () => {
   test('cannot hang the command: it gives up on the first call at its time limit, says so, creates nothing, and exits nonzero', async () => {
     const world = scratchWorld({ docker: HUNG_DOCKER_SHIM });
 
@@ -333,7 +337,7 @@ esac
 exit 0
 `;
 
-describe('a docker that cannot answer whether an image exists', { concurrency: true }, () => {
+describe('a docker that cannot answer whether an image exists', { concurrency: true, skip }, () => {
   test('is an error that says so — never read as "absent": nothing is pulled and nothing is started', async () => {
     const world = scratchWorld({ docker: IMAGE_LOOKUP_FAILS_SHIM });
 
@@ -417,7 +421,7 @@ const keepLabel = (runLine: string): number | undefined => {
   return value === undefined ? undefined : Date.parse(value);
 };
 
-describe('the keep window reaches the container the command creates', { concurrency: true }, () => {
+describe('the keep window reaches the container the command creates', { concurrency: true, skip }, () => {
   test('--keep-for 3h: the container is labelled to be left alone for 3h from its creation, kept, and the notice says the same instant', async () => {
     const r = await completedRun(['--keep-for', '3h']);
     const until = keepLabel(r.runLine);
@@ -509,7 +513,7 @@ esac
 ${DOCKER_SHIM.split('\n').slice(2).join('\n')}`;
 }
 
-describe('the reaper, in the real command', { concurrency: true }, () => {
+describe('the reaper, in the real command', { concurrency: true, skip }, () => {
   const createdIso = (ageMs: number): string => new Date(Date.now() - ageMs).toISOString();
 
   test('INCIDENT: a 2h01m-old database with 12 clients is left alone and named, and this run still goes ahead', async () => {

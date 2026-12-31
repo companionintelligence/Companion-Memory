@@ -95,7 +95,11 @@ test('release never deletes a lock another supervisor has since taken', () => {
   assert.equal(parseHolder(fs.readFileSync(path.join(root, LOCK_FILE), 'utf8'))?.pid, OTHER.pid);
 });
 
-test('socketIsLive: a listening socket is live; a missing or dead one is not', async () => {
+test('socketIsLive: a listening socket is live; a missing or dead one is not', async (t) => {
+  if (process.platform === 'win32') {
+    return t.skip('overmind does not run on Windows, where Node cannot listen on a socket file');
+  }
+
   const root = tempRoot();
   const sock = path.join(root, 's.sock');
 

@@ -1,49 +1,49 @@
 /**
- * Git for Windows writes CRLF on checkout unless .gitattributes says otherwise. A script then starts with
- * `#!/bin/sh` plus a carriage return, a program that doesn't exist, and an image built from that checkout stops
- * with "no such file or directory" as soon as it starts.
+ * Git for Windows writes CRLF on checkout unless .gitattributes says otherwise. The format check then fails on
+ * every file, and an image built from that checkout stops with "no such file or directory" as soon as it
+ * starts: its entrypoint begins with `#!/bin/sh` plus a carriage return, a program that doesn't exist.
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 
-const ROOT = process.cwd();
+/** Every tracked text file that keeps no line endings of its own (`-text`), as `git ls-files --eol` lists it. */
+function textFiles() {
+  const listed = execFileSync('git', ['ls-files', '-z', '--eol'], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
 
-function git(args: string[], input = ''): string[] {
-  const result = spawnSync('git', args, { cwd: ROOT, input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  assert.equal(result.status, 0, result.stderr);
-
-  return result.stdout.split('\0').slice(0, -1);
+  return listed
+    .split('\0')
+    .map((line) => /^i\/(\S*)\s+w\/(\S*)\s+attr\/(.*?)\s*\t(.*)$/s.exec(line)?.slice(1) ?? [])
+    .map(([stored, here, attributes, file]) => ({ stored, here, attributes, file }))
+    .filter(({ stored, attributes }) => /^(lf|crlf|mixed)$/.test(stored) && !attributes.includes('-text'));
 }
 
-/** Dockerfiles, compose files, env files and what else a container, make or Overmind reads. */
-const READ_ON_LINUX =
-  /(^|\/)(Dockerfile[^/]*|\.dockerignore|docker-compose[^/]*\.yml|\.env\.[^/]+|[^/]+\.env|Makefile|Procfile[^/]*)$|^(\.husky|infrastructure|backend\/apps\/api\/bin)\//;
+/** What a file has to have: batch files are read by cmd.exe, everything else also by programs on Linux. */
+const wanted = (file: string) => (file.endsWith('.bat') ? 'crlf' : 'lf');
 
-function runsOnLinux(file: string): boolean {
-  if (file.endsWith('.sh') || READ_ON_LINUX.test(file)) {
-    return true;
-  }
+test('Git checks every text file out with LF, on Windows too', () => {
+  const files = textFiles();
+  assert.ok(files.length > 5000, `only ${files.length} text files found`);
 
-  // A script without an extension says what it is in its first line.
-  return (
-    !path.basename(file).includes('.') && fs.readFileSync(path.join(ROOT, file), 'latin1').startsWith('#!')
+  const uncovered = files.filter(({ file, attributes }) => !attributes.includes(`eol=${wanted(file)}`));
+
+  assert.deepEqual(
+    uncovered.slice(0, 20).map(({ file }) => file),
+    [],
+    `${uncovered.length} files have no line-ending rule in .gitattributes`,
   );
-}
+});
 
-test('Git checks out everything that Bash or a container reads with LF, on Windows too', () => {
-  const files = git(['ls-files', '-z']).filter(runsOnLinux);
-  assert.ok(files.length > 80, `only ${files.length} files found`);
+test('no text file has CRLF line endings in this checkout', () => {
+  // The rule doesn't touch a file that is stored with CRLF, nor one that was checked out before the rule.
+  const wrong = textFiles().filter(({ file, here }) => wanted(file) === 'lf' && /crlf|mixed/.test(here));
 
-  // Three fields per file: its path, `eol` and the value.
-  const attributes = git(['check-attr', '-z', '--stdin', 'eol'], files.join('\0'));
-  const uncovered = files.filter((_, index) => attributes[index * 3 + 2] !== 'lf');
-  assert.deepEqual(uncovered, [], 'add these to .gitattributes with eol=lf');
-
-  // `i/` is what the repository stores. A file stored with CRLF comes out with CRLF whatever the rule says.
-  const stored = git(['ls-files', '-z', '--eol', '--', ...files]);
-  const withCarriageReturns = stored.filter((line) => /^i\/(crlf|mixed)/.test(line));
-  assert.deepEqual(withCarriageReturns, [], 'store these with LF: git add --renormalize <file>');
+  assert.deepEqual(
+    wrong.slice(0, 20).map(({ file, here }) => `${file}: ${here}`),
+    [],
+    `${wrong.length} files. New ones: git add --renormalize <file>. Everything, in an old clone: clone again`,
+  );
 });
