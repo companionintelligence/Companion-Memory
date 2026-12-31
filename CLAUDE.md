@@ -179,11 +179,11 @@ published commit. `skip_test_gate=true` now REFUSES a blank `bypass_reason` and
 writes the reason into the run's step summary. Read the list from the file rather
 than from this paragraph; adding a gate is one line there.
 
-**`codeql.yml` is now `workflow_dispatch`-only** (an earlier revision of this
-file said push/PR/cron — that is stale). It was gated because it failed every
-run for reasons unrelated to any change: the scan completes, then the upload is
-rejected with `Code Security must be enabled for this repository to use code
-scanning`. TestFlight is `mobile-release.yml` (tag or dispatch), not Xcode Cloud.
+**`codeql.yml` is `workflow_dispatch`-only, and uploads what it finds** to
+Security > Code scanning. It lost its push/PR/cron triggers while the repository
+was private, because GitHub then refused every upload (`Code Security must be
+enabled for this repository to use code scanning`). It gates nothing.
+TestFlight is `mobile-release.yml` (tag or dispatch), not Xcode Cloud.
 
 **Nothing gates a merge — not CI, not reviews.** This has flipped twice: it was
 true before 2026-09-08, false (six `pr-gate.yml` job names required) from

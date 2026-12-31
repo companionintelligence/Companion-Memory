@@ -37,7 +37,7 @@ const READY = {
   imageCount: 9,
   canInstall: true,
   asksForPassword: false,
-  releasePage: 'https://github.com/companionintelligence/CI-Server/releases/tag/desktop-v2026.11.26',
+  releasePage: 'https://github.com/companionintelligence/Companion-Memory/releases/tag/desktop-v2026.11.26',
 };
 
 function status(overrides: Partial<DesktopUpdateStatus> = {}): DesktopUpdateStatus {
@@ -49,7 +49,7 @@ function status(overrides: Partial<DesktopUpdateStatus> = {}): DesktopUpdateStat
     update: READY,
     progress: null,
     reminders: true,
-    releasesPage: 'https://github.com/companionintelligence/CI-Server/releases',
+    releasesPage: 'https://github.com/companionintelligence/Companion-Memory/releases',
     ...overrides,
   };
 }

@@ -502,3 +502,34 @@ test('underTsxRelay: tells the two real ways of starting a script apart', () => 
   assert.equal(viaWrapper.stdout.trim(), 'true', viaWrapper.stderr);
   assert.equal(viaImport.stdout.trim(), 'false', viaImport.stderr);
 });
+
+// The tests above need `sh` and signals, which Windows doesn't have. There yarn is a batch file with a cmd.exe in front
+// of it, and ending only that cmd.exe left jest and its workers running.
+test('runAsync with group: true ends the work behind a shell when it is interrupted, on every system', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runasync-shell-'));
+  const [shell, options] = process.platform === 'win32' ? ['cmd.exe', ['/d', '/c']] : ['sh', ['-c']];
+  let work = 0;
+
+  fs.writeFileSync(
+    path.join(dir, 'work.cjs'),
+    "require('node:fs').writeFileSync('work.pid', String(process.pid)); setTimeout(() => {}, 120000);",
+  );
+
+  try {
+    const running = runAsync(shell, [...options, 'node work.cjs'], { cwd: dir, group: true });
+
+    work = await readPid(path.join(dir, 'work.pid'), 'the shell to start its work');
+    // What `kill` sets off elsewhere: on Windows no signal can be sent to this process without ending it.
+    process.emit('SIGTERM', 'SIGTERM');
+
+    assert.equal((await running).interrupted, true);
+    await until(() => !pidAlive(work), `the work ${work} to end with its shell`, 15_000);
+  } finally {
+    if (work > 0 && pidAlive(work)) {
+      process.kill(work, 'SIGKILL');
+    }
+
+    // Windows keeps the folder of a program that is just ending.
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

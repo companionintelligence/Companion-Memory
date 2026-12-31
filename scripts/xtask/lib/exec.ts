@@ -236,7 +236,8 @@ export async function reapGroup(
  * The cost: the child is no longer in the terminal's foreground group, so
  * Ctrl-C reaches it only through this forwarding — which is the point. And once
  * an interrupted group's leader has exited, {@link reapGroup} kills whatever is
- * left in it.
+ * left in it. Windows has neither groups nor signals: there the child stays in
+ * this terminal, and stopping it ends everything it started, at once.
  *
  * `timeoutMs` bounds a child that never finishes (a `docker pull` against a
  * daemon that accepted the call and went quiet): it is stopped exactly as a
@@ -256,12 +257,19 @@ export function runAsync(
       stdio: opts.capture ? ['inherit', 'pipe', 'pipe'] : 'inherit',
       cwd: opts.cwd,
       env: opts.env ?? process.env,
-      detached: opts.group === true,
+      // On Windows it would get a console window of its own, and what it prints would go there.
+      detached: opts.group === true && process.platform !== 'win32',
     });
 
     /** Signal the child — or, with `group`, everything in its process group. */
     const signalChild = (signal: NodeJS.Signals): void => {
       if (opts.group && child.pid !== undefined) {
+        const tree = ['/pid', String(child.pid), '/t', '/f'];
+
+        if (process.platform === 'win32' && !spawnSync('taskkill', tree, { stdio: 'ignore' }).error) {
+          return;
+        }
+
         try {
           process.kill(-child.pid, signal);
 

@@ -44,7 +44,7 @@ const UPDATE_BASE_URL_ENV: &str = "CI_MEMORY_UPDATE_BASE_URL";
 
 /// The GitHub releases of the desktop app, where every installer can be downloaded by hand.
 pub(crate) const RELEASES_PAGE: &str =
-    "https://github.com/companionintelligence/CI-Server/releases";
+    "https://github.com/companionintelligence/Companion-Memory/releases";
 
 /// The most of `latest.json` or `manifest.json` this reads. A manifest with every image's layers
 /// is tens of KB.
@@ -1012,11 +1012,11 @@ mod tests {
     fn the_release_page_names_the_desktop_tag() {
         assert_eq!(
             release_page("2026.11.26"),
-            "https://github.com/companionintelligence/CI-Server/releases/tag/desktop-v2026.11.26"
+            "https://github.com/companionintelligence/Companion-Memory/releases/tag/desktop-v2026.11.26"
         );
         assert_eq!(
             release_page("v2026.11.26.1"),
-            "https://github.com/companionintelligence/CI-Server/releases/tag/desktop-v2026.11.26.1"
+            "https://github.com/companionintelligence/Companion-Memory/releases/tag/desktop-v2026.11.26.1"
         );
         assert_eq!(release_page(""), RELEASES_PAGE);
         assert_eq!(release_page("2026.11.26/../x"), RELEASES_PAGE);

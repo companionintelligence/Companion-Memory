@@ -515,9 +515,9 @@ Until 2026-09-17, four of them had automatic triggers instead:
 - **`desktop-release.yml`** — push of a `desktop-v*` tag. Gated the same day,
   same story as above.
 
-`codeql.yml` is gated for a different, older reason: the scan completes and the
-SARIF upload is then rejected because the repository was private and had no GitHub
-Code Security. Restore its push/PR triggers only after that is enabled.
+`codeql.yml` is still started by hand, for a different, older reason: while the
+repository was private and had no GitHub Code Security, every SARIF upload was
+rejected. The repository is public now, so a run uploads what it finds again.
 
 Full table and per-workflow commands: [`docs/CI.md`](docs/CI.md). The release
 QA programme, the measured defect baseline, and the proposal for the minimum

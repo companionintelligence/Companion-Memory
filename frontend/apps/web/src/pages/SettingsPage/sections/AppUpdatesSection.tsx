@@ -20,7 +20,7 @@ import {
 } from '../kit';
 
 /** Where every Memory Desktop release can be downloaded, for a Memory Desktop that can't say. */
-const RELEASES_PAGE = 'https://github.com/companionintelligence/CI-Server/releases';
+const RELEASES_PAGE = 'https://github.com/companionintelligence/Companion-Memory/releases';
 
 /** A link that opens in the browser, not in the app's window. */
 function OutsideLink({ href, children }: { href: string; children: ReactNode }) {

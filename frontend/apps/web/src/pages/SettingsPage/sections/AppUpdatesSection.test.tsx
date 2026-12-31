@@ -33,7 +33,7 @@ function status(overrides: Partial<DesktopUpdateStatus> = {}): DesktopUpdateStat
     update: null,
     progress: null,
     reminders: true,
-    releasesPage: 'https://github.com/companionintelligence/CI-Server/releases',
+    releasesPage: 'https://github.com/companionintelligence/Companion-Memory/releases',
     ...overrides,
   };
 }
@@ -45,7 +45,7 @@ const READY = {
   imageCount: 9,
   canInstall: true,
   asksForPassword: true,
-  releasePage: 'https://github.com/companionintelligence/CI-Server/releases/tag/desktop-v2026.11.26',
+  releasePage: 'https://github.com/companionintelligence/Companion-Memory/releases/tag/desktop-v2026.11.26',
 };
 
 /** A desktop that answers get_desktop_update_command with `current` and the other commands as given. */
@@ -310,7 +310,7 @@ describe('AppUpdatesSection', () => {
     expect(await screen.findByText(/can't update itself/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Memory Desktop releases' }));
     expect(h.openLinkOutsideApp).toHaveBeenCalledWith(
-      'https://github.com/companionintelligence/CI-Server/releases',
+      'https://github.com/companionintelligence/Companion-Memory/releases',
     );
   });
 });

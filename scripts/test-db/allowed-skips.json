@@ -27,13 +27,96 @@
     },
     {
       "file": "domains/import/datasources/__tests__/hulu.test.ts",
-      "reason": "The PDF-level tests shell out to poppler's `pdftotext`, which the appliance image ships; the suite gates itself on `pdftotext -v`. Forgiven only where it is not on PATH.",
-      "when": { "missingBinaries": ["pdftotext"] }
+      "reason": "The PDF-level tests shell out to poppler's `pdftotext`, which the appliance image ships; the suite gates itself on `pdftotext -v` naming poppler. Forgiven only where poppler is not on PATH, told by its `pdfunite`: Git for Windows has a `pdftotext` too, from Xpdf.",
+      "when": { "missingBinaries": ["pdfunite"] }
     },
     {
       "file": "domains/import/datasources/__tests__/disney_plus.test.ts",
-      "reason": "The PDF-level tests shell out to poppler's `pdftotext`, which the appliance image ships; the suite gates itself on `pdftotext -v`. Forgiven only where it is not on PATH.",
-      "when": { "missingBinaries": ["pdftotext"] }
+      "reason": "The PDF-level tests shell out to poppler's `pdftotext`, which the appliance image ships; the suite gates itself on `pdftotext -v` naming poppler. Forgiven only where poppler is not on PATH, told by its `pdfunite`: Git for Windows has a `pdftotext` too, from Xpdf.",
+      "when": { "missingBinaries": ["pdfunite"] }
+    },
+    {
+      "file": "domains/import/stages/__tests__/UnpackStage.links.test.ts",
+      "reason": "Needs the Unpack stage to lock a folder, and Windows reports every folder as writable by others, so the stage refuses it there. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/stages/__tests__/UnpackStage.retry.test.ts",
+      "reason": "Needs the Unpack stage to lock a folder, and Windows reports every folder as writable by others, so the stage refuses it there. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/__tests__/stagedSourceSpine.integration.spec.ts",
+      "title": "the move unpack moves",
+      "reason": "Needs the Unpack stage to lock a folder, and Windows reports every folder as writable by others, so the stage refuses it there. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/__tests__/stagedSourceSpine.integration.spec.ts",
+      "title": "goes on with the finished copy, and says what stayed in the inbox",
+      "reason": "Needs the Unpack stage to lock a folder, and Windows reports every folder as writable by others, so the stage refuses it there. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/__tests__/importRetention.integration.spec.ts",
+      "title": "takes no more from the inbox when an unpack is retried after the archive went",
+      "reason": "Needs the Unpack stage to lock a folder, and Windows reports every folder as writable by others, so the stage refuses it there. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/archive/__tests__/extract.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/archive/__tests__/extractTarball.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/archive/__tests__/nestedArchiveContainment.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/archive/__tests__/repairEntryNames.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/archive/__tests__/symlinkEscape.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/archive/__tests__/takeoutParts.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/datasources/__tests__/macos_activity.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/services/__tests__/ImportInboxService.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/services/__tests__/ImportScratchService.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/sources/__tests__/importRoots.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
+    },
+    {
+      "file": "domains/import/sources/__tests__/localAcquire.test.ts",
+      "reason": "Some tests need symbolic links, folder permissions or file names that Windows does not give an ordinary account. The server people run is in a Linux container. Forgiven only outside Linux and macOS.",
+      "when": { "platformNotIn": ["linux", "darwin"] }
     }
   ]
 }

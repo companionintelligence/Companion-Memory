@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import {
   checkNoSkips,
+  hostContext,
   parseAllowList,
   whenHolds,
   type AllowedSkip,
@@ -207,6 +208,26 @@ test('whenHolds: no condition means always; every present condition must hold', 
   assert.equal(whenHolds(undefined, bareLinux), true);
   assert.equal(whenHolds({ missingBinaries: ['x'], platformNotIn: ['darwin'] }, bareLinux), true);
   assert.equal(whenHolds({ missingBinaries: ['x'], platformNotIn: ['linux'] }, bareLinux), false);
+});
+
+test('the host context finds a program that is on PATH, and says so when one is not', () => {
+  const before = process.env.PATH;
+
+  if (process.platform === 'win32') {
+    // As in PowerShell. Git Bash puts its own programs on PATH too, `which` among them.
+    const system = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+
+    process.env.PATH = [path.dirname(process.execPath), system].join(path.delimiter);
+  }
+
+  try {
+    const { hasBinary } = hostContext();
+
+    assert.equal(hasBinary('node'), true);
+    assert.equal(hasBinary('a-program-nobody-has'), false);
+  } finally {
+    process.env.PATH = before;
+  }
 });
 
 test('unused entries are reported but never fail the run', () => {
