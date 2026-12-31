@@ -223,6 +223,113 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
     ).resolves.toBe(0);
   });
 
+  it('fills only a missing model on the original unconfirmed sightings of the same capture', async () => {
+    const original = uuidv7();
+    const retry = uuidv7();
+    const file = uuidv7();
+    const peer = uuidv7();
+    const scanId = 'scan-' + original;
+    const sourceSystem = 'companion-scan';
+    const scan = { eventId: retry, scanId, sourceSystem };
+    const capture = { scan_id: scanId, glb_filename: 'room.glb', objects: [{ label: 'chair' }] };
+    const partial = {
+      ...capture,
+      file_ids: [],
+      glb_file_id: null,
+      glb_skipped_reason: 'upload failed (HTTP 503)',
+    };
+    const recovered = { ...capture, file_ids: [file], glb_file_id: file };
+    const update = (metadata: Record<string, unknown>) =>
+      dataSource.query('UPDATE ci.events SET metadata = $2::jsonb WHERE event_id = $1', [retry, metadata]);
+
+    await dataSource.query("INSERT INTO ci.users (id,name,email) VALUES ($1,'Peer',$2)", [
+      peer,
+      peer + '@example.invalid',
+    ]);
+    try {
+      await dataSource.query(
+        `INSERT INTO ci.entities (entity_id, entity_type, owner_user_id, name)
+         VALUES ($1, 'Event', $3, 'Original'), ($2, 'Event', $3, 'Retry')`,
+        [original, retry, owner.userId],
+      );
+      await dataSource.query(
+        `INSERT INTO ci.events (event_id,user_id,start_time,event_type,source_type,source_system,source_id,metadata,created_at)
+         VALUES ($1,$3,'2026-01-02','capture.scan','capture',$4,$5,$6,'2026-01-03'),
+                ($2,$3,'2026-01-02','capture.scan','capture',$4,$7,$8,'2026-01-04')`,
+        [original, retry, owner.userId, sourceSystem, scanId, partial, scanId + ':abcdef012345', recovered],
+      );
+      await dataSource.query(
+        `INSERT INTO ci.files (id,filename,content_type,variant,bucket,key,hash,user_id)
+         VALUES ($1,'room.glb','model/gltf-binary','ORIGINAL','static',gen_random_uuid(),$2,$3)`,
+        [file, 'hash-' + file, peer],
+      );
+      await service.createMany(
+        owner,
+        ['chair', 'confirmed'].map((label) => ({
+          label,
+          observedAt: new Date('2026-01-02'),
+          sourceType: 'promote.observation',
+          sourceSystem,
+          sourceId: original + label,
+          eventId: original,
+          sourceKind: 'live_camera' as const,
+          metadata: { scan_id: scanId, promoted_by: 'promote.observation' },
+        })),
+      );
+      await dataSource.query(
+        "UPDATE ci.object_observations SET confirmed_by_user = true WHERE event_id = $1 AND label = 'confirmed'",
+        [original],
+      );
+
+      // No cross-account reference, no deleted file, no changed evidence or stale refusal.
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(0);
+      await dataSource.query('UPDATE ci.files SET user_id = $2, deleted_at = now() WHERE id = $1', [
+        file,
+        owner.userId,
+      ]);
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(0);
+      await dataSource.query('UPDATE ci.files SET deleted_at = NULL WHERE id = $1', [file]);
+      expect(await service.linkRecoveredScanModel({ userId: peer }, scan)).toBe(0);
+      await update({ ...recovered, objects: [{ label: 'different' }] });
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(0);
+      await update({ ...recovered, glb_skipped_reason: 'refused' });
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(0);
+      await update({ ...recovered, file_ids: [] });
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(0);
+      await update(recovered);
+      await dataSource.query('UPDATE ci.events SET is_deleted = true WHERE event_id = $1', [retry]);
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(0);
+      await dataSource.query('UPDATE ci.events SET is_deleted = false, source_id = $2 WHERE event_id = $1', [
+        retry,
+        scanId + '#replacement-2:abcdef012345',
+      ]);
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(0);
+      await dataSource.query('UPDATE ci.events SET source_id = $2 WHERE event_id = $1', [
+        retry,
+        scanId + ':abcdef012345',
+      ]);
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(1);
+      expect(await service.linkRecoveredScanModel(owner, scan)).toBe(0);
+      expect(
+        await dataSource.query(
+          'SELECT label, file_id FROM ci.object_observations WHERE event_id = $1 ORDER BY label',
+          [original],
+        ),
+      ).toEqual([
+        { label: 'chair', file_id: file },
+        { label: 'confirmed', file_id: null },
+      ]);
+      expect(
+        await dataSource.query('SELECT metadata FROM ci.events WHERE event_id = $1', [original]),
+      ).toEqual([{ metadata: partial }]);
+    } finally {
+      await dataSource.query('DELETE FROM ci.object_observations WHERE event_id = $1', [original]);
+      await dataSource.query('DELETE FROM ci.events WHERE event_id IN ($1,$2)', [original, retry]);
+      await dataSource.query('DELETE FROM ci.files WHERE id = $1', [file]);
+      await dataSource.query('DELETE FROM ci.users WHERE id = $1', [peer]);
+    }
+  });
+
   it('GUARD 1 (triple arbiter) — a re-detection with the same source triple UPDATES the row, never inserts a second one', async () => {
     const contentId = await insertPhoto();
     const identity = platformIdentity('cv-server', `det-${contentId}`);

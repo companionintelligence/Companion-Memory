@@ -275,6 +275,7 @@ interface Harness {
   placesNear: jest.Mock;
   query: jest.Mock;
   retireMeshSightings: jest.Mock;
+  linkRecoveredScanModel: jest.Mock;
 }
 
 function makeStage(rows: ScanRow[] = [scanRow()], fixtures: RevisionFixtures = {}): Harness {
@@ -302,20 +303,21 @@ function makeStage(rows: ScanRow[] = [scanRow()], fixtures: RevisionFixtures = {
   const placesNear = jest.fn(async () => []);
 
   const retireMeshSightings = jest.fn(async () => 0);
+  const linkRecoveredScanModel = jest.fn(async () => 0);
 
   const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
   const stage = new ObservationPromoteStage(
     { query } as unknown as DataSource,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    { createMany, retireMeshSightings } as any,
+    { createMany, retireMeshSightings, linkRecoveredScanModel } as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     { placesNear } as any,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     logger as any,
   );
 
-  return { stage, createMany, placesNear, query, retireMeshSightings };
+  return { stage, createMany, placesNear, query, retireMeshSightings, linkRecoveredScanModel };
 }
 
 function ctx() {
@@ -1437,6 +1439,29 @@ describe('ObservationPromoteStage.run — Tags', () => {
 
     expect(results.get(EVENT)).toEqual({ outcome: 'skipped', reason: 'superseded_by_revision' });
     expect(createMany).not.toHaveBeenCalled();
+  });
+
+  it('links a recovered model without creating another set of sightings', async () => {
+    const retry = scanRow({
+      id: EVENT_NEWER,
+      metadata: { ...scanRow().metadata, glb_file_id: 'model', file_ids: ['model'] },
+    });
+    const { stage, createMany, linkRecoveredScanModel } = makeStage([retry], {
+      siblings: [
+        { id: EVENT, has_objects: true, has_mesh: false },
+        { id: EVENT_NEWER, has_objects: true, has_mesh: false },
+      ],
+    });
+    linkRecoveredScanModel.mockResolvedValueOnce(1);
+    const results = await stage.run(ctx(), [EVENT_NEWER]);
+
+    expect(createMany).not.toHaveBeenCalled();
+    expect(linkRecoveredScanModel).toHaveBeenCalledWith(ctx(), {
+      eventId: EVENT_NEWER,
+      sourceSystem: retry.source_system,
+      scanId: 'scan-7',
+    });
+    expect(results.get(EVENT_NEWER)).toEqual({ outcome: 'done', detail: { linked: 1 } });
   });
 
   it('writes the splat detections once, from the earliest revision that carries them', async () => {

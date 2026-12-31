@@ -36,6 +36,8 @@ import type {
   ResolveObjectObservationDto,
 } from '../types';
 
+import { LIVE_EVENT_SQL } from './CalendarEventService';
+
 /**
  * The `metadata` key that puts a sighting a person unlinked back in the review
  * queue ({@link ObjectObservationService.sendBackToReview}). Any later answer
@@ -719,6 +721,64 @@ export class ObjectObservationService {
       existing.resolvedObjectId != null ? { resolvedObjectId: null } : { resolvedProductId: null },
       { sendBackToReview: true, ...(fromObjectId !== undefined && { whileLinkedTo: fromObjectId }) },
     );
+  }
+
+  /**
+   * A Scan can reach Memory before its GLB does. Its retry is a new event, but
+   * the detections still belong to the first one. Fill only the missing file
+   * on unconfirmed sightings. Never move a sighting, change the source event,
+   * or borrow a model across an intervening revision, even a deleted one.
+   *
+   * Either half can be promoted last. Compare adjacent events in ingest order
+   * before testing visibility. Apart from the GLB and its upload status the
+   * capture, including any consent, Tags and other attachments, must match.
+   */
+  async linkRecoveredScanModel(
+    context: UserServiceContext,
+    scan: { eventId: string; sourceSystem: string; scanId: string },
+  ): Promise<number> {
+    const [result] = await this.dataSource.query<Array<{ linked: number }>>(
+      `WITH revisions AS (
+         SELECT event.event_id, event.source_id, event.start_time, event.metadata,
+                NOT event.is_deleted AND ${LIVE_EVENT_SQL} AS visible,
+                lag(event.event_id) OVER (ORDER BY event.created_at, event.event_id) AS preceding
+           FROM ci.events event
+          WHERE event.user_id = $1::uuid AND event.source_system = $3
+            AND event.event_type = 'capture.scan' AND event.source_type = 'capture'
+            AND event.metadata ->> 'scan_id' = $4
+       ), linked AS (
+         UPDATE ci.object_observations o SET file_id = f.id, updated_at = now()
+           FROM revisions earlier
+           JOIN revisions later ON later.preceding = earlier.event_id
+           JOIN ci.files f ON f.user_id = $1::uuid
+            AND f.id = CASE WHEN pg_input_is_valid(later.metadata ->> 'glb_file_id', 'uuid')
+                            THEN (later.metadata ->> 'glb_file_id')::uuid END
+          WHERE $2::uuid IN (earlier.event_id, later.event_id)
+            AND earlier.visible AND later.visible AND earlier.start_time = later.start_time
+            AND regexp_replace(earlier.source_id, ':[a-f0-9]{12}$', '') =
+                regexp_replace(later.source_id, ':[a-f0-9]{12}$', '')
+            AND later.source_id ~ ':[a-f0-9]{12}$'
+            AND f.content_type = 'model/gltf-binary' AND f.variant = 'ORIGINAL' AND f.deleted_at IS NULL
+            AND f.key IS NOT NULL AND f.bucket IS NOT NULL
+            AND NOT (later.metadata ? 'glb_skipped_reason')
+            AND jsonb_typeof(earlier.metadata -> 'file_ids') = 'array'
+            AND earlier.metadata -> 'glb_file_id' = 'null'::jsonb
+            AND earlier.metadata ? 'glb_skipped_reason'
+            AND later.metadata -> 'file_ids' = jsonb_build_array(f.id) || (earlier.metadata -> 'file_ids')
+            AND earlier.metadata - ARRAY['glb_file_id', 'glb_skipped_reason', 'file_ids'] =
+                later.metadata - ARRAY['glb_file_id', 'glb_skipped_reason', 'file_ids']
+            AND o.user_id = $1::uuid AND o.owner_user_id = $1::uuid
+            AND o.event_id = earlier.event_id AND o.file_id IS NULL AND NOT o.confirmed_by_user
+            AND o.source_type = 'promote.observation' AND o.source_system = $3
+            AND o.source_kind = 'live_camera' AND o.metadata ->> 'promoted_by' = 'promote.observation'
+            AND o.metadata ->> 'scan_id' = $4
+         RETURNING o.observation_id
+       )
+       SELECT count(*)::int AS linked FROM linked`,
+      [context.userId, scan.eventId, scan.sourceSystem, scan.scanId],
+    );
+
+    return result?.linked ?? 0;
   }
 
   /**
