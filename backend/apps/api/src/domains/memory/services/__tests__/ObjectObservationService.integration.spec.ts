@@ -265,16 +265,20 @@ describeWithDb(`ObjectObservationService — the write statement, in Postgres ($
       );
       await service.createMany(
         owner,
-        ['chair', 'confirmed'].map((label) => ({
-          label,
-          observedAt: new Date('2026-01-02'),
-          sourceType: 'promote.observation',
-          sourceSystem,
-          sourceId: original + label,
-          eventId: original,
-          sourceKind: 'live_camera' as const,
-          metadata: { scan_id: scanId, promoted_by: 'promote.observation' },
-        })),
+        ['chair', 'confirmed'].map((label) => {
+          const identity = platformIdentity(sourceSystem, original, label);
+
+          return {
+            label,
+            observedAt: new Date('2026-01-02'),
+            sourceType: 'promote.observation',
+            sourceSystem: identity.system,
+            sourceId: identity.id,
+            eventId: original,
+            sourceKind: 'live_camera' as const,
+            metadata: { scan_id: scanId, promoted_by: 'promote.observation' },
+          };
+        }),
       );
       await dataSource.query(
         "UPDATE ci.object_observations SET confirmed_by_user = true WHERE event_id = $1 AND label = 'confirmed'",
