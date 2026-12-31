@@ -664,14 +664,21 @@ describe('foreground synchronization', () => {
     expect(screen.getByRole('button', { name: 'Open Scan editor' })).toBeEnabled();
     fireEvent.click(share);
     const room = screen.getByRole('checkbox', { name: 'Save 3D rooms and guide placement in Memory' });
+    const design = screen.getByRole('checkbox', { name: 'Save What if kitchen designs in Memory' });
+    expect(design).not.toBeChecked();
+    fireEvent.click(design);
     expect(room).not.toBeChecked();
     fireEvent.click(room);
     fireEvent.click(share);
     expect(room).not.toBeInTheDocument();
+    expect(design).not.toBeInTheDocument();
     fireEvent.click(share);
     expect(
       screen.getByRole('checkbox', { name: 'Save 3D rooms and guide placement in Memory' }),
     ).not.toBeChecked();
+    const newDesign = screen.getByRole('checkbox', { name: 'Save What if kitchen designs in Memory' });
+    expect(newDesign).not.toBeChecked();
+    fireEvent.click(newDesign);
     const selects = screen.getByRole('combobox', { name: 'Start with' });
     for (const name of ['Oscar', 'June', 'Iris']) {
       fireEvent.change(selects, { target: { value: name.toLowerCase() } });
@@ -681,15 +688,17 @@ describe('foreground synchronization', () => {
     expect(launch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Open Scan editor with Iris' }));
     expect(launch).toHaveBeenCalledExactlyOnceWith(
-      'https://scan.ci.computer/editor?voiceReview=1#spatial-review?from=' +
+      'https://scan.ci.computer/editor?voiceReview=1&designReview=1#spatial-review?from=' +
         encodeURIComponent(location.origin),
       '_blank',
     );
     expect(screen.getByText('Confirm this Memory site in the Scan editor to continue.')).toBeVisible();
     expect(share).toBeDisabled();
+    expect(newDesign).toBeDisabled();
     expect(request).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByRole('button', { name: 'End access' }));
     expect(share).not.toBeChecked();
+    expect(newDesign).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open Scan editor' }));
     expect(launch).toHaveBeenLastCalledWith(
       'https://scan.ci.computer/editor#spatial-review?from=' + encodeURIComponent(location.origin),
@@ -716,10 +725,17 @@ describe('foreground synchronization', () => {
       const load = open.mock.calls[0]![2];
       vi.mocked(applianceWritesBlocked).mockReturnValue(true);
       vi.mocked(requestConnectionRefresh).mockClear();
-      const safe = ['review/check', 'dialogue/read', 'dialogue/room-read', 'review/close'];
+      const safe = [
+        'review/check',
+        'dialogue/read',
+        'dialogue/room-read',
+        'dialogue/design-read',
+        'review/close',
+      ];
       for (const path of [
         ...safe,
         'dialogue/room-save',
+        'dialogue/design-save',
         'review',
         'dialogue/append',
         'dialogue/plans',
