@@ -130,6 +130,7 @@ describe('a capture that could not be uploaded', () => {
   it('never replays a write when device storage opens after the save already timed out', async () => {
     vi.useFakeTimers();
     let resume = () => {};
+
     const open = device.factory.open.bind(device.factory);
     const blocked = vi.spyOn(device.factory, 'open').mockImplementationOnce((name, version) => {
       const request = open(name, version);

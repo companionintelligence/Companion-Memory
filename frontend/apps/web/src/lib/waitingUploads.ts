@@ -135,6 +135,7 @@ function transact<T>(
       // could otherwise restore a capture or clear a new account's queue.
       if (timedOut) {
         database.close();
+
         return;
       }
 
