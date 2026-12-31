@@ -1,8 +1,9 @@
 import type { BaseSyntheticEvent } from 'react';
 
-import { Button, Card, Separator } from '@ci/shadcn';
+import { Button } from '@ci/shadcn';
 import { Link, useSearchParams } from 'react-router-dom';
 
+import { AccountCard, AccountDivider } from '@/components/AccountCard';
 import { OidcButton } from '@/components/OidcButton';
 import { useAuth } from '@/hooks';
 
@@ -20,39 +21,23 @@ export function SignupPage() {
   };
 
   return (
-    <div className="w-full max-w-sm">
-      <Card>
-        <Card.Header>
-          <Card.Title>Create an account</Card.Title>
-          <Card.Description>Enter your information to create an account</Card.Description>
-        </Card.Header>
-
-        <Card.Content>
-          <SignupForm onSubmit={handleSubmit} />
-
-          <div className="relative my-4">
-            <div className="absolute inset-0 flex items-center">
-              <Separator className="w-full" />
-            </div>
-            <div className="relative flex justify-center text-xs ">
-              <span className="bg-card text-muted-foreground px-2">Or</span>
-            </div>
-          </div>
-
-          {oidcError && (
-            <p className="text-destructive mb-2 text-center text-sm">Sign up failed. Please try again.</p>
-          )}
-
-          <OidcButton label="Sign up with CI Portal" variant="outline" />
-        </Card.Content>
-      </Card>
-
-      <div className="mt-2 text-center text-sm">
-        Already have an account?{' '}
-        <Button variant="link" className="p-0" asChild>
-          <Link to="/login">Log in</Link>
-        </Button>
-      </div>
-    </div>
+    <AccountCard
+      title="Create an account"
+      footer={
+        <>
+          Already have an account?{' '}
+          <Button variant="link" className="min-h-11 p-0 underline" asChild>
+            <Link to="/login">Log in</Link>
+          </Button>
+        </>
+      }
+    >
+      <SignupForm onSubmit={handleSubmit} />
+      <AccountDivider />
+      {oidcError && (
+        <p className="text-destructive mb-2 text-center text-sm">Sign up failed. Please try again.</p>
+      )}
+      <OidcButton label="Sign up with CI Portal" variant="outline" />
+    </AccountCard>
   );
 }

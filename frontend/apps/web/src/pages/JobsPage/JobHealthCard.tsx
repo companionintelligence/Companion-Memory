@@ -1,13 +1,25 @@
 import { useState } from 'react';
 
 import { Button, Card, Skeleton, cn } from '@ci/shadcn';
-import { AlertTriangle, CheckCircle2, Info, RefreshCcw } from '@ci/shadcn/icons';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleX,
+  Clock,
+  Info,
+  Play,
+  RefreshCcw,
+  RotateCcw,
+  Trash2,
+  type LucideIcon,
+} from '@ci/shadcn/icons';
 import { Link } from 'react-router-dom';
 
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 
-import { cardPad, usePhone } from './Fold';
+import { cardPad, JobCardTitle, usePhone } from './Fold';
 import { categoryChartColor, categoryLabel } from './jobCategories';
+import { JOB_ICONS } from './jobsSections';
 import { jobVerdicts, type JobVerdict, type VerdictTone } from './jobVerdicts';
 import type { JobFilters } from './useJobsList';
 
@@ -85,28 +97,17 @@ export type JobsSummary = {
  * The six queue states, in the order work moves through them. `key` reads the
  * dashboard summary; `state` is what the jobs table filters on.
  */
-const STATE_TILES: ReadonlyArray<{ label: string; key: keyof JobsSummary; state: string }> = [
-  { label: 'Pending', key: 'pending', state: 'created' },
-  { label: 'Running', key: 'active', state: 'active' },
-  { label: 'Retrying', key: 'retry', state: 'retry' },
-  { label: 'Completed', key: 'completed', state: 'completed' },
-  { label: 'Failed', key: 'failed', state: 'failed' },
-  { label: 'Dead-lettered', key: 'deadLettered', state: 'dead-letter' },
-];
+const STATE_TILES: ReadonlyArray<{ label: string; key: keyof JobsSummary; state: string; icon: LucideIcon }> =
+  [
+    { label: 'Pending', key: 'pending', state: 'created', icon: Clock },
+    { label: 'Running', key: 'active', state: 'active', icon: Play },
+    { label: 'Retrying', key: 'retry', state: 'retry', icon: RotateCcw },
+    { label: 'Completed', key: 'completed', state: 'completed', icon: CheckCircle2 },
+    { label: 'Failed', key: 'failed', state: 'failed', icon: CircleX },
+    { label: 'Dead-lettered', key: 'deadLettered', state: 'dead-letter', icon: JOB_ICONS['Dead letters'] },
+  ];
 
-/**
- * What is wrong right now, in sentences.
- *
- * Replaces the six summary tiles. Those were accurate and mute: "Dead-lettered
- * 8,431" sat at the same weight as "Retrying 2", and on the appliance this was
- * built against the first number was 43% of every job on the box. The reader had
- * to notice that, divide, and go looking. This card does the noticing.
- *
- * The counts have not gone away — they are the second half of the card, as one
- * proportional bar rather than six equal boxes, because "where is the work" is a
- * question about SHARE and six same-sized tiles are the one shape that cannot
- * show share.
- */
+/** Explain the appliance-wide counts first, then offer filters and the category breakdown. */
 export function JobHealthCard({
   stateCounts,
   categoryCounts,
@@ -146,62 +147,44 @@ export function JobHealthCard({
   const emptyCategories = Object.values(categoryCounts).filter((count) => count === 0).length;
 
   return (
-    <Card>
-      <Card.Header
-        className={cn(
-          'flex gap-2',
-          phone
-            ? 'flex-row items-center justify-between'
-            : 'flex-col md:flex-row md:items-center md:justify-between',
-          cardPad(phone),
-        )}
-      >
-        <div className="min-w-0">
-          <Card.Title className="text-base">Health</Card.Title>
-          <Card.Description>
-            {updatedAt
-              ? `What the job system is doing, and whether any of it needs you — as of ${fmt.time(updatedAt, {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                })}`
-              : 'What the job system is doing, and whether any of it needs you.'}
-          </Card.Description>
-          <p className="mt-1 text-xs text-muted-foreground">
-            These counts cover the whole appliance.{' '}
-            <Link className="underline underline-offset-2" to="/settings/status">
-              Check your account’s progress
-            </Link>
-          </p>
+    <Card className="gap-4">
+      <Card.Header className={cn('flex flex-col items-stretch gap-1', cardPad(phone))}>
+        <div className="flex items-center justify-between gap-2">
+          <JobCardTitle section="Health" />
+          <Button
+            variant="outline"
+            size={phone ? 'icon' : 'sm'}
+            onClick={onRefresh}
+            aria-busy={refreshing || undefined}
+            className={phone ? 'size-11' : undefined}
+          >
+            <RefreshCcw aria-hidden className={cn(refreshing && 'motion-safe:animate-spin')} />
+            <span className={phone ? 'sr-only' : undefined}>{refreshing ? 'Refreshing' : 'Refresh'}</span>
+          </Button>
         </div>
-        {/* Spins in place. The figures below stay exactly where they are — a
-            refresh that blanked the card is what sent an operator to a page
-            with nothing on it every time they asked it a question. */}
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onRefresh}
-          aria-busy={refreshing || undefined}
-          className={phone ? 'shrink-0' : 'w-full md:w-auto'}
-        >
-          <RefreshCcw className={cn(phone ? 'h-4 w-4' : 'mr-2 h-4 w-4', refreshing && 'animate-spin')} />
-          {phone ? (
-            <span className="sr-only">{refreshing ? 'Refreshing' : 'Refresh'}</span>
-          ) : refreshing ? (
-            'Refreshing'
-          ) : (
-            'Refresh'
-          )}
-        </Button>
+        <Card.Description>
+          {updatedAt
+            ? `What the job system is doing, and whether any of it needs you — as of ${fmt.time(updatedAt, {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              })}`
+            : 'What the job system is doing, and whether any of it needs you.'}
+        </Card.Description>
+        <p className="text-xs text-muted-foreground">
+          These counts cover the whole appliance.{' '}
+          <Link className="font-medium text-primary underline underline-offset-2" to="/settings/status">
+            Check your account’s progress
+          </Link>
+        </p>
       </Card.Header>
-
       <Card.Content className={cn('space-y-4', cardPad(phone))}>
         {staleSince ? (
           <div
             role="status"
-            className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+            className="flex items-start gap-2 rounded-lg border border-ci-warning-border bg-ci-warning-bg p-3 text-sm text-ci-warning"
           >
-            <AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
+            <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span className="min-w-0 break-words">
               Showing data from {fmt.time(staleSince)} — refreshes have been failing since then
               {error ? ` (${error})` : ''}.
@@ -212,7 +195,7 @@ export function JobHealthCard({
             role="alert"
             className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
           >
-            <AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
+            <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span className="min-w-0 break-words">{error}</span>
           </div>
         ) : null}
@@ -226,7 +209,7 @@ export function JobHealthCard({
             No job history yet on this appliance — nothing has been queued.
           </p>
         ) : (
-          <ul className="space-y-1.5">
+          <ul className="divide-y divide-hairline rounded-md border border-hairline">
             {verdicts.map((verdict) => (
               <VerdictRow
                 key={verdict.id}
@@ -249,9 +232,14 @@ export function JobHealthCard({
         {loading && !summary ? (
           <Skeleton className="h-10 w-full" />
         ) : (
-          <div className="flex flex-wrap gap-x-1 gap-y-1.5 border-t border-border/60 pt-3">
+          <div
+            role="group"
+            aria-label="Filter by job state"
+            className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
+          >
             {STATE_TILES.map((tile) => {
               const value = summary?.[tile.key] ?? 0;
+              const Icon = tile.icon;
 
               return (
                 <button
@@ -259,14 +247,17 @@ export function JobHealthCard({
                   type="button"
                   onClick={() => onSelectState(tile.state)}
                   className={cn(
-                    'rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-muted/60',
+                    'min-w-0 rounded-md border border-hairline bg-primary/5 px-3 py-2 text-left transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-ring',
                     // Zero is not worth the ink of a live count: it stays
                     // readable and clickable, it just stops competing.
                     value === 0 && 'text-muted-foreground',
                   )}
                 >
-                  <span className="block text-[11px] text-muted-foreground">{tile.label}</span>
-                  <span className="mt-0.5 block text-base font-semibold tabular-nums">
+                  <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <Icon aria-hidden className="size-4 shrink-0 text-primary" />
+                    {tile.label}
+                  </span>{' '}
+                  <span className="mt-1 block text-lg font-semibold tabular-nums wrap-anywhere">
                     {value.toLocaleString()}
                   </span>
                 </button>
@@ -277,7 +268,7 @@ export function JobHealthCard({
 
         {slices.length > 0 && categoryTotal > 0 ? (
           <div>
-            <div className="flex h-[7px] overflow-hidden rounded-full bg-muted" role="presentation">
+            <div className="flex h-2 overflow-hidden rounded-full bg-muted" role="presentation">
               {shown.map(([category, count]) => (
                 <span
                   key={category}
@@ -296,13 +287,13 @@ export function JobHealthCard({
               ) : null}
             </div>
 
-            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               {shown.map(([category, count]) => (
                 <button
                   key={category}
                   type="button"
                   onClick={() => onSelect({ category, type: '', offset: 0 })}
-                  className="inline-flex items-center gap-1.5 rounded hover:text-foreground"
+                  className="inline-flex min-h-7 items-center gap-1.5 rounded hover:text-primary hover:underline"
                 >
                   <span
                     aria-hidden
@@ -315,7 +306,7 @@ export function JobHealthCard({
               ))}
               {rest > 0 ? <span className="tabular-nums">Other {rest.toLocaleString()}</span> : null}
               {emptyCategories > 0 ? (
-                <span className="text-muted-foreground/70">
+                <span className="text-muted-foreground">
                   · {emptyCategories} {emptyCategories === 1 ? 'category' : 'categories'} empty
                 </span>
               ) : null}
@@ -327,14 +318,10 @@ export function JobHealthCard({
   );
 }
 
-const TONE: Record<VerdictTone, { wrap: string; icon: typeof AlertTriangle; iconClass: string }> = {
-  critical: {
-    wrap: 'border-destructive/30 bg-destructive/10',
-    icon: AlertTriangle,
-    iconClass: 'text-destructive',
-  },
-  warning: { wrap: 'border-amber-500/30 bg-amber-500/10', icon: Info, iconClass: 'text-amber-500' },
-  ok: { wrap: 'border-emerald-500/25 bg-emerald-500/10', icon: CheckCircle2, iconClass: 'text-emerald-500' },
+const TONE: Record<VerdictTone, { wrap: string; icon: LucideIcon; iconClass: string }> = {
+  critical: { wrap: 'bg-ci-danger-bg', icon: AlertTriangle, iconClass: 'text-destructive' },
+  warning: { wrap: '', icon: Info, iconClass: 'text-warning' },
+  ok: { wrap: 'bg-ci-success-bg', icon: CheckCircle2, iconClass: 'text-success' },
 };
 
 /**
@@ -357,7 +344,10 @@ function VerdictRow({
   onClearTerminal?: (scope: 'dead-letter' | 'failed') => Promise<TerminalClearResult | undefined>;
 }) {
   const tone = TONE[verdict.tone];
-  const Icon = tone.icon;
+  const Icon =
+    verdict.action === 'View schedules'
+      ? JOB_ICONS.Schedules
+      : (STATE_TILES.find((tile) => tile.state === verdict.filter?.state)?.icon ?? tone.icon);
   const canShow = verdict.filter != null || verdict.action === 'View schedules';
   const canClear = verdict.clearScope != null && onClearTerminal != null;
   const [clearing, setClearing] = useState(false);
@@ -422,10 +412,15 @@ function VerdictRow({
   };
 
   return (
-    <li className={cn('flex items-start gap-3 rounded-lg border p-3', tone.wrap)}>
-      <Icon aria-hidden className={cn('mt-0.5 h-4 w-4 shrink-0', tone.iconClass)} />
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium leading-snug">{verdict.headline}</p>
+    <li
+      className={cn(
+        'flex items-start gap-2 px-3 py-2.5 first:rounded-t-md last:rounded-b-md sm:gap-3 sm:px-4',
+        tone.wrap,
+      )}
+    >
+      <Icon aria-hidden className={cn('mt-0.5 size-4 shrink-0', tone.iconClass)} />
+      <div className="min-w-0 flex-1 wrap-anywhere">
+        <p className="text-sm font-semibold leading-snug">{verdict.headline}</p>
         <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
           {clearError ? (
             <span role="alert" className="text-destructive">
@@ -438,7 +433,7 @@ function VerdictRow({
             <button
               type="button"
               onClick={onShow}
-              className="font-medium text-foreground underline-offset-2 hover:underline"
+              className="font-semibold text-primary underline underline-offset-2 hover:no-underline"
             >
               {verdict.action ?? 'Show'}
             </button>
@@ -449,11 +444,12 @@ function VerdictRow({
         <Button
           size="sm"
           variant="outline"
-          className="shrink-0 self-center text-xs"
+          className="shrink-0 self-center text-xs max-device:min-h-11"
           disabled={clearing}
           aria-busy={clearing || undefined}
           onClick={() => void onClear()}
         >
+          <Trash2 aria-hidden className="hidden text-destructive device:block" />
           {clearing ? 'Clearing…' : 'Clear'}
         </Button>
       ) : null}

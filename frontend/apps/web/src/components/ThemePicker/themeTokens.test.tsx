@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
 
-import { render } from '@testing-library/react';
+import { Input, Select, Textarea } from '@ci/shadcn';
+import { render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 // Guards the canonical design-system token from @companionintelligence/tokens v1.8:
@@ -111,7 +111,7 @@ describe('canonical --primary token (source of truth)', () => {
 
 // Text fields once took --input, the border token, as their fill. Tokens 1.8 darkened it to a mid grey
 // and every field on a light page turned into a dark slab, the sign-in form included.
-describe('text field fill on a light page', () => {
+describe('text field fill in both themes', () => {
   const luminance = (rgb: number[]) => {
     const [r, g, b] = rgb.map((c) =>
       c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4,
@@ -127,15 +127,25 @@ describe('text field fill on a light page', () => {
   };
 
   const css = readFileSync(TOKENS_CSS, 'utf8');
-  const token = (name: string) => parseColor(declarationIn(css, ':root', name));
+  it('reserves the input token for the edge of every field', () => {
+    render(
+      <>
+        <Input aria-label="Title" />
+        <Textarea aria-label="Notes" />
+        <Select>
+          <Select.Trigger aria-label="Source" />
+        </Select>
+      </>,
+    );
 
-  it.each([
-    ['the app', 'src/styles/index.css'],
-    ['@ci/shadcn', '../../packages/shadcn/src/styles/globals.css'],
-  ])('leaves typed text, placeholders and the edge easy to see in %s', (_name, file) => {
-    const fill = declarationIn(readFileSync(resolve(process.cwd(), file), 'utf8'), ':root', '--input-fill');
-    const reference = /^var\((--[\w-]+)\)$/.exec(fill);
-    const color = reference ? token(reference[1]) : parseColor(fill);
+    for (const label of ['Title', 'Notes', 'Source']) {
+      expect(screen.getByLabelText(label)).toHaveClass('bg-popover', 'border-input');
+    }
+  });
+
+  it.each([':root', '.dark'])('leaves typed text, placeholders and the edge easy to see in %s', (mode) => {
+    const token = (name: string) => parseColor(declarationIn(css, mode, name));
+    const color = token('--popover');
 
     expect(contrast(color, token('--foreground'))).toBeGreaterThanOrEqual(7);
     expect(contrast(color, token('--muted-foreground'))).toBeGreaterThanOrEqual(4.5);

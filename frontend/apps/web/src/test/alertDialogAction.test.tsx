@@ -36,7 +36,7 @@ describe('AlertDialog.Action', () => {
   it('takes the destructive variant, without the primary surface', () => {
     const action = renderAction('destructive');
 
-    expect(action).toHaveClass('bg-destructive', 'text-white');
+    expect(action).toHaveClass('bg-destructive', 'text-destructive-foreground');
     expect(action).not.toHaveClass('ci-primary-surface');
   });
 });

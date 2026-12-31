@@ -16,7 +16,7 @@ export interface StageBarProps {
 }
 
 const FILL_BY_STATUS: Record<string, string> = {
-  completed: 'bg-emerald-500',
+  completed: 'bg-success',
   running: 'bg-primary',
   queued: 'bg-muted-foreground/40',
   failed: 'bg-destructive',

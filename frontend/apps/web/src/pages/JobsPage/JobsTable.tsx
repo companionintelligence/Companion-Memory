@@ -8,14 +8,13 @@ import { ScrollMoreArrows } from '@/components/ScrollMoreArrows';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
 import type { DateTimeFormatter } from '@/lib/dateTimeFormat';
 
-import { FoldCard, cardPad, usePhone } from './Fold';
+import { FoldCard, cardPad, JobCardTitle, usePhone } from './Fold';
 import {
   JOB_SYSTEMS,
   UNCLASSIFIED_CATEGORY,
-  categoryDot,
+  categoryChartColor,
   categoryIcon,
   categoryLabel,
-  categoryStyle,
 } from './jobCategories';
 import type { JobFilters, JobListItem, JobListResponse } from './useJobsList';
 import type { JobTypesResponse } from './useJobTypes';
@@ -133,7 +132,6 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
               label={categoryLabel(category)}
               title={`${system.label} · ${categoryLabel(category)}`}
               icon={categoryIcon(category)}
-              dot={categoryDot(category)}
               count={data ? (categoryCounts[category] ?? 0) : null}
               selected={filters.category === category}
               // Changing category invalidates a type from a different category,
@@ -234,7 +232,7 @@ export function JobsTable({ data, loading, error, filters, jobTypes, onChange, o
     <FoldCard>
       <Card.Header className={cn('gap-2.5', cardPad(phone))}>
         <div className="flex flex-col gap-1">
-          <Card.Title className="text-base">Jobs</Card.Title>
+          <JobCardTitle section="Jobs" />
           <Card.Description aria-live="polite" aria-atomic="true">
             {filters.category ? <span className="sr-only">{categoryLabel(filters.category)} · </span> : null}
             {!data
@@ -459,7 +457,11 @@ function JobRow({ job, expanded, onToggle }: { job: JobListItem; expanded: boole
                   scannable in a wall of thousands. The written category is in the
                   expanded detail and the filter — colour is never the only
                   channel (WCAG 1.4.1). */}
-              <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${categoryDot(job.category)}`} />
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: categoryChartColor(job.category) }}
+              />
               <span className="min-w-0 truncate">{job.label}</span>
             </span>
             <span className="min-w-0 truncate text-xs text-muted-foreground">
@@ -511,7 +513,11 @@ function JobCard({ job, expanded, onToggle }: { job: JobListItem; expanded: bool
       >
         <div className="flex items-start justify-between gap-2">
           <span className="flex min-w-0 items-center gap-1.5 font-medium">
-            <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${categoryDot(job.category)}`} />
+            <span
+              aria-hidden
+              className="size-2 shrink-0 rounded-full"
+              style={{ backgroundColor: categoryChartColor(job.category) }}
+            />
             <span className="truncate">{job.label}</span>
           </span>
           <StateBadge job={job} />
@@ -559,9 +565,12 @@ function JobDetails({ job, names = false }: { job: JobListItem; names?: boolean 
         <Detail
           label="Category"
           value={
-            <span
-              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs ${categoryStyle(job.category)}`}
-            >
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-0.5 text-xs text-card-foreground">
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: categoryChartColor(job.category) }}
+              />
               {categoryLabel(job.category)}
             </span>
           }
@@ -693,10 +702,8 @@ function FilterRow({ label, phone, children }: { label: string; phone: boolean; 
 /**
  * One category toggle.
  *
- * Three channels, deliberately: the written label, the category hue (as an icon
- * tint plus a dot), and the icon glyph. Colour is never alone — the row stays
- * readable in greyscale and to a screen reader, which is the contract stated at
- * the top of `jobCategories.ts`.
+ * The category icon and label stay legible in greyscale. Colour is reserved
+ * for the dots beside the corresponding rows and the charts.
  *
  * A zero count is dimmed rather than hidden. On a real appliance four of the ten
  * categories are usually empty, and dropping them would make the row's shape
@@ -707,7 +714,6 @@ function CategoryChip({
   label,
   title,
   icon: Icon,
-  dot,
   count,
   selected,
   onSelect,
@@ -715,7 +721,6 @@ function CategoryChip({
   label: string;
   title?: string;
   icon?: LucideIcon;
-  dot?: string;
   count: number | null;
   selected: boolean;
   onSelect: () => void;
@@ -743,8 +748,6 @@ function CategoryChip({
           aria-hidden
           className={cn('size-3.5', selected ? 'text-foreground' : 'text-muted-foreground')}
         />
-      ) : dot ? (
-        <span aria-hidden className={cn('size-2 rounded-full', dot)} />
       ) : null}
       {label}
       <span
@@ -780,7 +783,7 @@ function FilterSelect({
         onChange={(event) => onChange(event.target.value)}
         aria-label={label}
         className={`h-9 rounded-md border border-input px-2 text-base text-foreground md:text-sm ${stacked ? 'w-full' : ''} ${
-          value ? 'border-primary/60 bg-primary/10' : 'border-input bg-background'
+          value ? 'border-primary/60 bg-primary/10' : 'border-input bg-popover'
         }`}
       >
         <option value="">All</option>

@@ -5,7 +5,6 @@ import { Button } from '@ci/shadcn';
 
 import { useAuth } from '@/hooks';
 
-import { OnboardingButton } from './OnboardingButton';
 import { StepHeader } from './StepHeader';
 import { useOnboardService } from './useOnboardService';
 
@@ -86,7 +85,7 @@ export function RunFirstSyncStep() {
         </p>
       )}
 
-      <OnboardingButton
+      <Button
         type="button"
         size="lg"
         className="w-full h-14 text-lg sm:text-xl"
@@ -98,7 +97,7 @@ export function RunFirstSyncStep() {
           : syncError
             ? 'Retry first sync'
             : 'Run my first sync and finish'}
-      </OnboardingButton>
+      </Button>
 
       <Button
         type="button"

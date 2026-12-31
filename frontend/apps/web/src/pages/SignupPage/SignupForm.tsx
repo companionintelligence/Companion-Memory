@@ -12,7 +12,7 @@ import {
   formDataResolver,
   formDataSchema as s,
 } from '@ci/shadcn';
-import { AlertCircleIcon } from '@ci/shadcn/icons';
+import { AlertCircleIcon, UserRoundPlus } from '@ci/shadcn/icons';
 
 import { useFeatures } from '@/common/feature';
 
@@ -173,7 +173,7 @@ export function SignupForm({ onSubmit }: SignupFormProps) {
 
   return (
     <Form {...form}>
-      <form noValidate onSubmit={form.handleSubmit(handleSubmit)} className="w-full space-y-6">
+      <form noValidate onSubmit={form.handleSubmit(handleSubmit)} className="w-full space-y-4">
         <Form.Field
           control={form.control}
           name="name"
@@ -181,7 +181,7 @@ export function SignupForm({ onSubmit }: SignupFormProps) {
             <Form.Item>
               <Form.Label>Name</Form.Label>
               <Form.Control>
-                <Input {...field} autoComplete="name" />
+                <Input {...field} autoComplete="name" className="min-h-11" />
               </Form.Control>
               <Form.Message />
             </Form.Item>
@@ -195,7 +195,7 @@ export function SignupForm({ onSubmit }: SignupFormProps) {
             <Form.Item>
               <Form.Label>Email</Form.Label>
               <Form.Control>
-                <EmailInput {...field} autoComplete="username" />
+                <EmailInput {...field} autoComplete="username" className="min-h-11" />
               </Form.Control>
               <Form.Message />
             </Form.Item>
@@ -209,7 +209,7 @@ export function SignupForm({ onSubmit }: SignupFormProps) {
             <Form.Item>
               <Form.Label>Password</Form.Label>
               <Form.Control>
-                <PasswordInput {...field} autoComplete="new-password" />
+                <PasswordInput {...field} autoComplete="new-password" className="min-h-11" />
               </Form.Control>
               <Form.Message />
             </Form.Item>
@@ -227,7 +227,7 @@ export function SignupForm({ onSubmit }: SignupFormProps) {
                   {/* No default value: an untouched code must reach the server as
                       absent, not as an empty string. The '' only keeps the input
                       controlled from the first render. */}
-                  <Input {...field} value={field.value ?? ''} />
+                  <Input {...field} value={field.value ?? ''} className="min-h-11" />
                 </Form.Control>
                 <Form.Message />
               </Form.Item>
@@ -242,7 +242,8 @@ export function SignupForm({ onSubmit }: SignupFormProps) {
           </Alert>
         )}
 
-        <LoadingButton className="w-full" type="submit" loading={loading}>
+        <LoadingButton className="min-h-11 w-full" type="submit" loading={loading}>
+          {!loading && <UserRoundPlus aria-hidden />}
           Sign up
         </LoadingButton>
       </form>

@@ -22,10 +22,8 @@ import {
  * busy/stuck?" — so category carries a colour in the table, in the filters and
  * on the schedules.
  *
- * Colours are Tailwind `-400` foregrounds on a `/10` tint of the same hue. That
- * pairing clears WCAG AA (≥4.5:1) on this dark surface, and every swatch is
- * ALWAYS accompanied by its text label — colour is a second channel here, never
- * the only one (WCAG 1.4.1).
+ * CI-Common's category scale supplies the swatches. Keep the label in the
+ * foreground colour so it remains readable in both themes.
  */
 export const CATEGORY_LABELS: Record<string, string> = {
   search: 'Search index',
@@ -41,34 +39,19 @@ export const CATEGORY_LABELS: Record<string, string> = {
   unclassified: 'Unclassified',
 };
 
-/** Badge/pill classes per category: text + tint + border, one hue each. */
-export const CATEGORY_STYLES: Record<string, string> = {
-  search: 'text-sky-400 bg-sky-400/10 border-sky-400/30',
-  ingest: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/30',
-  enrich: 'text-violet-400 bg-violet-400/10 border-violet-400/30',
-  graph: 'text-amber-400 bg-amber-400/10 border-amber-400/30',
-  pipeline: 'text-cyan-400 bg-cyan-400/10 border-cyan-400/30',
-  import: 'text-orange-400 bg-orange-400/10 border-orange-400/30',
-  llm: 'text-fuchsia-400 bg-fuchsia-400/10 border-fuchsia-400/30',
-  personalization: 'text-rose-400 bg-rose-400/10 border-rose-400/30',
-  planning: 'text-teal-400 bg-teal-400/10 border-teal-400/30',
-  maintenance: 'text-slate-400 bg-slate-400/10 border-slate-400/30',
-  unclassified: 'text-muted-foreground bg-muted/40 border-border',
-};
-
-/** Just the dot colour, for compact rows where a full pill is too heavy. */
-export const CATEGORY_DOT: Record<string, string> = {
-  search: 'bg-sky-400',
-  ingest: 'bg-emerald-400',
-  enrich: 'bg-violet-400',
-  graph: 'bg-amber-400',
-  pipeline: 'bg-cyan-400',
-  import: 'bg-orange-400',
-  llm: 'bg-fuchsia-400',
-  personalization: 'bg-rose-400',
-  planning: 'bg-teal-400',
-  maintenance: 'bg-slate-400',
-  unclassified: 'bg-muted-foreground',
+/** One swatch per category for the history plots, legend, queues and rows. */
+const CATEGORY_COLOR: Record<string, string> = {
+  search: 'var(--category-social)',
+  ingest: 'var(--category-data)',
+  enrich: 'var(--category-media)',
+  graph: 'var(--category-security)',
+  pipeline: 'var(--category-automation)',
+  import: 'var(--category-finance)',
+  llm: 'var(--category-ai)',
+  personalization: 'var(--category-photography)',
+  planning: 'var(--category-development)',
+  maintenance: 'var(--category-utilities)',
+  unclassified: 'var(--muted-foreground)',
 };
 
 /**
@@ -148,31 +131,8 @@ export const CATEGORIES_IN_SYSTEM_ORDER: readonly string[] = JOB_SYSTEMS.flatMap
   (system) => system.categories,
 );
 
-/**
- * The same ten hues as {@link CATEGORY_DOT}, as literal colours.
- *
- * Recharts needs a value it can put in `stroke`/`fill`, not a Tailwind class,
- * and the two must not drift — a legend swatch that disagrees with the chip
- * above it is worse than no colour at all. These are Tailwind's own `-400`
- * values, the same step the class map uses, so the pairs stay identical by
- * construction rather than by eye.
- */
-export const CATEGORY_CHART_COLOR: Record<string, string> = {
-  search: '#38bdf8', // sky-400
-  ingest: '#34d399', // emerald-400
-  enrich: '#a78bfa', // violet-400
-  graph: '#fbbf24', // amber-400
-  pipeline: '#22d3ee', // cyan-400
-  import: '#fb923c', // orange-400
-  llm: '#e879f9', // fuchsia-400
-  personalization: '#fb7185', // rose-400
-  planning: '#2dd4bf', // teal-400
-  maintenance: '#94a3b8', // slate-400
-  unclassified: '#64748b', // slate-500 — deliberately duller than the ten real ones
-};
-
 export function categoryChartColor(category: string | null | undefined): string {
-  return CATEGORY_CHART_COLOR[category ?? ''] ?? CATEGORY_CHART_COLOR.unclassified;
+  return CATEGORY_COLOR[category ?? ''] ?? CATEGORY_COLOR.unclassified;
 }
 
 export function categoryLabel(category: string | null | undefined): string {
@@ -181,12 +141,4 @@ export function categoryLabel(category: string | null | undefined): string {
 
 export function categoryIcon(category: string | null | undefined): LucideIcon {
   return CATEGORY_ICON[category ?? ''] ?? CircleQuestionMark;
-}
-
-export function categoryStyle(category: string | null | undefined): string {
-  return CATEGORY_STYLES[category ?? ''] ?? CATEGORY_STYLES.unclassified;
-}
-
-export function categoryDot(category: string | null | undefined): string {
-  return CATEGORY_DOT[category ?? ''] ?? CATEGORY_DOT.unclassified;
 }

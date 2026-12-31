@@ -1,5 +1,13 @@
 import type { LucideIcon } from '@ci/shadcn/icons';
-import { Activity, CircleSlash, LayoutDashboard, LineChart, Timer } from '@ci/shadcn/icons';
+import {
+  Activity,
+  CalendarClock,
+  LayoutDashboard,
+  ChartNoAxesCombined,
+  MailWarning,
+  SlidersHorizontal,
+  ListTodo,
+} from '@ci/shadcn/icons';
 
 import {
   CATEGORIES_IN_SYSTEM_ORDER,
@@ -34,6 +42,16 @@ export interface JobsSection {
 /** Route prefix for a category deep-link, e.g. `/jobs/category/ingest`. */
 export const JOBS_CATEGORY_BASE = '/jobs/category';
 
+/** Share section icons between dashboard headings, status shortcuts and rail destinations. */
+export const JOB_ICONS = {
+  Health: Activity,
+  History: ChartNoAxesCombined,
+  Schedules: CalendarClock,
+  'Dead letters': MailWarning,
+  Controls: SlidersHorizontal,
+  Jobs: ListTodo,
+} as const;
+
 export const JOBS_SECTIONS: readonly JobsSection[] = [
   {
     id: 'overview',
@@ -48,21 +66,21 @@ export const JOBS_SECTIONS: readonly JobsSection[] = [
     id: 'jobs-history',
     to: '/jobs/history',
     label: 'History',
-    icon: LineChart,
+    icon: JOB_ICONS.History,
     match: (p) => p === '/jobs/history',
   },
   {
     id: 'jobs-schedules',
     to: '/jobs/schedules',
     label: 'Schedules',
-    icon: Timer,
+    icon: JOB_ICONS.Schedules,
     match: (p) => p === '/jobs/schedules',
   },
   {
     id: 'jobs-dead-letters',
     to: '/jobs/dead-letters',
     label: 'Dead letters',
-    icon: CircleSlash,
+    icon: JOB_ICONS['Dead letters'],
     match: (p) => p === '/jobs/dead-letters',
   },
 ];

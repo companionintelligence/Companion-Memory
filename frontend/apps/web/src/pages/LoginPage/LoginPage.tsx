@@ -1,10 +1,11 @@
 import type { BaseSyntheticEvent } from 'react';
 import { useEffect, useState } from 'react';
 
-import { Alert, Button, Card, Separator } from '@ci/shadcn';
-import { AlertCircleIcon } from '@ci/shadcn/icons';
+import { Alert, Button } from '@ci/shadcn';
+import { AlertCircleIcon, Mail } from '@ci/shadcn/icons';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
+import { AccountCard, AccountDivider } from '@/components/AccountCard';
 import { OidcButton } from '@/components/OidcButton';
 import { RecoveryForm } from '@/components/RecoveryForm';
 import { useAuth } from '@/hooks';
@@ -81,70 +82,55 @@ export function LoginPage() {
   };
 
   return (
-    <div className="w-full max-w-sm">
-      <Card>
-        <Card.Header>
-          <h1 className="text-base font-semibold leading-4">Log in</h1>
-          <Card.Description>Sign in to access your account</Card.Description>
-        </Card.Header>
+    <AccountCard
+      title="Log in"
+      footer={
+        <>
+          Don’t have an account?{' '}
+          <Button variant="link" className="min-h-11 p-0 underline" asChild>
+            <Link to="/signup">Sign up</Link>
+          </Button>
+        </>
+      }
+    >
+      {error != null && !showPasswordForm && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertCircleIcon />
+          <Alert.Title>
+            {error instanceof Error ? error.message : 'Sign in failed. Please try again.'}
+          </Alert.Title>
+        </Alert>
+      )}
+      {oidcError && error == null && (
+        <p role="alert" className="text-destructive mb-4 text-center text-sm">
+          {oidcErrorMessage(oidcError)}
+        </p>
+      )}
 
-        <Card.Content>
-          {error != null && !showPasswordForm && (
-            <Alert variant="destructive" className="mb-4">
-              <AlertCircleIcon />
-              <Alert.Title>
-                {error instanceof Error ? error.message : 'Sign in failed. Please try again.'}
-              </Alert.Title>
-            </Alert>
-          )}
-          {oidcError && error == null && (
-            <p role="alert" className="text-destructive mb-4 text-center text-sm">
-              {oidcErrorMessage(oidcError)}
-            </p>
-          )}
+      {registration && (
+        <p role="status" className="mb-4 text-center text-sm text-muted-foreground">
+          {registration}
+        </p>
+      )}
 
-          {registration && (
-            <p role="status" className="mb-4 text-center text-sm text-muted-foreground">
-              {registration}
-            </p>
-          )}
+      <OidcButton label="Sign in with Companion account" redirect={from} />
 
-          <OidcButton label="Sign in with Companion account" redirect={from} />
-
-          {showPasswordForm ? (
-            <>
-              <div className="relative my-4">
-                <div className="absolute inset-0 flex items-center">
-                  <Separator className="w-full" />
-                </div>
-                <div className="relative flex justify-center text-xs ">
-                  <span className="bg-card text-muted-foreground px-2">Or</span>
-                </div>
-              </div>
-
-              <LoginForm onSubmit={handleSubmit} />
-              <RecoveryForm />
-            </>
-          ) : (
-            <Button
-              variant="link"
-              className="text-muted-foreground mt-2 w-full"
-              onClick={() => setShowPasswordForm(true)}
-            >
-              Sign in with email instead
-            </Button>
-          )}
-        </Card.Content>
-      </Card>
-
-      <div className="mt-2 text-center text-sm">
-        Don’t have an account?{' '}
-        <Button variant="link" className="p-0" asChild>
-          <Link to="/signup" className="underline">
-            Sign up
-          </Link>
+      {showPasswordForm ? (
+        <>
+          <AccountDivider />
+          <LoginForm onSubmit={handleSubmit} />
+          <RecoveryForm />
+        </>
+      ) : (
+        <Button
+          variant="link"
+          className="mt-2 h-auto min-h-11 w-full whitespace-normal text-center"
+          onClick={() => setShowPasswordForm(true)}
+        >
+          <Mail aria-hidden />
+          Sign in with email instead
         </Button>
-      </div>
-    </div>
+      )}
+    </AccountCard>
   );
 }

@@ -1,0 +1,25 @@
+/* Shared by the app and component preview. Fallbacks for tokens 1.8. */
+:root {
+  --memory-inset: 1.5rem;
+  --memory-panel-padding: var(--ci-panel-padding, var(--memory-inset));
+  --memory-section-gap: var(--ci-section-gap, var(--memory-inset));
+}
+
+@media (max-width: 900px) {
+  :root {
+    --memory-inset: 1rem;
+  }
+}
+
+/* Keep the foreground and fill paired when the theme changes. Leave box-shadow
+   to the control so its keyboard focus ring remains visible. */
+.ci-primary-surface {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+@media (hover: hover) {
+  .ci-primary-surface:hover {
+    background-color: color-mix(in srgb, var(--primary) 90%, transparent);
+  }
+}

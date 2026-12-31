@@ -1,7 +1,15 @@
 import { useCallback, useMemo, useState } from 'react';
 
 import { Badge, Card, cn } from '@ci/shadcn';
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Hourglass, Minus } from '@ci/shadcn/icons';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Hourglass,
+  Minus,
+} from '@ci/shadcn/icons';
 
 import {
   compactNumber,
@@ -167,10 +175,13 @@ export function ImportActivityCard({
       aria-label="Import progress"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 className="font-medium">
-          Importing{' '}
-          <span className="text-muted-foreground">
-            {importing} of {batch.total} {batch.total === 1 ? 'source' : 'sources'}
+        <h2 className="flex items-center gap-2 text-base font-semibold">
+          <Download aria-hidden className="size-5 shrink-0 text-primary" />
+          <span>
+            Importing{' '}
+            <span className="text-muted-foreground">
+              {importing} of {batch.total} {batch.total === 1 ? 'source' : 'sources'}
+            </span>
           </span>
         </h2>
 
@@ -249,7 +260,7 @@ export function ImportActivityCard({
         <button
           type="button"
           onClick={() => setShowAll((current) => !current)}
-          className="cursor-pointer self-start text-xs text-muted-foreground underline-offset-2 hover:underline"
+          className="cursor-pointer self-start text-xs font-medium text-primary underline-offset-2 hover:underline"
         >
           {showAll
             ? 'Show only what is running'
@@ -556,13 +567,13 @@ function StageIcon({ stage }: { stage: ActiveImportStage }) {
   }
 
   if (stage.queueState === 'done') {
-    return <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-label="done" />;
+    return <Check className="h-3.5 w-3.5 shrink-0 text-success" aria-label="done" />;
   }
 
   // A pulsing "running" dot on a stage nothing is working on is the exact
   // false reassurance the stall flag exists to remove.
   if (stage.queueState === 'running' && stage.stalled) {
-    return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-label="stalled" />;
+    return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" aria-label="stalled" />;
   }
 
   if (stage.queueState === 'running') {

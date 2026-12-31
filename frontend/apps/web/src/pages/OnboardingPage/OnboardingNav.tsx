@@ -2,8 +2,6 @@ import { Button } from '@ci/shadcn';
 
 import { useWizardNavState } from '@/components/WizardNav';
 
-import { OnboardingButton } from './OnboardingButton';
-
 export interface OnboardingNavProps {
   /** Whether there is a previous onboarding step to go back to. */
   canGoBack: boolean;
@@ -61,7 +59,7 @@ export function OnboardingNav({ canGoBack, onBack, onSkip, onNext }: OnboardingN
       >
         Skip
       </Button>
-      <OnboardingButton
+      <Button
         type="button"
         size="lg"
         // The label is the step's own words when it has any, so the button says
@@ -72,7 +70,7 @@ export function OnboardingNav({ canGoBack, onBack, onSkip, onNext }: OnboardingN
         onClick={primaryHandler}
       >
         <span className="truncate">{primaryLabel}</span>
-      </OnboardingButton>
+      </Button>
     </div>
   );
 }
