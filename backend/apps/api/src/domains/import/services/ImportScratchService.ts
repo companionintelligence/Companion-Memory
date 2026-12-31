@@ -6,6 +6,9 @@ import { Injectable } from '@nestjs/common';
 import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 
+import { REJECTED_DIR } from '../archive/unpack';
+import { listFiles } from '../datasources/fsWalk';
+
 /**
  * The working directory a run owns, from first byte to cleanup.
  *
@@ -58,24 +61,46 @@ export class ImportScratchService {
     return (await this.leftBehindDir(userId, runId)) != null;
   }
 
+  /**
+   * Whether the run's own folder has anything in it. A stage that runs again
+   * after the folder was deleted gets a new, empty one ({@link ensureDir}).
+   */
+  async holdsFiles(userId: string, runId: string): Promise<boolean> {
+    const entries = await readdir(this.dirFor(userId, runId)).catch(() => []);
+
+    return entries.length > 0;
+  }
+
+  /**
+   * The archives still in the run's folder. The unpack deletes one as soon as
+   * everything in it is out, and the media stage deletes what it stored, so
+   * once a run is over these did not come out whole and are stored nowhere.
+   */
+  async archives(userId: string, runId: string): Promise<string[]> {
+    return listFiles(this.dirFor(userId, runId), {
+      maxDepth: Infinity,
+      match: (name) => name.toLowerCase().endsWith('.zip'),
+    });
+  }
+
   /** {@link leftBehindRunDir} for this run. */
   async leftBehindDir(userId: string, runId: string): Promise<string | null> {
     return leftBehindRunDir(userId, runId, this.dirFor(userId, runId));
   }
 
   /**
-   * Reclaim a run's directory.
+   * Reclaim a run's directory, or all of it but the files in `except`.
    *
    * Best-effort: a failure here is disk left behind, never a failed import, so
    * it is logged rather than thrown. The alternative — failing a finished run
    * because its scratch could not be removed — reports a successful import as
    * broken, which is the worse of the two.
    */
-  async reclaim(userId: string, runId: string): Promise<boolean> {
+  async reclaim(userId: string, runId: string, except: readonly string[] = []): Promise<boolean> {
     const dir = this.dirFor(userId, runId);
 
     try {
-      await rm(dir, { recursive: true, force: true });
+      await removeAllBut(except, dir);
 
       return true;
     } catch (err) {
@@ -86,6 +111,20 @@ export class ImportScratchService {
       });
 
       return false;
+    }
+  }
+}
+
+/**
+ * Delete `target`, but none of `files`. The folder the unpack sets archives
+ * aside in stays whole, for the note beside each one that says why.
+ */
+async function removeAllBut(files: readonly string[], target: string): Promise<void> {
+  if (!files.some((file) => file === target || file.startsWith(target + path.sep))) {
+    await rm(target, { recursive: true, force: true });
+  } else if (!files.includes(target) && path.basename(target) !== REJECTED_DIR) {
+    for (const entry of await readdir(target)) {
+      await removeAllBut(files, path.join(target, entry));
     }
   }
 }

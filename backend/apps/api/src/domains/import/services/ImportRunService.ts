@@ -22,6 +22,7 @@ import { ImportRunEntity, type ImportRun, type ImportRunSource } from '../entiti
 import { ImportStageEntity, type ImportStage } from '../entities/ImportStageEntity';
 import { ImportStageEvent } from '../events';
 import { FILE_CLASSIFICATIONS } from '../push/canonical';
+import { failedUploadExistsSql, waitingAttachmentsSql, waitingMediaSql } from '../stages/unstoredFiles';
 import type { StageFailureContext } from '../telemetry/stageSummary';
 import type { StageOutcome } from '../types';
 
@@ -361,6 +362,14 @@ export function unstoredMediaExistsSql(runRef: string, classificationsParam: str
                AND metadata->>'FileId' IS NULL
                AND metadata->>'FileMediaError' IS NULL
           )`;
+}
+
+/** A connector's run whose files still have to be stored. See {@link ImportRunService.runsStoppedAtMedia}. */
+export interface StoppedConnectorRun {
+  runId: string;
+  label: string;
+  mediaStageId: string;
+  pushStageId: string;
 }
 
 /**
@@ -1587,19 +1596,34 @@ export class ImportRunService {
    * `queued` and the run is still closed. Two statements opened exactly that
    * instant, and a discard or a sweep landing in it would take the run this
    * retry is about to hand a worker.
+   *
+   * A media stage that completed is taken too, once its run is over, while an
+   * upload of it failed: the run's folder is kept for those files, and running
+   * the stage again is how they get stored. It leaves alone what is stored.
+   *
+   * With `inProcess` no job is sent: the caller runs the stage itself, right
+   * away, as it does for a run of {@link createInProcessRun}.
    */
-  async retryStage(ctx: UserServiceContext, runId: string, stageId: string): Promise<boolean> {
+  async retryStage(
+    ctx: UserServiceContext,
+    runId: string,
+    stageId: string,
+    options: { inProcess?: boolean } = {},
+  ): Promise<boolean> {
     const rows = await this.dataSource.query<Array<{ id: string; seq: number }>>(
       `WITH requeued AS (
          UPDATE ci_import.import_stages s
             SET status = 'queued', error = NULL, started_at = NULL, finished_at = NULL,
-                processed = 0, duration_ms = NULL
+                processed = 0, duration_ms = NULL, updated_at = now()
           WHERE s.id = $1::uuid
             AND s.run_id = $2::uuid
-            AND s.status IN ('failed', 'cancelled')
+            AND (s.status IN ('failed', 'cancelled')
+                 OR (s.kind = 'media' AND s.status = 'completed'
+                     AND ${failedUploadExistsSql('s.run_id')}))
             AND EXISTS (
               SELECT 1 FROM ci_import.import_runs r
                WHERE r.id = s.run_id AND r.user_id = $3::uuid
+                 AND (s.status <> 'completed' OR (r.finished_at IS NOT NULL AND r.status <> 'cancelled'))
             )
       RETURNING s.id, s.seq, s.run_id),
        reopened AS (
@@ -1616,9 +1640,11 @@ export class ImportRunService {
       return false;
     }
 
-    await this.enqueueStage(ctx.userId, runId, { id: rows[0].id } as ImportStage);
+    if (!options.inProcess) {
+      await this.enqueueStage(ctx.userId, runId, { id: rows[0].id } as ImportStage);
+    }
 
-    this.logger.log('Re-queued a failed import stage', { runId, stageId, userId: ctx.userId });
+    this.logger.log('Re-queued an import stage', { runId, stageId, userId: ctx.userId });
 
     return true;
   }
@@ -2392,17 +2418,86 @@ export class ImportRunService {
    * every wizard import, because the wizard requested `[unpack, parse]` and the
    * deferred push appended a bare `push`, so `media` never ran.
    *
+   * A `FileMediaError` settles the row only when it says the file is missing.
+   * An upload that FAILED, of a media item or of a message's attachment, is
+   * still to be stored, and this tree has the only copy to store it from. Every
+   * photo tried while the object store was away or full was lost that way.
+   *
    * Asked at reclaim time rather than trusted from the stage list, because the
    * stage list is configuration and this is the thing configuration must not be
    * able to get wrong. Mirrors `MediaStage.mediaPredicate()`.
    */
   async hasUnstoredMedia(runId: string): Promise<boolean> {
     const [row] = (await this.dataSource.query(
-      `SELECT ${unstoredMediaExistsSql('$1::uuid', '$2')} AS pending`,
+      `SELECT ${unstoredMediaExistsSql('$1::uuid', '$2')}
+           OR ${failedUploadExistsSql('$1::uuid')} AS pending`,
       [runId, [...FILE_CLASSIFICATIONS]],
     )) as Array<{ pending: boolean }>;
 
     return row?.pending === true;
+  }
+
+  /**
+   * Does this run name a file that is not stored and still can be, of a media
+   * item or of a message, tried or not?
+   *
+   * Wider than {@link hasUnstoredMedia}, which leaves out the attachments that
+   * nothing tried yet. A connector asks this one: when its media stage fails,
+   * those are most of what its folder holds.
+   */
+  async hasFilesToStore(runId: string): Promise<boolean> {
+    const [row] = await this.dataSource.query<Array<{ waiting: boolean }>>(
+      `SELECT EXISTS (
+                SELECT 1 FROM ci_import.staged_items
+                 WHERE (${waitingMediaSql('$1::uuid', '$2')})
+                    OR (${waitingAttachmentsSql('$1::uuid')})
+              ) AS waiting`,
+      [runId, [...FILE_CLASSIFICATIONS]],
+    );
+
+    return row?.waiting === true;
+  }
+
+  /**
+   * The runs of a connector that ended because their media stage failed, oldest
+   * first, with the stages that are left to run.
+   */
+  async runsStoppedAtMedia(userId: string, dataSource: string): Promise<StoppedConnectorRun[]> {
+    return this.dataSource.query<StoppedConnectorRun[]>(
+      `SELECT r.id AS "runId", r.label, m.id AS "mediaStageId", p.id AS "pushStageId"
+         FROM ci_import.import_runs r
+         JOIN ci_import.import_stages m ON m.run_id = r.id AND m.kind = 'media' AND m.status = 'failed'
+         JOIN ci_import.import_stages p ON p.run_id = r.id AND p.kind = 'push' AND p.status = 'queued'
+        WHERE r.user_id = $1::uuid
+          AND r.source = 'connections'
+          AND r.declared_sources = ARRAY[$2]::text[]
+          AND r.finished_at IS NOT NULL
+          AND r.status <> 'cancelled'
+        ORDER BY r.created_at, r.id`,
+      [userId, dataSource],
+    );
+  }
+
+  /**
+   * Record that a finished run's folder is kept for this many archives, beside
+   * the `rejected` that says why each did not come out whole.
+   *
+   * False for a run that has no unpack stage. An archive in the folder of such a
+   * run came over a connection, as an attachment like any other.
+   */
+  async noteKeptArchives(runId: string, archives: number): Promise<boolean> {
+    const noted = await this.dataSource.query<Array<{ id: string }>>(
+      `WITH noted AS (
+         UPDATE ci_import.import_stages
+            SET detail = COALESCE(detail, '{}'::jsonb) || jsonb_build_object('keptArchives', $2::int)
+          WHERE run_id = $1::uuid AND kind = 'unpack'
+        RETURNING id
+       )
+       SELECT id FROM noted`,
+      [runId, archives],
+    );
+
+    return noted.length > 0;
   }
 
   /**

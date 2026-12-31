@@ -1912,6 +1912,146 @@ describeWithDatabase(`import retention (${importDatabase.target})`, () => {
     });
   });
 
+  /**
+   * A finished run keeps its folder for a file it could not store or unpack,
+   * because that can be the only copy. Someone has to be able to see that, to
+   * have it stored after all, and to be rid of it.
+   */
+  describe('the files a finished run kept', () => {
+    const KEPT_FULL = { ...FULL, stages: 4 };
+
+    /** One of the run's two photos is stored; storing the other failed, and its folder has the file. */
+    async function runWithFailedUpload(stages: readonly ImportStageKindName[]): Promise<string> {
+      const runId = await seedRun({ stages, classification: 'photo' });
+      const [stored, failed] = await stagedItemIds(runId);
+
+      await stampMetadata(stored, { FileId: randomUUID() });
+      await stampMetadata(failed, {
+        FileMediaError: 'socket hang up',
+        FileMediaErrorReason: 'media_upload_failed',
+      });
+      await dataSource.query(`UPDATE ci_import.staged_sources SET status = 'moved' WHERE run_id = $1::uuid`, [
+        runId,
+      ]);
+      await putInFolder(runId, 'two.jpg');
+
+      return runId;
+    }
+
+    async function putInFolder(runId: string, name: string): Promise<void> {
+      const dir = scratch.dirFor(userId, runId);
+
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, name), 'the only copy');
+    }
+
+    it('are counted, and no sweep takes them however old they get', async () => {
+      const runId = await runWithFailedUpload(['unpack', 'parse', 'media', 'push']);
+
+      await drain(runId);
+      await finish(runId, 400);
+      await retention.sweep();
+
+      expect(await counts(runId)).toEqual(KEPT_FULL);
+      expect(await scratch.holdsFiles(userId, runId)).toBe(true);
+      expect(await retention.keptFiles({ id: runId, userId })).toEqual({ items: 1, archives: 0 });
+    });
+
+    it('count a message whose attachment is not stored, and the archives', async () => {
+      const runId = await seedRun({ stages: ['unpack', 'parse', 'media'] });
+      const [message, other] = await stagedItemIds(runId);
+      const attachment = { MediaAttachments: [{ path: 'a.pdf' }], AttachmentFileIds: [] };
+
+      await stampMetadata(message, { ...attachment, AttachmentDrops: { media_upload_failed: 1 } });
+      await stampMetadata(other, { ...attachment, AttachmentDrops: { media_path_missing: 1 } });
+      await finish(runId, 0);
+      await harness.service.noteKeptArchives(runId, 2);
+
+      // Nothing on disk, so there is nothing to tell anyone about.
+      expect(await retention.keptFiles({ id: runId, userId })).toBeNull();
+
+      await putInFolder(runId, 'a.pdf');
+      expect(await retention.keptFiles({ id: runId, userId })).toEqual({ items: 1, archives: 2 });
+    });
+
+    it('go when their owner says so, and the run then ages like any other', async () => {
+      const runId = await runWithFailedUpload(['unpack', 'parse', 'media', 'push']);
+
+      await drain(runId);
+      await finish(runId, 200);
+
+      expect(await retention.deleteKeptFiles({ userId: randomUUID() }, runId)).toBeNull();
+      expect(await scratch.holdsFiles(userId, runId)).toBe(true);
+
+      expect(await retention.deleteKeptFiles({ userId }, runId)).toBe(true);
+      expect(await scratch.exists(userId, runId)).toBe(false);
+      expect(await counts(runId)).toEqual(KEPT_FULL);
+      expect(await retention.keptFiles({ id: runId, userId })).toBeNull();
+      expect(await retention.deleteKeptFiles({ userId }, runId)).toBe(false);
+
+      await retention.sweep();
+      expect(await counts(runId)).toEqual(GONE);
+    });
+
+    it('stay while the run may still need them', async () => {
+      const working = await runWithFailedUpload(['unpack', 'parse', 'media']);
+
+      await expect(retention.deleteKeptFiles({ userId }, working)).rejects.toThrow(/still working/);
+
+      // Its archive waits in the folder for a retry of the unpack.
+      const { runId: notRead } = await failedAfterMoveRun(1);
+
+      await putInFolder(notRead, 'export.zip');
+      await expect(retention.deleteKeptFiles({ userId }, notRead)).rejects.toThrow(
+        /not read all of its files/,
+      );
+
+      for (const runId of [working, notRead]) {
+        expect(await scratch.holdsFiles(userId, runId)).toBe(true);
+        await rm(scratch.dirFor(userId, runId), { recursive: true, force: true });
+      }
+    });
+
+    it('go with an upload that its owner discards before syncing it', async () => {
+      const photos = await runWithFailedUpload(['unpack', 'parse', 'media']);
+      const letters = await seedRun({ stages: ['unpack', 'parse', 'media'] });
+
+      await finish(photos, 0, 'partial');
+      await finish(letters, 0, 'partial');
+      await harness.service.noteKeptArchives(letters, 1);
+      await putInFolder(letters, 'letters.zip');
+
+      for (const runId of [photos, letters]) {
+        expect(await retention.discardRun({ userId }, runId)).toMatchObject({
+          runId,
+          scratchTreeReclaimed: true,
+        });
+        expect(await counts(runId)).toEqual(GONE);
+        expect(await scratch.exists(userId, runId)).toBe(false);
+      }
+    });
+
+    it('are not a discard’s to take when they came from the inbox', async () => {
+      const runId = await runWithFailedUpload(['unpack', 'parse', 'media']);
+
+      await finish(runId, 0, 'partial');
+      await dataSource.query(
+        `UPDATE ci_import.staged_sources
+            SET origin = 'inbox', drop_id = NULL, expires_at = NULL, source_path = $2
+          WHERE run_id = $1::uuid`,
+        [runId, path.join(userInboxDir(userId), runId)],
+      );
+
+      await expect(retention.discardRun({ userId }, runId)).rejects.toThrow(/Delete those files first/);
+      expect(await counts(runId)).toEqual(FULL);
+      expect(await scratch.holdsFiles(userId, runId)).toBe(true);
+
+      expect(await retention.deleteKeptFiles({ userId }, runId)).toBe(true);
+      expect(await retention.discardRun({ userId }, runId)).toMatchObject({ runId });
+      expect(await counts(runId)).toEqual(GONE);
+    });
+  });
+
   // ── the dials ─────────────────────────────────────────────────────────────
 
   describe('configuration', () => {

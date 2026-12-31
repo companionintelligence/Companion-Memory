@@ -33,6 +33,7 @@ import { RedirectKnownUser } from '@/components/RedirectKnownUser';
 import { RequireOnboarded } from '@/components/RequireOnboarded';
 import { ThemeProvider, BackgroundProvider } from '@/components/ThemePicker';
 import { UnsentCapturesSignOutDialog } from '@/components/UnsentCapturesSignOutDialog';
+import { WaitingUploadSender } from '@/components/WaitingUploadSender';
 import { WidgetDeepLinkRouter } from '@/components/WidgetDeepLinkRouter';
 import { WidgetSnapshotSync } from '@/components/WidgetSnapshotSync';
 import {
@@ -206,9 +207,12 @@ function Providers({ children }: { children: ReactNode }) {
               <OfflineWriteDialog />
               <OutboxQueueProvider args={[]}>
                 <AuthProvider args={[]}>
-                  {/* The phone's sign-out asks here when captures have not uploaded, whichever
-                      Log out started it. */}
+                  {/* A sign-out asks here when captures have not uploaded, whichever Log out
+                      started it. */}
                   <UnsentCapturesSignOutDialog />
+                  {/* Inside ConnectionModeProvider and AuthProvider: photos and recordings that
+                      could not be uploaded go out once Memory answers and someone is signed in. */}
+                  <WaitingUploadSender />
                   <FeaturesProvider args={[]}>
                     <ModelProvider args={[]}>
                       {/* Beside the model list: whether Memory Desktop is closed, which is why the model is gone

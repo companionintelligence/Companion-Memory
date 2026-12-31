@@ -460,6 +460,93 @@ describe('RunPipeline retry failed push', () => {
 });
 
 /**
+ * The files a finished run kept, because they can be the only copy.
+ *
+ * A photo that could not be stored used to be reported as missing for good, with
+ * no button that could bring it back, and its file was deleted with the rest of
+ * the import. The file stays now, so its owner needs the way to store it and the
+ * way to get the disk space back.
+ */
+describe('RunPipeline kept files', () => {
+  function runKeeping(keptFiles: ImportRunDetail['keptFiles'], mediaStatus = 'completed'): ImportRunDetail {
+    const run = runWith({ pushed: 10, failed: 0 });
+    const media = {
+      ...run.stages[0],
+      id: 'stage-media',
+      seq: 1,
+      kind: 'media',
+      status: mediaStatus,
+      detail: {},
+    };
+
+    return { ...run, stages: [media, ...run.stages], keptFiles };
+  }
+
+  it('stores the files again by running the stage that stores files', () => {
+    const onRetryStage = vi.fn();
+
+    render(<RunPipeline run={runKeeping({ items: 3, archives: 0 })} onRetryStage={onRetryStage} />);
+
+    expect(screen.getByText('3 items have files that could not be stored yet')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try to store them again' }));
+    expect(onRetryStage).toHaveBeenCalledWith('stage-media');
+  });
+
+  it('leaves the retry to the stage itself when that failed', () => {
+    render(<RunPipeline run={runKeeping({ items: 3, archives: 0 }, 'failed')} onRetryStage={vi.fn()} />);
+
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try to store them again' })).not.toBeInTheDocument();
+  });
+
+  it('names an archive that did not come out whole, which no retry can help', () => {
+    render(
+      <RunPipeline
+        run={runKeeping({ items: 0, archives: 1 })}
+        onRetryStage={vi.fn()}
+        onDeleteKeptFiles={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('1 archive could not be unpacked completely')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try to store them again' })).not.toBeInTheDocument();
+  });
+
+  it('deletes the files only after a second click that says it is for good', () => {
+    const onDeleteKeptFiles = vi.fn();
+
+    render(<RunPipeline run={runKeeping({ items: 1, archives: 0 })} onDeleteKeptFiles={onDeleteKeptFiles} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete these files' }));
+
+    expect(onDeleteKeptFiles).not.toHaveBeenCalled();
+    expect(screen.getByText(/for good\. They may be the only copy/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep' }));
+    expect(onDeleteKeptFiles).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete these files' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+    expect(onDeleteKeptFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('says where to do that when the host offers neither', () => {
+    render(<RunPipeline run={runKeeping({ items: 2, archives: 0 })} />);
+
+    expect(screen.getByText(/until they are stored or you delete them in History/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /store|delete/i })).not.toBeInTheDocument();
+  });
+
+  it('says nothing for a run that kept nothing, or from an older server', () => {
+    const { rerender } = render(<RunPipeline run={runKeeping(null)} onDeleteKeptFiles={vi.fn()} />);
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    rerender(<RunPipeline run={runKeeping(undefined)} onDeleteKeptFiles={vi.fn()} />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+/**
  * What a finished run says about each stage.
  *
  * The QA run of the 701,447-record Google Takeout showed a green check beside

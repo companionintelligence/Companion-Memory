@@ -580,11 +580,14 @@ export class ImportStageListener implements OnApplicationBootstrap {
         // the archive.
         //
         // And not while any staged row's bytes are still only here. A media row
-        // that never reached MediaStage has its photo/video/voicemail in this
-        // tree and nowhere else; deleting it leaves a content row pointing at a
-        // file that does not exist, unrecoverably. Checked against the rows
-        // rather than the run's stage list, because a run whose stages omit
-        // `media` is precisely the case that lost the bytes.
+        // that never reached MediaStage, or whose upload failed there, has its
+        // photo/video/voicemail in this tree and nowhere else; deleting it
+        // leaves a content row pointing at a file that does not exist,
+        // unrecoverably. Checked against the rows rather than the run's stage
+        // list, because a run whose stages omit `media` is precisely the case
+        // that lost the bytes. The tree then stays until the media stage has
+        // stored them or the run's owner deletes them. An EMPTY tree holds
+        // nothing to wait for: the files were deleted before.
         //
         // And not unless the run closed `completed` or `partial`, the only
         // closes that consume its source. A cancel that landed between this
@@ -607,14 +610,28 @@ export class ImportStageListener implements OnApplicationBootstrap {
             userId: payload.userId,
             scratchDir,
           });
-        } else if (unstoredMedia) {
+        } else if (unstoredMedia && (await this.scratch.holdsFiles(payload.userId, payload.runId))) {
           this.logger.warn(
             'Import still holds media whose bytes were never stored; keeping its scratch tree. ' +
-              'Run the media stage for this run before the tree is reclaimed.',
+              'Run the media stage for this run again, or delete its files (DELETE /import/runs/:runId/files).',
             { runId: payload.runId, userId: payload.userId, scratchDir },
           );
         } else {
-          await this.scratch.reclaim(payload.userId, payload.runId);
+          // Of the tree of a run that is done, only the archives in it that did
+          // not come out whole stay: nothing stored them, and they too can be
+          // the only copy. Their owner deletes them once they are not needed.
+          const archives = await this.scratch.archives(payload.userId, payload.runId);
+
+          if (archives.length > 0 && (await this.runs.noteKeptArchives(payload.runId, archives.length))) {
+            this.logger.warn(
+              'Import could not unpack every archive in full; keeping those, and nothing else of its scratch ' +
+                'tree. Delete them with DELETE /import/runs/:runId/files once they are not needed.',
+              { runId: payload.runId, userId: payload.userId, archives },
+            );
+            await this.scratch.reclaim(payload.userId, payload.runId, archives);
+          } else {
+            await this.scratch.reclaim(payload.userId, payload.runId);
+          }
         }
       }
 

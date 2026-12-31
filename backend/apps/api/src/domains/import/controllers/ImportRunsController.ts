@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Body,
   Controller,
   Delete,
@@ -33,7 +34,11 @@ import {
   type BundleCatalogEntry,
   type SourceCatalogEntry,
 } from '../services/DataSourceCatalogService';
-import { ImportRetentionService, type DiscardedRun } from '../services/ImportRetentionService';
+import {
+  ImportRetentionService,
+  type DiscardedRun,
+  type KeptFiles,
+} from '../services/ImportRetentionService';
 import { ImportRunService } from '../services/ImportRunService';
 import { ObjectCountService, type ObjectCountEntry } from '../services/ObjectCountService';
 import { isStageStalled } from '../services/stageLiveness';
@@ -142,6 +147,13 @@ export interface StageSummary {
 
 export interface RunDetail extends RunSummary {
   stages: StageSummary[];
+  /**
+   * What a finished run could not store or unpack and this server still has:
+   * that can be the only copy. Running the media stage again stores the files of
+   * the items, `DELETE runs/:runId/files` removes everything that was kept. Null
+   * when there is nothing.
+   */
+  keptFiles: KeptFiles | null;
 }
 
 export interface StartRunBody {
@@ -312,7 +324,7 @@ export class ImportRunsController {
       },
     );
 
-    return { ...toRunSummary(run), stages: stages.map(toStageSummary) };
+    return { ...toRunSummary(run), stages: stages.map(toStageSummary), keptFiles: null };
   }
 
   /**
@@ -439,7 +451,12 @@ export class ImportRunsController {
 
     const stages = detail.stages.map(toStageSummary);
 
-    return { ...toRunSummary(detail.run), stalled: stages.some((stage) => stage.stalled), stages };
+    return {
+      ...toRunSummary(detail.run),
+      stalled: stages.some((stage) => stage.stalled),
+      stages,
+      keptFiles: detail.run.finishedAt == null ? null : await this.retention.keptFiles(detail.run),
+    };
   }
 
   /**
@@ -549,6 +566,38 @@ export class ImportRunsController {
   }
 
   /**
+   * Delete the files a finished run kept because it could not store or unpack
+   * them (`keptFiles` on the run), and keep the run and its records.
+   *
+   * They can be the only copies, and nothing deletes them on its own, so this
+   * asks for `?confirm=delete` like the discard above asks for its own word.
+   */
+  @UseGuards(JwtOrApiKeyAuthGuard)
+  @Delete('runs/:runId/files')
+  async deleteKeptFiles(
+    @Context() context: RequestContext,
+    @Param('runId') runId: string,
+    @Query('confirm') confirm?: string,
+  ): Promise<{ deleted: boolean }> {
+    const userId = requireUserId(context);
+
+    if (confirm !== 'delete') {
+      throw new BadRequestException(
+        'This permanently deletes the files of this import that could not be stored or unpacked, and there ' +
+          'is no undo. Pass ?confirm=delete to proceed.',
+      );
+    }
+
+    const deleted = await this.retention.deleteKeptFiles({ userId }, runId);
+
+    if (deleted == null) {
+      throw new NotFoundException(`No import run ${runId}`);
+    }
+
+    return { deleted };
+  }
+
+  /**
    * Re-run a stage that failed.
    *
    * The counterpart to the worker NOT retrying on its own: a redelivered job
@@ -619,11 +668,20 @@ export class ImportRunsController {
     @Param('stageId') stageId: string,
   ): Promise<{ requeued: boolean }> {
     const userId = requireUserId(context);
+
+    if (await this.retention.syncFilesAreGone({ userId }, runId, stageId)) {
+      throw new ConflictException(
+        'The files of this sync are no longer on this server. ' +
+          'The next sync fetches these messages and their files again.',
+      );
+    }
+
     const requeued = await this.runs.retryStage({ userId }, runId, stageId);
 
     if (!requeued) {
       throw new NotFoundException(
-        `No failed or cancelled stage ${stageId} on run ${runId} — only those can be re-run`,
+        `Stage ${stageId} on run ${runId} did not fail, was not cancelled and has no files left to store, ` +
+          'so there is nothing to re-run',
       );
     }
 

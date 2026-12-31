@@ -5,7 +5,7 @@ import { AlertDialog, LoadingButton } from '@ci/shadcn';
 import { useAuth } from '@/hooks';
 
 /**
- * The question a phone sign-out asks when captures it could not upload are still queued:
+ * The question a sign-out asks when captures it could not upload are still queued:
  * signing out deletes them. Nothing is signed out or deleted until "Sign out"; "Cancel"
  * keeps the session and the queue as they are. The copy promises only that: a capture
  * waiting for the connection uploads once it is back, but one the Memory refused stays in

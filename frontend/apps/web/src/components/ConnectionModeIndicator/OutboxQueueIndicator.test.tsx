@@ -12,7 +12,10 @@ import { OutboxQueueIndicator } from './OutboxQueueIndicator';
 
 const h = vi.hoisted(() => ({
   useOutboxQueue: vi.fn(),
+  uploads: { waiting: 0, refused: 0, unowned: [] as Array<{ id: string }> },
 }));
+
+vi.mock('@/lib/waitingUploads', () => ({ useWaitingUploads: () => h.uploads }));
 
 vi.mock('@ci/common', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ci/common')>()),
@@ -25,6 +28,7 @@ function setQueue(pending: number, needsAttention: number) {
 
 beforeEach(() => {
   h.useOutboxQueue.mockReset();
+  h.uploads = { waiting: 0, refused: 0, unowned: [] };
 });
 
 describe('OutboxQueueIndicator', () => {
@@ -60,6 +64,16 @@ describe('OutboxQueueIndicator', () => {
     // background, not just presence of the word.
     expect(attention.className).toMatch(/\bbg-destructive\b/);
     expect(screen.getByLabelText('2 waiting to sync').className).not.toMatch(/\bbg-destructive\b/);
+  });
+
+  it('counts the photos and recordings too, which wait outside the outbox', () => {
+    setQueue(2, 1);
+    h.uploads = { waiting: 3, refused: 1, unowned: [{ id: 'from-an-earlier-version' }] };
+
+    render(<OutboxQueueIndicator />);
+
+    expect(screen.getByLabelText('5 waiting to sync')).toBeInTheDocument();
+    expect(screen.getByLabelText('3 need your attention')).toBeInTheDocument();
   });
 
   it('shows only the needs-attention chip when nothing else is pending', () => {

@@ -156,6 +156,25 @@ export async function adoptEarlierOutboxRows(signal?: AbortSignal): Promise<numb
   return moved.value;
 }
 
+/**
+ * Whose a capture kept now is: the current stamp and the account recorded for it, or null when
+ * nobody is signed in with a key. For the captures the web app keeps itself (photos, recordings),
+ * which follow an account to its next key as the rows here do. The account is null until a drain
+ * has asked Memory under this key ({@link adoptEarlierOutboxRows}).
+ */
+export function currentOutboxOwner(): { stamp: string; account: string | null } | null {
+  const stamp = outboxOwnerStamp();
+
+  if (!stamp) {
+    return null;
+  }
+
+  const storage = ledgerStorage();
+  const recorded = storage ? readLedger(storage).find((entry) => entry.stamp === stamp) : undefined;
+
+  return { stamp, account: recorded?.account ?? null };
+}
+
 /** Sign-out deletes every queued row, so there is nothing left for a recorded stamp to name. */
 export function forgetOutboxOwners(): void {
   try {

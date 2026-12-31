@@ -243,7 +243,8 @@ describeWithDb(`a Messenger attachment catalogued before #2912 (${importDatabase
     const files = {
       uploadWithDedupInfo: jest.fn(async () => ({ file: { id: fileId, hash: SHA }, deduped: true })),
     };
-    const stage = new MediaStage(harness.dataSource, files as never, contents, logger());
+    // The message is not saved yet, so nothing is asked of the message service.
+    const stage = new MediaStage(harness.dataSource, files as never, contents, {} as never, logger());
 
     await stage.run({
       userId: harness.userId,

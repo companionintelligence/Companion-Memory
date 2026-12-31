@@ -67,6 +67,7 @@ Every row below was read, not assumed.
 | Hard caps of 100,000 location fixes and 5,000 other items, rejects rather than evicts (HTTP 507) | `MAX_POSITIONS` and `MAX_ITEMS` in `OutboxStore.kt`, [`outbox.ts`](../../packages/common/src/utils/outbox.ts) | **[V]** |
 | ~~**iOS has no outbox at all yet**~~ **SUPERSEDED.** iOS has a real outbox: `OutboxStore.swift`, SQLCipher-backed from commit one (S2's stated goal), verified on an iOS 27 simulator to create the database in the app container — `sqlite_sequence` present, `journal_mode=wal` | [`OutboxStore.swift`](../../packages/capacitor-local-hub/ios/Sources/LocalHubPlugin/OutboxStore.swift) | **[V]** exists · **[P]** ciphertext |
 | PowerSync keeps a local SQLite copy in the WebView via `IDBBatchAtomicVFS` (IndexedDB), file `ci-powersync.db`. The comment states this is the only VFS that works without cross-origin-isolation headers the Capacitor webview can't set; native uses Capacitor SQLite instead | [`webDatabase.ts:5-16`](../web/src/api/powersync/webDatabase.ts), [`nativeDatabase.ts`](../web/src/api/powersync/nativeDatabase.ts) | **[V]** |
+| A photo, video, recording or file from the Capture sheet that Memory does not have yet waits in the WebView's IndexedDB, database `ci-waiting-uploads`, with the account it belongs to. **The app does not encrypt it**: it has the protection §2.3 describes for that storage, and no more. It is deleted once Memory has it, when the person deletes it, and at sign-out. Earlier versions kept captures of up to 2 MB in `localStorage`, without the account and past a sign-out, and never sent them. Those stay there, also not encrypted by the app, until the person who is signed in saves or deletes each one in the Capture sheet, or signs out | [`waitingUploads.ts`](../web/src/lib/waitingUploads.ts), [`memoryUploadQueue.ts`](../web/src/lib/memoryUploadQueue.ts) | **[V]** |
 | Installed version is `@powersync/web@1.39.1` | `.yarn/cache/@powersync-web-npm-1.39.1-…zip` | **[V]** |
 | Logout calls `database.disconnect()`, **not** `disconnectAndClear()` — locally synced rows survive logout. Flagged in-source as a known gap | `PowerSyncProvider.tsx:43-51` | **[V]** — this is the wipe primitive, see §4 |
 | `PowerSyncProvider` is mounted unconditionally in the app tree — no feature flag | `App.tsx:101` | **[V]** |
@@ -259,8 +260,9 @@ in place on its first open. The IndexedDB placeholder the provider used to open
 on native while the file loaded is gone as of 2026-10-26: `PowerSyncProvider`
 opens no web database on any platform, hands consumers `null` until the
 encrypted file is open, and deletes the `ci-powersync.db` IndexedDB database
-earlier builds left behind (`legacyIndexedDb.ts`). No rows reach IndexedDB on a
-phone, and no IndexedDB database exists for them to reach.
+earlier builds left behind (`legacyIndexedDb.ts`). No rows of the replica
+reach IndexedDB on a phone, and no IndexedDB database exists for them to reach.
+What does wait there is a capture that Memory does not have yet (§1b).
 
 What this does and does not close:
 
@@ -270,6 +272,9 @@ What this does and does not close:
   encrypted backup (D1's shape, one item over). A key lost while the file stays
   encrypted makes the replica unreadable; the app reports it and does not
   delete anything (`ReplicaKeyLostError`); clearing app storage starts over.
+- **Open:** captures that wait to be sent are files in IndexedDB, which the app
+  does not encrypt (§1b). The encrypted outbox cannot take them: it holds JSON
+  only. Moving them behind the outbox's key needs a native change.
 - **Closed on 2026-10-20 — the browser no longer syncs at all.** Until then
   the web app in a desktop browser held its replica in plaintext IndexedDB,
   exactly as described above, and `ci_search.mobile_search_documents` had

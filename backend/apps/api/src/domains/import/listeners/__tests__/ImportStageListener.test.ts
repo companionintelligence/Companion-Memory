@@ -39,6 +39,11 @@ function makeListener(
     pushRun?: jest.Mock;
     pulled?: boolean;
     unstoredMedia?: boolean;
+    holdsFiles?: boolean;
+    /** Archives that are still in the scratch tree when the run ends. */
+    archives?: string[];
+    /** Whether the run has an unpack stage to note them on. */
+    unpacked?: boolean;
     runBelongsTo?: boolean;
     closedAs?: string | null;
     /** The connection that fetched the run's files; none for an upload. */
@@ -51,6 +56,7 @@ function makeListener(
     closedAs: jest.fn(async () => (overrides.closedAs === undefined ? 'completed' : overrides.closedAs)),
     pulledRecords: jest.fn(async () => overrides.pulled ?? true),
     hasUnstoredMedia: jest.fn(async () => overrides.unstoredMedia ?? false),
+    noteKeptArchives: jest.fn(async () => overrides.unpacked ?? true),
     getStage: jest.fn(async () =>
       overrides.stage === undefined
         ? { id: payload.stageId, runId: payload.runId, kind: 'unpack', seq: 0, status: 'queued' }
@@ -72,6 +78,8 @@ function makeListener(
 
   const scratch = {
     ensureDir: jest.fn(async () => '/var/tmp/ci-import/user/run'),
+    holdsFiles: jest.fn(async () => overrides.holdsFiles ?? true),
+    archives: jest.fn(async () => overrides.archives ?? []),
     reclaim: jest.fn(async () => true),
   };
 
@@ -363,6 +371,40 @@ describe('ImportStageListener advancing', () => {
     await listener.runStage(payload);
 
     expect(scratch.reclaim).not.toHaveBeenCalled();
+  });
+
+  it('does not keep an empty scratch tree for media that is gone', async () => {
+    // Its owner deleted the files, and a retry made the folder again. Kept, it
+    // would stop retention from ever collecting the run.
+    const { listener, scratch } = makeListener({ next: null, unstoredMedia: true, holdsFiles: false });
+
+    await listener.runStage(payload);
+
+    expect(scratch.reclaim).toHaveBeenCalledWith(payload.userId, payload.runId);
+  });
+
+  it('keeps the archives that did not come out whole, and nothing else of the scratch tree', async () => {
+    const locked = '/var/tmp/ci-import/user/run/Drive/taxes.zip';
+    const { listener, scratch, runs } = makeListener({ next: null, archives: [locked] });
+
+    await listener.runStage(payload);
+
+    expect(runs.noteKeptArchives).toHaveBeenCalledWith(payload.runId, 1);
+    expect(scratch.reclaim).toHaveBeenCalledTimes(1);
+    expect(scratch.reclaim).toHaveBeenCalledWith(payload.userId, payload.runId, [locked]);
+  });
+
+  it('keeps no archive for a run that had none to unpack', async () => {
+    // A connection's run. A zip in its folder is an attachment, and stored like one.
+    const { listener, scratch } = makeListener({
+      next: null,
+      archives: ['/var/tmp/ci-import/user/run/attachments/slides.zip'],
+      unpacked: false,
+    });
+
+    await listener.runStage(payload);
+
+    expect(scratch.reclaim).toHaveBeenCalledWith(payload.userId, payload.runId);
   });
 
   it('keeps the scratch tree when the run was cancelled just after its last stage completed', async () => {

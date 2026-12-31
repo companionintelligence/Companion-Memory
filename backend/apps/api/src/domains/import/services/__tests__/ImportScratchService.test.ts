@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -85,5 +85,59 @@ describe('leftBehindRunDir', () => {
 
     expect(await service.leftBehindDir('user-a', 'run-1')).toBeNull();
     expect(await service.leftBehindDir('user-b', 'run-1')).toBeNull();
+  });
+});
+
+describe('ImportScratchService.holdsFiles', () => {
+  it('tells a folder with files in it from an empty one and from none', async () => {
+    const service = new ImportScratchService(stubLogger());
+
+    expect(await service.holdsFiles('user-a', 'run-1')).toBe(false);
+
+    const dir = await service.ensureDir('user-a', 'run-1');
+    expect(await service.holdsFiles('user-a', 'run-1')).toBe(false);
+
+    await writeFile(path.join(dir, 'beach.jpg'), 'jpeg');
+    expect(await service.holdsFiles('user-a', 'run-1')).toBe(true);
+  });
+});
+
+describe('ImportScratchService.reclaim', () => {
+  it('deletes the folder, or all of it but the archives that did not come out whole', async () => {
+    const service = new ImportScratchService(stubLogger());
+    const dir = await service.ensureDir('user-a', 'run-1');
+    const files = [
+      'Drive/Taxes/2024.ZIP',
+      'Drive/Taxes/letter.txt',
+      'Drive/plans.txt',
+      'Drive/.rejected/half.zip',
+      'Drive/.rejected/half.zip.txt',
+      'Mail/all.mbox',
+      'archive_browser.html',
+    ];
+
+    for (const file of files) {
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+      await writeFile(path.join(dir, file), file);
+    }
+
+    const archives = await service.archives('user-a', 'run-1');
+
+    expect(archives.map((file) => path.basename(file)).sort()).toEqual(['2024.ZIP', 'half.zip']);
+    expect(await service.reclaim('user-a', 'run-1', archives)).toBe(true);
+    expect(
+      (await readdir(dir, { recursive: true })).map((file) => file.replaceAll('\\', '/')).sort(),
+    ).toEqual([
+      'Drive',
+      'Drive/.rejected',
+      'Drive/.rejected/half.zip',
+      'Drive/.rejected/half.zip.txt',
+      'Drive/Taxes',
+      'Drive/Taxes/2024.ZIP',
+    ]);
+
+    expect(await service.reclaim('user-a', 'run-1')).toBe(true);
+    expect(await service.exists('user-a', 'run-1')).toBe(false);
+    expect(await service.archives('user-a', 'run-1')).toEqual([]);
   });
 });

@@ -1,137 +1,61 @@
-import { hasNotificationPermission, scheduleLocalNotification } from '@ci/common';
+import {
+  adoptEarlierOutboxRows,
+  applianceWritesBlocked,
+  currentOutboxOwner,
+  FetchJsonError,
+  hasNotificationPermission,
+  isPermanentFlushFailure,
+  memorySignInEnded,
+  OUTBOX_MAX_ATTEMPTS,
+  scheduleLocalNotification,
+} from '@ci/common';
 
 import type { File as FileData } from '@/api/types';
 
 import { uploadFilesToMemory, type MemoryUploadOptions } from './memoryUpload';
+import {
+  addWaitingUpload,
+  changeWaitingUpload,
+  currentOwner,
+  forgetEarlierUpload,
+  getWaitingUpload,
+  readEarlierUploads,
+  removeWaitingUpload,
+  sameOwner,
+  waitingUploadIds,
+  type EarlierUpload,
+} from './waitingUploads';
 
-const STORAGE_KEY = 'ci.memoryUploadQueue.v1';
-const MAX_PERSISTED_BYTES = 2 * 1024 * 1024;
-
-export interface PersistedUploadFile {
-  name: string;
-  type: string;
-  lastModified: number;
-  base64: string;
-}
-
-export interface PersistedUploadJob {
-  id: string;
-  createdAt: string;
-  options: Omit<MemoryUploadOptions, 'authToken'>;
-  files: PersistedUploadFile[];
-}
-
-function readPersistedJobs(): PersistedUploadJob[] {
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return [];
+/** The upload did not go through, but the capture is kept and is sent again without being asked. */
+export class UploadWaitingError extends Error {
+  constructor(cause: unknown) {
+    super('Not saved to Memory yet. It is kept on this device and sent again.', { cause });
+    this.name = 'UploadWaitingError';
   }
-
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return [];
-    }
-
-    const parsed = JSON.parse(raw) as unknown;
-
-    return Array.isArray(parsed) ? (parsed as PersistedUploadJob[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writePersistedJobs(jobs: PersistedUploadJob[]): void {
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return;
-  }
-
-  try {
-    if (jobs.length === 0) {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(jobs));
-    }
-  } catch {
-    // Storage quota exceeded or private browsing restrictions; in-memory queue continues.
-  }
-}
-
-async function readFileBytes(file: File): Promise<Uint8Array> {
-  if (typeof file.arrayBuffer === 'function') {
-    const buf = await file.arrayBuffer();
-
-    return new Uint8Array(buf);
-  }
-
-  return new Promise<Uint8Array>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve(new Uint8Array((reader.result as ArrayBuffer) ?? new ArrayBuffer(0)));
-    };
-
-    reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'));
-    reader.readAsArrayBuffer(file);
-  });
-}
-
-async function serializeFilesForStorage(files: File[]): Promise<PersistedUploadFile[] | null> {
-  const totalSize = files.reduce((sum, f) => sum + (f.size ?? 0), 0);
-  if (totalSize > MAX_PERSISTED_BYTES) {
-    return null;
-  }
-
-  const out: PersistedUploadFile[] = [];
-  for (const file of files) {
-    const bytes = await readFileBytes(file);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 1) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-
-    out.push({
-      name: file.name,
-      type: file.type || 'application/octet-stream',
-      lastModified: file.lastModified || Date.now(),
-      base64: btoa(binary),
-    });
-  }
-
-  return out;
-}
-
-function deserializeStoredFile(stored: PersistedUploadFile): File {
-  const binary = atob(stored.base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-
-  return new File([bytes], stored.name, {
-    type: stored.type,
-    lastModified: stored.lastModified,
-  });
-}
-
-function removePersistedJob(jobId: string): void {
-  const jobs = readPersistedJobs();
-  const next = jobs.filter((j) => j.id !== jobId);
-  if (next.length !== jobs.length) {
-    writePersistedJobs(next);
-  }
-}
-
-export function getPersistedUploadQueueCount(): number {
-  return readPersistedJobs().length;
 }
 
 /**
  * Serial Memory ingest that is not tied to a React tree. Closing Capture (or
- * leaving the page) does not abort the POST, and small captures (≤ 2 MB) are
- * journaled to `localStorage` (`lm-mini` durable queue pattern) so interrupted
- * or offline sessions can replay via {@link rehydrateMemoryUploadQueue}.
+ * leaving the page) does not abort the POST, and every capture is kept on the
+ * device (`waitingUploads.ts`) until Memory has accepted it, so one made while
+ * Memory is away, or cut off when the app closed, goes out later through
+ * {@link rehydrateMemoryUploadQueue}.
  */
 let tail: Promise<unknown> = Promise.resolve();
 let jobSequence = 0;
+
+/**
+ * Captures whose first upload has not ended yet: the resend leaves them alone. Another open tab
+ * reads it from the lock each of them holds until then, which has the capture's id for a name.
+ */
+const inHand = new Set<string>();
+
+/** The captures that any open tab has in hand. Pages served over plain HTTP have no locks. */
+async function inHandAnywhere(): Promise<Set<string | undefined>> {
+  const locks = await navigator.locks?.query();
+
+  return new Set([...inHand, ...(locks?.held ?? []).map(({ name }) => name)]);
+}
 
 export function enqueueMemoryUpload(files: File[], options: MemoryUploadOptions = {}): Promise<FileData[]> {
   if (files.length === 0) {
@@ -139,37 +63,54 @@ export function enqueueMemoryUpload(files: File[], options: MemoryUploadOptions 
   }
 
   jobSequence += 1;
-  const jobId = `upload-${Date.now()}-${jobSequence}`;
-  const { authToken: _omitToken, ...persistedOptions } = options;
+  // Sorts in the order the captures were made, which is the order they are sent in.
+  const id = `upload-${Date.now()}-${String(jobSequence).padStart(5, '0')}`;
+  const { authToken, ...keptOptions } = options;
+  const owner = currentOwner(authToken);
 
-  const persistPromise = serializeFilesForStorage(files)
-    .then((serialized) => {
-      if (!serialized) {
-        return;
+  inHand.add(id);
+
+  const kept = owner
+    ? addWaitingUpload({ id, createdAt: new Date().toISOString(), owner, options: keptOptions, files }).then(
+        () => true,
+        () => false,
+      )
+    : Promise.resolve(false);
+
+  const job = tail
+    .then(() => {
+      // Behind a long upload, this account can have signed out and the next one signed in.
+      if (owner && !sameOwner(owner, currentOwner(authToken))) {
+        throw new Error('The account this was saved for is no longer signed in.');
       }
 
-      const current = readPersistedJobs();
-      current.push({
-        id: jobId,
-        createdAt: new Date().toISOString(),
-        options: persistedOptions,
-        files: serialized,
-      });
-      writePersistedJobs(current);
+      return uploadFilesToMemory(files, options);
     })
-    .catch(() => undefined);
+    .then(
+      async (uploaded) => {
+        if (await kept) {
+          // Left behind by a failed delete, it is sent once more, and Memory knows the file by its hash.
+          await removeWaitingUpload(id).catch(() => undefined);
+        }
 
-  const job = tail.then(() => uploadFilesToMemory(files, options));
+        return uploaded;
+      },
+      async (error: unknown) => {
+        if (!(await kept)) {
+          throw error;
+        }
 
-  tail = job.then(
-    () => undefined,
-    () => undefined,
-  );
+        throw (await keepForLater(id, error)) ? new UploadWaitingError(error) : error;
+      },
+    )
+    .finally(() => inHand.delete(id));
+
+  const ended = job.catch(() => undefined);
+
+  tail = ended;
+  void navigator.locks?.request(id, () => ended);
 
   return job.then(async (uploaded) => {
-    await persistPromise;
-    removePersistedJob(jobId);
-
     try {
       await notifyIfBackgrounded(files);
     } catch {
@@ -181,31 +122,145 @@ export function enqueueMemoryUpload(files: File[], options: MemoryUploadOptions 
 }
 
 /**
- * Replay any durable upload jobs that survived an app reload, tab close, or
- * offline interruption (`lm-mini` offline capture recovery).
+ * Note a failed try on the kept capture `id`. True when it will be sent again without being asked.
+ * Memory's own "no" ends that, and so does the last of {@link OUTBOX_MAX_ATTEMPTS} errors in a row:
+ * the capture stays, with the reason, until the person tries again or deletes it. Without an answer,
+ * or with one about the sign-in, or while Memory restarts, nothing is held against the capture.
  */
-export async function rehydrateMemoryUploadQueue(authToken?: string | null): Promise<FileData[][]> {
-  const jobs = readPersistedJobs();
-  if (jobs.length === 0) {
-    return [];
+async function keepForLater(id: string, error: unknown): Promise<boolean> {
+  const upload = await getWaitingUpload(id).catch(() => undefined);
+
+  // Deleted in the meantime, by signing out.
+  if (!upload) {
+    return false;
   }
 
-  const results: FileData[][] = [];
-  for (const storedJob of jobs) {
-    const files = storedJob.files.map(deserializeStoredFile);
-    try {
-      const uploaded = await uploadFilesToMemory(files, {
-        ...storedJob.options,
-        ...(authToken ? { authToken } : {}),
-      });
-      removePersistedJob(storedJob.id);
-      results.push(uploaded);
-    } catch {
-      // Keep failed jobs in storage for the next retry pass.
+  if (!(error instanceof FetchJsonError) || isSignInFailure(error) || isRestarting(error)) {
+    return true;
+  }
+
+  const tries = (upload.tries ?? 0) + 1;
+  const refused = isPermanentFlushFailure(error) || tries >= OUTBOX_MAX_ATTEMPTS;
+
+  await changeWaitingUpload(id, refused ? { tries: 0, refused: error.message } : { tries }).catch(
+    () => undefined,
+  );
+
+  return !refused;
+}
+
+function isSignInFailure(error: unknown): boolean {
+  return error instanceof FetchJsonError && (error.status === 401 || error.status === 403);
+}
+
+/**
+ * What a proxy answers while Memory behind it is down or starting. Not 504: there Memory did get the
+ * capture and took too long over it, which can be the capture's fault every time.
+ */
+function isRestarting(error: FetchJsonError): boolean {
+  return error.status === 502 || error.status === 503;
+}
+
+/**
+ * Send the captures that still wait on this device, oldest first, and resolve with what Memory
+ * accepted. `WaitingUploadSender` calls it when the app starts, when Memory can be reached again,
+ * after a sign-in and when the app comes back into view.
+ */
+export function rehydrateMemoryUploadQueue(authToken?: string | null): Promise<FileData[][]> {
+  const job = tail.then(() => inOneTab(() => sendWaiting(authToken)));
+
+  tail = job.catch(() => undefined);
+
+  return job;
+}
+
+/**
+ * Two open tabs that sent the same capture at the same moment would give Memory two copies. A tab
+ * that finds another one sending leaves it to that tab. Waiting for it would hold up a new capture
+ * of this tab for as long as the other one's upload takes.
+ */
+async function inOneTab(work: () => Promise<FileData[][]>): Promise<FileData[][]> {
+  return navigator.locks
+    ? navigator.locks.request('ci-waiting-uploads', { ifAvailable: true }, (lock) => (lock ? work() : []))
+    : work();
+}
+
+async function sendWaiting(authToken?: string | null): Promise<FileData[][]> {
+  const sent: FileData[][] = [];
+
+  if (currentOutboxOwner()?.account === null) {
+    // Has Memory name the account of this key, which is asked once for each key.
+    await adoptEarlierOutboxRows();
+  }
+
+  const owner = currentOwner(authToken);
+
+  if (!owner) {
+    return sent;
+  }
+
+  const ids = await waitingUploadIds().catch(() => []);
+  const beingSent = await inHandAnywhere();
+
+  for (const id of ids) {
+    const upload = await getWaitingUpload(id).catch(() => undefined);
+
+    // Asked again for each capture: a dropped connection or a sign-out can come in between.
+    if (memorySignInEnded() || applianceWritesBlocked()) {
+      break;
     }
+
+    if (
+      !upload ||
+      upload.refused != null ||
+      beingSent.has(id) ||
+      !sameOwner(upload.owner, currentOwner(authToken))
+    ) {
+      continue;
+    }
+
+    try {
+      sent.push(await uploadFilesToMemory(upload.files, { ...upload.options, authToken }));
+    } catch (error) {
+      await keepForLater(id, error);
+
+      if (isSignInFailure(error)) {
+        break;
+      }
+
+      continue;
+    }
+
+    await removeWaitingUpload(id).catch(() => undefined);
   }
 
-  return results;
+  return sent;
+}
+
+/**
+ * Save a capture that an earlier version left in localStorage to the account that is signed in now.
+ * Only when the person asks: that version did not write down whose it is. Rejects, and leaves the
+ * capture where it is, when it cannot be read or there is no room to keep it until it is sent.
+ */
+export async function saveEarlierUpload(id: string, authToken?: string | null): Promise<void> {
+  const upload = readEarlierUploads().find((earlier) => earlier.id === id);
+  const owner = currentOwner(authToken);
+
+  if (!upload || !owner) {
+    throw new Error('Nothing to save, or nobody to save it for.');
+  }
+
+  const { createdAt, options, files } = upload;
+
+  await addWaitingUpload({ id, createdAt, owner, options, files: files.map(earlierFile) });
+  await forgetEarlierUpload(id);
+  await rehydrateMemoryUploadQueue(authToken);
+}
+
+function earlierFile({ name, type, lastModified, base64 }: EarlierUpload['files'][number]): File {
+  const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+
+  return new File([bytes], name, { type, lastModified });
 }
 
 async function notifyIfBackgrounded(files: File[]): Promise<void> {

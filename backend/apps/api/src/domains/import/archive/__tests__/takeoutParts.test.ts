@@ -278,13 +278,16 @@ describe('unpackArchives with the parts of a Takeout', () => {
       onRejected: (archive) => rejected.push(archive),
     });
 
+    // Kept, but where no importer takes it for one of the files in the export.
     expect(rejected).toEqual([
       {
         archive: path.join(dir, PART_2),
-        movedTo: path.join(dir, PART_2),
+        movedTo: path.join(dir, '.rejected', PART_2),
         reason: expect.stringContaining('not all of its files could be unpacked'),
       },
     ]);
+    expect(fs.existsSync(path.join(dir, '.rejected', PART_2))).toBe(true);
+    expect(fs.existsSync(path.join(dir, PART_2))).toBe(false);
     expect(out.map(({ archive }) => path.basename(archive))).toEqual([PART_1]);
     expect(tree(path.join(dir, 'Google Photos/Photos from 2020'))).toEqual({
       'a.jpg': 'photo a',

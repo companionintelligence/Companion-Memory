@@ -298,6 +298,7 @@ export {
   useOutboxQueue,
 } from './src/utils/outboxFlush';
 export type { FlushOutboxOptions, FlushOutboxSummary, OutboxQueueState } from './src/utils/outboxFlush';
+export { adoptEarlierOutboxRows, currentOutboxOwner } from './src/utils/outboxOwners';
 export {
   SECURE_STORE_KEYS,
   addAppStateListener,
