@@ -1,0 +1,7 @@
+- See when a connected service needs a new sign-in, and sign in again with one tap.
+- Photos and recordings made offline are kept and sent later.
+- Reminders also come while the phone lies unused. The plan says when they may be late.
+- Signing out turns location recording off.
+- The app says who can get exact positions for place names.
+- Text fields, links and chat are easier to read.
+- An outdated WebView shows how to update it.
