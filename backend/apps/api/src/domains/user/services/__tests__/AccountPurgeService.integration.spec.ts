@@ -373,6 +373,8 @@ describeWithDatabase(`account purge, against the real schema (${availability.tar
     it('erases active and withdrawn spatial visits for this account alone', async () => {
       expect(await countWhere('ci.reviewed_spatial_visits', 'user_id = $1', [victim])).toBe(0);
       expect(await countWhere('ci.reviewed_spatial_visits', 'user_id = $1', [bystander])).toBe(3);
+      expect(await countWhere('ci.spatial_designs', 'review_owner = $1', [victim])).toBe(0);
+      expect(await countWhere('ci.spatial_designs', 'review_owner = $1', [bystander])).toBe(2);
       expect(await countWhere('ci.spatial_rooms', 'review_owner = $1', [victim])).toBe(0);
       expect(await countWhere('ci.spatial_rooms', 'review_owner = $1', [bystander])).toBe(1);
       expect(await countWhere('ci.spatial_dialogues', 'review_owner = $1', [victim])).toBe(0);

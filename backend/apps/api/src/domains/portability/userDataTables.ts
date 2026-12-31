@@ -40,6 +40,8 @@ import type { UserColumn, UserScopedTable } from './types';
  * - `ci.reviewed_spatial_visits`: the owner's publication decisions and
  *   permanent withdrawals. Only the spatial API may disclose or change them.
  *   An account archive could otherwise replace newer evidence or undo consent;
+ * - `ci.spatial_designs`: owner-only proposals and decisions tied to a
+ *   particular plan. Restoring an old draft can undo a deletion.
  * - `ci.spatial_rooms`: private per-record geometry and guide placements.
  *   Never restore an old generation or device namespace from an archive.
  *
@@ -81,6 +83,7 @@ export const EXCLUDED_TABLES = new Set([
   'ci.reviewed_spatial_visits',
   'ci.spatial_dialogues',
   'ci.spatial_rooms',
+  'ci.spatial_designs',
   'ci.scan_spaces',
   'ci.bluebubbles_config',
 ]);

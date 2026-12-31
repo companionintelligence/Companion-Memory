@@ -47,7 +47,17 @@ export async function seedReviewedVisits(db: DataSource, userId: string) {
     before_revision: 2,
     after_revision: 2,
     version: 1,
-    plans: null,
+    plans: [1, 2].map(() => ({
+      outlines: [
+        [
+          [0, 0],
+          [2, 0],
+          [2, 3],
+        ],
+      ],
+      walls: [],
+      openings: [],
+    })),
     turns: [
       {
         id: '4cd1902a-8170-4470-908a-09a14fe9b717',
@@ -60,9 +70,15 @@ export async function seedReviewedVisits(db: DataSource, userId: string) {
     ],
   };
   await db.query(
-    `INSERT INTO ci.spatial_dialogues (review_owner,before_id,after_id,before_revision,after_revision,version,turns)
-     VALUES ($1,$2,$3,2,2,1,$4::jsonb)`,
-    [userId, active.visit_id, second.visit_id, JSON.stringify(dialogue.turns)],
+    `INSERT INTO ci.spatial_dialogues (review_owner,before_id,after_id,before_revision,after_revision,version,turns,plans)
+     VALUES ($1,$2,$3,2,2,1,$4::jsonb,$5::jsonb)`,
+    [
+      userId,
+      active.visit_id,
+      second.visit_id,
+      JSON.stringify(dialogue.turns),
+      JSON.stringify(dialogue.plans),
+    ],
   );
 
   await db.query(
@@ -82,6 +98,26 @@ export async function seedReviewedVisits(db: DataSource, userId: string) {
         marks: null,
         position: null,
       }),
+    ],
+  );
+
+  const entry = { name: 'Option A', decision: 'preferred', note: 'Private design note' };
+  await db.query(
+    `UPDATE ci.spatial_designs SET version=1, design=$4::jsonb, history=$5::jsonb
+      WHERE review_owner=$1 AND before_id=$2 AND after_id=$3 AND record='a'`,
+    [
+      userId,
+      active.visit_id,
+      second.visit_id,
+      JSON.stringify({
+        layouts: [{ name: entry.name, items: [] }],
+        selected: 0,
+        decision: entry.decision,
+        note: entry.note,
+        aisle: null,
+        tolerance: 0,
+      }),
+      JSON.stringify([{ ...entry, version: 1 }]),
     ],
   );
 

@@ -27,7 +27,7 @@ const selection = {
 const pair = compareSpatialVisits(before, after);
 const setup = async () => {
   const compare = jest.fn().mockResolvedValue(pair);
-  const reviews = new SpatialReviews({ compare });
+  const reviews = new SpatialReviews({ designScopes: jest.fn(), compare });
   const { grant } = await reviews.open(owner, selection);
 
   return { reviews, handle: { grant, viewer: selection.viewer }, compare };
@@ -42,7 +42,9 @@ afterEach(() => {
 
 it('does not slide expiry on renewal or reissue across process restarts', async () => {
   const { handle, reviews, compare } = await setup();
-  await expect(new SpatialReviews({ compare }).check(owner, handle)).rejects.toThrow(NotFoundException);
+  await expect(new SpatialReviews({ designScopes: jest.fn(), compare }).check(owner, handle)).rejects.toThrow(
+    NotFoundException,
+  );
   jest.advanceTimersByTime(599999);
   await expect(reviews.check(owner, handle)).resolves.toEqual({ valid: true });
   jest.advanceTimersByTime(1);
@@ -85,7 +87,7 @@ it.each([
 });
 
 it.each(['close', 'expiry'])('revokes an in-flight dialogue operation on %s', async (cause) => {
-  const reviews = new SpatialReviews({ compare: jest.fn().mockResolvedValue(pair) });
+  const reviews = new SpatialReviews({ designScopes: jest.fn(), compare: jest.fn().mockResolvedValue(pair) });
   const consent = { ...selection, viewer: 'oscar', dialogue: true } as const;
   const { grant } = await reviews.open(owner, consent);
   const access = reviews.dialogueAccess(owner, { ...consent, grant });

@@ -642,6 +642,336 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       await http().post(read).set(a).send(desktop).expect(200, { version: 25, turns });
     });
 
+    describe('private What if plans', () => {
+      const fetchDesign = base + '/dialogue/design-read';
+      const saveDesign = base + '/dialogue/design-save';
+      const design = {
+        layouts: [
+          {
+            name: 'Galley',
+            items: [
+              {
+                id: randomUUID(),
+                kind: 'dishwasher',
+                width: 0.6,
+                depth: 0.6,
+                height: 0.88,
+                x: -1,
+                z: 2,
+                rotation: 90,
+                open: true,
+                projection: 0.6,
+              },
+            ],
+          },
+        ],
+        selected: 0,
+        decision: 'preferred',
+        note: 'Keep this alternative',
+        aisle: 1,
+        tolerance: 0.03,
+      };
+      const handles: { grant: string; auth: typeof a }[] = [];
+      afterEach(async () => {
+        for (const { grant, auth } of handles.splice(0)) {
+          await http()
+            .post(review + '/close')
+            .set(auth)
+            .send({ viewer: 'oscar', grant })
+            .expect(200);
+        }
+      });
+      const openDesign = async (auth = a) => {
+        const { body } = await http()
+          .post(review)
+          .set(auth)
+          .send({ ...selection, dialogue: true, design: true })
+          .expect(200);
+        handles.push({ grant: body.grant, auth });
+
+        return {
+          grant: body.grant as string,
+          before: before.visitId,
+          after: after.visitId,
+          beforeRevision: 1,
+          afterRevision: 1,
+          record: 'a',
+        };
+      };
+
+      const attachPlans = async (auth = a) => {
+        const key = await start(auth);
+        handles.push({ grant: key.grant, auth });
+        await http()
+          .post(attach)
+          .set(auth)
+          .send({ ...key, plans, version: 0 })
+          .expect(200);
+
+        return key;
+      };
+
+      const empty = { version: 0, design: null, history: [] };
+
+      it('requires independent consent, a current plan and the right owner on every operation', async () => {
+        const original = await openDesign();
+        await http().post(fetchDesign).set(a).send(original).expect(409);
+        await attachPlans();
+        await http().post(fetchDesign).set(a).send(original).expect(404);
+        const key = await openDesign();
+        const { body } = await http()
+          .post(fetchDesign)
+          .set(a)
+          .send(key)
+          .expect('cache-control', 'private, no-store')
+          .expect(200);
+        expect(body).toEqual({ ...empty, scope: expect.any(String) });
+        await http()
+          .post(base + '/dialogue/room-read')
+          .set(a)
+          .send(key)
+          .expect(404);
+        const room = await http()
+          .post(review)
+          .set(a)
+          .send({ ...selection, dialogue: true, room: true })
+          .expect(200);
+        const plain = await start();
+        handles.push({ grant: plain.grant, auth: a }, { grant: room.body.grant, auth: a });
+        const write = { ...key, version: 0, scope: body.scope, design };
+        for (const [path, input] of [
+          [fetchDesign, key],
+          [saveDesign, write],
+        ] as const) {
+          await http().post(path).send(input).expect(401);
+          for (const auth of [history, capture, { ...a, 'X-Spatial-Account': other }]) {
+            await http().post(path).set(auth).send(input).expect(403);
+          }
+
+          await http().post(path).set(b).send(input).expect(404);
+          for (const grant of [room.body.grant, plain.grant]) {
+            await http()
+              .post(path)
+              .set(a)
+              .send({ ...input, grant })
+              .expect(404);
+          }
+
+          await http()
+            .post(path)
+            .set(a)
+            .send({ ...input, afterRevision: 2 })
+            .expect(404);
+          await http()
+            .post(path)
+            .set(a)
+            .send({ ...input, earth: [0, 0] })
+            .expect(400);
+        }
+
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...write, record: 'b' })
+          .expect(409);
+        await http().post(saveDesign).set(a).send(write).expect(200);
+        await http()
+          .post(base + '/pair')
+          .set(b)
+          .send(pair)
+          .expect(200);
+        await attachPlans(b);
+        const otherKey = await openDesign(b);
+        const unrelated = await http().post(fetchDesign).set(b).send(otherKey).expect(200);
+        expect(unrelated.body).toMatchObject(empty);
+        expect(unrelated.body.scope).not.toBe(body.scope);
+        await http()
+          .post(saveDesign)
+          .set(b)
+          .send({ ...write, ...otherKey })
+          .expect(409);
+        await http()
+          .post(review + '/close')
+          .set(a)
+          .send({ viewer: 'oscar', grant: key.grant })
+          .expect(200);
+        await http().post(fetchDesign).set(a).send(key).expect(404);
+        await http().post(saveDesign).set(a).send(write).expect(404);
+      });
+
+      it('shares only the selected record across devices, resolves retries and protects deletion', async () => {
+        const conversation = await attachPlans();
+        const first = await openDesign();
+        const desktop = await openDesign(headers(jwt.sign({ sub: owner, jti: randomUUID() })));
+        const {
+          body: { scope },
+        } = await http().post(fetchDesign).set(a).send(first).expect(200);
+        const write = { ...first, version: 0, scope, design };
+        const writes = await Promise.all(
+          [write, { ...write, ...desktop, design: { ...design, note: 'Alternate' } }].map((w) =>
+            http().post(saveDesign).set(a).send(w).expect('cache-control', 'private, no-store'),
+          ),
+        );
+        expect(writes.map((r) => r.status).sort()).toEqual([200, 409]);
+        const won = writes.find((r) => r.status === 200)!.body;
+        expect(won).toEqual({
+          scope,
+          version: 1,
+          design: won.design,
+          history: [{ version: 1, name: 'Galley', decision: 'preferred', note: won.design.note }],
+        });
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...write, design: won.design })
+          .expect(200, won);
+        await http().post(fetchDesign).set(a).send(desktop).expect(200, won);
+        expect(
+          (
+            await http()
+              .post(fetchDesign)
+              .set(a)
+              .send({ ...desktop, record: 'b' })
+              .expect(200)
+          ).body,
+        ).toMatchObject(empty);
+        await http().post(read).set(a).send(conversation).expect(200, { version: 1, turns: [], plans });
+        await http()
+          .get(base + '/visits/' + before.visitId)
+          .set(a)
+          .expect(200, before);
+        const clear = { ...desktop, scope, version: 1, design: null };
+        for (let i = 0; i < 2; i++) {
+          await http()
+            .post(saveDesign)
+            .set(a)
+            .send(clear)
+            .expect(200, { ...empty, scope, version: 2 });
+        }
+
+        await http().post(saveDesign).set(a).send(write).expect(409);
+        await http()
+          .post(fetchDesign)
+          .set(a)
+          .send(first)
+          .expect(200, { ...empty, scope, version: 2 });
+      });
+
+      it('invalidates stale plan grants before the first read and drops only the replaced frame', async () => {
+        const conversation = await attachPlans();
+        const stale = await openDesign();
+        const key = await openDesign();
+        const {
+          body: { scope },
+        } = await http().post(fetchDesign).set(a).send(key).expect(200);
+        const second = { ...key, record: 'b' };
+        const oldB = await http().post(fetchDesign).set(a).send(second).expect(200);
+        const nextB = await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...second, scope: oldB.body.scope, version: 0, design })
+          .expect(200);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...key, scope, version: 0, design })
+          .expect(200);
+        await http()
+          .post(append)
+          .set(a)
+          .send({ ...conversation, version: 1, turn })
+          .expect(200);
+        await http().post(fetchDesign).set(a).send(second).expect(200, nextB.body);
+        const replace = { ...conversation, version: 2, plans: [plans[1], plans[1]] };
+        await http().post(attach).set(a).send(replace).expect(409);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...key, scope, version: 1, design: null })
+          .expect(200);
+        await http().post(attach).set(a).send(replace).expect(200);
+        await http().post(fetchDesign).set(a).send(stale).expect(404);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...key, scope, version: 1, design })
+          .expect(404);
+        await http()
+          .post(review + '/check')
+          .set(a)
+          .send({ grant: key.grant, viewer: 'oscar' })
+          .expect(404);
+        const fresh = await openDesign();
+        const { body } = await http().post(fetchDesign).set(a).send(fresh).expect(200);
+        expect(body).toMatchObject(empty);
+        expect(body.scope).not.toEqual(scope);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...fresh, scope, version: 0, design })
+          .expect(409);
+        await http()
+          .post(fetchDesign)
+          .set(a)
+          .send({ ...fresh, record: 'b' })
+          .expect(200, nextB.body);
+        await http()
+          .post(attach)
+          .set(a)
+          .send({ ...conversation, version: 3, plans: null })
+          .expect(409);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...fresh, record: 'b', scope: oldB.body.scope, version: 1, design: null })
+          .expect(200);
+        await http()
+          .post(attach)
+          .set(a)
+          .send({ ...conversation, version: 3, plans: null })
+          .expect(200);
+        expect(await db.query('SELECT scope FROM ci.spatial_designs WHERE review_owner=$1', [owner])).toEqual(
+          [],
+        );
+      });
+
+      it.each(['revision', 'withdrawal'])('erases proposals and decisions on %s', async (reason) => {
+        await attachPlans();
+        const key = await openDesign();
+        const {
+          body: { scope },
+        } = await http().post(fetchDesign).set(a).send(key).expect(200);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...key, scope, version: 0, design })
+          .expect(200);
+        await http()
+          .post(base + '/pair')
+          .set(a)
+          .send(pair)
+          .expect(200);
+        expect((await http().post(fetchDesign).set(a).send(key).expect(200)).body.design).toEqual(design);
+        if (reason === 'revision') {
+          await http()
+            .post(base + '/visits')
+            .set(a)
+            .send({ ...before, revision: 2 })
+            .expect(200);
+        } else {
+          await http()
+            .delete(base + '/visits/' + after.visitId + '?revision=1')
+            .set(a)
+            .expect(200);
+        }
+
+        expect(await db.query('SELECT scope FROM ci.spatial_designs WHERE review_owner=$1', [owner])).toEqual(
+          [],
+        );
+        await http().post(fetchDesign).set(a).send(key).expect(404);
+      });
+    });
+
     describe('private room geometry and placement', () => {
       const readRoom = base + '/dialogue/room-read';
       const saveRoom = base + '/dialogue/room-save';
