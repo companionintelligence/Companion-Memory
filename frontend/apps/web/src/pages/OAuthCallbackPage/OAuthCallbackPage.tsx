@@ -145,10 +145,13 @@ export function OAuthCallbackPage() {
         });
 
         if (response.ok) {
-          toast.success('Created connection');
+          toast.success('Connected');
         } else {
           if (response.status === 409) {
-            toast.error('A connection to that account already exists');
+            // The server's own reason: the account has a connection, or it is not the one that this
+            // connection was made with.
+            const { message } = await response.json().catch(() => ({ message: undefined }));
+            toast.error(message || 'A connection to that account already exists');
           } else if (response.status === 403) {
             toast.error('Could not use new credentials to access API');
           } else {

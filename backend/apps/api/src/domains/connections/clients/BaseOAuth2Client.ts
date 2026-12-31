@@ -4,6 +4,7 @@ import type { Connection } from '../entities/ConnectionEntity';
 import { CloudOAuthProxyService } from '../services/CloudOAuthProxyService';
 import { ProviderKeyService } from '../services/ProviderKeyService';
 import { type CallbackRequestOrigin, exchangeRedirectUri, oauthCallbackUrl } from '../utils/callbackUrls';
+import { serviceEndedSignIn, SignInEndedError } from '../utils/signInEnded';
 
 import { BaseClient } from './BaseClient';
 import { providerApiUrl } from './providerApiUrl';
@@ -20,6 +21,27 @@ export function formatTokenExchangeError(errorDetails: unknown): string {
   } catch {
     return String(errorDetails);
   }
+}
+
+/** The body of a refusal: parsed when it is JSON, as text otherwise. A body can only be read once. */
+export async function readErrorBody(response: Response): Promise<unknown> {
+  const text = await response.text().catch(() => 'Unable to read error response body');
+
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/** The error for a renewal that a service refused: {@link SignInEndedError} when its sign-in is over. */
+export function refreshFailure(
+  errorDetails: unknown,
+  ended: boolean = serviceEndedSignIn(errorDetails),
+): Error {
+  const message = `Token refresh failed: ${formatTokenExchangeError(errorDetails)}`;
+
+  return ended ? new SignInEndedError(message) : new Error(message);
 }
 
 export abstract class BaseOAuth2Client extends BaseClient {
@@ -274,13 +296,7 @@ export abstract class BaseOAuth2Client extends BaseClient {
       });
 
       if (!tokenResponse.ok) {
-        let errorDetails;
-
-        try {
-          errorDetails = await tokenResponse.json();
-        } catch {
-          errorDetails = await tokenResponse.text();
-        }
+        const errorDetails = await readErrorBody(tokenResponse);
 
         this.logger.error('Token refresh failed', {
           status: tokenResponse.status,
@@ -288,7 +304,7 @@ export abstract class BaseOAuth2Client extends BaseClient {
           endpoint: this.tokenEndpoint,
         });
 
-        throw new Error(`Token refresh failed: ${formatTokenExchangeError(errorDetails)}`);
+        throw refreshFailure(errorDetails);
       }
 
       let tokenData: TokenResponse;
@@ -297,6 +313,12 @@ export abstract class BaseOAuth2Client extends BaseClient {
         tokenData = (await tokenResponse.json()) as TokenResponse;
       } catch {
         throw new Error('Invalid token response format');
+      }
+
+      // GitHub refuses a refresh token with a 200 and an `error` body. Taken for tokens, that
+      // answer would overwrite the stored access token with nothing.
+      if (!tokenData.access_token) {
+        throw refreshFailure(tokenData);
       }
 
       const tokenExpiry = tokenData.expires_in ? new Date(Date.now() + tokenData.expires_in * 1000) : null;

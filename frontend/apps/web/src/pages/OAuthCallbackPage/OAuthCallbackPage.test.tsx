@@ -114,7 +114,7 @@ describe('OAuthCallbackPage — direct provider callback', () => {
     expect(request.url).toBe('/api/connections/complete');
     expect(request.body).toEqual({ flow: 'direct', state: 'state-1', code: 'auth-code-1' });
     expect(request.headers.Authorization).toBe('Bearer test-token');
-    expect(toast.success).toHaveBeenCalledWith('Created connection');
+    expect(toast.success).toHaveBeenCalledWith('Connected');
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -232,7 +232,7 @@ describe('OAuthCallbackPage — CI Cloud proxy callback', () => {
 
     expect(await screen.findByTestId('landed-sources')).toBeInTheDocument();
     expect(toast.error).not.toHaveBeenCalled();
-    expect(toast.success).toHaveBeenCalledWith('Created connection');
+    expect(toast.success).toHaveBeenCalledWith('Connected');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -277,7 +277,7 @@ describe('OAuthCallbackPage — CI Cloud proxy callback', () => {
 
     respond(okResponse());
 
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Created connection'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Connected'));
     // Let anything the settled request scheduled render before asserting where the user is.
     await act(() => Promise.resolve());
     expect(screen.getByTestId('landed-elsewhere')).toBeInTheDocument();
@@ -314,13 +314,14 @@ describe('OAuthCallbackPage — failure paths never strand the user', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('names the duplicate-connection case rather than a generic failure', async () => {
-    fetchMock.mockResolvedValue(okResponse(409));
+  it("gives the server's reason when it refuses the account, rather than a generic failure", async () => {
+    const message = 'That is a different account. Sign in with me@example.com.';
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ message }), { status: 409 }));
 
     renderCallback('/oauth/callback?code=c&state=s');
 
     expect(await screen.findByTestId('landed-sources')).toBeInTheDocument();
-    expect(toast.error).toHaveBeenCalledWith('A connection to that account already exists');
+    expect(toast.error).toHaveBeenCalledWith(message);
     expect(toast.success).not.toHaveBeenCalled();
   });
 

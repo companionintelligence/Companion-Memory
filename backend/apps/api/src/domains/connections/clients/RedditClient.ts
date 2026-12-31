@@ -6,7 +6,12 @@ import type { Connection } from '../entities/ConnectionEntity';
 import { type CallbackRequestOrigin, exchangeRedirectUri } from '../utils/callbackUrls';
 
 import { firstAccountLabel } from './accountLabel';
-import { BaseOAuth2Client, formatTokenExchangeError } from './BaseOAuth2Client';
+import {
+  BaseOAuth2Client,
+  formatTokenExchangeError,
+  readErrorBody,
+  refreshFailure,
+} from './BaseOAuth2Client';
 import { providerApiUrl } from './providerApiUrl';
 import type { TokenExchange, TokenResponse } from './types';
 
@@ -195,13 +200,7 @@ export class RedditClient extends BaseOAuth2Client {
       });
 
       if (!tokenResponse.ok) {
-        let errorDetails;
-
-        try {
-          errorDetails = await tokenResponse.json();
-        } catch {
-          errorDetails = await tokenResponse.text();
-        }
+        const errorDetails = await readErrorBody(tokenResponse);
 
         this.logger.error('Reddit token refresh failed', {
           status: tokenResponse.status,
@@ -209,7 +208,9 @@ export class RedditClient extends BaseOAuth2Client {
           endpoint: this.tokenEndpoint,
         });
 
-        throw new Error(`Token refresh failed: ${formatTokenExchangeError(errorDetails)}`);
+        // Reddit answers a dead refresh token with a bare 400 and no OAuth code. Wrong app
+        // credentials are a 401 there.
+        throw refreshFailure(errorDetails, tokenResponse.status === 400);
       }
 
       let tokenData: TokenResponse;

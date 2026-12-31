@@ -1,7 +1,13 @@
 import { Injectable } from '@nestjs/common';
 
 import { LoggerService } from '@ci/common/logging';
-import { ClientFactory, type Connection, ConnectionService, type GmailPart } from '@ci/domains/connections';
+import {
+  ClientFactory,
+  type Connection,
+  ConnectionRenewalService,
+  ConnectionService,
+  type GmailPart,
+} from '@ci/domains/connections';
 import { FileService } from '@ci/domains/files';
 import { ContentService, platformIdentity } from '@ci/domains/memory';
 
@@ -124,14 +130,12 @@ export class MailAttachmentService {
 
   private readonly waiting: Array<() => void> = [];
 
-  /** The renewal in flight for each connection, so downloads that need one at the same moment share it. */
-  private readonly renewals = new Map<string, Promise<Connection>>();
-
   constructor(
     private readonly clients: ClientFactory,
     private readonly files: FileService,
     private readonly content: ContentService,
     private readonly connections: ConnectionService,
+    private readonly renewal: ConnectionRenewalService,
     private readonly logger: LoggerService,
   ) {
     this.logger.setContext(MailAttachmentService.name);
@@ -354,34 +358,12 @@ export class MailAttachmentService {
       return stored;
     }
 
-    // Downloads that fall due together share one renewal.
-    let renewal = this.renewals.get(stored.id);
-    if (!renewal) {
-      renewal = this.renew(stored, userId).finally(() => this.renewals.delete(stored.id));
-      this.renewals.set(stored.id, renewal);
-    }
-
-    return await renewal;
+    return await this.renew(stored);
   }
 
-  private async renew(connection: Connection, userId: string): Promise<Connection> {
+  private async renew(connection: Connection): Promise<Connection> {
     try {
-      const renewed = await this.clients
-        .getClientByProviderId(connection.providerId)
-        .refreshAccessToken(connection);
-      if (!renewed.accessToken) {
-        throw new Error('The provider answered without an access token');
-      }
-
-      // Some providers answer a null refresh token, meaning "keep yours": as the sync does.
-      const { refreshToken, ...kept } = renewed;
-      const updated = await this.connections.update(
-        { userId },
-        connection.id,
-        refreshToken == null ? kept : renewed,
-      );
-
-      return updated ?? connection;
+      return await this.renewal.renew(connection);
     } catch (error) {
       this.logger.warn('Could not renew the access token for a mail attachment download', {
         connectionId: connection.id,

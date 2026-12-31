@@ -1,7 +1,7 @@
 import { ModuleRef } from '@nestjs/core';
 
 import type { FeatureService } from '@ci/common/feature';
-import type { ClientFactory, Connection } from '@ci/domains/connections';
+import { type ClientFactory, type Connection, SignInEndedError } from '@ci/domains/connections';
 import { EventListenerRegistry } from '@ci/domains/events';
 
 import { ConnectionSyncJobExecuteEvent, ConnectionSyncJobTransformEvent } from '../../events';
@@ -108,6 +108,7 @@ function buildOrchestrator(
     eventService?: Record<string, jest.Mock>;
     endpointServiceMap?: Record<string, jest.Mock>;
     clientFactory?: Record<string, jest.Mock>;
+    connectionRenewal?: { renew: jest.Mock };
     syncFeatureEnabled?: boolean;
     /** What `DELETED_CONNECTION_PURGER` resolves to. */
     purger?: { purgeLateRows: jest.Mock };
@@ -115,6 +116,7 @@ function buildOrchestrator(
 ) {
   const connectionService = {
     findActiveConnections: jest.fn().mockResolvedValue([]),
+    markExpiredSignIns: jest.fn().mockResolvedValue(undefined),
     findById: jest.fn().mockResolvedValue(makeConnection()),
     update: jest.fn().mockImplementation(async (_ctx, _id, patch) => ({ ...makeConnection(), ...patch })),
     ...overrides.connectionService,
@@ -149,6 +151,8 @@ function buildOrchestrator(
     ...overrides.clientFactory,
   };
 
+  const connectionRenewal = overrides.connectionRenewal ?? { renew: jest.fn(async (c: Connection) => c) };
+
   const featureService = {
     isFeatureEnabled: jest
       .fn()
@@ -165,6 +169,7 @@ function buildOrchestrator(
     eventService as never,
     endpointServiceMap as unknown as EndpointServiceMap,
     clientFactory as unknown as ClientFactory,
+    connectionRenewal as never,
     featureService as unknown as FeatureService,
     logger as never,
     overrides.purger && ({ get: () => overrides.purger } as never),
@@ -177,6 +182,7 @@ function buildOrchestrator(
     eventService,
     endpointServiceMap,
     clientFactory,
+    connectionRenewal,
     featureService,
     logger,
   };
@@ -334,51 +340,60 @@ describe('SyncOrchestrator.handleSyncJobExecuteEvent — claim check and lifecyc
     );
   });
 
-  it('refreshes an expired access token before syncing and strips a null refreshToken from the update', async () => {
-    const refreshAccessToken = jest.fn().mockResolvedValue({
-      accessToken: 'new-access-token',
-      refreshToken: null,
-      tokenExpiry: new Date(Date.now() + HOUR_MS),
-    });
-    const serviceFunction = jest.fn().mockResolvedValue({ data: {}, nextCursor: {} });
-    const expiredConnection = makeConnection({
-      refreshToken: 'old-refresh-token',
-      tokenExpiry: new Date(Date.now() - 1000),
-    } as never);
+  const expired = () =>
+    makeConnection({ refreshToken: 'refresh-token', tokenExpiry: new Date(Date.now() - 1000) } as never);
 
-    const { orchestrator, connectionService } = buildOrchestrator({
-      connectionService: { findById: jest.fn().mockResolvedValue(expiredConnection) },
+  it('syncs with the renewed connection when the access token has expired', async () => {
+    const connection = expired();
+    const renewed = { ...connection, accessToken: 'new-access-token' };
+    const serviceFunction = jest.fn().mockResolvedValue({ data: {}, nextCursor: {} });
+    const { orchestrator, connectionRenewal } = buildOrchestrator({
+      connectionService: { findById: jest.fn().mockResolvedValue(connection) },
       endpointServiceMap: { getSyncFunction: jest.fn().mockReturnValue(serviceFunction) },
-      clientFactory: { getClientByProviderId: jest.fn().mockReturnValue({ refreshAccessToken }) },
+      connectionRenewal: { renew: jest.fn().mockResolvedValue(renewed) },
     });
 
     await orchestrator.handleSyncJobExecuteEvent({ connectionSyncJobId: 'job-1' });
 
-    expect(refreshAccessToken).toHaveBeenCalledWith(expiredConnection);
-    const updateCall = connectionService.update.mock.calls.find(
-      (call: unknown[]) => !('syncState' in (call[2] as Record<string, unknown>)),
-    );
-    expect(updateCall?.[2]).not.toHaveProperty('refreshToken');
-    expect(updateCall?.[2]).toMatchObject({ accessToken: 'new-access-token' });
+    expect(connectionRenewal.renew).toHaveBeenCalledWith(connection);
+    expect(serviceFunction).toHaveBeenCalledWith(expect.objectContaining({ connection: renewed }));
   });
 
-  it('does not refresh the token when it has not expired', async () => {
-    const refreshAccessToken = jest.fn();
+  it('does not renew the token when it has not expired', async () => {
+    const fresh = makeConnection({ refreshToken: 'r', tokenExpiry: new Date(Date.now() + HOUR_MS) } as never);
     const serviceFunction = jest.fn().mockResolvedValue({ data: {}, nextCursor: {} });
-    const freshConnection = makeConnection({
-      refreshToken: 'refresh-token',
-      tokenExpiry: new Date(Date.now() + HOUR_MS),
-    } as never);
-
-    const { orchestrator } = buildOrchestrator({
-      connectionService: { findById: jest.fn().mockResolvedValue(freshConnection) },
+    const { orchestrator, connectionRenewal } = buildOrchestrator({
+      connectionService: { findById: jest.fn().mockResolvedValue(fresh) },
       endpointServiceMap: { getSyncFunction: jest.fn().mockReturnValue(serviceFunction) },
-      clientFactory: { getClientByProviderId: jest.fn().mockReturnValue({ refreshAccessToken }) },
     });
 
     await orchestrator.handleSyncJobExecuteEvent({ connectionSyncJobId: 'job-1' });
 
-    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(connectionRenewal.renew).not.toHaveBeenCalled();
+    expect(serviceFunction).toHaveBeenCalled();
+  });
+
+  it.each([
+    [new SignInEndedError('invalid_grant'), 'ended'],
+    [new Error('fetch failed'), 'failed'],
+  ])('ends the job at once, with the reason, when the renewal fails: %s', async (error, renewal) => {
+    // It used to escape: the job stayed in progress for an hour and was then called "stalled".
+    const serviceFunction = jest.fn();
+    const { orchestrator, connectionSyncJobService } = buildOrchestrator({
+      connectionService: { findById: jest.fn().mockResolvedValue(expired()) },
+      endpointServiceMap: { getSyncFunction: jest.fn().mockReturnValue(serviceFunction) },
+      connectionRenewal: { renew: jest.fn().mockRejectedValue(error) },
+    });
+
+    await orchestrator.handleSyncJobExecuteEvent({ connectionSyncJobId: 'job-1' });
+
+    expect(serviceFunction).not.toHaveBeenCalled();
+    expect(connectionSyncJobService.markAsCompleted).toHaveBeenCalledWith(
+      expect.anything(),
+      'job-1',
+      'failed',
+      { error: error.message, renewal },
+    );
   });
 
   it('on success, records the result on the job and merges lastSyncedAt into the existing syncState', async () => {
@@ -1156,6 +1171,35 @@ describe('SyncOrchestrator.orchestrateSyncJobs', () => {
     await orchestrator.orchestrateSyncJobs();
 
     expect(connectionSyncJobService.create).not.toHaveBeenCalled();
+  });
+
+  describe('after a renewal of the access token failed', () => {
+    const minutesAgo = (n: number) => new Date(Date.now() - n * 60 * 1000);
+    const failure = (renewal: string, at: Date) =>
+      makeSyncJob({ id: 'failed', status: 'failed', completedAt: at, updatedAt: at, error: { renewal } });
+    const success = makeSyncJob({
+      id: 'success',
+      status: 'success',
+      completedAt: minutesAgo(60),
+      updatedAt: minutesAgo(60),
+    });
+
+    it.each([
+      ['waits ten minutes after one that may pass', [success, failure('failed', minutesAgo(2))], 0],
+      ['tries again after that', [success, failure('failed', minutesAgo(11))], 1],
+      ['does not wait once the person signed in again', [success, failure('ended', minutesAgo(2))], 1],
+      ['starts an endpoint that never got further than that', [failure('ended', minutesAgo(2))], 1],
+      ['makes such an endpoint wait as well', [failure('failed', minutesAgo(2))], 0],
+    ])('%s', async (_name, jobs, created) => {
+      const { orchestrator, connectionSyncJobService } = buildOrchestrator({
+        connectionService: { findActiveConnections: jest.fn().mockResolvedValue([activeConnection()]) },
+        connectionSyncJobService: { search: searchOver(jobs) },
+      });
+
+      await orchestrator.orchestrateSyncJobs();
+
+      expect(connectionSyncJobService.create).toHaveBeenCalledTimes(created);
+    });
   });
 
   it('creates the first historical sync job when none exists yet', async () => {

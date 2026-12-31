@@ -105,6 +105,7 @@ it('leaves nothing of the page that a sync was storing when its connection was d
     { getTransformFunction: () => storePage } as never,
     {} as never,
     {} as never,
+    {} as never,
     silent as never,
     { get: () => deletion } as never,
   );

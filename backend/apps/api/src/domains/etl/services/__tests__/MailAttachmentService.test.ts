@@ -30,32 +30,17 @@ function harness(existing: Record<string, unknown> | null = null, stored: Stored
     create: jest.fn(async (_context: unknown, _dto: Record<string, unknown>) => [{ id: 'content-1' }]),
     update: jest.fn(),
   };
-  const refreshAccessToken = jest.fn(
-    async (
-      _connection: unknown,
-    ): Promise<{ accessToken: string | null; refreshToken: string | null; tokenExpiry: Date | null }> => ({
-      accessToken: 'renewed-token',
-      refreshToken: null,
-      tokenExpiry: new Date(Date.now() + 60 * 60 * 1000),
-    }),
-  );
+  const renew = jest.fn(async (account: object) => ({ ...account, accessToken: 'renewed-token' }));
   // Without a stored connection the one handed to `ingest` is used as it is.
-  let current = stored;
-  const connections = {
-    findById: jest.fn(async (_context: unknown, _id: string) => current),
-    update: jest.fn(async (_context: unknown, _id: string, data: Record<string, unknown>) => {
-      current = { ...current, ...data } as StoredConnection;
-
-      return current;
-    }),
-  };
+  const connections = { findById: jest.fn(async (_context: unknown, _id: string) => stored) };
   const logger = { setContext: jest.fn(), warn: jest.fn() };
-  const getClientByProviderId = jest.fn(() => ({ request, requestRaw, refreshAccessToken }));
+  const getClientByProviderId = jest.fn(() => ({ request, requestRaw }));
   const service = new MailAttachmentService(
     { getClientByProviderId } as never,
     files as never,
     content as never,
     connections as never,
+    { renew } as never,
     logger as never,
   );
 
@@ -63,7 +48,7 @@ function harness(existing: Record<string, unknown> | null = null, stored: Stored
     service,
     request,
     requestRaw,
-    refreshAccessToken,
+    renew,
     getClientByProviderId,
     connections,
     files,
@@ -461,84 +446,40 @@ describe('mail attachment downloads and the connection access token', () => {
 
   it('downloads with the stored connection when a sync has renewed it since the transform began', async () => {
     const synced = stored({ accessToken: 'synced-token', tokenExpiry: minutes(50) });
-    const { service, request, refreshAccessToken } = harness(null, synced);
+    const { service, request, renew } = harness(null, synced);
     await service.ingest(connection, 'owner', 'gmail', 'message', attachment);
     expect(request).toHaveBeenCalledWith(synced, expect.any(String), expect.anything());
-    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(renew).not.toHaveBeenCalled();
   });
 
-  it('renews a token that has run out, keeps the new one and downloads with it', async () => {
-    const { service, request, refreshAccessToken, connections } = harness(null, stored());
+  it('renews a token that has run out and downloads with the new one', async () => {
+    const { service, request, renew } = harness(null, stored());
     await service.ingest(connection, 'owner', 'gmail', 'message', attachment);
-    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-    // A null refresh token means "keep yours", so it is not written.
-    expect(connections.update).toHaveBeenCalledWith({ userId: 'owner' }, 'connection', {
-      accessToken: 'renewed-token',
-      tokenExpiry: expect.any(Date),
-    });
+    expect(renew).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0][0]).toMatchObject({ accessToken: 'renewed-token' });
   });
 
   it('renews a token that is about to run out, for an Outlook download too', async () => {
-    const { service, requestRaw, refreshAccessToken } = harness(null, stored({ tokenExpiry: minutes(5) }));
+    const { service, requestRaw, renew } = harness(null, stored({ tokenExpiry: minutes(5) }));
     await service.ingest(connection, 'owner', 'outlook_mail', 'message', attachment);
-    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(renew).toHaveBeenCalledTimes(1);
     expect(requestRaw.mock.calls[0][0]).toMatchObject({ accessToken: 'renewed-token' });
   });
 
   it('leaves a token with time left alone', async () => {
-    const { service, refreshAccessToken, connections } = harness(null, stored({ tokenExpiry: minutes(30) }));
+    const { service, renew } = harness(null, stored({ tokenExpiry: minutes(30) }));
     await service.ingest(connection, 'owner', 'gmail', 'message', attachment);
-    expect(refreshAccessToken).not.toHaveBeenCalled();
-    expect(connections.update).not.toHaveBeenCalled();
-  });
-
-  it('keeps a refresh token the provider rotates', async () => {
-    const { service, refreshAccessToken, connections } = harness(null, stored());
-    refreshAccessToken.mockResolvedValueOnce({
-      accessToken: 'renewed-token',
-      refreshToken: 'rotated-refresh-token',
-      tokenExpiry: minutes(60),
-    });
-    await service.ingest(connection, 'owner', 'gmail', 'message', attachment);
-    expect(connections.update).toHaveBeenCalledWith(
-      { userId: 'owner' },
-      'connection',
-      expect.objectContaining({ refreshToken: 'rotated-refresh-token' }),
-    );
-  });
-
-  it('shares one renewal between downloads that need it at the same time', async () => {
-    const { service, refreshAccessToken } = harness(null, stored());
-    refreshAccessToken.mockImplementation(async () => {
-      await new Promise((resolve) => setImmediate(resolve));
-
-      return { accessToken: 'renewed-token', refreshToken: null, tokenExpiry: minutes(60) };
-    });
-    await Promise.all([
-      service.ingest(connection, 'owner', 'gmail', 'one', attachment),
-      service.ingest(connection, 'owner', 'gmail', 'two', attachment),
-    ]);
-    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(renew).not.toHaveBeenCalled();
   });
 
   it('downloads with the token it has, and says so, when the token cannot be renewed', async () => {
-    const { service, request, refreshAccessToken, connections, logger } = harness(null, stored());
-    refreshAccessToken.mockRejectedValueOnce(new Error('grant revoked'));
+    const { service, request, renew, logger } = harness(null, stored());
+    renew.mockRejectedValueOnce(new Error('grant revoked'));
     await service.ingest(connection, 'owner', 'gmail', 'message', attachment);
-    expect(connections.update).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(
       'Could not renew the access token for a mail attachment download',
       expect.objectContaining({ connectionId: 'connection', error: 'grant revoked' }),
     );
-    expect(request.mock.calls[0][0]).toMatchObject({ accessToken: 'old-token' });
-  });
-
-  it('does not store a renewal that carries no access token', async () => {
-    const { service, request, refreshAccessToken, connections } = harness(null, stored());
-    refreshAccessToken.mockResolvedValueOnce({ accessToken: null, refreshToken: null, tokenExpiry: null });
-    await service.ingest(connection, 'owner', 'gmail', 'message', attachment);
-    expect(connections.update).not.toHaveBeenCalled();
     expect(request.mock.calls[0][0]).toMatchObject({ accessToken: 'old-token' });
   });
 

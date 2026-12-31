@@ -4,6 +4,8 @@ import { LoggerService } from '@ci/common/logging';
 import { isOutboundEnabled } from '@ci/common/outbound';
 import config from '@ci/configuration';
 
+import { portalEndedSignIn, SignInEndedError } from '../utils/signInEnded';
+
 export interface CloudAuthorizeResponse {
   session_id: string;
   authorization_url: string;
@@ -78,6 +80,8 @@ export function portalOAuthOffMessage(provider: string): string {
     `turn Portal sign-in back on under Settings → Privacy → What leaves your appliance.`
   );
 }
+
+const RENEWAL_TIMEOUT_MS = 60_000;
 
 /**
  * Service for proxying OAuth flows through CI Cloud.
@@ -223,7 +227,11 @@ export class CloudOAuthProxyService {
    * Returns a new access token and a rotated proxy refresh token.
    *
    * `signal` bounds the wait for a caller someone is waiting on: CI Portal calls the
-   * provider's token endpoint in turn, and neither request times out on its own.
+   * provider's token endpoint in turn, and neither request times out on its own. Without
+   * one it is {@link RENEWAL_TIMEOUT_MS}, which is long on purpose: giving up on an answer
+   * that was on its way loses the rotated token in it, and with it the sign-in.
+   *
+   * @throws {SignInEndedError} when CI Portal says that only a new sign-in can help.
    */
   async refreshAccessToken(
     proxyRefreshToken: string,
@@ -248,12 +256,17 @@ export class CloudOAuthProxyService {
       body: JSON.stringify({
         refresh_token: proxyRefreshToken,
       }),
-      signal: options.signal,
+      signal: options.signal ?? AbortSignal.timeout(RENEWAL_TIMEOUT_MS),
     });
 
     if (!response.ok) {
       const text = await response.text();
       this.logger.error('CI Cloud token refresh failed', { status: response.status, body: text });
+
+      if (portalEndedSignIn(text)) {
+        throw new SignInEndedError(text);
+      }
+
       throw new Error(`CI Cloud token refresh failed: ${text}`);
     }
 

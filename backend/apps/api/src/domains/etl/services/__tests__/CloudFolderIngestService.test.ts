@@ -100,22 +100,8 @@ function build(remote: Record<string, string> = REMOTE, driveNodes: DriveNode[] 
       return new Response(body, { status: 200 });
     }),
   };
-  const googleClient = {
-    ...driveClient(driveNodes),
-    refreshAccessToken: jest.fn(async () => ({
-      accessToken: 'renewed',
-      refreshToken: null,
-      tokenExpiry: new Date(Date.now() + 3_600_000),
-    })),
-  };
-  const connections = {
-    update: jest.fn(async (_ctx: unknown, id: string, data: Record<string, unknown>) => ({
-      id,
-      userId: 'user-1',
-      refreshToken: 'refresh',
-      ...data,
-    })),
-  };
+  const googleClient = driveClient(driveNodes);
+  const renewal = { renew: jest.fn(async (c: object) => ({ ...c, accessToken: 'renewed' })) };
   const stagedSources = { registerUpload: jest.fn(async () => ({})) };
   const importRuns = { startRun: jest.fn(async () => ({ run: { id: 'run-1' }, stages: [] })) };
   const fileService = { removePointersByExternalIds: jest.fn(async () => 2) };
@@ -147,7 +133,7 @@ function build(remote: Record<string, string> = REMOTE, driveNodes: DriveNode[] 
   const service = new CloudFolderIngestService(
     dropboxClient as never,
     googleClient as never,
-    connections as never,
+    renewal as never,
     stagedSources as never,
     importRuns as never,
     fileService as never,
@@ -162,7 +148,7 @@ function build(remote: Record<string, string> = REMOTE, driveNodes: DriveNode[] 
     lease,
     dropboxClient,
     googleClient,
-    connections,
+    renewal,
     stagedSources,
     importRuns,
     fileService,
@@ -594,7 +580,7 @@ describe('CloudFolderIngestService.ingestSettledDriveFolders', () => {
 
 describe('CloudFolderIngestService access token', () => {
   it('renews a token that is about to run out before downloading, and downloads with the new one', async () => {
-    const { service, googleClient, connections, ledger } = build(REMOTE, DRIVE_TREE);
+    const { service, googleClient, renewal, ledger } = build(REMOTE, DRIVE_TREE);
     ledger.claimSettled.mockResolvedValue([folder({ provider: 'google_drive', rootPath: '/meta' })]);
     const expiring = {
       id: 'conn-1',
@@ -606,13 +592,7 @@ describe('CloudFolderIngestService access token', () => {
 
     await service.ingestSettledDriveFolders({ connection: expiring, userId: 'user-1' });
 
-    expect(googleClient.refreshAccessToken).toHaveBeenCalledTimes(1);
-    // A null refresh token from the provider must not wipe the stored one.
-    expect(connections.update).toHaveBeenCalledWith(
-      { userId: 'user-1' },
-      'conn-1',
-      expect.not.objectContaining({ refreshToken: null }),
-    );
+    expect(renewal.renew).toHaveBeenCalledTimes(1);
     expect(googleClient.requestRaw).toHaveBeenCalledWith(
       expect.objectContaining({ accessToken: 'renewed' }),
       expect.stringContaining('alt=media'),
@@ -621,7 +601,7 @@ describe('CloudFolderIngestService access token', () => {
   });
 
   it('leaves a token with plenty of time left alone', async () => {
-    const { service, googleClient, ledger } = build(REMOTE, DRIVE_TREE);
+    const { service, renewal, ledger } = build(REMOTE, DRIVE_TREE);
     ledger.claimSettled.mockResolvedValue([folder({ provider: 'google_drive', rootPath: '/meta' })]);
     const fresh = {
       id: 'conn-1',
@@ -633,6 +613,6 @@ describe('CloudFolderIngestService access token', () => {
 
     await service.ingestSettledDriveFolders({ connection: fresh, userId: 'user-1' });
 
-    expect(googleClient.refreshAccessToken).not.toHaveBeenCalled();
+    expect(renewal.renew).not.toHaveBeenCalled();
   });
 });

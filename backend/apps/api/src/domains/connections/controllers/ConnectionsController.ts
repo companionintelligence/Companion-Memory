@@ -337,7 +337,7 @@ export class ConnectionsController {
 
       if (duplicate) {
         await this.adoptProxyGrant(serviceContext, connection, duplicate, body);
-        await this.connectionService.remove(serviceContext, connectionId);
+        await this.dropDuplicate(serviceContext, connection);
         throw new ConflictException('A connection to that account already exists');
       }
 
@@ -363,10 +363,12 @@ export class ConnectionsController {
 
         if (sameAccount) {
           await this.connectionService.update(serviceContext, sameAccount.id, grant.tokens);
-          await this.connectionService.remove(serviceContext, connectionId);
+          await this.dropDuplicate(serviceContext, connection);
           throw new ConflictException('A connection to that account already exists');
         }
       }
+
+      await this.refuseOtherAccount(connection, grant.tokens, grant.accountId);
 
       await this.update(context, connectionId, {
         ...grant.tokens,
@@ -405,6 +407,8 @@ export class ConnectionsController {
       callbackRequestOrigin(req),
     );
 
+    await this.refuseOtherAccount(connection, tokenExchange);
+
     await this.update(context, connectionId, {
       ...tokenExchange,
       active: true,
@@ -440,7 +444,7 @@ export class ConnectionsController {
     });
 
     if (existingConnection.length > 0 && existingConnection.find((c) => c.id !== connectionId)) {
-      await this.connectionService.remove(serviceContext, connectionId);
+      await this.dropDuplicate(serviceContext, connection);
       throw new ConflictException('A connection to that account already exists');
     }
 
@@ -550,7 +554,7 @@ export class ConnectionsController {
     });
 
     if (existingConnection.length > 0 && existingConnection.find((c) => c.id !== connectionId)) {
-      await this.connectionService.remove(serviceContext, connectionId);
+      await this.dropDuplicate(serviceContext, connection);
       throw new ConflictException('A connection to that account already exists');
     }
 
@@ -645,6 +649,61 @@ export class ConnectionsController {
           ? refreshed.user_provider_id
           : null,
     };
+  }
+
+  /**
+   * Drop the connection that was about to be made for an account that already has one.
+   *
+   * One that has an account of its own is not such a connection: the person signed in to it again and
+   * picked an account that another connection holds. It keeps what it has.
+   */
+  private async dropDuplicate(context: UserServiceContext, pending: Connection): Promise<void> {
+    if (!pending.externalId) {
+      await this.connectionService.remove(context, pending.id);
+    }
+  }
+
+  /**
+   * Refuse a new sign-in to an existing connection that was made with a different account.
+   *
+   * Everything the connection stored came from the account in `externalId`, and its next sync goes on
+   * from that account's cursors, so another account's tokens would mix two people's or two mailboxes'
+   * records. Asked before anything is stored: the connection keeps what it has.
+   *
+   * CI Portal and the clients here do not name every account the same way (GitHub's number and its
+   * login), and Facebook's id differs per app, so an id that does not match is not enough. The account
+   * is only another one if neither id nor label matches. If the service cannot be asked, a direct
+   * sign-in goes on to the check that follows it, which reports that.
+   */
+  private async refuseOtherAccount(
+    connection: Connection,
+    tokens: TokenExchange,
+    portalAccountId?: string | null,
+  ): Promise<void> {
+    const { externalId, accountLabel } = connection;
+
+    if (!externalId || portalAccountId === externalId) {
+      return;
+    }
+
+    const signedIn = { ...connection, ...tokens };
+    const client = this.clientFactory.getClientByProviderId(connection.provider?.id);
+    const [id, label] = await Promise.all([
+      client.getAccountIdentifier(signedIn).catch(() => null),
+      client.getAccountLabel(signedIn).catch(() => null),
+    ]);
+
+    if ((!id && !label) || id === externalId || (label != null && label === accountLabel)) {
+      return;
+    }
+
+    this.logger.warn('Refused a sign-in with a different account than the connection has', {
+      connectionId: connection.id,
+    });
+
+    throw new ConflictException(
+      `That is a different account. Sign in with ${accountLabel ?? 'the account this connection was made with'}, or add the other account as a new connection.`,
+    );
   }
 
   /**

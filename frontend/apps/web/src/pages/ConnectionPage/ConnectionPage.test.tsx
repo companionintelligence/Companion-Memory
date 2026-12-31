@@ -221,7 +221,7 @@ describe('ConnectionPage — native shell (API key, no web JWT)', () => {
       mocks: [connectionMock(connectionRow({ needsReauth: true }))],
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: /reauthorize connection/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /sign in again/i }));
   }
 
   it('asks for the reauthorization address with the device key and no bearer', async () => {
@@ -247,5 +247,21 @@ describe('ConnectionPage — native shell (API key, no web JWT)', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 
     expect(reauthHeaders(fetchMock).Authorization).toBe('Bearer test-token');
+  });
+
+  it.each([
+    ['oauth2', true],
+    ['openid', false],
+  ])('offers it for a working connection of an %s service: %s', async (authType, offered) => {
+    const row = connectionRow();
+    renderWithProviders(<ConnectionPage />, {
+      route: '/connections/c1',
+      path: '/connections/:id',
+      mocks: [connectionMock({ ...row, provider: { ...row.provider, authType } })],
+    });
+
+    await screen.findByRole('button', { name: /^edit$/i });
+
+    expect(screen.queryAllByRole('button', { name: /sign in again/i })).toHaveLength(offered ? 1 : 0);
   });
 });

@@ -332,6 +332,36 @@ describeWithDatabase(
         await expect(service.findDispatchablePending(SYSTEM_CONTEXT, 2)).resolves.toEqual([ids[0], ids[1]]);
       });
 
+      it('leaves the jobs of a connection that needs a new sign-in waiting', async () => {
+        const [provider, dead, live] = [randomUUID(), randomUUID(), randomUUID()];
+        await scratch.dataSource.query(
+          `INSERT INTO ci.users (id, email) VALUES ($1::uuid, 'dead-sign-in@example.invalid')`,
+          [userId],
+        );
+        await scratch.dataSource.query(
+          `INSERT INTO ci.providers (id, name, auth_type) VALUES ($1::uuid, 'oauth-service', 'oauth2')`,
+          [provider],
+        );
+        await scratch.dataSource.query(
+          `INSERT INTO ci.connections (id, user_id, provider_id, active, needs_reauth)
+           VALUES ($1::uuid, $3::uuid, $4::uuid, true, true), ($2::uuid, $3::uuid, $4::uuid, true, false)`,
+          [dead, live, userId, provider],
+        );
+        const waiting = await seedSyncJob({ connectionId: dead, updatedAt: minutesAgo(10) });
+        const runnable = await seedSyncJob({ connectionId: live, updatedAt: minutesAgo(1) });
+
+        await expect(service.findDispatchablePending(SYSTEM_CONTEXT, 5)).resolves.toEqual([runnable]);
+
+        await scratch.dataSource.query('UPDATE ci.connections SET needs_reauth = false WHERE id = $1::uuid', [
+          dead,
+        ]);
+
+        await expect(service.findDispatchablePending(SYSTEM_CONTEXT, 5)).resolves.toEqual([
+          waiting,
+          runnable,
+        ]);
+      });
+
       it('returns nothing for an exhausted budget', async () => {
         await seedSyncJob({ connectionId: randomUUID() });
 

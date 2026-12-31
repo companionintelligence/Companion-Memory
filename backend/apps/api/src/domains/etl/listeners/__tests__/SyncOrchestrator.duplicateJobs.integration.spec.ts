@@ -261,6 +261,7 @@ describeWithDatabase(`One live sync job per endpoint (${availability.target})`, 
     function buildOrchestrator(connection: Connection) {
       const connectionService = {
         findActiveConnections: async () => [{ connection, lastSyncedAt: null }],
+        markExpiredSignIns: async () => undefined,
       };
 
       return new SyncOrchestrator(
@@ -269,6 +270,7 @@ describeWithDatabase(`One live sync job per endpoint (${availability.target})`, 
         { send: async () => ['job-id'] } as never,
         { getSyncFunction: () => undefined, getTransformFunction: () => undefined } as never,
         { getClientByProviderId: () => ({}) } as never,
+        {} as never,
         { isFeatureEnabled: async () => true } as never,
         logger as never,
       );

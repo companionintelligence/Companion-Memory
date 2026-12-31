@@ -5,7 +5,12 @@ import { Injectable } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
 
 import { LoggerService } from '@ci/common/logging';
-import { ConnectionService, DropboxClient, GoogleClient, type Connection } from '@ci/domains/connections';
+import {
+  ConnectionRenewalService,
+  DropboxClient,
+  GoogleClient,
+  type Connection,
+} from '@ci/domains/connections';
 import { FileService } from '@ci/domains/files';
 import {
   ImportRunService,
@@ -157,7 +162,6 @@ interface FolderFile {
  */
 interface CloudSession {
   connection: Connection;
-  client: Pick<DropboxClient | GoogleClient, 'refreshAccessToken'>;
   renewing?: Promise<void>;
 }
 
@@ -234,7 +238,7 @@ export class CloudFolderIngestService {
   constructor(
     private readonly dropboxClient: DropboxClient,
     private readonly googleClient: GoogleClient,
-    private readonly connections: ConnectionService,
+    private readonly renewal: ConnectionRenewalService,
     private readonly stagedSources: StagedSourceService,
     private readonly importRuns: ImportRunService,
     private readonly fileService: FileService,
@@ -301,7 +305,7 @@ export class CloudFolderIngestService {
         // handed whatever token the last sync left behind. With a dead one
         // every lookup fails and a page of export files would be taken for
         // ordinary ones.
-        const session: CloudSession = { connection, client: this.googleClient };
+        const session: CloudSession = { connection };
         await this.keepAuthorised(session);
         connection = session.connection;
 
@@ -514,11 +518,7 @@ export class CloudFolderIngestService {
     connection: Connection;
     userId: string;
   }): Promise<void> {
-    await this.ingestSettled(
-      this.dropboxSource({ connection, client: this.dropboxClient }),
-      connection,
-      userId,
-    );
+    await this.ingestSettled(this.dropboxSource({ connection }), connection, userId);
   }
 
   /** {@link ingestSettledDropboxFolders} for Drive. */
@@ -529,7 +529,7 @@ export class CloudFolderIngestService {
     connection: Connection;
     userId: string;
   }): Promise<void> {
-    await this.ingestSettled(this.driveSource({ connection, client: this.googleClient }), connection, userId);
+    await this.ingestSettled(this.driveSource({ connection }), connection, userId);
   }
 
   private async ingestSettled(
@@ -575,18 +575,7 @@ export class CloudFolderIngestService {
     // Several files finish at once; one renewal serves them all.
     session.renewing ??= (async () => {
       try {
-        const renewed = await session.client.refreshAccessToken(session.connection);
-        // Some providers answer a null refresh token, meaning "keep yours".
-        const { refreshToken: newRefreshToken, ...rest } = renewed;
-        const updated = await this.connections.update(
-          { userId: session.connection.userId },
-          session.connection.id,
-          newRefreshToken == null ? rest : renewed,
-        );
-
-        if (updated) {
-          session.connection = updated;
-        }
+        session.connection = await this.renewal.renew(session.connection);
       } catch (error) {
         this.logger.warn('Could not renew the access token during an export folder download', {
           connectionId: session.connection.id,

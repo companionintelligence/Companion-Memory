@@ -3,7 +3,12 @@ import { Args, ID, Mutation, Parent, Query, Resolver, ResolveField } from '@nest
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
 import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
-import { ClientFactory, ConnectionService, type Connection } from '@ci/domains/connections';
+import {
+  ClientFactory,
+  ConnectionRenewalService,
+  ConnectionService,
+  type Connection,
+} from '@ci/domains/connections';
 import { DataDeletionService } from '@ci/domains/privacy';
 
 import { GraphqlPrivacy } from '../decorators/GraphqlPrivacy';
@@ -28,6 +33,7 @@ export class ConnectionResolver {
   constructor(
     private readonly connectionService: ConnectionService,
     private readonly clientFactory: ClientFactory,
+    private readonly renewal: ConnectionRenewalService,
     private readonly dataDeletionService: DataDeletionService,
     private readonly providerLoader: ProviderLoader,
   ) {}
@@ -195,23 +201,11 @@ export class ConnectionResolver {
 
   private async withFreshAccessToken(connection: Connection): Promise<Connection> {
     const expired = !connection.tokenExpiry || new Date(connection.tokenExpiry) < new Date();
-    if (!connection.refreshToken || !expired) {
+    if (!connection.refreshToken || !expired || connection.needsReauth) {
       return connection;
     }
 
-    const client = this.clientFactory.getClientByProviderId(connection.providerId);
-    const refreshed = await client.refreshAccessToken(connection);
-    const credentials =
-      refreshed.refreshToken == null
-        ? { accessToken: refreshed.accessToken, tokenExpiry: refreshed.tokenExpiry }
-        : refreshed;
-
-    return (
-      (await this.connectionService.update({ userId: connection.userId }, connection.id, credentials)) ?? {
-        ...connection,
-        ...credentials,
-      }
-    );
+    return this.renewal.renew(connection);
   }
 
   @ResolveField(() => ProviderType)

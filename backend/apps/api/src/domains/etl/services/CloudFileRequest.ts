@@ -4,16 +4,9 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
-import {
-  type Connection,
-  ConnectionEntity,
-  type DropboxClient,
-  type GoogleClient,
-} from '@ci/domains/connections';
+import { type Connection, ConnectionEntity, ConnectionRenewalService } from '@ci/domains/connections';
 
 import { CloudDownloadDeferred } from './CloudDownloadBudget';
-
-type Client = Pick<GoogleClient | DropboxClient, 'refreshAccessToken'>;
 
 /** Only repeat an idempotent read. Leave long waits and a second refusal to the scheduler. */
 @Injectable()
@@ -22,13 +15,10 @@ export class CloudFileRequest {
 
   constructor(
     @InjectRepository(ConnectionEntity) private readonly connections: Repository<ConnectionEntity>,
+    private readonly renewal: ConnectionRenewalService,
   ) {}
 
-  async fetch(
-    connection: Connection,
-    client: Client,
-    read: (account: Connection) => Promise<Response>,
-  ): Promise<Response> {
+  async fetch(connection: Connection, read: (account: Connection) => Promise<Response>): Promise<Response> {
     const response = await read(connection);
     if (response.status === 429) {
       const header = response.headers?.get('retry-after')?.trim();
@@ -57,7 +47,7 @@ export class CloudFileRequest {
     ]);
     let pending = this.refreshing.get(key);
     if (!pending) {
-      pending = this.renew(connection, client).finally(() => this.refreshing.delete(key));
+      pending = this.renew(connection).finally(() => this.refreshing.delete(key));
       this.refreshing.set(key, pending);
     }
 
@@ -86,7 +76,7 @@ export class CloudFileRequest {
     throw new CloudDownloadDeferred('Cloud download deferred until the account is available');
   }
 
-  private async renew(connection: Connection, client: Client): Promise<Connection> {
+  private async renew(connection: Connection): Promise<Connection> {
     const account = await this.current(connection);
     if (account.accessToken !== connection.accessToken) {
       return account;
@@ -97,36 +87,14 @@ export class CloudFileRequest {
     }
 
     try {
-      const renewed = await client.refreshAccessToken(account);
-      if (!renewed.accessToken) {
-        throw new Error();
-      }
+      await this.renewal.renew(account);
 
-      // Do not overwrite an intervening reauthorization or reactivate a paused
-      // account. The driver exposes timestamps at millisecond precision.
-      const result = await this.connections
-        .createQueryBuilder()
-        .update(ConnectionEntity)
-        .set({
-          accessToken: renewed.accessToken,
-          refreshToken: renewed.refreshToken ?? account.refreshToken,
-          tokenExpiry: renewed.tokenExpiry,
-        })
-        .where('id = :id AND user_id = :owner AND provider_id = :providerId', {
-          id: account.id,
-          owner: account.userId,
-          providerId: account.providerId,
-        })
-        .andWhere('active AND NOT needs_reauth AND revocation_pending_at IS NULL')
-        .andWhere("date_trunc('milliseconds', updated_at) = :stamp", { stamp: account.updatedAt })
-        .execute();
-      if (!result.affected) {
-        throw new Error();
-      }
-
+      // Read again: the account may have been paused, or signed in to as another one, meanwhile.
       return await this.current(connection);
-    } catch {
-      throw new CloudDownloadDeferred('Cloud download deferred after authorization expired');
+    } catch (error) {
+      throw new CloudDownloadDeferred('Cloud download deferred after authorization expired', {
+        cause: error,
+      });
     }
   }
 }

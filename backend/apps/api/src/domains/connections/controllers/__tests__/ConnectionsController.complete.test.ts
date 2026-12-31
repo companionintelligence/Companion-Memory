@@ -230,6 +230,80 @@ describe('ConnectionsController.completeCallback — CI Portal proxy flow', () =
     });
   });
 
+  describe('signing in again to an existing connection', () => {
+    const EXISTING = { ...CONNECTION, externalId: 'account-a', active: true };
+    const grantOf = (accountId: string) => ({
+      access_token: 'portal-access-token',
+      refresh_token: 'rotated-refresh-token',
+      expires_in: 3600,
+      user_provider_id: accountId,
+    });
+
+    function signedInAs(portalId: string, client: { id: string; label: string | null }) {
+      const harness = makeController();
+      harness.connectionService.findById.mockResolvedValue(EXISTING);
+      harness.cloudOAuthProxyService.refreshAccessToken.mockResolvedValue(grantOf(portalId));
+      harness.clientFactory.getClientByProviderId.mockReturnValue({
+        getAccountIdentifier: async () => client.id,
+        getAccountLabel: async () => client.label,
+      });
+
+      return {
+        ...harness,
+        complete: () =>
+          harness.controller.completeCallback(
+            ctx,
+            proxyBody({ refreshToken: 'fragment-refresh-token', userProviderId: portalId }),
+          ),
+      };
+    }
+
+    it('stores the new sign-in and clears the mark', async () => {
+      const { complete, connectionService } = signedInAs('account-a', { id: 'account-a', label: null });
+
+      await complete();
+
+      expect(storedTokens(connectionService)).toMatchObject({
+        accessToken: 'portal-access-token',
+        needsReauth: false,
+      });
+    });
+
+    it('refuses another account, and leaves the connection as it was', async () => {
+      const { complete, connectionService } = signedInAs('account-b', {
+        id: 'account-b',
+        label: 'b@example.com',
+      });
+
+      await expect(complete()).rejects.toThrow(
+        'That is a different account. Sign in with someone@example.com',
+      );
+
+      expect(connectionService.update).not.toHaveBeenCalled();
+      expect(connectionService.remove).not.toHaveBeenCalled();
+    });
+
+    it('takes the same account under the other name CI Portal has for it', async () => {
+      // GitHub: CI Portal stores the number, a direct sign-in the login.
+      const { complete, connectionService } = signedInAs('12345', { id: 'account-a', label: null });
+
+      await complete();
+
+      expect(storedTokens(connectionService)).toMatchObject({ accessToken: 'portal-access-token' });
+    });
+
+    it('does not switch it off when the account picked has a connection of its own', async () => {
+      const { complete, connectionService } = signedInAs('account-b', { id: 'account-b', label: null });
+      connectionService.search.mockResolvedValue([{ id: 'conn-b', externalId: 'account-b' }]);
+
+      await expect(complete()).rejects.toBeInstanceOf(ConflictException);
+
+      expect(connectionService.remove).not.toHaveBeenCalled();
+      // The other connection gets the grant, whose old token CI Portal has just replaced.
+      expect(connectionService.update).toHaveBeenCalledWith(expect.anything(), 'conn-b', expect.anything());
+    });
+  });
+
   it('refuses a proxy completion that carries neither token before looking anything up', async () => {
     const { controller, cloudOAuthProxyService, connectionService } = makeController();
     // An active connection to the same account must not be the reason anything is

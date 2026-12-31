@@ -2,7 +2,7 @@ import { type ReactNode, useState } from 'react';
 
 import { isReference, type Reference } from '@apollo/client';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { apiKeyHeaders, buildApiUrl, GlobalUID, LoadingPage, usePageTitle, EmptyState } from '@ci/common';
+import { GlobalUID, LoadingPage, usePageTitle, EmptyState } from '@ci/common';
 import {
   Card,
   Label,
@@ -18,6 +18,7 @@ import {
 import { AlertCircle, Ban, CheckCircle2, Clock, RefreshCw, Settings, Trash2 } from '@ci/shadcn/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 
+import { useSignInAgain } from '@/components/connect/useSignInAgain';
 import { PageContent } from '@/components/layout';
 import { gql, makeFragmentData } from '@/graphql';
 import { useAuth } from '@/hooks';
@@ -291,7 +292,8 @@ export function ConnectionPage() {
   // `authenticated`, not `authToken`: the token is the web JWT, which the native shell never has — its
   // credential is a keystore API key. The edit below is a GraphQL mutation that authenticates through the
   // Apollo link and never reads the token, so gating on it only stopped the phone from saving.
-  const [{ authToken, authenticated }] = useAuth();
+  const [{ authenticated }] = useAuth();
+  const { signInAgain, opening } = useSignInAgain();
 
   const [showEditModal, setShowEditModal] = useState(false);
   const [editFormData, setEditFormData] = useState({
@@ -435,33 +437,6 @@ export function ConnectionPage() {
     }
   };
 
-  const handleReauthConnection = async () => {
-    try {
-      const response = await fetch(
-        buildApiUrl(`/api/connections/${GlobalUID.parse('connection', connection!.id)}/connect`),
-        {
-          method: 'GET',
-          headers: {
-            ...apiKeyHeaders(),
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-          },
-        },
-      );
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `Error getting new auth URL: ${response.statusText}`);
-      }
-
-      const data = await response.json();
-      window.location.href = data.url;
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'An unknown error occurred';
-      console.error('Error reauthorizing connection:', errorMessage, err);
-      toast.error(errorMessage);
-    }
-  };
-
   const connectionEdit = () => {
     if (connection) {
       setEditFormData({
@@ -485,14 +460,25 @@ export function ConnectionPage() {
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-2xl font-bold">{connection.name}</h1>
           <div className="flex gap-2">
-            {connection.needsReauth && (
+            {/* Offered at any time: a sign-in can stop working in ways that Memory cannot tell. */}
+            {(connection.needsReauth || connection.provider?.authType === 'oauth2') && (
               <Button
                 variant="outline"
-                onClick={handleReauthConnection}
-                className="text-yellow-600 dark:text-yellow-500 hover:text-yellow-700 dark:hover:text-yellow-400"
+                size="sm"
+                onClick={() => void signInAgain(GlobalUID.parse('connection', connection.id))}
+                disabled={opening}
+                className={
+                  connection.needsReauth
+                    ? 'text-yellow-600 dark:text-yellow-500 hover:text-yellow-700 dark:hover:text-yellow-400'
+                    : undefined
+                }
               >
-                <AlertCircle className="h-4 w-4 mr-2" />
-                Reauthorize Connection
+                {connection.needsReauth ? (
+                  <AlertCircle className="h-4 w-4 mr-2" />
+                ) : (
+                  <RefreshCw className="h-4 w-4 mr-2" />
+                )}
+                Sign in again
               </Button>
             )}
             <Button variant="outline" size="sm" onClick={connectionEdit}>
@@ -599,10 +585,11 @@ export function ConnectionPage() {
                 <AlertCircle className="h-5 w-5 mt-0.5 flex-shrink-0 text-yellow-600 dark:text-yellow-500" />
                 <div>
                   <h3 className="font-medium text-yellow-900 dark:text-yellow-100">
-                    Connection Needs Reauthorization
+                    Sign in again to keep syncing
                   </h3>
                   <p className="text-sm text-yellow-800 dark:text-yellow-200">
-                    This connection requires reauthorization to continue syncing data.
+                    The service no longer accepts this sign-in, so nothing new is coming in. What was already
+                    saved stays here.
                   </p>
                 </div>
               </div>
