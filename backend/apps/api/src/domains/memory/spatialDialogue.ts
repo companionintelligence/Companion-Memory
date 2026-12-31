@@ -25,12 +25,13 @@ const turn = z
   })
   .strict();
 
-// Each plan uses its own unregistered local scan coordinates in metres.
-// Do not accept references, labels, geographic positions or transforms.
+// Plans are independent unless the owner confirms the exact metric visit frame.
+// No external references, geographic positions or guessed transforms.
 const metre = z.number().finite().min(-500).max(500);
 const segment = z.tuple([metre, metre, metre, metre]);
 export const spatialPlan = z
   .object({
+    frameId: spatialId.optional(),
     outlines: z
       .array(
         z
@@ -80,6 +81,12 @@ export function nextDialogue(
   }
 
   if ('plans' in input) {
+    input.plans?.forEach((plan, index) => {
+      const visit = index === 0 ? before : after;
+      if (plan.frameId !== undefined && (!visit.aligned || plan.frameId !== visit.frameId)) {
+        throw new BadRequestException('The plan does not match the selected visit frame.');
+      }
+    });
     if (state.version === input.version + 1 && isDeepStrictEqual(input.plans, state.plans ?? null)) {
       return state;
     }

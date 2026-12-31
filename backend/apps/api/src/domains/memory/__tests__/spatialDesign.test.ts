@@ -2,7 +2,16 @@ import { randomUUID } from 'node:crypto';
 
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 
-import { designRead, designSave, designState, nextDesign, visibleDesign } from '../spatialDesign';
+import {
+  designPreview,
+  designRead,
+  designReferencesMatch,
+  designSave,
+  designState,
+  nextDesign,
+  visibleDesign,
+} from '../spatialDesign';
+import { dialoguePlans, nextDialogue, spatialPlan } from '../spatialDialogue';
 import { reviewSelection } from '../spatialReview';
 
 const pair = { before: 'a'.repeat(32), after: 'b'.repeat(32), beforeRevision: 1, afterRevision: 1 };
@@ -229,4 +238,110 @@ it('retains twelve ordered decisions, checks the latest summary and never revive
   expect(cleared).toEqual({ ...empty, version: 17 });
   expect(nextDesign(cleared, clear)).toBe(cleared);
   expect(() => nextDesign(cleared, designSave.parse({ ...save, version: 16 }))).toThrow(ConflictException);
+});
+
+it('stores door choices and scoped links, and discloses only the selected proposal', () => {
+  const door = {
+    opening: 0,
+    hinge: 'end',
+    side: 'right',
+    travel: 100,
+    width: 0.8,
+    height: 2,
+    source: 'tape',
+  };
+  const objectId = 'f'.repeat(32);
+  const linked = { ...item, observedId: objectId };
+  const proposed = { ...layout, items: [linked], doors: [door] };
+  const edit = { ...save, design: { ...design, layouts: [layout, proposed] } };
+  const state = nextDesign(empty, designSave.parse(edit));
+  const visit = {
+    visitId: pair.after,
+    revision: 1,
+    aligned: true,
+    frameId: 'c'.repeat(32),
+    placeId: '3'.repeat(32),
+    roomId: '4'.repeat(32),
+    placeName: 'Home',
+    roomName: 'Hall',
+    observedAt: '2026-01-01T00:00:00Z',
+    objects: [
+      {
+        objectId,
+        label: 'Dishwasher',
+        confirmed: true,
+        positionM: [1, 0, 1] as [number, number, number],
+        accuracyM: null,
+        earth: null,
+        evidenceId: null,
+      },
+    ],
+  };
+  const floor = { ...plan, frameId: visit.frameId, openings: [[0, 0, 1, 0]] };
+  const base = { ...pair, grant: read.grant, version: 0 };
+  const attach = dialoguePlans.parse({ ...base, plans: [plan, floor] });
+  const original = { version: 0, turns: [] };
+  const other = { ...visit, visitId: pair.before, frameId: 'e'.repeat(32) };
+  expect(nextDialogue(original, attach, other, visit)).toMatchObject({ plans: [plan, floor] });
+  for (const wrong of [other, { ...visit, aligned: false }, { ...visit, frameId: null }]) {
+    expect(() => nextDialogue(original, attach, other, wrong)).toThrow(BadRequestException);
+  }
+  const independent = spatialPlan.parse(plan);
+  expect(designReferencesMatch(designSave.parse(save).design!, independent, visit)).toBe(true);
+  for (const invalid of [
+    { ...floor, frameId: undefined },
+    { ...floor, frameId: other.frameId },
+    { ...floor, openings: [[0, 0, 0.01, 0]] },
+  ]) {
+    expect(designReferencesMatch(state.design!, spatialPlan.parse(invalid), visit)).toBe(false);
+    expect(() => designPreview(state, invalid, visit, 'b')).toThrow(NotFoundException);
+  }
+  expect(() => designPreview(nextDesign(empty, designSave.parse(save)), plan, visit, 'b')).toThrow(
+    NotFoundException,
+  );
+  const { preview } = designPreview(state, floor, visit, 'b');
+  expect(preview).toEqual({
+    visitId: pair.after,
+    revision: 1,
+    frameId: visit.frameId,
+    record: 'b',
+    version: 1,
+    plan: floor,
+    doors: [door],
+    items: [
+      {
+        kind: item.kind,
+        x: item.x,
+        z: item.z,
+        width: item.width,
+        height: item.height,
+        depth: item.depth,
+        projection: item.projection,
+        open: true,
+        rotation: 0,
+        observedId: objectId,
+      },
+    ],
+  });
+  expect(() => designPreview(state, plan, visit, 'b')).toThrow(NotFoundException);
+  for (const bad of [
+    { aligned: false },
+    { frameId: null },
+    { objects: [] },
+    { objects: [{ ...visit.objects[0], confirmed: false }] },
+  ]) {
+    expect(() => designPreview(state, floor, { ...visit, ...bad }, 'b')).toThrow(NotFoundException);
+  }
+  for (const change of [
+    { doors: [door, door] },
+    { doors: [{ ...door, travel: 181 }] },
+    { doors: [{ ...door, opening: 128 }] },
+    { items: [linked, { ...linked, id: randomUUID() }] },
+    { items: [{ ...linked, observedId: 'foreign' }] },
+  ]) {
+    expect(
+      designSave.safeParse({ ...save, design: { ...design, layouts: [layout, { ...proposed, ...change }] } })
+        .success,
+    ).toBe(false);
+  }
 });

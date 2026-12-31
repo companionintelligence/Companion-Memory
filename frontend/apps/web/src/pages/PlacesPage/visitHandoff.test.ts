@@ -31,13 +31,13 @@ const comparison = compareEvidence(visit(1), visit(2));
 const selection = { objectId: id(6), record: 'b' as const };
 const grant = 'a'.repeat(64);
 const origin = 'https://atlas.ci.computer';
-const open = (viewer: Viewer = 'atlas', guide?: Guide, room = false, design = false) => {
+const open = (viewer: Viewer = 'atlas', guide?: Guide, room = false, design = false, preview = false) => {
   const popup = {} as Window;
   const launch = vi.spyOn(window, 'open').mockReturnValue(popup);
   const log = vi.fn();
   const load = vi.fn();
   const port = { postMessage: vi.fn(), close: vi.fn() } as unknown as MessagePort;
-  const stop = openVisitReview(viewer, comparison, load, log, selection, guide, room, design);
+  const stop = openVisitReview(viewer, comparison, load, log, selection, guide, room, design, preview);
   function ready(source: Window = popup, from = new URL(destinations[viewer]).origin) {
     window.dispatchEvent(
       new MessageEvent('message', { source, origin: from, data: 'companion.review.ready.v1', ports: [port] }),
@@ -162,7 +162,7 @@ describe('private guide conversations', () => {
     walls: [[0, 0, 1, 0]],
     openings: [[1, 0, 1, 1]],
   };
-  const plans = [plan, plan];
+  const plans = [{ ...plan, frameId: id(4) }, plan];
   const request = { type: 'companion.dialogue.request.v1', id: '3bf4625c-cda1-428e-8f7d-0a2773c0f77e' };
   const reply = { type: 'companion.dialogue.response.v1', id: request.id };
   const send = (port: MessagePort, data: object) =>
@@ -687,6 +687,7 @@ describe('private guide conversations', () => {
       { action: 'append', version: 1, turn: { ...turn, question: 'one\u0085two' } },
       { action: 'append', version: 1, turn: { ...turn, id: '00000000-0000-0000-0000-000000000000' } },
       { action: 'plans', version: 1, plans: [plan] },
+      { action: 'plans', version: 1, plans: [plan, { ...plan, frameId: id(7) }] },
       { action: 'plans', version: 1, plans: [plan, { ...plan, photo: 'not allowed' }] },
       { action: 'plans', version: 1, plans: [plan, { ...plan, walls: [[9000, 1, 2, 3]] }] },
       { action: 'plans', version: 1, plans: [plan, { ...plan, outlines: Array(13).fill(plan.outlines[0]) }] },
@@ -708,6 +709,7 @@ describe('private guide conversations', () => {
       { ...saved, grant },
       { ...saved, turns: [{ ...turn, objectId: id(7) }] },
       { ...saved, turns: [turn, turn] },
+      { ...saved, plans: [{ ...plan, frameId: id(9) }, plan] },
       { ...saved, plans: [plan, { ...plan, earth: { lat: 30, lng: 40 } }] },
       { ...saved, plans: [plan, { ...plan, openings: Array(129).fill(plan.openings[0]) }] },
     ]) {
@@ -754,4 +756,69 @@ describe('private guide conversations', () => {
     expect(port.postMessage).toHaveBeenCalledTimes(2);
     expect(port.postMessage).toHaveBeenLastCalledWith('companion.review.close.v1');
   });
+});
+
+it('sends only the approved Compass layout and rejects stale or unsolicited designs', async () => {
+  vi.useFakeTimers();
+  const preview = {
+    record: 'b',
+    visitId: id(2),
+    frameId: id(4),
+    revision: 1,
+    version: 2,
+    plan: {
+      frameId: id(4),
+      outlines: [
+        [
+          [0, 0],
+          [4, 0],
+          [4, 4],
+          [0, 4],
+        ],
+      ],
+      walls: [],
+      openings: [[0, 0, 1, 0]],
+    },
+    doors: [{ opening: 0, hinge: 'start', side: 'left', travel: 90, width: 1, height: 2, source: 'plan' }],
+    items: [
+      {
+        observedId: id(6),
+        kind: 'chair',
+        x: 1,
+        z: 2,
+        rotation: 0,
+        width: 0.6,
+        depth: 0.5,
+        height: 1,
+        open: false,
+        projection: 0,
+      },
+    ],
+  };
+  for (const [consent, value] of [
+    [true, preview],
+    [false, preview],
+    [true, { ...preview, note: 'private' }],
+    [true, { ...preview, frameId: id(9) }],
+    [true, { ...preview, plan: { ...preview.plan, frameId: undefined } }],
+    [true, { ...preview, plan: { ...preview.plan, frameId: id(9) } }],
+    [true, undefined],
+  ] as const) {
+    const b = open('compass', undefined, false, false, consent);
+    b.load.mockResolvedValueOnce({ ...b.result, preview: value }).mockResolvedValueOnce({ closed: true });
+    b.ready();
+    await vi.advanceTimersByTimeAsync(1);
+    const approved = consent && value === preview;
+    expect(b.log).toHaveBeenLastCalledWith(approved ? 'active' : 'unavailable');
+    if (approved) {
+      expect(b.port.postMessage).toHaveBeenCalledWith({
+        type: 'companion.review.open.v1',
+        pair: b.result.pair,
+        selection,
+        preview,
+      });
+      expect(JSON.parse(b.load.mock.calls[0][2].body)).toMatchObject({ viewer: 'compass', preview: 'b' });
+    }
+    b.stop();
+  }
 });

@@ -4,6 +4,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { z } from 'zod/v3';
 
 import { dialogueRead, spatialPlan } from './spatialDialogue';
+import { spatialId, type SpatialVisit } from './spatialVisit';
 import { planRegistration } from './spatialRoom';
 
 // Local plan coordinates only. A proposal can overlap a wall or another
@@ -15,6 +16,7 @@ const dimension = z.number().finite().min(0.05).max(6);
 const item = z
   .object({
     id: uuid,
+    observedId: spatialId.optional(),
     kind: z.enum(['dishwasher', 'fridge', 'oven', 'cabinet', 'island', 'table', 'chair', 'counter']),
     x: centre,
     z: centre,
@@ -34,8 +36,27 @@ const text = (limit: number) =>
     .refine((s) => s === s.trim() && !/[\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(s));
 const name = text(48).refine((s) => s.length > 0);
 const note = text(300);
+const door = z
+  .object({
+    opening: z.number().int().min(0).max(127),
+    hinge: z.enum(['start', 'end']),
+    side: z.enum(['left', 'right', 'slide']),
+    travel: z.number().finite().min(1).max(180),
+    width: z.number().finite().min(0.1).max(6),
+    height: z.number().finite().min(0.1).max(6),
+    source: z.enum(['plan', 'tape']),
+  })
+  .strict();
+const doors = z
+  .array(door)
+  .max(12)
+  .refine((values) => new Set(values.map((d) => d.opening)).size === values.length);
+const uniqueObservations = (items: Array<{ observedId?: string }>) => {
+  const ids = items.flatMap((i) => (i.observedId ? [i.observedId] : []));
+  return new Set(ids).size === ids.length;
+};
 const layout = z
-  .object({ name, items: z.array(item).max(24) })
+  .object({ name, items: z.array(item).max(24).refine(uniqueObservations), doors: doors.optional() })
   .strict()
   .refine(({ items }) => items.length === new Set(items.map((i) => i.id.toLowerCase())).size);
 const decision = z.enum(['draft', 'preferred']);
@@ -123,6 +144,70 @@ export function visibleDesign(state: State, allowRegistration: boolean): State {
   const { registration: _registration, ...layout } = state.design;
 
   return { ...state, design: layout };
+}
+
+// Never allow a foreign or unconfirmed observation to become the source of a
+// moved item. Door indices are local to the saved plan, not global entity IDs.
+export function designReferencesMatch(
+  design: NonNullable<State['design']>,
+  plan: z.infer<typeof spatialPlan>,
+  visit: SpatialVisit,
+) {
+  const aligned = visit.aligned && !!visit.frameId && plan.frameId === visit.frameId;
+  const ids = new Set(visit.objects.filter((o) => o.confirmed && o.positionM).map((o) => o.objectId));
+  return design.layouts.every(
+    (layout) =>
+      layout.items.every((i) => !i.observedId || (aligned && ids.has(i.observedId))) &&
+      (layout.doors ?? []).every(({ opening }) => {
+        const edge = plan.openings[opening];
+        return !!edge && Math.hypot(edge[0] - edge[2], edge[1] - edge[3]) >= 0.1;
+      }),
+  );
+}
+
+// A Compass view is a one-way projection of one reviewed plan. Never expose
+// private marks, notes, history, scope IDs, object UUIDs or alternative layouts.
+export function designPreview(stored: unknown, planValue: unknown, visit: SpatialVisit, record: 'a' | 'b') {
+  const state = designState.safeParse(stored);
+  const plan = spatialPlan.safeParse(planValue);
+  if (
+    !state.success ||
+    !state.data.design ||
+    !plan.success ||
+    !visit.aligned ||
+    !visit.frameId ||
+    plan.data.frameId !== visit.frameId ||
+    !designReferencesMatch(state.data.design, plan.data, visit)
+  ) {
+    throw new NotFoundException();
+  }
+  const layout = state.data.design.layouts[state.data.design.selected];
+  return {
+    scope: state.data.scope,
+    preview: {
+      record,
+      visitId: visit.visitId,
+      revision: visit.revision,
+      frameId: visit.frameId,
+      version: state.data.version,
+      plan: plan.data,
+      items: layout.items.map(
+        ({ kind, x, z, width, depth, height, rotation, projection, open, observedId }) => ({
+          kind,
+          x,
+          z,
+          width,
+          depth,
+          height,
+          rotation,
+          projection,
+          open,
+          ...(observedId && { observedId }),
+        }),
+      ),
+      doors: layout.doors ?? [],
+    },
+  };
 }
 
 export function nextDesign(

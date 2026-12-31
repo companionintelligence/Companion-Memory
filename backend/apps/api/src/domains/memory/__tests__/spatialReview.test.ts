@@ -1,6 +1,6 @@
 import { HttpException, NotFoundException } from '@nestjs/common';
 
-import { SpatialReviews } from '../spatialReview';
+import { reviewSelection, SpatialReviews } from '../spatialReview';
 import { compareSpatialVisits, type SpatialVisit } from '../spatialVisit';
 
 const owner = { userId: 'owner' };
@@ -114,4 +114,47 @@ it('bounds simultaneous reviews per owner without evicting another account', asy
   await expect(reviews.check(owner, handle)).resolves.toEqual({ valid: true });
   reviews.close(owner, handle);
   await expect(reviews.open(owner, selection)).resolves.toHaveProperty('grant');
+});
+
+it('requires an explicit Compass preview and expires it on layout or plan replacement', async () => {
+  const preview = { record: 'b', version: 2 };
+  const viewer = 'compass' as const;
+  const requested = { ...selection, viewer, preview: 'b' as const };
+  expect(reviewSelection.safeParse(requested).success).toBe(true);
+  for (const bad of [
+    { viewer: 'atlas' },
+    { viewer: 'oscar' },
+    { dialogue: true },
+    { design: true },
+    { preview: 'c' },
+  ]) {
+    expect(reviewSelection.safeParse({ ...requested, ...bad }).success).toBe(false);
+  }
+  for (const changed of [
+    { scope: 'One', preview: { ...preview, version: 3 } },
+    { scope: 'Two', preview },
+  ]) {
+    const previewDesign = jest
+      .fn()
+      .mockResolvedValueOnce({ scope: 'One', preview })
+      .mockResolvedValueOnce(changed);
+    const reviews = new SpatialReviews({
+      designScopes: jest.fn(),
+      compare: jest.fn().mockResolvedValue(pair),
+      previewDesign,
+    });
+    expect(await reviews.open(owner, { ...selection, viewer })).not.toHaveProperty('preview');
+    expect(previewDesign).not.toHaveBeenCalled();
+    const opened = await reviews.open(owner, requested);
+    expect(opened.preview).toEqual(preview);
+    expect(opened).not.toHaveProperty('scope');
+    const handle = { grant: opened.grant, viewer };
+    await expect(reviews.check({ userId: 'other' }, handle)).rejects.toThrow(NotFoundException);
+    expect(() =>
+      reviews.dialogueAccess(owner, { ...selection, grant: opened.grant, record: 'b' }, 'design'),
+    ).toThrow(NotFoundException);
+    await expect(reviews.check(owner, handle)).rejects.toThrow(NotFoundException);
+    await expect(reviews.check(owner, handle)).rejects.toThrow(NotFoundException);
+    expect(previewDesign).toHaveBeenCalledTimes(2);
+  }
 });

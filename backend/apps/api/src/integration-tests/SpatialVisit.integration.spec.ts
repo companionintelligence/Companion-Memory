@@ -699,13 +699,13 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
         };
       };
 
-      const attachPlans = async (auth = a) => {
+      const attachPlans = async (auth = a, attached = plans) => {
         const key = await start(auth);
         handles.push({ grant: key.grant, auth });
         await http()
           .post(attach)
           .set(auth)
-          .send({ ...key, plans, version: 0 })
+          .send({ ...key, plans: attached, version: 0 })
           .expect(200);
 
         return key;
@@ -793,6 +793,87 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
           .set(a)
           .send(dual)
           .expect(200, { ...empty, scope, version: 4 });
+      });
+
+      it('projects one selected layout only until its design version changes, preserving the visit', async () => {
+        const verified = { ...plan, frameId: before.frameId };
+        await attachPlans(a, [verified, plans[1]]);
+        const key = await openDesign();
+        const { body } = await http().post(fetchDesign).set(a).send(key).expect(200);
+        const layout = design.layouts[0];
+        const item = { ...layout.items[0], observedId: object.objectId };
+        const door = {
+          opening: 0,
+          hinge: 'start',
+          side: 'left',
+          travel: 90,
+          width: 1,
+          height: 2,
+          source: 'plan',
+        };
+        const selected = { ...layout, items: [item], doors: [door] };
+        const proposed = { ...design, selected: 1, layouts: [layout, selected] };
+        const write = { ...key, scope: body.scope, version: 0, design: proposed };
+        const consent = { ...selection, viewer: 'compass', preview: 'a' };
+
+        await http().post(review).set(a).send(consent).expect(404);
+        for (const invalid of [
+          { ...selected, items: [{ ...item, observedId: '7'.repeat(32) }] },
+          { ...selected, doors: [{ ...door, opening: 1 }] },
+        ]) {
+          await http()
+            .post(saveDesign)
+            .set(a)
+            .send({ ...write, design: { ...design, layouts: [invalid] } })
+            .expect(400);
+        }
+
+        await http().post(saveDesign).set(a).send(write).expect(200);
+        await http().post(review).set(b).send(consent).expect(404);
+        await http().post(review).set(history).send(consent).expect(403);
+        await http()
+          .post(review)
+          .set(a)
+          .send({ ...consent, preview: 'b' })
+          .expect(404);
+        const opened = await http()
+          .post(review)
+          .set(a)
+          .send(consent)
+          .expect('cache-control', 'private, no-store')
+          .expect(200);
+        const { id: _id, ...stripped } = item;
+        expect(opened.body.preview).toEqual({
+          record: 'a',
+          version: 1,
+          plan: verified,
+          doors: [door],
+          items: [stripped],
+          visitId: before.visitId,
+          frameId: before.frameId,
+          revision: before.revision,
+        });
+        const handle = { viewer: 'compass', grant: opened.body.grant };
+        await http()
+          .post(review + '/check')
+          .set(a)
+          .send(handle)
+          .expect(200);
+        await http()
+          .post(saveDesign)
+          .set(a)
+          .send({ ...write, version: 1, design })
+          .expect(200);
+        await http()
+          .post(review + '/check')
+          .set(a)
+          .send(handle)
+          .expect(404);
+        const row = await db.query(
+          'SELECT snapshot FROM ci.reviewed_spatial_visits WHERE user_id=$1 AND visit_id=$2',
+          [owner, before.visitId],
+        );
+        expect(row).toEqual([{ snapshot: before }]);
       });
 
       it('requires independent consent, a current plan and the right owner on every operation', async () => {
@@ -1248,6 +1329,14 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
           .set(a)
           .send({ ...dialogue, turn, version: 1 })
           .expect(200);
+        expect((await http().post(readRoom).set(a).send(key).expect(200)).body.room).toEqual(onPlan);
+        // A plan replacement racing a placement must preserve both the
+        // dependent room and the dialogue version, even on a dialogue-only grant.
+        await http()
+          .post(attach)
+          .set(a)
+          .send({ ...dialogue, plans: [plans[1], plans[0]], version: 2 })
+          .expect(409);
         expect((await http().post(readRoom).set(a).send(key).expect(200)).body.room).toEqual(onPlan);
         await http()
           .post(attach)
