@@ -228,16 +228,23 @@ it('keeps a Places review mounted through rotation but releases it on navigation
   );
   const { rerender } = render(shell());
   const review = await screen.findByRole('link', { name: 'Leave Places' });
+  const overlay = document.getElementById('overlay-modal');
 
   fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
   await waitFor(() => expect(screen.getByRole('main')).toHaveAttribute('inert'));
+  expect(overlay).toHaveAttribute('inert');
 
   layout.isMobile = false;
   rerender(shell());
   expect(screen.getByTestId('primary-navigation')).toBeInTheDocument();
   expect(screen.queryByTestId('pull-to-refresh')).toBeNull();
   expect(screen.getByRole('main')).not.toHaveAttribute('inert');
+  expect(overlay).not.toHaveAttribute('inert');
   expect(screen.getByRole('link', { name: 'Leave Places' })).toBe(review);
+  // Settings makes the overlay's siblings inert, including the desktop rail.
+  expect(document.getElementById('overlay-modal')?.parentElement).toContainElement(
+    screen.getByTestId('primary-navigation'),
+  );
   expect(close).not.toHaveBeenCalled();
 
   layout.isMobile = true;
@@ -245,6 +252,9 @@ it('keeps a Places review mounted through rotation but releases it on navigation
   expect(screen.getByTestId('top-bar')).toBeInTheDocument();
   expect(screen.getByTestId('pull-to-refresh')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Leave Places' })).toBe(review);
+  expect(document.getElementById('overlay-modal')?.parentElement).toBe(
+    screen.getByRole('main').parentElement,
+  );
   expect(close).not.toHaveBeenCalled();
 
   fireEvent.click(review);
