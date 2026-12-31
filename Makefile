@@ -177,7 +177,7 @@ REBUILD ?=
 # lives in scripts/xtask/lib/gpu.ts, scripts/xtask/lib/uv.ts and
 # scripts/xtask/lib/images.ts, run by the `build`/`dev` targets below. Only
 # the 4 raw pins the wheel-publish scripts (build-{flash-attn,llama-cpp,
-# llama-cpp-rocm}-wheel.sh) still `sed` out of this file by name stay here.
+# llama-cpp-cpu,llama-cpp-rocm}-wheel.sh) still `sed` out of this file by name stay here.
 
 # The llama-cpp-python pin: a commit on the JamePeng fork, which tracks
 # llama.cpp HEAD and can load Qwen3.5 GGUFs (the official PyPI package is
@@ -187,9 +187,9 @@ REBUILD ?=
 # Bump deliberately: the fork moves fast and is our inference stack.
 #
 # Read by name (not just by `build`) by backend/apps/hbpe/build-{llama-cpp,
-# llama-cpp-rocm}-wheel.sh, which `sed` it straight out of this file to
+# llama-cpp-cpu,llama-cpp-rocm}-wheel.sh, which `sed` it straight out of this file to
 # publish a wheel, and by scripts/xtask/lib/gpu.ts the same way. Keep the
-# `NAME := value` formatting byte-exact or all three break.
+# `NAME := value` formatting byte-exact or they all break.
 LLAMA_CPP_PYTHON_REF := 81190b03f6d177988112dad5fc919491a77705d1
 
 # The version the fork reports AT that ref, which is not derivable from it —
@@ -197,10 +197,12 @@ LLAMA_CPP_PYTHON_REF := 81190b03f6d177988112dad5fc919491a77705d1
 # job is to name the published wheel, so BUMP IT WITH THE REF ABOVE: get it from
 # the filename build-llama-cpp-wheel.sh exports into dist-llama/. Wrong here and
 # the default wheel tag points at nothing, which fails the pull loudly rather
-# than installing anything incorrect.
+# than installing anything incorrect. The CPU image, the one a release builds,
+# compiles instead of failing. After a bump, publish its wheel with
+# `PUSH=1 backend/apps/hbpe/build-llama-cpp-cpu-wheel.sh` to save that time.
 #
 # Read by name, same as LLAMA_CPP_PYTHON_REF above and for the same reason —
-# by build-{llama-cpp,llama-cpp-rocm}-wheel.sh and scripts/xtask/lib/gpu.ts.
+# by build-{llama-cpp,llama-cpp-cpu,llama-cpp-rocm}-wheel.sh and scripts/xtask/lib/gpu.ts.
 LLAMA_CPP_PYTHON_VERSION := 0.3.46
 
 # GPU/HBPE wheel-tag auto-detection (what used to live here as AMDGPU_TARGETS)

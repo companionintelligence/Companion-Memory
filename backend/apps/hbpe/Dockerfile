@@ -7,7 +7,11 @@
 # on purpose: a bare `docker build` fails at the FROM below rather than
 # building with a uv the rest of the toolchain is not pinned to.
 ARG UV_VERSION
+# The prebuilt llama-cpp-python wheel, or nothing. Empty means compile it below.
+ARG LLAMA_CPP_WHEEL_IMAGE=""
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
+FROM ${LLAMA_CPP_WHEEL_IMAGE:-scratch} AS llama-cpp-wheel
 
 FROM python:3.15-slim-bookworm
 
@@ -101,7 +105,12 @@ RUN uv sync --frozen --package ci-hbpe --no-install-workspace --no-dev
 # every hardware variant runs the same inference stack. The ${VAR:?} guard
 # fails the build if the arg is missing rather than tracking the fork's HEAD.
 #
-# There are no pre-built Linux aarch64 wheels — must build from source.
+# The compile takes about four minutes on a release runner and the pin moves a few
+# times a year, so `make build` passes our own prebuilt wheel of this commit when
+# one is published for this machine's architecture
+# (build-llama-cpp-cpu-wheel.sh). Without one it compiles here, with the flags
+# that script uses. Keep the two the same.
+#
 # GGML_NATIVE=OFF disables -mcpu=native which probes for CPU features (DOTPROD,
 # FP16, SVE) that the Docker aarch64 VM doesn't expose — without it the build
 # enables those extensions but the assembler rejects them at compile time.
@@ -109,10 +118,23 @@ RUN uv sync --frozen --package ci-hbpe --no-install-workspace --no-dev
 # same commit the Makefile pins:
 #   CMAKE_ARGS="-DGGML_METAL=ON" FORCE_CMAKE=1 uv pip install \
 #     "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git@<ref>"
+#
+# The import at the end catches a wheel that doesn't fit this image.
 ARG LLAMA_CPP_PYTHON_REF
-RUN CMAKE_ARGS="-DGGML_NATIVE=OFF" FORCE_CMAKE=1 \
-    uv pip install --no-cache \
-      "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git@${LLAMA_CPP_PYTHON_REF:?set by make build}"
+RUN --mount=type=bind,from=llama-cpp-wheel,target=/tmp/llama-cpp-wheel \
+    set -eu; \
+    wheel=""; \
+    for w in /tmp/llama-cpp-wheel/*.whl; do [ -e "$w" ] || continue; wheel="$w"; break; done; \
+    if [ -n "$wheel" ]; then \
+      echo "llama-cpp-python from prebuilt wheel: $wheel"; \
+      uv pip install --no-cache "$wheel"; \
+    else \
+      echo "llama-cpp-python building from source"; \
+      CMAKE_ARGS="-DGGML_NATIVE=OFF" FORCE_CMAKE=1 \
+      uv pip install --no-cache \
+        "llama-cpp-python @ git+https://github.com/JamePeng/llama-cpp-python.git@${LLAMA_CPP_PYTHON_REF:?set by make build}"; \
+    fi; \
+    python -c "import llama_cpp; print('llama_cpp', llama_cpp.__version__)"
 
 COPY LICENSE.md /LICENSE.md
 

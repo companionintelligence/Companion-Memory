@@ -17,7 +17,7 @@
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { run } from '../lib/exec';
+import { run, tryRun } from '../lib/exec';
 import { readUvVersion } from '../lib/uv';
 import { computeHbpeBuildConfig, detectGpu, VALID_GPUS, type Gpu } from '../lib/gpu';
 import {
@@ -76,6 +76,8 @@ export interface BuildStep {
   // image against exactly the stamp a build would give it.
   sourceTree?: string;
   warning?: string;
+  // Passed as LLAMA_CPP_WHEEL_IMAGE when it is published; see HbpeBuildConfig.
+  optionalWheelImage?: string;
 }
 
 /** An image built from nothing but its own directory — its Dockerfile lives
@@ -96,6 +98,32 @@ function contextOnlyStep(root: string, key: ImageKey, label: string, dir: string
 /** `--label ci.source-tree=<stamp>` for a stamped step, else nothing. */
 function sourceTreeLabelArgs(step: BuildStep): string[] {
   return step.sourceTree === undefined ? [] : ['--label', `ci.source-tree=${step.sourceTree}`];
+}
+
+const wheelImageArgs = (image: string | undefined): string[] =>
+  image ? ['--build-arg', `LLAMA_CPP_WHEEL_IMAGE=${image}`] : [];
+
+/** The step's optional wheel image if the registry has it. Anything else, no network included,
+ * says why and leaves the image to compile. */
+export function publishedWheelImage(step: BuildStep, probe = tryRun): string | undefined {
+  if (!step.optionalWheelImage) {
+    return undefined;
+  }
+
+  const found = probe('docker', ['manifest', 'inspect', step.optionalWheelImage]);
+
+  if (found.status === 0) {
+    return step.optionalWheelImage;
+  }
+
+  note(
+    `no prebuilt llama-cpp-python, so it compiles in the image (about 4 minutes on a release runner).\n` +
+      `  ${step.optionalWheelImage}: ${found.stderr.trim().split('\n').pop() || 'not found'}\n` +
+      `  backend/apps/hbpe/build-llama-cpp-cpu-wheel.sh publishes it.`,
+  );
+  console.log('');
+
+  return undefined;
 }
 
 export interface BuildPlan {
@@ -192,6 +220,7 @@ function buildStepFor(root: string, key: ImageKey, gpu: Gpu, uvVersion: string):
         extraBuildArgs: hbpe.buildArgs,
         sourceTree: sidecarStamp(root, 'hbpe'),
         warning: hbpe.warning ?? undefined,
+        optionalWheelImage: hbpe.optionalWheelImage ?? undefined,
       };
     }
   }
@@ -224,6 +253,7 @@ function printPlan(plan: BuildPlan, env: Env, tag: string): void {
       '-f',
       step.dockerfile,
       ...step.extraBuildArgs,
+      ...wheelImageArgs(step.optionalWheelImage),
       ...sourceTreeLabelArgs(step),
       ...tagArgs,
       '-t',
@@ -232,6 +262,10 @@ function printPlan(plan: BuildPlan, env: Env, tag: string): void {
     ].join(' ');
 
     console.log(`  ${cmd}`);
+
+    if (step.optionalWheelImage) {
+      console.log('    (without LLAMA_CPP_WHEEL_IMAGE when that image is not published)');
+    }
 
     if (step.warning) {
       console.log(`    ⚠ ${step.warning.replace(/\n\s*/g, ' ')}`);
@@ -317,6 +351,7 @@ export async function runBuild(root: string, opts: BuildOptions): Promise<void> 
           '-f',
           step.dockerfile,
           ...step.extraBuildArgs,
+          ...wheelImageArgs(publishedWheelImage(step)),
           ...sourceTreeLabelArgs(step),
           ...versionedTagArgs(step.repo, tag),
           '-t',

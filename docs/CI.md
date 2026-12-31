@@ -92,16 +92,24 @@ dispatch one at a time. It is a dry run unless dispatched with
 `-f dry_run=false`: a dry run only checks the tag, `xcode_version`, the release
 notes, which test workflows it would run and the phone decision and, when the
 phones are to be built, that Play has release notes to show and that their iOS
-runner has that Xcode. A dry run runs no tests. A release checks all of it too,
-before it builds anything. iOS and
+runner has that Xcode. A dry run runs no tests and builds nothing. A release checks
+all of it too, before it builds anything. iOS and
 Android are separate steps, so an iOS build reaches TestFlight testers even when
 the Play upload fails. Memory Desktop runs as a dispatched run of its own, linked
 from the release run's summary, which waits for it: its Windows lane signs with
 the `production` Environment's Azure secrets, and a called workflow's jobs did
 not receive them (v2026.11.19 shipped Windows from a second run for that reason).
 
-**Everything builds at once, and the apps go out last.** The images, the desktop
-app and the phone apps start together, once the tests have passed. Each app's run has a `Wait for the server
+**The images build beside the tests, and the apps go out last.** `release.yml`
+calls `publish.yml` twice. `Build server images` (`stage: build`) starts with the
+tests and leaves the images in the run as artifacts, which expire after a day. Its
+job has no token that can push. `Server images` (`stage: publish`) starts once the
+tests have passed and the images are built: it checks the gate and pushes them. A
+failed test stops the release there with nothing published. The images may still be
+building then, and "Re-run failed jobs" is available once they finish. It keeps
+them, within that day. The desktop app and the phone apps start once the tests have
+passed, because their builds sign installers that anyone can download from the
+run's page. Each app's run has a `Wait for the server
 images` job in front of its publishing steps (the desktop Release and update feed,
 the TestFlight and Play uploads). It runs
 `scripts/release/wait-for-server-images.mjs`, which follows this release run and
@@ -180,14 +188,14 @@ from `publish.yml`'s `GATED_WORKFLOWS` (`ci.yml`, `migration-integrity-check.yml
 and `product-safety.yml` today) and adds `desktop-build.yml` when the desktop app
 is built. It looks for a green run of each at the tagged commit. The ones it
 doesn't find run in the release itself, as the `Tests: CI`, `Tests: Migrations`,
-`Tests: Product safety` and `Tests: Desktop build` jobs. Nothing is built
+`Tests: Product safety` and `Tests: Desktop build` jobs. Nothing is published
 until they pass. `publish.yml` and `desktop-release.yml` then accept a gate that
 passed in that run: `scripts/release/tests-in-run.mjs` checks every job the
 release ran for it (`release.yml` passes its run id as `tests_run`). A gate added
 to `GATED_WORKFLOWS` with no Tests job in `release.yml` still has to be
 dispatched first. The first job stops when it's missing. Dispatching the
-gates on `main` before you tag still works and saves their time in the release:
-the run then skips them. The four workflows take `workflow_call` for this, and
+gates on `main` before you tag still works: the run then skips them, and a failure
+doesn't use up a version. The four workflows take `workflow_call` for this, and
 their concurrency groups start with their own name (`ci-`, `migrations-`,
 `product-safety-`, `desktop-build-`), because a called workflow sees the
 caller's name in `github.workflow` and the three in one release would otherwise

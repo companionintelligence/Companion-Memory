@@ -6,7 +6,7 @@
  *   GH_REPO=owner/repo GITHUB_SHA=... node scripts/release/tests-in-run.mjs check <run id> <workflow file>...
  *
  * release.yml runs each test workflow that has no green run at the tagged commit as jobs of its own,
- * before anything is built (its "Tests: ..." jobs). publish.yml and desktop-release.yml can't find
+ * before anything is published (its "Tests: ..." jobs). publish.yml and desktop-release.yml can't find
  * those by commit, the way they find a dispatched run, so they ask the release run: every job of
  * that call has to have ended as success or skipped, with one at least as success.
  *

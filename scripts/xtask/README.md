@@ -130,7 +130,7 @@ it fails if someone drops one of the Makefile pins below or renames a Dockerfile
     LLAMA_CPP_PYTHON_VERSION :=
     AMDGPU_WHEEL_TARGETS ?=
 
-`backend/apps/hbpe/build-{flash-attn,llama-cpp,llama-cpp-rocm}-wheel.sh` already `sed`
+`backend/apps/hbpe/build-{flash-attn,llama-cpp,llama-cpp-cpu,llama-cpp-rocm}-wheel.sh` `sed`
 the same four lines out of the same file to publish prebuilt wheels. Those scripts are
 outside this port's scope, so the Makefile stays the single source of truth for all
 consumers — duplicating the values here would create a copy that drifts on the next
@@ -143,3 +143,10 @@ those scripts; they guard with `:?` and fail loudly, but only at publish time. `
 here matches whitespace loosely so this side survives that edit, and `readPinOrThrow`
 refuses an empty result rather than interpolating a hole into an image tag on the path
 `make publish` builds every released image from.
+
+The CPU image's wheel is the one that may be missing. `build` asks the registry for it and
+passes it as `LLAMA_CPP_WHEEL_IMAGE` when it is there. Otherwise it says so and the image
+compiles llama-cpp-python, about four minutes on a release runner: a release builds this
+image, so a pin bumped before its wheel is published must not stop one. After a bump, run
+`PUSH=1 backend/apps/hbpe/build-llama-cpp-cpu-wheel.sh`. `LLAMA_CPP_WHEEL_IMAGE=` (empty)
+compiles without asking.

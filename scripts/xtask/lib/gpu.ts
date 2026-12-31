@@ -173,6 +173,25 @@ export function llamaCppRocmWheelImageDefault(
   return `ghcr.io/companionintelligence/companion/llama-cpp-rocm-wheel:${llamaCppVersion}-${llamaCppRef.slice(0, 12)}-rocm${meta.rocmVersion}-${gfxTag(amdgpuWheelTargets)}-${pyTag(meta.pyVersion)}`;
 }
 
+/** The Python the CPU image runs, major.minor. `uv sync` makes the venv with the version in
+ * `.python-version` and downloads it when the base image has another, so it isn't the one in the
+ * Dockerfile's FROM line. */
+export const parsePythonVersionFile = (text: string): string =>
+  text.trim().match(/^([0-9]+\.[0-9]+)(\.[0-9]+)?$/)?.[1] ?? '';
+
+/** The wheel's name for a Node `process.arch`, or `''` for one no HBPE image is built on. */
+export const wheelArch = (arch: string): string => ({ x64: 'x86_64', arm64: 'aarch64' })[arch] ?? '';
+
+/** The CPU wheel shares the CUDA wheel's package, which is public already, under a tag of its own. */
+export function llamaCppCpuWheelImageDefault(
+  pyVersion: string,
+  llamaCppVersion: string,
+  llamaCppRef: string,
+  arch: string,
+): string {
+  return `ghcr.io/companionintelligence/companion/llama-cpp-wheel:${llamaCppVersion}-${llamaCppRef.slice(0, 12)}-cpu-${arch}-${pyTag(pyVersion)}`;
+}
+
 // ── Tying it together: the HBPE build's Dockerfile + build-arg set ──────────
 
 export interface HbpeBuildConfig {
@@ -182,6 +201,11 @@ export interface HbpeBuildConfig {
   /** This host's detected gfx target, for the "(rocm gfx1100)" /
    * "(rocm no-gfx-target)" build-header label — empty outside gpu==='rocm'. */
   amdgpuTargets: string;
+  /** The published CPU wheel for this machine, which may not exist: `build` passes it as
+   * LLAMA_CPP_WHEEL_IMAGE only when it finds it, and the image compiles otherwise. A release
+   * builds this image, so a pin bumped before its wheel is published must cost time, not the
+   * release. `null` for the GPU images and when the operator set LLAMA_CPP_WHEEL_IMAGE. */
+  optionalWheelImage: string | null;
 }
 
 /**
@@ -268,7 +292,7 @@ export function computeHbpeBuildConfig(root: string, gpu: Gpu, uvVersion: string
         "No AMD gfx architecture detected — llama.cpp will build for its default\n  target list, which may not include this host's card. Pass AMDGPU_TARGETS=gfx####\n  to compile for it explicitly (rocminfo | grep gfx reports it).";
     }
 
-    return { dockerfile: 'Dockerfile.rocm', buildArgs, warning, amdgpuTargets };
+    return { dockerfile: 'Dockerfile.rocm', buildArgs, warning, amdgpuTargets, optionalWheelImage: null };
   }
 
   if (gpu === 'cuda') {
@@ -314,8 +338,30 @@ export function computeHbpeBuildConfig(root: string, gpu: Gpu, uvVersion: string
       buildArgs.push('--build-arg', `LLAMA_CPP_WHEEL_IMAGE=${llamaCppWheelImage}`);
     }
 
-    return { dockerfile: 'Dockerfile.cuda', buildArgs, warning, amdgpuTargets: '' };
+    return {
+      dockerfile: 'Dockerfile.cuda',
+      buildArgs,
+      warning,
+      amdgpuTargets: '',
+      optionalWheelImage: null,
+    };
   }
 
-  return { dockerfile: 'Dockerfile', buildArgs, warning, amdgpuTargets: '' };
+  const requested = process.env.LLAMA_CPP_WHEEL_IMAGE;
+  const arch = wheelArch(process.arch);
+  let optionalWheelImage: string | null = null;
+
+  if (requested) {
+    buildArgs.push('--build-arg', `LLAMA_CPP_WHEEL_IMAGE=${requested}`);
+  } else if (requested === undefined && arch) {
+    const pyVersion = parsePythonVersionFile(fs.readFileSync(path.join(root, '.python-version'), 'utf8'));
+
+    if (!pyVersion) {
+      throw new Error('could not read the python version from .python-version');
+    }
+
+    optionalWheelImage = llamaCppCpuWheelImageDefault(pyVersion, llamaCppVersion, llamaCppRef, arch);
+  }
+
+  return { dockerfile: 'Dockerfile', buildArgs, warning, amdgpuTargets: '', optionalWheelImage };
 }

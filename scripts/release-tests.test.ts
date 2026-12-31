@@ -1,6 +1,6 @@
 /**
  * The tests inside a release: release.yml runs the test workflows that have no green run at the
- * tagged commit as jobs of its own before anything is built. publish.yml and desktop-release.yml
+ * tagged commit as jobs of its own before anything is published. publish.yml and desktop-release.yml
  * accept those jobs in place of a dispatched run (scripts/release/tests-in-run.mjs).
  */
 import assert from 'node:assert/strict';
@@ -228,7 +228,7 @@ test('each test workflow can be called, takes what its dispatch takes and queues
   assert.ok(!groups.has('release'));
 });
 
-test('nothing is built until the tests pass and every job after them says so in full', () => {
+test('nothing is published or signed until the tests pass and every job after them says so in full', () => {
   const tests = release.jobs.tests;
   assert.deepEqual(tests?.needs, ['plan', ...testJobs.map(([id]) => id)]);
   assert.equal(tests?.if, "always() && needs.plan.result == 'success' && needs.plan.outputs.live == 'true'");
@@ -396,6 +396,73 @@ const GATED = step(
   'verify-ci-passed',
   'Check for green release-gate runs at ${{ github.sha }}',
 );
+
+/** Which of publish.yml's jobs run for a stage, working out each `if` the way GitHub does. */
+function publishJobs(stage: string, results: Record<string, string> = {}) {
+  const ended: Record<string, string> = {};
+  for (const [id, j] of Object.entries(workflow('publish.yml').jobs)) {
+    const needs = [j.needs ?? []].flat();
+    const condition = String(j.if ?? 'success()').replace(/^\$\{\{|\}\}$/g, '');
+    // An expression without a status function gets success() in front of it.
+    const full = /\b(success|cancelled|always|failure)\(\)/.test(condition)
+      ? condition
+      : `success() && (${condition})`;
+    const js = full.replace(/needs\.([\w-]+)\.result/g, "ended['$1']").replaceAll('==', '===');
+    const run = new Function('inputs', 'ended', 'success', 'cancelled', `return ${js};`) as (
+      ...args: unknown[]
+    ) => boolean;
+    const ok = () => needs.every((dep) => ended[dep] === 'success');
+    ended[id] = run({ stage }, ended, ok, () => false) ? (results[id] ?? 'success') : 'skipped';
+  }
+
+  return ended;
+}
+
+test('the build stage only builds, the publish stage pushes behind the gate and a plain run does both', () => {
+  const [gate, build, push, merge] = ['verify-ci-passed', 'build', 'push', 'merge-manifests'] as const;
+  const ran = (stage: string, results?: Record<string, string>) =>
+    Object.entries(publishJobs(stage, results))
+      .filter(([, result]) => result !== 'skipped')
+      .map(([id]) => id);
+
+  assert.deepEqual(ran(''), [gate, build, push, merge]);
+  assert.deepEqual(ran('build'), [build]);
+  assert.deepEqual(ran('publish'), [gate, push, merge]);
+
+  // Nothing is pushed past a failed gate, a failed build or half a push.
+  assert.deepEqual(ran('', { [gate]: 'failure' }), [gate]);
+  assert.deepEqual(ran('publish', { [gate]: 'failure' }), [gate]);
+  assert.deepEqual(ran('', { [build]: 'failure' }), [gate, build]);
+  assert.deepEqual(ran('publish', { [push]: 'failure' }), [gate, push]);
+});
+
+test('the images build beside the tests in a job that cannot push', () => {
+  const { 'build-images': build, publish } = release.jobs;
+  assert.equal(build?.uses, './.github/workflows/publish.yml');
+  assert.equal(build?.with?.stage, 'build');
+  assert.ok(![build?.needs].flat().includes('tests'));
+  assert.equal(publish?.uses, build?.uses);
+  assert.equal(publish?.with?.stage, 'publish');
+  assert.match(String(publish?.if), / && needs\.build-images\.result == 'success'$/);
+
+  const called = workflow('publish.yml');
+  assert.equal(called.on.workflow_call?.inputs?.stage?.default, '');
+  assert.equal(called.on.workflow_dispatch?.inputs?.stage, undefined);
+  assert.deepEqual(called.jobs.build?.permissions, { contents: 'read', packages: 'read' });
+  // GitHub refuses the whole run when a call grants less than a called job asks for, even a
+  // job that is skipped.
+  for (const caller of [build, publish]) {
+    for (const [id, j] of Object.entries(called.jobs)) {
+      for (const [scope, level] of Object.entries(j.permissions ?? {})) {
+        const granted = caller?.permissions?.[scope];
+        assert.ok(
+          granted === level || granted === 'write',
+          `${caller?.name}: ${id} asks for ${scope}: ${level}`,
+        );
+      }
+    }
+  }
+});
 
 test('publish.yml takes the tests a release run ran itself, from a call only', (t) => {
   const publish = workflow('publish.yml');

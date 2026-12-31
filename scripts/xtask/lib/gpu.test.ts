@@ -6,17 +6,20 @@ import {
   archTag,
   flashAttnWheelImageDefault,
   gfxTag,
+  llamaCppCpuWheelImageDefault,
   llamaCppRocmWheelImageDefault,
   llamaCppWheelImageDefault,
   makeBasenameStyle,
   parseHbpeCudaMeta,
   parseHbpeRocmMeta,
+  parsePythonVersionFile,
   pyTag,
   readAmdgpuWheelTargetsDefaultPin,
   readFlashAttnVersionPin,
   readLlamaCppPythonRefPin,
   readLlamaCppPythonVersionPin,
   readMakefile,
+  wheelArch,
 } from './gpu';
 
 // Fixture text mirrors the real backend/apps/hbpe/Dockerfile.cuda's shape —
@@ -141,6 +144,30 @@ test('HBPE CUDA defaults select the published llama.cpp wheel image', () => {
     ),
     'ghcr.io/companionintelligence/companion/llama-cpp-wheel:0.3.46-81190b03f6d1-cu12-sm86_89_120-cp311',
   );
+});
+
+test('the CPU wheel is named for the Python in .python-version and the machine', () => {
+  assert.equal(parsePythonVersionFile('3.11\n'), '3.11');
+  assert.equal(parsePythonVersionFile('3.11.9\n'), '3.11');
+  assert.equal(parsePythonVersionFile('cpython-3.11'), '');
+  assert.equal(wheelArch('x64'), 'x86_64');
+  assert.equal(wheelArch('arm64'), 'aarch64');
+  assert.equal(wheelArch('ia32'), '');
+  assert.equal(
+    llamaCppCpuWheelImageDefault('3.11', '0.3.46', '81190b03f6d177988112dad5fc919491a77705d1', 'x86_64'),
+    'ghcr.io/companionintelligence/companion/llama-cpp-wheel:0.3.46-81190b03f6d1-cpu-x86_64-cp311',
+  );
+});
+
+test('the CPU image and the script that publishes its wheel compile with the same flags', () => {
+  const flags = (file: string) =>
+    [...fs.readFileSync(file, 'utf8').matchAll(/^[^#\n]*(CMAKE_ARGS="[^"]*" FORCE_CMAKE=1)/gm)].map(
+      (m) => m[1],
+    );
+  const image = flags('backend/apps/hbpe/Dockerfile');
+
+  assert.equal(image.length, 1);
+  assert.deepEqual(flags('backend/apps/hbpe/build-llama-cpp-cpu-wheel.sh'), image);
 });
 
 test('llamaCppRocmWheelImageDefault composes the documented tag shape', () => {
