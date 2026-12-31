@@ -1,0 +1,40 @@
+import { existsSync, readFileSync } from 'node:fs';
+
+import { resolveConfig } from 'vite';
+import { describe, expect, it } from 'vitest';
+
+import config from '../../vite.config';
+
+/**
+ * The Android app runs in the phone's own WebView, which can be years older than the browsers the web
+ * build supports. Before Chrome 94 it cannot even read the app's script, so nothing hid the splash screen
+ * and the app looked frozen. Capacitor compares the version first and shows `errorPath` instead, but only
+ * when both settings are there: its own minimum is 60, and without a page it writes a log line.
+ */
+const capacitorConfig = readFileSync(
+  new URL('../../../android/capacitor.config.ts', import.meta.url),
+  'utf8',
+);
+
+describe('the Android app on an old WebView', () => {
+  it('needs the oldest Chrome the web build supports', async () => {
+    const { build } = await resolveConfig({ build: config.build, configFile: false }, 'build');
+    const minimum = /minWebViewVersion: (\d+)/.exec(capacitorConfig)?.[1];
+
+    expect(build.target).toContain(`chrome${minimum}`);
+  });
+
+  it('shows a page that is in the web bundle and that an old WebView can read', () => {
+    const page = new URL(
+      `../../public/${/errorPath: '([^']+)'/.exec(capacitorConfig)?.[1]}`,
+      import.meta.url,
+    );
+
+    expect(existsSync(page), page.pathname).toBe(true);
+
+    const html = readFileSync(page, 'utf8');
+
+    expect(html).toContain('Update Android System WebView');
+    expect(html).not.toMatch(/type="module"|<link|src=|=>|\b(?:const|let)\s|var\(--/);
+  });
+});

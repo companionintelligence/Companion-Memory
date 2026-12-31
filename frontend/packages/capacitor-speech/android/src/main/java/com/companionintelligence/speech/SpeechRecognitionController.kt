@@ -190,6 +190,8 @@ class SpeechRecognitionController(private val context: Context, private val even
                     ),
                 )
 
+            // Lint does not see that resolveTier picks this one on API 33+ only.
+            //noinspection NewApi
             RecognitionTier.CHECKED_ON_DEVICE -> probeWithSupportCheck(tag, callback)
         }
     }

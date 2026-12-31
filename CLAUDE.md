@@ -59,7 +59,7 @@ make test-db                                  # or ARGS='src/domains/import', KE
 
 # The native suites, which `make test` does NOT cover (each checks its own
 # toolchain first — JDK 21 + an Android SDK via ANDROID_HOME; cargo + GTK/WebKit)
-make test-android   # gradlew testDebugUnitTest — :app + the 3 :ci-capacitor-* modules
+make test-android   # gradlew testDebugUnitTest — :app + the :ci-capacitor-* modules
 make test-desktop   # cargo test in frontend/apps/desktop/src-tauri
 
 # Build images (ENV=local|staging|production, default local;

@@ -1,5 +1,6 @@
 package com.companionintelligence.localllm.intents
 
+import android.annotation.SuppressLint
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
@@ -129,7 +130,10 @@ object LocalSearch {
      * (`YYYY-MM-DD HH:MM:SS[.f]Z`, a space, not a `T`). The lower bound is the day's first second, inclusive;
      * the upper bound is the NEXT day's first second, exclusive, so "until Tuesday" includes all of Tuesday.
      * Null for text that is not a date.
+     *
+     * java.time needs Android 8, and so does the engine that calls this (`LocalLlmPolicy.MIN_SDK_INT`).
      */
+    @SuppressLint("NewApi")
     fun occurredAtBound(text: String, edge: Edge): String? {
         val date =
             try {

@@ -94,7 +94,10 @@ export function tryRun(cmd: string, args: string[] = [], opts: RunOptions = {}):
     maxBuffer: 64 * 1024 * 1024,
   });
 
-  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  // `error` holds the reason when a program could not start, and nothing else does.
+  const stderr = [res.stderr, res.error?.message].filter(Boolean).join('\n');
+
+  return { status: res.status, stdout: res.stdout ?? '', stderr };
 }
 
 /** Absolute path to `cmd` on PATH, or null — mirrors `which cmd 2>/dev/null`. */

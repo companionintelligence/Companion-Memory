@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
+import org.robolectric.annotation.Config
 
 /**
  * Only the thermal governor is exercised here. Everything else on [LocalLlmEngine] —
@@ -45,5 +46,17 @@ class LocalLlmEngineThermalTest {
         assertTrue(engine.isThermallyThrottled())
         shadowPowerManager.setCurrentThermalStatus(PowerManager.THERMAL_STATUS_CRITICAL)
         assertTrue(engine.isThermallyThrottled())
+    }
+
+    /**
+     * Every answer starts with this check. Before Android 10 the phone has no thermal status, and asking for it
+     * threw `NoSuchMethodError`: the model downloaded and loaded, and then no question was ever answered.
+     */
+    @Test
+    @Config(sdk = [28])
+    fun android_9_has_no_thermal_status_so_the_governor_never_declines() {
+        val engine = LocalLlmEngine(RuntimeEnvironment.getApplication())
+
+        assertFalse(engine.isThermallyThrottled())
     }
 }

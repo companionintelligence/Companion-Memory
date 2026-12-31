@@ -54,7 +54,7 @@ Every row below was read, not assumed.
 | The appliance base URL is *also* mirrored into the keystore so native App Intents can read it | `nativeBridge.ts:579-597` (`syncNativeIntentConfig`) | **[V]** |
 | **iOS**: the plugin writes with `withAccessibility: .afterFirstUnlock` — *not* `…ThisDeviceOnly` | `node_modules/capacitor-secure-storage-plugin/ios/Plugin/SecureStoragePluginPlugin.swift:15` | **[V]** — see §2.4 |
 | **Android**: an RSA/ECB/PKCS1 keypair in AndroidKeyStore (alias `<pkg>_cap_sec`) wraps values stored in the `cap_sec` SharedPreferences file — with a **silent fallback to unencrypted Base64 in the same file** if Keystore init throws | `node_modules/capacitor-secure-storage-plugin/android/…/PasswordStorageHelper.java:53-67, 102-146` | **[V]** — see §2.4 |
-| `android:allowBackup="false"` keeps that SharedPreferences file out of adb/cloud backup | [`AndroidManifest.xml`](../android/android/app/src/main/AndroidManifest.xml) | **[V]** |
+| `android:allowBackup="false"` keeps that SharedPreferences file out of adb/cloud backup, and `android:dataExtractionRules` out of a copy to a new phone (Android 12+) | [`AndroidManifest.xml`](../android/android/app/src/main/AndroidManifest.xml), [`data_extraction_rules.xml`](../android/android/app/src/main/res/xml/data_extraction_rules.xml) | **[V]** |
 | **On-device LLM tool calling reuses this exact credential** — `configureIntentTools({baseUrl, apiKey})` is handed the same key from the web layer, not read from the Keychain/Keystore by this plugin itself — so it inherits D1/D2 as-is. See §11 | [`LocalLLMPlugin.swift`](./ios/App/App/LocalLLM/LocalLLMPlugin.swift), [`LocalLlmPlugin.kt`](../../packages/capacitor-local-llm/android/src/main/java/com/companionintelligence/localllm/LocalLlmPlugin.kt) | **[V]** |
 
 ### 1b. Local durable stores
@@ -99,7 +99,7 @@ underneath: the data the boundary protects is on disk in the clear.
 
 | Fact | Where | Status |
 |---|---|---|
-| `android:usesCleartextTraffic="true"` app-wide; **no** `networkSecurityConfig`; `res/xml/` contains only `config.xml` and `file_paths.xml` | `AndroidManifest.xml`, `android/app/src/main/res/xml/` (in [`frontend/apps/android`](../android)) | **[V]** |
+| `android:usesCleartextTraffic="true"` app-wide; **no** `networkSecurityConfig`; nothing in `res/xml/` sets network rules | `AndroidManifest.xml`, `android/app/src/main/res/xml/` (in [`frontend/apps/android`](../android)) | **[V]** |
 | `androidScheme: 'https'` + `android.allowMixedContent: true` | [`capacitor.config.ts`](./capacitor.config.ts) | **[V]** |
 | iOS ATS carries **two** exceptions — `NSAllowsArbitraryLoadsInWebContent` (WKWebView content only) and `NSAllowsLocalNetworking` (`.local` + unqualified/private-range LAN, for the plain-`URLSession` App Intents clients). Still narrower than the app-wide `NSAllowsArbitraryLoads`, and neither needs a review justification. Reaching a LAN address additionally requires `NSLocalNetworkUsageDescription`, which is set — Local Network Privacy is a separate gate from ATS | [`Info.plist`](./ios/App/App/Info.plist) | **[V]** |
 
@@ -310,7 +310,8 @@ phone.** `capacitor-secure-storage-plugin` writes with
 iTunes/Finder backups** and restore onto new hardware. The `…ThisDeviceOnly` variants are
 the ones excluded. So the app's long-lived, non-expiring appliance credential migrates
 with a backup — silently, with no re-authentication and no device record on the server
-learning about it. Android's side of this is covered by `allowBackup="false"` **[V]**;
+learning about it. Android's side of this is covered by `allowBackup="false"` and, for a
+copy to a new phone on Android 12+, `dataExtractionRules` **[V]**;
 iOS has no equivalent lever for a keychain item in that class.
 
 🔴 **D2 — Android: silent fallback to unencrypted storage.** `PasswordStorageHelper`
@@ -475,7 +476,7 @@ validity window, because nothing background needs it.
 
 | Event | Behaviour | Mechanism |
 |---|---|---|
-| Android cloud/adb backup | Nothing app-private is backed up | `allowBackup="false"` **[V]** — already correct |
+| Android cloud/adb backup, copy to a new phone | Nothing app-private is backed up or copied | `allowBackup="false"` and, on Android 12+, `dataExtractionRules` **[V]** |
 | iOS encrypted backup | DB file excluded; key excluded | `NSURLIsExcludedFromBackupKey` + `…ThisDeviceOnly` |
 | **Restore onto a new device** | The DB is unopenable and the API key is absent → the app lands on the server/sign-in screen and re-syncs from the user's own appliance | Follows from the two rows above. **This is the designed outcome, not a bug**, and the onboarding copy must say so: "your memories live on your server; a new phone re-downloads them." |
 | Android biometric enrolment change / screen-lock removal | `KeyPermanentlyInvalidatedException` on the wrapping key | **Catch it explicitly.** The DB is now unrecoverable. Handle it as a local-only reset: delete the DB, keep the API key, resync — **but first count the unflushed outbox rows and warn the user by name**, because those captures never reached any server and are about to be lost. Never swallow this exception. |

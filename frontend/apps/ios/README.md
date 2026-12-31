@@ -511,8 +511,7 @@ date filters, ordering, a wrong key, and the keychain lookup (it adds and remove
 keychain). What it does not cover is the phone: the file's real location (`iosDatabaseLocation`) and the plugin's
 real keychain item, which exist only after the web layer has opened the replica on a device that is signed in.
 
-- **Android:** minSdk stays 23; the plugin itself gates on `Build.VERSION.SDK_INT >= 31`
-  (LiteRT-LM's AAR requires Android 12), so older devices keep the rest of the app.
+- **Android:** needs Android 8.0 or newer. See [the Android app's README](../android/README.md).
 - **iOS:** the LiteRT-LM Swift package is vendored, not consumed via SPM — Apple blocks
   an Xcode *target* from linking a *remote* SPM package that declares unsafe linker
   flags (LiteRT-LM needs `-Xlinker -all_load`), so `ios/App/App/Vendor/LiteRTLM/` holds

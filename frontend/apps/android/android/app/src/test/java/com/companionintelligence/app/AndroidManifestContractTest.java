@@ -249,6 +249,37 @@ public class AndroidManifestContractTest {
         );
     }
 
+    /**
+     * The WebView keeps uploads that still wait, reminder titles and recent searches in plain text.
+     * On Android 12 and later, allowBackup="false" alone does not stop every manufacturer's transfer
+     * to a new phone.
+     */
+    @Test
+    public void nothing_is_copied_to_a_backup_or_to_a_new_phone() {
+        Element application = elements(manifest, "application").get(0);
+
+        assertEquals("false", attr(application, "allowBackup"));
+        assertEquals("@xml/data_extraction_rules", attr(application, "dataExtractionRules"));
+
+        Document rules = SourceManifest.parseXml(
+            new File(ProjectFiles.appModuleDir(), "src/main/res/xml/data_extraction_rules.xml")
+        );
+        Set<String> everything = new LinkedHashSet<>(
+            Arrays.asList(
+                "root", "file", "database", "sharedpref", "external",
+                "device_root", "device_file", "device_database", "device_sharedpref"
+            )
+        );
+        for (String way : Arrays.asList("cloud-backup", "device-transfer")) {
+            Set<String> excluded = new LinkedHashSet<>();
+            for (Element exclude : elements(elements(rules, way).get(0), "exclude")) {
+                assertEquals("With a path, the rest of the area is copied.", "", exclude.getAttribute("path"));
+                excluded.add(exclude.getAttribute("domain"));
+            }
+            assertEquals(way, everything, excluded);
+        }
+    }
+
     @Test
     public void gps_hardware_is_optional_and_overrides_dependency_requirement() {
         Element gps = null;

@@ -210,15 +210,23 @@ export async function probeLocalLlm(): Promise<LocalLlmProbe> {
       platform,
       availability,
       loaded,
-      models: specs.map((spec, index) => ({
-        spec,
-        status: statuses[index],
-        fit: evaluateModelFit(spec, {
+      models: specs.map((spec, index) => {
+        const fit = evaluateModelFit(spec, {
           totalMemoryBytes: availability.totalMemoryBytes,
           freeDiskBytes: availability.freeDiskBytes,
           bytesOnDisk: statuses[index].status === 'ready' ? spec.sizeBytes : statuses[index].bytesDownloaded,
-        }),
-      })),
+        });
+
+        return {
+          spec,
+          status: statuses[index],
+          // When the engine cannot run here at all (Android 7), that is the reason to give, whatever else is
+          // short: freeing storage would not help.
+          fit: availability.available
+            ? fit
+            : { ok: false, reason: availability.reason ?? 'This device cannot run on-device models.' },
+        };
+      }),
     };
   } catch (error) {
     return {

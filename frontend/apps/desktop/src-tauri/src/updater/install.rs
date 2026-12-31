@@ -459,9 +459,11 @@ fn spawn_detached_cmd(script: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
+    // The path holds the person's Windows user name. With `.arg(script)` cmd cut it short at `&` or
+    // `^` (`Tom&Ann`), so the app closed for the update and nothing installed or reopened it. `/S`
+    // takes off the outer quotes and keeps the inner ones.
     Command::new("cmd")
-        .arg("/C")
-        .arg(script)
+        .raw_arg(format!("/D /S /C \"\"{}\"\"", script.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -878,6 +880,37 @@ mod tests {
         assert!(respawn.contains(
             r#"start "" "C:\Users\José 100%%\AppData\Local\Companion Memory\ci-server-desktop.exe" --relaunch-after-update"#
         ));
+    }
+
+    /// The helper runs from the person's temp folder, so its path holds their Windows user name.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_helper_starts_whatever_its_folder_is_called() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let folders = [
+            "Ann",
+            "John (Work)",
+            "John(Work)",
+            "Tom & Ann",
+            "Tom&Ann",
+            "a^b",
+            "José 100%",
+        ]
+        .map(|name| root.path().join(name));
+        for folder in &folders {
+            std::fs::create_dir(folder).expect("mkdir");
+            let script = folder.join("companion-memory-update.cmd");
+            std::fs::write(&script, "@type nul >\"%~dp0started\"\r\n").expect("write script");
+            spawn_detached_cmd(&script).expect("spawn");
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut waiting = folders.to_vec();
+        while !waiting.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            waiting.retain(|folder| !folder.join("started").exists());
+        }
+        assert!(waiting.is_empty(), "the helper did not start in {waiting:?}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 package com.companionintelligence.localllm
 
 import android.content.Context
+import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
@@ -39,9 +40,14 @@ private const val TAG = "LocalLlmEngine"
  * the lack of a governor the thing that "invalidates the obvious product design before any code is
  * written." This checks the OS's own live signal rather than counting tokens against a guessed
  * budget, since the guessed number depends on the device, ambient temperature, and case.
+ *
+ * Android 8 and 9 have no such signal: the call is new in Android 10, and making it on them throws
+ * `NoSuchMethodError` instead of answering. There the model runs without this check.
  */
 private fun PowerManager?.isThermallyThrottled(): Boolean =
-    this != null && currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+    this != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
 
 /**
  * Closes [resources] in the order given, swallowing (and never skipping past) a failure in any of them.
@@ -763,9 +769,11 @@ class LocalLlmEngine(private val context: Context) {
      * Registers a listener that cancels [cont]'s in-flight generation the moment the device
      * crosses [PowerManager.THERMAL_STATUS_SEVERE] mid-stream, rather than only refusing to
      * *start* a new one. A short answer is a better outcome than one this device's thermal
-     * governor was going to throttle or truncate anyway.
+     * governor was going to throttle or truncate anyway. Null, with nothing registered, before Android 10
+     * (see [isThermallyThrottled]).
      */
     private fun installThermalCutoff(cont: kotlinx.coroutines.CancellableContinuation<*>): PowerManager.OnThermalStatusChangedListener? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val manager = powerManager ?: return null
         val listener =
             PowerManager.OnThermalStatusChangedListener { status ->
@@ -778,7 +786,7 @@ class LocalLlmEngine(private val context: Context) {
     }
 
     private fun removeThermalCutoff(listener: PowerManager.OnThermalStatusChangedListener?) {
-        if (listener != null) {
+        if (listener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             powerManager?.removeThermalStatusListener(listener)
         }
     }
