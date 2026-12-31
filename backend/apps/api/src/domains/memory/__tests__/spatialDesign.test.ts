@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 
-import { designRead, designSave, designState, nextDesign } from '../spatialDesign';
+import { designRead, designSave, designState, nextDesign, visibleDesign } from '../spatialDesign';
 import { reviewSelection } from '../spatialReview';
 
 const pair = { before: 'a'.repeat(32), after: 'b'.repeat(32), beforeRevision: 1, afterRevision: 1 };
@@ -31,6 +31,112 @@ const design = {
 };
 const save = { ...read, scope, version: 0, design };
 const empty = { scope, version: 0, design: null, history: [] };
+
+const marks = [
+  [0, 0],
+  [2, 0],
+  [0, 2],
+];
+const registration = { marks, position: [1, 1] };
+const plan = {
+  outlines: [
+    [
+      [0, 0],
+      [3, 0],
+      [3, 1],
+      [1, 1],
+      [1, 3],
+      [0, 3],
+    ],
+  ],
+  walls: [],
+  openings: [],
+};
+
+it('accepts plan points only, rejecting handles, invalid triangles and non-local data', () => {
+  for (const bad of [
+    { uuid: randomUUID() },
+    { transform: [1, 0, 0] },
+    { position: [1, 0, 2] },
+    { position: [0, NaN] },
+    { position: [-101, 0] },
+    { marks: marks.slice(1) },
+    { marks: [...marks, marks[0]] },
+    {
+      marks: [
+        [0, 0],
+        [2, 0],
+        [3, 0.1],
+      ],
+    },
+    {
+      marks: [
+        [0, 0],
+        [2, 0],
+        [0, 0.7],
+      ],
+    },
+  ]) {
+    expect(
+      designSave.safeParse({ ...save, design: { ...design, registration: { ...registration, ...bad } } })
+        .success,
+    ).toBe(false);
+  }
+});
+
+it('checks marks and guide against the precise outline, including boundary points and concavities', () => {
+  const edit = (value: unknown) => designSave.parse({ ...save, design: { ...design, registration: value } });
+  expect(nextDesign(empty, edit(registration), true, plan).design?.registration).toEqual(registration);
+  expect(
+    nextDesign(empty, edit({ marks, position: null }), true, plan).design?.registration?.position,
+  ).toBeNull();
+  for (const wrong of [
+    { marks, position: [2, 2] },
+    {
+      marks: [
+        [0, 0],
+        [2, 0],
+        [2, 2],
+      ],
+      position: null,
+    },
+    {
+      marks: [
+        [0, 0],
+        [2, 0],
+        [-0.01, 2],
+      ],
+      position: [0, 0],
+    },
+  ]) {
+    expect(() => nextDesign(empty, edit(wrong), true, plan)).toThrow(BadRequestException);
+  }
+
+  expect(() => nextDesign(empty, edit(registration), true)).toThrow(BadRequestException);
+});
+
+it('separates permission to edit a layout from permission to see, change or clear its registration', () => {
+  const create = designSave.parse({ ...save, design: { ...design, registration } });
+  expect(() => nextDesign(empty, create)).toThrow(NotFoundException);
+  const saved = nextDesign(empty, create, true, plan);
+  expect(nextDesign(saved, create, true, plan)).toBe(saved);
+  expect(visibleDesign(saved, false).design).toEqual(design);
+  expect(visibleDesign(saved, true).design?.registration).toEqual(registration);
+  const edit = designSave.parse({ ...save, version: 1, design: { ...design, note: 'New' } });
+  const changed = nextDesign(saved, edit);
+  expect(changed.design?.registration).toEqual(registration);
+  expect(nextDesign(changed, edit)).toBe(changed);
+  expect(visibleDesign(changed, false).design).not.toHaveProperty('registration');
+  expect(changed.history).toEqual(
+    changed.history.map(({ name, version, decision, note }) => ({ name, version, decision, note })),
+  );
+  const clear = designSave.parse({ ...save, version: 2, design: { ...design, registration: null } });
+  expect(() => nextDesign(changed, clear)).toThrow(NotFoundException);
+  const unregistered = nextDesign(changed, clear, true, plan);
+  expect(unregistered.design).toEqual(design);
+  expect(nextDesign(unregistered, clear, true, plan)).toBe(unregistered);
+  expect(() => nextDesign(unregistered, create, true, plan)).toThrow(ConflictException);
+});
 
 it('only grants design access on a separately opted-in guide conversation', () => {
   const selection = { ...pair, viewer: 'oscar', dialogue: true, design: true };

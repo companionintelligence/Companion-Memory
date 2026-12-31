@@ -93,6 +93,13 @@ function ReviewPermission({
                 access keeps the designs and up to 12 save summaries per visit. Clear a design in Scan to
                 remove its history. If the plans change, reopen the review.
               </p>
+              {design && (
+                <p>
+                  {room
+                    ? 'In What if, Scan can also save three floor marks and a guide spot for each plan. Match those marks in the room to see the layout. Your headset keeps its own anchors.'
+                    : 'To place furniture in your room or clear an anchored design, also enable 3D rooms and guide placement. You can edit layouts without sharing the saved floor marks.'}
+                </p>
+              )}
               <label>
                 Start with
                 <select
