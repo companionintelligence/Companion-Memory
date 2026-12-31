@@ -28,7 +28,10 @@ const h = vi.hoisted(() => ({
   renewDeviceReminders: vi.fn(async () => {}),
 }));
 
-vi.mock('@/lib/reminderNotifications', () => ({ renewDeviceReminders: h.renewDeviceReminders }));
+vi.mock('@/lib/reminderNotifications', () => ({
+  // A promise of its own: vitest handles a rejection of the one that a mock returns.
+  renewDeviceReminders: async () => h.renewDeviceReminders(),
+}));
 
 vi.mock('@ci/common', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ci/common')>()),
@@ -364,5 +367,18 @@ describe('useNativeShell — reminders', () => {
     unmount();
     document.dispatchEvent(new Event('visibilitychange'));
     expect(h.renewDeviceReminders).toHaveBeenCalledTimes(2);
+  });
+
+  it('goes on without an unhandled error when the alarms cannot be set again', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    h.renewDeviceReminders.mockRejectedValue(new Error('storage'));
+
+    renderHook(() => useNativeShell());
+    // Node reports an unhandled rejection only after the waiting promises have settled.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    process.off('unhandledRejection', unhandled);
+
+    expect(unhandled).not.toHaveBeenCalled();
   });
 });

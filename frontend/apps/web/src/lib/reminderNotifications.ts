@@ -63,26 +63,30 @@ export async function scheduleDeviceReminder(userId: string, reminder: LocalRemi
     return false;
   }
 
-  const ok = await setAlarm(reminder);
+  return inTurn(async () => {
+    const ok = await setAlarm(reminder);
+    if (ok) {
+      write(userId, [...read(userId).filter((row) => row.id !== reminder.id), reminder]);
+    }
+
+    return ok;
+  });
+}
+
+async function removeAlarm(userId: string, id: string): Promise<boolean> {
+  const ok = await cancelLocalNotification(reminderNotificationId(id));
   if (ok) {
-    write(userId, [...read(userId).filter((row) => row.id !== reminder.id), reminder]);
+    write(
+      userId,
+      read(userId).filter((row) => row.id !== id),
+    );
   }
 
   return ok;
 }
 
 export function cancelDeviceReminder(userId: string, id: string): Promise<boolean> {
-  return inTurn(async () => {
-    const ok = await cancelLocalNotification(reminderNotificationId(id));
-    if (ok) {
-      write(
-        userId,
-        read(userId).filter((row) => row.id !== id),
-      );
-    }
-
-    return ok;
-  });
+  return inTurn(() => removeAlarm(userId, id));
 }
 
 function rememberedUsers(): string[] {
@@ -131,23 +135,26 @@ export async function clearDeviceReminders(): Promise<boolean> {
     return true;
   }
 
-  try {
-    let ok = true;
-    for (const userId of rememberedUsers()) {
-      for (const reminder of read(userId)) {
-        ok = (await cancelDeviceReminder(userId, reminder.id)) && ok;
+  // All in one turn: an alarm that is being set right now is remembered first, and then removed too.
+  return inTurn(async () => {
+    try {
+      let ok = true;
+      for (const userId of rememberedUsers()) {
+        for (const reminder of read(userId)) {
+          ok = (await removeAlarm(userId, reminder.id)) && ok;
+        }
+
+        if (read(userId).length === 0) {
+          localStorage.removeItem(STORE + userId);
+        }
       }
 
-      if (read(userId).length === 0) {
-        localStorage.removeItem(STORE + userId);
-      }
+      return ok;
+    } catch {
+      // Unknown storage state is not proof that this phone has no alarms.
+      return false;
     }
-
-    return ok;
-  } catch {
-    // Unknown storage state is not proof that this phone has no alarms.
-    return false;
-  }
+  });
 }
 
 export class DeviceReminderCleanupError extends Error {

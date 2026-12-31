@@ -1624,7 +1624,7 @@ export async function requestNotificationPermission(): Promise<boolean> {
 
 /**
  * Whether a notification with a time comes at that minute. Android 14 and later do not allow it to a
- * new install until the person turns it on, and then a reminder can come up to an hour late. True on
+ * new install until the person turns it on, and then a reminder can come an hour late, sometimes more. True on
  * iOS and on Android 11 and older, which have no such setting.
  */
 export async function canScheduleExactNotifications(): Promise<boolean> {

@@ -252,7 +252,7 @@ export function ReminderPanel({ tasks }: { tasks: readonly TaskOption[] }) {
         native
           ? (await canScheduleExactNotifications())
             ? 'Reminder scheduled on this phone.'
-            : 'Reminder scheduled on this phone. It can come up to an hour late.'
+            : 'Reminder scheduled on this phone. It can come an hour late, sometimes more.'
           : 'Reminder saved. Enable notifications on a browser to receive it.',
       );
     });
@@ -275,9 +275,9 @@ export function ReminderPanel({ tasks }: { tasks: readonly TaskOption[] }) {
         {native && !exact && (
           <div className="space-y-2">
             <p id="exact-reminders-note" className="text-muted-foreground">
-              Android does not let Memory set exact alarms on this phone, so a reminder can come up to an hour
-              late. To change that, the button opens Android&apos;s page “Alarms &amp; reminders”. Turn on the
-              switch there, then come back.
+              Android does not let Memory set exact alarms on this phone, so a reminder can come an hour late,
+              sometimes more. To change that, the button opens Android&apos;s page “Alarms &amp; reminders”.
+              Turn on the switch there, then come back.
             </p>
             <Button
               variant="outline"

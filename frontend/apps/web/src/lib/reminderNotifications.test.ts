@@ -84,6 +84,26 @@ describe('identity cleanup', () => {
   });
 });
 
+describe('signing out while a reminder is being added', () => {
+  it('waits for the new alarm and removes it too', async () => {
+    let added = () => {};
+
+    native.schedule.mockImplementation(() => new Promise((resolve) => (added = () => resolve(true))));
+
+    const adding = scheduleDeviceReminder('owner', { id: 'new', at: future(), title: 'Private task' });
+    const clearing = clearDeviceReminders();
+    await vi.waitFor(() => expect(native.schedule).toHaveBeenCalled());
+    // Time for the removal to go as far as it can while the alarm is being set.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    added();
+
+    expect(await adding).toBe(true);
+    expect(await clearing).toBe(true);
+    expect(native.cancel).toHaveBeenCalledWith(reminderNotificationId('new'));
+    expect(localStorage.getItem(key('owner'))).toBeNull();
+  });
+});
+
 describe('setting the alarms again', () => {
   it('sets coming reminders with their page and leaves past ones alone', async () => {
     await scheduleDeviceReminder('owner', { id: 'coming', at: future(), title: 'Coming' });

@@ -147,7 +147,7 @@ describe('exact times on Android', () => {
     await addReminder();
 
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'Reminder scheduled on this phone. It can come up to an hour late.',
+      'Reminder scheduled on this phone. It can come an hour late, sometimes more.',
     );
     expect(native.openSettings).not.toHaveBeenCalled();
   });
@@ -169,7 +169,7 @@ describe('exact times on Android', () => {
     showReminder();
     fireEvent.click(await screen.findByText(/Reminders ·/));
     const button = await screen.findByRole('button', { name: 'Allow exact times' });
-    expect(button).toHaveAccessibleDescription(/up to an hour late.*Alarms & reminders/);
+    expect(button).toHaveAccessibleDescription(/an hour late, sometimes more.*Alarms & reminders/);
 
     fireEvent.click(button);
 

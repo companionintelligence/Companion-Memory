@@ -482,11 +482,12 @@ light bar in light mode — and re-applies on theme change via a `MutationObserv
 (`requestNotificationPermission`, `hasNotificationPermission`, `scheduleLocalNotification`)
 with a web no-op fallback. Android 13+ needs the `POST_NOTIFICATIONS` runtime permission
 (declared). A task reminder is set with `allowWhileIdle`, so it also comes while an unused phone is in
-Doze. Android 14+ does not give a new install `SCHEDULE_EXACT_ALARM`. Without it, Android may deliver a
-reminder up to an hour late; the plan says so and has a button that explains the system page
-"Alarms & reminders" and then opens it. Adding a reminder never opens that page: the plugin does so for
-any notification without `isExactNotification: false`, also one without a time. Alarms are set again
-when the app starts or comes back, because Android deletes exact ones when the permission is taken back.
+Doze. Android 14+ does not give a new install `SCHEDULE_EXACT_ALARM`. Without it, Android gives a
+reminder a window of up to an hour, and battery saving can delay it further; the plan says so and has a
+button that explains the system page "Alarms & reminders" and then opens it. Adding a reminder never
+opens that page: the plugin does so for any notification without `isExactNotification: false`, also one
+without a time. Alarms are set again when the app starts or comes back, because Android deletes exact
+ones when the permission is taken back.
 All native-bridge helpers are unit-tested in
 `frontend/apps/web/src/test/nativeBridge.test.ts`.
 

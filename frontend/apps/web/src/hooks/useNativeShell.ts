@@ -158,7 +158,8 @@ export function useNativeShell(): void {
     // On start, and on return because the person may have been in the system settings.
     const renew = () => {
       if (document.visibilityState === 'visible') {
-        void renewDeviceReminders();
+        // Tried again at the next return to the app.
+        renewDeviceReminders().catch(() => undefined);
       }
     };
 
