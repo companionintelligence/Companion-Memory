@@ -6,6 +6,7 @@ import type { Request, Response } from 'express';
 import { isUniqueViolation } from '@ci/common/constants';
 import { SYSTEM_USER } from '@ci/common/context';
 import {
+  type HubRole,
   type HubStableId,
   type VerifiedHubForwardAuth,
   forwardAuthPolicy,
@@ -32,7 +33,21 @@ export interface HubIdentity {
   username: string;
   /** Who they are for good, when the Hub sent it; null from a Hub that predates stable ids. */
   stableId: HubStableId | null;
+  /** What they are on the Hub, when the Hub said so; null from a Hub that predates the role header. */
+  role: HubRole | null;
 }
+
+/**
+ * Why a request may not create this Memory's first account, which becomes its administrator. Only
+ * under a Hub; a standalone install's first account is whoever sets it up.
+ *
+ * - `hub_owner_first`: the person is a member of the Hub, or the request did not come through the Hub's
+ *   sign-in at all. The Hub's owner or an administrator opens Memory first; everyone else then gets in
+ *   as they always did.
+ * - `hub_role_unknown`: the Hub did not say what this person is there, so not even its owner can be
+ *   told apart. The Hub needs an update.
+ */
+export type FirstAccountRefusal = 'hub_owner_first' | 'hub_role_unknown';
 
 /**
  * Why a verified Hub person was not signed in to Memory.
@@ -52,13 +67,15 @@ export interface HubIdentity {
  *   Nothing proves who the Hub person is, so a session this browser holds for another address is
  *   signed out rather than reused. A session already at the claimed address is kept: keeping it
  *   grants nothing the browser did not already have.
+ * - {@link FirstAccountRefusal}: this Memory has no account yet and this person may not make the first.
  */
 export type HubBridgeRefusal =
   | 'account_unavailable'
   | 'account_linked_elsewhere'
   | 'account_ambiguous'
   | 'account_unproven'
-  | 'identity_unverified';
+  | 'identity_unverified'
+  | FirstAccountRefusal;
 
 export interface HubBridgeResult {
   /** Verified Hub username (email), or null when headers are absent/disabled/invalid. */
@@ -89,7 +106,10 @@ type Placement =
 /** What the bridge does with the account an address names, for a Hub that sends no stable id. */
 type EmailPlacement =
   | { kind: 'account'; user: User }
-  | { kind: 'refused'; reason: Extract<HubBridgeRefusal, 'account_ambiguous' | 'account_unproven'> }
+  | {
+      kind: 'refused';
+      reason: Extract<HubBridgeRefusal, 'account_ambiguous' | 'account_unproven'> | FirstAccountRefusal;
+    }
   | { kind: 'create' };
 
 interface MemorySession {
@@ -216,7 +236,9 @@ export class HubForwardAuthBridgeService {
   verifyIdentity(req: Request): HubIdentity | null {
     const verified = this.verify(req);
 
-    return verified ? { username: verified.username, stableId: verified.stableId } : null;
+    return verified
+      ? { username: verified.username, stableId: verified.stableId, role: verified.role }
+      : null;
   }
 
   private verify(req: Request): VerifiedAt | null {
@@ -244,6 +266,36 @@ export class HubForwardAuthBridgeService {
     const claimed = readForwardAuthHeaders(req.headers).user?.trim();
 
     return claimed ? claimed : null;
+  }
+
+  /** Whether the Hub signed this request's person in as its owner or an administrator. */
+  isHubAdmin(req: Request): boolean {
+    return this.verifyIdentity(req)?.role === 'admin';
+  }
+
+  /**
+   * Why an account created for this request may not be this Memory's first, or null when it may, or
+   * when there already is one. `UserService.insertAccount` holds the rule; this explains it up front.
+   */
+  async firstAccountRefusal(req: Request): Promise<FirstAccountRefusal | null> {
+    if (!config.auth.hubForwardAuth.enabled) {
+      return null;
+    }
+
+    const identity = this.verifyIdentity(req);
+    // Nobody named: a request on a port the Hub does not guard. Someone named without a proof is
+    // a Hub that does not sign for this app yet, which an update fixes.
+    const role = identity ? identity.role : this.unverifiedClaim(req) ? null : 'member';
+
+    return this.firstAccountRefusalFor(role);
+  }
+
+  private async firstAccountRefusalFor(role: HubRole | null): Promise<FirstAccountRefusal | null> {
+    if (role === 'admin' || !(await this.userService.hasNoUsers())) {
+      return null;
+    }
+
+    return role === 'member' ? 'hub_owner_first' : 'hub_role_unknown';
   }
 
   /** Verified `X-CI-Hub-User`, or null when the feature is off or headers do not verify. */
@@ -311,7 +363,9 @@ export class HubForwardAuthBridgeService {
   async describeIdentity(req: Request): Promise<HubIdentityDescription> {
     const identity = this.verifyIdentity(req);
     if (!identity) {
-      const refused = (await this.sessionRefusedForUnverified(req)) ? 'identity_unverified' : null;
+      const refused = (await this.sessionRefusedForUnverified(req))
+        ? 'identity_unverified'
+        : await this.firstAccountRefusal(req);
 
       return { username: null, accountId: null, refused };
     }
@@ -321,12 +375,12 @@ export class HubForwardAuthBridgeService {
         return {
           username: identity.username,
           accountId: null,
-          refused: await this.refusalByEmail(req, identity.username),
+          refused: await this.refusalByEmail(req, identity),
         };
       }
 
       const placement = await this.locate(
-        identity.username,
+        identity,
         identity.stableId,
         this.signedInAs(() => this.readSession(req)),
       );
@@ -350,8 +404,11 @@ export class HubForwardAuthBridgeService {
    * already signed in to the address before it looks for the account, so such a browser is never
    * refused, whatever the lookup says (several accounts at the address included).
    */
-  private async refusalByEmail(req: Request, username: string): Promise<HubBridgeRefusal | null> {
-    const placement = this.placementByEmail(await this.userService.findAccountByEmail(username));
+  private async refusalByEmail(
+    req: Request,
+    { username, role }: HubIdentity,
+  ): Promise<HubBridgeRefusal | null> {
+    const placement = await this.placementByEmail(username, role);
     if (placement.kind !== 'refused') {
       return null;
     }
@@ -472,7 +529,7 @@ export class HubForwardAuthBridgeService {
     let placed: { kind: 'account'; user: User } | { kind: 'refused'; reason: HubBridgeRefusal };
     try {
       placed = await this.place(
-        username,
+        identity,
         stableId,
         this.signedInAs(async () => session),
       );
@@ -517,7 +574,7 @@ export class HubForwardAuthBridgeService {
     // previous person's session is already gone.
     await this.invalidate(session);
 
-    const placed = await this.ensureUser(username);
+    const placed = await this.ensureUser(identity);
 
     if (placed.kind === 'refused') {
       // The session above is already invalidated; this clears its cookies.
@@ -537,14 +594,15 @@ export class HubForwardAuthBridgeService {
    * create; placing again finds its work.
    */
   private async place(
-    username: string,
+    person: Pick<HubIdentity, 'username' | 'role'>,
     stableId: HubStableId,
     signedInAs: SignedInAs,
   ): Promise<{ kind: 'account'; user: User } | { kind: 'refused'; reason: HubBridgeRefusal }> {
+    const { username } = person;
     const { issuer, subject } = stableId;
 
     for (let attempt = 1; ; attempt += 1) {
-      const placement = await this.locate(username, stableId, signedInAs);
+      const placement = await this.locate(person, stableId, signedInAs);
 
       try {
         if (placement.kind === 'linked') {
@@ -581,7 +639,7 @@ export class HubForwardAuthBridgeService {
         } else {
           const created = await this.userService.create(
             { userId: SYSTEM_USER },
-            this.accountFor(username),
+            this.accountFor(person),
             (manager, user) =>
               this.federatedIdentityService.bind(
                 { userId: user.id, issuer, subject, email: username, bindMethod: 'sub' },
@@ -619,14 +677,15 @@ export class HubForwardAuthBridgeService {
    *    refused when the account's address is not proven, unless this browser is already signed in
    *    to that very account (`signedInAs`): an address typed into signup or an email change could
    *    be this person's, planted by someone else to receive their first sign-in.
-   * 3. Nobody: a new account, unless an account awaiting its purge still holds the address.
+   * 3. Nobody: a new account, unless an account awaiting its purge still holds the address, or it
+   *    would be this Memory's first and the person is not the Hub's owner or an administrator.
    *
    * "This Hub" is the issuer: a directory of people that lives and dies with the Hub's database.
    * A Memory restored onto a fresh Hub keeps links into a directory that no longer signs anything,
    * and the new Hub's people are adopted by username exactly as before any link existed.
    */
   private async locate(
-    username: string,
+    { username, role }: Pick<HubIdentity, 'username' | 'role'>,
     { issuer, subject }: HubStableId,
     signedInAs: SignedInAs = SIGNED_IN_AS_NOBODY,
   ): Promise<Placement> {
@@ -660,9 +719,13 @@ export class HubForwardAuthBridgeService {
 
     // `ci.users.email` stays unique across soft-deleted rows (see `checkEmailAvailability`, which
     // reports whether an address is TAKEN), so a new account could not have it until the purge.
-    return (await this.userService.checkEmailAvailability(username))
-      ? { kind: 'refused', reason: 'account_unavailable' }
-      : { kind: 'create' };
+    if (await this.userService.checkEmailAvailability(username)) {
+      return { kind: 'refused', reason: 'account_unavailable' };
+    }
+
+    const reason = await this.firstAccountRefusalFor(role);
+
+    return reason ? { kind: 'refused', reason } : { kind: 'create' };
   }
 
   private async readSession(req: Request): Promise<MemorySession | null> {
@@ -768,27 +831,33 @@ export class HubForwardAuthBridgeService {
    * member who typed it into their own account would receive this person's every sign-in. The
    * caller has already kept the session of a browser signed in to that very account.
    */
-  private async ensureUser(email: string): Promise<Exclude<EmailPlacement, { kind: 'create' }>> {
-    const placement = this.placementByEmail(await this.userService.findAccountByEmail(email));
+  private async ensureUser(
+    person: Pick<HubIdentity, 'username' | 'role'>,
+  ): Promise<Exclude<EmailPlacement, { kind: 'create' }>> {
+    const placement = await this.placementByEmail(person.username, person.role);
     if (placement.kind !== 'create') {
       return placement;
     }
 
-    const created = await this.userService.create({ userId: SYSTEM_USER }, this.accountFor(email));
+    const created = await this.userService.create({ userId: SYSTEM_USER }, this.accountFor(person));
 
-    this.logger.log(`JIT-created Memory user for Hub-invited person ${email}`);
+    this.logger.log(`JIT-created Memory user for Hub-invited person ${person.username}`);
 
     return { kind: 'account', user: created };
   }
 
   /** What {@link ensureUser} does with the account an address names, decided without writing anything. */
-  private placementByEmail(existing: Awaited<ReturnType<UserService['findAccountByEmail']>>): EmailPlacement {
+  private async placementByEmail(username: string, role: HubRole | null): Promise<EmailPlacement> {
+    const existing = await this.userService.findAccountByEmail(username);
+
     if (existing === 'ambiguous') {
       return { kind: 'refused', reason: 'account_ambiguous' };
     }
 
     if (!existing) {
-      return { kind: 'create' };
+      const reason = await this.firstAccountRefusalFor(role);
+
+      return reason ? { kind: 'refused', reason } : { kind: 'create' };
     }
 
     return this.userService.isEmailProven(existing)
@@ -797,7 +866,7 @@ export class HubForwardAuthBridgeService {
   }
 
   /** The account the bridge creates for a Hub person: nobody has seen its password, so none is stamped. */
-  private accountFor(email: string): CreateUserDto {
+  private accountFor({ username: email, role }: Pick<HubIdentity, 'username' | 'role'>): CreateUserDto {
     return {
       name: email.split('@')[0] || email,
       email,
@@ -805,6 +874,7 @@ export class HubForwardAuthBridgeService {
       passwordChosenByUser: false,
       // The address is the Hub-signed username of the person it is created for.
       emailProven: true,
+      hubAdmin: role === 'admin',
     };
   }
 }

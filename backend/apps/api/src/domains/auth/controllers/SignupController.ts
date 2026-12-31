@@ -1,4 +1,14 @@
-import { BadRequestException, Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Post,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import { Request, Response } from 'express';
 import type { EntityManager } from 'typeorm';
 import { z } from 'zod/v3';
@@ -11,6 +21,10 @@ import { UserService } from '@ci/domains/user';
 import { CsrfGuard } from '../guards/CsrfGuard';
 import { AuthService } from '../services/AuthService';
 import { CsrfService } from '../services/CsrfService';
+import {
+  type FirstAccountRefusal,
+  HubForwardAuthBridgeService,
+} from '../services/HubForwardAuthBridgeService';
 import { SignupCodeService } from '../services/SignupCodeService';
 import { SignupDto } from '../types';
 import { setCsrfCookie, setSessionCookie } from '../utils/authCookies';
@@ -23,6 +37,13 @@ const signupSchema = z.object({
   signup_code: z.string().optional(),
 });
 
+/** What the signup form shows when this Memory runs under a Hub and nobody there has claimed it. */
+const FIRST_ACCOUNT_REFUSED: Record<FirstAccountRefusal, string> = {
+  hub_owner_first:
+    "Nobody has set up this Memory yet. The Hub's owner or an administrator has to open it from the Hub first.",
+  hub_role_unknown: 'Update the Hub first: it is too old to tell Memory who its owner is.',
+};
+
 @Controller()
 export class SignupController {
   constructor(
@@ -31,6 +52,7 @@ export class SignupController {
     private readonly signupCodeService: SignupCodeService,
     private readonly featureService: FeatureService,
     private readonly csrfService: CsrfService,
+    private readonly hubBridge: HubForwardAuthBridgeService,
   ) {}
 
   /**
@@ -78,6 +100,14 @@ export class SignupController {
   ) {
     const { name, email, password, signup_code } = input;
 
+    const refusal = await this.hubBridge.firstAccountRefusal(req);
+
+    if (refusal) {
+      throw new ForbiddenException(FIRST_ACCOUNT_REFUSED[refusal]);
+    }
+
+    const hubAdmin = this.hubBridge.isHubAdmin(req);
+
     const codesRequired = await this.featureService.isFeatureEnabled('require.signup.codes');
 
     // Where codes are required the first account needs none (see
@@ -85,7 +115,10 @@ export class SignupController {
     // the first is decided in the step that creates it: asked beforehand, two
     // people signing up to a fresh appliance at once were both exempt.
     let user = codesRequired
-      ? await this.userService.createFirstAccount({ userId: SYSTEM_USER }, { name, email, password })
+      ? await this.userService.createFirstAccount(
+          { userId: SYSTEM_USER },
+          { name, email, password, hubAdmin },
+        )
       : null;
 
     if (user == null) {
@@ -117,6 +150,7 @@ export class SignupController {
           name,
           email,
           password,
+          hubAdmin,
         },
         codesRequired ? (manager) => this.redeem(signup_code!, manager) : undefined,
       );

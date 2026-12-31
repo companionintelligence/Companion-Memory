@@ -12,9 +12,11 @@ import { Navigate, useLocation } from 'react-router-dom';
 
 import { useFeatures } from '@/common/feature';
 import { DeviceAppOutdated } from '@/components/DeviceAppOutdated';
+import { HubOwnerFirst } from '@/components/HubOwnerFirst';
 import { isPastOutage, MemoryUnreachable } from '@/components/MemoryUnreachable';
 import { useAuth, useCurrentUser } from '@/hooks';
 import { appHomePath } from '@/lib/appHome';
+import { type FirstAccountRefusal, isFirstAccountRefusal } from '@/lib/hubOwnerFirst';
 
 function emailsEqual(a: string | null | undefined, b: string | null | undefined): boolean {
   return Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
@@ -39,7 +41,9 @@ export type HubRefusal =
   | 'account_ambiguous'
   | 'account_unproven'
   /** The request names a Hub person whose headers do not verify; no username comes with it. */
-  | 'identity_unverified';
+  | 'identity_unverified'
+  /** This Memory has no account yet, and this person may not make the first. */
+  | FirstAccountRefusal;
 
 /** What `GET /api/authenticate/hub-identity` says about the Hub person behind this request. */
 export interface HubIdentity {
@@ -159,6 +163,12 @@ export function RedirectKnownUser({ children }: { children: React.ReactNode }) {
 
   if (initializing || userLoading || hubIdentity === undefined || (user?.onboarded && featuresLoading)) {
     return <LoadingPage />;
+  }
+
+  // Before anything the form could offer: until the Hub's owner has opened Memory, nobody else can
+  // log in or sign up here.
+  if (!user && isFirstAccountRefusal(hubIdentity.refused)) {
+    return <HubOwnerFirst refusal={hubIdentity.refused} />;
   }
 
   if (expired && !authenticated) {

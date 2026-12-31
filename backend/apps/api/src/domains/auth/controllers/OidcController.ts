@@ -67,6 +67,8 @@ interface PortalPerson {
   email: string;
   name?: string;
   emailVerified: boolean;
+  /** The Hub signed this browser's person in as its owner or an administrator. */
+  hubAdmin: boolean;
 }
 
 const STATE_COOKIE = 'oidc_state';
@@ -584,6 +586,7 @@ export class OidcController {
         email: userInfo.email,
         name: userInfo.name,
         emailVerified: userInfo.email_verified === true,
+        hubAdmin: this.hubBridge.isHubAdmin(req),
       };
       if (linkCookie !== undefined) {
         return await this.finishCompanionLink(req, res, linkCookie, {
@@ -638,6 +641,16 @@ export class OidcController {
       // decides "still unclaimed?" atomically with the insert. Another sign-in
       // can claim the appliance between this line and that one.
       const unclaimed = await this.userService.hasNoUsers();
+
+      // On a Hub, "the first" is not enough: that account becomes the administrator, so it has to be the
+      // Hub's owner or an administrator. A sign-in to the Portal says nothing about that by itself.
+      const refusal = unclaimed ? await this.hubBridge.firstAccountRefusal(req) : null;
+
+      if (refusal) {
+        this.logger.warn(`OIDC sign-in refused for ${userInfo.email}: ${refusal}`);
+
+        return failRedirect(refusal);
+      }
 
       // The signup-code gate still applies: when codes are required, only users
       // that already exist on this server may sign in — or someone the owner
@@ -987,7 +1000,19 @@ export class OidcController {
         // The address came from the Portal identity creating the account, and counts as proven
         // only where the Portal verified it.
         emailProven: identity.emailVerified === true,
+        hubAdmin: this.hubBridge.isHubAdmin(req),
       };
+
+      // Asked again: minutes may have passed since the callback, and the Hub's word counts for one request.
+      const refusal = await this.hubBridge.firstAccountRefusal(req);
+
+      if (refusal) {
+        this.logger.warn(`confirm-account refused for ${identity.email}: ${refusal}`);
+        res.clearCookie(SIGNUP_INTENT_COOKIE, { path: '/' });
+        res.redirect(HttpStatus.SEE_OTHER, `/login?error=${refusal}`);
+
+        return;
+      }
 
       if (identity.firstAccountOnly) {
         // The callback let this person past the signup-code gate only because
@@ -1159,7 +1184,7 @@ export class OidcController {
   }
 
   /** The account a native or Hub-invited OIDC sign-in creates. */
-  private oidcAccount({ email, name, emailVerified }: PortalPerson): CreateUserDto {
+  private oidcAccount({ email, name, emailVerified, hubAdmin }: PortalPerson): CreateUserDto {
     return {
       name: name || email.split('@')[0],
       email,
@@ -1171,6 +1196,7 @@ export class OidcController {
       // where the Portal verified it: an unverified Portal address is whatever its holder typed,
       // and a proven one is what a Hub person is later adopted into an account by.
       emailProven: emailVerified,
+      hubAdmin,
     };
   }
 

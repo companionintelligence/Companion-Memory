@@ -39,3 +39,15 @@ describe('LoginPage after a Companion account callback', () => {
     },
   );
 });
+
+describe('LoginPage after a sign-in Memory refused', () => {
+  it("says the Hub's owner has to open Memory first", () => {
+    render(
+      <MemoryRouter initialEntries={['/login?error=hub_owner_first']}>
+        <LoginPage />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText(/it has to be the Hub's owner or an administrator/)).toBeInTheDocument();
+  });
+});

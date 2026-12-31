@@ -3,7 +3,10 @@ import type { Response } from 'express';
 
 import {
   formatForwardAuthAssertion,
+  formatForwardAuthRole,
+  type HubRole,
   signForwardAuthAssertion,
+  signForwardAuthRole,
   signForwardAuthUser,
   signForwardAuthUserId,
 } from '@ci/common/crypto';
@@ -62,6 +65,26 @@ function boundHeaders(
   };
 }
 
+/** The bound headers plus the role a current Hub signs beside them. */
+function roleHeaders(username: string, role: HubRole) {
+  const nonce = 'nB7cS0fTq3kz1XyH9wA2eQ';
+  const signature = signForwardAuthRole(
+    IDENTITY_SECRET,
+    role,
+    AUDIENCE,
+    nonce,
+    NOW,
+    username,
+    DIRECTORY,
+    HUB_ID,
+  );
+
+  return {
+    ...boundHeaders(username, { nonce }),
+    'x-ci-hub-user-role': formatForwardAuthRole(role, signature),
+  };
+}
+
 /** An account whose address is proven: created from a Portal or Hub identity, or there before the rule. */
 function account(id: string, email: string) {
   return { id, email, emailProvenAt: new Date(NOW - 86_400_000) };
@@ -82,6 +105,8 @@ function makeService() {
     findAccountByEmail: jest.fn().mockResolvedValue(null),
     checkEmailAvailability: jest.fn().mockResolvedValue(false),
     create: jest.fn(),
+    // Somebody has claimed this Memory already, unless a case says otherwise.
+    hasNoUsers: jest.fn().mockResolvedValue(false),
     isEmailProven: jest.fn((user: { emailProvenAt?: Date | null }) => user.emailProvenAt != null),
     markEmailProven: jest.fn().mockResolvedValue(undefined),
   };
@@ -171,6 +196,7 @@ describe('HubForwardAuthBridgeService', () => {
     expect(service.verifyIdentity(requestWith(stableHeaders('hello@lifescope.io'), null))).toEqual({
       username: 'hello@lifescope.io',
       stableId: { issuer: DIRECTORY, subject: HUB_ID },
+      role: null,
     });
   });
 
@@ -179,6 +205,110 @@ describe('HubForwardAuthBridgeService', () => {
     const headers = { ...stableHeaders('hello@lifescope.io'), 'x-ci-hub-user-id': OTHER_HUB_ID };
 
     expect(service.verifyIdentity(requestWith(headers, null))).toBeNull();
+  });
+
+  describe('a Memory nobody has claimed yet', () => {
+    beforeEach(() => {
+      config.auth.hubForwardAuth.identitySecret = IDENTITY_SECRET;
+      config.auth.hubForwardAuth.audience = AUDIENCE;
+      config.auth.hubForwardAuth.requireAudience = 'true';
+    });
+
+    function unclaimed() {
+      const made = makeService();
+      made.userService.hasNoUsers.mockResolvedValue(true);
+      made.userService.create.mockImplementation(async (_context, _data, alongside) => {
+        await alongside?.({}, { id: 'user-new' });
+
+        return { id: 'user-new' };
+      });
+
+      return made;
+    }
+
+    it("signs in the Hub's owner or administrator and creates their account as such", async () => {
+      const { service, userService } = unclaimed();
+
+      await expect(
+        service.alignSession(requestWith(roleHeaders('owner@example.com', 'admin'), null), response()),
+      ).resolves.toMatchObject({ replaced: true });
+      expect(userService.create.mock.calls[0][1]).toEqual(expect.objectContaining({ hubAdmin: true }));
+    });
+
+    it.each([
+      ['a member', () => roleHeaders('kid@example.com', 'member'), 'hub_owner_first'],
+      ['anyone, from a Hub that sends no role', () => boundHeaders('kid@example.com'), 'hub_role_unknown'],
+      [
+        'a member whose role header was swapped for an unsigned admin',
+        () => ({
+          ...roleHeaders('kid@example.com', 'member'),
+          'x-ci-hub-user-role': formatForwardAuthRole('admin', 'a'.repeat(64)),
+        }),
+        'hub_role_unknown',
+      ],
+    ])('SECURITY: refuses %s, creates nothing and says why', async (_label, headers, refused) => {
+      const { service, userService, authService } = unclaimed();
+
+      await expect(service.alignSession(requestWith(headers(), null), response())).resolves.toMatchObject({
+        replaced: false,
+        refused,
+      });
+      await expect(service.describeIdentity(requestWith(headers(), null))).resolves.toMatchObject({
+        refused,
+      });
+      expect(userService.create).not.toHaveBeenCalled();
+      expect(authService.issueSessionToken).not.toHaveBeenCalled();
+    });
+
+    it('SECURITY: holds a Hub that sends no stable id to the same rule', async () => {
+      config.auth.hubForwardAuth.identitySecret = '';
+      config.auth.hubForwardAuth.audience = '';
+      config.auth.hubForwardAuth.requireAudience = 'false';
+      const { service, userService } = unclaimed();
+      const req = () => requestWith(signedHeaders('kid@example.com'), null);
+
+      await expect(service.alignSession(req(), response())).resolves.toMatchObject({
+        refused: 'hub_role_unknown',
+      });
+      await expect(service.describeIdentity(req())).resolves.toMatchObject({ refused: 'hub_role_unknown' });
+      expect(userService.create).not.toHaveBeenCalled();
+    });
+
+    it('lets a member in as usual once somebody has claimed it, on the same Hub sign-in', async () => {
+      const { service, userService } = unclaimed();
+      const headers = roleHeaders('kid@example.com', 'member');
+
+      await service.alignSession(requestWith(headers, null), response());
+      userService.hasNoUsers.mockResolvedValue(false);
+
+      await expect(service.alignSession(requestWith(headers, null), response())).resolves.toMatchObject({
+        replaced: true,
+      });
+      expect(userService.create.mock.calls[0][1]).toEqual(expect.objectContaining({ hubAdmin: false }));
+    });
+
+    it('says the owner comes first to a request the Hub did not sign in at all', async () => {
+      const { service } = unclaimed();
+
+      await expect(service.firstAccountRefusal(requestWith({}, null))).resolves.toBe('hub_owner_first');
+      await expect(service.describeIdentity(requestWith({}, null))).resolves.toEqual({
+        username: null,
+        accountId: null,
+        refused: 'hub_owner_first',
+      });
+      // Named, but by a Hub that does not sign for this app yet.
+      await expect(
+        service.firstAccountRefusal(requestWith(signedHeaders('owner@example.com'), null)),
+      ).resolves.toBe('hub_role_unknown');
+    });
+
+    it('leaves a standalone install to whoever sets it up', async () => {
+      config.auth.hubForwardAuth.enabled = false;
+      const { service, userService } = unclaimed();
+
+      await expect(service.firstAccountRefusal(requestWith({}, null))).resolves.toBeNull();
+      expect(userService.hasNoUsers).not.toHaveBeenCalled();
+    });
   });
 
   describe('namesAccount', () => {
@@ -1409,6 +1539,7 @@ describe('HubForwardAuthBridgeService', () => {
       expect(service.verifyIdentity(requestWith(boundHeaders('hello@lifescope.io'), null))).toEqual({
         username: 'hello@lifescope.io',
         stableId: { issuer: DIRECTORY, subject: HUB_ID },
+        role: null,
       });
     });
 
@@ -1455,6 +1586,7 @@ describe('HubForwardAuthBridgeService', () => {
             subject: HUB_ID,
             unsignedKeri: { userAid: VICTIM_AID, hubAid: HUB_AID, kelDigest: KEL_DIGEST },
           },
+          role: null,
         });
       });
 
@@ -1469,6 +1601,7 @@ describe('HubForwardAuthBridgeService', () => {
         expect(service.verifyIdentity(requestWith(headers, null))).toEqual({
           username: 'hello@lifescope.io',
           stableId: { issuer: DIRECTORY, subject: HUB_ID },
+          role: null,
         });
       });
 

@@ -7,6 +7,7 @@ import { OidcButton } from '@/components/OidcButton';
 import { QrCode } from '@/components/QrCode';
 import { useAuth } from '@/hooks';
 import { DeviceKeyNotSavedError } from '@/hooks/deviceKeyNotSaved';
+import { HUB_OWNER_FIRST_COPY, isFirstAccountRefusal } from '@/lib/hubOwnerFirst';
 import { BrainMark, DESKTOP_MARK_SIZE, Reveal, SplashShell } from '@/pages/SplashPage/SplashChrome';
 
 /**
@@ -24,6 +25,10 @@ function describeSignInError(error: unknown): { message: string; needsInvitation
       message: 'This Memory already belongs to someone. Ask its owner for an invitation and enter it below.',
       needsInvitation: true,
     };
+  }
+
+  if (isFirstAccountRefusal(code)) {
+    return { message: HUB_OWNER_FIRST_COPY[code].body, needsInvitation: false };
   }
 
   // Trying again cannot help while the keyring refuses, so it says what to fix.

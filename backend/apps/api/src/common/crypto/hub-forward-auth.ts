@@ -30,6 +30,11 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * `X-CI-Hub-User-Issuer`, the Hub user directory that minted it — under a second
  * signature that binds both to the username and timestamp above. See
  * CI-Engineering/architecture/identity/hub-memory-account-link.md.
+ *
+ * Neither says what the person may do on the Hub. `X-CI-Hub-User-Role: 1.<role>.<signature>` does,
+ * signed with this app's own key over the same assertion. Memory asks one thing of it: whether the
+ * person may create this Memory's first account, which becomes its administrator. See
+ * {@link buildForwardAuthRoleMessage}.
  */
 
 export const FORWARD_AUTH_USER_HEADER = 'x-ci-hub-user';
@@ -39,12 +44,19 @@ export const FORWARD_AUTH_USER_ISSUER_HEADER = 'x-ci-hub-user-issuer';
 export const FORWARD_AUTH_USER_ID_HEADER = 'x-ci-hub-user-id';
 export const FORWARD_AUTH_USER_ID_SIGNATURE_HEADER = 'x-ci-hub-user-id-signature';
 export const FORWARD_AUTH_ASSERTION_HEADER = 'x-ci-hub-user-assertion';
+export const FORWARD_AUTH_ROLE_HEADER = 'x-ci-hub-user-role';
 export const FORWARD_AUTH_USER_AID_HEADER = 'x-ci-hub-user-aid';
 export const FORWARD_AUTH_HUB_AID_HEADER = 'x-ci-hub-aid';
 export const FORWARD_AUTH_KEL_DIGEST_HEADER = 'x-ci-hub-kel-digest';
 
 /** The bound assertion's format version, the first field of its header. */
 export const FORWARD_AUTH_ASSERTION_VERSION = '2';
+
+/** The role header's format version, the first field of its value. */
+export const FORWARD_AUTH_ROLE_VERSION = '1';
+
+/** What a person is on the Hub: `admin` for its owner and administrators, `member` for everyone else. */
+export type HubRole = 'admin' | 'member';
 
 /**
  * Default replay window: reject signatures more than 30 seconds either side of now.
@@ -65,6 +77,9 @@ const ASSERTION_PATTERN = new RegExp(
   `^${FORWARD_AUTH_ASSERTION_VERSION}\\.([A-Za-z0-9_-]{16,128})\\.([0-9a-f]{64})$`,
 );
 
+/** `1.<role>.<hex signature>`. */
+const ROLE_PATTERN = new RegExp(`^${FORWARD_AUTH_ROLE_VERSION}\\.(admin|member)\\.([0-9a-f]{64})$`);
+
 export interface ForwardAuthHeaders {
   user?: string | null;
   timestamp?: string | null;
@@ -74,6 +89,8 @@ export interface ForwardAuthHeaders {
   userIdSignature?: string | null;
   /** `2.<nonce>.<signature>`, from a Hub that gave this app a key of its own. */
   assertion?: string | null;
+  /** `1.<role>.<signature>`, from a Hub that says what the person is there. */
+  role?: string | null;
   /** Unsigned: see {@link UnsignedKeriHints}. */
   userAid?: string | null;
   /** Unsigned: see {@link UnsignedKeriHints}. */
@@ -323,6 +340,45 @@ export function formatForwardAuthAssertion(nonce: string, signature: string): st
   return `${FORWARD_AUTH_ASSERTION_VERSION}.${nonce}.${signature}`;
 }
 
+/**
+ * Canonical message of the role header. Keep in lock-step with the signer.
+ *
+ * Signed with the key of the bound assertion it travels beside, over that assertion's own nonce and
+ * fields, so it holds for this one request, app and person and cannot be moved to another.
+ */
+export function buildForwardAuthRoleMessage(
+  role: HubRole,
+  audience: string,
+  nonce: string,
+  timestampMs: number,
+  username: string,
+  issuer: string | null,
+  userId: string | null,
+): string {
+  return `ci-hub-user-role/${FORWARD_AUTH_ROLE_VERSION}\n${role}\n${audience}\n${nonce}\n${timestampMs}\n${username}\n${issuer ?? ''}\n${userId ?? ''}`;
+}
+
+/** Compute the lowercase-hex HMAC-SHA256 signature of a role. */
+export function signForwardAuthRole(
+  secret: string,
+  role: HubRole,
+  audience: string,
+  nonce: string,
+  timestampMs: number,
+  username: string,
+  issuer: string | null = null,
+  userId: string | null = null,
+): string {
+  return createHmac('sha256', secret)
+    .update(buildForwardAuthRoleMessage(role, audience, nonce, timestampMs, username, issuer, userId))
+    .digest('hex');
+}
+
+/** The `X-CI-Hub-User-Role` header value for a role and signature. */
+export function formatForwardAuthRole(role: HubRole, signature: string): string {
+  return `${FORWARD_AUTH_ROLE_VERSION}.${role}.${signature}`;
+}
+
 /** What {@link verifyHubForwardAuth} checks a request against; build it with {@link forwardAuthPolicy}. */
 export interface ForwardAuthPolicy {
   /**
@@ -412,6 +468,11 @@ export interface VerifiedHubForwardAuth {
   /** True when it came with an assertion bound to this app; false for the unbound format. */
   bound: boolean;
   /**
+   * What they are on the Hub, or null when nothing signed says: a Hub that predates the header, the
+   * unbound format, or a value that does not verify. Null is never read as `admin`.
+   */
+  role: HubRole | null;
+  /**
    * Names this one signing, for the paths that may use it once: the bound assertion's nonce.
    *
    * Null for the unbound format, which has nothing that tells one signing from another: two
@@ -483,9 +544,21 @@ function verifyBoundAssertion(
     return { ok: false, reason: 'bad_signature' };
   }
 
+  // A role that does not verify leaves the identity standing: the assertion proved that by itself.
+  const claimedRole = ROLE_PATTERN.exec(headers.role ?? '');
+  const role = claimedRole?.[1] as HubRole | undefined;
+  const roleSigned =
+    claimedRole != null &&
+    role != null &&
+    signaturesEqual(
+      claimedRole[2],
+      signForwardAuthRole(bound.secret, role, bound.audience, nonce, timestampMs, username, issuer, userId),
+    );
+
   return {
     ok: true,
     username,
+    role: roleSigned ? role : null,
     stableId: issuer && userId ? withUnsignedKeriHints({ issuer, subject: userId }, headers) : null,
     bound: true,
     replayKey: nonce,
@@ -526,6 +599,7 @@ export function verifyHubForwardAuth(
     username: result.username,
     stableId: result.stableId,
     bound: false,
+    role: null,
     replayKey: null,
     expiresAt: Number(headers.timestamp) + policy.maxSkewMs,
   };
@@ -549,6 +623,7 @@ export function readForwardAuthHeaders(
     userId: value(FORWARD_AUTH_USER_ID_HEADER),
     userIdSignature: value(FORWARD_AUTH_USER_ID_SIGNATURE_HEADER),
     assertion: value(FORWARD_AUTH_ASSERTION_HEADER),
+    role: value(FORWARD_AUTH_ROLE_HEADER),
     userAid: value(FORWARD_AUTH_USER_AID_HEADER),
     hubAid: value(FORWARD_AUTH_HUB_AID_HEADER),
     kelDigest: value(FORWARD_AUTH_KEL_DIGEST_HEADER),
