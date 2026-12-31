@@ -1,3 +1,19 @@
+# Read by Bash, make or a container, which stop at the carriage returns that Git for Windows
+# adds on checkout. scripts/line-endings.test.ts checks that every such file is covered here.
+*.sh                 text eol=lf
+gradlew              text eol=lf
+/.husky/*            text eol=lf
+Makefile             text eol=lf
+Procfile*            text eol=lf
+Dockerfile*          text eol=lf
+.dockerignore        text eol=lf
+docker-compose*.yml  text eol=lf
+.env.*               text eol=lf
+*.env                text eol=lf
+/infrastructure/**   text=auto eol=lf
+/backend/apps/api/bin/*  text eol=lf
+/.yarn/sdks/*/bin/*  text eol=lf
+
 /.yarn/**            linguist-vendored
 /.yarn/releases/*    binary
 /.yarn/plugins/**/*  binary
