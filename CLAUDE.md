@@ -156,14 +156,15 @@ picks the version, runs the gates and waits for them, tags the commit and runs
 GitHub Release, starts Memory Desktop (`desktop-release.yml`, as a run of its own so its
 Windows lane gets the `production` Environment's signing secrets) and the phone apps
 (`mobile-release.yml`, only when something they contain changed), then checks every
-platform with `scripts/release/release-check.mjs`. The apps build alongside the images and
+platform with `scripts/release/release-check.mjs`. The server images build while the
+tests run and are pushed once they pass. The apps build after the tests and
 publish nothing until this run's images are out (`scripts/release/wait-for-server-images.mjs`). The desktop and phone apps take the
 server's version number (server 2026.11.17 ships Memory Desktop 2026.11.17). Before
 tagging, merge `docs/release-notes/<version>.md` (and the Play notes when the phones
 build): the run stops without it, in a dry run too. The gates `publish.yml`'s
 `GATED_WORKFLOWS` marks required, plus `desktop-build.yml`, must pass at that commit;
 the run runs any of them that has no green run itself, as its `Tests: ...` jobs, before
-it builds anything. Dispatch it with `-f dry_run=false`, or it is a dry run. The desktop
+it publishes anything. Dispatch it with `-f dry_run=false`, or it is a dry run. The desktop
 release also opens the Homebrew and Scoop PRs, for you to merge, once
 `CI_PACKAGE_MANAGERS_TOKEN` is on the `production` Environment. Steps, version rules
 and what stays manual: `docs/CI.md`, section "Release in one run". To see where a release has landed at

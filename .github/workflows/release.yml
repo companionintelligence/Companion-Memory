@@ -34,15 +34,20 @@
 # The tests: publish.yml's GATED_WORKFLOWS names the required test workflows and
 # desktop-release.yml requires desktop-build.yml. The `plan` job looks for a green
 # run of each at the tagged commit. This run runs the ones it doesn't find, as the
-# "Tests: ..." jobs below. Nothing is built until they pass. publish.yml and
+# "Tests: ..." jobs below. Nothing is published until they pass. publish.yml and
 # desktop-release.yml then find them in this run
 # (scripts/release/tests-in-run.mjs). Dispatching them on main before you tag
-# still works and saves the wait: the run then skips them.
+# still works: the run then skips them, and a failure doesn't use up a version.
 #
-# The images, the desktop app and the phone apps all build at the same time, once
-# the tests have passed. An app's build publishes nothing until this run's images
-# are out: a job in its own workflow waits for them
-# (scripts/release/wait-for-server-images.mjs). If the images fail, no app goes out.
+# The server images build while the tests run (`build-images`) and are pushed once
+# both are done (`publish`). The build job has no token that can push, so a failed
+# test leaves nothing behind but artifacts that expire in a day.
+#
+# The desktop app and the phone apps build once the tests have passed: their builds
+# sign installers, which anyone can download from the page of a public repository's
+# run. They publish nothing until this run's images are out: a job in their own
+# workflows waits for them (scripts/release/wait-for-server-images.mjs). If the
+# images fail, no app goes out.
 #
 # Each called lane gets only the secrets it reads, listed by name; the called
 # workflows declare the same names. Memory Desktop is the exception: it runs as
@@ -214,7 +219,7 @@ jobs:
               echo "- ${workflow}: green at this commit already" >> "$GITHUB_STEP_SUMMARY"
             elif grep -qxF "${workflow}" <<< "${runnable}"; then
               inline+=("${workflow}")
-              echo "- ${workflow}: runs in this release, before anything is built" >> "$GITHUB_STEP_SUMMARY"
+              echo "- ${workflow}: runs in this release, before anything is published" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "::error::No green ${workflow} run at ${GITHUB_SHA}. release.yml has no Tests job for it. Run 'gh workflow run ${workflow} --ref main' while main is at this commit, wait for it to pass, then re-run this workflow."
               missing=1
@@ -278,8 +283,29 @@ jobs:
           fi
           xcodebuild -version
 
+  # The server images, built while the tests run. Nothing here can publish: publish.yml's
+  # build job gets a read-only token whatever this grants. The write scope is listed because
+  # GitHub refuses a call that grants less than any job of the called workflow asks for, and
+  # that includes the push jobs this stage skips.
+  build-images:
+    name: Build server images
+    needs: [plan, xcode]
+    if: >-
+      !cancelled()
+      && needs.plan.outputs.live == 'true'
+      && needs.xcode.result == 'success'
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    secrets:
+      GHPR_READ_TOKEN: ${{ secrets.GHPR_READ_TOKEN }}
+    with:
+      stage: build
+
   # The test workflows the plan found no green run of at this commit, run before
-  # anything is built. publish.yml and desktop-release.yml look these jobs up by
+  # anything is published. publish.yml and desktop-release.yml look these jobs up by
   # name in this run (scripts/release/tests-in-run.mjs holds the names). A called
   # workflow gets at most the permissions its caller job has. These need only
   # read access.
@@ -319,7 +345,7 @@ jobs:
       contents: read
       packages: read
 
-  # One answer for the jobs that build: every Tests job the plan picked passed and
+  # One answer for the jobs that publish or sign: every Tests job the plan picked passed and
   # the others were skipped. The jobs after this one name their conditions in full,
   # because GitHub skips a job whose default condition sees a skipped job anywhere
   # before it. A Tests job is skipped whenever its workflow is green already.
@@ -341,7 +367,7 @@ jobs:
           jq -r '.[] | "\(.job): \(.result)"' <<< "${results}"
           bad=$(jq -r '[.[] | select(.result != "success" and .result != "skipped") | .job] | join(", ")' <<< "${results}")
           if [[ -n "${bad}" ]]; then
-            echo "::error::These tests didn't pass: ${bad}. Nothing is built. Fix them, or re-run the failed jobs if one was a flake."
+            echo "::error::These tests didn't pass: ${bad}. Nothing is published. Fix them, or re-run the failed jobs if one was a flake."
             exit 1
           fi
           passed=$(jq '[.[] | select(.result == "success")] | length' <<< "${results}")
@@ -351,24 +377,24 @@ jobs:
             exit 1
           fi
 
-  # The apps' workflows wait for this job by its name and its last job's name
-  # (scripts/release/wait-for-server-images.mjs).
+  # Pushes what `build-images` built. The apps' workflows wait for this job by its name and
+  # its last job's name (scripts/release/wait-for-server-images.mjs).
   publish:
     name: Server images
-    needs: [plan, xcode, tests]
+    needs: [plan, xcode, tests, build-images]
     if: >-
       !cancelled()
       && needs.plan.outputs.live == 'true'
       && needs.xcode.result == 'success'
       && needs.tests.result == 'success'
+      && needs.build-images.result == 'success'
     uses: ./.github/workflows/publish.yml
     permissions:
       contents: read
       packages: write
       actions: read
-    secrets:
-      GHPR_READ_TOKEN: ${{ secrets.GHPR_READ_TOKEN }}
     with:
+      stage: publish
       skip_test_gate: ${{ inputs.skip_test_gate }}
       bypass_reason: ${{ inputs.bypass_reason }}
       # Where publish.yml finds the tests this run ran itself.
@@ -445,7 +471,7 @@ jobs:
   # the release tag, links it in the summary and waits for it, so the release
   # still fails when the desktop app does.
   #
-  # It starts with the images. server_images_run tells that run to publish only
+  # It starts once the tests have passed. server_images_run tells that run to publish only
   # once this run's images are out, and to stop if they won't be. tests_run is
   # where its test gate finds desktop-build.yml when this run ran it.
   desktop:
@@ -498,7 +524,7 @@ jobs:
   # iOS and Android are two calls of mobile-release.yml, so one store failing
   # doesn't hold the other back: an iOS build reaches TestFlight testers even when
   # the Play upload fails. "Re-run failed jobs" then retries only the failed store.
-  # Both build alongside the images and upload once those are out.
+  # Both build once the tests have passed and upload once the images are out.
   phones-ios:
     name: Phone app (iOS)
     needs: [plan, xcode, tests]

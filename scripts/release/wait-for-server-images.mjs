@@ -4,10 +4,10 @@
  *
  *   GH_TOKEN=... GH_REPO=owner/repo GITHUB_SHA=... node scripts/release/wait-for-server-images.mjs <run id>
  *
- * release.yml builds the desktop and phone apps while the images build. Nothing of an app may go
+ * release.yml builds the desktop and phone apps while the images build or are pushed. Nothing of an app may go
  * out before the images it runs exist, so the job in front of each app's publishing step runs this.
  *
- * It follows the run's "Server images" jobs and not the registry: a repeated release pushes the
+ * It follows the run's "Build server images" and "Server images" jobs and not the registry: a repeated release pushes the
  * same version again, so finding images there doesn't mean this run's are out.
  *
  * Exit status: 0 the images are out; 1 they won't be, or the run isn't this commit's release.
@@ -17,8 +17,9 @@ import { pathToFileURL } from 'node:url';
 
 import { ghJson, listJobs } from './run-jobs.mjs';
 
-// release.yml's name for its publish job, and publish.yml's name for its last job. GitHub lists a
-// called workflow's jobs as "<caller> / <job>".
+// release.yml's names for the two jobs that call publish.yml, the build and the push, and
+// publish.yml's name for its last job. GitHub lists a called workflow's jobs as "<caller> / <job>".
+export const BUILDER = 'Build server images';
 export const CALLER = 'Server images';
 export const LAST_JOB = `${CALLER} / Merge manifests`;
 
@@ -33,9 +34,17 @@ const MAX_ERRORS = 10;
  * @param {Array<{ name: string, status: string, conclusion: string | null }>} jobs the latest attempt's
  */
 export function imagesState(run, jobs) {
-  const own = jobs.filter((job) => job.name === CALLER || job.name.startsWith(`${CALLER} / `));
-  // A skipped job counts: publish.yml skips one only when a job before it failed.
-  const stopped = own.find((job) => job.status === 'completed' && job.conclusion !== 'success');
+  const own = jobs.filter((job) =>
+    [BUILDER, CALLER].some((caller) => job.name === caller || job.name.startsWith(`${caller} / `)),
+  );
+  // Each call skips the jobs of the other's stage, so a skipped job says nothing by itself. A call
+  // skipped as a whole, or a skipped last job, means one before it failed.
+  const stopped = own.find(
+    (job) =>
+      job.status === 'completed' &&
+      job.conclusion !== 'success' &&
+      (job.conclusion !== 'skipped' || [BUILDER, CALLER, LAST_JOB].includes(job.name)),
+  );
   if (stopped) {
     return `"${stopped.name}" ended as ${stopped.conclusion}`;
   }

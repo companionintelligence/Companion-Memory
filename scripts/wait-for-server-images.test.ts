@@ -10,7 +10,7 @@ import { test } from 'node:test';
 
 import { parse } from 'yaml';
 
-import { CALLER, imagesState, LAST_JOB, waitForImages } from './release/wait-for-server-images.mjs';
+import { BUILDER, CALLER, imagesState, LAST_JOB, waitForImages } from './release/wait-for-server-images.mjs';
 
 const workflow = (name: string) =>
   parse(readFileSync(join(process.cwd(), '.github', 'workflows', name), 'utf8')) as {
@@ -23,12 +23,20 @@ const job = (name: string, conclusion: string | null) => ({
   status: conclusion ? 'completed' : 'in_progress',
   conclusion,
 });
-const build = `${CALLER} / Build & smoke-test (arm64)`;
+const build = `${BUILDER} / Build & smoke-test (arm64)`;
+const push = `${CALLER} / Push (arm64)`;
+// What each of release.yml's two calls of publish.yml skips.
+const skipped = [
+  job(`${BUILDER} / Merge manifests`, 'skipped'),
+  job(`${CALLER} / Build & smoke-test (\${{ matrix.arch }})`, 'skipped'),
+];
 
 test('the names are the workflows’ own, and the last job needs every other one', () => {
-  const release = workflow('release.yml').jobs.publish;
-  assert.equal(release?.name, CALLER);
-  assert.equal(release?.uses, './.github/workflows/publish.yml');
+  const release = workflow('release.yml').jobs;
+  assert.equal(release.publish?.name, CALLER);
+  assert.equal(release.publish?.uses, './.github/workflows/publish.yml');
+  assert.equal(release['build-images']?.name, BUILDER);
+  assert.equal(release['build-images']?.uses, './.github/workflows/publish.yml');
 
   const { jobs } = workflow('publish.yml');
   const last = Object.entries(jobs).find(([, j]) => `${CALLER} / ${j.name}` === LAST_JOB);
@@ -43,24 +51,32 @@ test('the names are the workflows’ own, and the last job needs every other one
 
   visit(last[0]);
   assert.deepEqual([...needed, last[0]].sort(), Object.keys(jobs).sort());
-  // A job with its own condition could be skipped in a good run, which reads as a failure here.
-  assert.ok(Object.values(jobs).every((j) => j.if === undefined));
 });
 
 test('the images are ready only when the last job has succeeded', () => {
   assert.equal(imagesState(running, []), 'waiting');
   assert.equal(imagesState(running, [job(build, 'success'), job(LAST_JOB, null)]), 'waiting');
   assert.equal(imagesState(running, [job(build, 'success'), job(LAST_JOB, 'success')]), 'ready');
+  assert.equal(imagesState(running, [job(build, null), ...skipped]), 'waiting');
+  assert.equal(imagesState(running, [job(build, 'success'), ...skipped, job(LAST_JOB, 'success')]), 'ready');
   // The rest of the release may have finished or failed meanwhile.
   assert.equal(imagesState(running, [job(LAST_JOB, 'success'), job('Desktop app', 'failure')]), 'ready');
 });
 
-test('a failed, cancelled or skipped image job ends the wait, and so does the end of the run', () => {
-  for (const conclusion of ['failure', 'cancelled', 'timed_out', 'skipped']) {
-    assert.match(imagesState(running, [job(build, conclusion)]), new RegExp(`ended as ${conclusion}`));
+test('a failed or cancelled image job ends the wait, and so does a skipped call or the end of the run', () => {
+  for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
+    for (const name of [build, push]) {
+      assert.match(
+        imagesState(running, [...skipped, job(name, conclusion)]),
+        new RegExp(`ended as ${conclusion}`),
+      );
+    }
   }
 
-  assert.match(imagesState(running, [job(CALLER, 'skipped')]), /ended as skipped/);
+  for (const name of [BUILDER, CALLER, LAST_JOB]) {
+    assert.match(imagesState(running, [job(name, 'skipped')]), /ended as skipped/);
+  }
+
   assert.match(imagesState({ status: 'completed' }, [job(build, 'success')]), /ended without publishing/);
 });
 

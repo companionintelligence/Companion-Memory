@@ -34,11 +34,19 @@ on:
         type: string
         default: ''
         required: false
-  # release.yml calls this once its tests have passed. A called workflow runs on the caller's
-  # ref, so the tag guard below works the same way. The gate still looks for standalone runs
-  # of the workflows in GATED_WORKFLOWS at the tagged commit.
+  # release.yml calls this twice: with stage `build` while its tests run, and with stage
+  # `publish` once they have passed and the images are built. A called workflow runs on the
+  # caller's ref, so the tag guard below works the same way. The gate still looks for
+  # standalone runs of the workflows in GATED_WORKFLOWS at the tagged commit.
   workflow_call:
     inputs:
+      # `build` only builds the images and leaves them in the run as artifacts. `publish` takes
+      # those artifacts, checks the gate and pushes. Empty does both, gate first, as a dispatched
+      # run does. Not a dispatch input: a run of its own has no other call to share images with.
+      stage:
+        type: string
+        default: ''
+        required: false
       skip_test_gate:
         type: boolean
         default: false
@@ -90,6 +98,8 @@ jobs:
   # below; adding a gate is one line there.
   verify-ci-passed:
     name: Require green release-gate runs for this commit
+    # Building publishes nothing, so a build call has nothing to gate.
+    if: inputs.stage != 'build'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -288,10 +298,15 @@ jobs:
     name: Build & smoke-test (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
-    # Blocking: no images are built until every REQUIRED gate workflow has a
-    # green run at this exact commit (or the documented skip_test_gate bypass,
-    # which now demands a written reason, has been used).
+    # In a run of its own, no images are built until every REQUIRED gate workflow
+    # has a green run at this exact commit (or the documented skip_test_gate
+    # bypass, which demands a written reason, has been used). release.yml's build
+    # call doesn't wait: this job can't push, and `push` below has the gate.
     needs: verify-ci-passed
+    if: >-
+      !cancelled()
+      && inputs.stage != 'publish'
+      && (inputs.stage == 'build' || needs.verify-ci-passed.result == 'success')
     strategy:
       fail-fast: true
       matrix:
@@ -446,7 +461,14 @@ jobs:
     name: Push (${{ matrix.arch }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: build
+    # The gate is named here as well as in `build`, which release.yml runs without
+    # it. With stage `publish` the images come from the build call of the same run,
+    # and `build` is skipped here.
+    needs: [verify-ci-passed, build]
+    if: >-
+      !cancelled()
+      && needs.verify-ci-passed.result == 'success'
+      && (needs.build.result == 'success' || inputs.stage == 'publish')
     strategy:
       fail-fast: true
       matrix:
@@ -551,6 +573,8 @@ jobs:
     name: Merge manifests
     runs-on: ubuntu-latest
     needs: push
+    # Named in full: GitHub's default condition skips this when `build` was skipped.
+    if: ${{ !cancelled() && needs.push.result == 'success' }}
     # Deliberately NOT given a shared concurrency group to serialize releases.
     # A group holds only one pending entry: a third release arriving would
     # cancel the queued second one, and a cancelled merge leaves a tag with
