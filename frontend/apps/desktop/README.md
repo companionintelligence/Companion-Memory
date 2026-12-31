@@ -295,6 +295,16 @@ it the browser's "Open Companion Memory" starts the app with no URL and sign-in
 never finishes. A test in `src/main.rs` checks both the template and the config
 that points at it.
 
+## Web apps at another address
+
+Compass at `https://xr.ci.computer` can read a Scanned Place with the key you
+create for it. Nothing has to be set. To let a Compass that you host yourself,
+or another web app, call this Memory, set `CORS_ALLOWED_ORIGINS` to its exact
+address before `yarn dev` / launching the packaged app. Separate several with
+commas. `docker compose` reads it from the app's environment. A line in the
+generated `.env` does not last, because the app writes that file anew at each
+start.
+
 ## Connecting Google, Microsoft and other services
 
 Signing in with CI-Portal does not connect these. Their shared sign-in needs the

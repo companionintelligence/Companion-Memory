@@ -22,7 +22,7 @@ async function run() {
   ).split('-- migrate:down');
   const [owner, user, stranger] = [randomUUID(), randomUUID(), randomUUID()];
   await db.exec(
-    `CREATE SCHEMA ci;CREATE TABLE ci.users(id uuid PRIMARY KEY);
+    `CREATE SCHEMA ci;CREATE TABLE ci.users(id uuid PRIMARY KEY,deleted_at timestamptz);
 CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.users(id),peer_issuer text,
  peer_subject text,status text,revoked_at timestamptz);` + migration[0],
   );
@@ -120,8 +120,9 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   const oldFocus = (await ask(owner, { mode: 'list' })).rows[0].focusRef;
   assert.match(oldFocus, /^[a-f0-9]{64}$/);
   assert.equal((await ask(user, { mode: 'list' })).rows[0].focusRef, undefined);
+  // A changed set after a lost reply: refused, with the revision to name once the owner agrees.
   input.snapshot.objects[0].label = 'garden border';
-  await assert.rejects(store.publish(owner, input), (e) => e.status === 409);
+  await assert.rejects(store.publish(owner, input), (e) => e.status === 409 && e.currentRevision === 1);
   input.expected = 1;
   assert.equal((await store.publish(owner, input)).revision, 2);
   assert.equal((await ask(owner, { mode: 'changes' })).rows[0].change, 'renamed');
@@ -154,7 +155,22 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   await no(() => store.compass(compass.token));
   assert.equal((await db.query('SELECT * FROM ci.scan_space_grants')).rows.length, 0);
   assert.equal((await db.query('SELECT * FROM ci.scan_space_versions')).rows.length, 0);
+  // Deleted in Memory: refused under the old number, and published as a new Place under the one it names.
+  await assert.rejects(
+    store.publish(owner, { ...input, expected: 3 }),
+    (e) => e.status === 409 && e.currentRevision === 0,
+  );
+  assert.equal((await db.query('SELECT * FROM ci.scan_spaces')).rows.length, 0);
+  const refused = (change, reason) =>
+    assert.rejects(
+      store.publish(owner, { ...input, expected: 0, snapshot: { ...input.snapshot, ...change } }),
+      (e) => e.status === 400 && reason.test(e.message),
+    );
+  await refused({ name: 'Home <3' }, /^The Place name/);
+  await refused({ sightings: Array(10001).fill(input.snapshot.sightings[0]) }, /10,000 camera detections/);
   const mcpGrant = await store.publish(owner, { ...input, expected: 0 });
+  assert.notEqual(mcpGrant.id, space);
+  assert.equal(mcpGrant.revision, 1);
   await exerciseMcp(mcpGrant.id, store, owner);
   if (process.env.SCAN_SOURCE || process.env.SCAN_FIXTURES) {
     await exerciseScan(store, owner, user);
@@ -165,12 +181,60 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   await restoreCheck(db, migration);
   assert.deepEqual(await store.list(user), before);
   assert.equal((await store.list(stranger)).spaces.length, 0);
+  await exerciseEndedOwner(db, store, { owner, user, space: mcpGrant.id, subject, peerAccess });
   await db.exec(migration[1]);
 }
 
 console.log(
-  'PASS • PostgreSQL migration up/down, 3 identities, grants, access boundaries, revision conflicts, rename, scope, expiry, revocation and cascades',
+  'PASS • PostgreSQL migration up/down, 3 identities, grants, access boundaries, revision conflicts, rename, scope, expiry, revocation, ended owner and cascades',
 );
+
+// Deleting an account revokes its shares in the same transaction (UserService.closeSharedAccess).
+// The store refuses on its own too: an account that ended before that was added still has open ones.
+async function exerciseEndedOwner(db, store, { owner, user, space, subject, peerAccess }) {
+  const days = 1;
+  const agent = await store.share(owner, space, { label: 'Agent', days, scope: 'facts', purpose: 'agent' });
+  const compass = await store.share(owner, space, {
+    label: 'Compass',
+    days,
+    scope: 'spatial',
+    purpose: 'compass',
+  });
+  await store.share(owner, space, peerAccess);
+  const readers = {
+    person: () => store.read({ userId: user, space }),
+    agentKey: () => store.read({ token: agent.token, purpose: 'agent' }),
+    compassKey: () => store.compass(compass.token),
+    linkedMemory: () => store.peerQuery(subject, { action: 'ask', id: space, question: { mode: 'list' } }),
+  };
+  const listed = async () => [
+    (await store.list(user)).spaces.length,
+    (await store.peerQuery(subject, { action: 'list' })).spaces.length,
+  ];
+  const reached = async () => {
+    const names = [];
+    for (const [name, read] of Object.entries(readers)) {
+      const refusal = await read().then(
+        () => null,
+        (e) => e,
+      );
+      if (!refusal) {
+        names.push(name);
+      } else {
+        assert.equal(refusal.status, 404, name + ': ' + refusal);
+      }
+    }
+
+    return names;
+  };
+
+  assert.deepEqual(await reached(), ['person', 'agentKey', 'compassKey', 'linkedMemory']);
+  assert.deepEqual(await listed(), [1, 1]);
+  await db.query('UPDATE ci.users SET deleted_at=now() WHERE id=$1', [owner]);
+  assert.deepEqual(await reached(), [], 'still read after the owner deleted the account');
+  assert.deepEqual(await listed(), [0, 0], 'still listed after the owner deleted the account');
+  await db.query('UPDATE ci.users SET deleted_at=NULL WHERE id=$1', [owner]);
+}
 
 async function exerciseMcp(space, store, owner) {
   const agent = await store.share(owner, space, {

@@ -45,6 +45,11 @@ import type { UserColumn, UserScopedTable } from './types';
  *
  * - `ci.spatial_dialogues`: owner-only conversations, bound to specific
  *   reviewed revisions. An archive must never restore cleared messages;
+ * - `ci.scan_spaces`: a published Place and its current revision. Its versions and
+ *   shares have no user column, so an archive would hold the row without them:
+ *   restored, it showed people an older revision, with objects the owner had
+ *   removed, or deleted every Place the archive did not name. Only Scan and the
+ *   Scanned Places screen change them;
  * - `ci.bluebubbles_config`: BlueBubbles' own server password in plain text (full
  *   control of that Mac's iMessage) and the secret in this appliance's webhook
  *   URL. Restored, an archive would also point the server's message sync at a
@@ -76,6 +81,7 @@ export const EXCLUDED_TABLES = new Set([
   'ci.reviewed_spatial_visits',
   'ci.spatial_dialogues',
   'ci.spatial_rooms',
+  'ci.scan_spaces',
   'ci.bluebubbles_config',
 ]);
 

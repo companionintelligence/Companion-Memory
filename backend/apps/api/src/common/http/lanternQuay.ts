@@ -7,6 +7,10 @@ export const HOMES_ORIGIN = 'https://homes.ci.computer';
 // Memory. The grant, session, owner and origin checks still run in Memory.
 export const SYNC_PATH = '/authenticate/lantern-quay/sync';
 const quayRoute = /^\/(?:authenticate\/)?lantern-quay\//i;
+// Compass on the web, which "Show in Compass" opens, and the one route it reads. That route accepts
+// only the key made for one Place (SpaceController), never a signed-in session.
+const COMPASS_ORIGIN = 'https://xr.ci.computer';
+const COMPASS_PATH = '/spaces/compass';
 
 /** Only the narrow grant may cross origins. In particular Homes must not
  * receive credentialed CORS on the routes that start a session or approve it. */
@@ -26,6 +30,13 @@ export function configureLanternQuayCors(app: INestApplication, defaults: CorsOp
         credentials: false,
         methods: ['POST'],
         allowedHeaders: ['Content-Type', 'Authorization'],
+      });
+    } else if (req.path === COMPASS_PATH && req.headers.origin === COMPASS_ORIGIN) {
+      callback(null, {
+        origin: [COMPASS_ORIGIN],
+        credentials: false,
+        methods: ['GET'],
+        allowedHeaders: ['Authorization'],
       });
     } else if (quayRoute.test(req.path) || req.headers.origin === HOMES_ORIGIN) {
       callback(null, { origin: false });

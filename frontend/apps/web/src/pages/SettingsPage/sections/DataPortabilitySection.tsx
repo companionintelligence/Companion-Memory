@@ -99,7 +99,7 @@ export function DataPortabilitySection() {
   return (
     <SettingsSection
       title="Your data"
-      description="Download a portable copy of everything in Memory, or restore from a previous export."
+      description="Download a portable copy of your Memory, or restore from a previous export."
     >
       {native ? (
         <WebSignInRequired>
@@ -111,7 +111,7 @@ export function DataPortabilitySection() {
         <SettingsGroup title="Export and import">
           <SettingsRow
             label="Export all data"
-            hint="An NDJSON archive of your memories, files, graph, schedule and settings."
+            hint="An NDJSON archive of your memories, files, graph, schedule and settings. Published Places are not included."
             help="Streams the archive as it is written, so large accounts are supported without a single-file size cap."
             control={
               <Button onClick={() => void handleExport()} disabled={exporting}>
@@ -123,7 +123,7 @@ export function DataPortabilitySection() {
 
           <SettingsRow
             label="Import data"
-            hint="Replaces your current Memory data with a CI Memory export file (.ndjson, or legacy .json). This cannot be undone."
+            hint="Replaces your current Memory data with a CI Memory export file (.ndjson, or legacy .json). This cannot be undone. Published Places and their shares stay as they are."
             control={
               <Button variant="outline" onClick={() => setImportOpen(true)}>
                 <Upload aria-hidden="true" />

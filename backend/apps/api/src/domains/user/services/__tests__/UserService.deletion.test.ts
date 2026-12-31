@@ -116,6 +116,12 @@ function makeService(
         return Promise.resolve([[], 0]);
       }
 
+      if (sql.includes('UPDATE ci.scan_space_grants')) {
+        journal.push('unshare-places');
+
+        return Promise.resolve([[], 0]);
+      }
+
       if (sql.includes('INSERT INTO ci.data_deletion_audit')) {
         journal.push('audit-refused');
 
@@ -261,14 +267,16 @@ describe('UserService — account deletion', () => {
         'unshare-searches',
         'revoke-peer-links',
         'revoke-grants',
+        'unshare-places',
         'commit',
       ]);
     });
 
-    it("closes the account's share links, peer links and grants in the same transaction", async () => {
+    it("closes the account's share links, peer links, grants and Place shares in the same transaction", async () => {
       // None of these resolves the owner through the hidden user row: a share token runs the
-      // search as its owner, a peer link answers as its owner. Left alone they kept serving the
-      // account's memory until the purge reached their tables.
+      // search as its owner, a peer link answers as its owner, a Place share is matched by its
+      // recipient or key. Left alone they kept serving the account's memory until the purge
+      // reached their tables.
       const { service, queries } = makeService();
 
       await service.requestDeletion(OWN, 'user-1');
@@ -287,6 +295,13 @@ describe('UserService — account deletion', () => {
       expect(grants?.sql).toMatch(/SET revoked_at = now\(\), revocation_reason = 'revoked'/);
       expect(grants?.sql).toMatch(/WHERE owner_user_id = \$1 AND revoked_at IS NULL/);
       expect(grants?.params).toEqual(['user-1']);
+
+      const places = queries.find((q) => q.sql.includes('UPDATE ci.scan_space_grants'));
+      expect(places?.sql).toMatch(/SET revoked_at = now\(\)/);
+      expect(places?.sql).toMatch(
+        /FROM ci\.scan_spaces s\s+WHERE s\.id = g\.space_id AND s\.user_id = \$1 AND g\.revoked_at IS NULL/,
+      );
+      expect(places?.params).toEqual(['user-1']);
     });
 
     it("drops the account's unused invitations in the same transaction", async () => {
@@ -486,6 +501,7 @@ describe('UserService — account deletion', () => {
         'unshare-searches',
         'revoke-peer-links',
         'revoke-grants',
+        'unshare-places',
         'mark-pending-and-audit',
         'commit',
         'ask-providers',
@@ -655,6 +671,7 @@ describe('UserService — account deletion', () => {
         'unshare-searches',
         'revoke-peer-links',
         'revoke-grants',
+        'unshare-places',
         'caller-writes',
         'commit',
       ]);

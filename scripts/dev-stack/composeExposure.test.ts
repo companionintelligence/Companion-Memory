@@ -186,6 +186,28 @@ test('rendered as `make production` runs it, the api gets the production issuer 
   assert.equal(set.services.api.environment?.APP_BASE_URL, 'https://memory.example.com');
 });
 
+test('rendered as `make production` and as the desktop app run it, the api gets CORS_ALLOWED_ORIGINS', (t) => {
+  if (!composeAvailable) {
+    t.skip('docker compose is not installed');
+
+    return;
+  }
+
+  // The setting the guides name for a web client at an address of its own, such as a Compass that a person
+  // hosts. Memory Desktop writes no line for it into its .env: compose takes it from the app's environment.
+  for (const files of [PRODUCTION_STACK, DESKTOP_STACK]) {
+    const allowed = (origins: string) =>
+      render(t, files, ['production'], {
+        CI_SERVER_IMAGE_TAG: '2026.10.2',
+        CORS_ALLOWED_ORIGINS: origins,
+      }).services.api.environment?.CORS_ALLOWED_ORIGINS;
+
+    assert.equal(allowed('https://compass.example.com'), 'https://compass.example.com');
+    // Unset, the api gets an empty value, which its configuration reads as "no other address".
+    assert.equal(allowed(''), '');
+  }
+});
+
 test('rendered as the desktop app runs it, the issuer stays the desktop overlay’s', (t) => {
   if (!composeAvailable) {
     t.skip('docker compose is not installed');

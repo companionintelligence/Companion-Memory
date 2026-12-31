@@ -19,11 +19,15 @@ row out, which covers `findById` (JWT *and* API key), `validatePassword` and
 What other people can read through the account is closed in the same transaction
 (`UserService.endAccount`, shared by both deletes): its saved searches are unshared
 (`share_token` cleared, so every share link resolves to nothing), its peer links are
-revoked (so an inbound peer ask or a poll for an earlier answer is refused), and the
-grants it gave are revoked. None of these resolves the owner through the hidden user
-row: a share link runs the search as its owner from the token alone, and a peer ask is
-answered as the owner of whichever live peer link matches. Before this they kept
-serving the account's memory until the purge reached their tables.
+revoked (so an inbound peer ask or a poll for an earlier answer is refused), the
+grants it gave are revoked, and so is every share of its scanned Places: with a person,
+an agent key, a Compass key or a linked Memory. None of these resolves the owner through
+the hidden user row: a share link runs the search as its owner from the token alone, a
+peer ask is answered as the owner of whichever live peer link matches, and a Place share
+is matched by its recipient or its key. Before this they kept serving the account's
+memory until the purge reached their tables. `SpaceStore` also refuses every read of an
+ended account's Places, so the shares of an account that ended before they were revoked
+here are closed too.
 
 `purge_after` is stamped at request time rather than computed by the job. That is
 deliberate: it is a commitment to a specific person on a specific date, and if the
@@ -33,8 +37,8 @@ move a deadline already promised to someone who has left.
 The grace period is also the only undo. Within it an operator can clear `deleted_at`
 and `purge_after` and the account's data is whole again; after it, nothing brings the
 data back. The undo does not reopen what ending the account closed: its owner shares
-the searches and links the peers again (sharing again rotates the token, so an old
-link stays dead). It does not apply to the immediate delete at all (below).
+the searches and Places and links the peers again (sharing again makes a new token or
+key, so an old one stays dead). It does not apply to the immediate delete at all (below).
 
 ## The last administrator
 
@@ -66,8 +70,8 @@ revokes every OAuth grant first. It uses the same two halves, with the deadline 
 2. **End the account** in one short transaction under the lock every sign-up takes
    (`UserService.endAccountNow`): the rule asked again for real, the successor
    promoted, `deleted_at` and `purge_after = now()` stamped, the unused invitations,
-   sessions and API keys deleted, the share links, peer links and grants closed, the
-   connections' provider tokens cleared, and a
+   sessions and API keys deleted, the share links, peer links, grants and Place shares
+   closed, the connections' provider tokens cleared, and a
    `started` row written to `ci.data_deletion_audit`. All of it or none of it; a
    failure writes a `failed` row after the rollback and changes nothing else.
 3. **Purge the rows** through `AccountPurgeService.purgeAccount`, inline: batched,
