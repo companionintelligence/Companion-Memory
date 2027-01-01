@@ -101,6 +101,10 @@ function redactQuery(url: string): string {
  * with an `error`.
  */
 export function redactRequestPath(url: string): string {
+  if (/^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial(?:[/?#]|$)/i.test(url)) {
+    return '/v1/spatial/REDACTED';
+  }
+
   let redacted = redactQuery(url);
 
   for (const pattern of SECRET_PATH_SEGMENTS) {

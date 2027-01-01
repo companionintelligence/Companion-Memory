@@ -36,6 +36,7 @@ import { SearchNextModule } from '@ci/domains/search-next';
 import { UserModule, UserEntity } from '@ci/domains/user';
 
 import { GraphController } from './controllers/GraphController';
+import { SpatialTwinController } from './controllers/SpatialTwinController';
 import { DeterministicPersonMergeCron } from './cron/DeterministicPersonMergeCron';
 import { StoredObjectDeletionSweepCron } from './cron/StoredObjectDeletionSweepCron';
 import { BaseEntity } from './entities/BaseEntity';
@@ -110,6 +111,7 @@ import { PlaceService } from './services/PlaceService';
 import { ProductModelService } from './services/ProductModelService';
 import { ReceiptService } from './services/ReceiptService';
 import { SourceSystemService } from './services/SourceSystemService';
+import { SpatialTwinService } from './services/SpatialTwinService';
 import { UserContextService } from './services/UserContextService';
 
 /**
@@ -151,6 +153,7 @@ import { UserContextService } from './services/UserContextService';
     SearchNextModule,
   ],
   providers: [
+    SpatialTwinService,
     GraphDeltaWriter,
     // The object store, for the stored files that a purge of content or of an event deletes with
     // the photo they wrap. Taken by this token, not by the files domain's class, so that the two
@@ -202,7 +205,7 @@ import { UserContextService } from './services/UserContextService';
     ObjectMergeService,
     ObjectDuplicateService,
   ],
-  controllers: [GraphController],
+  controllers: [GraphController, SpatialTwinController],
   exports: [
     CommunicationService,
     ContentService,

@@ -65,6 +65,8 @@ export const EXCLUDED_TABLES = new Set([
   'ci.pending_actions',
   'ci.pipeline_dead_letters',
   'ci.account_purges',
+  // Never restore a private scene or a withdrawn proposal from an archive.
+  'ci.spatial_twins',
   'ci.bluebubbles_config',
 ]);
 

@@ -194,6 +194,23 @@ export class BodyParserMiddleware implements NestMiddleware {
     // The /graphql endpoint is a single Apollo-mounted POST route (no Nest route
     // metadata), so it needs an explicit limit here rather than via @BodyLimit.
     const routePath = (req.originalUrl || req.url || req.path).split('?')[0];
+    // Keep untrusted room proposals bounded and discard parser diagnostics
+    // that might otherwise disclose the raw request to an exception logger.
+    if (/^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+activities\/+twins\/*$/i.test(routePath)) {
+      json({ limit: '64kb', inflate: false })(req, res, (error?: { status?: number }) => {
+        if (error) {
+          res.setHeader('Cache-Control', 'private, no-store');
+          res.status(error.status === 413 ? 413 : 400).end();
+
+          return;
+        }
+
+        next();
+      });
+
+      return;
+    }
+
     const isGraphql = isGraphqlRequest(req);
     const isBulkIngest = routePath === BULK_INGEST_PREFIX || routePath.startsWith(`${BULK_INGEST_PREFIX}/`);
     const isPortabilityImport = routePath === PORTABILITY_IMPORT_PATH;

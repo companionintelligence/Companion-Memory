@@ -1,7 +1,7 @@
 import { Catch, ArgumentsHost, HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import * as Sentry from '@sentry/nestjs';
-import { type Request } from 'express';
+import type { Request, Response } from 'express';
 
 import { LoggerService } from '@ci/common/logging';
 
@@ -28,6 +28,33 @@ export class GlobalExceptionsFilter extends BaseExceptionFilter {
 
   catch(caught: unknown, host: ArgumentsHost) {
     const contextType = host.getType<string>();
+    if (contextType === 'http') {
+      const http = host.switchToHttp();
+      const request = http.getRequest<Request>();
+      if (
+        /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial(?:[/?#]|$)/i.test(
+          request.originalUrl ?? request.url,
+        )
+      ) {
+        const status = caught instanceof HttpException ? caught.getStatus() : 500;
+        const response = http.getResponse<Response>();
+        if (!response.headersSent) {
+          response.setHeader('Cache-Control', 'private, no-store');
+        }
+
+        // Query failures can contain every bound SQL parameter. Neither logs
+        // nor error reports may receive the original exception on this path.
+        const message = 'Private room request failed';
+        if (status >= 500) {
+          this.logger.error(message, { status });
+        } else {
+          this.logger.warn(message, { status });
+        }
+
+        return super.catch(new HttpException(message, status), host);
+      }
+    }
+
     const exception = contextType === 'http' ? asMissingRoute(caught, host) : caught;
     const isHttpException = exception instanceof HttpException;
     const status = isHttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
