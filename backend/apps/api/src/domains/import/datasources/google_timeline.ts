@@ -19,7 +19,8 @@
    - a travel leg is an event of type `travel` with no coordinates of its own, so Memory's map does not get a pin
      per leg. Its ends ride in metadata;
    - a trip summary is an event of type `journey`, placed at its first destination that a visit in the same file
-     locates;
+     locates. Google often names the trip's town rather than a place visited there, so a trip none of whose
+     destinations a visit locates is placed at its longest stay instead. Home and work never place a trip;
    - a path point is a position fix only, carrying the `ActivityType` of the travel leg it falls in.
 
    Home and work are NOT written as known places. A known place is what the person confirmed, it holds one home
@@ -56,6 +57,7 @@ export const MAX_SEGMENT_LENGTH = 16 * 1024 * 1024;
 /** Limits on what is held between passes. Far past any real export (one leg per trip, a few thousand a year). */
 const MAX_ACTIVITY_SPANS = 1_000_000;
 const MAX_PLACES = 1_000_000;
+const MAX_STAYS = 1_000_000;
 const MAX_JOURNEYS = 100_000;
 const MAX_DESTINATIONS = 100;
 
@@ -375,6 +377,21 @@ interface ActivitySpan {
   activityType: string;
 }
 
+/** What a place ID resolves to: where the first visit to it was, and whether any visit there was home or work. */
+interface KnownPlace {
+  coords: LatLon;
+  homeOrWork: boolean;
+}
+
+/** A located visit with an end, kept for placing trip summaries by time. */
+interface Stay {
+  start: number;
+  end: number;
+  coords: LatLon;
+  homeOrWork: boolean;
+  placeId?: string;
+}
+
 interface PendingJourney {
   start: Date;
   end?: Date;
@@ -416,14 +433,19 @@ interface PointFields {
  * (a path can come before its leg, and the iPhone file puts every path at the end), so a point's activity is only
  * known once every leg has been read: each file is read once for visits, legs and trip summaries and once more for
  * points. `_json_array_stream` reads one array per pass, and the Android object holds two, so its `rawSignals` get a
- * third pass; memory stays bounded by one segment either way.
+ * third pass. Beyond one segment, what is held between passes is small and capped: leg spans, place IDs, visit
+ * stays and trip summaries.
  */
 class TimelineReader {
   private readonly spans: ActivitySpan[] = [];
 
   private spansSorted = true;
 
-  private readonly places = new Map<string, LatLon>();
+  private readonly places = new Map<string, KnownPlace>();
+
+  private readonly stays: Stay[] = [];
+
+  private staysSorted = true;
 
   private readonly journeys: PendingJourney[] = [];
 
@@ -498,23 +520,48 @@ class TimelineReader {
 
   // --- what each record becomes -------------------------------------------
 
+  /** Keeps what a trip summary needs to be placed: the place a visit's ID names, and the visit's stay. */
+  private remember(fields: VisitFields, homeOrWork: boolean): void {
+    if (!fields.coords) {
+      return;
+    }
+
+    if (fields.placeId) {
+      const known = this.places.get(fields.placeId);
+      if (known) {
+        known.homeOrWork ||= homeOrWork;
+      } else if (this.places.size < MAX_PLACES) {
+        this.places.set(fields.placeId, { coords: fields.coords, homeOrWork });
+      }
+    }
+
+    if (fields.end && this.stays.length < MAX_STAYS) {
+      const stay: Stay = {
+        start: fields.start.getTime(),
+        end: fields.end.getTime(),
+        coords: fields.coords,
+        homeOrWork,
+        ...(fields.placeId ? { placeId: fields.placeId } : {}),
+      };
+      const previous = this.stays[this.stays.length - 1];
+      if (previous && previous.start > stay.start) {
+        this.staysSorted = false;
+      }
+
+      this.stays.push(stay);
+    }
+  }
+
   private visit(fields: VisitFields): void {
     this.counts.visits++;
-    if (
-      fields.coords &&
-      fields.placeId &&
-      !this.places.has(fields.placeId) &&
-      this.places.size < MAX_PLACES
-    ) {
-      this.places.set(fields.placeId, fields.coords);
-    }
+    const semanticType = normalizeSemanticType(fields.semanticType);
+    const label = LABELLED_PLACES[semanticType];
+    this.remember(fields, label !== undefined);
 
     if (!this.inTimeframe(fields.start)) {
       return;
     }
 
-    const semanticType = normalizeSemanticType(fields.semanticType);
-    const label = LABELLED_PLACES[semanticType];
     const metadata: Metadata = { SemanticType: semanticType };
     if (fields.placeId) {
       metadata.PlaceId = fields.placeId;
@@ -645,13 +692,71 @@ class TimelineReader {
     });
   }
 
+  /**
+   * Where a trip summary goes, read once the whole segment list is in, so the order of the file does not matter.
+   * First its first destination that a visit locates. Google often names the trip's town or region, which no visit
+   * has, so next the visit inside the trip's span where the most of the trip was spent. Neither a destination nor a
+   * stay that was ever home or work places a trip: a trip is time away, and its pin is what a shared journey shows.
+   */
+  private journeyPlace(pending: PendingJourney): LatLon | undefined {
+    for (const placeId of pending.placeIds) {
+      const known = this.places.get(placeId);
+      if (known && !known.homeOrWork) {
+        return known.coords;
+      }
+    }
+
+    if (!pending.end) {
+      return undefined;
+    }
+
+    const from = pending.start.getTime();
+    const to = pending.end.getTime();
+    let low = 0;
+    let high = this.stays.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if ((this.stays[mid] as Stay).start < from) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+
+    // Stays follow one another, so only the few just before the trip can still be going on when it starts.
+    let best: Stay | undefined;
+    let bestOverlap = 0;
+    for (let index = Math.max(0, low - 8); index < this.stays.length; index++) {
+      const stay = this.stays[index] as Stay;
+      if (stay.start >= to) {
+        break;
+      }
+
+      // A visit Google left unlabelled at a place it calls home elsewhere in the file is still home.
+      const homeOrWork =
+        stay.homeOrWork || (stay.placeId !== undefined && this.places.get(stay.placeId)?.homeOrWork);
+      const overlap = Math.min(stay.end, to) - Math.max(stay.start, from);
+      if (!homeOrWork && overlap > bestOverlap) {
+        best = stay;
+        bestOverlap = overlap;
+      }
+    }
+
+    return best?.coords;
+  }
+
   private emitJourneys(): void {
+    if (!this.staysSorted) {
+      this.stays.sort((a, b) => a.start - b.start);
+      this.staysSorted = true;
+    }
+
     for (const pending of this.journeys) {
       if (!this.inTimeframe(pending.start)) {
         continue;
       }
 
-      const coords = pending.placeIds.map((placeId) => this.places.get(placeId)).find((found) => found);
+      const coords = this.journeyPlace(pending);
       const metadata: Metadata = { Title: 'Trip', DestinationPlaceIds: pending.placeIds };
       if (pending.distanceFromOriginKms !== undefined) {
         metadata.DistanceFromOriginKms = pending.distanceFromOriginKms;
@@ -668,6 +773,7 @@ class TimelineReader {
     }
 
     this.journeys.length = 0;
+    this.stays.length = 0;
   }
 
   private point(fields: PointFields): void {
@@ -799,6 +905,8 @@ class TimelineReader {
   async read(filePath: string, layout: TimelineLayout): Promise<void> {
     if (layout === 'takeout') {
       await this.each(filePath, 'timelineObjects', (object) => this.takeoutObject(object, 'first'));
+      // Takeout has no trip summaries, so nothing places a stay.
+      this.stays.length = 0;
       this.sortSpans();
       await this.each(filePath, 'timelineObjects', (object) => this.takeoutObject(object, 'paths'), true);
 

@@ -454,6 +454,172 @@ describe('google_timeline: stable identity', () => {
   });
 });
 
+/** An Android export of the given segments and raw signals, written to a fresh folder. */
+function androidFile(semanticSegments: unknown[], rawSignals: unknown[] = []): string {
+  const file = path.join(tmpDir(), 'Timeline.json');
+  fs.writeFileSync(file, JSON.stringify({ semanticSegments, rawSignals, userLocationProfile: {} }));
+
+  return file;
+}
+
+function visitSegment(
+  start: string,
+  end: string,
+  placeId: string,
+  semanticType: string,
+  latLng: string,
+): unknown {
+  return {
+    startTime: start,
+    endTime: end,
+    visit: { hierarchyLevel: 0, topCandidate: { placeId, semanticType, placeLocation: { latLng } } },
+  };
+}
+
+function tripSegment(start: string, end: string | undefined, destinations: string[]): unknown {
+  return {
+    startTime: start,
+    ...(end ? { endTime: end } : {}),
+    timelineMemory: {
+      trip: {
+        distanceFromOriginKms: 25,
+        destinations: destinations.map((placeId) => ({ identifier: { placeId } })),
+      },
+    },
+  };
+}
+
+const HOME = '38.7131000°, -9.1302000°';
+const WORK = '38.7365000°, -9.1425000°';
+
+describe('google_timeline: placing a trip summary', () => {
+  it('places a trip none of whose destinations a visit has at its longest stay away from home', async () => {
+    const run = await importPath(
+      androidFile([
+        // Google names the town; the visits there are a cafe, a guesthouse and a palace.
+        tripSegment('2024-03-01T09:00:00Z', '2024-03-03T18:00:00Z', ['ChIJfake_town_sintra01']),
+        visitSegment(
+          '2024-03-01T07:00:00Z',
+          '2024-03-01T09:00:00Z',
+          'ChIJfake_home_000001',
+          'INFERRED_HOME',
+          HOME,
+        ),
+        visitSegment(
+          '2024-03-01T11:00:00Z',
+          '2024-03-01T12:00:00Z',
+          'ChIJfake_sintra_cafe02',
+          'UNKNOWN',
+          '38.7980000°, -9.3880000°',
+        ),
+        visitSegment(
+          '2024-03-01T20:00:00Z',
+          '2024-03-02T09:00:00Z',
+          'ChIJfake_sintra_inn003',
+          'UNKNOWN',
+          '38.7972000°, -9.3904000°',
+        ),
+        visitSegment(
+          '2024-03-02T10:00:00Z',
+          '2024-03-02T13:00:00Z',
+          'ChIJfake_sintra_palac4',
+          'SEARCHED_ADDRESS',
+          '38.7876000°, -9.3906000°',
+        ),
+        // Back home a day later: longer than any stay in Sintra, and never the trip's place.
+        visitSegment(
+          '2024-03-02T16:00:00Z',
+          '2024-03-04T08:00:00Z',
+          'ChIJfake_home_000001',
+          'INFERRED_HOME',
+          HOME,
+        ),
+      ]),
+    );
+
+    const [trip] = ofClass(run, 'journey');
+    expect(trip?.location).toEqual({ latitude: 38.7972, longitude: -9.3904 });
+    expect(trip?.metadata?.DestinationPlaceIds).toEqual(['ChIJfake_town_sintra01']);
+  });
+
+  it('still prefers a destination a visit has, wherever it sits in the file', async () => {
+    const run = await importPath(
+      androidFile([
+        visitSegment(
+          '2024-03-01T20:00:00Z',
+          '2024-03-02T09:00:00Z',
+          'ChIJfake_sintra_inn003',
+          'UNKNOWN',
+          '38.7972000°, -9.3904000°',
+        ),
+        visitSegment(
+          '2024-03-02T10:00:00Z',
+          '2024-03-02T11:00:00Z',
+          'ChIJfake_sintra_palac4',
+          'UNKNOWN',
+          '38.7876000°, -9.3906000°',
+        ),
+        tripSegment('2024-03-01T09:00:00Z', '2024-03-03T18:00:00Z', [
+          'ChIJfake_town_sintra01',
+          'ChIJfake_sintra_palac4',
+        ]),
+      ]),
+    );
+
+    expect(ofClass(run, 'journey')[0]?.location).toEqual({ latitude: 38.7876, longitude: -9.3906 });
+  });
+
+  it('never places a trip at home or work, by destination or by stay', async () => {
+    const run = await importPath(
+      androidFile([
+        tripSegment('2024-03-05T08:00:00Z', '2024-03-05T20:00:00Z', [
+          'ChIJfake_home_000001',
+          'ChIJfake_work_000002',
+        ]),
+        visitSegment(
+          '2024-03-05T06:00:00Z',
+          '2024-03-05T09:00:00Z',
+          'ChIJfake_home_000001',
+          'INFERRED_HOME',
+          HOME,
+        ),
+        visitSegment(
+          '2024-03-05T09:30:00Z',
+          '2024-03-05T18:00:00Z',
+          'ChIJfake_work_000002',
+          'INFERRED_WORK',
+          WORK,
+        ),
+        // The same place seen once without its label is still home.
+        visitSegment('2024-03-05T18:30:00Z', '2024-03-05T23:00:00Z', 'ChIJfake_home_000001', 'UNKNOWN', HOME),
+      ]),
+    );
+
+    const [trip] = ofClass(run, 'journey');
+    expect(trip).toBeDefined();
+    expect(trip?.location).toBeUndefined();
+  });
+
+  it('leaves a trip unlocated when nothing places it', async () => {
+    const run = await importPath(
+      androidFile([
+        tripSegment('2024-03-07T08:00:00Z', undefined, ['ChIJfake_town_sintra01']),
+        tripSegment('2024-03-08T08:00:00Z', '2024-03-08T20:00:00Z', []),
+        visitSegment(
+          '2024-03-07T10:00:00Z',
+          '2024-03-07T12:00:00Z',
+          'ChIJfake_sintra_cafe02',
+          'UNKNOWN',
+          '38.7980000°, -9.3880000°',
+        ),
+      ]),
+    );
+
+    expect(ofClass(run, 'journey').map((trip) => trip.location)).toEqual([undefined, undefined]);
+    expect(run.consumed).toBe(run.items.length + totalDrops(run));
+  });
+});
+
 describe('google_timeline: recognition', () => {
   const importer = new GoogleTimelineFileImporter();
   const recognize = (target: string) =>
