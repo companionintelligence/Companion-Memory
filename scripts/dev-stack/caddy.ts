@@ -62,7 +62,7 @@ const isAlreadyExists = (err: unknown): boolean =>
  * machine. A server created by an older checkout keeps its `:443` until the last
  * stack on it goes down and it is removed.
  */
-export const CADDY_LISTEN = '127.0.0.1:443';
+export const CADDY_LISTEN = '127.0.0.1:18443'; // LOCAL-ONLY: unprivileged port
 
 export type CaddyRoute = {
   '@id'?: string;
@@ -317,6 +317,7 @@ export class CaddyClient {
         listen: [CADDY_LISTEN],
         routes: [],
         tls_connection_policies: [{}],
+        automatic_https: { disable_redirects: true }, // LOCAL-ONLY: no :80 listener
       });
     } catch (err) {
       // It was created after our read, by another worktree's `make dev` or by
