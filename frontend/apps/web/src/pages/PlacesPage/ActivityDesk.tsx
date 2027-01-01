@@ -98,6 +98,7 @@ export function ActivityDesk({
   const active = useRef<AbortController | null>(null);
   const stop = useRef<(() => void) | null>(null);
   const published = useRef(false);
+  const unsaved = useRef(false);
   const pending = useRef(false);
   const tick = useRef(0);
   const port = useRef<MessagePort | undefined>(undefined);
@@ -144,6 +145,7 @@ export function ActivityDesk({
     [fetchActivity, verify],
   );
   function discard() {
+    unsaved.current = false;
     port.current?.close();
     port.current = undefined;
     setDraft(null);
@@ -199,6 +201,7 @@ export function ActivityDesk({
       if (document.hidden && stop.current) {
         // A viewer is revalidated independently. Release the rest of the
         // account immediately, including grants that may expire while away.
+        unsaved.current = false;
         ++tick.current;
         setAccount(null);
         setHistory(null);
@@ -367,23 +370,31 @@ export function ActivityDesk({
       return;
     }
 
+    if (
+      unsaved.current &&
+      !window.confirm('Opening a viewer can clear your unsaved reminder. Continue without saving?')
+    ) {
+      return;
+    }
+
     stop.current?.();
     confirmIntent(null);
     const { item, stored, candidate } = selection;
     let checkedBuild = false;
     async function check() {
-      if (!checkedBuild) {
-        if (!(await compatibleViewer(origin!, app, signal!))) {
-          return false;
-        }
-
-        checkedBuild = true;
-      }
-
-      const session = await verify(signal!);
-      if ((app === 'Avatar' ? session.avatarOrigin : session.compassOrigin) !== origin || signal!.aborted) {
+      const [session, compatible] = await Promise.all([
+        verify(signal!),
+        checkedBuild || compatibleViewer(origin!, app, signal!),
+      ]);
+      if (
+        !compatible ||
+        (app === 'Avatar' ? session.avatarOrigin : session.compassOrigin) !== origin ||
+        signal!.aborted
+      ) {
         return false;
       }
+
+      checkedBuild = true;
 
       if (stored) {
         const current = activities
@@ -636,6 +647,9 @@ export function ActivityDesk({
         {(!task || draft) && (
           <NewActivity
             key={form}
+            onEdit={() => {
+              unsaved.current = true;
+            }}
             compact={items.length > 0}
             draft={draft}
             projects={projects}
@@ -901,6 +915,7 @@ type Input = {
   repeatDays: number | null;
 };
 function NewActivity({
+  onEdit,
   compact,
   draft,
   discard,
@@ -908,6 +923,7 @@ function NewActivity({
   children,
   projects,
 }: {
+  onEdit: () => void;
   compact: boolean;
   draft: Candidate | null;
   discard: () => void;
@@ -944,6 +960,7 @@ function NewActivity({
       )}
       <form
         autoComplete="off"
+        onChange={onEdit}
         onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);

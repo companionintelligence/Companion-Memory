@@ -180,8 +180,22 @@ export function openViewer(
   let closed = false;
   let first = true;
   let timer: number;
-  const current = () =>
-    !closed && !popup.closed && Date.now() - start < 600000 && performance.now() - clock < 600000;
+  const active = () => !closed && Date.now() - start < 600000 && performance.now() - clock < 600000;
+  const current = () => active() && !popup.closed;
+  let leaseUntil = 0;
+  let elapsedUntil = 0;
+
+  // A mobile tab can be suspended while a viewer posts its last intent and
+  // closes. Allow a queued confirmation request to drain on the original port.
+  // Never send another payload, renew access or approve a write in this state.
+  function unavailable() {
+    if (!first && active() && popup.closed) {
+      timer = window.setTimeout(end, 500);
+    } else {
+      end();
+    }
+  }
+
   function end(intent?: Intent) {
     if (closed) {
       return;
@@ -197,9 +211,20 @@ export function openViewer(
 
   async function renew() {
     try {
-      if (!current() || !(await check()) || !current()) {
+      if (!current()) {
+        return unavailable();
+      }
+
+      if (!(await check())) {
         return end();
       }
+
+      if (!current()) {
+        return unavailable();
+      }
+
+      leaseUntil = Date.now() + 15000;
+      elapsedUntil = performance.now() + 15000;
 
       port?.postMessage(first ? project(item) : 'companion.activity.renew.v1');
       first = false;
@@ -219,7 +244,7 @@ export function openViewer(
     port = e.ports[0]!;
     port.onmessageerror = () => end();
     port.onmessage = ({ data }) => {
-      if (!current() || first) {
+      if (!active() || first || Date.now() >= leaseUntil || performance.now() >= elapsedUntil) {
         return end();
       }
 
