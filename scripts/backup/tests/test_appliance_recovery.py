@@ -510,13 +510,55 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(interval(stopped=True), 60)
         self.assertEqual(interval(stopped=False), 24 * 3600)
 
+    def test_restore_does_not_restart_services_with_old_permissions(self):
+        snapshot = self.make_snapshot()
+        events = []
+        with (
+            patch.object(recovery, "containers", return_value=self.items),
+            patch.object(
+                recovery, "docker", side_effect=lambda *a, **kw: events.append(a)
+            ),
+            patch.object(recovery.subprocess, "Popen") as unpack,
+        ):
+            unpack.return_value.wait.return_value = 0
+            recovery.restore("target", snapshot, "target")
+        self.assertEqual(unpack.call_count, 3)
+        self.assertCountEqual(
+            [call[-1] for call in events if call[0] == "stop"],
+            ["api", "database", "object-store"],
+        )
+        self.assertFalse(any(call[0] in {"start", "restart"} for call in events))
+
+    def test_restore_tells_operator_to_reapply_revocations_offline(self):
+        args = [
+            "recovery",
+            "restore",
+            "--project",
+            "target",
+            "--confirm-project",
+            "target",
+            str(self.root),
+        ]
+        output = io.StringIO()
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(recovery, "restore"),
+            patch.object(recovery.signal, "signal"),
+            patch.object(recovery.os, "umask"),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(recovery.main(), 0)
+        self.assertIn("stopped", output.getvalue())
+        self.assertIn("offline", output.getvalue())
+        self.assertIn("revocations", output.getvalue())
+
     def test_restore_failure_leaves_target_stopped_and_preserves_exception(self):
         events = []
         with patch.object(
             recovery, "docker", side_effect=lambda *a, **kw: events.append(a)
         ):
             with self.assertRaisesRegex(RuntimeError, "restore failed"):
-                with recovery.stopped(self.items, restart_on_failure=False):
+                with recovery.stopped(self.items, resume_after_backup=False):
                     raise RuntimeError("restore failed")
         self.assertFalse(any(e[0] == "start" for e in events))
 

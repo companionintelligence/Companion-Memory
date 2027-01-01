@@ -161,10 +161,27 @@ capture/verification succeeded; only a restore drill proves recovery.
    storage image, unmatched persistent store, missing key, corrupt archive or
    mount shared with another project is refused. Restore failure leaves the
    target stopped: correct the problem and repeat the entire restore. The
-   original snapshot remains intact. Originally stopped containers stay
-   stopped after a successful restore; start the recovered stack explicitly.
+   original snapshot remains intact. A successful restore also leaves the
+   target stopped, including services that were running before the restore.
+   Backups still restart the services they stopped.
 
-5. Start the recovered stack using its matching images. Verify login, the
+5. **Keep the target offline.** A backup can bring back deleted messages,
+   access grants, connected accounts and training permissions. Compare the
+   snapshot date with each owner's separately protected record of changes.
+   Keep external schedulers, sync, workers and agents disabled. The restore
+   command controls only the target project and cannot enforce network
+   isolation or prevent a supervisor from restarting it.
+
+   Use an isolated environment with matching images to reapply later
+   deletions, revoked access, pauses and opt-outs for each affected owner.
+   Check shared files from both accounts. Verify that an old grant no longer
+   works and that resync cannot reintroduce a suppressed source. These
+   changes are **manual**. A deletion receipt reporting `no_match` cannot
+   prove that an older record with a different local ID has been suppressed.
+   If a change cannot be reconstructed or verified, keep the affected
+   services disconnected. Prior backups can retain copies.
+
+6. Start the recovered stack using its matching images. Verify login, the
    expected memory record, an uploaded file's actual bytes, search and an
    encrypted connection. Record the date, image IDs and result. Upgrade only
    after these checks succeed. Do not point the source and recovery stacks at

@@ -379,7 +379,7 @@ def stopped(
     items: list[dict[str, Any]],
     *,
     marker: Path | None = None,
-    restart_on_failure: bool = True,
+    resume_after_backup: bool = True,
 ) -> Iterator[None]:
     running = [c["Id"] for c in items if c["State"]["Running"]]
     halted: list[str] = []
@@ -412,16 +412,19 @@ def stopped(
         succeeded = True
     finally:
         with signals_held():
-            if not succeeded and not restart_on_failure:
+            if not succeeded and not resume_after_backup:
                 print(
                     "Restore incomplete: target remains stopped. Correct the failure and retry the full restore.",
                     file=sys.stderr,
                 )
-            # Start database first; only restart containers that were running before.
+            # Only a backup can safely resume the old services. After a restore,
+            # permissions may predate a deletion, consent change or revocation.
+            # Leave the target offline even if every byte was restored.
+            # Backups restart the database first, then other running services.
             failures = [
                 ident[:12]
                 for ident in reversed(halted)
-                if (succeeded or restart_on_failure)
+                if resume_after_backup
                 and not start_again(ident, stop_cut_short=ident == stopping)
             ]
             if failures:
@@ -750,7 +753,7 @@ def restore(
             )
         # A target that is only half restored must stay stopped, whatever an earlier snapshot left.
         stopped_marker(snapshot.parent, project).unlink(missing_ok=True)
-        with stopped(items, restart_on_failure=False):
+        with stopped(items, resume_after_backup=False):
             for entry, target in plan:
                 mount = target["mount"]
                 mount_spec = (
@@ -903,7 +906,7 @@ def main() -> int:
             command.add_argument("--interval-hours", type=float, default=24)
             command.add_argument("--keep", type=int, default=7)
     command = commands.add_parser(
-        "restore", help="Replace a prepared target with a verified snapshot"
+        "restore", help="Restore a verified snapshot and leave the target stopped"
     )
     command.add_argument("--project", required=True)
     command.add_argument("--confirm-project", required=True)
@@ -946,7 +949,9 @@ def main() -> int:
                 environment_restored=args.environment_restored,
             )
             print(
-                "Restored verified snapshot. Check login, search and uploaded files before resuming use."
+                "Restored verified snapshot. Target remains stopped. Keep it offline "
+                "and reapply later deletions, consent changes and revocations before "
+                "reconnecting workers, sources or agents. See docs/operations/backup-and-recovery.md."
             )
         else:
             project = safe_project(args.project or default_project())
