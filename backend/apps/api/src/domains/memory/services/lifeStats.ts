@@ -48,8 +48,12 @@ export const SOCIAL_KIND_PREFIX = 'social.';
 
 export const CALENDAR_EVENT_TYPES = ['event', 'calendar_event', 'meeting', 'appointment'] as const;
 export const MEDIA_EVENT_TYPES = ['play', 'watch', 'listen', 'read'] as const;
-export const PLACE_EVENT_TYPES = ['place'] as const;
-export const TRAVEL_EVENT_TYPES = ['trip'] as const;
+/**
+ * `visit` and `travel` are Google Timeline's stays and the legs between them. Its `journey` (a trip summary) is
+ * left out: it spans the legs it sums up, so counting it too would count that travel twice.
+ */
+export const PLACE_EVENT_TYPES = ['place', 'visit'] as const;
+export const TRAVEL_EVENT_TYPES = ['trip', 'travel'] as const;
 
 /**
  * A duration at or above this many minutes describes a SPAN, not attended time.
