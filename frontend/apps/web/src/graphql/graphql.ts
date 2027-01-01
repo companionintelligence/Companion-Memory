@@ -4719,6 +4719,7 @@ export type SearchInput = {
   direction?: InputMaybe<Scalars['String']['input']>;
   endTime?: InputMaybe<Scalars['String']['input']>;
   eventTypes?: InputMaybe<Array<Scalars['String']['input']>>;
+  excludeEventTypes?: InputMaybe<Array<Scalars['String']['input']>>;
   excludeTypes?: InputMaybe<Array<Scalars['String']['input']>>;
   fileKinds?: InputMaybe<Array<Scalars['String']['input']>>;
   first?: InputMaybe<Scalars['Int']['input']>;

@@ -25,6 +25,7 @@ describe('SearchResolver — mapPins', () => {
     startTime?: Date;
     endTime?: Date;
     eventTypes?: string[];
+    excludeEventTypes?: string[];
     connectors?: string[];
     people?: string[];
     places?: string[];
@@ -168,6 +169,27 @@ describe('SearchResolver — mapPins', () => {
       people: ['Ada'],
       places: ['Paris'],
     });
+  });
+
+  it('leaves out the event types it is told to, in the pins and in their total alike', async () => {
+    const { resolver, pinCalls, countCalls } = makeResolver();
+
+    await resolver.mapPins(context, {
+      hasLocation: true,
+      excludeEventTypes: ['visit', 'travel', 'journey'],
+    } as SearchInput);
+
+    expect(pinCalls[0].excludeEventTypes).toEqual(['visit', 'travel', 'journey']);
+    expect(countCalls[0].excludeEventTypes).toEqual(['visit', 'travel', 'journey']);
+  });
+
+  it('sends no exclusion when the list is empty', async () => {
+    const { resolver, pinCalls, countCalls } = makeResolver();
+
+    await resolver.mapPins(context, { hasLocation: true, excludeEventTypes: [] } as SearchInput);
+
+    expect(pinCalls[0].excludeEventTypes).toBeUndefined();
+    expect(countCalls[0].excludeEventTypes).toBeUndefined();
   });
 
   it('drops a bbox that is not four finite numbers', async () => {

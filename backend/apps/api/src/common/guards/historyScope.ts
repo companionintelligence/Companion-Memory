@@ -192,12 +192,14 @@ export const HISTORY_GRAPHQL_FIELDS: ReadonlySet<string> = new Set([
  *
  * So the list names only inputs that match on what the caller may select anyway, and on `search`,
  * `mapPins` and `activityTimeline` only those Companion Compass uses (companion-unity's
- * `MemoryHistory.cs` and `CiServerMemories.cs`):
+ * `MemoryHistory.cs` and `CiServerMemories.cs`) and Atlas uses (CI-Spatial-Atlas's
+ * `packages/story-schema/src/memory.ts`):
  * - `search`: located events (`hasLocation`, `includeTypes`, whose values
  *   {@link historyArgumentRefusal} checks) in a box (`bbox`), a time range (`startTime`,
- *   `endTime`) and kinds (`eventTypes`), paged (`first`, `after`) and sorted (`sortBy`,
- *   `sortOrder`); and `places`, which matches the event's location name and its place's name, both
- *   fields the caller may select, so its wildcards reach nothing more;
+ *   `endTime`) and kinds (`eventTypes`, or `excludeEventTypes` to leave kinds out: both match on
+ *   `EventType.eventType`, which the caller may select), paged (`first`, `after`) and sorted
+ *   (`sortBy`, `sortOrder`); and `places`, which matches the event's location name and its place's
+ *   name, both fields the caller may select, so its wildcards reach nothing more;
  * - `mapPins`: how many pins (`limit`), and a `SearchInput` like `search`'s, held to the same
  *   fields because the list names an input object's fields, not the query that takes it. Compass
  *   sets `bbox`, `hasLocation`, `startTime`, `endTime` and `eventTypes`; `mapPins` runs the same
@@ -211,7 +213,7 @@ export const HISTORY_GRAPHQL_FIELDS: ReadonlySet<string> = new Set([
  * query's own arguments are all the inputs a request has.
  */
 export const HISTORY_GRAPHQL_ARGUMENTS: ReadonlySet<string> = new Set([
-  // search: located events in a box, a time range and kinds, by place name, paged and sorted.
+  // search: located events in a box, a time range and kinds (in or out), by place name, paged and sorted.
   'Query.search(input:)',
   'SearchInput.hasLocation',
   'SearchInput.includeTypes',
@@ -219,6 +221,7 @@ export const HISTORY_GRAPHQL_ARGUMENTS: ReadonlySet<string> = new Set([
   'SearchInput.startTime',
   'SearchInput.endTime',
   'SearchInput.eventTypes',
+  'SearchInput.excludeEventTypes',
   'SearchInput.places',
   'SearchInput.first',
   'SearchInput.after',
