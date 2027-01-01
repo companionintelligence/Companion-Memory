@@ -353,6 +353,23 @@ describeWithDb(`location donors arriving after the photos (${availability.target
     });
   });
 
+  it('re-opens nothing for a span that brought no location, as a failed row whose event never landed would', async () => {
+    // The push counts a failed row with a coordinate in its span without
+    // knowing whether its event was written. If it was not, the span still
+    // names that instant. The donor test is what keeps it from mattering.
+    sendMany.mockClear();
+
+    const result = await arrivals(5).reopenNear(ctx.userId, '2024-03-11T17:00:00Z', '2024-03-11T17:00:00Z');
+
+    expect(result).toEqual({ reopened: 0, dispatched: 0 });
+    expect(sendMany).not.toHaveBeenCalled();
+    expect(await ledgerRow(ids.farPhoto)).toEqual({
+      status: 'skipped',
+      reason: 'no_donor_in_window',
+      stage_version: stage().version,
+    });
+  });
+
   it('leaves an estimate already written and a skip for another reason as they were', async () => {
     expect(await ledgerRow(ids.alreadyPlaced)).toMatchObject({
       status: 'done',

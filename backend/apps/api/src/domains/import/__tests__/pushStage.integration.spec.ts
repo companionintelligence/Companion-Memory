@@ -585,6 +585,69 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
     expect(outcome.detail).not.toHaveProperty('locationEstimates');
   });
 
+  it('counts a located photo whose event was written before its content row failed', async () => {
+    // `events` comes before `content` in DESTINATION_ORDER and each
+    // destination is its own write, so the event stays when the content write
+    // refuses the row. The row ends `failed` with no `pushed_ref`.
+    const runId = await harness.startRun();
+    const takenAt = '2024-03-10T10:10:00.000000Z';
+    const photoId = await stageLocated(runId, {
+      dataSource: 'google_photos',
+      classification: 'photo',
+      hash: 'img-1010',
+      occurredAt: takenAt,
+    });
+
+    const { stage, signals, sent } = makeStage({
+      contentCreate: jest.fn(async () => {
+        throw new Error('content rejected this record');
+      }),
+    });
+
+    await stage.run(contextFor(runId));
+
+    const [row] = await harness.dataSource.query<Array<{ push_status: string; pushed_ref: unknown }>>(
+      `SELECT push_status, pushed_ref FROM ci_import.staged_items WHERE id = $1::uuid`,
+      [photoId],
+    );
+    expect(row).toEqual({ push_status: 'failed', pushed_ref: null });
+    expect(sent.filter(({ destination }) => destination === 'events')).toHaveLength(1);
+    expect(sent.filter(({ destination }) => destination === 'position')).toHaveLength(0);
+    expect(reopenKicks(signals).map(({ payload }) => [payload.from, payload.to])).toEqual([
+      [takenAt, takenAt],
+    ]);
+  });
+
+  it('counts a located row an earlier attempt left failed when this attempt writes nothing', async () => {
+    // The stage can fail after marking rows and before its kicks. The
+    // re-driven push then finds nothing pending. What the earlier attempt settled
+    // still has to reach the request.
+    const runId = await harness.startRun();
+    const takenAt = '2024-03-10T10:10:00.000000Z';
+    const photoId = await stageLocated(runId, {
+      dataSource: 'google_photos',
+      classification: 'photo',
+      hash: 'img-1010',
+      occurredAt: takenAt,
+    });
+
+    await harness.dataSource.query(
+      `UPDATE ci_import.staged_items
+          SET push_status = 'failed', push_error = 'content rejected this record'
+        WHERE id = $1::uuid`,
+      [photoId],
+    );
+
+    const { stage, signals, sent } = makeStage();
+
+    await stage.run(contextFor(runId));
+
+    expect(sent).toHaveLength(0);
+    expect(reopenKicks(signals).map(({ payload }) => [payload.from, payload.to])).toEqual([
+      [takenAt, takenAt],
+    ]);
+  });
+
   it('counts entities in its own total, so Read and Save agree on one import', async () => {
     // A real Amazon archive read 10,890 and saved 10,808. Nothing was lost: the
     // parse stage counts items AND entities, while this stage's denominator was

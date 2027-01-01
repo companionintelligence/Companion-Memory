@@ -863,7 +863,11 @@ export class PushStage implements ImportStageRunner {
     // are what `enrich.estimate_location` lends photos their coordinates
     // from. It recorded the photos that had nothing nearby as answered; this
     // tells it which stretch of time now has something.
-    const locationEstimates = await this.kickLocationEstimateReopen(context, counts, prior.items.pushed);
+    const locationEstimates = await this.kickLocationEstimateReopen(
+      context,
+      counts,
+      prior.items.pushed + prior.items.failed,
+    );
 
     return {
       // Every staged row is RESOLVED one way or another, and this stage's work
@@ -1371,16 +1375,17 @@ export class PushStage implements ImportStageRunner {
    * importer is covered, today's and the next one.
    *
    * Only asked when something here could have written a location: this
-   * attempt wrote positions or events, or an earlier attempt pushed rows whose
-   * destinations this one cannot see. Fail-soft like the kicks above; the read
-   * is a push step and fails the stage like any other.
+   * attempt wrote positions or events, or an earlier attempt settled rows
+   * (pushed, or failed after a partial write) whose destinations this one
+   * cannot see. Fail-soft like the kicks above; the read is a push step and
+   * fails the stage like any other.
    */
   private async kickLocationEstimateReopen(
     context: StageRunContext,
     counts: DestinationCounts,
-    pushedEarlier: number,
+    settledEarlier: number,
   ): Promise<Record<string, unknown> | null> {
-    if ((counts.position ?? 0) === 0 && (counts.events ?? 0) === 0 && pushedEarlier === 0) {
+    if ((counts.position ?? 0) === 0 && (counts.events ?? 0) === 0 && settledEarlier === 0) {
       return null;
     }
 
@@ -1430,6 +1435,13 @@ export class PushStage implements ImportStageRunner {
    * about when anyone was there. Counting it would stretch the span from the
    * real history to today and re-open the photos taken around the import
    * against a pin that was never a fix.
+   *
+   * A row that FAILED counts when it carries a coordinate. `pushed_ref` is
+   * written only for pushed rows, yet a failed row may already have written
+   * its located event before a later destination refused it (`events` comes
+   * before `content` and `position` in {@link DESTINATION_ORDER}). A wider
+   * span costs only a longer walk: the pipeline re-opens a row only when it
+   * has a donor now.
    */
   private async locationSpan(runId: string): Promise<{ from: string; to: string } | null> {
     const [row] = await this.dataSource.query<Array<{ from: string | null; to: string | null }>>(
@@ -1439,9 +1451,12 @@ export class PushStage implements ImportStageRunner {
                  FROM ci_import.staged_items
                 WHERE run_id = $1::uuid
                   AND occurred_at IS NOT NULL
-                  AND push_status = 'pushed'
-                  AND (pushed_ref -> 'destinations' ? 'position'
-                       OR (pushed_ref -> 'destinations' ? 'events'
+                  AND ((push_status = 'pushed'
+                        AND (pushed_ref -> 'destinations' ? 'position'
+                             OR (pushed_ref -> 'destinations' ? 'events'
+                                 AND latitude IS NOT NULL
+                                 AND longitude IS NOT NULL)))
+                       OR (push_status = 'failed'
                            AND latitude IS NOT NULL
                            AND longitude IS NOT NULL))) l`,
       [runId],
