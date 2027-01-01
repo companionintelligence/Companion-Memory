@@ -215,10 +215,11 @@ export class GraphExpansionService {
           score,
         }));
     } catch (err) {
-      // Expansion is best-effort; never break recall.
+      // Callers decide whether to keep partial results. A failed query
+      // cannot be distinguished from a graph with no neighbors otherwise.
       this.logger.warn(`Graph expansion failed for user ${context.userId}: ${err}`);
 
-      return [];
+      throw err;
     }
   }
 

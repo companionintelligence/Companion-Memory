@@ -393,6 +393,18 @@ describe('RecallService.recall — the two channels that bypass entity resolutio
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('propagates failed graph expansion to grounded callers even with usable seeds', async () => {
+    const { service, send } = build({
+      search: jest.fn().mockResolvedValue([{ type: 'person', id: 'person' }]),
+      expand: jest.fn().mockRejectedValue(new Error('graph unavailable')),
+    });
+
+    await expect(service.recall(CONTEXT, { query: 'saved fact' }, GROUNDED)).rejects.toThrow(
+      'graph unavailable',
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('reports an unavailable raw-memory channel to grounded callers', async () => {
     const { service } = build({
       search: jest.fn().mockResolvedValue([{ type: 'person', id: 'person' }]),
@@ -550,6 +562,7 @@ describe('RecallService — retrieval.query telemetry', () => {
     const result = await service.recall(CONTEXT, { query: 'where does Jordan live' });
 
     expect(result.resultCount).toBe(0);
+    expect(result.partial).toBe(true);
     expect(send).not.toHaveBeenCalled();
   });
 

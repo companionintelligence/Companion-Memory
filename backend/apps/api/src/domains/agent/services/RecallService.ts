@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { HttpException, Injectable, Optional } from '@nestjs/common';
 
 import { type UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
@@ -250,13 +250,15 @@ export class RecallService {
       return { block: '', resultCount: 0, lines: [] };
     }
 
-    // Resolved ONCE per recall and threaded down, so both seed channels and the
-    // message channel of a single call are guaranteed to have been built by the
-    // same policy version. Re-reading per channel would let a promotion landing
-    // mid-call produce a block that no single version explains.
-    const policy = await this.retrievalPolicy.get();
+    // Grounded callers require all channels. A client error (including an
+    // access denial) must never be masked by evidence from another channel.
+    const mustPropagate = (err: unknown) =>
+      strategy === 'grounded' || (err instanceof HttpException && err.getStatus() < 500);
 
     try {
+      // A single policy version must govern all the channels of this recall.
+      const policy = await this.retrievalPolicy.get();
+      let partial = false;
       const results =
         strategy === 'grounded'
           ? await this.groundedSeeds(context, dto.query, maxResults, policy, seedExcludeTypes)
@@ -301,7 +303,15 @@ export class RecallService {
       // seeds are excluded so we never duplicate a line.
       const seedIds = results.map((r) => r.id);
       const neighbours = lines.length
-        ? await this.graphExpansion.expand(context, seedIds, query, includedIds)
+        ? await this.graphExpansion.expand(context, seedIds, query, includedIds).catch((err: unknown) => {
+            if (mustPropagate(err)) {
+              throw err;
+            }
+
+            partial = true;
+
+            return [];
+          })
         : [];
 
       for (const neighbour of neighbours) {
@@ -396,17 +406,11 @@ export class RecallService {
           error: err instanceof Error ? err.message : String(err),
         });
 
-        // A grounded caller must disclose incomplete retrieval rather than
-        // claiming a successful empty search when this channel is unavailable.
-        if (strategy === 'grounded') {
+        if (mustPropagate(err)) {
           throw err;
         }
-      }
 
-      if (lines.length === 0) {
-        record(0);
-
-        return { block: '', resultCount: 0, lines: [] };
+        partial = true;
       }
 
       // The rendered block is fenced; `lines` is NOT. Every line here is a clip
@@ -416,12 +420,16 @@ export class RecallService {
       // those bytes and a `\n` swallowed by fencing would move a citation.
       const block = untrustedBlock(
         lines.map((line) => fenceUntrusted(line.text)).join('\n'),
-        '## Relevant context',
+        // Older agent integrations consume only the fenced block.
+        partial ? '## Relevant context (partial search, some sources unavailable)' : '## Relevant context',
       );
 
-      record(lines.length);
+      // Keep incomplete retrievals out of the completed-search telemetry.
+      if (!partial) {
+        record(lines.length);
+      }
 
-      return { block, resultCount: lines.length, lines };
+      return { block, resultCount: lines.length, lines, ...(partial && { partial: true }) };
     } catch (err) {
       // NOT recorded as a zero result. A thrown recall is a broken retrieval,
       // not an empty one, and folding the two together would let an outage read
@@ -431,11 +439,11 @@ export class RecallService {
         error: err instanceof Error ? err.message : String(err),
       });
 
-      if (strategy === 'grounded') {
+      if (mustPropagate(err)) {
         throw err;
       }
 
-      return { block: '', resultCount: 0, lines: [] };
+      return { block: '', resultCount: 0, lines: [], partial: true };
     }
   }
 
