@@ -155,6 +155,9 @@ describe('LifeStatsService SQL contracts', () => {
     const eventSql = query.mock.calls[0][0].replace(/\s+/g, ' ');
     expect(eventSql).toContain('e.duration_minutes IS NOT NULL');
     expect(eventSql).toContain('e.event_type = ANY($8::text[])');
+    // A trip summary is left out whatever its duration; an event with no type is kept.
+    expect(eventSql).toContain('(e.event_type IS NULL OR e.event_type <> ALL($10::text[]))');
+    expect(query.mock.calls[0][1][9]).toEqual(['journey']);
 
     const callSql = query.mock.calls[1][0].replace(/\s+/g, ' ');
     expect(callSql).toContain('c.duration_seconds IS NOT NULL');
