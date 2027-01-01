@@ -104,6 +104,8 @@ import {
 
 /** What still uses a stored file, as the ids a caller can act on. Empty when nothing does. */
 export interface FileUsers {
+  /** Another owner can keep a file alive, but their record IDs are private. */
+  unlistedReference?: boolean;
   /** Content rows, other than the ones being purged, that wrap it. Content nodes have these ids. */
   contentIds: string[];
   /** Communications whose `attachments` name it. Communication nodes have these ids. */
@@ -189,6 +191,7 @@ const noPlan = (): WrappedFilePlan => ({ doomed: [], wrappedFileIds: [], kept: [
 const emptyUsers = (): FileUsers => ({ contentIds: [], messageIds: [], chatMessageIds: [], eventId: null });
 
 const isUsed = (users: FileUsers): boolean =>
+  users.unlistedReference === true ||
   users.contentIds.length > 0 ||
   users.messageIds.length > 0 ||
   users.chatMessageIds.length > 0 ||
@@ -288,6 +291,7 @@ async function findFileUsers(
   manager: EntityManager,
   files: LockedFile[],
   source: WrappedFileSource,
+  userId: string,
 ): Promise<Map<string, FileUsers>> {
   const ids = files.map((file) => file.id);
   const users = new Map<string, FileUsers>(ids.map((id) => [id, emptyUsers()]));
@@ -295,10 +299,22 @@ async function findFileUsers(
 
   // A file that belongs to an event nobody is forgetting is that event's.
   const going = new Set(source.eventIds);
+  const linked = files.flatMap(({ eventId }) => (eventId && !going.has(eventId) ? [eventId] : []));
+  const ownEvents: Array<{ event_id: string }> = linked.length
+    ? await manager.query(
+        'SELECT event_id FROM ci.events WHERE event_id = ANY($1::uuid[]) AND user_id = $2',
+        [linked, userId],
+      )
+    : [];
+  const visible = new Set(ownEvents.map(({ event_id }) => event_id));
 
   for (const file of files) {
     if (file.eventId !== null && !going.has(file.eventId)) {
-      usersOf(file.id).eventId = file.eventId;
+      if (visible.has(file.eventId)) {
+        usersOf(file.id).eventId = file.eventId;
+      } else {
+        usersOf(file.id).unlistedReference = true;
+      }
     }
   }
 
@@ -306,18 +322,22 @@ async function findFileUsers(
   // ({@link findCandidates}) accepts by casting it to a uuid. A file's id as text is lower case, so the
   // column is compared, and answered, in lower case too: compared as written, a row that wraps the file
   // in capitals would not count as using it, and the file would be deleted out from under it.
-  const wrappers: Array<{ fileId: string; contentId: string }> = await manager.query(
-    `SELECT lower(external_id) AS "fileId", id AS "contentId"
+  const wrappers: Array<{ fileId: string; contentId: string | null }> = await manager.query(
+    `SELECT lower(external_id) AS "fileId", CASE WHEN user_id = $3 THEN id END AS "contentId"
        FROM ci.content
       WHERE lower(external_id) = ANY($1::text[])
         AND (external_id_kind = 'file' OR external_id_kind IS NULL)
         AND id <> ALL($2::uuid[])
       ORDER BY id`,
-    [ids, source.content.map((content) => content.id)],
+    [ids, source.content.map((content) => content.id), userId],
   );
 
   for (const row of wrappers) {
-    usersOf(row.fileId).contentIds.push(row.contentId);
+    if (row.contentId) {
+      usersOf(row.fileId).contentIds.push(row.contentId);
+    } else {
+      usersOf(row.fileId).unlistedReference = true;
+    }
   }
 
   // Messages, other than the ones being purged. Every uuid anywhere in a message's attachments, whatever
@@ -325,20 +345,24 @@ async function findFileUsers(
   // is one pass over the messages that have attachments at all, however many files are asked about.
   // Searching the text for each file's id in turn costs a pass for every file: 15 s at 5,000 files on a
   // real corpus, against 1.4 s this way, and the purge holds its locks while it waits.
-  const messages: Array<{ messageId: string; fileId: string }> = await manager.query(
-    `SELECT DISTINCT m.id AS "messageId", lower(t.match[1]) AS "fileId"
+  const messages: Array<{ messageId: string | null; fileId: string }> = await manager.query(
+    `SELECT DISTINCT CASE WHEN m.user_id = $4 THEN m.id END AS "messageId", lower(t.match[1]) AS "fileId"
        FROM ci.communications m
       CROSS JOIN LATERAL regexp_matches(m.attachments::text, $2, 'g') AS t(match)
       WHERE m.attachments IS NOT NULL
         AND m.attachments <> '[]'::jsonb
         AND m.id <> ALL($3::uuid[])
         AND lower(t.match[1]) = ANY($1::text[])
-      ORDER BY m.id`,
-    [ids, UUID_TOKEN, source.messageIds],
+      ORDER BY "messageId"`,
+    [ids, UUID_TOKEN, source.messageIds, userId],
   );
 
   for (const row of messages) {
-    usersOf(row.fileId).messageIds.push(row.messageId);
+    if (row.messageId) {
+      usersOf(row.fileId).messageIds.push(row.messageId);
+    } else {
+      usersOf(row.fileId).unlistedReference = true;
+    }
   }
 
   const chats: Array<{ fileId: string; messageId: string }> = await manager.query(
@@ -408,7 +432,7 @@ export async function planWrappedFiles(
     return tree;
   };
 
-  const users = await findFileUsers(manager, locked, source);
+  const users = await findFileUsers(manager, locked, source, userId);
   const roots = sorted(candidates.map((candidate) => candidate.fileId)).filter((id) => byId.has(id));
   const doomedIds = new Set<string>();
   const keptRoots: Array<{ fileId: string; usedBy: FileUsers }> = [];
@@ -419,6 +443,10 @@ export async function planWrappedFiles(
 
     for (const file of tree) {
       const found = users.get(file.id) as FileUsers;
+
+      if (found.unlistedReference) {
+        usedBy.unlistedReference = true;
+      }
 
       usedBy.contentIds.push(...found.contentIds);
       usedBy.messageIds.push(...found.messageIds);

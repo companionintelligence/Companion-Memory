@@ -38,8 +38,9 @@ function build(
         ctx: unknown,
         dtos: unknown[],
         _options: unknown,
-      ): Promise<Array<{ entity: { id: string; attachments?: unknown[] }; inserted: boolean }>> =>
-        await Promise.all(dtos.map(async (dto) => ({ entity: await create(ctx, dto), inserted: true }))),
+      ): Promise<
+        Array<{ entity: { id: string; attachments?: unknown[] }; inserted: boolean; inputIndex?: number }>
+      > => await Promise.all(dtos.map(async (dto) => ({ entity: await create(ctx, dto), inserted: true }))),
     ),
   };
   const processParticipants = jest.fn(async (..._args: unknown[]) => ['entity-1']);
@@ -290,6 +291,24 @@ describe('GmailTransformService.transformGmail', () => {
     const [, input] = promoteService.promoteParticipantGroups.mock.calls[0];
     expect(input.groups).toHaveLength(8);
     expect(input.source).toBe('email');
+  });
+
+  it('keeps the surviving message’s labels when an earlier source was forgotten', async () => {
+    const { service, communicationService, tagService } = build();
+    communicationService.createManyDetailed.mockResolvedValueOnce([
+      { entity: { id: 'survivor' }, inserted: true, inputIndex: 1 },
+    ]);
+    await service.transformGmail({
+      connection,
+      syncJob: syncJobWith([gmailMessage(), gmailMessage({ id: 'msg-2', labelIds: ['INBOX', 'IMPORTANT'] })]),
+    });
+    expect(tagService.tagEntities).toHaveBeenCalledWith(
+      { userId: 'user-1' },
+      {
+        labels: expect.arrayContaining(['INBOX', 'IMPORTANT']),
+        entities: [{ type: 'communication', id: 'survivor' }],
+      },
+    );
   });
 
   it('tags once per distinct label set, not once per message', async () => {

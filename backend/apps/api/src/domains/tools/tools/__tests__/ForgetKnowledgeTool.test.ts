@@ -1811,7 +1811,15 @@ describe('ForgetKnowledgeTool files, archive_and_delete', () => {
 
       expect(result.error).toMatchObject({
         code: 'EXECUTION_ERROR',
-        details: { deletedEntityIds: [E1], storedObjectsDeletedFor: [E2] },
+        details: {
+          deletedEntityIds: [E1],
+          storedObjectsDeletedFor: [E2],
+          receipt: {
+            outcome: 'partial',
+            removed: { entityIds: [E1] },
+            pending: { storedObjectsDeletedFor: [E2] },
+          },
+        },
       });
       expect(result.error?.message).toContain(`Already deleted: ${E1}.`);
       expect(result.error?.message).toContain(`Forgetting them again finishes the job: ${E2}.`);
@@ -3657,5 +3665,119 @@ describe('ForgetKnowledgeTool.checkCall, asked before a forget is queued for con
     expect(await tool.checkCall({} as RequestContext, { entityIds: [E1], mode: 'archive' })).toBeUndefined();
     expect(await tool.checkCall(CONTEXT, { relationshipIds: [R1], mode: 'archive' })).toBeUndefined();
     expect(graph.getNodesBackedByDetailRows).not.toHaveBeenCalled();
+  });
+});
+
+describe('memory.forget deletion receipts', () => {
+  it('previews only owned targets without mutating anything or exposing a reason', async () => {
+    const graph = makeGraphUtility({
+      nodes: { [E1]: { entityType: 'Person' } },
+      relationshipsById: { [R1]: fakeRel(R1) },
+    });
+    const people = makePeople([E1]);
+    const result = await toolWith(graph, { people }).execute(CONTEXT, {
+      entityIds: [E1, E1, E_MISSING],
+      relationshipIds: [R1, R_EXPLICIT],
+      reason: 'private input',
+      mode: 'archive_and_delete',
+      preview: true,
+    });
+    expect(result.success).toBe(true);
+    expect(result.data?.archivedEntityIds).toEqual([]);
+    expect(result.data?.archivedRelationshipIds).toEqual([]);
+    expect(result.data?.receipt).toMatchObject({
+      outcome: 'preview',
+      scope: 'owner_live_memory',
+      targets: { entityIds: [E1], relationshipIds: [R1], unmatched: 2 },
+      removed: { entityIds: [], relationshipIds: [] },
+      outsideControl: { backupExpiry: 'unknown', sourceReimport: 'possible' },
+    });
+    const receipt = JSON.stringify(result.data?.receipt);
+    for (const value of [E_MISSING, R_EXPLICIT, 'private input']) {
+      expect(receipt).not.toContain(value);
+    }
+
+    expect(people.purge).not.toHaveBeenCalled();
+    expect(graph.deactivateEntities).not.toHaveBeenCalled();
+    expect(graph.deactivateRelationships).not.toHaveBeenCalled();
+  });
+
+  it('rejects a misspelled preview flag without making the requested deletion', async () => {
+    const graph = makeGraphUtility({ nodes: { [E1]: { entityType: 'Person' } } });
+    const people = makePeople([E1]);
+    const result = await toolWith(graph, { people }).execute(CONTEXT, {
+      entityIds: [E1],
+      mode: 'archive_and_delete',
+      previewOnly: true,
+    });
+    expect(result.success).toBe(false);
+    expect(people.purge).not.toHaveBeenCalled();
+    expect(graph.deactivateEntities).not.toHaveBeenCalled();
+  });
+
+  it('does not certify queued object removals or revocations in historical backups', async () => {
+    const graph = makeGraphUtility({ nodes: { [E1]: { entityType: 'Content' } } });
+    const contents = makeContents(
+      [E1],
+      wrapped({ wrappedFileIds: ['photo'], fileIds: ['photo', 'copy'], deletedObjects: 2 }),
+    );
+    const result = await toolWith(graph, { contents }).execute(CONTEXT, {
+      entityIds: [E1],
+      mode: 'archive_and_delete',
+    });
+    expect(result.data?.receipt).toMatchObject({
+      removed: { originalFileIds: ['photo'], derivedFileIds: ['copy'], storedObjects: 0 },
+      pending: { objectDeletesUnverified: 2 },
+    });
+    expect(result.data?.receipt.notice).toContain('Older backups cannot contain later revocations');
+  });
+
+  it('separates restorable events from permanent deletion and names historical uncertainty', async () => {
+    const graph = makeGraphUtility({ nodes: { [E1]: { entityType: 'Event' } } });
+    const result = await toolWith(graph, { calendarEvents: makeCalendarEvents([E1]) }).execute(CONTEXT, {
+      entityIds: [E1],
+      mode: 'archive',
+    });
+    expect(result.data?.receipt).toMatchObject({
+      outcome: 'applied',
+      removed: { entityIds: [], storedObjects: 0 },
+      retained: { archivedEntityIds: [E1], restorableEventIds: [E1] },
+      outsideControl: { historicalBackups: 'may_remain', priorCheckpoints: 'not_verified' },
+    });
+  });
+
+  it('reports identity suppression separately from the messages and events that may still name a person', async () => {
+    const graph = makeGraphUtility({ nodes: { [E1]: { entityType: 'Person' } } });
+    const result = await toolWith(graph, { people: makePeople([E1], {}, 3) }).execute(CONTEXT, {
+      entityIds: [E1],
+      mode: 'archive_and_delete',
+    });
+    expect(result.data?.receipt).toMatchObject({
+      removed: { entityIds: [E1] },
+      retained: { personMessagesAndEventsMayRemain: true },
+      suppression: { identifierDigests: 3 },
+    });
+  });
+
+  it('separates original files, generated copies, skipped object deletes and remaining wrapper records', async () => {
+    const graph = makeGraphUtility({ nodes: { [E1]: { entityType: 'File' } } });
+    const files = makeFiles([E1], {
+      copiesOf: { [E1]: ['preview'] },
+      wrappingOf: { [E1]: [E2] },
+      keptObjects: 1,
+    });
+    const result = await toolWith(graph, { files }).execute(CONTEXT, {
+      entityIds: [E1],
+      mode: 'archive_and_delete',
+    });
+    expect(result.data?.receipt).toMatchObject({
+      removed: {
+        entityIds: [E1],
+        originalFileIds: [`file-of-${E1}`],
+        derivedFileIds: ['preview'],
+        storedObjects: 2,
+      },
+      retained: { wrappingContentIds: [E2], sharedObjectDeleteSkips: 1 },
+    });
   });
 });

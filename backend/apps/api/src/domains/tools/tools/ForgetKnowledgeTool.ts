@@ -38,19 +38,32 @@ import type { ToolCallRefusal } from '@ci/tool-core';
 import { BaseTool } from '../core/BaseTool';
 import type { IntentDefinition, ToolError, ToolExecutionContext } from '../core/types';
 
-const ForgetKnowledgeInputBaseSchema = z.object({
-  entityIds: z.array(z.string().uuid()).optional(),
-  relationshipIds: z.array(z.string().uuid()).optional(),
-  mode: z.enum(['archive', 'archive_and_delete']).default('archive'),
-  reason: z.string().min(1).optional(),
-});
+import { ForgetEvidence, type ForgetReceipt, type WrappedStep } from './forgetReceipt';
 
-const ForgetKnowledgeInputSchema = ForgetKnowledgeInputBaseSchema.refine(
-  (value) => value.entityIds?.length || value.relationshipIds?.length,
-  {
-    message: 'Provide entityIds and/or relationshipIds to forget',
-  },
-);
+const ForgetKnowledgeInputBaseSchema = z
+  .object({
+    entityIds: z.array(z.string().uuid()).optional(),
+    relationshipIds: z.array(z.string().uuid()).optional(),
+    mode: z.enum(['archive', 'archive_and_delete']).default('archive'),
+    reason: z.string().min(1).optional(),
+    preview: z.boolean().optional(),
+  })
+  .passthrough();
+
+const ForgetKnowledgeInputSchema = ForgetKnowledgeInputBaseSchema.superRefine((value, ctx) => {
+  if (!value.entityIds?.length && !value.relationshipIds?.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Provide entityIds and/or relationshipIds to forget',
+    });
+  } else if (Object.keys(value).some((name) => !Object.hasOwn(ForgetKnowledgeInputBaseSchema.shape, name))) {
+    // Never silently strip a misspelled preview flag and proceed to deletion.
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Unexpected field. To inspect without changing anything, use preview: true.',
+    });
+  }
+});
 
 export type ForgetKnowledgeInput = z.infer<typeof ForgetKnowledgeInputSchema>;
 
@@ -66,6 +79,7 @@ export interface ForgetKnowledgeOutput {
   restorableEventIds?: string[];
   mode: 'archive' | 'archive_and_delete';
   warnings?: string[];
+  receipt: ForgetReceipt;
 }
 
 /**
@@ -84,6 +98,7 @@ class PartialForgetError extends Error {
   constructor(
     readonly deletedEntityIds: string[],
     cause: unknown,
+    readonly receipt: ForgetReceipt,
     readonly storedObjectsDeletedFor: string[] = [],
   ) {
     const reason = cause instanceof Error ? cause.message : String(cause);
@@ -135,11 +150,6 @@ function unwrapStoredObjectsDeleted(error: unknown, contentsOnly: Set<string>): 
 }
 
 /** What one purge of events, content or messages did about stored files, and what held them: the words its line is said in. */
-interface WrappedStep {
-  files: WrappedFilesPurged;
-  heldBy: string;
-}
-
 const keptObjectsWarning = (count: number): string =>
   `${count} stored object(s) were not deleted because another file record still names them.`;
 
@@ -224,6 +234,10 @@ class ArchiveRefusedError extends Error {
 function keptFileWarning(kept: KeptFile): string {
   const users: string[] = [];
 
+  if (kept.usedBy.unlistedReference) {
+    users.push('another record');
+  }
+
   if (kept.usedBy.messageIds.length > 0) {
     users.push(`message(s) ${listIds(kept.usedBy.messageIds)}`);
   }
@@ -258,7 +272,8 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     localCapable: false,
     consumes: ['concept', 'person'],
     phrases: ['Forget $fact', 'Delete what you know about $topic'],
-    description: 'Archive or remove entities and relationships from the knowledge graph.',
+    description:
+      'Preview, archive or remove owned entities and relationships. Set preview=true first to review affected records and limits. Older backups, checkpoints and source copies may remain. The receipt covers this owner’s live Memory only.',
     category: 'database',
     parameters: {
       type: 'object',
@@ -279,6 +294,11 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
           default: 'archive',
           description:
             "Archive marks nodes/relationships inactive (an event is moved to the trash, where it can be restored). Archive is refused for messages, files, content and things, which would still show in search, the explorer and chat: delete those instead. archive_and_delete permanently deletes them and cannot be undone: an event goes with its attached content, an item, person, place or concept goes with the duplicates that were merged into it, a product goes with its catalog model, its barcodes and the models merged into it while the things, sightings and receipt lines that named it stay without it, a file goes with its previews and other copies and with its stored bytes, and anything that came from a source that syncs again can arrive again. The stored photo of content, of an event or of a message's attachments goes with it, bytes included, only when nothing else uses it: if another content record, another message's attachment, a chat attachment or another event still does, the file stays and is listed in warnings with what uses it and the File node to forget to delete it anyway. A message also takes the content records its attachments name (a Messenger photo's record, a Discord attachment link) unless another message or an event still holds them. A forgotten person's email addresses, phone numbers and handles are remembered as digests, so messages that still name them do not create them again; their messages and events are not deleted. An item that is another item's parent is refused until its children are named too, and the user's own person is always refused. The content record of a photo is not deleted with its file: it is listed in warnings, to be forgotten on its own.",
+        },
+        preview: {
+          type: 'boolean',
+          description:
+            'Return an owner-scoped preview without changing data. File estimates cover direct links. Final sharing and suppression are resolved during the actual operation.',
         },
         reason: {
           type: 'string',
@@ -432,8 +452,34 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     // content, communications, items, files, people, places and concepts. Each
     // announces its own removal, and what is left is generic.
     const nodes = uniqueEntitySnapshots.map((entry) => entry.node);
+    const matchedRelationships = Array.from(new Set(explicitRelationships.map((rel) => rel.relationship_id)));
+    const evidence = new ForgetEvidence(mode, {
+      entityIds: nodes.map((node) => node.entity_id),
+      relationshipIds: matchedRelationships,
+      unmatched: entityIds.length - nodes.length + relationshipIds.length - matchedRelationships.length,
+    });
+
+    if (input.preview) {
+      if (
+        hardDelete &&
+        nodes.some(({ entity_type }) => ['File', 'Communication', 'Content', 'Event'].includes(entity_type))
+      ) {
+        evidence.previewFiles = await this.files.previewForgetFiles(
+          { userId: ownerId },
+          evidence.targets.entityIds,
+        );
+      }
+
+      return {
+        mode,
+        archivedEntityIds: [],
+        archivedRelationshipIds: [],
+        receipt: evidence.receipt('preview'),
+      };
+    }
+
     const handledIds = hardDelete
-      ? await this.purgeAggregates(nodes, ownerId, warnings)
+      ? await this.purgeAggregates(nodes, ownerId, warnings, evidence)
       : await this.trashEvents(nodes, ownerId);
     const graphSnapshots = uniqueEntitySnapshots.filter((entry) => !handledIds.has(entry.node.entity_id));
 
@@ -450,6 +496,11 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
           hardDelete,
         );
 
+        // A later notification or relationship cleanup can still fail.
+        if (hardDelete) {
+          graphSnapshots.forEach(({ node }) => handledIds.add(node.entity_id));
+        }
+
         for (const entry of graphSnapshots) {
           await this.unindexEntity(entry.node, hardDelete);
         }
@@ -465,12 +516,19 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     } catch (error) {
       // A trashed event comes back with `restore`. A purged event or content row does not, so say
       // which are gone.
-      throw hardDelete && handledIds.size ? new PartialForgetError(Array.from(handledIds), error) : error;
+      throw hardDelete && handledIds.size
+        ? new PartialForgetError(
+            Array.from(handledIds),
+            error,
+            evidence.receipt('partial', Array.from(handledIds)),
+          )
+        : error;
     }
 
     return {
       archivedEntityIds: uniqueEntitySnapshots.map((entry) => entry.node.entity_id),
-      archivedRelationshipIds: Array.from(new Set(explicitRelationships.map((rel) => rel.relationship_id))),
+      archivedRelationshipIds: matchedRelationships,
+      receipt: evidence.receipt('applied', Array.from(handledIds)),
       restorableEventIds: !hardDelete && handledIds.size ? Array.from(handledIds) : undefined,
       mode,
       warnings: warnings.length ? warnings : undefined,
@@ -552,6 +610,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     nodes: GraphNodeEntity[],
     ownerId: string,
     warnings: string[],
+    evidence: ForgetEvidence,
   ): Promise<Set<string>> {
     const destroyed = new Set<string>();
     // Entities whose stored files were deleted and which then could not be: neither destroyed nor
@@ -561,23 +620,28 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     // What each purge of events, content or messages did about stored files, said once, after all three: a
     // file that one of them kept because another record used it can be deleted by a later one in the same
     // call, when that record is among what was named, and the two lines would contradict each other.
-    const wrapped: WrappedStep[] = [];
+    const wrapped = evidence.wrapped;
 
     try {
       await this.purgeEvents(nodes, ownerId, destroyed, wrapped, contentsOnly);
       await this.purgeContent(nodes, ownerId, destroyed, wrapped, contentsOnly);
-      await this.purgeCommunications(nodes, ownerId, destroyed, warnings, wrapped, contentsOnly);
-      this.reportWrappedFiles(wrapped, warnings);
-      await this.purgePeople(nodes, ownerId, destroyed, warnings);
+      await this.purgeCommunications(nodes, ownerId, destroyed, warnings, wrapped, contentsOnly, evidence);
+      await this.purgePeople(nodes, ownerId, destroyed, warnings, evidence);
       await this.purgePlaces(nodes, ownerId, destroyed, warnings);
       await this.purgeConcepts(nodes, ownerId, destroyed, warnings);
       await this.purgeItems(nodes, ownerId, destroyed, warnings);
       // After the items, so a thing named in the same call is gone, not just unlinked.
       await this.purgeProducts(nodes, ownerId, destroyed, warnings);
-      await this.purgeFiles(nodes, ownerId, destroyed, warnings, contentsOnly);
+      await this.purgeFiles(nodes, ownerId, destroyed, warnings, contentsOnly, evidence);
+      this.reportWrappedFiles(wrapped, warnings, evidence.direct?.fileIds ?? []);
     } catch (error) {
       throw destroyed.size || contentsOnly.size
-        ? new PartialForgetError(Array.from(destroyed), error, Array.from(contentsOnly))
+        ? new PartialForgetError(
+            Array.from(destroyed),
+            error,
+            evidence.receipt('partial', Array.from(destroyed), Array.from(contentsOnly)),
+            Array.from(contentsOnly),
+          )
         : error;
     }
 
@@ -658,7 +722,16 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     }
 
     purged.contentIds.forEach((id) => destroyed.add(id));
-    this.collectWrappedFiles(purged.files, 'content or event', nodes, destroyed, wrapped);
+    // The content service commits records before draining its object deletion queue.
+    // It can return successfully with bytes still pending, so never attest to them here.
+    this.collectWrappedFiles(
+      purged.files,
+      'content or event',
+      nodes,
+      destroyed,
+      wrapped,
+      purged.files.deletedObjects,
+    );
   }
 
   /**
@@ -675,11 +748,12 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     nodes: GraphNodeEntity[],
     destroyed: Set<string>,
     steps: WrappedStep[],
+    queuedObjects = 0,
   ): void {
     const named = new Set(nodes.filter((node) => node.entity_type === 'File').map((node) => node.entity_id));
 
     files.nodeIds.filter((id) => named.has(id)).forEach((id) => destroyed.add(id));
-    steps.push({ files, heldBy });
+    steps.push({ files, heldBy, queuedObjects });
   }
 
   /**
@@ -694,7 +768,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
    * named too, so the last look is the one that counts, and a file that a later purge deleted is not
    * kept at all.
    */
-  private reportWrappedFiles(steps: WrappedStep[], warnings: string[]): void {
+  private reportWrappedFiles(steps: WrappedStep[], warnings: string[], directFileIds: string[]): void {
     for (const { files, heldBy } of steps) {
       if (files.wrappedFileIds.length > 0) {
         const copies = files.fileIds.length - files.wrappedFileIds.length;
@@ -711,7 +785,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
       }
     }
 
-    const gone = new Set(steps.flatMap(({ files }) => files.fileIds));
+    const gone = new Set([...directFileIds, ...steps.flatMap(({ files }) => files.fileIds)]);
     const latest = new Map<string, KeptFile>();
 
     for (const { files } of steps) {
@@ -752,6 +826,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     warnings: string[],
     wrapped: WrappedStep[],
     contentsOnly: Set<string>,
+    evidence: ForgetEvidence,
   ): Promise<void> {
     const communicationIds = nodes
       .filter((node) => node.entity_type === 'Communication')
@@ -769,6 +844,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
       throw unwrapStoredObjectsDeleted(error, contentsOnly);
     }
 
+    evidence.messageSources = purged.suppressedSources ?? 0;
     purged.communicationIds.forEach((id) => destroyed.add(id));
 
     if (purged.contentIds.length > 0) {
@@ -803,6 +879,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     ownerId: string,
     destroyed: Set<string>,
     warnings: string[],
+    evidence: ForgetEvidence,
   ): Promise<void> {
     const personIds = nodes
       .filter((node) => graphEntityKindOf(node.entity_type) === 'person')
@@ -814,6 +891,8 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
 
     const purged = await this.people.purge({ userId: ownerId }, personIds);
 
+    evidence.identifierDigests = purged.blockedIdentifiers;
+    evidence.peopleRemoved = purged.personIds.length;
     purged.personIds.forEach((id) => destroyed.add(id));
 
     if (purged.duplicateIds.length > 0) {
@@ -1017,6 +1096,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     destroyed: Set<string>,
     warnings: string[],
     contentsOnly: Set<string>,
+    evidence: ForgetEvidence,
   ): Promise<void> {
     const named = new Set(
       nodes
@@ -1036,6 +1116,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
       throw unwrapStoredObjectsDeleted(error, contentsOnly);
     }
 
+    evidence.direct = purged;
     purged.nodeIds.filter((id) => named.has(id)).forEach((id) => destroyed.add(id));
 
     if (purged.copyFileIds.length > 0) {
@@ -1071,6 +1152,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     const cause = partial ? partial.cause : error;
     const progress = partial
       ? {
+          receipt: partial.receipt,
           ...(partial.deletedEntityIds.length > 0 ? { deletedEntityIds: partial.deletedEntityIds } : {}),
           ...(partial.storedObjectsDeletedFor.length > 0
             ? { storedObjectsDeletedFor: partial.storedObjectsDeletedFor }

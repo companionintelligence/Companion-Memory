@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   DataSource,
@@ -29,6 +29,7 @@ import {
   type KeysetCountOptions,
   type KeysetPage,
   type OwnedLink,
+  RefusedLinksException,
   refuseForeignLinks,
   refuseForeignLinksByRow,
 } from '@ci/common/persistence';
@@ -50,6 +51,7 @@ import { AGENT_TURN_MESSAGE_CATEGORY, CreateCommunicationDto, UpdateCommunicatio
 import { type PurgedCommunications, purgeCommunicationAggregates } from './communicationPurge';
 import { CtiAggregate, detailChanged, type RepositoryProvider } from './CtiAggregate';
 import { STORED_OBJECTS, StoredObjectsDeletedError, type StoredObjects } from './filePurge';
+import { forgottenMessageRows } from './forgottenCommunicationSources';
 import { GraphDeltaWriter } from './GraphDeltaWriter';
 import { nothingWrapped, type WrappedFilesPurged } from './wrappedFilePurge';
 
@@ -331,6 +333,10 @@ export class CommunicationService {
     let communicationResult: CommunicationEntity;
     try {
       communicationResult = await this.communicationRepository.manager.transaction(async (manager) => {
+        if ((await forgottenMessageRows(manager, context.userId, [communication])).size > 0) {
+          throw new BadRequestException('This message source was previously forgotten.');
+        }
+
         await manager.getRepository(CommunicationBaseEntity).save(this.baseRowFor(manager, communication));
 
         const saved = await manager.getRepository(CommunicationEntity).save(communication);
@@ -407,7 +413,7 @@ export class CommunicationService {
   async createMany(
     context: UserServiceContext,
     data: CreateCommunicationDto[],
-    options: { emitCreated?: boolean } = {},
+    options: { emitCreated?: boolean; rejectSuppressed?: boolean } = {},
   ): Promise<Communication[]> {
     return (await this.createManyDetailed(context, data, options)).map(({ entity }) => entity);
   }
@@ -422,12 +428,21 @@ export class CommunicationService {
    * records that collapsed onto 2,354 rows reports 7,339 writes, and its
    * "already saved" count reads zero on an import that was almost entirely
    * repeats.
+   *
+   * Exact owner-revoked provider identities are omitted. When a page is shortened,
+   * each surviving row includes its original inputIndex so labels and attachments
+   * stay on the right record. Capture callers can request per-row rejection to
+   * compensate their raw writes.
    */
   async createManyDetailed(
     context: UserServiceContext,
     data: CreateCommunicationDto[],
-    options: { emitCreated?: boolean } = {},
-  ): Promise<Array<BulkInsertResult<Communication>>> {
+    options: {
+      emitCreated?: boolean;
+      rejectSuppressed?: boolean;
+      onSuppressed?: (indices: ReadonlySet<number>) => void;
+    } = {},
+  ): Promise<Array<BulkInsertResult<Communication> & { inputIndex?: number }>> {
     if (data.length === 0) {
       return [];
     }
@@ -483,11 +498,31 @@ export class CommunicationService {
     // (INGEST_REFRESH_COLUMNS.communication) and the base row's derived label
     // must follow. Labels are derived from the HYDRATED rows, so they reflect
     // what actually landed (refreshed values applied, stored summary kept).
+    const inputIndices: number[] = [];
     const results = await this.communicationRepository.manager.transaction(async (manager) => {
+      const suppressed = await forgottenMessageRows(manager, context.userId, entities);
+      if (suppressed.size && options.rejectSuppressed) {
+        // Bulk capture can drop the declined rows, undo their raw captures and retry the others.
+        const reason = 'This message source was previously forgotten.';
+        throw new RefusedLinksException(reason, new Map([...suppressed].map((index) => [index, reason])));
+      }
+
+      if (suppressed.size) {
+        options.onSuppressed?.(suppressed);
+        entities.forEach((_, index) => {
+          if (!suppressed.has(index)) {
+            inputIndices.push(index);
+          }
+        });
+        if (!inputIndices.length) {
+          return [];
+        }
+      }
+
       const detailResults = await bulkInsertIdempotent({
         repository: this.communicationRepository,
         manager,
-        entities,
+        entities: suppressed.size ? inputIndices.map((index) => entities[index]) : entities,
         primaryKey: 'id',
         getTriple: (entity) => ({
           sourceType: entity.sourceType,
@@ -550,7 +585,12 @@ export class CommunicationService {
       return detailResults;
     });
 
-    const egress = results.map(({ entity, inserted }) => ({
+    if (!results.length) {
+      return [];
+    }
+
+    const egress = results.map(({ entity, inserted }, index) => ({
+      ...(inputIndices.length ? { inputIndex: inputIndices[index] } : {}),
       entity: CommunicationEntity.toEgressType(entity),
       inserted,
     }));
@@ -923,7 +963,12 @@ export class CommunicationService {
   async purge(
     context: UserServiceContext,
     ids: string[],
-  ): Promise<{ communicationIds: string[]; contentIds: string[]; files: WrappedFilesPurged }> {
+  ): Promise<{
+    communicationIds: string[];
+    contentIds: string[];
+    files: WrappedFilesPurged;
+    suppressedSources?: number;
+  }> {
     const requested = Array.from(new Set(ids));
 
     if (requested.length === 0) {
@@ -970,6 +1015,7 @@ export class CommunicationService {
     }
 
     return {
+      ...(purged.suppressedSources ? { suppressedSources: purged.suppressedSources } : {}),
       communicationIds: purged.communications.map((communication) => communication.id),
       contentIds: purged.contentIds,
       files: purged.files,

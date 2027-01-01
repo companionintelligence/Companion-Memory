@@ -22,7 +22,14 @@ import { EventEntity } from '../entities/EventEntity';
 import { type File, FileEntity } from '../entities/FileEntity';
 
 import { EntityService } from './EntityService';
-import { nothingPurged, purgeFileAggregates, StoredObjectsDeletedError, type PurgedFiles } from './filePurge';
+import {
+  lockFiles,
+  nothingPurged,
+  purgeFileAggregates,
+  StoredObjectsDeletedError,
+  type PurgedFiles,
+} from './filePurge';
+import { planWrappedFiles } from './wrappedFilePurge';
 
 /** Where the graph-node write for an upload runs, off the shared default queue. */
 export const MEMORY_FILE_ENTITY_QUEUE = 'memory-file-entity';
@@ -62,6 +69,41 @@ export class FileService extends EntityService<FileEntity, File> {
     const entity = await this.findOrCreateForFile(context, linkedId, name ?? null);
 
     return { entity };
+  }
+
+  /**
+   * A point-in-time view of direct file links. Use the same ownership and sharing
+   * decisions as purge, without deleting anything or returning other users' IDs.
+   * Nested attachments and references can change before the confirmed operation.
+   */
+  async previewForgetFiles(context: UserServiceContext, entityIds: string[]) {
+    const userId = context.userId;
+
+    return this.repository.manager.transaction(async (manager) => {
+      const rows: Array<{ entity_id: string; entity_type: string }> = await manager.query(
+        'SELECT entity_id, entity_type FROM ci.entities WHERE owner_user_id = $1 AND entity_id = ANY($2::uuid[])',
+        [userId, entityIds],
+      );
+      const ids = (kind: string) =>
+        rows.filter((row) => row.entity_type === kind).map((row) => row.entity_id);
+      const wrapped = await planWrappedFiles(manager, userId, {
+        content: ids('Content').map((id) => ({ id, named: id })),
+        messageIds: ids('Communication'),
+        eventIds: ids('Event'),
+      });
+      const named = ids('File');
+      const direct = named.length ? await lockFiles(manager, userId, { nodeIds: named }) : [];
+      const candidates = [...wrapped.doomed, ...direct];
+      const directIds = new Set(direct.map(({ id }) => id));
+
+      return {
+        originalFileIds: [...new Set(candidates.filter((file) => !file.parentId).map(({ id }) => id))],
+        derivedFileIds: [...new Set(candidates.filter((file) => file.parentId).map(({ id }) => id))],
+        sharedFileIds: wrapped.kept
+          .filter(({ fileId }) => !directIds.has(fileId))
+          .map(({ fileId }) => fileId),
+      };
+    });
   }
 
   /**
