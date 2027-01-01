@@ -160,6 +160,11 @@ function makeStage(rows: StagedItem[], options: Options = {}) {
         return [{ count: String(rows.length) }];
       }
 
+      // When the locations the push wrote were: these photos carry none.
+      if (sql.includes('AS "from"')) {
+        return [{ from: null, to: null }];
+      }
+
       if (sql.includes('media_type AS "mediaType"')) {
         if (servedBatch) {
           return [];

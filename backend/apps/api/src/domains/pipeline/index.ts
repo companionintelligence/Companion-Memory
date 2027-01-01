@@ -65,6 +65,7 @@ import { RecordRejectionEntity } from './entities/RecordRejectionEntity';
 import { DeadLetterReaperListener } from './listeners/DeadLetterReaperListener';
 import { FilePreviewSweepRequestListener } from './listeners/FilePreviewSweepRequestListener';
 import { GraphEdgeSweepRequestListener } from './listeners/GraphEdgeSweepRequestListener';
+import { LocationDonorArrivalListener } from './listeners/LocationDonorArrivalListener';
 import { PipelineSliceListener } from './listeners/PipelineSliceListener';
 import { PIPELINE_TICK, PipelineTickCron } from './listeners/PipelineTickCron';
 import { SearchIndexDeadLetterRerunCron } from './listeners/SearchIndexDeadLetterRerunCron';
@@ -79,6 +80,7 @@ import { EventLocationReopenService } from './services/EventLocationReopenServic
 import { EventStatusReopenService } from './services/EventStatusReopenService';
 import { EventTimeReopenService } from './services/EventTimeReopenService';
 import { IdentifierArrivalService } from './services/IdentifierArrivalService';
+import { LocationDonorArrivalService } from './services/LocationDonorArrivalService';
 import { PipelineControlService } from './services/PipelineControlService';
 import { PipelineDispatchService } from './services/PipelineDispatchService';
 import { PipelineRunService } from './services/PipelineRunService';
@@ -310,6 +312,7 @@ const stageProviders: Provider[] = [
     // New evidence re-opens old person-link decisions. Consulted by the control
     // tick per user, before the candidates are counted.
     IdentifierArrivalService,
+    LocationDonorArrivalService,
     PipelineControlService,
     PipelineSliceListener,
     // Rows are enriched AS THEY ARRIVE; the tick is the backstop, not the
@@ -326,6 +329,7 @@ const stageProviders: Provider[] = [
     UnfurlSweepRequestListener,
     FilePreviewSweepRequestListener,
     VideoPlaybackSweepRequestListener,
+    LocationDonorArrivalListener,
     PipelineTickCron,
     // The cron owns the schedule and the cluster-safe advisory lock; the control
     // service owns what a tick DOES. Binding by token rather than importing the

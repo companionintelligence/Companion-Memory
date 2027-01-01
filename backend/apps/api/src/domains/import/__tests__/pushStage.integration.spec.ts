@@ -15,6 +15,10 @@ import {
   SearchIndexBackfillRequestEvent,
 } from '@ci/domains/maintenance/events';
 import { GraphDeltaWriter } from '@ci/domains/memory';
+import {
+  ESTIMATE_LOCATION_REOPEN_QUEUE,
+  EstimateLocationReopenRequestEvent,
+} from '@ci/domains/memory/events';
 
 import { createSyntheticTestUser } from '../../__tests__/support/applianceUser';
 import { buildContact, parseContentLine, unfoldContentLines, type ContentLine } from '../datasources/vcard';
@@ -426,6 +430,222 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
     expect(outcome.partial).toBe(false);
     expect(outcome.detail.graphEdges).toMatchObject({ error: 'pgboss down' });
     expect(outcome.detail.searchIndex).not.toHaveProperty('error');
+  });
+
+  it('asks for a location-estimate re-open over the span of the locations it wrote', async () => {
+    // A GPX track and a mail in one run. The track's fixes go to `position`,
+    // the mail to `communications`; only the fixes can lend a photo a
+    // coordinate, so the span is theirs and the mail's later date is not in it.
+    const runId = await stageEmailWithParticipants();
+    const { dataSource, userId } = harness;
+    // Microseconds on the first, which a JS Date would have dropped.
+    const fixes = [
+      '2024-03-10T09:00:00.123456Z',
+      '2024-03-10T10:00:00.000000Z',
+      '2024-03-10T11:00:00.000000Z',
+    ];
+
+    for (const [index, at] of fixes.entries()) {
+      await dataSource.query(
+        `INSERT INTO ci_import.staged_items
+           (run_id, user_id, data_source, classification, content_hash, occurred_at, latitude, longitude, metadata)
+         VALUES ($1::uuid, $2::uuid, 'gpx', 'location', $3, $4::timestamptz, 38.7139, -9.1335, '{}'::jsonb)`,
+        [runId, userId, `trkpt-${index}`, at],
+      );
+    }
+
+    const { stage, signals } = makeStage();
+
+    const outcome = await stage.run(contextFor(runId));
+
+    const kicks = kicksFor<{ userId: string; from: string; to: string; requestedBy: string }>(
+      signals,
+      EstimateLocationReopenRequestEvent,
+    );
+    expect(kicks).toHaveLength(1);
+    const [{ payload, options }] = kicks;
+    // No singletonKey: two runs pushing at once carry two different spans.
+    expect(options).toEqual({ queue: ESTIMATE_LOCATION_REOPEN_QUEUE });
+    expect(payload).toEqual({
+      userId,
+      from: fixes[0],
+      to: fixes[2],
+      requestedBy: `import-run:${runId}`,
+    });
+    expect(outcome.detail.locationEstimates).toEqual({ requested: { from: fixes[0], to: fixes[2] } });
+  });
+
+  it('asks for no location-estimate re-open when nothing it wrote carries a location', async () => {
+    const runId = await stageEmailWithParticipants();
+    const { stage, signals } = makeStage();
+
+    const outcome = await stage.run(contextFor(runId));
+
+    expect(kicksFor(signals, EstimateLocationReopenRequestEvent)).toHaveLength(0);
+    expect(outcome.detail).not.toHaveProperty('locationEstimates');
+  });
+
+  it('reports a location-estimate request failure in detail without failing the push', async () => {
+    const runId = await harness.startRun();
+
+    await harness.dataSource.query(
+      `INSERT INTO ci_import.staged_items
+         (run_id, user_id, data_source, classification, content_hash, occurred_at, latitude, longitude, metadata)
+       VALUES ($1::uuid, $2::uuid, 'gpx', 'location', 'trkpt-0', '2024-03-10T09:00:00Z', 38.7139, -9.1335, '{}'::jsonb)`,
+      [runId, harness.userId],
+    );
+
+    const { stage, signals } = makeStage();
+    signals.send.mockImplementation(async (event: string) => {
+      if (event === EstimateLocationReopenRequestEvent) {
+        throw new Error('pgboss down');
+      }
+
+      return ['job-1'];
+    });
+
+    const outcome = await stage.run(contextFor(runId));
+
+    expect(outcome.partial).toBe(false);
+    expect(outcome.detail.locationEstimates).toMatchObject({ error: 'pgboss down' });
+  });
+
+  /** Stage one row with a coordinate. `occurredAt` null is a record its source gave no time. */
+  async function stageLocated(
+    runId: string,
+    row: { dataSource: string; classification: string; hash: string; occurredAt: string | null },
+  ): Promise<string> {
+    const [item] = await harness.dataSource.query<Array<{ id: string }>>(
+      `INSERT INTO ci_import.staged_items
+         (run_id, user_id, data_source, classification, content_hash, occurred_at, latitude, longitude, metadata)
+       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::timestamptz, 38.7139, -9.1335, '{}'::jsonb)
+       RETURNING id`,
+      [runId, harness.userId, row.dataSource, row.classification, row.hash, row.occurredAt],
+    );
+
+    return item.id;
+  }
+
+  function reopenKicks(signals: { send: jest.Mock }) {
+    return kicksFor<{ userId: string; from: string; to: string; requestedBy: string }>(
+      signals,
+      EstimateLocationReopenRequestEvent,
+    );
+  }
+
+  it('leaves an undated labeled place out of the span, though it reaches events with its pin', async () => {
+    // A Takeout "Labeled places" entry has a coordinate and no time. It still
+    // gets its events row, dated the import moment (`toCanonical`), so a span
+    // that counted it would run from the track to today.
+    const runId = await harness.startRun();
+    const fixes = ['2024-03-10T09:00:00.000000Z', '2024-03-10T11:00:00.000000Z'];
+
+    for (const [index, at] of fixes.entries()) {
+      await stageLocated(runId, {
+        dataSource: 'gpx',
+        classification: 'location',
+        hash: `trkpt-${index}`,
+        occurredAt: at,
+      });
+    }
+
+    await stageLocated(runId, {
+      dataSource: 'google_maps_places',
+      classification: 'place',
+      hash: 'labeled-gym',
+      occurredAt: null,
+    });
+
+    const { stage, signals, sent } = makeStage();
+
+    await stage.run(contextFor(runId));
+
+    expect(sent.filter(({ destination }) => destination === 'events')).toHaveLength(1);
+    expect(reopenKicks(signals).map(({ payload }) => [payload.from, payload.to])).toEqual([
+      [fixes[0], fixes[1]],
+    ]);
+  });
+
+  it('asks for no re-open when the only location it wrote has no time', async () => {
+    const runId = await harness.startRun();
+
+    await stageLocated(runId, {
+      dataSource: 'google_maps_places',
+      classification: 'place',
+      hash: 'labeled-home',
+      occurredAt: null,
+    });
+
+    const { stage, signals, sent } = makeStage();
+
+    const outcome = await stage.run(contextFor(runId));
+
+    expect(sent.filter(({ destination }) => destination === 'events')).toHaveLength(1);
+    expect(reopenKicks(signals)).toHaveLength(0);
+    expect(outcome.detail).not.toHaveProperty('locationEstimates');
+  });
+
+  it('counts a located photo whose event was written before its content row failed', async () => {
+    // `events` comes before `content` in DESTINATION_ORDER and each
+    // destination is its own write, so the event stays when the content write
+    // refuses the row. The row ends `failed` with no `pushed_ref`.
+    const runId = await harness.startRun();
+    const takenAt = '2024-03-10T10:10:00.000000Z';
+    const photoId = await stageLocated(runId, {
+      dataSource: 'google_photos',
+      classification: 'photo',
+      hash: 'img-1010',
+      occurredAt: takenAt,
+    });
+
+    const { stage, signals, sent } = makeStage({
+      contentCreate: jest.fn(async () => {
+        throw new Error('content rejected this record');
+      }),
+    });
+
+    await stage.run(contextFor(runId));
+
+    const [row] = await harness.dataSource.query<Array<{ push_status: string; pushed_ref: unknown }>>(
+      `SELECT push_status, pushed_ref FROM ci_import.staged_items WHERE id = $1::uuid`,
+      [photoId],
+    );
+    expect(row).toEqual({ push_status: 'failed', pushed_ref: null });
+    expect(sent.filter(({ destination }) => destination === 'events')).toHaveLength(1);
+    expect(sent.filter(({ destination }) => destination === 'position')).toHaveLength(0);
+    expect(reopenKicks(signals).map(({ payload }) => [payload.from, payload.to])).toEqual([
+      [takenAt, takenAt],
+    ]);
+  });
+
+  it('counts a located row an earlier attempt left failed when this attempt writes nothing', async () => {
+    // The stage can fail after marking rows and before its kicks. The
+    // re-driven push then finds nothing pending. What the earlier attempt settled
+    // still has to reach the request.
+    const runId = await harness.startRun();
+    const takenAt = '2024-03-10T10:10:00.000000Z';
+    const photoId = await stageLocated(runId, {
+      dataSource: 'google_photos',
+      classification: 'photo',
+      hash: 'img-1010',
+      occurredAt: takenAt,
+    });
+
+    await harness.dataSource.query(
+      `UPDATE ci_import.staged_items
+          SET push_status = 'failed', push_error = 'content rejected this record'
+        WHERE id = $1::uuid`,
+      [photoId],
+    );
+
+    const { stage, signals, sent } = makeStage();
+
+    await stage.run(contextFor(runId));
+
+    expect(sent).toHaveLength(0);
+    expect(reopenKicks(signals).map(({ payload }) => [payload.from, payload.to])).toEqual([
+      [takenAt, takenAt],
+    ]);
   });
 
   it('counts entities in its own total, so Read and Save agree on one import', async () => {

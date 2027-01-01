@@ -10,6 +10,7 @@ import { databaseAvailability, resolveConnection } from '../../__tests__/harness
 import { PipelineStateService } from '../../services/PipelineStateService';
 import type { StageResult } from '../../types';
 import {
+  donorInWindowSql,
   ENRICH_ESTIMATE_LOCATION_STAGE_ID,
   ESTIMATE_LOCATION_VERSION,
   ESTIMATE_MAX_GAP_HOURS,
@@ -20,6 +21,7 @@ import {
   estimateLocationStageVersion,
   eventHappenedSql,
   liveEventStatusSql,
+  NO_DONOR_IN_WINDOW,
   RESERVATION_CANCELED_KEY,
   withdrawEstimates,
 } from '../enrich/EstimateLocationStage';
@@ -840,6 +842,81 @@ describe('EstimateLocationStage.run — the donor query keeps every rule the ser
     // that flips to predicted between the load and the write would otherwise
     // abort the entire slice's statement, failing every other id with it.
     expect(h.update()!.sql).toMatch(/COALESCE\(tgt\.is_predicted, false\) = false/i);
+  });
+});
+
+describe('donorInWindowSql: the re-open asks the question the write answers', () => {
+  // `LocationDonorArrivalService` re-opens a `no_donor_in_window` row only when
+  // this says it has a donor now. If the two drift, a looser test re-runs a row
+  // for the same skip and a stricter one leaves a photo off the map for good.
+  // Postgres runs it in pipeline/__tests__/locationDonorArrival.integration.spec.ts.
+  const donor = donorInWindowSql('s', { user: '$1::uuid', gapSeconds: '$9::float8' });
+
+  /** The write's donor text, in the re-open's names: target `s`, owner `$1`, gap `$9`. */
+  async function writeInReopenTerms(): Promise<string> {
+    const h = makeStage([loadedRow(1)]);
+
+    await h.stage.run({ userId: USER }, [eventId(1)]);
+
+    return h
+      .update()!
+      .sql.replace(/\bc\.(start_time|event_id)\b/g, 's.$1')
+      .replaceAll('$2::uuid', '$1::uuid')
+      .replaceAll('$3::float8', '$9::float8')
+      .replaceAll('$5::text', "'estimated'")
+      .replaceAll("','", "', '");
+  }
+
+  it.each([
+    ['the position branch', 'FROM ci.position p WHERE p.user_id = $1::uuid AND p.location IS NOT NULL'],
+    [
+      'the position window',
+      'p.time BETWEEN s.start_time - make_interval(secs => $9::float8) AND s.start_time + make_interval(secs => $9::float8)',
+    ],
+    [
+      'the event branch',
+      'FROM ci.events n WHERE n.user_id = $1::uuid AND n.location_coordinates IS NOT NULL',
+    ],
+    ['never its own donor', 'n.event_id <> s.event_id'],
+    ['only an event that happened', `AND ${eventHappenedSql('n')} AND`],
+    ['never an estimate (the invariant)', "COALESCE(n.metadata->>'location_source', '') <> 'estimated'"],
+    [
+      'never an approximate pin',
+      "COALESCE(n.metadata->>'location_source', '') NOT IN ('approximate', 'user_approximate')",
+    ],
+    [
+      'the event window',
+      'n.start_time BETWEEN s.start_time - make_interval(secs => $9::float8) AND s.start_time + make_interval(secs => $9::float8)',
+    ],
+  ])('shares %s with the write', async (_label, clause) => {
+    expect(donor).toContain(clause);
+    expect(await writeInReopenTerms()).toContain(clause);
+  });
+
+  it('is two EXISTS joined by OR, so either kind of donor is enough', () => {
+    expect(donor).toMatch(
+      /^\(EXISTS \(SELECT 1 FROM ci\.position p .*\) OR EXISTS \(SELECT 1 FROM ci\.events n .*\)\)$/,
+    );
+  });
+
+  it('interpolates only a plain alias and bind placeholders', () => {
+    expect(() => donorInWindowSql('s; DROP TABLE ci.events', { user: '$1', gapSeconds: '$2' })).toThrow(
+      /plain/,
+    );
+    expect(() => donorInWindowSql('s', { user: "'anyone'", gapSeconds: '$2' })).toThrow(/bind placeholder/);
+    expect(() => donorInWindowSql('s', { user: '$1', gapSeconds: '86400' })).toThrow(/bind placeholder/);
+    expect(donorInWindowSql('e', { user: '$3', gapSeconds: '$4::float8' })).toContain(
+      'e.start_time - make_interval(secs => $4::float8)',
+    );
+  });
+
+  it('names the skip the re-open looks for', async () => {
+    const h = makeStage([loadedRow(1)], { filled: [] });
+
+    const results = await h.stage.run({ userId: USER }, [eventId(1)]);
+
+    expect(results.get(eventId(1))).toEqual({ outcome: 'skipped', reason: NO_DONOR_IN_WINDOW });
+    expect(NO_DONOR_IN_WINDOW).toBe('no_donor_in_window');
   });
 });
 

@@ -39,6 +39,12 @@ import {
   ProductModelService,
   ReceiptService,
 } from '@ci/domains/memory';
+// The events leaf for the request: the listener that consumes it is the
+// pipeline's. This domain must not import that module.
+import {
+  ESTIMATE_LOCATION_REOPEN_QUEUE,
+  EstimateLocationReopenRequestEvent,
+} from '@ci/domains/memory/events';
 import { PositionService } from '@ci/domains/position';
 
 import type { ImportRunSource } from '../entities/ImportRunEntity';
@@ -853,6 +859,15 @@ export class PushStage implements ImportStageRunner {
     // people behind those strings are created by the stub pass, and until it
     // runs the person-link stage resolves every name to nobody.
     const personStubs = await this.kickPersonStubs(context, counts);
+    // …and place what was waiting for a place. Positions and located events
+    // are what `enrich.estimate_location` lends photos their coordinates
+    // from. It recorded the photos that had nothing nearby as answered; this
+    // tells it which stretch of time now has something.
+    const locationEstimates = await this.kickLocationEstimateReopen(
+      context,
+      counts,
+      prior.items.pushed + prior.items.failed,
+    );
 
     return {
       // Every staged row is RESOLVED one way or another, and this stage's work
@@ -928,6 +943,9 @@ export class PushStage implements ImportStageRunner {
         // Same, for link previews. Absent when no content rows were written.
         ...(unfurl ? { unfurl } : {}),
         ...(personStubs ? { personStubs } : {}),
+        // Same, for the location-estimate re-open. Absent when the run wrote
+        // no position and no located event.
+        ...(locationEstimates ? { locationEstimates } : {}),
         // Graph edges written between staged items (albums, edits, motion
         // photos). Absent when the run staged no such links.
         ...(itemLinks > 0 ? { itemLinks } : {}),
@@ -1335,6 +1353,120 @@ export class PushStage implements ImportStageRunner {
 
       return { requested: false, error: message };
     }
+  }
+
+  /**
+   * Post-push location kick: tell the pipeline which stretch of time this run
+   * brought locations for, so events that found none nearby when they were
+   * estimated are looked at again.
+   *
+   * `enrich.estimate_location` gives a photo with no GPS the coordinate of the
+   * nearest position or located event within a day. A photo with nothing that
+   * close it records as answered (`no_donor_in_window`). Photos imported
+   * before the location history that covers them would stay off the map for
+   * good. The pipeline re-opens those answers near what this run wrote; this
+   * only says what that was.
+   *
+   * Read back from the ledger, like {@link summarize}, rather than from this
+   * attempt's counters: a push resumed after a crash wrote part of its
+   * positions in the earlier attempt. The span has to cover those too.
+   * Keyed on what the rows BECAME (a `position` row, or an `events` row with a
+   * coordinate) and not on which datasource parsed them, so every location
+   * importer is covered, today's and the next one.
+   *
+   * Only asked when something here could have written a location: this
+   * attempt wrote positions or events, or an earlier attempt settled rows
+   * (pushed, or failed after a partial write) whose destinations this one
+   * cannot see. Fail-soft like the kicks above; the read is a push step and
+   * fails the stage like any other.
+   */
+  private async kickLocationEstimateReopen(
+    context: StageRunContext,
+    counts: DestinationCounts,
+    settledEarlier: number,
+  ): Promise<Record<string, unknown> | null> {
+    if ((counts.position ?? 0) === 0 && (counts.events ?? 0) === 0 && settledEarlier === 0) {
+      return null;
+    }
+
+    const span = await this.retrying(context, 'reading when the pushed locations were', () =>
+      this.locationSpan(context.runId),
+    );
+
+    if (span == null) {
+      return null;
+    }
+
+    try {
+      await this.signals.send(
+        EstimateLocationReopenRequestEvent,
+        { userId: context.userId, from: span.from, to: span.to, requestedBy: `import-run:${context.runId}` },
+        // No singletonKey: two runs pushing at once carry two different spans,
+        // and collapsing them would drop one.
+        { queue: ESTIMATE_LOCATION_REOPEN_QUEUE },
+      );
+      this.logger.log('Post-push location-estimate re-open requested', { runId: context.runId, ...span });
+
+      return { requested: span };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+
+      this.logger.warn(
+        'Post-push location-estimate request failed; unplaced events wait for a version bump',
+        {
+          runId: context.runId,
+          error: message,
+        },
+      );
+
+      return { requested: span, error: message };
+    }
+  }
+
+  /**
+   * The first and last instant of every location this run's push wrote, or
+   * null when it wrote none. A location is a row that reached `position`, or
+   * one that reached `events` carrying a coordinate: the two donors
+   * `enrich.estimate_location` reads. The instant is the one the destination
+   * row got (`toCanonical`'s `startTime`), in UTC to the microsecond.
+   *
+   * Only dated rows. An undated labeled place still reaches `events` with its
+   * coordinate, but its `start_time` is the import moment, which says nothing
+   * about when anyone was there. Counting it would stretch the span from the
+   * real history to today and re-open the photos taken around the import
+   * against a pin that was never a fix.
+   *
+   * A row that FAILED counts when it carries a coordinate. `pushed_ref` is
+   * written only for pushed rows, yet a failed row may already have written
+   * its located event before a later destination refused it (`events` comes
+   * before `content` and `position` in {@link DESTINATION_ORDER}). A wider
+   * span costs only a longer walk: the pipeline re-opens a row only when it
+   * has a donor now.
+   */
+  private async locationSpan(runId: string): Promise<{ from: string; to: string } | null> {
+    const [row] = await this.dataSource.query<Array<{ from: string | null; to: string | null }>>(
+      `SELECT to_char(min(l.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "from",
+              to_char(max(l.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "to"
+         FROM (SELECT occurred_at AS at
+                 FROM ci_import.staged_items
+                WHERE run_id = $1::uuid
+                  AND occurred_at IS NOT NULL
+                  AND ((push_status = 'pushed'
+                        AND (pushed_ref -> 'destinations' ? 'position'
+                             OR (pushed_ref -> 'destinations' ? 'events'
+                                 AND latitude IS NOT NULL
+                                 AND longitude IS NOT NULL)))
+                       OR (push_status = 'failed'
+                           AND latitude IS NOT NULL
+                           AND longitude IS NOT NULL))) l`,
+      [runId],
+    );
+
+    if (row?.from == null || row.to == null) {
+      return null;
+    }
+
+    return { from: row.from, to: row.to };
   }
 
   /**
