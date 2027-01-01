@@ -105,6 +105,8 @@ interface Options {
   afterTime?: Date;
   afterId?: string;
   eventTypes?: string[];
+  /** Event types to leave out. An event with no event_type is kept. */
+  excludeEventTypes?: string[];
   /** "Connector": event.source_system values to include (e.g. 'gmail','imessage'). */
   connectors?: string[];
   /** "Who": person name patterns matched (ILIKE) against linked Person entities. */
@@ -3130,6 +3132,15 @@ export class CalendarEventService {
       query = query.andWhere('event.event_type IN (:...eventTypes)', {
         eventTypes: options.eventTypes,
       });
+    }
+
+    // NOT IN alone would also drop every event whose event_type is NULL (NULL NOT IN (...) is
+    // not true). Those are meant to stay.
+    if (options.excludeEventTypes && options.excludeEventTypes.length > 0) {
+      query = query.andWhere(
+        '(event.event_type IS NULL OR event.event_type NOT IN (:...excludeEventTypes))',
+        { excludeEventTypes: options.excludeEventTypes },
+      );
     }
 
     // "Connector": restrict to the selected data sources.

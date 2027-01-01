@@ -50,6 +50,14 @@ export class SearchInput {
   @Field(() => [String], { nullable: true })
   eventTypes?: string[];
 
+  /**
+   * The opposite of `eventTypes`: leaves out events of these types. Only affects entities of
+   * type `event`. An event with no type is kept. Atlas sets it to load photos and other
+   * located memories without the Timeline visits and travel that would fill its cap.
+   */
+  @Field(() => [String], { nullable: true })
+  excludeEventTypes?: string[];
+
   @Field(() => String, { nullable: true })
   startTime?: string;
 

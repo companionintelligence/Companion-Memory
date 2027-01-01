@@ -107,6 +107,56 @@ describe('CalendarEventService — event-type ("how") filtering', () => {
     });
   });
 
+  describe('getEntitiesForEvents with excludeEventTypes', () => {
+    const exclusionOf = () =>
+      (qb.calls.andWhere ?? []).find(([clause]) => String(clause).includes('excludeEventTypes'));
+
+    it('leaves out the listed event types and keeps events that have no type', async () => {
+      await setup([{ event_id: 'e1' }]);
+
+      await service.getEntitiesForEvents(ctx, {
+        limit: 25,
+        excludeEventTypes: ['visit', 'travel', 'journey'],
+      });
+
+      const exclusion = exclusionOf();
+      expect(exclusion?.[0]).toBe(
+        '(event.event_type IS NULL OR event.event_type NOT IN (:...excludeEventTypes))',
+      );
+      expect(exclusion?.[1]).toEqual({ excludeEventTypes: ['visit', 'travel', 'journey'] });
+    });
+
+    it('adds no exclusion when the list is empty or omitted', async () => {
+      await setup([]);
+      await service.getEntitiesForEvents(ctx, { limit: 25, excludeEventTypes: [] });
+      expect(exclusionOf()).toBeUndefined();
+
+      await setup([]);
+      await service.getEntitiesForEvents(ctx, { limit: 25 });
+      expect(exclusionOf()).toBeUndefined();
+    });
+
+    it('binds the exclusion apart from eventTypes, so both apply', async () => {
+      await setup([]);
+
+      await service.getEntitiesForEvents(ctx, {
+        limit: 25,
+        eventTypes: ['visit', 'photo'],
+        excludeEventTypes: ['visit'],
+      });
+
+      const clauses = (qb.calls.andWhere ?? []).map(([clause, params]) => [String(clause), params]);
+      expect(clauses).toContainEqual([
+        'event.event_type IN (:...eventTypes)',
+        { eventTypes: ['visit', 'photo'] },
+      ]);
+      expect(clauses).toContainEqual([
+        '(event.event_type IS NULL OR event.event_type NOT IN (:...excludeEventTypes))',
+        { excludeEventTypes: ['visit'] },
+      ]);
+    });
+  });
+
   describe('getDistinctEventTypes', () => {
     it('selects distinct, non-null event types for the user', async () => {
       await setup([{ event_type: 'called' }, { event_type: 'visited' }]);

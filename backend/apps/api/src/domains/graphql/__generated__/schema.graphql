@@ -3640,6 +3640,7 @@ input SearchInput {
   direction: String
   endTime: String
   eventTypes: [String!]
+  excludeEventTypes: [String!]
   excludeTypes: [String!]
   fileKinds: [String!]
   first: Int

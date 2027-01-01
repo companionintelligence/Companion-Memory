@@ -597,6 +597,8 @@ export class SearchResolver {
       startTime: input.startTime ? new Date(input.startTime) : undefined,
       endTime: input.endTime ? new Date(input.endTime) : undefined,
       eventTypes: input.eventTypes && input.eventTypes.length > 0 ? input.eventTypes : undefined,
+      excludeEventTypes:
+        input.excludeEventTypes && input.excludeEventTypes.length > 0 ? input.excludeEventTypes : undefined,
       connectors: input.connectors && input.connectors.length > 0 ? input.connectors : undefined,
       people: input.people && input.people.length > 0 ? input.people : undefined,
       places: input.places && input.places.length > 0 ? input.places : undefined,
@@ -756,6 +758,8 @@ export class SearchResolver {
     const query = input.query != null && input.query.length > 0 ? input.query : undefined;
     const tags = input.tags && input.tags.length > 0 ? input.tags : undefined;
     const eventTypes = input.eventTypes && input.eventTypes.length > 0 ? input.eventTypes : undefined;
+    const excludeEventTypes =
+      input.excludeEventTypes && input.excludeEventTypes.length > 0 ? input.excludeEventTypes : undefined;
     const hasTypes =
       (input.includeTypes != null && input.includeTypes.length > 0) ||
       (input.excludeTypes != null && input.excludeTypes.length > 0);
@@ -873,6 +877,7 @@ export class SearchResolver {
         includeFiles: input.includeFiles,
         startTime,
         eventTypes,
+        excludeEventTypes,
         eventFilter,
         connectors,
         direction,
@@ -965,6 +970,7 @@ export class SearchResolver {
               startTime,
               endTime,
               eventTypes,
+              excludeEventTypes,
               order: { startTime: 'DESC' },
               limit: 5000,
             })
@@ -1076,6 +1082,22 @@ export class SearchResolver {
         const eventType = (entry.entity as { eventType?: string | null }).eventType;
 
         return eventType != null && allowed.has(eventType);
+      });
+    }
+
+    // Its opposite, on the same paths: drop events of the listed types. An event with no type
+    // stays, as it does in SQL (CalendarEventService.applyEventFilters).
+    if (excludeEventTypes != null && candidateSource !== 'timed') {
+      const excluded = new Set(excludeEventTypes);
+
+      entries = entries.filter((entry) => {
+        if (entry.type !== 'event') {
+          return true;
+        }
+
+        const eventType = (entry.entity as { eventType?: string | null }).eventType;
+
+        return eventType == null || !excluded.has(eventType);
       });
     }
 
@@ -1276,6 +1298,7 @@ export class SearchResolver {
       afterTime,
       afterId,
       eventTypes,
+      excludeEventTypes,
       eventFilter,
       connectors,
       direction,
@@ -1294,6 +1317,8 @@ export class SearchResolver {
       afterTime?: Date;
       afterId?: string;
       eventTypes?: string[];
+      /** Event types to leave out (see SearchInput.excludeEventTypes). */
+      excludeEventTypes?: string[];
       eventFilter?: EventFilter;
       /** The How filter — applied to every sourced type, see SOURCED_TYPES. */
       connectors?: string[];
@@ -1328,6 +1353,7 @@ export class SearchResolver {
       afterTime?: Date;
       afterId?: string;
       eventTypes?: string[];
+      excludeEventTypes?: string[];
       connectors?: string[];
       people?: string[];
       places?: string[];
@@ -1342,6 +1368,10 @@ export class SearchResolver {
 
     if (eventTypes && eventTypes.length > 0) {
       eventOptions.eventTypes = eventTypes;
+    }
+
+    if (excludeEventTypes && excludeEventTypes.length > 0) {
+      eventOptions.excludeEventTypes = excludeEventTypes;
     }
 
     const browserActivityOptions: {
@@ -1550,6 +1580,7 @@ export class SearchResolver {
       startTime,
       endTime,
       eventTypes,
+      excludeEventTypes,
       eventFilter,
       connectors,
       direction,
@@ -1561,6 +1592,7 @@ export class SearchResolver {
       startTime?: Date;
       endTime?: Date;
       eventTypes?: string[];
+      excludeEventTypes?: string[];
       eventFilter?: EventFilter;
       connectors?: string[];
       direction?: string;
@@ -1583,6 +1615,7 @@ export class SearchResolver {
     const eventOptions = {
       ...sourcedOptions,
       ...(eventTypes && eventTypes.length > 0 ? { eventTypes } : {}),
+      ...(excludeEventTypes && excludeEventTypes.length > 0 ? { excludeEventTypes } : {}),
       ...(eventFilter ?? {}),
     };
 

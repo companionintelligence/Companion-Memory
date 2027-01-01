@@ -525,6 +525,61 @@ const COMPASS_SEARCH_INPUT = {
   first: 20,
 };
 
+/**
+ * Atlas's located history (CI-Spatial-Atlas's `LOCATED_HISTORY_QUERY`, packages/story-schema/src/memory.ts). Its
+ * main load leaves out Google Timeline's visits, travel and journeys, which would otherwise fill its 2,000. Its
+ * Timeline layer asks for the visits alone in the area on screen.
+ */
+const ATLAS_HISTORY = `query AtlasLocatedHistory($first: Int = 100, $after: String, $startTime: String, $endTime: String, $bbox: [Float!], $eventTypes: [String!], $excludeEventTypes: [String!]) {
+  search(input: {
+    includeTypes: ["event"]
+    eventTypes: $eventTypes
+    excludeEventTypes: $excludeEventTypes
+    hasLocation: true
+    startTime: $startTime
+    endTime: $endTime
+    bbox: $bbox
+    sortBy: "time"
+    sortOrder: "desc"
+    first: $first
+    after: $after
+  }) {
+    totalCount
+    pageInfo { hasNextPage endCursor }
+    edges {
+      cursor
+      node {
+        __typename
+        ... on EventType {
+          id eventType title startTime endTime locationName locationCoordinates mediaContentType previewUrl mediaUrl
+          mediaWidth mediaHeight category durationMinutes sourceSystem timeSource
+          location { id name placeKind }
+        }
+      }
+    }
+  }
+}`;
+
+const ATLAS_REQUESTS: Record<string, Record<string, unknown>> = {
+  'the main load, without the Timeline kinds': {
+    first: 100,
+    excludeEventTypes: ['visit', 'travel', 'journey'],
+  },
+  'the main load of a selection, a page on': {
+    first: 100,
+    after: 'cursor',
+    startTime: '2026-06-01T00:00:00.000Z',
+    endTime: '2026-06-09T23:59:59.999Z',
+    bbox: [-9.25, 38.68, -9.08, 38.8],
+    excludeEventTypes: ['visit', 'travel', 'journey'],
+  },
+  'the Timeline layer: the visits in the area on screen': {
+    first: 100,
+    bbox: [-9.25, 38.68, -9.08, 38.8],
+    eventTypes: ['visit'],
+  },
+};
+
 /** What the guard refuses in a located search that also sets `input`. */
 const searchRefusals = (input: Record<string, unknown>) =>
   historyInputRefusals(schema, 'search', { input: { hasLocation: true, ...input } });
@@ -693,6 +748,16 @@ describe('historyInputRefusals', () => {
         },
       }),
     ).toEqual([]);
+  });
+
+  it.each(Object.entries(ATLAS_REQUESTS))('runs what Atlas sends: %s', (_label, variables) => {
+    expect(refusalsOfRequest(ATLAS_HISTORY, variables)).toEqual([]);
+  });
+
+  it('lets a search and map pins leave kinds of event out: that matches only the kind, which the caller may select', () => {
+    expect(searchRefusals({ excludeEventTypes: ['visit', 'travel', 'journey'] })).toEqual([]);
+    expect(mapPinRefusals({ excludeEventTypes: ['visit'] })).toEqual([]);
+    expect(searchRefusals({ excludeEventTypes: null })).toEqual([]);
   });
 
   it.each(REFUSED_SEARCH_INPUTS)('refuses a search by %s', (_label, input, coordinate) => {
@@ -926,6 +991,20 @@ describe('enforceHistoryScope and enforceApiKeyScopes', () => {
 
     expect(call).toThrow(ForbiddenException);
     expect(graphqlErrorOf(call)).toEqual({ message: expect.stringMatching(message), code: 'FORBIDDEN' });
+  });
+
+  it("lets a history principal run Atlas's main load, which leaves the Timeline kinds out", () => {
+    const args = {
+      input: {
+        includeTypes: ['event'],
+        hasLocation: true,
+        excludeEventTypes: ['visit', 'travel', 'journey'],
+      },
+    };
+
+    expect(() =>
+      enforceApiKeyScopes(historyRoute, graphqlContext(ATLAS_HISTORY, 'search', args), request()),
+    ).not.toThrow();
   });
 
   it('refuses it a field outside the list, at any depth', () => {

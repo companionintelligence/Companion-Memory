@@ -197,6 +197,117 @@ describe('SearchResolver — event-type ("how") filter', () => {
     expect(decoded).not.toContainEqual({ type: 'event', id: 'ev-called' });
   });
 
+  /** Google Timeline's stop, a photo, an event with no type at all and a person. */
+  function timelineResolved() {
+    return new Map<string, unknown>([
+      ['event:ev-visit', { type: 'event', id: 'ev-visit', entity: { id: 'ev-visit', eventType: 'visit' } }],
+      ['event:ev-photo', { type: 'event', id: 'ev-photo', entity: { id: 'ev-photo', eventType: 'photo' } }],
+      [
+        'event:ev-untyped',
+        { type: 'event', id: 'ev-untyped', entity: { id: 'ev-untyped', eventType: null } },
+      ],
+      ['person:p1', { type: 'person', id: 'p1', entity: { id: 'p1', name: 'Bob' } }],
+    ]);
+  }
+
+  const timelineHits = [
+    { id: 'ev-visit', type: 'event' },
+    { id: 'ev-photo', type: 'event' },
+    { id: 'ev-untyped', type: 'event' },
+    { id: 'p1', type: 'person' },
+  ];
+
+  it('pushes excludeEventTypes into the SQL query and its total on the timed path', async () => {
+    const { resolver, eventService } = makeResolver({});
+
+    await resolver.search(context, {
+      includeTypes: ['event'],
+      hasLocation: true,
+      excludeEventTypes: ['visit', 'travel', 'journey'],
+    } as SearchInput);
+
+    expect(eventService.getEntitiesForEvents).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ excludeEventTypes: ['visit', 'travel', 'journey'] }),
+    );
+    expect(eventService.countEntitiesForEvents).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ excludeEventTypes: ['visit', 'travel', 'journey'] }),
+    );
+  });
+
+  it('sends no exclusion to SQL when the list is empty', async () => {
+    const { resolver, eventService } = makeResolver({});
+
+    await resolver.search(context, { includeTypes: ['event'], excludeEventTypes: [] } as SearchInput);
+
+    const [[, options]] = eventService.getEntitiesForEvents.mock.calls as [
+      unknown,
+      Record<string, unknown>,
+    ][];
+    expect(options).not.toHaveProperty('excludeEventTypes');
+  });
+
+  it.each([
+    ['query', { query: 'lisbon' }],
+    ['tags', { tags: ['trip'] }],
+  ])(
+    'drops the excluded event types on the %s path, keeping untyped events and non-events',
+    async (_path, input) => {
+      const { resolver } = makeResolver({
+        searchResults: timelineHits,
+        tagResults: timelineHits,
+        resolved: timelineResolved(),
+      });
+
+      const result = await resolver.search(context, {
+        ...input,
+        excludeEventTypes: ['visit', 'travel', 'journey'],
+      } as SearchInput);
+
+      expect(decodedTypesAndIds(result)).toEqual(
+        expect.arrayContaining([
+          { type: 'event', id: 'ev-photo' },
+          { type: 'event', id: 'ev-untyped' },
+          { type: 'person', id: 'p1' },
+        ]),
+      );
+      expect(decodedTypesAndIds(result)).not.toContainEqual({ type: 'event', id: 'ev-visit' });
+    },
+  );
+
+  it('narrows the located candidates of a text search by the exclusion too', async () => {
+    const { resolver, eventService } = makeResolver({
+      searchResults: timelineHits,
+      resolved: timelineResolved(),
+    });
+
+    await resolver.search(context, {
+      query: 'lisbon',
+      hasLocation: true,
+      excludeEventTypes: ['visit'],
+    } as SearchInput);
+
+    expect(eventService.getEntitiesForEvents).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ hasLocation: true, excludeEventTypes: ['visit'] }),
+    );
+  });
+
+  it('applies eventTypes and excludeEventTypes together', async () => {
+    const { resolver } = makeResolver({ searchResults: timelineHits, resolved: timelineResolved() });
+
+    const result = await resolver.search(context, {
+      query: 'lisbon',
+      eventTypes: ['visit', 'photo'],
+      excludeEventTypes: ['visit'],
+    } as SearchInput);
+
+    expect(decodedTypesAndIds(result).filter(({ type }) => type === 'event')).toEqual([
+      { type: 'event', id: 'ev-photo' },
+    ]);
+  });
+
   it('does not narrow events when eventTypes is omitted', async () => {
     const { resolver } = makeResolver({
       searchResults: [
