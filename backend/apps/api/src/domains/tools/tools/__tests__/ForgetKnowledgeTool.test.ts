@@ -1801,11 +1801,13 @@ describe('ForgetKnowledgeTool files, archive_and_delete', () => {
       files.purge.mockRejectedValueOnce(new StoredObjectsDeletedError([E2], new Error('connection reset')));
 
       const graphUtility = makeGraphUtility({
+        relationshipsById: { [R_EXPLICIT]: fakeRel(R_EXPLICIT) },
         nodes: { [E1]: { entityType: 'Item' }, [E2]: { entityType: 'File' } },
       });
 
       const result = await fileTool(graphUtility, files, { items }).execute(CONTEXT, {
         entityIds: [E1, E2],
+        relationshipIds: [R_EXPLICIT],
         mode: 'archive_and_delete',
       });
 
@@ -1817,7 +1819,7 @@ describe('ForgetKnowledgeTool files, archive_and_delete', () => {
           receipt: {
             outcome: 'partial',
             removed: { entityIds: [E1] },
-            pending: { storedObjectsDeletedFor: [E2] },
+            pending: { storedObjectsDeletedFor: [E2], unresolvedRelationshipIds: [R_EXPLICIT] },
           },
         },
       });
@@ -3169,7 +3171,7 @@ describe('ForgetKnowledgeTool failures', () => {
       expect(result.error).toMatchObject({
         code: 'EXECUTION_ERROR',
         retryable: true,
-        details: { deletedEntityIds: [E1, NAMED_PHOTO, E3] },
+        details: { deletedEntityIds: [E1, NAMED_PHOTO, E3], receipt: { removed: { eventContentCount: 2 } } },
       });
     });
   });

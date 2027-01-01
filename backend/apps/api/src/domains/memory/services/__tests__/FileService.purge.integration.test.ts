@@ -777,6 +777,7 @@ describeWithDb(`FileService.purge against Postgres (${availability.target})`, ()
       // column existed, which is a file by the shape of its external id.
       const wrapped = await wrappingContent(doomed.fileId, 'file');
       const unclassified = await wrappingContent(doomed.fileId, null);
+      const upperCase = await wrappingContent(doomed.fileId.toUpperCase(), 'file');
       // Not a file, whatever it holds: the kind says so.
       const uri = await wrappingContent(doomed.fileId, 'external_uri');
       // Somebody else's.
@@ -784,8 +785,8 @@ describeWithDb(`FileService.purge against Postgres (${availability.target})`, ()
 
       const purged = await files.purge(owner, [doomed.nodeId]);
 
-      expect(purged.wrappingContentIds.sort()).toEqual([wrapped, unclassified].sort());
-      for (const id of [wrapped, unclassified, uri, theirs]) {
+      expect(purged.wrappingContentIds.sort()).toEqual([wrapped, unclassified, upperCase].sort());
+      for (const id of [wrapped, unclassified, upperCase, uri, theirs]) {
         expect(await exists('SELECT count(*) FROM ci.content WHERE id = $1', id)).toBe(true);
         expect(await nodeExists(id)).toBe(true);
       }

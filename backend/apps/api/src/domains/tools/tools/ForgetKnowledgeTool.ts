@@ -623,7 +623,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     const wrapped = evidence.wrapped;
 
     try {
-      await this.purgeEvents(nodes, ownerId, destroyed, wrapped, contentsOnly);
+      await this.purgeEvents(nodes, ownerId, destroyed, evidence, contentsOnly);
       await this.purgeContent(nodes, ownerId, destroyed, wrapped, contentsOnly);
       await this.purgeCommunications(nodes, ownerId, destroyed, warnings, wrapped, contentsOnly, evidence);
       await this.purgePeople(nodes, ownerId, destroyed, warnings, evidence);
@@ -660,7 +660,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     nodes: GraphNodeEntity[],
     ownerId: string,
     destroyed: Set<string>,
-    wrapped: WrappedStep[],
+    evidence: ForgetEvidence,
     contentsOnly: Set<string>,
   ): Promise<void> {
     const eventIds = nodes.filter((node) => node.entity_type === 'Event').map((node) => node.entity_id);
@@ -678,7 +678,9 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     }
 
     purged.eventIds.forEach((id) => destroyed.add(id));
-    this.collectWrappedFiles(purged.files, 'content or event', nodes, destroyed, wrapped);
+    // Event cascades follow the foreign key regardless of owner. Do not expose other rows' IDs.
+    evidence.eventContentCount = purged.contentIds.length;
+    this.collectWrappedFiles(purged.files, 'content or event', nodes, destroyed, evidence.wrapped);
 
     // A content node named in this call that hung off one of those events went with it. It is gone, so
     // it is neither the next step's to purge nor the generic path's to delete.
@@ -845,6 +847,7 @@ export class ForgetKnowledgeTool extends BaseTool<ForgetKnowledgeInput, ForgetKn
     }
 
     evidence.messageSources = purged.suppressedSources ?? 0;
+    evidence.messageAttachmentContentIds = purged.contentIds;
     purged.communicationIds.forEach((id) => destroyed.add(id));
 
     if (purged.contentIds.length > 0) {

@@ -34,6 +34,10 @@ export class ForgetEvidence {
 
   messageSources = 0;
 
+  messageAttachmentContentIds: string[] = [];
+
+  eventContentCount = 0;
+
   peopleRemoved = 0;
 
   constructor(
@@ -76,6 +80,8 @@ export class ForgetEvidence {
         relationshipIds: deleting ? relationships : [],
         originalFileIds: [...gone].filter((id) => !copies.has(id)),
         derivedFileIds: [...copies],
+        messageAttachmentContentIds: this.messageAttachmentContentIds,
+        eventContentCount: this.eventContentCount,
         storedObjects,
       },
       retained: {
@@ -100,6 +106,7 @@ export class ForgetEvidence {
         storedObjectsDeletedFor: bytesOnly,
         objectDeletesUnverified: this.wrapped.reduce((count, step) => count + step.queuedObjects, 0),
         derivedRecords: 'not_independently_verified',
+        unresolvedRelationshipIds: outcome === 'partial' ? this.targets.relationshipIds : [],
         unresolvedEntityIds:
           outcome === 'partial' ? this.targets.entityIds.filter((id) => !entities.includes(id)) : [],
       },

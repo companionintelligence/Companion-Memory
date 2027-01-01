@@ -505,6 +505,7 @@ describeWithDb(
       const result = await forget([text]);
 
       expect(result.success).toBe(true);
+      expect(result.data?.receipt.removed.messageAttachmentContentIds).toEqual([link]);
       expect(await contentExists(link)).toBe(false);
       expect(await nodeExists(link)).toBe(false);
       expect(storage.deleteObjects).not.toHaveBeenCalled();
