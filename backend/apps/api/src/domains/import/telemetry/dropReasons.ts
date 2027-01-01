@@ -178,6 +178,9 @@ export const DROP_SLUG_REASONS: Readonly<Record<string, DropReason>> = {
   excluded_reply: 'filtered',
   excluded_retweet: 'filtered',
   outside_timeframe: 'filtered',
+  // google_timeline.ts: a trip summary past the limit held between passes, far
+  // beyond any real export.
+  journey_over_limit: 'filtered',
   macos_unsupported_stream: 'unsupported_shape',
   non_message: 'filtered',
   // telegram.ts: a chat entry whose `type` is not 'message' (a service event —
@@ -246,6 +249,8 @@ export const DROP_SLUG_REASONS: Readonly<Record<string, DropReason>> = {
   undated_retweet: 'no_timestamp',
   // _garmin_connect_export.ts: an activity or night with no start time.
   garmin_undated_record: 'no_timestamp',
+  // google_timeline.ts: a visit, travel leg or trip summary with no start time.
+  segment_without_time: 'no_timestamp',
   // A GPS sample with no fix is a row with a time and no coordinates, which is
   // the same hole in the other axis.
   position_without_fix: 'empty_record',
@@ -293,6 +298,11 @@ export const DROP_SLUG_REASONS: Readonly<Record<string, DropReason>> = {
   // snapchat.ts: a history array that is neither a "Received/Sent ... History"
   // list nor a conversation whose records carry IsSender.
   snapchat_unknown_layout: 'unsupported_shape',
+  // google_timeline.ts: a segment that is none of visit, activity, path or
+  // trip summary, and the raw signals that are not positions (Wi-Fi scans,
+  // activity guesses), which have no home in Memory.
+  unknown_segment: 'unsupported_shape',
+  unimported_signal: 'unsupported_shape',
 
   // Read failures.
   no_end_marker: 'unreadable_source',
@@ -302,6 +312,8 @@ export const DROP_SLUG_REASONS: Readonly<Record<string, DropReason>> = {
   malformed_row: 'unreadable_source',
   // tiktok.ts: a JSON list entry that is not an object at all.
   malformed_entry: 'unreadable_source',
+  // google_timeline.ts: one segment longer than the parser will hold in memory.
+  oversized_entry: 'unreadable_source',
   // kindle.ts: a clipping block that did not match the export's own format.
   malformed_clip: 'unreadable_source',
   // whatsapp.ts: a chat file in which no line reads as a message header, one

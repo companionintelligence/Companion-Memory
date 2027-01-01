@@ -1,0 +1,63 @@
+{
+  "timelineObjects": [
+    {
+      "placeVisit": {
+        "location": {
+          "latitudeE7": 387131000,
+          "longitudeE7": -91302000,
+          "placeId": "ChIJfake_home_000001",
+          "address": "Rua Inventada 1, 1100-000 Lisboa",
+          "name": "Rua Inventada 1",
+          "semanticType": "TYPE_HOME",
+          "sourceInfo": { "deviceTag": 111111111 },
+          "locationConfidence": 96.5
+        },
+        "duration": { "startTimestampMs": "1559372400000", "endTimestampMs": "1559379600000" },
+        "placeConfidence": "HIGH_CONFIDENCE",
+        "centerLatE7": 387131000,
+        "centerLngE7": -91302000,
+        "visitConfidence": 90
+      }
+    },
+    {
+      "activitySegment": {
+        "startLocation": { "latitudeE7": 387131000, "longitudeE7": -91302000, "sourceInfo": { "deviceTag": 111111111 } },
+        "endLocation": { "latitudeE7": 387223000, "longitudeE7": -91393000, "sourceInfo": { "deviceTag": 111111111 } },
+        "duration": { "startTimestampMs": "1559379600000", "endTimestampMs": "1559381400000" },
+        "distance": 1510,
+        "activityType": "WALKING",
+        "confidence": "HIGH",
+        "activities": [
+          { "activityType": "WALKING", "probability": 91.2 },
+          { "activityType": "IN_PASSENGER_VEHICLE", "probability": 4.1 }
+        ],
+        "waypointPath": {
+          "waypoints": [
+            { "latE7": 387150000, "lngE7": -91320000 },
+            { "latE7": 387200000, "lngE7": -91370000 }
+          ],
+          "source": "INFERRED",
+          "distanceMeters": 1505.2
+        },
+        "simplifiedRawPath": {
+          "points": [{ "latE7": 387160000, "lngE7": -91340000, "accuracyMeters": 10, "timestampMs": "1559380200000" }]
+        }
+      }
+    },
+    {
+      "placeVisit": {
+        "location": {
+          "latitudeE7": 387223000,
+          "longitudeE7": -91393000,
+          "placeId": "ChIJfake_work_000002",
+          "address": "Avenida Ficticia 20, 1000-000 Lisboa",
+          "name": "Escritorio Inventado",
+          "semanticType": "TYPE_WORK",
+          "locationConfidence": 92.1
+        },
+        "duration": { "startTimestampMs": "1559381400000", "endTimestampMs": "1559408400000" },
+        "placeConfidence": "HIGH_CONFIDENCE"
+      }
+    }
+  ]
+}

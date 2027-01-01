@@ -1,0 +1,163 @@
+{
+  "semanticSegments": [
+    {
+      "startTime": "2024-06-01T00:00:00.000+01:00",
+      "endTime": "2024-06-01T08:30:00.000+01:00",
+      "startTimeTimezoneUtcOffsetMinutes": 60,
+      "endTimeTimezoneUtcOffsetMinutes": 60,
+      "visit": {
+        "hierarchyLevel": 0,
+        "probability": 0.9,
+        "topCandidate": {
+          "placeId": "ChIJfake_home_000001",
+          "semanticType": "INFERRED_HOME",
+          "probability": 0.95,
+          "placeLocation": { "latLng": "38.7131000°, -9.1302000°" }
+        }
+      }
+    },
+    {
+      "startTime": "2024-06-01T08:00:00.000+01:00",
+      "endTime": "2024-06-01T10:00:00.000+01:00",
+      "timelinePath": [
+        { "point": "38.7140000°, -9.1310000°", "time": "2024-06-01T08:35:00.000+01:00" },
+        { "point": "38.7170000°, -9.1350000°", "time": "2024-06-01T08:45:00.000+01:00" },
+        { "point": "38.7210000°, -9.1380000°", "time": "2024-06-01T08:55:00.000+01:00" },
+        { "point": "38.7223000°, -9.1393000°", "time": "2024-06-01T09:30:00.000+01:00" }
+      ]
+    },
+    {
+      "startTime": "2024-06-01T08:30:00.000+01:00",
+      "endTime": "2024-06-01T09:00:00.000+01:00",
+      "startTimeTimezoneUtcOffsetMinutes": 60,
+      "endTimeTimezoneUtcOffsetMinutes": 60,
+      "activity": {
+        "start": { "latLng": "38.7131000°, -9.1302000°" },
+        "end": { "latLng": "38.7223000°, -9.1393000°" },
+        "distanceMeters": 1520.4,
+        "probability": 0.98,
+        "topCandidate": { "type": "WALKING", "probability": 0.87 }
+      }
+    },
+    {
+      "startTime": "2024-06-01T09:00:00.000+01:00",
+      "endTime": "2024-06-01T17:30:00.000+01:00",
+      "visit": {
+        "hierarchyLevel": 0,
+        "probability": 0.92,
+        "topCandidate": {
+          "placeId": "ChIJfake_work_000002",
+          "semanticType": "INFERRED_WORK",
+          "probability": 0.9,
+          "placeLocation": { "latLng": "38.7223000°, -9.1393000°" }
+        }
+      }
+    },
+    {
+      "startTime": "2024-06-01T17:45:00.000+01:00",
+      "endTime": "2024-06-01T18:30:00.000+01:00",
+      "visit": {
+        "hierarchyLevel": 0,
+        "probability": 0.7,
+        "topCandidate": {
+          "placeId": "ChIJfake_cafe_000003",
+          "semanticType": "UNKNOWN",
+          "probability": 0.64,
+          "placeLocation": { "latLng": "38.7105000°, -9.1366000°" }
+        }
+      }
+    },
+    {
+      "startTime": "2024-06-07T09:00:00.000+01:00",
+      "endTime": "2024-06-09T18:00:00.000+01:00",
+      "timelineMemory": {
+        "trip": {
+          "distanceFromOriginKms": 274,
+          "destinations": [
+            { "identifier": { "placeId": "ChIJfake_porto_hotel_04" } },
+            { "identifier": { "placeId": "ChIJfake_porto_museum05" } }
+          ]
+        }
+      }
+    },
+    {
+      "startTime": "2024-06-07T09:00:00.000+01:00",
+      "endTime": "2024-06-07T12:00:00.000+01:00",
+      "activity": {
+        "start": { "latLng": "38.7139000°, -9.1335000°" },
+        "end": { "latLng": "41.1496000°, -8.6110000°" },
+        "distanceMeters": 274000,
+        "probability": 0.99,
+        "topCandidate": { "type": "IN_TRAIN", "probability": 0.93 }
+      }
+    },
+    {
+      "startTime": "2024-06-07T12:30:00.000+01:00",
+      "endTime": "2024-06-08T09:30:00.000+01:00",
+      "visit": {
+        "hierarchyLevel": 0,
+        "probability": 0.85,
+        "topCandidate": {
+          "placeId": "ChIJfake_porto_hotel_04",
+          "semanticType": "UNKNOWN",
+          "probability": 0.8,
+          "placeLocation": { "latLng": "41.1496000°, -8.6110000°" }
+        }
+      }
+    },
+    {
+      "startTime": "2024-06-08T10:00:00.000+01:00",
+      "endTime": "2024-06-08T12:00:00.000+01:00",
+      "visit": {
+        "hierarchyLevel": 0,
+        "probability": 0.8,
+        "topCandidate": {
+          "placeId": "ChIJfake_porto_museum05",
+          "semanticType": "SEARCHED_ADDRESS",
+          "probability": 0.77,
+          "placeLocation": { "latLng": "41.1466000°, -8.6120000°" }
+        }
+      }
+    }
+  ],
+  "rawSignals": [
+    {
+      "position": {
+        "LatLng": "38.7131500°, -9.1302500°",
+        "accuracyMeters": 20,
+        "altitudeMeters": 55.0,
+        "source": "WIFI",
+        "timestamp": "2024-06-01T07:00:00.000+01:00",
+        "speedMetersPerSecond": 0.0
+      }
+    },
+    {
+      "position": {
+        "LatLng": "38.7160000°, -9.1340000°",
+        "accuracyMeters": 12,
+        "altitudeMeters": 60.5,
+        "source": "GPS",
+        "timestamp": "2024-06-01T08:40:00.000+01:00",
+        "speedMetersPerSecond": 1.3
+      }
+    },
+    {
+      "wifiScan": {
+        "deliveryTime": "2024-06-01T08:41:00.000+01:00",
+        "devicesRecords": [{ "mac": 1234567890, "rawRssi": -70 }]
+      }
+    },
+    {
+      "activityRecord": {
+        "probableActivities": [{ "type": "STILL", "confidence": 0.9 }],
+        "timestamp": "2024-06-01T07:05:00.000+01:00"
+      }
+    }
+  ],
+  "userLocationProfile": {
+    "frequentPlaces": [
+      { "placeId": "ChIJfake_home_000001", "placeLocation": "38.7131000°, -9.1302000°", "label": "HOME" },
+      { "placeId": "ChIJfake_work_000002", "placeLocation": "38.7223000°, -9.1393000°", "label": "WORK" }
+    ]
+  }
+}

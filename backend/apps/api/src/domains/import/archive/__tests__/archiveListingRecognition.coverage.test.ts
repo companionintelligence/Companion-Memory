@@ -48,6 +48,7 @@ const FROM_NAMES = [
   'google_maps_places',
   'google_my_activity',
   'google_purchases',
+  'google_timeline',
   'google_voice',
   'instagram',
   'kindle',

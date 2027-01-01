@@ -1,0 +1,88 @@
+[
+  {
+    "endTime": "2024-07-01T08:10:00.000+01:00",
+    "startTime": "2024-07-01T00:00:00.000+01:00",
+    "visit": {
+      "hierarchyLevel": "0",
+      "topCandidate": {
+        "probability": "0.930000",
+        "semanticType": "Home",
+        "placeID": "ChIJfake_home_000001",
+        "placeLocation": "geo:38.713100,-9.130200"
+      },
+      "probability": "0.880000"
+    }
+  },
+  {
+    "endTime": "2024-07-01T08:40:00.000+01:00",
+    "startTime": "2024-07-01T08:10:00.000+01:00",
+    "activity": {
+      "probability": "0.900000",
+      "end": "geo:38.722300,-9.139300",
+      "topCandidate": { "type": "walking", "probability": "0.850000" },
+      "distanceMeters": "1498.000000",
+      "start": "geo:38.713100,-9.130200"
+    }
+  },
+  {
+    "endTime": "2024-07-01T17:00:00.000+01:00",
+    "startTime": "2024-07-01T08:40:00.000+01:00",
+    "visit": {
+      "hierarchyLevel": "0",
+      "topCandidate": {
+        "probability": "0.910000",
+        "semanticType": "Work",
+        "placeID": "ChIJfake_work_000002",
+        "placeLocation": "geo:38.722300,-9.139300"
+      },
+      "probability": "0.900000"
+    }
+  },
+  {
+    "endTime": "2024-07-06T18:00:00.000+01:00",
+    "startTime": "2024-07-05T10:00:00.000+01:00",
+    "timelineMemory": {
+      "destinations": [{ "identifier": "ChIJfake_cascais_beach6" }],
+      "distanceFromOriginKms": "28"
+    }
+  },
+  {
+    "endTime": "2024-07-05T12:30:00.000+01:00",
+    "startTime": "2024-07-05T10:00:00.000+01:00",
+    "activity": {
+      "probability": "0.950000",
+      "end": "geo:38.697900,-9.421500",
+      "topCandidate": { "type": "in passenger vehicle", "probability": "0.880000" },
+      "distanceMeters": "30500.000000",
+      "start": "geo:38.713100,-9.130200"
+    }
+  },
+  {
+    "endTime": "2024-07-05T17:00:00.000+01:00",
+    "startTime": "2024-07-05T12:30:00.000+01:00",
+    "visit": {
+      "hierarchyLevel": "0",
+      "topCandidate": {
+        "probability": "0.700000",
+        "semanticType": "Unknown",
+        "placeID": "ChIJfake_cascais_beach6",
+        "placeLocation": "geo:38.697900,-9.421500"
+      },
+      "probability": "0.650000"
+    }
+  },
+  {
+    "endTime": "2024-07-01T10:00:00.000+01:00",
+    "startTime": "2024-07-01T08:00:00.000+01:00",
+    "timelinePath": [
+      { "point": "geo:38.714000,-9.131000", "durationMinutesOffsetFromStartTime": "15" },
+      { "point": "geo:38.718000,-9.135000", "durationMinutesOffsetFromStartTime": "25" },
+      { "point": "geo:38.712900,-9.130100", "durationMinutesOffsetFromStartTime": "-5" }
+    ]
+  },
+  {
+    "endTime": "2024-07-05T12:00:00.000+01:00",
+    "startTime": "2024-07-05T10:00:00.000+01:00",
+    "timelinePath": [{ "point": "geo:38.700000,-9.300000", "durationMinutesOffsetFromStartTime": "60" }]
+  }
+]

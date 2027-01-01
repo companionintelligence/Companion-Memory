@@ -500,7 +500,7 @@ event and should have. Fixed in commit `a02540179`.
 | `social.*` where `isSocialAffiliation` matches | `events` alone, plus `position` if geotagged |
 | any other `social.*` | `events` + `content`, plus `position` if geotagged |
 | `travel.trip` | `events` |
-| `location.fix` | `events` + `position` when `eventType === 'place'`; otherwise `position` **alone** |
+| `location.fix` | `events` + `position` when `eventType` is `'place'` or `'visit'` (google_timeline); otherwise `position` **alone** |
 | **undated** `capture.*` or `import.archive_item` | `content` alone |
 | dated `capture.*` | `events` + `content`, plus `position` if geotagged |
 | anything else | `events` |
@@ -508,7 +508,7 @@ event and should have. Fixed in commit `a02540179`.
 Three of those branches are scar tissue worth internalising, because they are the
 shape of every future routing bug:
 
-- **`location.fix` without `eventType='place'` leaves `events` entirely.**
+- **`location.fix` without `eventType='place'` (or `'visit'`) leaves `events` entirely.**
   Before that branch the timeline drowned in millions of GPS trackpoints.
 - **Dated `capture.*` always takes a `content` row alongside its event.**
   `EventMediaLoader` resolves an event's thumbnail by INNER JOINing `ci.content`

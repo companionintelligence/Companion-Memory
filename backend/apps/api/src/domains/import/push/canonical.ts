@@ -303,6 +303,13 @@ const KIND_BY_CLASSIFICATION: Record<string, string> = {
   workout: 'fitness.workout',
   location: 'location.fix',
   place: 'location.fix',
+  // google_timeline: a stay at a place, a leg between places and Google's
+  // summary of a trip away. A visit is a place visit like `place`; a leg is a
+  // ride like `trip`; a trip summary spans days and several visits, so it is a
+  // kind of its own.
+  visit: 'location.fix',
+  travel: 'travel.trip',
+  journey: 'travel.journey',
   photo: 'capture.photo',
   // A plain file off a drive walk (timeline.mediaItemFromFile stamps 'file' when
   // the MIME isn't image/video/audio): same kind a non-media mail attachment
@@ -717,9 +724,11 @@ export function isDigitalGood(rec: CanonicalRecord): boolean {
  *                                                text
  *   travel.trip         -> events                a ride is an event; its route is the title,
  *                                                so a content row would only duplicate it
+ *   travel.journey      -> events                a Google Timeline trip summary (default route)
  *   location.fix        -> position | events+position  raw GPS tracks go ONLY to position
  *                                                     (out of the events timeline they previously
- *                                                     cluttered); place visits keep their event
+ *                                                     cluttered); place visits (`place`, and
+ *                                                     google_timeline's `visit`) keep their event
  *                                                     home AND donate to position
  *   capture.photo(+GPS) -> events + position     photo's home is events; its EXIF GPS also donates
  *   everything else (incl. fitness.*, wearable.*) -> events
@@ -1348,7 +1357,9 @@ function baseDestinationsFor(rec: CanonicalRecord): Destination[] {
     // anywhere, and it routes nowhere (PushStage counts that as
     // NO_DESTINATION_REASON, so the decision stays visible in the run rather
     // than being hidden in `deduped`).
-    if (rec.eventType === 'place') {
+    // google_timeline's visits (classification 'visit') are the same thing,
+    // a stay at a place with a start and an end, and route the same way.
+    if (rec.eventType === 'place' || rec.eventType === 'visit') {
       return ['events', 'position'];
     }
 

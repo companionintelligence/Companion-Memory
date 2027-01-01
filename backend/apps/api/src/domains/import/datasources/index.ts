@@ -41,6 +41,7 @@ import './google_maps_places';
 import './google_my_activity';
 import './google_photos';
 import './google_purchases';
+import './google_timeline';
 import './googlevoice';
 import './gpx';
 import './grok';
