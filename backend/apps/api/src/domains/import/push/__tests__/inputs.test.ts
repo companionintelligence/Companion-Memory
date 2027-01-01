@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { PLACE_ID_METADATA_KEY, SEMANTIC_TYPE_METADATA_KEY } from '@ci/domains/geocode';
 import { CommunicationType } from '@ci/domains/memory';
 
 import { KindleFileImporter } from '../../datasources/kindle';
@@ -1505,5 +1506,31 @@ describe('communication attachments reach the column', () => {
     const message = recordFor({ classification: 'message', metadata: { Text: 'hi' } });
 
     expect(toCommunicationInput(message).attachments).toBeUndefined();
+  });
+});
+
+describe("a visit's place metadata reaches the event under the keys enrich.event_reverse reads", () => {
+  // `enrich.event_reverse` refuses a home or work visit and looks every visit to
+  // one place up once, by reading `ci.events.metadata` under these two keys. A
+  // rename anywhere between the staged item and the event row would switch both
+  // off without a single failing stage test, so the path is pinned here.
+  it.each(['visit', 'place'])('keeps SemanticType and PlaceId verbatim for a %s', (classification) => {
+    const record = recordFor({
+      dataSource: 'google_timeline',
+      classification,
+      latitude: 38.7223,
+      longitude: -9.1393,
+      metadata: { SemanticType: 'home', PlaceId: 'ChIJ-made-up-home-lisboa', Probability: 0.82 },
+    });
+
+    const metadata = toEventInput(record).metadata as Record<string, unknown>;
+
+    expect(SEMANTIC_TYPE_METADATA_KEY).toBe('SemanticType');
+    expect(PLACE_ID_METADATA_KEY).toBe('PlaceId');
+    expect(metadata).toMatchObject({
+      [SEMANTIC_TYPE_METADATA_KEY]: 'home',
+      [PLACE_ID_METADATA_KEY]: 'ChIJ-made-up-home-lisboa',
+      Probability: 0.82,
+    });
   });
 });

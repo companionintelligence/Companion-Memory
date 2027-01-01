@@ -3,6 +3,7 @@ import { EVENT_HAPPENED_SQL } from '@ci/domains/memory';
 
 import { VIRTUAL_STATUS } from '../../services/GeocodeService';
 import type { GeocodeOutcome, ReverseGeocodeOutcome } from '../../services/GeocodeService';
+import { privateSemanticTypeSql } from '../../util/privatePlaces';
 import { GeocodeBatchListener } from '../GeocodeBatchListener';
 
 function makeLogger() {
@@ -344,6 +345,23 @@ describe('GeocodeBatchListener reverse direction', () => {
     expect(joined).toContain('event_id IN (:...eventIds)');
     expect(joined).not.toContain('location_name IS NULL');
     expect(joined).toContain("COALESCE(event.metadata->>'location_source', '') <> 'estimated'");
+  });
+
+  it.each([
+    ['the auto-selection', undefined],
+    ['an explicit eventIds set', ['e1', 'e2']],
+  ])('refuses a home or work event in %s, whatever its name', async (_label, eventIds) => {
+    // The same rule `enrich.event_reverse` applies, in the query so a LIMIT-paged
+    // selection cannot keep handing the same refused rows back.
+    const { listener, builder } = makeListener(
+      [],
+      () => okOutcome(),
+      () => okReverse('x'),
+    );
+
+    await listener.handleBatch({ userId: USER, direction: 'reverse', eventIds });
+
+    expect(builder.clauses).toContain(`NOT (${privateSemanticTypeSql('event.metadata')})`);
   });
 
   it('coerces numeric-string coordinates from the driver before calling the provider', async () => {

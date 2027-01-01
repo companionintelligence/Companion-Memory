@@ -13,7 +13,12 @@ import { EventService } from '@ci/domains/events';
 // read `ci.geocode_cache`, call the provider only on a miss, branch on the provider
 // STATUS (never an HTTP code), write the possibly-negative cache row. This stage
 // adds none of that and must never re-implement any of it.
-import { GeocodeService } from '@ci/domains/geocode';
+import {
+  GeocodeService,
+  isPrivateSemanticType,
+  PLACE_ID_METADATA_KEY,
+  SEMANTIC_TYPE_METADATA_KEY,
+} from '@ci/domains/geocode';
 import { EventUpdatedEvent } from '@ci/domains/memory/events';
 
 import { PIPELINE_QUEUES, STAGE_IDS } from '../../constants';
@@ -43,6 +48,12 @@ const ENTITY_TYPE = 'event';
  * replace), the refusal to name an ESTIMATED coordinate (see
  * {@link decideLocally}), and the `location_source` provenance token it stamps.
  * Bump it in the same commit that edits any of them.
+ *
+ * Also covers the refusal to name a home or work place and the one-coordinate-
+ * per-`PlaceId` lookup (both in {@link EventReverseStage.run}). Those arrived
+ * without a bump on purpose: no source wrote `SemanticType` or `PlaceId` before
+ * the Google Timeline importer, so no row answered at generation 1 would get a
+ * different answer now. A bump would re-run every located event for nothing.
  *
  * The PROVIDER half of the derivation is not declared here: it is
  * {@link REVERSE_GEOCODE_PROVIDER_GENERATION}, imported from
@@ -303,6 +314,32 @@ interface CandidateRow {
   /** `metadata->>'location_source'`, i.e. which writer claims the row. */
   location_source: string | null;
   is_deleted: boolean | null;
+  /** `metadata->>'SemanticType'`: the source's label for the place (`home`, `work`, ...). */
+  semantic_type: string | null;
+  /** `metadata->>'PlaceId'`: the source's id for the place, shared by every visit to it. */
+  place_id: string | null;
+}
+
+/**
+ * What the person's own events say about one `PlaceId`, read by
+ * {@link EventReverseStage.loadPlaces}.
+ */
+interface PlaceRecord {
+  /** Some event of this user's with this `PlaceId` is marked home or work. */
+  isPrivate: boolean;
+  /**
+   * The coordinate every visit to the place is looked up at: the earliest
+   * measured one among the user's live events with this `PlaceId`. Null when
+   * none has one, in which case an event falls back to its own.
+   */
+  point: { lat: number; lng: number } | null;
+}
+
+/** A `PlaceId` as the place lookup compares it, or null when there is none. */
+function placeIdOf(row: CandidateRow): string | null {
+  const id = row.place_id?.trim();
+
+  return id ? id : null;
 }
 
 /** What one resolved event writes back. */
@@ -347,8 +384,18 @@ interface NamePatch {
  *     {@link cellKey}, imported from `PositionReverseStage` rather than
  *     re-derived). Without it, 200 photos taken in one room would all miss the
  *     cache in the same instant and fire 200 identical billed calls, because the
- *     cache row is only written after the first one returns.
- *  3. Nothing here bounds a full-corpus sweep; `STAGE_SCHEDULES`' `perRunCap`
+ *     cache row is only written after the first one returns. Slices running at
+ *     the same time in one process share a lookup still in flight for the same
+ *     reason (see {@link inFlight}).
+ *  3. Every visit that carries the same `PlaceId` (a Google place ID) is looked
+ *     up at ONE coordinate, the earliest one the person's own events record for
+ *     that place (see {@link loadPlaces}). Visits to one café can drift across
+ *     a cell boundary between exports, or land in different slices; either way
+ *     they all read the same `ci.geocode_cache` row, so a place visited 200
+ *     times costs one provider request. The `PlaceId` to coordinate step reads
+ *     only this user's events and writes nothing. The shared cache below it is
+ *     keyed by coordinate as before, so no place ID ever leaves the user.
+ *  4. Nothing here bounds a full-corpus sweep; `STAGE_SCHEDULES`' `perRunCap`
  *     does. Get the candidate count before you get the bill — the query is in
  *     the pipeline README under "Blast radius".
  *
@@ -374,6 +421,10 @@ interface NamePatch {
  *  - `name_write_failed` — the answer arrived, the UPDATE did not. Failed, and
  *    recorded apart from a provider failure because the two have nothing in
  *    common but their timing.
+ *  - `private_place` means a source marked the place as the person's home or
+ *    workplace (`SemanticType`), on this event or on another of theirs with the
+ *    same `PlaceId`. SKIPPED before any provider call, whatever the name column
+ *    holds. See `domains/geocode/util/privatePlaces.ts`.
  *  - `source_row_missing` / `event_deleted` / `no_coordinates` /
  *    `invalid_coordinates` / `coordinates_estimated` / `name_not_owned` /
  *    `no_name_resolved` — skips: nothing to retry, and each says which.
@@ -434,6 +485,17 @@ export class EventReverseStage implements Stage {
     Math.min(MAX_PROVIDER_CONCURRENCY, Math.max(1, config.geocoding.rateLimitPerSecond)),
   );
 
+  /**
+   * Lookups in flight in this process, keyed by {@link cellKey}.
+   *
+   * `pipeline-enrich` works several slices at once. Two slices holding
+   * visits to one place both reach `GeocodeService`'s cache check before either
+   * has written the row, so both used to call the provider. A slice that finds
+   * its cell here waits for the first slice's answer instead. It covers one
+   * process only: a second worker process still has its own map.
+   */
+  private readonly inFlight = new Map<string, Promise<{ result: StageResult; patch: NamePatch | null }>>();
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly geocodeService: GeocodeService,
@@ -450,9 +512,10 @@ export class EventReverseStage implements Stage {
    * twice reads the same cache row and writes the same name, so two dispatchers
    * racing the same id cost one redundant UPDATE and nothing else.
    *
-   * Three phases, and never more than one provider call per distinct cell: load
-   * the slice and decide locally what must not be named, resolve each remaining
-   * cell once, write every resolved event in one statement.
+   * Four phases, with never more than one provider call per distinct cell: load
+   * the slice and decide locally what must not be named, read what the user's
+   * own events say about each `PlaceId` in it, resolve each remaining cell once,
+   * write every resolved event in one statement.
    */
   async run(ctx: UserServiceContext, ids: string[]): Promise<Map<string, StageResult>> {
     const results = new Map<string, StageResult>();
@@ -476,24 +539,45 @@ export class EventReverseStage implements Stage {
       }
     }
 
-    // Group by cache cell BEFORE calling anything. Ids sharing a cell share an
-    // answer by construction — it is the same key `GeocodeService` would look up
-    // — so this is a strict cost saving, not an approximation.
-    const cells = new Map<string, { lat: number; lng: number; ids: string[] }>();
+    /** Rows that passed every free check, in slice order. */
+    const nameable: CandidateRow[] = [];
 
     for (const row of rows) {
       const local = this.decideLocally(row);
 
       if (local != null) {
         results.set(row.id, local);
+      } else {
+        nameable.push(row);
+      }
+    }
+
+    const places = await this.loadPlaces(ctx.userId, nameable);
+
+    // Group by cache cell BEFORE calling anything. Ids sharing a cell share an
+    // answer by construction — it is the same key `GeocodeService` would look up
+    // — so this is a strict cost saving, not an approximation.
+    const cells = new Map<string, { lat: number; lng: number; ids: string[] }>();
+
+    for (const row of nameable) {
+      const placeId = placeIdOf(row);
+      const place = placeId == null ? undefined : places.get(placeId);
+
+      if (place?.isPrivate) {
+        // This visit carries no home or work label itself, but another visit to
+        // the same place does. The export labels each visit, not each place, so
+        // one visit to somebody's home can say `home` while another says
+        // `unknown`. The shared `PlaceId` is what ties them together.
+        results.set(row.id, { outcome: 'skipped', reason: 'private_place', detail: { sharedPlaceId: true } });
 
         continue;
       }
 
       // Finite by construction: `decideLocally` returned null, which it only
-      // does for a row whose coordinates projected to two finite numbers.
-      const lat = Number(row.lat);
-      const lng = Number(row.lng);
+      // does for a row whose coordinates projected to two finite numbers. A
+      // place's point came out of a PostGIS geography and is finite too.
+      const lat = place?.point?.lat ?? Number(row.lat);
+      const lng = place?.point?.lng ?? Number(row.lng);
       const key = cellKey(lat, lng);
       const cell = cells.get(key);
 
@@ -510,7 +594,7 @@ export class EventReverseStage implements Stage {
     await Promise.all(
       [...cells.values()].map((cell) =>
         this.limiter(async () => {
-          const { result, patch } = await this.resolveCell(cell.lat, cell.lng);
+          const { result, patch } = await this.resolveCellOnce(cell.lat, cell.lng);
 
           for (const id of cell.ids) {
             if (patch == null) {
@@ -560,7 +644,7 @@ export class EventReverseStage implements Stage {
   /**
    * Everything that can be decided WITHOUT spending a provider call.
    *
-   * Returns a terminal result, or `null` when the row should be named. All five
+   * Returns a terminal result, or `null` when the row should be named. All six
    * checks are free and a billed call is not, so a row this stage may not write
    * must never reach a provider. The ORDER only decides which reason a row that
    * fails more than one check is recorded under, and it runs input-validity
@@ -615,6 +699,21 @@ export class EventReverseStage implements Stage {
       };
     }
 
+    if (isPrivateSemanticType(row.semantic_type)) {
+      // A source marked this place as the person's home or workplace. The Google
+      // Timeline importer also names such a visit `Home` or `Work`, which the
+      // ownership check below would refuse on its own. This check does not
+      // depend on that name: an event with the label and an empty or
+      // stage-owned name is refused too, from any source. Placed before the
+      // ownership check so the ledger says why (`private_place`) rather than
+      // `name_not_owned`.
+      return {
+        outcome: 'skipped',
+        reason: 'private_place',
+        detail: { semanticType: row.semantic_type?.trim().toLowerCase() },
+      };
+    }
+
     const existingName = row.location_name?.trim() ?? '';
 
     if (existingName !== '' && !NAME_OWNERSHIP_SOURCES.has(row.location_source ?? '')) {
@@ -629,6 +728,30 @@ export class EventReverseStage implements Stage {
     }
 
     return null;
+  }
+
+  /**
+   * {@link resolveCell}, shared with any other slice already resolving the same
+   * cell (see {@link inFlight}).
+   */
+  private resolveCellOnce(
+    lat: number,
+    lng: number,
+  ): Promise<{ result: StageResult; patch: NamePatch | null }> {
+    const key = cellKey(lat, lng);
+    const pending = this.inFlight.get(key);
+
+    if (pending != null) {
+      return pending;
+    }
+
+    const lookup = this.resolveCell(lat, lng).finally(() => {
+      this.inFlight.delete(key);
+    });
+
+    this.inFlight.set(key, lookup);
+
+    return lookup;
   }
 
   /**
@@ -727,8 +850,9 @@ export class EventReverseStage implements Stage {
    * (PostGIS stores [lng, lat], so the two are easy to transpose; keeping the
    * same spelling everywhere keeps them wrong or right together).
    *
-   * `location_name`, `location_source` and `is_deleted` come back because
-   * {@link decideLocally} needs them, and needs them BEFORE a billed call.
+   * `location_name`, `location_source`, `is_deleted` and `semantic_type` come
+   * back because {@link decideLocally} needs them, and needs them BEFORE a billed
+   * call. `place_id` is for {@link loadPlaces}.
    *
    * User-scoped even though the sweep already was: a slice can arrive from a
    * dead letter replayed weeks later, and re-scoping is the difference between
@@ -742,12 +866,90 @@ export class EventReverseStage implements Stage {
               ST_X(e.location_coordinates::geometry)    AS lng,
               e.location_name,
               e.metadata->>'location_source'            AS location_source,
-              e.is_deleted
+              e.is_deleted,
+              e.metadata->>'${SEMANTIC_TYPE_METADATA_KEY}' AS semantic_type,
+              e.metadata->>'${PLACE_ID_METADATA_KEY}'      AS place_id
          FROM ci.events e
         WHERE e.event_id = ANY($1::uuid[])
           AND e.user_id = $2::uuid`,
       [ids, userId],
     );
+  }
+
+  /**
+   * What the user's own events say about each `PlaceId` among `rows`, in one
+   * statement, or nothing at all when no row carries one (every source but the
+   * Google Timeline importer today).
+   *
+   * Two answers per place, both read across ALL of this user's events with that
+   * `PlaceId`, not just the slice's:
+   *
+   *  - whether any of them is marked home or work. Soft-deleted events count: a
+   *    tombstoned visit still says what the place is.
+   *  - the coordinate every visit to the place is looked up at: the earliest
+   *    measured one (live, located, not an estimate), by `start_time` then
+   *    `event_id`, so every slice of a sweep picks the same one.
+   *
+   * Scoped by `user_id` and never written anywhere, which is what keeps the
+   * `PlaceId` reuse per user: another person's visit to the same place cannot
+   * change which coordinate is asked about here, or whether it is asked at all.
+   * The geocode cache the lookup then reads is keyed by coordinate only, as it
+   * always was.
+   *
+   * No index of its own. It runs once per slice that holds a `PlaceId`. A run
+   * of `enrich.event_reverse` is capped at 1,000 events a week, which is five
+   * slices at most. Against 300,000 made-up visits for one user, with 50 or 200
+   * place IDs, Postgres scanned the table in parallel in about 50 ms; a person
+   * with a few hundred events gets `events_user_time_idx` and well under 1 ms.
+   * An expression index on `(user_id, btrim(metadata->>'PlaceId'))` is the
+   * step to take if that scan ever shows up.
+   */
+  private async loadPlaces(userId: string, rows: CandidateRow[]): Promise<Map<string, PlaceRecord>> {
+    const placeIds = [...new Set(rows.map(placeIdOf).filter((id): id is string => id != null))];
+    const places = new Map<string, PlaceRecord>();
+
+    if (placeIds.length === 0) {
+      return places;
+    }
+
+    const found = await this.dataSource.query<
+      Array<{
+        place_id: string;
+        semantic_types: string[] | null;
+        lat: number | string | null;
+        lng: number | string | null;
+      }>
+    >(
+      `SELECT p.place_id,
+              p.semantic_types,
+              ST_Y(p.first_point::geometry) AS lat,
+              ST_X(p.first_point::geometry) AS lng
+         FROM (SELECT btrim(e.metadata->>'${PLACE_ID_METADATA_KEY}') AS place_id,
+                      array_agg(DISTINCT e.metadata->>'${SEMANTIC_TYPE_METADATA_KEY}')
+                        FILTER (WHERE e.metadata->>'${SEMANTIC_TYPE_METADATA_KEY}' IS NOT NULL) AS semantic_types,
+                      (array_agg(e.location_coordinates ORDER BY e.start_time, e.event_id)
+                        FILTER (WHERE e.location_coordinates IS NOT NULL
+                                  AND COALESCE(e.is_deleted, false) = false
+                                  AND COALESCE(e.metadata->>'location_source', '') <> '${LOCATION_SOURCE_ESTIMATED}'))[1]
+                        AS first_point
+                 FROM ci.events e
+                WHERE e.user_id = $1::uuid
+                  AND btrim(e.metadata->>'${PLACE_ID_METADATA_KEY}') = ANY($2::text[])
+                GROUP BY 1) p`,
+      [userId, placeIds],
+    );
+
+    for (const row of found) {
+      const lat = row.lat == null ? NaN : Number(row.lat);
+      const lng = row.lng == null ? NaN : Number(row.lng);
+
+      places.set(row.place_id, {
+        isPrivate: (row.semantic_types ?? []).some(isPrivateSemanticType),
+        point: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null,
+      });
+    }
+
+    return places;
   }
 
   /**

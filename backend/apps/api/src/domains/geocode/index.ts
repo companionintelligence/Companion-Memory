@@ -91,3 +91,10 @@ export { GEOCODE_PROVIDER } from './services/GeocodeProvider';
 export type { GeocodePoint, GeocodeProvider, GeocodeProviderResult } from './services/GeocodeProvider';
 export { PortalGeocodeProvider } from './services/PortalGeocodeProvider';
 export { isVirtualLocation, isUriLocation } from './util/virtualLocations';
+export {
+  isPrivateSemanticType,
+  PLACE_ID_METADATA_KEY,
+  PRIVATE_SEMANTIC_TYPES,
+  privateSemanticTypeSql,
+  SEMANTIC_TYPE_METADATA_KEY,
+} from './util/privatePlaces';

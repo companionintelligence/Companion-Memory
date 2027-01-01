@@ -18,6 +18,7 @@ import {
   VIRTUAL_STATUS,
   type ReverseGeocodeOutcome,
 } from '../services/GeocodeService';
+import { privateSemanticTypeSql } from '../util/privatePlaces';
 
 /** Dedicated PGBoss queue so geocode backfills don't block the default queue. */
 const GEOCODE_QUEUE = 'geocode';
@@ -429,6 +430,12 @@ export class GeocodeBatchListener {
    * usually has no location_source at all, and `NULL <> 'estimated'` is NULL,
    * not true.
    *
+   * An event a source marked as the person's home or workplace
+   * (`metadata.SemanticType`, see `util/privatePlaces.ts`) is never a candidate
+   * either, in either mode, whatever its name holds. Refused in the query rather
+   * than after it because the selection pages by LIMIT: rows dropped afterwards
+   * would come back at the top of every later run.
+   *
    * Whether the event happened is not asked here either; see
    * {@link selectCandidates}. A cancelled event's measured coordinate is still
    * named, and still not linked ({@link placeForEvent}).
@@ -445,7 +452,8 @@ export class GeocodeBatchListener {
       .addSelect('ST_X(event.location_coordinates::geometry)', 'lng')
       .where('event.user_id = :userId', { userId })
       .andWhere('event.location_coordinates IS NOT NULL')
-      .andWhere("COALESCE(event.metadata->>'location_source', '') <> 'estimated'");
+      .andWhere("COALESCE(event.metadata->>'location_source', '') <> 'estimated'")
+      .andWhere(`NOT (${privateSemanticTypeSql('event.metadata')})`);
 
     if (opts.eventIds && opts.eventIds.length > 0) {
       query.andWhere('event.event_id IN (:...eventIds)', { eventIds: opts.eventIds });
