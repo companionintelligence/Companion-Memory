@@ -16,12 +16,14 @@ import {
   SearchService,
 } from '@ci/domains/search-next';
 
+import type { AgentMemory } from '../entities/AgentMemoryEntity';
 import type { EvidenceVoice, RecallDto, RecallLine, RecallResult } from '../types';
 
 import { AgentMemoryService } from './AgentMemoryService';
 import { SerializerService } from './SerializerService';
 
 const DEFAULT_MAX_RESULTS = 5;
+const MAX_CORRECTION_HOPS = 4;
 
 /**
  * ═══ Where the recall knobs live now ═══
@@ -365,11 +367,10 @@ export class RecallService {
         );
 
         if (messageHits.length > 0) {
-          const memories = await this.agentMemory.findByIds(
+          const memoryById = await this.currentMessages(
             context,
             messageHits.map((hit) => hit.id),
           );
-          const memoryById = new Map(memories.map((memory) => [memory.id, memory]));
           const seenText = new Set(lines.map((line) => line.text));
           const useRecencyDecay = options.recencyDecay ?? (await this.isRecencyDecayEnabled(context.userId));
 
@@ -386,7 +387,7 @@ export class RecallService {
 
           for (const hit of orderedHits) {
             const memory = memoryById.get(hit.id);
-            if (!memory || memory.status === 'superseded') {
+            if (!memory) {
               continue;
             }
 
@@ -402,7 +403,7 @@ export class RecallService {
                 voice: 'other',
                 ref: {
                   type: 'agent-memory',
-                  id: hit.id,
+                  id: memory.id,
                   // The only timestamp this table has. Unlike an imported
                   // message's `time`, `created_at` on a fragment written by the
                   // agent IS when it happened.
@@ -423,7 +424,16 @@ export class RecallService {
       // answer-inference citation numbering and the stored snippets key off
       // those bytes and a `\n` swallowed by fencing would move a citation.
       const block = untrustedBlock(
-        lines.map((line) => fenceUntrusted(line.text)).join('\n'),
+        lines
+          .map(({ text, ref }) => {
+            // Block-only clients need the source of the *replacement*, too.
+            // Use server fields, never a user-supplied title or source path.
+            const prefix =
+              ref.type === 'agent-memory' ? `[agent-memory ${ref.id}${ref.at ? ' ' + ref.at : ''}] ` : '';
+
+            return fenceUntrusted(prefix + text);
+          })
+          .join('\n'),
         // Older agent integrations consume only the fenced block.
         coverage.partial
           ? '## Relevant context (partial search, some sources unavailable)'
@@ -453,6 +463,52 @@ export class RecallService {
 
       return { block: '', resultCount: 0, lines: [], partial: true };
     }
+  }
+
+  /**
+   * Index removal and creation are asynchronous. Resolve stale hits through the
+   * owner's correction links in batches, preserving the rank of the initial
+   * hit. Missing, ambiguous or invalid targets never revive their predecessors.
+   */
+  private async currentMessages(
+    context: UserServiceContext,
+    ids: string[],
+  ): Promise<Map<string, AgentMemory>> {
+    const found = new Map<string, AgentMemory>();
+    let pending = new Set(ids);
+    for (let depth = 0; depth <= MAX_CORRECTION_HOPS && pending.size; depth++) {
+      const batch = await this.agentMemory.findByIds(context, [...pending]);
+      for (const row of batch) {
+        found.set(row.id, row);
+      }
+
+      pending = new Set<string>();
+      for (const { status, supersededById } of batch) {
+        if (status === 'superseded' && supersededById && !found.has(supersededById)) {
+          pending.add(supersededById);
+        }
+      }
+    }
+
+    const current = new Map<string, AgentMemory>();
+    const now = new Date();
+    for (const id of ids) {
+      let row = found.get(id);
+      for (let i = 0; i < MAX_CORRECTION_HOPS && row?.status === 'superseded' && row.supersededById; i++) {
+        row = found.get(row.supersededById);
+      }
+
+      if (
+        row &&
+        (row.status ?? 'active') === 'active' &&
+        (row.validFrom == null || row.validFrom <= now) &&
+        (row.validUntil == null || row.validUntil > now)
+      ) {
+        current.set(id, row);
+      }
+    }
+
+    return current;
   }
 
   /**
