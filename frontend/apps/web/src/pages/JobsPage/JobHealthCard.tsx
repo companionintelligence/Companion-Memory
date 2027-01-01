@@ -156,7 +156,7 @@ export function JobHealthCard({
             size={phone ? 'icon' : 'sm'}
             onClick={onRefresh}
             aria-busy={refreshing || undefined}
-            className={phone ? 'size-11' : undefined}
+            title={phone ? (refreshing ? 'Refreshing' : 'Refresh') : undefined}
           >
             <RefreshCcw aria-hidden className={cn(refreshing && 'motion-safe:animate-spin')} />
             <span className={phone ? 'sr-only' : undefined}>{refreshing ? 'Refreshing' : 'Refresh'}</span>

@@ -31,7 +31,7 @@
     "@ci/common": "workspace:*",
     "@ci/editor": "workspace:*",
     "@ci/shadcn": "workspace:*",
-    "@companionintelligence/tokens": "^1.9.0",
+    "@companionintelligence/tokens": "^1.10.0",
     "@fontsource/manrope": "^5.3.2",
     "@geoman-io/leaflet-geoman-free": "2.20.9",
     "@journeyapps/wa-sqlite": "^2.0.11",

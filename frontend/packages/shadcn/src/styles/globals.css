@@ -3,6 +3,7 @@
 @import "tw-animate-css";
 
 @import "@companionintelligence/tokens/globals.css";
+@import "@companionintelligence/tokens/icon-button.css" layer(components);
 
 @import "./surfaces.css";
 
