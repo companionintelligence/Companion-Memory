@@ -135,6 +135,8 @@ export interface RecallLine {
 }
 
 export interface RecallResult {
+  /** Retrieval failed in at least one channel. Zero lines here are not a confirmed miss. */
+  partial?: true;
   block: string;
   resultCount: number;
   /**

@@ -1,6 +1,16 @@
 import { createHash } from 'crypto';
 
-import { Body, Controller, ForbiddenException, Get, HttpCode, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  Post,
+  Req,
+  ServiceUnavailableException,
+  UseGuards,
+} from '@nestjs/common';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
 import {
@@ -153,12 +163,17 @@ export class MemoryController {
   @RequireCapability(READ_CAPABILITY)
   @Post('recall')
   async recall(@Context() context: RequestContext, @Body(new ValidationPipe(recallSchema)) input: RecallDto) {
-    const { block, resultCount, lines } = await this.recallService.recall(toServiceContext(context), {
+    const result = await this.recallService.recall(toServiceContext(context), {
       query: input.query,
       maxResults: input.maxResults,
     });
 
-    return { block, resultCount, lines };
+    // Legacy clients rely on a successful zero count to report a miss.
+    if (result.partial && result.resultCount === 0) {
+      throw new ServiceUnavailableException('Memory search is unavailable. Please try again.');
+    }
+
+    return result;
   }
 
   /**

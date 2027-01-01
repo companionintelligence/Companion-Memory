@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { HttpException, Injectable, Optional } from '@nestjs/common';
 
 import { type UserServiceContext } from '@ci/common/context';
 import { LoggerService } from '@ci/common/logging';
@@ -202,13 +202,15 @@ export class RecallService {
    * failure paths). This is the write that makes an empty recall countable.
    * Never awaited and never rethrown: recall has already produced its answer.
    */
-  private recordQuery(payload: RetrievalQueryPayload): void {
-    void this.events.send(RetrievalQueryEvent, payload, { queue: 'telemetry' }).catch((err: unknown) => {
+  private async recordQuery(payload: RetrievalQueryPayload): Promise<void> {
+    try {
+      await this.events.send(RetrievalQueryEvent, payload, { queue: 'telemetry' });
+    } catch (err) {
       this.logger.warn('retrieval.query emit failed (non-fatal)', {
         userId: payload.userId,
         error: err instanceof Error ? err.message : String(err),
       });
-    });
+    }
   }
 
   async recall(
@@ -227,7 +229,7 @@ export class RecallService {
 
     /** One telemetry row for this recall. See {@link recordQuery}. */
     const record = (resultCount: number): void =>
-      this.recordQuery({
+      void this.recordQuery({
         userId: context.userId,
         caller: 'recall',
         modeTaken: strategy,
@@ -250,21 +252,43 @@ export class RecallService {
       return { block: '', resultCount: 0, lines: [] };
     }
 
-    // Resolved ONCE per recall and threaded down, so both seed channels and the
-    // message channel of a single call are guaranteed to have been built by the
-    // same policy version. Re-reading per channel would let a promotion landing
-    // mid-call produce a block that no single version explains.
-    const policy = await this.retrievalPolicy.get();
+    // Grounded callers require all channels. A client error (including an
+    // access denial) must never be masked by evidence from another channel.
+    const mustPropagate = (err: unknown) =>
+      strategy === 'grounded' || (err instanceof HttpException && err.getStatus() < 500);
 
     try {
+      // A single policy version must govern all the channels of this recall.
+      const policy = await this.retrievalPolicy.get();
+      const coverage = { partial: false };
+      // The graph and raw messages have independent sources. Failure of
+      // either can leave evidence in the other, or a denial we must honour.
+      const recoverChannel = (err: unknown): never[] => {
+        if (mustPropagate(err)) {
+          throw err;
+        }
+
+        coverage.partial = true;
+        this.logger.warn('Memory retrieval channel unavailable', { userId: context.userId });
+
+        return [];
+      };
+
       const results =
         strategy === 'grounded'
           ? await this.groundedSeeds(context, dto.query, maxResults, policy, seedExcludeTypes)
-          : await this.seedThenFallback(context, query, maxResults, policy, seedExcludeTypes);
+          : await this.seedThenFallback(context, query, maxResults, policy, seedExcludeTypes).catch(
+              recoverChannel,
+            );
 
-      const resolved = results.length
-        ? await this.entityResolution.resolve(context, results)
-        : new Map<string, ResolvedEntity>();
+      let resolved = new Map<string, ResolvedEntity>();
+      if (results.length) {
+        try {
+          resolved = await this.entityResolution.resolve(context, results);
+        } catch (err) {
+          recoverChannel(err);
+        }
+      }
 
       const lines: RecallLine[] = [];
       const includedIds = new Set<string>();
@@ -301,7 +325,7 @@ export class RecallService {
       // seeds are excluded so we never duplicate a line.
       const seedIds = results.map((r) => r.id);
       const neighbours = lines.length
-        ? await this.graphExpansion.expand(context, seedIds, query, includedIds)
+        ? await this.graphExpansion.expand(context, seedIds, query, includedIds).catch(recoverChannel)
         : [];
 
       for (const neighbour of neighbours) {
@@ -390,23 +414,7 @@ export class RecallService {
           }
         }
       } catch (err) {
-        // The graph result still stands if the message channel fails.
-        this.logger.warn('Message-channel retrieval failed', {
-          userId: context.userId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-
-        // A grounded caller must disclose incomplete retrieval rather than
-        // claiming a successful empty search when this channel is unavailable.
-        if (strategy === 'grounded') {
-          throw err;
-        }
-      }
-
-      if (lines.length === 0) {
-        record(0);
-
-        return { block: '', resultCount: 0, lines: [] };
+        recoverChannel(err);
       }
 
       // The rendered block is fenced; `lines` is NOT. Every line here is a clip
@@ -416,8 +424,16 @@ export class RecallService {
       // those bytes and a `\n` swallowed by fencing would move a citation.
       const block = untrustedBlock(
         lines.map((line) => fenceUntrusted(line.text)).join('\n'),
-        '## Relevant context',
+        // Older agent integrations consume only the fenced block.
+        coverage.partial
+          ? '## Relevant context (partial search, some sources unavailable)'
+          : '## Relevant context',
       );
+
+      // Keep incomplete retrievals out of the completed-search telemetry.
+      if (coverage.partial) {
+        return { block, resultCount: lines.length, lines, partial: true };
+      }
 
       record(lines.length);
 
@@ -431,11 +447,11 @@ export class RecallService {
         error: err instanceof Error ? err.message : String(err),
       });
 
-      if (strategy === 'grounded') {
+      if (mustPropagate(err)) {
         throw err;
       }
 
-      return { block: '', resultCount: 0, lines: [] };
+      return { block: '', resultCount: 0, lines: [], partial: true };
     }
   }
 
@@ -576,7 +592,7 @@ export class RecallService {
   private sanitizeQuery(query: string): string {
     return query
       .toLowerCase()
-      .replace(/[^\w\s]/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}_\s]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
   }

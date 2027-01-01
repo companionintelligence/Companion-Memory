@@ -280,7 +280,7 @@ function runStep(dir: string, script: string, env: Record<string, string>) {
     writeFileSync(join(dir, name), '');
   }
 
-  const result = spawnSync(WINDOWS_BASH ?? '/bin/bash', ['-e', '-c', script], {
+  const result = spawnSync(WINDOWS_BASH ?? 'bash', ['-e', '-c', script], {
     cwd: ROOT,
     encoding: 'utf8',
     env: {

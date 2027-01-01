@@ -452,7 +452,7 @@ jobs:
           gh api "repos/${GH_REPO}/releases/generate-notes" "${generate[@]}" --jq .body > "${RUNNER_TEMP}/generated.md"
           node scripts/release/release-notes.mjs "${VERSION}" --generated "${RUNNER_TEMP}/generated.md" --out "${RUNNER_TEMP}/notes.md"
           # "Server 2026.11.19", to sit beside "Desktop 2026.11.19 (macOS, Windows, Linux)".
-          args=(--verify-tag --title "Server ${TAG#v}" --notes-file "${RUNNER_TEMP}/notes.md")
+          args=(--verify-tag --title "Companion Memory Server ${TAG}" --notes-file "${RUNNER_TEMP}/notes.md")
           # Latest belongs to the newest server release. A re-cut of an older
           # release doesn't take it back.
           newest=$({ printf '%s\n' "${releases}"; echo "${TAG}"; } | grep -v '^$' | sort -V | tail -1)

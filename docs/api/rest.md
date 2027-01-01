@@ -308,6 +308,8 @@ Class-level `JwtOrApiKeyAuthGuard` (`:257`). All GET except `POST /graph/edges`;
 | POST | `/memory/drift`   | `drift` (`:207`)   | `JwtOrApiKeyAuthGuard` | read; `write` to mark | Which active fragments name a changed file. Body `{ changedPaths[], markConflicted? }`. Detecting is a read, so the route is `read`; `markConflicted: true` also sets every match to `conflicted`, which is a write, and a key below `write` asking for it gets a **403** before anything is read. **200**. |
 | POST | `/memory/compact` | `compact` (`:225`) | `JwtOrApiKeyAuthGuard` | write | Manually trigger compaction (background). Returns `{ queued }`. **200**.                                                                                                                        |
 
+**Recall coverage.** A complete search returns HTTP 201 with `{ block, resultCount, lines }`, including zero matches. If a channel fails and other evidence remains, the response adds `partial: true` and the block heading warns of incomplete coverage. Show that warning and keep any cached complete answer. If retrieval fails without usable evidence the route returns HTTP 503. Retry later and never report that as a miss. Authorization failures retain their 401 or 403 response.
+
 **Callers:** the chat agents (CI-Hermes, CI-OpenClaw) and **CI-Mentra** (the Mentra smart-glasses bridge), which uses `context`, `recall` (`maxResults: 6`), `turn` (`platform: "mentra"`) and `write` (`source: "mentra"`) with a Hub connect key for app `ci-mentra` — scopes `['memory']`, capability `write` (`scopesForApp` / `capabilityForApp` in `domains/auth/services/ConnectService.ts`).
 
 ### `PersonaIntelligenceController` — `v1/intelligence` · `domains/persona/controllers/PersonaIntelligenceController.ts:64`
