@@ -18,7 +18,7 @@ import {
   VIRTUAL_STATUS,
   type ReverseGeocodeOutcome,
 } from '../services/GeocodeService';
-import { privateSemanticTypeSql } from '../util/privatePlaces';
+import { reverseBackfillSql } from '../util/privatePlaces';
 
 /** Dedicated PGBoss queue so geocode backfills don't block the default queue. */
 const GEOCODE_QUEUE = 'geocode';
@@ -432,9 +432,18 @@ export class GeocodeBatchListener {
    *
    * An event a source marked as the person's home or workplace
    * (`metadata.SemanticType`, see `util/privatePlaces.ts`) is never a candidate
-   * either, in either mode, whatever its name holds. Refused in the query rather
-   * than after it because the selection pages by LIMIT: rows dropped afterwards
-   * would come back at the top of every later run.
+   * either, in either mode, whatever its name holds. Nor is one that shares its
+   * `PlaceId` with such an event, the rule `enrich.event_reverse` applies too:
+   * Google labels each visit on its own, so one visit to a home can say `home`
+   * and the next `unknown`. Refused in the query rather than after it because
+   * the selection pages by LIMIT: rows dropped afterwards would come back at the
+   * top of every later run.
+   *
+   * The auto-selection also leaves any event that carries a `PlaceId` to
+   * `enrich.event_reverse`, which looks every visit to one place up once. This
+   * leg would pay per ~11 m cell instead. An explicit eventIds set still gets
+   * them, looked up at their own points. The predicates live in
+   * {@link reverseBackfillSql}, where the Maintenance counts read them too.
    *
    * Whether the event happened is not asked here either; see
    * {@link selectCandidates}. A cancelled event's measured coordinate is still
@@ -450,15 +459,19 @@ export class GeocodeBatchListener {
       .select('event.event_id', 'event_id')
       .addSelect('ST_Y(event.location_coordinates::geometry)', 'lat')
       .addSelect('ST_X(event.location_coordinates::geometry)', 'lng')
-      .where('event.user_id = :userId', { userId })
-      .andWhere('event.location_coordinates IS NOT NULL')
-      .andWhere("COALESCE(event.metadata->>'location_source', '') <> 'estimated'")
-      .andWhere(`NOT (${privateSemanticTypeSql('event.metadata')})`);
+      .where('event.user_id = :userId', { userId });
+    const { always, autoSelection } = reverseBackfillSql('event');
+
+    for (const predicate of always) {
+      query.andWhere(predicate);
+    }
 
     if (opts.eventIds && opts.eventIds.length > 0) {
       query.andWhere('event.event_id IN (:...eventIds)', { eventIds: opts.eventIds });
     } else {
-      query.andWhere("(event.location_name IS NULL OR btrim(event.location_name) = '')");
+      for (const predicate of autoSelection) {
+        query.andWhere(predicate);
+      }
     }
 
     query.orderBy('event.start_time', 'DESC').limit(opts.limit);

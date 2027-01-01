@@ -94,7 +94,10 @@ export { isVirtualLocation, isUriLocation } from './util/virtualLocations';
 export {
   isPrivateSemanticType,
   PLACE_ID_METADATA_KEY,
+  placeIdSql,
   PRIVATE_SEMANTIC_TYPES,
   privateSemanticTypeSql,
+  reverseBackfillSql,
   SEMANTIC_TYPE_METADATA_KEY,
+  sharesPrivatePlaceSql,
 } from './util/privatePlaces';

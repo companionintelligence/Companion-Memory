@@ -7,6 +7,7 @@ import { sleep } from '@ci/common/time/sleep';
 import config from '@ci/configuration';
 import { BACKFILL_JOB_PRIORITY, EventService as SignallingEventService } from '@ci/domains/events';
 import { MediaDimensionsBackfillRequestEvent, MEDIA_DIMENSIONS_QUEUE } from '@ci/domains/files';
+import { reverseBackfillSql } from '@ci/domains/geocode';
 import { EventEntity } from '@ci/domains/memory';
 import { EstimateLocationBatchRequestEvent, GeocodeBatchRequestEvent } from '@ci/domains/memory/events';
 import { PipelineSweepEvent } from '@ci/domains/pipeline/events';
@@ -454,14 +455,15 @@ export class MaintenanceOrchestratorService {
         countQuery.andWhere("COALESCE(event.metadata->>'location_source', '') <> 'virtual'");
       }
     } else {
-      // Reverse: coordinates present, name missing, coordinate not an estimate.
-      // The listener refuses estimated coordinates (see
-      // GeocodeBatchListener.selectReverseCandidates), so counting them would
-      // report — and enqueue — a batch with nothing in it the listener may name.
-      countQuery
-        .andWhere('event.location_coordinates IS NOT NULL')
-        .andWhere("(event.location_name IS NULL OR btrim(event.location_name) = '')")
-        .andWhere("COALESCE(event.metadata->>'location_source', '') <> 'estimated'");
+      // Reverse: exactly what GeocodeBatchListener's auto-selection names
+      // (coordinates present, name missing, not an estimate, not home or work,
+      // no PlaceId). Counting a row the listener refuses would report, and
+      // enqueue, a batch with nothing in it the listener may name.
+      const { always, autoSelection } = reverseBackfillSql('event');
+
+      for (const predicate of [...always, ...autoSelection]) {
+        countQuery.andWhere(predicate);
+      }
     }
 
     const estimatedEventCount = Math.min(await countQuery.getCount(), limit);

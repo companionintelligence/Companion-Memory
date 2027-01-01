@@ -178,7 +178,11 @@ function placeAnswer(corpus: CorpusRow[], userId: string, placeIds: string[]) {
     const types = [...new Set(members.flatMap((m) => (m.semantic_type == null ? [] : [m.semantic_type])))];
     const [first] = members
       .filter(
-        (m) => m.lat != null && m.lng != null && m.is_deleted !== true && m.location_source !== 'estimated',
+        (m) =>
+          m.lat != null &&
+          m.lng != null &&
+          m.is_deleted !== true &&
+          !['estimated', 'approximate', 'user_approximate'].includes(m.location_source ?? ''),
       )
       .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 

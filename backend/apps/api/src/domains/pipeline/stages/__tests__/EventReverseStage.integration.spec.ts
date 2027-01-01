@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import { DataSource, type DataSourceOptions } from 'typeorm';
 
-import { GeocodeCacheEntity, GeocodeService, privateSemanticTypeSql } from '@ci/domains/geocode';
+import {
+  GeocodeCacheEntity,
+  GeocodeService,
+  privateSemanticTypeSql,
+  reverseBackfillSql,
+} from '@ci/domains/geocode';
 
 import { ScratchDatabase, scratchDatabaseAvailability } from '../../../__tests__/support/scratchDatabase';
 import { EventReverseStage } from '../enrich/EventReverseStage';
@@ -89,6 +94,8 @@ describeWithDatabase(`enrich.event_reverse names Timeline visits (${availability
     day?: number;
     deleted?: boolean;
     locationSource?: string;
+    /** `inference_sources.method`, as the location estimator writes it. */
+    inferenceMethod?: string;
     owner?: string;
   }): Promise<string> {
     const id = randomUUID();
@@ -115,10 +122,10 @@ describeWithDatabase(`enrich.event_reverse names Timeline visits (${availability
     await scratch.dataSource.query(
       `INSERT INTO ci.events
          (event_id, user_id, start_time, end_time, category, event_type, source_type, source_system, source_id,
-          location_coordinates, location_name, metadata, is_deleted)
+          location_coordinates, location_name, metadata, is_deleted, inference_sources)
        VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz + interval '1 hour', 'location', 'visit',
                'ci.import', 'google_timeline', $1::text,
-               ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, $6, $7::jsonb, $8)`,
+               ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, $6, $7::jsonb, $8, $9::jsonb)`,
       [
         id,
         owner,
@@ -128,6 +135,7 @@ describeWithDatabase(`enrich.event_reverse names Timeline visits (${availability
         args.name ?? null,
         JSON.stringify(metadata),
         args.deleted ?? false,
+        JSON.stringify(args.inferenceMethod == null ? {} : { method: args.inferenceMethod }),
       ],
     );
 
@@ -306,6 +314,104 @@ describeWithDatabase(`enrich.event_reverse names Timeline visits (${availability
     expect(outcomes.get(takeout)).toBe('skipped:name_not_owned');
     expect(asked).toHaveLength(0);
     expect((await names([takeout])).get(takeout)).toBe('Café Inventado, Rua Inventada 1, Lisboa');
+  });
+
+  it('never picks a coarse point for a place: approximate, user_approximate or an old estimate', async () => {
+    // Each of these stands for a town or a guess, not where the person was. The
+    // point picked is looked up for every visit to the place, so a coarse one
+    // would name them all after the town.
+    await visit({ point: MUSEUM, placeId: 'ChIJ-fake-coarse', day: 0, locationSource: 'approximate' });
+    await visit({ point: HOME, placeId: 'ChIJ-fake-coarse', day: 1, locationSource: 'user_approximate' });
+    await visit({
+      point: WORK,
+      placeId: 'ChIJ-fake-coarse',
+      day: 2,
+      locationSource: 'reverse_geocoded',
+      inferenceMethod: 'temporal_nn',
+    });
+    const measured = { lat: CAFE.lat + 0.0004, lng: CAFE.lng };
+    await visit({ point: measured, placeId: 'ChIJ-fake-coarse', day: 3, name: 'Café Inventado' });
+    const later = await visit({ point: CAFE, placeId: 'ChIJ-fake-coarse', day: 4 });
+    // Control: a name this stage wrote over a measured point is still measured.
+    const named = { lat: MUSEUM.lat + 0.0004, lng: MUSEUM.lng };
+    await visit({ point: named, placeId: 'ChIJ-fake-named', day: 0, locationSource: 'reverse_geocoded' });
+    const laterNamed = await visit({ point: MUSEUM, placeId: 'ChIJ-fake-named', day: 1 });
+
+    const { stage, asked } = harness();
+    await sweep(stage, [later, laterNamed], 10);
+
+    expect(asked).toHaveLength(2);
+    expect(asked.some((point) => near(point, measured))).toBe(true);
+    expect(asked.some((point) => near(point, named))).toBe(true);
+  });
+
+  it('trims labels and place ids in SQL the way TypeScript does, tabs and no-break spaces too', async () => {
+    // A work visit whose PlaceId ends in a tab plus an unlabelled visit to the
+    // same place without one. Plain btrim() keeps the tab, so the place lookup
+    // would not find the work visit and the unlabelled one would go out.
+    const work = await visit({ point: WORK, semanticType: 'work\t', placeId: 'ChIJ-fake-tab\t' });
+    const unlabelled = await visit({ point: WORK, semanticType: 'unknown', placeId: 'ChIJ-fake-tab' });
+    const home = await visit({ point: HOME, semanticType: '\u00a0home' });
+
+    const { stage, asked } = harness();
+    const outcomes = await sweep(stage, [unlabelled, home], 10);
+
+    expect(outcomes.get(unlabelled)).toBe('skipped:private_place');
+    expect(outcomes.get(home)).toBe('skipped:private_place');
+    expect(asked).toHaveLength(0);
+
+    const rows = await scratch.dataSource.query<Array<{ event_id: string }>>(
+      `SELECT event.event_id FROM ci.events event
+        WHERE event.user_id = $1::uuid AND ${privateSemanticTypeSql('event.metadata')}`,
+      [userId],
+    );
+    expect(new Set(rows.map((row) => row.event_id))).toEqual(new Set([work, home]));
+  });
+
+  it("the legacy backfill's predicates refuse home, work and their places and leave PlaceIds to this stage", async () => {
+    // `GeocodeBatchListener` and both Maintenance counts apply these lists.
+    const other = await user();
+    const plain = await visit({ point: MUSEUM });
+    const labelled = await visit({ point: HOME, semanticType: 'INFERRED_HOME' });
+    const spaced = await visit({ point: WORK, semanticType: ' Work ' });
+    const deletedHome = await visit({
+      point: HOME,
+      semanticType: 'home',
+      placeId: 'ChIJ-fake-legacy-home',
+      deleted: true,
+    });
+    const sharesHome = await visit({
+      point: HOME,
+      semanticType: 'unknown',
+      placeId: 'ChIJ-fake-legacy-home\t',
+    });
+    const cafe = await visit({ point: CAFE, semanticType: 'unknown', placeId: 'ChIJ-fake-legacy-cafe' });
+    await visit({ point: MUSEUM, semanticType: 'home', placeId: 'ChIJ-fake-legacy-theirs', owner: other });
+    const theirs = await visit({
+      point: MUSEUM,
+      semanticType: 'unknown',
+      placeId: 'ChIJ-fake-legacy-theirs',
+    });
+    // A blank PlaceId is no PlaceId: it joins nothing, not even another blank one.
+    const blankHome = await visit({ point: HOME, semanticType: 'home', placeId: '   ' });
+    const blank = await visit({ point: MUSEUM, placeId: ' ' });
+    const mine = [plain, labelled, spaced, deletedHome, sharesHome, cafe, theirs, blankHome, blank];
+
+    const { always, autoSelection } = reverseBackfillSql('event');
+    const select = async (predicates: string[], params: unknown[]) => {
+      const rows = await scratch.dataSource.query<Array<{ event_id: string }>>(
+        `SELECT event.event_id FROM ci.events event
+          WHERE event.user_id = $1::uuid AND ${predicates.join(' AND ')}`,
+        params,
+      );
+
+      return new Set(rows.map((row) => row.event_id));
+    };
+
+    expect(await select([...always, ...autoSelection], [userId])).toEqual(new Set([plain, blank]));
+    expect(await select([...always, 'event.event_id = ANY($2::uuid[])'], [userId, mine])).toEqual(
+      new Set([plain, cafe, theirs, blank]),
+    );
   });
 
   it("the listener's SQL refuses labelled events and keeps unlabelled ones", async () => {

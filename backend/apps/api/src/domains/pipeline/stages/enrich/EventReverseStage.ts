@@ -17,6 +17,7 @@ import {
   GeocodeService,
   isPrivateSemanticType,
   PLACE_ID_METADATA_KEY,
+  placeIdSql,
   SEMANTIC_TYPE_METADATA_KEY,
 } from '@ci/domains/geocode';
 import { EventUpdatedEvent } from '@ci/domains/memory/events';
@@ -887,8 +888,13 @@ export class EventReverseStage implements Stage {
    *  - whether any of them is marked home or work. Soft-deleted events count: a
    *    tombstoned visit still says what the place is.
    *  - the coordinate every visit to the place is looked up at: the earliest
-   *    measured one (live, located, not an estimate), by `start_time` then
-   *    `event_id`, so every slice of a sweep picks the same one.
+   *    measured one, by `start_time` then `event_id`, so every slice of a sweep
+   *    picks the same one. Measured means live, located and neither an estimate
+   *    nor a city centroid: the same exclusions `PlaceService`'s
+   *    `MEASURED_LOCATION_SQL` and the location estimator's donor query make
+   *    (`estimated`, `approximate`, `user_approximate` and `reverse_geocoded`
+   *    over a `temporal_nn` estimate). The point stands in for every other
+   *    visit, so a coarse one would name them all after the town.
    *
    * Scoped by `user_id` and never written anywhere, which is what keeps the
    * `PlaceId` reuse per user: another person's visit to the same place cannot
@@ -901,8 +907,8 @@ export class EventReverseStage implements Stage {
    * slices at most. Against 300,000 made-up visits for one user, with 50 or 200
    * place IDs, Postgres scanned the table in parallel in about 50 ms; a person
    * with a few hundred events gets `events_user_time_idx` and well under 1 ms.
-   * An expression index on `(user_id, btrim(metadata->>'PlaceId'))` is the
-   * step to take if that scan ever shows up.
+   * An expression index on `(user_id, placeIdSql(metadata))` is the step to
+   * take if that scan ever shows up.
    */
   private async loadPlaces(userId: string, rows: CandidateRow[]): Promise<Map<string, PlaceRecord>> {
     const placeIds = [...new Set(rows.map(placeIdOf).filter((id): id is string => id != null))];
@@ -924,17 +930,20 @@ export class EventReverseStage implements Stage {
               p.semantic_types,
               ST_Y(p.first_point::geometry) AS lat,
               ST_X(p.first_point::geometry) AS lng
-         FROM (SELECT btrim(e.metadata->>'${PLACE_ID_METADATA_KEY}') AS place_id,
+         FROM (SELECT ${placeIdSql('e.metadata')} AS place_id,
                       array_agg(DISTINCT e.metadata->>'${SEMANTIC_TYPE_METADATA_KEY}')
                         FILTER (WHERE e.metadata->>'${SEMANTIC_TYPE_METADATA_KEY}' IS NOT NULL) AS semantic_types,
                       (array_agg(e.location_coordinates ORDER BY e.start_time, e.event_id)
                         FILTER (WHERE e.location_coordinates IS NOT NULL
                                   AND COALESCE(e.is_deleted, false) = false
-                                  AND COALESCE(e.metadata->>'location_source', '') <> '${LOCATION_SOURCE_ESTIMATED}'))[1]
+                                  AND COALESCE(e.metadata->>'location_source', '') <> '${LOCATION_SOURCE_ESTIMATED}'
+                                  AND COALESCE(e.metadata->>'location_source', '') NOT IN ('approximate', 'user_approximate')
+                                  AND NOT (COALESCE(e.metadata->>'location_source', '') = '${LOCATION_SOURCE_REVERSE}'
+                                           AND COALESCE(e.inference_sources->>'method', '') = 'temporal_nn')))[1]
                         AS first_point
                  FROM ci.events e
                 WHERE e.user_id = $1::uuid
-                  AND btrim(e.metadata->>'${PLACE_ID_METADATA_KEY}') = ANY($2::text[])
+                  AND ${placeIdSql('e.metadata')} = ANY($2::text[])
                 GROUP BY 1) p`,
       [userId, placeIds],
     );

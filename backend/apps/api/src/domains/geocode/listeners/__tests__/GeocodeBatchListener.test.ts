@@ -3,7 +3,12 @@ import { EVENT_HAPPENED_SQL } from '@ci/domains/memory';
 
 import { VIRTUAL_STATUS } from '../../services/GeocodeService';
 import type { GeocodeOutcome, ReverseGeocodeOutcome } from '../../services/GeocodeService';
-import { privateSemanticTypeSql } from '../../util/privatePlaces';
+import {
+  placeIdSql,
+  privateSemanticTypeSql,
+  reverseBackfillSql,
+  sharesPrivatePlaceSql,
+} from '../../util/privatePlaces';
 import { GeocodeBatchListener } from '../GeocodeBatchListener';
 
 function makeLogger() {
@@ -350,7 +355,7 @@ describe('GeocodeBatchListener reverse direction', () => {
   it.each([
     ['the auto-selection', undefined],
     ['an explicit eventIds set', ['e1', 'e2']],
-  ])('refuses a home or work event in %s, whatever its name', async (_label, eventIds) => {
+  ])('refuses a home or work event, or a visit sharing its PlaceId, in %s', async (_label, eventIds) => {
     // The same rule `enrich.event_reverse` applies, in the query so a LIMIT-paged
     // selection cannot keep handing the same refused rows back.
     const { listener, builder } = makeListener(
@@ -362,6 +367,33 @@ describe('GeocodeBatchListener reverse direction', () => {
     await listener.handleBatch({ userId: USER, direction: 'reverse', eventIds });
 
     expect(builder.clauses).toContain(`NOT (${privateSemanticTypeSql('event.metadata')})`);
+    // And an unlabelled visit to a place another of the person's visits calls
+    // home, which the label check alone would let through.
+    expect(builder.clauses).toContain(`NOT ${sharesPrivatePlaceSql('event')}`);
+  });
+
+  it('leaves events with a PlaceId to enrich.event_reverse in the auto-selection only', async () => {
+    const auto = makeListener(
+      [],
+      () => okOutcome(),
+      () => okReverse('x'),
+    );
+    const byId = makeListener(
+      [],
+      () => okOutcome(),
+      () => okReverse('x'),
+    );
+
+    await auto.listener.handleBatch({ userId: USER, direction: 'reverse' });
+    await byId.listener.handleBatch({ userId: USER, direction: 'reverse', eventIds: ['e1'] });
+
+    const noPlaceId = `${placeIdSql('event.metadata')} IS NULL`;
+    expect(auto.builder.clauses).toContain(noPlaceId);
+    expect(byId.builder.clauses).not.toContain(noPlaceId);
+    // Both modes apply every predicate the Maintenance counts read, in full.
+    const { always, autoSelection } = reverseBackfillSql('event');
+    expect(auto.builder.clauses).toEqual(expect.arrayContaining([...always, ...autoSelection]));
+    expect(byId.builder.clauses).toEqual(expect.arrayContaining(always));
   });
 
   it('coerces numeric-string coordinates from the driver before calling the provider', async () => {
