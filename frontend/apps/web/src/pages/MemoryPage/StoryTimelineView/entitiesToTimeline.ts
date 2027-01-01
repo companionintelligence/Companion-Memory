@@ -147,6 +147,7 @@ function slideFromEntity(entity: EntityItem, fmt: DateTimeFormatter): DatedSlide
         startTime: data.startTime,
         locationName: data.locationName,
         mediaContentType: data.mediaContentType,
+        eventType: data.eventType,
       });
       const when = fmt.time(time, HOUR_MINUTE);
       const bodyBits = [
