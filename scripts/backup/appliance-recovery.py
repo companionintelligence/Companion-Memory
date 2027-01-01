@@ -384,6 +384,7 @@ def stopped(
     running = [c["Id"] for c in items if c["State"]["Running"]]
     halted: list[str] = []
     stopping = None
+    all_stopped = False
     succeeded = False
     try:
         # Include the object store and database: these are raw volume snapshots,
@@ -408,11 +409,18 @@ def stopped(
             stopping = ident
             docker("stop", "--time", "60", ident, stdout=subprocess.DEVNULL)
             stopping = None
+        all_stopped = True
         yield
         succeeded = True
     finally:
         with signals_held():
-            if not succeeded and not resume_after_backup:
+            if not all_stopped and not resume_after_backup:
+                print(
+                    "Restore did not write any data. Some services may still be running. "
+                    "Check the target and isolate it before retrying.",
+                    file=sys.stderr,
+                )
+            elif not succeeded and not resume_after_backup:
                 print(
                     "Restore incomplete: target remains stopped. Correct the failure and retry the full restore.",
                     file=sys.stderr,

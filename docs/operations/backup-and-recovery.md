@@ -150,7 +150,11 @@ capture/verification succeeded; only a restore drill proves recovery.
    environment path before creating the target and add `--environment-restored`
    below. Keep it private. Otherwise the secrets mount is restored directly.
 
-4. Restore, naming the target twice to acknowledge replacement:
+4. **Isolate the recovery target before restoring.** Disable supervisors,
+   sync, workers, agents and backup schedules, including those using other
+   backup directories. The restore command controls only the target project.
+   It cannot enforce network isolation or prevent an external restart.
+   Name the target twice to acknowledge replacement.
 
    ```bash
    ./scripts/backup/appliance-restore.sh --project recovery-memory \
@@ -159,18 +163,18 @@ capture/verification succeeded; only a restore drill proves recovery.
 
    Every archive is checked before the target stops or changes. A different
    storage image, unmatched persistent store, missing key, corrupt archive or
-   mount shared with another project is refused. Restore failure leaves the
-   target stopped: correct the problem and repeat the entire restore. The
-   original snapshot remains intact. A successful restore also leaves the
-   target stopped, including services that were running before the restore.
-   Backups still restart the services they stopped.
+   mount shared with another project is refused. If validation or stopping
+   fails, some services can still be running. Check the target before retrying.
+   No data is replaced until all stop commands succeed.
+
+   Once replacement begins, the tool leaves the target stopped on success
+   and failure. If extraction fails, correct the problem and repeat the whole
+   restore. The original snapshot remains intact. Backups still restart the
+   services they stopped.
 
 5. **Keep the target offline.** A backup can bring back deleted messages,
    access grants, connected accounts and training permissions. Compare the
    snapshot date with each owner's separately protected record of changes.
-   Keep external schedulers, sync, workers and agents disabled. The restore
-   command controls only the target project and cannot enforce network
-   isolation or prevent a supervisor from restarting it.
 
    Use an isolated environment with matching images to reapply later
    deletions, revoked access, pauses and opt-outs for each affected owner.

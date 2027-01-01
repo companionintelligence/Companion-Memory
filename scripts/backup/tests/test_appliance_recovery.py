@@ -552,6 +552,27 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn("offline", output.getvalue())
         self.assertIn("revocations", output.getvalue())
 
+    def test_partial_stop_does_not_claim_the_target_is_offline(self):
+        snapshot = self.make_snapshot()
+        errors = io.StringIO()
+        events = []
+
+        def stop(*args, **_):
+            events.append(args[0])
+            if len(events) == 2:
+                raise RuntimeError("stop failed")
+
+        with (
+            patch.object(recovery, "containers", return_value=self.items),
+            patch.object(recovery, "docker", side_effect=stop),
+            contextlib.redirect_stderr(errors),
+            self.assertRaisesRegex(RuntimeError, "stop failed"),
+        ):
+            recovery.restore("target", snapshot, "target")
+        self.assertEqual(events, ["stop", "stop"])
+        self.assertIn("may still be running", errors.getvalue())
+        self.assertNotIn("target remains stopped", errors.getvalue())
+
     def test_restore_failure_leaves_target_stopped_and_preserves_exception(self):
         events = []
         with patch.object(
