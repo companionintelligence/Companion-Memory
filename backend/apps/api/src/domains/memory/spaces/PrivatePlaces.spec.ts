@@ -20,7 +20,10 @@ const seen = (i: number, visit: number, room: string) => ({
 function visit(sequence: number): Version['snapshot'] {
   const objects: Reviewed[] = [];
   for (let i = 0; i < 40; i++) {
-    if (sequence === 2 && i >= 35) continue;
+    if (sequence === 2 && i >= 35) {
+      continue;
+    }
+
     const original = seen(i, 1, rooms[i % 4]!);
     const latest = seen(i, 2, rooms[(i + (i < 10 ? 1 : 0)) % 4]!);
     objects.push({
@@ -32,6 +35,7 @@ function visit(sequence: number): Version['snapshot'] {
       observations: sequence === 1 ? [original] : i % 2 ? [latest, original] : [original, latest],
     });
   }
+
   return {
     objects,
     name: 'Fixture',
@@ -74,6 +78,7 @@ describe('Private places, two synthetic visits across four rooms', () => {
         expect(result).toMatchObject({ matched: 0, rows: [] });
         continue;
       }
+
       expect(result).toMatchObject({
         matched: 1,
         ambiguous: false,
@@ -86,6 +91,7 @@ describe('Private places, two synthetic visits across four rooms', () => {
         ],
       });
     }
+
     const changes = answer(after, { mode: 'changes' });
     expect(changes).toMatchObject({ matched: 5 });
     expect(JSON.stringify(changes.rows)).not.toMatch(/moved|missing|removed/i);
@@ -100,6 +106,7 @@ describe('Private places, two synthetic visits across four rooms', () => {
       });
       expect(answer(after, { mode: 'count', label })).toMatchObject({ reviewedObjects: 2 });
     }
+
     expect(answer(after, { mode: 'find', label: 'chai' })).toMatchObject({ matched: 0 });
     expect(answer(after, { mode: 'find', label: 'chair', id: 'review-1' })).toMatchObject({
       ambiguous: false,

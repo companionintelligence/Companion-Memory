@@ -278,6 +278,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
     previewId.current++;
     displayPreview(undefined);
   };
+
   const [grants, set] = useState<Grant[]>([]);
   const [error, fail] = useState('');
   const [busy, lock] = useState(false);
@@ -304,10 +305,14 @@ function Access({ space, api }: { space: Space; api: Api }) {
       show('');
       clearPreview();
     };
+
     window.addEventListener('pagehide', clear);
     const hide = () => {
-      if (document.hidden) clearPreview();
+      if (document.hidden) {
+        clearPreview();
+      }
     };
+
     document.addEventListener('visibilitychange', hide);
 
     return () => {
@@ -323,6 +328,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
       ...(purpose === 'peer' ? { peerId: values.get('peerId') } : {}),
     };
   }
+
   async function inspect(form: HTMLFormElement, mode = 'list', offset = 0) {
     clearPreview();
     fail('');
@@ -337,12 +343,16 @@ function Access({ space, api }: { space: Space; api: Api }) {
         offset,
         revision: space.revision,
       });
-      if (previewId.current === id) displayPreview({ ...data, requested: grant.scope, mode });
+      if (previewId.current === id) {
+        displayPreview({ ...data, requested: grant.scope, mode });
+      }
     } catch {
-      if (previewId.current === id)
+      if (previewId.current === id) {
         fail('Could not load this preview. Check the recipient and refresh the Place.');
+      }
     }
   }
+
   async function run(task: () => Promise<void>) {
     clearPreview();
     lock(true);
@@ -436,6 +446,12 @@ function Access({ space, api }: { space: Space; api: Api }) {
               <option value="spatial">Also include rooms, positions and frame references</option>
             </select>
           </label>
+        )}
+        {purpose === 'person' && (
+          <p>
+            The private viewer in Compass and Atlas requires spatial access. That permission also reveals any
+            published coordinates in Memory.
+          </p>
         )}
         {purpose === 'compass' && (
           <p>Compass receives names and map coordinates for reviewed, georeferenced objects.</p>
@@ -845,7 +861,7 @@ function Questions({ space, api, local = false }: { space: Space; api: Api; loca
                   </summary>
                   {o.room && <p>Room at capture · {o.room}</p>}
                   {o.observedLabel && o.observedLabel !== r.label && (
-                    <p>Original label · {o.observedLabel}</p>
+                    <p>Alternate label · {o.observedLabel}</p>
                   )}
                   <code>
                     {o.source} · Scan {o.scanId} · Object {o.objectId}

@@ -122,8 +122,10 @@ export class SpaceController {
     const user = identity(ctx);
     // The current signed session is authoritative. A selection made before an
     // account change cannot be replayed against the new account.
-    if (account !== user)
+    if (account !== user) {
       throw new ForbiddenException('Memory account changed. Reconnect before continuing.');
+    }
+
     return handle(() => this.store.viewer(user, space));
   }
 

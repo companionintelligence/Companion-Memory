@@ -96,6 +96,10 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   await no(() => store.peerQuery(subject, remote));
   const audience = { purpose: 'person', scope: 'facts', recipientId: user, revision: 1 };
   await no(() => store.preview(stranger, space, audience));
+  await no(() => store.preview(owner, space, { ...audience, recipientId: randomUUID() }));
+  await no(() =>
+    store.preview(owner, space, { purpose: 'peer', scope: 'spatial', peerId: randomUUID(), revision: 1 }),
+  );
   const factsPreview = await store.preview(owner, space, audience);
   assert.ok(!JSON.stringify(factsPreview).includes('Patio'));
   assert.equal((await store.grants(owner, space)).filter((g) => g.active).length, 0);

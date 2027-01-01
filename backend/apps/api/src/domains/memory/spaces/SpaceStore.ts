@@ -174,10 +174,14 @@ function aliases(o: Reviewed) {
   const seen = new Set([normalized(o.label)]);
   const labels: string[] = [];
   for (const { observedLabel } of o.observations) {
-    if (!observedLabel || seen.has(normalized(observedLabel))) continue;
+    if (!observedLabel || seen.has(normalized(observedLabel))) {
+      continue;
+    }
+
     seen.add(normalized(observedLabel));
     labels.push(observedLabel);
   }
+
   return labels;
 }
 
@@ -185,11 +189,17 @@ function aliases(o: Reviewed) {
 // the newest observation lacks one, or choose between undated or tied sources.
 function lastSeenRoom(o: Reviewed) {
   const times = o.observations.map((e) => (e.capturedAt ? Date.parse(e.capturedAt) : NaN));
-  if (!times.every(Number.isFinite)) return undefined;
+  if (!times.every(Number.isFinite)) {
+    return undefined;
+  }
+
   const latest = Math.max(...times);
   const sources = o.observations.filter((_, i) => times[i] === latest);
   const first = sources[0];
-  if (!first?.room || !sources.every((e) => e.room === first.room)) return undefined;
+  if (!first?.room || !sources.every((e) => e.room === first.room)) {
+    return undefined;
+  }
+
   return { lastSeenRoom: { room: first.room, capturedAt: first.capturedAt, scanId: first.scanId } };
 }
 
@@ -610,8 +620,10 @@ export class SpaceStore {
 
   async preview(user: string, space: string, input: unknown) {
     const q = preview.parse(input);
-    if (q.recipientId?.toLowerCase() === user.toLowerCase())
+    if (q.recipientId?.toLowerCase() === user.toLowerCase()) {
       throw new SpaceError(400, 'Choose another Memory account.');
+    }
+
     // Match the union of the person's live grants, including another grant the
     // owner might have forgotten. Peers must still have the original active link.
     const [row] = await this.db.query(
@@ -623,13 +635,23 @@ export class SpaceStore {
           AND p.peer_issuer='ck1' AND p.peer_subject=g.peer_subject AND p.status='active' AND p.revoked_at IS NULL
         )))) AS "alreadySpatial"
         FROM ci.scan_spaces s JOIN ci.scan_space_versions v ON (v.space_id,v.revision)=(s.id,s.revision)
-        ${liveOwner} WHERE s.user_id=$1 AND s.id=$2`,
+        ${liveOwner} WHERE s.user_id=$1 AND s.id=$2
+        AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.users WHERE id=$3 AND deleted_at IS NULL))
+        AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.peer_links p WHERE p.id=$4
+          AND p.owner_user_id=s.user_id AND p.peer_issuer='ck1' AND p.status='active' AND p.revoked_at IS NULL))`,
       [user, z.string().uuid().parse(space), q.recipientId ?? null, q.peerId ?? null],
     );
-    if (!row) deny();
-    if (q.revision !== row.revision) throw new SpaceError(409, 'Space changed. Refresh before continuing.');
+    if (!row) {
+      deny();
+    }
+
+    if (q.revision !== row.revision) {
+      throw new SpaceError(409, 'Space changed. Refresh before continuing.');
+    }
+
     const scope = row.alreadySpatial ? 'spatial' : q.scope;
     const v: Version = { ...row, scope, previous: null };
+
     return {
       scope,
       ...(q.purpose === 'person' && scope === 'spatial' ? { viewer: this.cards(v) } : {}),
@@ -649,13 +671,17 @@ export class SpaceStore {
   // A viewer must never turn object locations into map pins, route requests
   // or photographs. Omit IDs and capture provenance as well as geometry.
   private cards(v: Version) {
-    if (v.scope !== 'spatial') deny();
+    if (v.scope !== 'spatial') {
+      deny();
+    }
+
     return {
       name: v.snapshot.name,
       revision: v.revision,
       simulated: v.snapshot.simulated,
       objects: v.snapshot.objects.map((o) => {
         const room = lastSeenRoom(o)?.lastSeenRoom;
+
         return {
           label: o.label,
           aliases: aliases(o),
