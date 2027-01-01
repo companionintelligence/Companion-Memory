@@ -22,6 +22,8 @@ describe('POST /memory/recall coverage', () => {
   const search = jest.fn();
   const searchMessages = jest.fn();
   const edges = jest.fn();
+  const resolve = jest.fn();
+  const findByIds = jest.fn();
   const send = jest.fn().mockResolvedValue([]);
   const seed = { type: 'person', id: 'seed' };
   const post = () => request(app.getHttpServer()).post('/memory/recall').send({ query: 'saved fact' });
@@ -31,10 +33,10 @@ describe('POST /memory/recall coverage', () => {
     const graph = new GraphExpansionService({ query: edges } as never, {} as never, logger as never);
     const service = new RecallService(
       { search, searchMessages } as never,
-      { resolve: async () => new Map([['person:seed', seed]]) } as never,
+      { resolve } as never,
       { serialize: () => 'A saved fact', reference: () => ({ ...seed, at: null }) } as never,
       graph,
-      {} as never,
+      { findByIds } as never,
       { send } as never,
       logger as never,
       { get: async () => RETRIEVAL_POLICY_DEFAULTS } as never,
@@ -69,6 +71,8 @@ describe('POST /memory/recall coverage', () => {
     search.mockResolvedValue([]);
     searchMessages.mockResolvedValue([]);
     edges.mockResolvedValue([]);
+    resolve.mockResolvedValue(new Map([['person:seed', seed]]));
+    findByIds.mockResolvedValue([]);
   });
 
   afterAll(async () => {
@@ -118,6 +122,56 @@ describe('POST /memory/recall coverage', () => {
     expect(body.block).toContain('<<<UNTRUSTED_CONTENT');
     expect(JSON.stringify(body)).not.toContain('private details');
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(['seed', 'fallback', 'resolution'])(
+    'preserves message citations when %s fails',
+    async (channel) => {
+      const outage = new Error('internal database details');
+      if (channel === 'resolution') {
+        search.mockResolvedValue([seed]);
+        resolve.mockRejectedValueOnce(outage);
+      } else if (channel === 'fallback') {
+        search.mockResolvedValueOnce([]).mockRejectedValueOnce(outage);
+      } else {
+        search.mockRejectedValueOnce(outage);
+      }
+      searchMessages.mockResolvedValue([{ id: 'survivor' }]);
+      findByIds.mockResolvedValue([{ id: 'survivor', content: 'One message' }]);
+
+      const { body } = await post().expect(201);
+      expect(body).toMatchObject({
+        partial: true,
+        resultCount: 1,
+        lines: [{ text: 'One message', ref: { type: 'agent-memory', id: 'survivor' } }],
+      });
+      expect(body.block).toMatch(/partial/i);
+      expect(JSON.stringify(body)).not.toContain(outage.message);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not mask a permission denial behind an unrelated search outage', async () => {
+    search.mockRejectedValueOnce(new Error('index unavailable'));
+    searchMessages.mockRejectedValueOnce(new ForbiddenException());
+    await post().expect(403);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not treat non-Latin questions as empty before checking availability', async () => {
+    search.mockRejectedValueOnce(new Error('index unavailable'));
+    await request(app.getHttpServer()).post('/memory/recall').send({ query: '会议时间' }).expect(503);
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a successful answer if telemetry fails synchronously', async () => {
+    search.mockResolvedValue([seed]);
+    send.mockImplementationOnce(() => {
+      throw new Error('queue unavailable');
+    });
+    const { body } = await post().expect(201);
+    expect(body.resultCount).toBe(1);
+    expect(body).not.toHaveProperty('partial');
   });
 
   it('propagates a permission denial even when other evidence is available', async () => {
