@@ -64,12 +64,21 @@ def pg(monkeypatch):
         ):
             for attr in names:
                 monkeypatch.setattr(
-                    module, attr, getattr(module, attr).replace("hbpe.", "pg_temp.")
+                    module,
+                    attr,
+                    getattr(module, attr)
+                    .replace("hbpe.", "pg_temp.")
+                    .replace("ci.users", "pg_temp.users"),
                 )
             monkeypatch.setattr(
                 module, "get_conn", lambda: contextlib.nullcontext(conn)
             )
         cur.execute("""
+            CREATE TEMP TABLE users (
+                id uuid PRIMARY KEY, deleted_at timestamptz,
+                forecast_preferences jsonb DEFAULT '{"training":true}',
+                forecast_generation bigint DEFAULT 0
+            );
             CREATE TEMP TABLE token_stream (
                 id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, date date,
                 seq_order smallint DEFAULT 0, level text DEFAULT 'L0', token_id text,
@@ -79,6 +88,7 @@ def pg(monkeypatch):
                 user_id uuid, date date, PRIMARY KEY (user_id, date)
             )
         """)
+        cur.executemany("INSERT INTO users(id) VALUES (%s)", [(OWNER,), (OTHER,)])
         cur.executemany(
             "INSERT INTO token_stream (user_id, date, token_id) VALUES (%s, %s, %s)",
             [
@@ -271,3 +281,27 @@ def test_nightly_day_rewritten_during_optimizer_step_preserves_live_adapter(
         nightly_finetune._fine_tune(OWNER, datetime.date.fromisoformat(DAY), "cpu")
     assert list(tmp_path.iterdir()) == [adapter]
     assert adapter.read_bytes() == b"previous"
+
+
+def test_pause_revokes_pending_publication_even_after_resume_and_keeps_other_owner(pg):
+    mine = TrainingInputs(OWNER)
+    mine.pin(OWNER, [DAY])
+    other = TrainingInputs(OTHER)
+    other.pin(OTHER, [DAY])
+    pg.execute(
+        "UPDATE users SET forecast_preferences = jsonb_build_object('paused', true, 'training', true), "
+        "forecast_generation = forecast_generation + 1 WHERE id = %s",
+        (OWNER,),
+    )
+    with pytest.raises(TrainingInputsChanged):
+        mine.verify(OWNER)
+    with pytest.raises(TrainingInputsChanged):
+        TrainingInputs(OWNER).pin(OWNER, [DAY])
+    other.verify(OTHER)
+    pg.execute(
+        "UPDATE users SET forecast_preferences = jsonb_build_object('training', true) WHERE id = %s",
+        (OWNER,),
+    )
+    with pytest.raises(TrainingInputsChanged):
+        mine.verify(OWNER)
+    TrainingInputs(OWNER).pin(OWNER, [DAY])

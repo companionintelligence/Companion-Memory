@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import type { UserServiceContext } from '@ci/common/context';
+import { ForecastAccessService } from '@ci/common/feature';
 
 import { robustZAt, type SeriesPoint } from '../anomaly/anomalyMath';
 import { CorrelationEngine } from '../correlation/CorrelationEngine';
@@ -46,6 +47,7 @@ export class DescriptiveQuestionService {
     @Inject(NARRATOR) private readonly narrator: Narrator,
     @Optional() private readonly metricForecastService?: MetricForecastService,
     @Optional() private readonly correlationEngine?: CorrelationEngine,
+    @Optional() private readonly forecastAccess?: ForecastAccessService,
   ) {}
 
   listQuestions(analyticType?: AnalyticType): readonly QuestionSpec[] {
@@ -198,7 +200,7 @@ export class DescriptiveQuestionService {
     spec: QuestionSpec,
     anchor: string,
   ): Promise<DescriptiveAnswer> {
-    if (!this.metricForecastService) {
+    if (!this.metricForecastService || !(await this.forecastAccess?.allows(context.userId, 'metrics'))) {
       return this.finish(spec, null, 0, 0);
     }
 

@@ -55,7 +55,7 @@ export class ForecastResolver {
     // string here used to be able to pick somebody else's forecast.
     assertForecastHorizon(horizon);
 
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'timeline'))) {
       return null;
     }
 
@@ -79,7 +79,7 @@ export class ForecastResolver {
     @Args('includeToday', { type: () => Boolean, nullable: true, defaultValue: false })
     includeToday: boolean,
   ): Promise<WeekForecastType | null> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'timeline'))) {
       return null;
     }
 
@@ -103,7 +103,7 @@ export class ForecastResolver {
     description: 'Fetch HBPE renewal predictions: periodic behaviors coming due or overdue',
   })
   async dueForecast(@Context() context: RequestContext): Promise<DueForecastType | null> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'timeline'))) {
       return null;
     }
 
@@ -125,7 +125,7 @@ export class ForecastResolver {
     @Context() context: RequestContext,
     @Args('days', { type: () => Int, nullable: true, defaultValue: 3 }) days: number,
   ): Promise<MetricForecastType[]> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'metrics'))) {
       return [];
     }
 
@@ -155,7 +155,7 @@ export class ForecastResolver {
     @Args('days', { type: () => Int, nullable: true, defaultValue: 5 }) days: number,
     @Args('modelFamily', { type: () => String, nullable: true }) modelFamily?: string,
   ): Promise<ForecastHistoryDayType[]> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'timeline'))) {
       return [];
     }
 
@@ -183,7 +183,7 @@ export class ForecastResolver {
     @Args('k', { type: () => Int, nullable: true, defaultValue: 5 }) k: number,
     @Args('horizonHours', { type: () => Int, nullable: true, defaultValue: 4 }) horizonHours: number,
   ): Promise<PlaceForecastItemType[]> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'places'))) {
       return [];
     }
 
@@ -206,7 +206,7 @@ export class ForecastResolver {
     @Context() context: RequestContext,
     @Args('limit', { type: () => Int, nullable: true, defaultValue: 14 }) limit: number,
   ): Promise<PredictionCalibrationType | null> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'timeline'))) {
       return null;
     }
 
@@ -229,7 +229,7 @@ export class ForecastResolver {
   // happened and the table is left empty.
   @GraphqlPrivacy({ access: 'delete', destructive: true })
   async rebuildPlaces(@Context() context: RequestContext): Promise<string> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'places'))) {
       return 'disabled';
     }
 
@@ -250,7 +250,7 @@ export class ForecastResolver {
   // Only enqueues the existing nightly pg-boss job; no direct write here.
   @GraphqlPrivacy({ destructive: false })
   async triggerHbpe(@Context() context: RequestContext): Promise<string> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'training'))) {
       return 'disabled';
     }
 

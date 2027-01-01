@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
+import { ForecastAccessService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { sidecarAuthHeaders } from '@ci/common/sidecar/sidecarAuth';
 import config from '@ci/configuration';
@@ -57,6 +58,7 @@ export class PythonFunctionDispatchListener {
     private readonly logger: LoggerService,
     private readonly tokens: PythonFunctionTokenService,
     private readonly summaryGate: SummaryServiceYieldGate,
+    private readonly forecasts: ForecastAccessService,
   ) {
     this.logger.setContext(PythonFunctionDispatchListener.name);
   }
@@ -76,7 +78,25 @@ export class PythonFunctionDispatchListener {
     queueOptions: PYTHON_FUNCTION_QUEUE_OPTIONS.hbpe,
   })
   async dispatchHbpe(payload: PythonFunctionRunPayload, ack: Acknowledgement): Promise<void> {
-    await this.dispatch('hbpe', config.services.hbpe.host, payload, ack);
+    try {
+      const generation = await this.forecasts.trainingGeneration(payload.userId);
+      if (generation == null || generation !== payload.forecastGeneration) {
+        ack.done();
+
+        return;
+      }
+    } catch (error) {
+      ack.fail(error);
+
+      return;
+    }
+
+    await this.dispatch(
+      'hbpe',
+      config.services.hbpe.host,
+      { ...payload, args: { ...payload.args, user_id: payload.userId } },
+      ack,
+    );
   }
 
   private async dispatch(

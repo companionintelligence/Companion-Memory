@@ -57,11 +57,26 @@ describe('calibrationQualityStatement', () => {
 });
 
 describe('ForecastCalibrationTool', () => {
+  const access = { allows: async () => true, markShared: async () => true } as never;
+
+  it('does not read pipeline results when assistant use is off', async () => {
+    const getReport = jest.fn();
+    const tool = new ForecastCalibrationTool({ getReport } as never, logger(), {
+      allows: async () => false,
+    } as never);
+    await tool.execute(CONTEXT, {});
+    expect(getReport).not.toHaveBeenCalled();
+  });
+
   it('maps the calibration report onto the tool output, including the basis constant', async () => {
     const getReport = jest
       .fn()
       .mockResolvedValue({ basis: CALIBRATION_BASIS, latest: SCORE, history: [SCORE] });
-    const tool = new ForecastCalibrationTool({ getReport } as unknown as CalibrationService, logger());
+    const tool = new ForecastCalibrationTool(
+      { getReport } as unknown as CalibrationService,
+      logger(),
+      access,
+    );
 
     const result = await tool.execute(CONTEXT, {});
 
@@ -83,7 +98,11 @@ describe('ForecastCalibrationTool', () => {
     const getReport = jest
       .fn()
       .mockResolvedValue({ basis: CALIBRATION_BASIS, latest: null, loggedFamily: 'logit', history: [] });
-    const tool = new ForecastCalibrationTool({ getReport } as unknown as CalibrationService, logger());
+    const tool = new ForecastCalibrationTool(
+      { getReport } as unknown as CalibrationService,
+      logger(),
+      access,
+    );
 
     const result = await tool.execute(CONTEXT, {});
 
@@ -95,7 +114,11 @@ describe('ForecastCalibrationTool', () => {
 
   it('turns a CalibrationService failure into a failed tool result via BaseTool error handling', async () => {
     const getReport = jest.fn().mockRejectedValue(new Error('hbpe.prediction_score unavailable'));
-    const tool = new ForecastCalibrationTool({ getReport } as unknown as CalibrationService, logger());
+    const tool = new ForecastCalibrationTool(
+      { getReport } as unknown as CalibrationService,
+      logger(),
+      access,
+    );
 
     const result = await tool.execute(CONTEXT, {});
 

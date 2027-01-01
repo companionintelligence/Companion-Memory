@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Optional,
   ServiceUnavailableException,
@@ -7,6 +8,7 @@ import {
 } from '@nestjs/common';
 
 import { type UserServiceContext } from '@ci/common/context';
+import { ForecastAccessService, type ForecastRecipient } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { sidecarAuthHeaders } from '@ci/common/sidecar/sidecarAuth';
 import { SidecarCircuitBreaker, type SidecarCircuitSnapshot } from '@ci/common/sidecar/SidecarCircuitBreaker';
@@ -75,6 +77,7 @@ export class HbpeService {
 
   constructor(
     private readonly logger: LoggerService,
+    private readonly access: ForecastAccessService,
     // Nothing provides a breaker; the `?` alone does not stop Nest resolving the type, and
     // without `@Optional()` every module that imports PredictionsModule failed to boot.
     @Optional() circuitBreaker?: SidecarCircuitBreaker,
@@ -95,10 +98,18 @@ export class HbpeService {
    * @throws BadRequestException for a horizon the sidecar does not serve. Checked
    *   here as well as at the GraphQL edge, so a new caller cannot skip it.
    */
-  async getForecast(context: UserServiceContext, horizon: string = '24h'): Promise<ForecastResponse> {
+  async getForecast(
+    context: UserServiceContext,
+    horizon: string = '24h',
+    audience: 'timeline' | ForecastRecipient = 'timeline',
+  ): Promise<ForecastResponse> {
     assertForecastHorizon(horizon);
 
-    return this.get<ForecastResponse>(sidecarPath('/histogram', context, { horizon }));
+    return this.forecastFor<ForecastResponse>(
+      context,
+      audience,
+      sidecarPath('/histogram', context, { horizon }),
+    );
   }
 
   /**
@@ -111,7 +122,9 @@ export class HbpeService {
     includeToday: boolean = false,
     timezone?: string,
   ): Promise<WeekForecastResponse> {
-    return this.get<WeekForecastResponse>(
+    return this.forecastFor<WeekForecastResponse>(
+      context,
+      'timeline',
       sidecarPath('/forecast', context, {
         horizon: '7d',
         ...(includeToday ? { include_today: 'true' } : {}),
@@ -120,8 +133,32 @@ export class HbpeService {
     );
   }
 
-  async getDueList(context: UserServiceContext): Promise<DueResponse> {
-    return this.get<DueResponse>(sidecarPath('/forecast/due', context));
+  async getDueList(
+    context: UserServiceContext,
+    audience: 'timeline' | ForecastRecipient = 'timeline',
+  ): Promise<DueResponse> {
+    return this.forecastFor<DueResponse>(context, audience, sidecarPath('/forecast/due', context));
+  }
+
+  private async forecastFor<T>(
+    context: UserServiceContext,
+    audience: 'timeline' | ForecastRecipient,
+    path: string,
+  ): Promise<T> {
+    if (!(await this.access.allows(context.userId, audience === 'timeline' ? 'timeline' : 'assistant'))) {
+      throw new ForbiddenException('Forecasting is disabled for this use.');
+    }
+
+    const answer = await this.get<T>(path);
+    const allowed =
+      audience !== 'timeline'
+        ? await this.access.markShared(context.userId, audience)
+        : await this.access.allows(context.userId, audience);
+    if (!allowed) {
+      throw new ForbiddenException('Forecast preferences changed.');
+    }
+
+    return answer;
   }
 
   async getForage(context: UserServiceContext, autoload = true): Promise<ForageTrialResponse | null> {

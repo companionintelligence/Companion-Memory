@@ -421,7 +421,7 @@ export class SuggestionSyncService {
     windowEnd: Date,
   ): Promise<CreateCandidateDto[]> {
     try {
-      const due = await this.hbpe.getDueList(context);
+      const due = await this.hbpe.getDueList(context, 'task suggestions');
 
       return (due.due ?? [])
         .filter(

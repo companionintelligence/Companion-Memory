@@ -30,6 +30,10 @@ const L0_CLASSES = new Set([
   'UNKNOWN',
 ]);
 
+export function hasObservedClass(label: string | null): label is string {
+  return Boolean(label && label !== 'UNKNOWN' && L0_CLASSES.has(label));
+}
+
 export interface ForecastHistoryBucket {
   bucketIndex: number;
   predictedL0: Array<{ label: string; probability: number }>;

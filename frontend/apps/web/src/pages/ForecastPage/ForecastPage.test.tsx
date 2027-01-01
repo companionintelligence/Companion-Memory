@@ -16,6 +16,11 @@ const h = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@/hooks', async (original) => ({
+  ...(await original<typeof import('@/hooks')>()),
+  useSessionAuth: () => ({ ready: true, authToken: null, headers: {} }),
+}));
+
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>();
 

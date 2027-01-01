@@ -21,16 +21,20 @@ ELIGIBLE_DAY = """
 
 # Hash only the selected owner-days. Include the IDs to catch same-payload
 # rewrites, and the actual model inputs to catch edits in place. Never persist
-# the rows or hashes in the model, logs or task result.
+# the rows or hashes in the model, logs or task result. Include the owner’s
+# consent generation so a pause followed by a resume still invalidates a fit.
 _VERSIONS_SQL = f"""
     SELECT ts.date::text,
            sha256(convert_to(string_agg(
-               json_build_array(ts.id, ts.seq_order, ts.level, ts.token_id,
+               json_build_array(u.forecast_generation, ts.id, ts.seq_order, ts.level, ts.token_id,
                                 ts.soft_prob, ts.bucket_idx)::text,
                chr(10) ORDER BY ts.seq_order, ts.id
            ), 'UTF8'))
     FROM hbpe.token_stream AS ts
+    JOIN ci.users u ON u.id = ts.user_id AND u.deleted_at IS NULL
     WHERE ts.user_id = %s AND ts.date = ANY(%s::date[]) AND {ELIGIBLE_DAY}
+      AND u.forecast_preferences @> '{{"training":true}}'
+      AND NOT u.forecast_preferences @> '{{"paused":true}}'
     GROUP BY ts.date
 """
 

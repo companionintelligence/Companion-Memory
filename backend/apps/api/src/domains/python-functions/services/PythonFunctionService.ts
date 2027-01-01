@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
+import { ForecastAccessService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { EventService } from '@ci/domains/events';
 
@@ -24,6 +25,7 @@ export class PythonFunctionService {
   constructor(
     private readonly eventService: EventService,
     private readonly logger: LoggerService,
+    private readonly forecasts: ForecastAccessService,
   ) {
     this.logger.setContext(PythonFunctionService.name);
   }
@@ -47,13 +49,19 @@ export class PythonFunctionService {
       );
     }
 
+    const generation = target === 'hbpe' ? await this.forecasts.trainingGeneration(userId) : null;
+    if (target === 'hbpe' && generation == null) {
+      return false;
+    }
+
     const heartbeatSeconds = PYTHON_FUNCTION_HEARTBEAT_TIMEOUT_SECONDS[target];
     const jobIds = await this.eventService.send(
       PythonFunctionRunEvent,
       {
         target,
         function: functionName,
-        args: { user_id: userId, ...args },
+        ...(generation != null ? { forecastGeneration: generation } : {}),
+        args: { ...args, user_id: userId },
         userId,
       },
       {

@@ -26,7 +26,7 @@ export class BranchialResolver {
     description: 'Occupancy spine: remaining dayparts and week-ahead days as a walkable tree',
   })
   async branchialForecast(@Context() context: RequestContext): Promise<BranchialTreeType | null> {
-    return this.run('Branchial occupancy failed', () => this.branchial.occupancy(context));
+    return this.run(context, 'Branchial occupancy failed', () => this.branchial.occupancy(context));
   }
 
   @Mutation(() => BranchialTreeType, {
@@ -37,14 +37,15 @@ export class BranchialResolver {
   // OllamaService to label branches; nothing is written or deleted, and no data leaves the box.
   @GraphqlPrivacy({ destructive: false })
   async guessBranchialForecast(@Context() context: RequestContext): Promise<BranchialTreeType | null> {
-    return this.run('Branchial guess failed', () => this.branchial.guess(context));
+    return this.run(context, 'Branchial guess failed', () => this.branchial.guess(context));
   }
 
   private async run(
+    context: RequestContext,
     message: string,
     fn: () => Promise<Parameters<typeof BranchialTreeType.toType>[0]>,
   ): Promise<BranchialTreeType | null> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'timeline'))) {
       return null;
     }
 

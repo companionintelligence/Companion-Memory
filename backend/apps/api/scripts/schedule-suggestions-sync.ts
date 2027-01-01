@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import { DataSource } from 'typeorm';
 
+import { ForecastAccessService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import config from '@ci/configuration';
 import { ActionEntity } from '@ci/domains/intelligence';
@@ -81,7 +82,7 @@ async function main(): Promise<void> {
         : candidateService,
       { getProfile: async () => ({ autoSchedule: false }) } as never,
       new PlacementService(db, null as never),
-      new HbpeService(logger),
+      new HbpeService(logger, new ForecastAccessService(db)),
       logger,
     );
 

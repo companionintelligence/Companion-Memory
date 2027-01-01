@@ -9,7 +9,7 @@ const AT = new Date('2026-07-08T09:00:00Z');
 
 const logger = { setContext: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
-function makeMocks() {
+function makeMocks(allowed = true) {
   const placeTransitionService = {
     predictNext: jest.fn(),
     rebuild: jest.fn(),
@@ -22,12 +22,21 @@ function makeMocks() {
     userService as unknown as UserService,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     logger as any,
+    { allows: async () => allowed, markShared: async () => allowed } as never,
   );
 
   return { service, placeTransitionService, userService };
 }
 
 describe('PlaceForecastService.predictNext', () => {
+  it('does not derive new places for hidden views, including assistant tools', async () => {
+    const { service, placeTransitionService } = makeMocks(false);
+    await expect(service.predictNext(CONTEXT)).rejects.toThrow('disabled');
+    await expect(service.predictNext(CONTEXT, 5, 4, 'assistant')).rejects.toThrow('disabled');
+    expect(placeTransitionService.predictNext).not.toHaveBeenCalled();
+    expect(placeTransitionService.rebuild).not.toHaveBeenCalled();
+  });
+
   it('maps transition-model output onto the Forecast item shape', async () => {
     const { service, placeTransitionService } = makeMocks();
     placeTransitionService.predictNext.mockResolvedValueOnce({

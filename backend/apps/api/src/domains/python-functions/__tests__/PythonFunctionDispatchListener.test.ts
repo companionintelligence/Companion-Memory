@@ -16,6 +16,7 @@ function makeLogger() {
   } as unknown as LoggerService & { error: jest.Mock; warn: jest.Mock; log: jest.Mock };
 }
 
+const enabled = { trainingGeneration: async () => '0' } as never;
 const logger = makeLogger();
 
 /** Mints a recognisable stand-in for the per-run token so assertions can see what was requested. */
@@ -83,7 +84,7 @@ describe('PythonFunctionDispatchListener', () => {
 
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+    const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
     const ack = makeAck();
 
     await listener.dispatchSummary(payload, ack);
@@ -122,10 +123,16 @@ describe('PythonFunctionDispatchListener', () => {
 
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+    const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
 
     await listener.dispatchHbpe(
-      { target: 'hbpe', function: 'nightly', args: { user_id: 'user-1' }, userId: 'user-1' },
+      {
+        target: 'hbpe',
+        forecastGeneration: '0',
+        function: 'nightly',
+        args: { user_id: 'user-1' },
+        userId: 'user-1',
+      },
       makeAck(),
     );
     await listener.dispatchSummary(payload, makeAck());
@@ -150,7 +157,7 @@ describe('PythonFunctionDispatchListener', () => {
     const ack = makeAck();
     ack.jobId = 'pgboss-job-2';
 
-    await new PythonFunctionDispatchListener(logger, tokens, summaryGate).dispatchSummary(
+    await new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled).dispatchSummary(
       { ...payload, jobId: 'a-domain-id-that-must-not-win' } as never,
       ack,
     );
@@ -173,7 +180,7 @@ describe('PythonFunctionDispatchListener', () => {
         ),
       ) as unknown as typeof fetch;
 
-    const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+    const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
     const ack = makeAck();
 
     await listener.dispatchSummary(payload, ack);
@@ -185,10 +192,13 @@ describe('PythonFunctionDispatchListener', () => {
   it('fails the job when the runner is unreachable', async () => {
     global.fetch = jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) as unknown as typeof fetch;
 
-    const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+    const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
     const ack = makeAck();
 
-    await listener.dispatchHbpe({ ...payload, target: 'hbpe', function: 'nightly' }, ack);
+    await listener.dispatchHbpe(
+      { ...payload, target: 'hbpe', forecastGeneration: '0', function: 'nightly' },
+      ack,
+    );
 
     expect(ack.fail).toHaveBeenCalledTimes(1);
     expect(ack.defer).not.toHaveBeenCalled();
@@ -197,7 +207,10 @@ describe('PythonFunctionDispatchListener', () => {
   it('closes the summary gate when a summary dispatch fails, so a backlog stops spending retries', async () => {
     global.fetch = jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) as unknown as typeof fetch;
 
-    await new PythonFunctionDispatchListener(logger, tokens, summaryGate).dispatchSummary(payload, makeAck());
+    await new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled).dispatchSummary(
+      payload,
+      makeAck(),
+    );
 
     expect(summaryGate.handoverFailed).toHaveBeenCalledTimes(1);
   });
@@ -205,8 +218,8 @@ describe('PythonFunctionDispatchListener', () => {
   it('leaves the summary gate alone when an HBPE dispatch fails', async () => {
     global.fetch = jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) as unknown as typeof fetch;
 
-    await new PythonFunctionDispatchListener(logger, tokens, summaryGate).dispatchHbpe(
-      { ...payload, target: 'hbpe', function: 'nightly' },
+    await new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled).dispatchHbpe(
+      { ...payload, target: 'hbpe', forecastGeneration: '0', function: 'nightly' },
       makeAck(),
     );
 
@@ -228,10 +241,13 @@ describe('PythonFunctionDispatchListener', () => {
         return Promise.resolve({ ok: true });
       }) as unknown as typeof fetch;
 
-      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
       const ack = makeAck();
 
-      await listener.dispatchHbpe({ ...payload, target: 'hbpe', function: 'nightly' }, ack);
+      await listener.dispatchHbpe(
+        { ...payload, target: 'hbpe', forecastGeneration: '0', function: 'nightly' },
+        ack,
+      );
 
       expect(logger.error).toHaveBeenCalledTimes(1);
 
@@ -265,9 +281,12 @@ describe('PythonFunctionDispatchListener', () => {
         return Promise.resolve({ ok: true });
       }) as unknown as typeof fetch;
 
-      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
 
-      await listener.dispatchHbpe({ ...payload, target: 'hbpe', function: 'nightly' }, makeAck());
+      await listener.dispatchHbpe(
+        { ...payload, target: 'hbpe', forecastGeneration: '0', function: 'nightly' },
+        makeAck(),
+      );
 
       const [, meta] = (logger.error as jest.Mock).mock.calls[0] as [string, Record<string, unknown>];
 
@@ -293,10 +312,13 @@ describe('PythonFunctionDispatchListener', () => {
         return Promise.resolve({ ok: true });
       }) as unknown as typeof fetch;
 
-      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
       const ack = makeAck();
 
-      await listener.dispatchHbpe({ ...payload, target: 'hbpe', function: 'nightly' }, ack);
+      await listener.dispatchHbpe(
+        { ...payload, target: 'hbpe', forecastGeneration: '0', function: 'nightly' },
+        ack,
+      );
 
       expect(logger.error).toHaveBeenCalledTimes(1);
 
@@ -314,7 +336,7 @@ describe('PythonFunctionDispatchListener', () => {
           Promise.resolve(url.endsWith('/functions') ? catalogResponse('summary', false) : { ok: true }),
         ) as unknown as typeof fetch;
 
-      await new PythonFunctionDispatchListener(logger, tokens, summaryGate).dispatchSummary(
+      await new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled).dispatchSummary(
         payload,
         makeAck(),
       );
@@ -331,7 +353,7 @@ describe('PythonFunctionDispatchListener', () => {
 
       global.fetch = fetchMock as unknown as typeof fetch;
 
-      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
 
       await Promise.all([
         listener.dispatchSummary(payload, makeAck()),
@@ -357,7 +379,7 @@ describe('PythonFunctionDispatchListener', () => {
 
       global.fetch = fetchMock as unknown as typeof fetch;
 
-      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate);
+      const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled);
       const ack = makeAck();
 
       await listener.dispatchSummary(payload, ack);
@@ -384,7 +406,10 @@ describe('PythonFunctionDispatchListener — what the sidecar is handed', () => 
       .mockResolvedValueOnce({ ok: true, status: 202, text: () => Promise.resolve('') });
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    await new PythonFunctionDispatchListener(logger, tokens, summaryGate).dispatchSummary(payload, makeAck());
+    await new PythonFunctionDispatchListener(logger, tokens, summaryGate, enabled).dispatchSummary(
+      payload,
+      makeAck(),
+    );
 
     // Every call to the sidecar — the catalog preflight included — carries the shared bearer, so
     // a sidecar that refuses unauthenticated requests still lets the dispatcher through.
@@ -401,4 +426,17 @@ describe('PythonFunctionDispatchListener — what the sidecar is handed', () => 
     const [, init] = runCalls(fetchMock)[0];
     expect(JSON.parse(String(init.body)).access_token).toBe('run-token:user-1:job-1:py-fn-summary');
   });
+});
+
+it('rechecks a pending training job after the owner pauses', async () => {
+  const ack = makeAck();
+  const access = { trainingGeneration: jest.fn().mockResolvedValue('1') };
+  const listener = new PythonFunctionDispatchListener(logger, tokens, summaryGate, access as never);
+  await listener.dispatchHbpe(
+    { ...payload, target: 'hbpe', forecastGeneration: '0', function: 'nightly' },
+    ack,
+  );
+  expect(access.trainingGeneration).toHaveBeenCalledWith('user-1');
+  expect(ack.done).toHaveBeenCalled();
+  expect(ack.defer).not.toHaveBeenCalled();
 });
