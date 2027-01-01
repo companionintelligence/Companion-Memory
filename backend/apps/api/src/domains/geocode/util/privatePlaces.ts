@@ -141,3 +141,118 @@ export function sharesPrivatePlaceSql(eventAlias: string): string {
                      AND ${placeIdSql('private_visit.metadata')} = ${placeIdSql(`${eventAlias}.metadata`)}
                      AND ${privateSemanticTypeSql('private_visit.metadata')})`;
 }
+
+/**
+ * How close a GPS fix may come to one of the person's private points before it
+ * is kept from a reverse geocoder, in metres.
+ *
+ * A phone lying still at home does not report one point. Its fixes wander by
+ * tens of metres, further indoors, where the sky is hidden and the position
+ * comes off walls, cell towers or Wi-Fi. The private point itself is not where
+ * the phone lies either: a Google visit carries the place's pin, which can sit
+ * at the front door, in the middle of a block or at the centre of a large plot.
+ * 200 m covers both with room to spare, so the fixes of a night at home all
+ * fall inside it. It is still small enough to leave the rest of the
+ * neighbourhood nameable: the circle is a few city blocks. A café 500 m
+ * down the road is named as before. The cost is that a stay next door to home
+ * gets no address.
+ */
+export const PRIVATE_PLACE_RADIUS_METERS = 200;
+
+/** A private point as {@link PRIVATE_POINTS_SQL} returns it. */
+export interface PrivatePoint {
+  lat: number;
+  lng: number;
+}
+
+/**
+ * Every point that stands for one of the person's private places, for user
+ * `$1`. Three kinds:
+ *
+ *  - events whose `SemanticType` marks them home or work, soft-deleted ones
+ *    included (a tombstoned visit still says where somebody lives);
+ *  - events that share a `PlaceId` with one of those (see
+ *    {@link sharesPrivatePlaceSql});
+ *  - known places in the role home (`LIVES_IN`) or work (`WORKS_AT`), as
+ *    `KnownPlacesService` stores them: the point confirmed on the relationship
+ *    (`properties.coordinates`, `[lng, lat]`) and the Location's own point when
+ *    the Location is the person's. Both count when both exist. Active roles
+ *    only, which still covers a past home: a move ends a role with `end_date`
+ *    and leaves it active.
+ *
+ * Rounded to 5 decimals (about 1 m) and de-duplicated, because a few years of
+ * visits to one home repeat the same pin hundreds of times.
+ *
+ * Two scans of the person's events, with no index of their own. For one
+ * person with 300,000 made-up events it took about 200 ms, beside the 4 s or
+ * so that `enrich.position_reverse` spends finding stays in a slice of a large
+ * history. For a few hundred events it took 3 ms. The set it returns is a few
+ * points per place, so the caller compares in memory.
+ */
+export const PRIVATE_POINTS_SQL = `
+  WITH private_visit AS MATERIALIZED (
+         SELECT e.location_coordinates AS point,
+                ${placeIdSql('e.metadata')} AS place_id
+           FROM ci.events e
+          WHERE e.user_id = $1::uuid
+            AND ${privateSemanticTypeSql('e.metadata')}
+       ),
+       known_role AS MATERIALIZED (
+         SELECT r.properties->'coordinates' AS stored,
+                location.location_point
+           FROM ci.relationships r
+           JOIN ci.users u ON u.entity_id = r.from_entity_id AND u.id = $1::uuid
+           LEFT JOIN ci.entities location
+                  ON location.entity_id = r.to_entity_id
+                 AND location.entity_type = 'Location'
+                 AND location.owner_user_id = u.id
+          WHERE r.is_active = TRUE
+            AND r.relationship_type IN ('LIVES_IN', 'WORKS_AT')
+       ),
+       private_point (lat, lng) AS (
+         SELECT ST_Y(point::geometry)::numeric, ST_X(point::geometry)::numeric
+           FROM private_visit
+          WHERE point IS NOT NULL
+          UNION ALL
+         SELECT ST_Y(e.location_coordinates::geometry)::numeric, ST_X(e.location_coordinates::geometry)::numeric
+           FROM ci.events e
+          WHERE e.user_id = $1::uuid
+            AND e.location_coordinates IS NOT NULL
+            AND ${placeIdSql('e.metadata')} IN (SELECT place_id FROM private_visit)
+          UNION ALL
+         SELECT ST_Y(location_point::geometry)::numeric, ST_X(location_point::geometry)::numeric
+           FROM known_role
+          WHERE location_point IS NOT NULL
+          UNION ALL
+         SELECT (stored->>1)::numeric, (stored->>0)::numeric
+           FROM known_role
+          WHERE jsonb_typeof(stored) = 'array'
+            AND jsonb_typeof(stored->0) = 'number'
+            AND jsonb_typeof(stored->1) = 'number'
+       )
+  SELECT DISTINCT round(lat, 5)::float8 AS lat, round(lng, 5)::float8 AS lng
+    FROM private_point
+   WHERE lat BETWEEN -90 AND 90
+     AND lng BETWEEN -180 AND 180`;
+
+/** Mean Earth radius (IUGG), in metres. */
+const EARTH_RADIUS_METERS = 6_371_008.8;
+
+/** Great-circle distance between two points, in metres (haversine). */
+export function metersBetween(a: PrivatePoint, b: PrivatePoint): number {
+  const toRadians = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * toRadians;
+  const dLng = (b.lng - a.lng) * toRadians;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.lat * toRadians) * Math.cos(b.lat * toRadians) * Math.sin(dLng / 2) ** 2;
+
+  return 2 * EARTH_RADIUS_METERS * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** Whether `point` lies within {@link PRIVATE_PLACE_RADIUS_METERS} of any of `privatePoints`. */
+export function nearPrivatePoint(point: PrivatePoint, privatePoints: readonly PrivatePoint[]): boolean {
+  return privatePoints.some(
+    (privatePoint) => metersBetween(point, privatePoint) <= PRIVATE_PLACE_RADIUS_METERS,
+  );
+}

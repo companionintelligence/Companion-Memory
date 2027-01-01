@@ -1,6 +1,10 @@
 import {
   isPrivateSemanticType,
+  metersBetween,
+  nearPrivatePoint,
   placeIdSql,
+  PRIVATE_PLACE_RADIUS_METERS,
+  PRIVATE_POINTS_SQL,
   PRIVATE_SEMANTIC_TYPES,
   privateSemanticTypeSql,
   reverseBackfillSql,
@@ -84,6 +88,55 @@ describe('placeIdSql and sharesPrivatePlaceSql', () => {
     expect(sql).toContain('private_visit.user_id = event.user_id');
     expect(sql).toContain(`${placeIdSql('private_visit.metadata')} = ${placeIdSql('event.metadata')}`);
     expect(sql).toContain(privateSemanticTypeSql('private_visit.metadata'));
+  });
+});
+
+/** A made-up Lisbon front door. */
+const HOME = { lat: 38.7223, lng: -9.1393 };
+
+/** A point `meters` due north of `from`. */
+function north(from: { lat: number; lng: number }, meters: number) {
+  return { lat: from.lat + meters / 111_195, lng: from.lng };
+}
+
+describe('metersBetween', () => {
+  it('measures a degree of latitude as about 111 km and a point as 0', () => {
+    expect(metersBetween({ lat: 0, lng: 0 }, { lat: 1, lng: 0 })).toBeCloseTo(111_195, -1);
+    expect(metersBetween(HOME, HOME)).toBe(0);
+  });
+
+  it('measures east-west distance shrunk by latitude', () => {
+    const east = { lat: HOME.lat, lng: HOME.lng + 0.01 };
+
+    expect(metersBetween(HOME, east)).toBeCloseTo(0.01 * 111_195 * Math.cos((HOME.lat * Math.PI) / 180), -1);
+  });
+});
+
+describe('nearPrivatePoint', () => {
+  it(`draws the line at ${PRIVATE_PLACE_RADIUS_METERS} m`, () => {
+    expect(nearPrivatePoint(north(HOME, 50), [HOME])).toBe(true);
+    expect(nearPrivatePoint(north(HOME, 199), [HOME])).toBe(true);
+    expect(nearPrivatePoint(north(HOME, 201), [HOME])).toBe(false);
+    expect(nearPrivatePoint(north(HOME, 500), [HOME])).toBe(false);
+  });
+
+  it('is near when any one of the points is near and never near nothing', () => {
+    const work = { lat: 38.7369, lng: -9.1427 };
+
+    expect(nearPrivatePoint(north(work, 30), [HOME, work])).toBe(true);
+    expect(nearPrivatePoint(HOME, [])).toBe(false);
+  });
+});
+
+describe('PRIVATE_POINTS_SQL', () => {
+  it('reads labelled visits, visits sharing their PlaceId and known home and work, for one person', () => {
+    expect(PRIVATE_POINTS_SQL).toContain(privateSemanticTypeSql('e.metadata'));
+    expect(PRIVATE_POINTS_SQL).toContain(
+      `${placeIdSql('e.metadata')} IN (SELECT place_id FROM private_visit)`,
+    );
+    expect(PRIVATE_POINTS_SQL).toContain("r.relationship_type IN ('LIVES_IN', 'WORKS_AT')");
+    expect(PRIVATE_POINTS_SQL).toMatch(/e\.user_id = \$1::uuid[\s\S]*e\.user_id = \$1::uuid/);
+    expect(PRIVATE_POINTS_SQL).toContain('u.id = $1::uuid');
   });
 });
 

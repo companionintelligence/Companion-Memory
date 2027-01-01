@@ -93,9 +93,14 @@ export { PortalGeocodeProvider } from './services/PortalGeocodeProvider';
 export { isVirtualLocation, isUriLocation } from './util/virtualLocations';
 export {
   isPrivateSemanticType,
+  metersBetween,
+  nearPrivatePoint,
   PLACE_ID_METADATA_KEY,
   placeIdSql,
+  PRIVATE_PLACE_RADIUS_METERS,
+  PRIVATE_POINTS_SQL,
   PRIVATE_SEMANTIC_TYPES,
+  type PrivatePoint,
   privateSemanticTypeSql,
   reverseBackfillSql,
   SEMANTIC_TYPE_METADATA_KEY,
