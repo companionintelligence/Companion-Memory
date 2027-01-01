@@ -161,6 +161,21 @@ describe('pickableSections', () => {
     expect(meta?.memberNames).toContain('Instagram');
   });
 
+  it('shows Google Timeline beside the Google bundle, since the phone exports it and Takeout no longer does', () => {
+    const withTimeline = [
+      ...catalog,
+      source({ id: 'google_timeline', title: 'Google Timeline', ecosystem: 'google' }),
+    ];
+    const sections = pickableSections(withTimeline, BUNDLES);
+    const google = sections.find((section) => section.key === 'google');
+
+    expect(google?.items.map((item) => item.key)).toEqual(['b:google', 'google_timeline']);
+    expect(google?.items[0].memberNames).toContain('Google Timeline');
+    expect(exportEntries(withTimeline, BUNDLES, new Set(['google_timeline']))).toMatchObject([
+      { kind: 'service', key: 'google_timeline', importers: ['google_timeline'] },
+    ]);
+  });
+
   it('gives an ecosystem no section claims its own group', () => {
     const sections = pickableSections(
       [source({ id: 'novel_service', title: 'Novel', ecosystem: 'brand-new-ecosystem' })],

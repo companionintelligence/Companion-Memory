@@ -171,6 +171,21 @@ describe('assembleObjectCounts — Places (the google_maps_places double-count t
 
     expect(entryFor(entries, 'google_maps_places', 'Places')).toBeUndefined();
   });
+
+  it("counts google_timeline's Places from its visits, not its legs, trips or route points", () => {
+    const entries = assembleObjectCounts(
+      raw({
+        events: [
+          eventRow('google_timeline', 'visit', 'location', 120),
+          eventRow('google_timeline', 'travel', 'travel', 110),
+          eventRow('google_timeline', 'journey', 'travel', 3),
+        ],
+        position: [sourceRow('google_timeline', 48_022)],
+      }),
+    );
+
+    expect(entryFor(entries, 'google_timeline', 'Places')?.count).toBe(120);
+  });
 });
 
 describe('assembleObjectCounts — Health & activity (there is no literal category "health")', () => {

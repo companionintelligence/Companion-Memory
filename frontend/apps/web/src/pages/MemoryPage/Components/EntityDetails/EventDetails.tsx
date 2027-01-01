@@ -249,6 +249,7 @@ export function EventDetails({ entity }: Props) {
     startTime: data.startTime,
     locationName: data.locationName ?? data.location?.name,
     mediaContentType: data.mediaContentType,
+    eventType,
   });
 
   // The thing the event is ABOUT, when it lives on another service: a

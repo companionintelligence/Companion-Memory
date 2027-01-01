@@ -7,6 +7,7 @@ import {
   formatElapsed,
   formatRate,
   humanizeUnit,
+  contentsNotes,
   describeConcurrency,
   missingDetailsNote,
   queueStateLabel,
@@ -109,6 +110,63 @@ describe('runStatusLabel', () => {
   it('passes through a status it does not know rather than blanking it', () => {
     expect(runStatusLabel(saved('something_new'))).toBe('something_new');
     expect(runStatusLabel(uploaded('something_new'))).toBe('something_new');
+  });
+});
+
+describe('contentsNotes', () => {
+  const titles = [{ name: 'google_timeline', title: 'Google Timeline' }];
+  const counts = { visits: 1204, activities: 1180, trip_summaries: 0, points: 48022 };
+
+  it('says what a source read, in words, with its first and last date', () => {
+    const [note] = contentsNotes(
+      [
+        {
+          dataSource: 'google_timeline',
+          contents: { counts, firstTime: '2019-01-03T12:00:00.000Z', lastTime: '2026-12-28T12:00:00.000Z' },
+        },
+      ],
+      titles,
+    );
+
+    expect(note).toMatch(
+      /^Google Timeline held 1,204 visits, 1,180 travel legs and 48,022 route points, from /,
+    );
+    expect(note).toContain('2019');
+    expect(note).toContain('2026');
+    expect(note).not.toContain('trip');
+  });
+
+  it('adds up several files of one source and widens the range', () => {
+    expect(
+      contentsNotes(
+        [
+          {
+            dataSource: 'google_timeline',
+            contents: { counts: { visits: 1 }, lastTime: '2024-01-01T12:00:00Z' },
+          },
+          {
+            dataSource: 'google_timeline',
+            contents: {
+              counts: { visits: 2, trip_summaries: 1 },
+              firstTime: '2023-01-01T12:00:00Z',
+            },
+          },
+          { dataSource: 'gmail', written: 7 },
+        ],
+        titles,
+      ),
+    ).toEqual([
+      expect.stringMatching(
+        /^Google Timeline held 3 visits and 1 trip summary, from .*2023.* to .*2024.*\.$/,
+      ),
+    ]);
+  });
+
+  it('says so when a source read nothing, and ignores entries without contents', () => {
+    expect(contentsNotes([{ dataSource: 'google_timeline', contents: { counts: {} } }], titles)).toEqual([
+      'Google Timeline held nothing this import could read.',
+    ]);
+    expect(contentsNotes([null, 'x', { dataSource: 'gmail' }], titles)).toEqual([]);
   });
 });
 

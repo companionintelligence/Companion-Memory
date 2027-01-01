@@ -155,6 +155,7 @@ export function entityToAgentChatContext(entity: MemoryEntity, fmt: DateTimeForm
         startTime: (record.startTime ?? record.bucketStartTime) as string | Date | null,
         locationName: readString(record, 'locationName', 'galleryLocationName'),
         mediaContentType: readString(record, 'mediaContentType', 'galleryMediaContentType'),
+        eventType: readString(record, 'eventType'),
       });
       prose = readString(record, 'description');
       break;

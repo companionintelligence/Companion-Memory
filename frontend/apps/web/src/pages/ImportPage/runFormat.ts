@@ -200,6 +200,98 @@ export function missingDetailsNote(photos: number | null | undefined): string | 
   );
 }
 
+/** The words a parser's `contents` counts are shown in. A key not listed here reads as its own words. */
+const CONTENTS_WORDS: Record<string, readonly [one: string, many: string]> = {
+  visits: ['visit', 'visits'],
+  activities: ['travel leg', 'travel legs'],
+  trip_summaries: ['trip summary', 'trip summaries'],
+  points: ['route point', 'route points'],
+};
+
+/**
+ * What the files a run read held, one line per source that reported it
+ * (`detail.sources[].contents`, today only Google Timeline): "Google Timeline
+ * held 1,204 visits, 1,180 travel legs and 48,022 route points, from 3 Jan 2019
+ * to 28 Dec 2026." Counted as READ, so a short export shows as a short count
+ * and a range that ends too early, whatever became of each record.
+ *
+ * Several entries for one source (an Android and an iPhone file in one upload)
+ * add up: counts are summed and the range widens.
+ */
+export function contentsNotes(entries: readonly unknown[], sources: ServiceTitles): string[] {
+  const bySource = new Map<string, { counts: Map<string, number>; first?: string; last?: string }>();
+
+  for (const entry of entries) {
+    if (typeof entry !== 'object' || entry === null) {
+      continue;
+    }
+
+    const { dataSource, contents } = entry as { dataSource?: unknown; contents?: unknown };
+    if (typeof dataSource !== 'string' || typeof contents !== 'object' || contents === null) {
+      continue;
+    }
+
+    const { counts, firstTime, lastTime } = contents as {
+      counts?: unknown;
+      firstTime?: unknown;
+      lastTime?: unknown;
+    };
+    const merged = bySource.get(dataSource) ?? { counts: new Map<string, number>() };
+    if (typeof counts === 'object' && counts !== null) {
+      for (const [key, value] of Object.entries(counts)) {
+        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+          merged.counts.set(key, (merged.counts.get(key) ?? 0) + value);
+        }
+      }
+    }
+
+    if (typeof firstTime === 'string' && (!merged.first || firstTime < merged.first)) {
+      merged.first = firstTime;
+    }
+
+    if (typeof lastTime === 'string' && (!merged.last || lastTime > merged.last)) {
+      merged.last = lastTime;
+    }
+
+    bySource.set(dataSource, merged);
+  }
+
+  // Known kinds in their own order (the stored JSON does not keep the parser's), then any others.
+  const order = Object.keys(CONTENTS_WORDS);
+  const rank = (key: string) => (order.includes(key) ? order.indexOf(key) : order.length);
+  const notes: string[] = [];
+  for (const [dataSource, { counts, first, last }] of bySource) {
+    const parts = [...counts]
+      .filter(([, value]) => value > 0)
+      .sort(([a], [b]) => rank(a) - rank(b))
+      .map(([key, value]) => {
+        const [one, many] = CONTENTS_WORDS[key] ?? [key.replace(/_/g, ' '), key.replace(/_/g, ' ')];
+
+        return `${value.toLocaleString()} ${value === 1 ? one : many}`;
+      });
+    const [title] = serviceLabels([dataSource], sources);
+    if (parts.length === 0) {
+      notes.push(`${title} held nothing this import could read.`);
+      continue;
+    }
+
+    const list =
+      parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+    const range = first && last ? `, from ${shortDate(first)} to ${shortDate(last)}` : '';
+    notes.push(`${title} held ${list}${range}.`);
+  }
+
+  return notes;
+}
+
+function shortDate(iso: string): string {
+  const date = new Date(iso);
+
+  return Number.isNaN(date.getTime())
+    ? iso
+    : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 /** What each importer is called, as far as labelling a run needs the catalogue. */
 export type ServiceTitles = readonly { readonly name: string; readonly title: string }[];
 

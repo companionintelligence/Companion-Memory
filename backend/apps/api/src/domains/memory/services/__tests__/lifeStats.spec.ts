@@ -54,6 +54,10 @@ describe('timeBucketForEventType', () => {
     expect(timeBucketForEventType('watch')).toBe('media');
     expect(timeBucketForEventType('place')).toBe('places');
     expect(timeBucketForEventType('trip')).toBe('travel');
+    // Google Timeline: a stay and a leg count, the trip summary over those legs does not.
+    expect(timeBucketForEventType('visit')).toBe('places');
+    expect(timeBucketForEventType('travel')).toBe('travel');
+    expect(timeBucketForEventType('journey')).toBeNull();
     expect(timeBucketForEventType('like')).toBeNull();
     expect(timeBucketForEventType(null)).toBeNull();
   });

@@ -381,6 +381,22 @@ export interface ImportPipeline {
    * increment.
    */
   consumed?: (n: number) => void;
+  /**
+   * Report what the file held, in the source's own terms: how many records of
+   * each kind it read (`visits`, `points`, ...) and the first and last time
+   * among them. Counted as READ, whether or not each record became a row, so
+   * the person can compare it with what they expected and see a short export
+   * for what it is. Calls add up: counts are summed, the range widens. Optional
+   * and purely additive, like `keep`.
+   */
+  contents?: (report: ContentsReport) => void;
+}
+
+/** See {@link ImportPipeline.contents}. */
+export interface ContentsReport {
+  counts: Record<string, number>;
+  firstTime?: Date;
+  lastTime?: Date;
 }
 /**
  * The directory, under a run's scratch tree, that `ParseStage` hands importers

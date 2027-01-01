@@ -32,6 +32,7 @@ export function EventGridItem({ event, onClick }: Props) {
     title: data.title,
     startTime: data.startTime,
     locationName: data.locationName,
+    eventType: data.eventType,
   });
 
   return (

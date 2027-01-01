@@ -51,6 +51,11 @@ needs some file to exist.
 
 - **`google-location-legacy/`**: Google Location History legacy format
   - Contains `Records.json` with location data in E7 coordinate format
+
+- **`google-timeline-android/`**, **`google-timeline-iphone/`**, **`google-timeline-takeout/`**: Google Timeline in its three layouts, made up (places in Lisbon, Porto and Cascais, invented place IDs)
+  - `Timeline.json`: the Android export, one object with `semanticSegments`, `rawSignals` and `userLocationProfile`; a path segment comes before the walk it belongs to
+  - `location-history.json`: the iPhone export, a list with string numbers, `geo:` points, `placeID`, a trip summary before the visit that places it and the path segments at the end
+  - `Semantic Location History/2019/2019_JUNE.json` and `2019_JULY.json`: old Takeout month files, E7 coordinates, `startTimestampMs` and ISO durations, a child visit
   
 - **`google-voice-export/`**: Google Voice HTML conversation export
   - `Phones.vcf`: Owner phone information

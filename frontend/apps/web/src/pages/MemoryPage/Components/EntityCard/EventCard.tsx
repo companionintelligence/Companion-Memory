@@ -28,6 +28,8 @@ export const EVENT_FRAGMENT = gql(`
     title
     description
     sourceSystem
+    # A visit titled only "Visit" shows its place name instead (eventDisplayTitle).
+    eventType
     startTime
     endTime
     timeSource
@@ -76,6 +78,7 @@ export function EventCard({ entity }: Props) {
     startTime: isUndated ? null : data.startTime,
     locationName: data.locationName ?? data.location?.name,
     mediaContentType: data.mediaContentType,
+    eventType: data.eventType,
   });
   const thumbUrl = resolveStaticUrl(data.previewUrl);
   const isVideo = data.mediaContentType?.startsWith('video/') ?? false;

@@ -4,7 +4,15 @@ import type { EntityManager } from 'typeorm';
 
 import { summarizeDatabaseError } from '@ci/common/persistence';
 
-import type { Entity, Graph, ImportPipeline, Item, Location, Metadata } from '../datasources/timeline';
+import type {
+  ContentsReport,
+  Entity,
+  Graph,
+  ImportPipeline,
+  Item,
+  Location,
+  Metadata,
+} from '../datasources/timeline';
 
 import { digestFile, type ContentDigest } from './contentDigest';
 import {
@@ -67,6 +75,12 @@ export interface StagedCounts {
    * only in the first case.
    */
   recordsRead?: number;
+  /**
+   * What the file held, as the parser counted it through
+   * {@link ImportPipeline.contents}: records read per kind and the first and
+   * last time among them (ISO strings). Absent when the parser never reported.
+   */
+  contents?: { counts: Record<string, number>; firstTime?: string; lastTime?: string };
 }
 
 /** Graphs buffered before a flush. Bounded so a 40GB parse is observable, not one commit at the end. */
@@ -274,6 +288,32 @@ export class StagedWriter implements ImportPipeline {
     this.counts.recordsRead = (this.counts.recordsRead ?? 0) + n;
   }
 
+  /**
+   * Add a parser's report of what the file held — see
+   * {@link ImportPipeline.contents}. Counts are summed across calls and the
+   * time range widens, so a parser reading several files can report each one.
+   */
+  contents(report: ContentsReport): void {
+    const merged = this.counts.contents ?? { counts: {} };
+    for (const [key, value] of Object.entries(report.counts)) {
+      if (Number.isFinite(value)) {
+        merged.counts[key] = (merged.counts[key] ?? 0) + value;
+      }
+    }
+
+    const first = validIso(report.firstTime);
+    if (first && (!merged.firstTime || first < merged.firstTime)) {
+      merged.firstTime = first;
+    }
+
+    const last = validIso(report.lastTime);
+    if (last && (!merged.lastTime || last > merged.lastTime)) {
+      merged.lastTime = last;
+    }
+
+    this.counts.contents = merged;
+  }
+
   /** True when the buffer has reached the point where the runner should flush. */
   get shouldFlush(): boolean {
     return this.buffer.length >= this.flushThreshold;
@@ -285,7 +325,14 @@ export class StagedWriter implements ImportPipeline {
 
   /** A snapshot of what has been written so far. */
   get totals(): StagedCounts {
-    return { ...this.counts, drops: { ...this.counts.drops }, keeps: { ...this.counts.keeps } };
+    const contents = this.counts.contents;
+
+    return {
+      ...this.counts,
+      drops: { ...this.counts.drops },
+      keeps: { ...this.counts.keeps },
+      ...(contents ? { contents: { ...contents, counts: { ...contents.counts } } } : {}),
+    };
   }
 
   /**
@@ -1118,4 +1165,9 @@ function collectItems(batch: Graph[]): Item[] {
   }
 
   return items;
+}
+
+/** `date` as an ISO string, or undefined when it is missing or not a real date. */
+function validIso(date: Date | undefined): string | undefined {
+  return date instanceof Date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }

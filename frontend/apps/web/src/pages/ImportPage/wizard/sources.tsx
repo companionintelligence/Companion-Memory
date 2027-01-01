@@ -179,6 +179,7 @@ export const SERVICE_LOGO: Record<string, string> = {
   gmail: 'gmail.svg',
   google_photos: 'google_photos.svg',
   google_location: 'google_location.svg',
+  google_timeline: 'google_location.svg',
   google_calendar: 'google_calendar.svg',
   google_contacts: 'google_contacts.svg',
   youtube: 'youtube.svg',
@@ -577,8 +578,13 @@ export interface PickSection {
  * card leads with the Accounts Center flow the bundle teaches and keeps the
  * instagram.com/download request as the secondary path. The member stays in
  * the bundle too, so the bundle keeps declaring (and crediting) it.
+ *
+ * Google Timeline is the same case inside Google, for a stronger reason: since
+ * 2024 it comes from the phone, not from Takeout, so the bundle's Takeout
+ * steps cannot produce it. It stays a member because an old Takeout still
+ * carries `Semantic Location History`.
  */
-const STANDALONE_MEMBERS = new Set(['instagram']);
+const STANDALONE_MEMBERS = new Set(['instagram', 'google_timeline']);
 
 /**
  * What the picker shows per section: the ecosystem's bundle button (when one

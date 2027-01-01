@@ -11,6 +11,7 @@ import {
   amountToMinorSql,
   CALENDAR_EVENT_TYPES,
   currencySql,
+  LIFE_STATS_LEFT_OUT_EVENT_TYPES,
   MEDIA_EVENT_TYPES,
   OUTGOING_EVENT_TYPES,
   PLACE_EVENT_TYPES,
@@ -371,6 +372,10 @@ export class LifeStatsService {
    * failing that by a duration of a full day or more — which is what catches
    * multi-day conferences written as timed events (19 rows here) and the
    * 64-hour "workout" that is simply a bad row.
+   *
+   * A summary of other events ({@link LIFE_STATS_LEFT_OUT_EVENT_TYPES}) is not
+   * counted at all, not even in `count`: its time is its parts' time, and they
+   * are counted.
    */
   async timeBreakdown(userId: string, range: LifeStatsRange): Promise<TimeSeries> {
     const eventRows: Array<{
@@ -403,6 +408,7 @@ export class LifeStatsService {
                   e.event_type = ANY($8::text[])
                   OR e.duration_minutes IS NOT NULL
                 )
+            AND (e.event_type IS NULL OR e.event_type <> ALL($10::text[]))
        )
        SELECT bucket,
               COUNT(*)::text AS event_count,
@@ -424,6 +430,7 @@ export class LifeStatsService {
         [...TRAVEL_EVENT_TYPES],
         [...TIMED_EVENT_TYPES],
         SPAN_MINUTES,
+        [...LIFE_STATS_LEFT_OUT_EVENT_TYPES],
       ],
     );
 

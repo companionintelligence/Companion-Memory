@@ -16,6 +16,7 @@ export const BUNDLES: readonly ImportBundle[] = [
       'gmail',
       'google_photos',
       'google_location',
+      'google_timeline',
       'google_calendar',
       'google_contacts',
       'youtube',

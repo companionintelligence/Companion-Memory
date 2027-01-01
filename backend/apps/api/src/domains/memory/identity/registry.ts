@@ -85,6 +85,7 @@ export const PLATFORM_SYSTEMS: readonly string[] = [
   'google_my_activity',
   'google_photos',
   'google_purchases',
+  'google_timeline',
   'google_voice',
   'gpx',
   'grok',

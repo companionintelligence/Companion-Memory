@@ -49,7 +49,13 @@ import { entityToAgentChatContext } from '@/lib/entityToAgentChatContext';
 
 import { useEntityService, type EntityItem } from '../../MemoryPage/useEntityService';
 import { boundsToBbox, unionBbox, type Bbox } from '../bbox';
-import { Empty, ErrorState, formatEventTimeRange, INGEST_TIME_SOURCE } from '../Components';
+import {
+  Empty,
+  ErrorState,
+  formatEventTimeRange,
+  INGEST_TIME_SOURCE,
+  unnamedVisitPlace,
+} from '../Components';
 import { EVENT_FRAGMENT } from '../Components/EntityCard/EventCard';
 import { countActiveFilters } from '../Components/ExplorerToolbar/filterParams';
 import { localListOptionsFromParams } from '../LocalListView/localListParams';
@@ -300,7 +306,7 @@ function useMapPins({ skip }: { skip: boolean }) {
         return {
           id: pin.id,
           coords: { lat: pin.latitude, lng: pin.longitude },
-          title: pin.title || 'Untitled event',
+          title: unnamedVisitPlace(pin) ?? (pin.title || 'Untitled event'),
           startTime,
           endTime: pin.endTime,
           sortTime: startTime ? Date.parse(startTime) || 0 : 0,
@@ -552,6 +558,8 @@ function makeClusterIcon(count: number): L.DivIcon {
 type ClusterListEntity = {
   title?: string | null;
   name?: string | null;
+  eventType?: string | null;
+  locationName?: string | null;
   startTime?: string | null;
   endTime?: string | null;
   time?: string | null;
@@ -563,7 +571,8 @@ function clusterItemTitle(entity: EntityItem): string {
   const item = entity as ClusterListEntity;
 
   return (
-    item.title || item.name || (entity.__typename === 'EventType' ? 'Untitled event' : 'Untitled memory')
+    (entity.__typename === 'EventType' ? unnamedVisitPlace(item) : null) ??
+    (item.title || item.name || (entity.__typename === 'EventType' ? 'Untitled event' : 'Untitled memory'))
   );
 }
 

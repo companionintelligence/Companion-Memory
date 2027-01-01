@@ -212,19 +212,52 @@ function shortPlace(locationName?: string | null): string | null {
 }
 
 /**
+ * The title Google Timeline's importer gives a visit Google did not name
+ * (`backend/apps/api/src/domains/import/datasources/google_timeline.ts`). It
+ * says only what the event is; the place is unknown until the reverse
+ * geocoder names the visit's coordinates in `locationName`.
+ */
+const UNNAMED_VISIT_TITLE = 'Visit';
+
+/**
+ * The place name to show in place of an unnamed visit's "Visit" title, or null
+ * when there is none to show or the title is anything else. Only a `visit`
+ * event qualifies, so a calendar entry someone titled "Visit" keeps its title.
+ */
+export function unnamedVisitPlace(input: {
+  title?: string | null;
+  eventType?: string | null;
+  locationName?: string | null;
+}): string | null {
+  if (input.eventType !== 'visit' || input.title?.trim() !== UNNAMED_VISIT_TITLE) {
+    return null;
+  }
+
+  return input.locationName?.trim() || null;
+}
+
+/**
  * A human-readable title for an event. Imported photo/video events arrive titled
  * with their raw filename or an opaque id ("DSC00838.jpg", "IMG_0301.MP4",
  * "50231557_2415233981880"); when that's all we have, derive a readable
  * "Photo · Malibu, CA · Jun 17, 2026" from the capture time and resolved place.
  * An authored title (an LLM caption, a calendar summary — anything with
  * whitespace that isn't a bare filename) is always preferred and passed through.
+ * A visit titled only "Visit" shows its place name once it has one (see
+ * {@link unnamedVisitPlace}).
  */
 export function eventDisplayTitle(input: {
   title?: string | null;
   startTime?: string | Date | null;
   locationName?: string | null;
   mediaContentType?: string | null;
+  eventType?: string | null;
 }): string {
+  const visitPlace = unnamedVisitPlace(input);
+  if (visitPlace) {
+    return visitPlace;
+  }
+
   const title = input.title?.trim() ?? '';
   const isMediaEvent =
     input.mediaContentType?.startsWith('image/') === true ||

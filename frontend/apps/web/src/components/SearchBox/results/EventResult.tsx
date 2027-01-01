@@ -1,6 +1,7 @@
 import { EventIcon } from '@/components/icons';
 import { gql, useFragment, type FragmentType } from '@/graphql';
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat';
+import { unnamedVisitPlace } from '@/pages/MemoryPage/Components/utils';
 
 import { SearchResultRow } from './SearchResultRow';
 
@@ -9,6 +10,9 @@ export const EVENT_FRAGMENT = gql(`
     id
     title
     startTime
+    # A visit titled only "Visit" shows its place name instead (unnamedVisitPlace).
+    eventType
+    locationName
   }
 `);
 
@@ -23,7 +27,7 @@ export function EventResult({ event }: Props) {
   return (
     <SearchResultRow
       icon={<EventIcon />}
-      title={data.title}
+      title={unnamedVisitPlace(data) ?? data.title}
       meta={fmt.dateTime(data.startTime)}
       kind="Event"
     />

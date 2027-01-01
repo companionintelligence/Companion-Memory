@@ -83,6 +83,7 @@ export const WIZARD_BUNDLES: WizardBundle[] = [
       'gmail',
       'google_photos',
       'google_location',
+      'google_timeline',
       'google_calendar',
       'google_contacts',
       'youtube',

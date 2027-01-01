@@ -15,6 +15,7 @@ export const EVENT_FRAGMENT = gql(`
     title
     description
     startTime
+    eventType
     locationName
     previewUrl
     mediaContentType
@@ -39,6 +40,7 @@ export function EventRow({ event, time, onClick }: Props) {
     startTime: data.startTime,
     locationName: data.locationName,
     mediaContentType: data.mediaContentType,
+    eventType: data.eventType,
   });
 
   return (
