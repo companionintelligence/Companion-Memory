@@ -1,7 +1,7 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useMutation, useQuery } from '@apollo/client/react';
-import { EmptyState, GlobalUID, useDeviceLayout, usePageTitle } from '@ci/common';
+import { EmptyState, GlobalUID, isNativePlatform, useDeviceLayout, usePageTitle } from '@ci/common';
 import { Badge, Button, Card, Input } from '@ci/shadcn';
 import { ChevronDown, LocateFixed, MapPin, Plus } from '@ci/shadcn/icons';
 import { Navigate, useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
@@ -801,6 +801,8 @@ function KnownPlacesCard({
   );
 }
 
+const TwinPage = lazy(() => import('./TwinPage'));
+
 /**
  * The places page. While the Memory server does not answer and this phone holds a synced
  * replica, the list comes from the phone (LocalTypeList) and a place in the URL opens its
@@ -808,8 +810,17 @@ function KnownPlacesCard({
  * api/powersync/deviceFallback.ts.
  */
 export function PlacesPage() {
+  const { hash } = useLocation();
   const offline = useAnswersFromDevice();
   const { placeId } = useParams<{ placeId?: string }>();
+
+  if (!placeId && hash === '#twins') {
+    return (
+      <Suspense fallback={<p>Checking Memory…</p>}>
+        <TwinPage />
+      </Suspense>
+    );
+  }
 
   if (!offline) {
     return <RemotePlacesPage />;
@@ -990,6 +1001,11 @@ function RemotePlacesPage() {
             <div className="flex flex-col gap-3 px-2 pb-3 sm:gap-4 sm:px-4 sm:pb-4">
               <div className="flex items-center gap-2">
                 <div className="text-sm text-muted-foreground">{pagination.totalCount} places</div>
+                {!isNativePlatform() && (
+                  <a className="ml-auto text-sm font-medium underline" href="/memory/places#twins">
+                    Room twins
+                  </a>
+                )}
               </div>
 
               <KnownPlacesCard

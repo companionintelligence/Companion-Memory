@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { isAppNavigation } from '../../vite.config';
+import { isAppNavigation, queuedApiPattern } from '../../vite.config';
+
+it('keeps private spatial requests out of background sync', () => {
+  for (const path of ['twin-session', 'activities/twins', 'activities/twins/one?version=2']) {
+    expect(queuedApiPattern.test('https://memory.example/api/v1/spatial/' + path)).toBe(false);
+  }
+
+  expect(queuedApiPattern.test('https://memory.example/api/graphql')).toBe(true);
+  expect(queuedApiPattern.test('https://memory.example/api/authenticate/oidc')).toBe(false);
+});
 
 /**
  * Which page loads the service worker's navigation route answers (network

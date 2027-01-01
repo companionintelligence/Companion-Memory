@@ -115,7 +115,12 @@ export function ProtectedRoute({
     return (
       <Navigate
         to={isNativePlatform() ? '/device-connect' : '/login'}
-        state={{ from: location.pathname + location.search }}
+        state={{
+          from:
+            location.pathname === '/memory/places' && location.hash === '#twins'
+              ? '/memory/places#twins'
+              : location.pathname + location.search,
+        }}
         replace
       />
     );

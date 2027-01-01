@@ -96,6 +96,11 @@ export function isAppNavigation({ request, url }: { request: Request; url: URL }
   return request.mode === 'navigate' && !/^\/(?:api|static)\//.test(url.pathname);
 }
 
+// Failed requests on these private routes must be re-authorized in the
+// foreground. Even a queued GET would retain the web account's bearer.
+export const queuedApiPattern =
+  /\/api\/(?!v1\/spatial\/|authenticate\/oidc|llm\/generate|llm\/threads\/[^/]+\/stream|live\/changes|mcp\b)/;
+
 export default defineConfig({
   plugins: [
     react(),
@@ -191,8 +196,7 @@ export default defineConfig({
               // measured live against /api/llm/generate. Requests matching no
               // rule are not intercepted at all, which is exactly what a
               // long-lived stream needs.
-              urlPattern:
-                /\/api\/(?!authenticate\/oidc|llm\/generate|llm\/threads\/[^/]+\/stream|live\/changes|mcp\b)/,
+              urlPattern: queuedApiPattern,
               handler: 'NetworkOnly',
               options: {
                 backgroundSync: {

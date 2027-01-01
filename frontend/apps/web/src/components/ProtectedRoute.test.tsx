@@ -77,6 +77,23 @@ describe('ProtectedRoute', () => {
     h.actions = {};
   });
 
+  it.each([
+    ['#twins', '/memory/places#twins'],
+    ['#twins?payload=private', '/memory/places'],
+  ])('preserves only a fixed Places destination after sign-in (%s)', async (hash, from) => {
+    h.auth = { authToken: null, expired: true, loading: false, error: null };
+    h.user = { user: null, loading: false };
+    render(
+      <MemoryRouter initialEntries={['/memory/places' + hash]}>
+        <Routes>
+          <Route path="/memory/places" element={<ProtectedRoute>protected</ProtectedRoute>} />
+          <Route path="/login" element={<LoginStateProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(JSON.parse((await screen.findByTestId('login-state')).textContent ?? 'null')).toEqual({ from });
+  });
+
   it('shows a loading state while auth/user resolve', () => {
     h.auth = { authToken: null, expired: true, loading: true, error: null };
     h.user = { user: null, loading: false };

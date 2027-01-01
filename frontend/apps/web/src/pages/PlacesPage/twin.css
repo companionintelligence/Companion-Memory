@@ -1,0 +1,162 @@
+.twin-desk {
+  box-sizing: border-box;
+  height: 100%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: clamp(16px, 4vw, 44px);
+  font:
+    1rem/1.5 Manrope,
+    system-ui,
+    sans-serif;
+  color: inherit;
+  --line: color-mix(in srgb, currentColor 22%, transparent);
+}
+.twin-desk > * {
+  max-width: 44rem;
+  margin: 0 auto 1rem;
+}
+.twin-desk fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.twin-desk h1 {
+  font-size: 2rem;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+}
+.twin-desk :is(h2, h3) {
+  font-weight: 650;
+  font-size: 1.25rem;
+  margin: 0.55rem 0;
+}
+.twin-desk p {
+  font-size: 0.92rem;
+  margin: 0.35rem 0;
+}
+.twin-desk :is(section, article, aside) {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1rem;
+  margin-block: 1rem;
+}
+.twin-desk :is(a, summary) {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.twin-desk button {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  min-height: 44px;
+  background: transparent;
+  padding: 0.55rem 0.8rem;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.twin-desk button {
+  cursor: pointer;
+  margin: 0.3rem 0.45rem 0.2rem 0;
+}
+.twin-desk button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.twin-desk button:hover {
+  border-color: currentColor;
+}
+.twin-desk button.activity-save {
+  background: #075f52;
+  color: #fff;
+  font-weight: 650;
+}
+.twin-desk :focus-visible {
+  outline: 3px solid #299f8d;
+  outline-offset: 2px;
+}
+.twin-desk .twin-caption {
+  color: inherit;
+  font-weight: 650;
+}
+.twin-desk .twin-source {
+  display: block;
+  font-weight: 500;
+  font-size: 0.9rem;
+  margin-top: 0.25rem;
+}
+.twin-desk .twin-layer {
+  margin: 1rem 0;
+  padding: 0.25rem 1rem 0.75rem;
+  border-radius: 0.6rem;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-inline-start: 3px solid var(--accent);
+}
+.twin-desk .observed {
+  --accent: #248873;
+}
+.twin-desk .inferred {
+  --accent: #7e72ad;
+}
+.twin-desk .proposed {
+  --accent: #3783c2;
+}
+.twin-desk .twin-layer dl {
+  margin-top: 0.75rem;
+  font-size: 0.94rem;
+}
+.twin-desk .twin-layer dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 1rem;
+  padding-block: 0.45rem;
+  border-top: 1px solid var(--line);
+}
+.twin-desk dt {
+  font-weight: 700;
+  min-width: 4rem;
+}
+.twin-desk dd {
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+.twin-desk dd span {
+  display: block;
+  font-size: 0.88rem;
+}
+.twin-desk button.twin-toggle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  text-align: left;
+  font-weight: 700;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.twin-desk button.twin-toggle > span:last-child {
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.twin-desk .twin-toggle > span:last-child::after {
+  content: ' ＋';
+}
+.twin-desk .twin-toggle[aria-expanded='true'] > span:last-child::after {
+  content: ' −';
+}
+.twin-desk button.twin-delete {
+  background: #a92630;
+  color: white;
+}
+@media (max-width: 480px) {
+  .twin-desk fieldset button {
+    width: 100%;
+    margin-inline: 0;
+  }
+}
