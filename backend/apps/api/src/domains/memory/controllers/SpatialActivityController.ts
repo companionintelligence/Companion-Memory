@@ -28,6 +28,7 @@ import {
   type ActivityVisit,
   type CreateActivity,
 } from '../spatialActivity';
+import { saveTwin, removeTwin, type SaveTwin } from '../spatialTwin';
 import { spatialId, spatialRevision } from '../spatialVisit';
 
 const noStore = () => Header('Cache-Control', 'private, no-store');
@@ -59,6 +60,32 @@ export class SpatialActivityController {
   @noStore()
   create(@Context() ctx: RequestContext, @Body(new ValidationPipe(createActivity)) input: CreateActivity) {
     return this.activities.create(toServiceContext(ctx), input);
+  }
+
+  @Get('twins')
+  @SpatialOperation('activity')
+  @noStore()
+  twins(@Context() ctx: RequestContext) {
+    return this.activities.twins(toServiceContext(ctx));
+  }
+
+  @Post('twins')
+  @HttpCode(200)
+  @SpatialOperation('activity')
+  @noStore()
+  saveTwin(@Context() ctx: RequestContext, @Body(new ValidationPipe(saveTwin)) input: SaveTwin) {
+    return this.activities.saveTwin(toServiceContext(ctx), input);
+  }
+
+  @Delete('twins/:id')
+  @SpatialOperation('activity')
+  @noStore()
+  removeTwin(
+    @Context() ctx: RequestContext,
+    @Param('id', new ValidationPipe(activityId)) id: string,
+    @Query(new ValidationPipe(removeTwin)) input: z.infer<typeof removeTwin>,
+  ) {
+    return this.activities.removeTwin(toServiceContext(ctx), id, input.version);
   }
 
   @Get('task-ids')

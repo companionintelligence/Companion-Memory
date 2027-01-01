@@ -252,6 +252,7 @@ describe('findLinkTables', () => {
       { schema: 'ci', table: 'tasks', user_column: 'user_id', columns: ['id'] },
       { schema: 'ci', table: 'reminders', user_column: 'user_id', columns: ['id'] },
       { schema: 'ci', table: 'spatial_activities', user_column: 'user_id', columns: ['id'] },
+      { schema: 'ci', table: 'spatial_twins', user_column: 'user_id', columns: ['id'] },
       { schema: 'ci', table: 'spatial_activity_shares', user_column: 'user_id', columns: ['id'] },
       { schema: 'ci', table: 'spatial_activity_receipts', user_column: 'user_id', columns: ['id'] },
       { schema: 'ci', table: 'spatial_activity_sources', user_column: 'user_id', columns: ['id'] },

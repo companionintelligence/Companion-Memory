@@ -20,6 +20,9 @@ describe('redactRequestPath', () => {
         '/v1/spatial/visits',
       );
       expect(redactRequestPath(prefix + '/compare?before=a&after=b')).toBe('/v1/spatial/compare');
+      expect(redactRequestPath(prefix + '/activities/twins/private-id?version=2')).toBe(
+        '/v1/spatial/REDACTED',
+      );
       expect(redactRequestPath(prefix + '/unexpected')).toBe('/v1/spatial/REDACTED');
     }
 

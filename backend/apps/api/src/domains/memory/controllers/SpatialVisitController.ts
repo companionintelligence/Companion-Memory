@@ -119,11 +119,15 @@ export class SpatialVisitController {
       canAsk: access === 'owner',
       ...(access === 'owner' && { canDialogue: true }),
       ...(access === 'owner' &&
+        this.activities && {
+          canTwins: true,
+          scanOrigin: activityOrigin(process.env.CI_ACTIVITY_SCAN_ORIGIN),
+        }),
+      ...(access === 'owner' &&
         (await this.activities?.enabled()) && {
           canActivities: true,
           avatarOrigin: activityOrigin(process.env.CI_ACTIVITY_AVATAR_ORIGIN),
           compassOrigin: activityOrigin(process.env.CI_ACTIVITY_COMPASS_ORIGIN),
-          scanOrigin: activityOrigin(process.env.CI_ACTIVITY_SCAN_ORIGIN),
         }),
     };
   }

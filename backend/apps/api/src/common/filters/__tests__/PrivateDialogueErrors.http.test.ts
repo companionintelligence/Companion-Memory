@@ -55,7 +55,7 @@ class FailureFixture {
     throw new ConflictException(marker);
   }
 
-  @Post(['v1/spatial/activities/:id/action', 'v1/spatial/visits'])
+  @Post(['v1/spatial/activities/:id/action', 'v1/spatial/activities/twins', 'v1/spatial/visits'])
   action() {
     throw new QueryFailedError('UPDATE ci.spatial_activities ...', [marker], new Error(marker));
   }
@@ -116,16 +116,17 @@ describe('private dialogue failures', () => {
     expect(reply.headers['cache-control']).toBe('private, no-store');
   });
 
-  it.each(['/v1/spatial/activities/' + marker + '/action', '/v1/spatial/visits'])(
-    'keeps private SQL parameters out of reports and errors at %s',
-    async (path) => {
-      const response = await request(app.getHttpServer()).post(path).send({ project: marker }).expect(500);
-      expect(JSON.stringify(logger.error.mock.calls)).not.toContain(marker);
-      expect(response.text).not.toContain(marker);
-      expect(response.headers['cache-control']).toBe('private, no-store');
-      expect(Sentry.captureException).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    '/v1/spatial/activities/' + marker + '/action',
+    '/v1/spatial/activities/twins',
+    '/v1/spatial/visits',
+  ])('keeps private SQL parameters out of reports and errors at %s', async (path) => {
+    const response = await request(app.getHttpServer()).post(path).send({ project: marker }).expect(500);
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(marker);
+    expect(response.text).not.toContain(marker);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
 
   it('preserves a parser rejection before the dialogue controller runs', async () => {
     const reply = await request(app.getHttpServer())
@@ -154,15 +155,18 @@ describe('private dialogue failures', () => {
     }
   });
 
-  it('bounds designs before parsing and keeps oversized requests private', async () => {
-    const reply = await request(app.getHttpServer())
-      .post('/v1/spatial/dialogue/DESIGN-SAVE/?v=1')
-      .send({ note: marker, pad: 'x'.repeat(65536) })
-      .expect(413);
-    expect(reply.text).not.toContain(marker);
-    expect(reply.headers['cache-control']).toBe('private, no-store');
-    expect(Sentry.captureException).not.toHaveBeenCalled();
-  });
+  it.each(['/v1/spatial/dialogue/DESIGN-SAVE/?v=1', '/v1/spatial/activities/TWINS/?v=1'])(
+    'bounds %s before parsing and keeps oversized requests private',
+    async (path) => {
+      const reply = await request(app.getHttpServer())
+        .post(path)
+        .send({ note: marker, pad: 'x'.repeat(65536) })
+        .expect(413);
+      expect(reply.text).not.toContain(marker);
+      expect(reply.headers['cache-control']).toBe('private, no-store');
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+    },
+  );
 
   it('retains diagnostics on unrelated requests', async () => {
     const reply = await request(app.getHttpServer()).post('/other').expect(409);
