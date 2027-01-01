@@ -433,8 +433,8 @@ interface PointFields {
  * (a path can come before its leg, and the iPhone file puts every path at the end), so a point's activity is only
  * known once every leg has been read: each file is read once for visits, legs and trip summaries and once more for
  * points. `_json_array_stream` reads one array per pass, and the Android object holds two, so its `rawSignals` get a
- * third pass. Beyond one segment, what is held between passes is small and capped: leg spans, place IDs, visit
- * stays and trip summaries.
+ * pass of their own, before the points. Beyond one segment, what is held between passes is small and capped: leg
+ * spans, place IDs, visit stays and trip summaries.
  */
 class TimelineReader {
   private readonly spans: ActivitySpan[] = [];
@@ -917,10 +917,14 @@ class TimelineReader {
     await this.each(filePath, key, (segment) => this.segment(segment, 'first'));
     this.emitJourneys();
     this.sortSpans();
-    await this.each(filePath, key, (segment) => this.segment(segment, 'paths'), true);
+    // Android's raw positions before its path points. Memory keeps one fix per instant (`ci.position` is keyed on
+    // time and user, and a point's ID on its time), and the first one staged is the one kept. Where a raw position
+    // and a path point share an instant, the raw one carries the accuracy, altitude and speed the path point lacks.
     if (layout === 'android') {
       await this.each(filePath, 'rawSignals', (signal) => this.rawSignal(signal));
     }
+
+    await this.each(filePath, key, (segment) => this.segment(segment, 'paths'), true);
   }
 
   /** Android and iPhone segments. Pass `first` reads visits, legs and trip summaries; pass `paths` reads points. */

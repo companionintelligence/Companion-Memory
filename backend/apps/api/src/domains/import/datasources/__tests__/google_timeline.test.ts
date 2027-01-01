@@ -620,6 +620,46 @@ describe('google_timeline: placing a trip summary', () => {
   });
 });
 
+describe('google_timeline: points at the same instant', () => {
+  it('keeps one fix per instant, the raw position with its accuracy', async () => {
+    const point = '38.7139000°, -9.1335000°';
+    const run = await importPath(
+      androidFile(
+        [
+          // Two path segments that share their boundary point, as Google splits a long path.
+          {
+            startTime: '2024-04-01T10:00:00Z',
+            endTime: '2024-04-01T10:02:00Z',
+            timelinePath: [
+              { point: '38.7130000°, -9.1330000°', time: '2024-04-01T10:00:00Z' },
+              { point, time: '2024-04-01T10:02:00Z' },
+            ],
+          },
+          {
+            startTime: '2024-04-01T10:02:00Z',
+            endTime: '2024-04-01T10:04:00Z',
+            timelinePath: [
+              { point, time: '2024-04-01T10:02:00Z' },
+              { point: '38.7145000°, -9.1340000°', time: '2024-04-01T10:04:00Z' },
+            ],
+          },
+        ],
+        [{ position: { LatLng: point, accuracyMeters: 8, timestamp: '2024-04-01T10:02:00Z' } }],
+      ),
+    );
+
+    const points = ofClass(run, 'location');
+    const hashes = points.map((item) => hashItem(item, 'google_timeline'));
+    // Five records, three instants. Staging keeps the first record of a key and `ci.position` one fix per user and
+    // time, so the copies fall away; the raw position is read first and is the one kept.
+    expect(points).toHaveLength(5);
+    expect(new Set(hashes).size).toBe(3);
+    const first = points.find((item) => item.timestamp?.toISOString() === '2024-04-01T10:02:00.000Z');
+    expect(first?.metadata).toEqual({ Accuracy: 8 });
+    expect(first?.location).toEqual({ latitude: 38.7139, longitude: -9.1335 });
+  });
+});
+
 describe('google_timeline: recognition', () => {
   const importer = new GoogleTimelineFileImporter();
   const recognize = (target: string) =>
