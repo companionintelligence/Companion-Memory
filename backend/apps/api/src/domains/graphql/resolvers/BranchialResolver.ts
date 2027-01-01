@@ -1,4 +1,4 @@
-import { UseGuards } from '@nestjs/common';
+import { UseGuards, UseInterceptors } from '@nestjs/common';
 import { Mutation, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext } from '@ci/common/context';
@@ -8,9 +8,11 @@ import { LoggerService } from '@ci/common/logging';
 import { BranchialForecastService } from '@ci/domains/agent';
 
 import { GraphqlPrivacy } from '../decorators/GraphqlPrivacy';
+import { ForecastClientInterceptor } from '../interceptors/ForecastClientInterceptor';
 import { BranchialTreeType } from '../types/BranchialType';
 
 @UseGuards(JwtOrApiKeyAuthGuard)
+@UseInterceptors(ForecastClientInterceptor)
 @Resolver(() => BranchialTreeType)
 export class BranchialResolver {
   constructor(

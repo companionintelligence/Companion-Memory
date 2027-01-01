@@ -6,6 +6,8 @@ The signed-in web Forecast page lets each owner pause forecasts, turn model trai
 
 Apply the API migration before starting the updated API and HBPE worker. Stop older workers during the upgrade. A pause or training opt-out advances that owner's generation. The dispatcher discards jobs from earlier generations, including old jobs without a generation. A running trainer can finish computing, but must recheck the owner and input generation before publishing. This does not erase previous artifacts or retract information already shared. The review records the latest receiving surface and time, without recording a prompt or verifying that a suggestion was shown.
 
+[GraphQL forecast client tests](../api/src/domains/graphql/interceptors/__tests__/ForecastClientInterceptor.test.ts) cover the extra consent check for API clients. Session access and full signed-in device keys retain personal timeline access. Other keys need assistant permission even with empty scopes. A forecast permission does not expand a key’s route scopes or let a read-only client perform mutations.
+
 Regression coverage includes [owner isolation and partial updates](../api/src/common/feature/services/__tests__/ForecastAccessService.test.ts), [dispatch after a pause](../api/src/domains/python-functions/__tests__/PythonFunctionDispatchListener.test.ts), [publication after changes](tests/test_training_inputs.py), and [signed-in controls](../../../frontend/apps/web/src/pages/ForecastPage/ForecastControls.test.tsx).
 
 ### Restoring an older backup

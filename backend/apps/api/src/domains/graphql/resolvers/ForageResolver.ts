@@ -1,4 +1,4 @@
-import { UseGuards } from '@nestjs/common';
+import { UseGuards, UseInterceptors } from '@nestjs/common';
 import { Args, Mutation, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
@@ -9,9 +9,11 @@ import { ForageCorpusService } from '@ci/domains/agent';
 import type { ForageTrialResponse } from '@ci/domains/predictions';
 
 import { GraphqlPrivacy } from '../decorators/GraphqlPrivacy';
+import { ForecastClientInterceptor } from '../interceptors/ForecastClientInterceptor';
 import { ForageTrialType } from '../types/ForageType';
 
 @UseGuards(JwtOrApiKeyAuthGuard)
+@UseInterceptors(ForecastClientInterceptor)
 @Resolver(() => ForageTrialType)
 export class ForageResolver {
   constructor(

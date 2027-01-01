@@ -7,7 +7,7 @@ import { useSessionAuth } from '@/hooks';
 
 const options = [
   ['training', 'Learn from my activity history'],
-  ['assistant', 'Use forecasts in chat, assistant tools and task suggestions'],
+  ['assistant', 'Use forecasts in chat, assistant tools, API clients and task suggestions'],
   ['places', 'Show next places from location history'],
   ['metrics', 'Forecast daily metrics'],
   ['calendar', 'Compare predictions with timed calendar events'],

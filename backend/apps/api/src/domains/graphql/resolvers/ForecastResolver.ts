@@ -1,4 +1,4 @@
-import { UseGuards } from '@nestjs/common';
+import { UseGuards, UseInterceptors } from '@nestjs/common';
 import { Args, Int, Mutation, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
@@ -17,6 +17,7 @@ import { PythonFunctionService } from '@ci/domains/python-functions';
 import { UserService } from '@ci/domains/user';
 
 import { GraphqlPrivacy } from '../decorators/GraphqlPrivacy';
+import { ForecastClientInterceptor } from '../interceptors/ForecastClientInterceptor';
 import { DueForecastType } from '../types/DueForecastType';
 import { ForecastHistoryDayType } from '../types/ForecastHistoryType';
 import { ForecastType } from '../types/ForecastType';
@@ -26,6 +27,7 @@ import { PredictionCalibrationType } from '../types/PredictionCalibrationType';
 import { WeekForecastType } from '../types/WeekForecastType';
 
 @UseGuards(JwtOrApiKeyAuthGuard)
+@UseInterceptors(ForecastClientInterceptor)
 @Resolver(() => ForecastType)
 export class ForecastResolver {
   constructor(

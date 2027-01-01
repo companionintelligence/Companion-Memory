@@ -18,7 +18,13 @@ export const forecastPatch = schema
   .refine((value) => Object.keys(value).length > 0);
 export type ForecastPreferences = z.infer<typeof schema>;
 export type ForecastRecipient =
-  'assistant' | 'chat' | 'task suggestions' | 'next places tool' | 'forecast quality tool' | 'forecast tool';
+  | 'API client'
+  | 'assistant'
+  | 'chat'
+  | 'task suggestions'
+  | 'next places tool'
+  | 'forecast quality tool'
+  | 'forecast tool';
 export type ForecastUse = Exclude<keyof ForecastPreferences, 'paused'> | 'timeline';
 
 @Injectable()
