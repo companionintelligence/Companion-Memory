@@ -80,7 +80,9 @@ describe('ProtectedRoute', () => {
   it.each([
     ['#activities', '/memory/places#activities'],
     ['#activities?content=private', '/memory/places'],
-  ])('preserves only a fixed activity destination after sign-in (%s)', async (hash, from) => {
+    ['#twins', '/memory/places#twins'],
+    ['#twins?payload=private', '/memory/places'],
+  ])('preserves only a fixed Places destination after sign-in (%s)', async (hash, from) => {
     h.auth = { authToken: null, expired: true, loading: false, error: null };
     h.user = { user: null, loading: false };
     render(

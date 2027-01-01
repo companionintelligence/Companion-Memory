@@ -50,6 +50,7 @@ import {
 import { DateTimeFormatProvider } from '@/hooks/useDateTimeFormat';
 import { ForegroundLocationProvider } from '@/hooks/useForegroundLocation';
 import { Centered as CenteredLayout, Main as MainLayout } from '@/layouts';
+import { privatePlacesPath } from '@/lib/privatePlaces';
 import { CHAT_BASE, chatThreadPath } from '@/pages/ChatPage/chatPaths';
 import DesktopSignInPage from '@/pages/DesktopSignInPage';
 import LoginPage from '@/pages/LoginPage';
@@ -901,12 +902,7 @@ function AppRoutes() {
 
           <Route
             path="/places"
-            element={
-              <Navigate
-                to={location.hash === '#activities' ? '/memory/places#activities' : '/memory/places'}
-                replace
-              />
-            }
+            element={<Navigate to={privatePlacesPath(location.hash) ?? '/memory/places'} replace />}
           />
           <Route
             path="/places/:id"

@@ -6,6 +6,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { DeviceAppOutdated } from '@/components/DeviceAppOutdated';
 import { MemoryUnreachable } from '@/components/MemoryUnreachable';
 import { useAuth, useCurrentUser } from '@/hooks';
+import { privatePlacesPath } from '@/lib/privatePlaces';
 
 export function ProtectedRoute({
   children,
@@ -116,11 +117,9 @@ export function ProtectedRoute({
       <Navigate
         to={isNativePlatform() ? '/device-connect' : '/login'}
         state={{
-          // Preserve only the fixed, data-free activity entry point. Do not
-          // forward arbitrary location fragments through a sign-in redirect.
           from:
-            location.pathname === '/memory/places' && location.hash === '#activities'
-              ? '/memory/places#activities'
+            location.pathname === '/memory/places'
+              ? (privatePlacesPath(location.hash) ?? location.pathname + location.search)
               : location.pathname + location.search,
         }}
         replace

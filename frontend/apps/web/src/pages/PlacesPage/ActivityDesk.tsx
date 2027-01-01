@@ -583,7 +583,8 @@ export function ActivityDesk({
   return (
     <main className="activity-desk">
       <header>
-        <a href="/memory/places">Places</a> / Private activities
+        <a href="/memory/places">Places</a> / Private activities ·{' '}
+        <a href="/memory/places#twins">Room twins</a>
         <h1>Continue</h1>
         <p>
           <bdi>{accountLabel}</bdi> · <strong>{location.host}</strong>

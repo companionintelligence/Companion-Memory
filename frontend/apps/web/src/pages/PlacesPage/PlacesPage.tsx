@@ -25,6 +25,7 @@ import type { GetKnownPlacesQuery, GetPlacesQuery } from '@/graphql/graphql';
 import { useModalControls } from '@/hooks';
 import { useInfiniteConnection } from '@/hooks/useInfiniteConnection';
 import { namedChatContext } from '@/lib/agentChat';
+import { privatePlacesPath } from '@/lib/privatePlaces';
 import { LocalTypeList } from '@/pages/MemoryPage/LocalListView/LocalTypeList';
 
 import { PlaceDuplicatesCard } from './PlaceDuplicatesCard';
@@ -814,7 +815,7 @@ export function PlacesPage() {
   const offline = useAnswersFromDevice();
   const { placeId } = useParams<{ placeId?: string }>();
 
-  if (!placeId && hash === '#activities') {
+  if (!placeId && privatePlacesPath(hash)) {
     return (
       <Suspense fallback={<p>Checking Memory…</p>}>
         <ActivityPage />

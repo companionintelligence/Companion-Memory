@@ -9,13 +9,14 @@ import { useSessionAuth } from '@/hooks/useSessionAuth';
 
 import type { RequestActivity } from './activity';
 import { ActivityDesk } from './ActivityDesk';
+import { TwinDesk } from './TwinDesk';
 
 export default function ActivityPage() {
   const [{ subject }] = useAuth();
   const { user } = useCurrentUser();
   const { ready, authToken } = useSessionAuth();
   const server = getApiBaseUrl();
-  const { state } = useLocation();
+  const { state, hash } = useLocation();
   const task = typeof state?.activityTask === 'string' ? state.activityTask : null;
   const request = useMemo<RequestActivity>(
     () => (path, account, signal, init) => {
@@ -45,15 +46,26 @@ export default function ActivityPage() {
     [server, subject, authToken],
   );
   if (!ready || !subject || !authToken) {
-    return <p>Open the Memory website and sign in to continue an activity.</p>;
+    return <p>Open the Memory website and sign in to continue.</p>;
+  }
+
+  const accountLabel =
+    user?.id === GlobalUID.encode('user', subject) ? user.email || user.name || subject : subject;
+  if (hash === '#twins') {
+    return (
+      <TwinDesk
+        key={JSON.stringify([server, subject])}
+        accountLabel={accountLabel}
+        subject={subject}
+        request={request}
+      />
+    );
   }
 
   return (
     <ActivityDesk
       key={JSON.stringify([server, subject, task])}
-      accountLabel={
-        user?.id === GlobalUID.encode('user', subject) ? user.email || user.name || subject : subject
-      }
+      accountLabel={accountLabel}
       initialTask={task}
       subject={subject}
       request={request}
