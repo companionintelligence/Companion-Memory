@@ -291,8 +291,9 @@ describe('google_timeline: Takeout Semantic Location History', () => {
     expect(run.drops).toEqual({ position_without_time: 2 });
     expect(run.consumed).toBe(run.items.length + totalDrops(run));
     expect(run.contents).toHaveLength(1);
+    // Nor route points: the two the run reports are the two it stored.
     expect(run.contents[0]).toEqual({
-      counts: { visits: 4, activities: 2, trip_summaries: 0, points: 4 },
+      counts: { visits: 4, activities: 2, trip_summaries: 0, points: 2 },
       firstTime: new Date('2019-06-01T07:00:00.000Z'),
       lastTime: new Date('2019-07-02T18:20:00.000Z'),
     });

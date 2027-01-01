@@ -1401,8 +1401,9 @@ class TimelineReader {
 
   /**
    * Takeout paths. `simplifiedRawPath` points are timed and become positions. `waypointPath` points have no time
-   * at all (they are the road the leg followed), and a position without a time is not one, so they are counted
-   * and dropped.
+   * at all (they are the road the leg followed), and a position without a time is not one, so they are dropped.
+   * Nor are they counted as route points: the run's route points are the file's timed path, and a Takeout leg
+   * with a road line would otherwise report more of them than it stored.
    */
   private takeoutPath(segment: Record<string, unknown>): void {
     const raw = isRecord(segment.simplifiedRawPath) ? segment.simplifiedRawPath : {};
@@ -1415,10 +1416,13 @@ class TimelineReader {
 
     const waypoints = isRecord(segment.waypointPath) ? segment.waypointPath : {};
     for (const entry of Array.isArray(waypoints.waypoints) ? waypoints.waypoints : []) {
-      this.pathPoint(
-        isRecord(entry) ? parseTime(entry.timestamp) : { ok: false, missing: true },
-        parseLatLng(entry),
-      );
+      const time: TimeRead = isRecord(entry) ? parseTime(entry.timestamp) : { ok: false, missing: true };
+      if (!time.ok && time.missing) {
+        this.drop('position_without_time');
+        continue;
+      }
+
+      this.pathPoint(time, parseLatLng(entry));
     }
   }
 
