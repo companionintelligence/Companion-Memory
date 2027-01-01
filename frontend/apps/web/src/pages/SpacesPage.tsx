@@ -28,6 +28,7 @@ type Grant = {
 };
 type Evidence = {
   observedLabel?: string;
+  room?: string;
   scanId: string;
   objectId: string;
   source: string;
@@ -37,6 +38,8 @@ type Evidence = {
 type Row = {
   id?: string;
   focusRef?: string;
+  aliases?: string[];
+  lastSeenRoom?: { room: string; capturedAt: string; scanId: string };
   label: string;
   observations?: Evidence[];
   positionM?: number[] | null;
@@ -52,6 +55,7 @@ type Row = {
 type Result = {
   rows?: Row[];
   matched?: number;
+  ambiguous?: boolean;
   nextOffset?: number | null;
   revision: number;
   reviewedObjects?: number;
@@ -260,8 +264,20 @@ function LinkedMemories({ api }: { api: Api }) {
   );
 }
 
+type Preview = {
+  scope: 'facts' | 'spatial';
+  projection: Result & { features?: { properties: { name: string } }[] };
+  viewer?: unknown;
+};
+
 function Access({ space, api }: { space: Space; api: Api }) {
   const [purpose, kind] = useState('person');
+  const [preview, displayPreview] = useState<Preview & { requested: string; mode: string }>();
+  const previewId = useRef(0);
+  const clearPreview = () => {
+    previewId.current++;
+    displayPreview(undefined);
+  };
   const [grants, set] = useState<Grant[]>([]);
   const [error, fail] = useState('');
   const [busy, lock] = useState(false);
@@ -284,12 +300,51 @@ function Access({ space, api }: { space: Space; api: Api }) {
   }, [api, path]);
   useEffect(() => {
     void refresh();
-    const clear = () => show('');
+    const clear = () => {
+      show('');
+      clearPreview();
+    };
     window.addEventListener('pagehide', clear);
+    const hide = () => {
+      if (document.hidden) clearPreview();
+    };
+    document.addEventListener('visibilitychange', hide);
 
-    return () => window.removeEventListener('pagehide', clear);
+    return () => {
+      window.removeEventListener('pagehide', clear);
+      document.removeEventListener('visibilitychange', hide);
+    };
   }, [refresh]);
+  function audience(values: FormData) {
+    return {
+      purpose,
+      scope: purpose === 'compass' ? 'spatial' : String(values.get('scope')),
+      ...(purpose === 'person' ? { recipientId: String(values.get('recipientId')).trim() } : {}),
+      ...(purpose === 'peer' ? { peerId: values.get('peerId') } : {}),
+    };
+  }
+  async function inspect(form: HTMLFormElement, mode = 'list', offset = 0) {
+    clearPreview();
+    fail('');
+    show('');
+    report('');
+    const id = previewId.current;
+    const grant = audience(new FormData(form));
+    try {
+      const data = await api<Preview>(path + '/preview', 'POST', {
+        ...grant,
+        mode,
+        offset,
+        revision: space.revision,
+      });
+      if (previewId.current === id) displayPreview({ ...data, requested: grant.scope, mode });
+    } catch {
+      if (previewId.current === id)
+        fail('Could not load this preview. Check the recipient and refresh the Place.');
+    }
+  }
   async function run(task: () => Promise<void>) {
+    clearPreview();
     lock(true);
     show('');
     fail('');
@@ -312,17 +367,16 @@ function Access({ space, api }: { space: Space; api: Api }) {
         invite. Each app gets its own key.
       </p>
       <form
+        onChange={clearPreview}
         onSubmit={(e) => {
           e.preventDefault();
           const values = new FormData(e.currentTarget);
           void run(async () => {
             const { token } = await api<{ token: string | null }>(path + '/share', 'POST', {
-              purpose,
+              ...audience(values),
               label: values.get('label'),
               days: Number(values.get('days')),
-              scope: purpose === 'compass' ? 'spatial' : values.get('scope'),
-              ...(purpose === 'person' ? { recipientId: String(values.get('recipientId')).trim() } : {}),
-              ...(purpose === 'peer' ? { peerId: values.get('peerId') } : {}),
+              revision: space.revision,
             });
             reveal(false);
             show(token ?? '');
@@ -379,7 +433,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
             Permission
             <select key={purpose} name="scope">
               <option value="facts">Facts and evidence IDs</option>
-              <option value="spatial">Also include positions and frame references</option>
+              <option value="spatial">Also include rooms, positions and frame references</option>
             </select>
           </label>
         )}
@@ -396,6 +450,78 @@ function Access({ space, api }: { space: Space; api: Api }) {
             ))}
           </select>
         </label>
+        <button type="button" disabled={busy} onClick={(e) => void inspect(e.currentTarget.form!)}>
+          Preview recipient view
+        </button>
+        {purpose !== 'compass' && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(e) => void inspect(e.currentTarget.form!, 'sightings')}
+          >
+            Preview camera sightings
+          </button>
+        )}
+        {preview && (
+          <div className="handoff" aria-live="polite">
+            <h3>Recipient view · Revision {preview.projection.revision}</h3>
+            {preview.scope !== preview.requested && (
+              <p role="alert">This recipient already has spatial access through another grant.</p>
+            )}
+            <p>
+              {preview.scope === 'spatial' ? 'Spatial access' : 'Facts and evidence IDs'} ·{' '}
+              {preview.projection.features?.length ?? preview.projection.matched}{' '}
+              {purpose === 'compass'
+                ? 'mapped objects'
+                : preview.mode === 'sightings'
+                  ? 'camera sightings'
+                  : 'reviewed objects'}
+            </p>
+            {preview.projection.rows?.map((row, i) => (
+              <article key={i}>
+                <strong>{row.label}</strong>
+                {row.aliases?.length ? <p>Also called · {row.aliases.join(', ')}</p> : null}
+                {row.lastSeenRoom && (
+                  <p>
+                    Last seen in {row.lastSeenRoom.room} · {date(row.lastSeenRoom.capturedAt)}
+                  </p>
+                )}
+                {row.positionM && <p>Scene XYZ in metres · {row.positionM.join(', ')}</p>}
+                {row.geo && (
+                  <p>
+                    Map position · {row.geo.lat}, {row.geo.lon}
+                  </p>
+                )}
+              </article>
+            ))}
+            {preview.projection.features?.slice(0, 20).map((item, i) => (
+              <p key={i}>{item.properties.name}</p>
+            ))}
+            <details>
+              <summary>Exact data sent to this reader</summary>
+              <pre>{JSON.stringify(preview.projection, null, 2)}</pre>
+            </details>
+            {preview.viewer != null && (
+              <details>
+                <summary>Private viewer in Compass or Atlas</summary>
+                <pre>{JSON.stringify(preview.viewer, null, 2)}</pre>
+              </details>
+            )}
+            {preview.projection.nextOffset != null && (
+              <button
+                type="button"
+                onClick={(e) =>
+                  void inspect(e.currentTarget.form!, preview.mode, preview.projection.nextOffset!)
+                }
+              >
+                Preview next page
+              </button>
+            )}
+            <button type="button" onClick={clearPreview}>
+              Close preview
+            </button>
+          </div>
+        )}
         <button className="primary" disabled={busy}>
           {purpose === 'person' || purpose === 'peer' ? 'Share Place' : 'Create key'}
         </button>
@@ -524,7 +650,7 @@ function Access({ space, api }: { space: Space; api: Api }) {
   );
 }
 
-function Questions({ space, api }: { space: Space; api: Api }) {
+function Questions({ space, api, local = false }: { space: Space; api: Api; local?: boolean }) {
   const [mode, select] = useState('list');
   const [since, compare] = useState(String(Math.max(1, space.revision - 1)));
   const comparing = space.owner && mode === 'changes' && space.revision > 1;
@@ -619,7 +745,7 @@ function Questions({ space, api }: { space: Space; api: Api }) {
           </label>
         )}
         <label>
-          Exact label, optional
+          {mode === 'sightings' ? 'Exact label, optional' : 'Exact label or alias, optional'}
           <input
             value={label}
             onChange={(e) => {
@@ -652,11 +778,39 @@ function Questions({ space, api }: { space: Space; api: Api }) {
                   (result.unlinkedSightings === 1 ? ' sighting' : ' sightings')
                 : result.matched + (result.matched === 1 ? ' result' : ' results')}
           </h3>
+          {local && result.rows?.some((row) => row.positionM !== undefined) && (
+            <details>
+              <summary>Private Place viewer</summary>
+              <p>
+                Sign in directly to the same Companion Memory account in{' '}
+                <a rel="noreferrer" target="_blank" href="https://xr.ci.computer/#spatial">
+                  Companion Compass
+                </a>{' '}
+                or{' '}
+                <a rel="noreferrer" target="_blank" href="https://atlas.ci.computer/#spatial">
+                  Companion Atlas
+                </a>
+                . Paste this Place ID in Room visits to see reviewed labels and last-seen rooms without map
+                pins.
+              </p>
+              <code>{space.id}</code>
+            </details>
+          )}
+          {result.ambiguous && (
+            <p role="alert">Multiple objects match. Compare their IDs and evidence before choosing one.</p>
+          )}
           {result.rows?.map((r, i) => (
             <article key={i}>
               <strong>{r.label}</strong> {r.change} {r.from && 'from ' + r.from}{' '}
               {r.deltaM !== undefined && r.deltaM.toFixed(2) + ' m'}
               {r.id && <code>{r.id}</code>}
+              {r.aliases?.length ? <p>Also called · {r.aliases.join(', ')}</p> : null}
+              {r.lastSeenRoom && (
+                <p>
+                  Last seen in {r.lastSeenRoom.room} · {date(r.lastSeenRoom.capturedAt)} · Scan{' '}
+                  {r.lastSeenRoom.scanId}
+                </p>
+              )}
               {typeof r.frame === 'number' && (
                 <p>
                   Frame {r.frame} · {r.scanId} · {date(r.capturedAt)}
@@ -680,7 +834,7 @@ function Questions({ space, api }: { space: Space; api: Api }) {
                   <a target="_blank" rel="noreferrer" href={'https://xr.ci.computer/#focus=' + r.focusRef}>
                     Show in Compass
                   </a>
-                  {' · '}Connect this Place with your Compass key in the Categories menu.
+                  {' · '}Requires a separate Compass key for map positions.
                 </p>
               )}
               {r.observations?.map((o, j) => (
@@ -689,6 +843,7 @@ function Questions({ space, api }: { space: Space; api: Api }) {
                     Evidence · {date(o.capturedAt)}
                     {confidence(o.confidence)}
                   </summary>
+                  {o.room && <p>Room at capture · {o.room}</p>}
                   {o.observedLabel && o.observedLabel !== r.label && (
                     <p>Original label · {o.observedLabel}</p>
                   )}
@@ -820,8 +975,8 @@ export default function SpacesPage() {
               </label>
             )}
             {selected && (
-              <div key={selected.id} className="columns">
-                <Questions space={selected} api={api} />
+              <div key={selected.id + selected.revision} className="columns">
+                <Questions space={selected} api={api} local />
                 {selected.owner && <Access space={selected} api={api} />}
               </div>
             )}

@@ -2,8 +2,11 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Header,
+  Headers,
+  HttpCode,
   HttpException,
   Param,
   Post,
@@ -98,6 +101,30 @@ export class SpaceController {
   @Header('Cache-Control', 'private, no-store')
   compare(@Context() ctx: RequestContext, @Param('id') space: string, @Body() input: unknown) {
     return handle(() => this.store.compare(identity(ctx), space, input));
+  }
+
+  @Post(':id/preview')
+  @HttpCode(200)
+  @UseGuards(JwtOrPortalAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  preview(@Context() ctx: RequestContext, @Param('id') space: string, @Body() input: unknown) {
+    return handle(() => this.store.preview(identity(ctx), space, input));
+  }
+
+  @Get(':id/viewer')
+  @UseGuards(JwtOrPortalAuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  viewer(
+    @Context() ctx: RequestContext,
+    @Param('id') space: string,
+    @Headers('x-spatial-account') account: string | undefined,
+  ) {
+    const user = identity(ctx);
+    // The current signed session is authoritative. A selection made before an
+    // account change cannot be replayed against the new account.
+    if (account !== user)
+      throw new ForbiddenException('Memory account changed. Reconnect before continuing.');
+    return handle(() => this.store.viewer(user, space));
   }
 
   @Post(':id/share')

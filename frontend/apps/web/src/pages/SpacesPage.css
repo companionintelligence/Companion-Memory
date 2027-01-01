@@ -109,3 +109,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.memory-spaces .handoff pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 0.83rem;
+}

@@ -46,7 +46,17 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
           label: 'flower bed',
           position: [1, 2, 3],
           geo: { lon: 25, lat: 36, height: null, accuracyM: 2, approximate: true },
-          observations: [{ scanId: 's', objectId: 'a', capturedAt: null, confidence: 0.8, source: 'manual' }],
+          observations: [
+            {
+              scanId: 's',
+              objectId: 'a',
+              capturedAt: '2026-12-01T12:00:00Z',
+              confidence: 0.8,
+              source: 'manual',
+              observedLabel: 'Raised planter',
+              room: 'Patio',
+            },
+          ],
         },
       ],
       sightings: [
@@ -84,7 +94,32 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
   await store.revoke(owner, space, peerGrant.id);
   await db.query('UPDATE ci.peer_links SET revoked_at=null WHERE id=$1', [peerId]);
   await no(() => store.peerQuery(subject, remote));
-  const grant = await store.share(owner, space, base);
+  const audience = { purpose: 'person', scope: 'facts', recipientId: user, revision: 1 };
+  await no(() => store.preview(stranger, space, audience));
+  const factsPreview = await store.preview(owner, space, audience);
+  assert.ok(!JSON.stringify(factsPreview).includes('Patio'));
+  assert.equal((await store.grants(owner, space)).filter((g) => g.active).length, 0);
+  await no(() => store.share(owner, space, { ...base, revision: 2 }));
+  const grant = await store.share(owner, space, { ...base, revision: 1 });
+  assert.deepEqual(factsPreview.projection, await ask(user, { mode: 'list' }));
+  await no(() => store.viewer(user, space));
+  const mapGrant = await store.share(owner, space, { ...base, scope: 'spatial', revision: 1 });
+  const effective = await store.preview(owner, space, audience);
+  assert.equal(effective.scope, 'spatial');
+  assert.deepEqual(effective.projection, await ask(user, { mode: 'list' }));
+  assert.equal(
+    (await ask(user, { mode: 'find', label: ' raised  planter ' })).rows[0].lastSeenRoom.room,
+    'Patio',
+  );
+  const mapPreview = await store.preview(owner, space, { purpose: 'compass', scope: 'spatial', revision: 1 });
+  assert.deepEqual(effective.viewer, await store.viewer(user, space));
+  assert.ok(
+    !/position|geometry|coordinates|frameHash|objectId|scanId/.test(JSON.stringify(effective.viewer)),
+  );
+  await no(() => store.viewer(stranger, space));
+  await store.revoke(owner, space, mapGrant.id);
+  await no(() => store.viewer(user, space));
+  assert.deepEqual(factsPreview.projection, await ask(user, { mode: 'list' }));
   assert.equal((await store.list(user)).spaces[0].owner, false);
   assert.equal((await ask(user, { mode: 'count', label: 'bed' })).reviewedObjects, 0);
   const counted = await ask(user, { mode: 'count' });
@@ -109,6 +144,7 @@ CREATE TABLE ci.peer_links(id uuid PRIMARY KEY,owner_user_id uuid REFERENCES ci.
     scope: 'spatial',
     purpose: 'compass',
   });
+  assert.deepEqual(mapPreview.projection, await store.compass(compass.token));
   assert.equal((await store.compass(compass.token)).features[0].id, 'a');
   await no(() => store.compass(agent.token));
   await no(() => store.read({ token: compass.token, purpose: 'agent' }));
