@@ -133,6 +133,18 @@ Completing a task suppresses server push at dispatch time. Phone notifications a
 scheduled ahead of time: reopen the plan after completing or removing a task on another
 device to reconcile its local schedule. Native schedules are not APNs/FCM remote push.
 
+## Check a Memory deletion
+
+For the `memory.forget` tool, ask for a preview before approving a change. On a version that supports `preview`, set it to `true` for the exact entity IDs, relationship IDs and mode you intend to use. The tool needs the usual owner permissions. It returns the matched records and, for permanent deletion, an estimate of directly linked originals, copies and shared files. Nobody else's record IDs appear in the receipt. Shared links can change, and nested attachments are checked when the operation runs.
+
+- `archive` keeps the records. Events in the trash can be restored.
+- `archive_and_delete` removes matched live records. A shared attachment may stay. Removing a file can leave the content description. Removing a person may leave messages and events. Suppression records the number of identifier digests used to limit recreation of that person. A permanently forgotten message with a stable source system and source ID also leaves an owner-specific digest. Memory checks that exact identity on single and bulk message imports, even if the new local record would have a different ID. A different source system, missing key or changed source ID can still produce a new message. The filter does not match text or shared file contents. Separately stored captures or attachments may remain even when a message is suppressed.
+- The receipt separates removed records, retained copies, unverified object cleanup and work outside this operation. If a deletion stops partway, review the error details before retrying. A file's bytes may be gone even when its record is still visible.
+
+**Keep the receipt private.** It contains IDs. It is returned with the result and is not a separate revocation service. Existing backups, checkpoints, exports and caches may retain copies. Backup expiry is unknown. A source may import the information again under a different ID.
+
+A backup made before deletion cannot contain later revocations. Keep a separate protected record. After restoring, leave agents and imports offline, review the original owner and IDs, reapply the intended removals, and verify the remaining records and shared files before reconnecting.
+
 ## Delete an account completely
 
 Deleting your account from the app ends access at once and erases the data after a grace

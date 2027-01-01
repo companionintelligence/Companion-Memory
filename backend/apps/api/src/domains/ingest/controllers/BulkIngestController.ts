@@ -908,6 +908,7 @@ export class BulkIngestController {
             source_system: adoptIngestIdentity(record.source_system, record.source_id).system,
             source_id: adoptIngestIdentity(record.source_system, record.source_id).id,
           })),
+          { rejectSuppressed: true },
         ),
     });
   }

@@ -659,12 +659,12 @@ export async function purgeFileAggregates(
   );
 
   // Read now, and only reported: see the header for why a content row that wraps a file stays.
-  // `ContentService.findIdsByFileIds` is the lookup everything else uses, and this is its rule.
+  // Match the wrapping planner, including UUIDs imported with upper-case hex digits.
   const wrapping: Array<{ id: string }> = await manager.query(
     `SELECT id
        FROM ci.content
       WHERE user_id = $2
-        AND external_id = ANY($1::text[])
+        AND lower(external_id) = ANY($1::text[])
         AND (external_id_kind = 'file' OR external_id_kind IS NULL)
       ORDER BY id`,
     [fileIds, userId],

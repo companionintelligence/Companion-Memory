@@ -1882,7 +1882,7 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
       expect(deletedKeys()).toEqual([photo.variantKey]);
     });
 
-    it('is kept by content that is somebody else’s, or has no owner, which still shows the file', async () => {
+    it('preserves foreign and ownerless references without disclosing their identifiers', async () => {
       const photo = await storedPhoto('Trip photo');
       const before = await footprint(photo);
       const content = await wrapper(photo.fileId, 'file');
@@ -1891,7 +1891,14 @@ describeWithDb(`purging what wraps a stored file, against Postgres (${availabili
 
       const purged = await contents.purge(owner, [content]);
 
-      expect(purged.files.kept).toMatchObject([{ usedBy: { contentIds: sorted([theirs, legacy]) } }]);
+      expect(purged.files.kept).toMatchObject([
+        { fileId: photo.fileId, usedBy: { contentIds: [], unlistedReference: true } },
+      ]);
+      expect(await contentExists(theirs)).toBe(true);
+      expect(await contentExists(legacy)).toBe(true);
+      expect(await contentExists(content)).toBe(false);
+      expect(JSON.stringify(purged)).not.toContain(theirs);
+      expect(JSON.stringify(purged)).not.toContain(legacy);
       await expectKept(photo, before);
     });
 

@@ -12,6 +12,7 @@ import {
   CommunicationBaseEntity,
   CommunicationEntity,
   CommunicationService,
+  CommunicationType,
   ContentBaseEntity,
   ContentEntity,
   ContentService,
@@ -26,6 +27,7 @@ import {
   type ProductModelService,
 } from '@ci/domains/memory';
 import { CommunicationRemovedEvent, ContentRemovedEvent } from '@ci/domains/memory/events';
+import { platformIdentity } from '@ci/domains/memory/identity';
 import { UserEntity } from '@ci/domains/user';
 
 import { createSyntheticTestUser } from '../../../__tests__/support/applianceUser';
@@ -83,6 +85,7 @@ describeWithDb(
     let dataSource: DataSource;
     let schemaLock: SchemaLock | null = null;
     let tool: ForgetKnowledgeTool;
+    let communications: CommunicationService;
 
     const ownerId = uuidv7();
     const strangerId = uuidv7();
@@ -172,7 +175,7 @@ describeWithDb(
         deltaWriter,
         store,
       );
-      const communications = new CommunicationService(
+      communications = new CommunicationService(
         dataSource.getRepository(CommunicationEntity),
         signalling,
         logger(),
@@ -221,6 +224,9 @@ describeWithDb(
       await dataSource.query('DELETE FROM ci_search.embeddings WHERE user_id = $1', [userId]);
       await dataSource.query('DELETE FROM ci.pipeline_state WHERE user_id = $1', [userId]);
       await dataSource.query('DELETE FROM ci.identifier_claims WHERE owner_user_id = $1', [userId]);
+      await dataSource.query('DELETE FROM ci.forgotten_communication_sources WHERE owner_user_id = $1', [
+        userId,
+      ]);
       await dataSource.query('DELETE FROM ci.record_sources WHERE user_id = $1', [userId]);
       await dataSource.query('DELETE FROM ci.relationships WHERE owner_user_id = $1', [userId]);
       await dataSource.query('DELETE FROM ci.graph_deltas WHERE owner_user_id = $1', [userId]);
@@ -338,18 +344,16 @@ describeWithDb(
     }
 
     /** A message that carries these attachments, in whatever shape its writer gave them. */
-    async function seedMessage(attachments: unknown): Promise<string> {
-      const id = uuidv7();
-
+    async function seedMessage(attachments: unknown, userId = ownerId, id = uuidv7()): Promise<string> {
       await dataSource.query(
         `INSERT INTO ci.entities (entity_id, entity_type, name, properties, owner_user_id, linked_table, linked_id)
          VALUES ($1, 'Communication', 'a message', '{}'::jsonb, $2, 'communications', $1)`,
-        [id, ownerId],
+        [id, userId],
       );
       await dataSource.query(
         `INSERT INTO ci.communications (id, "time", user_id, communication_type, direction, subject, content, attachments)
          VALUES ($1, '2026-08-19T17:00:00Z', $2, 'email', 'inbound', 'photo', 'see attached', $3::jsonb)`,
-        [id, ownerId, attachments === undefined ? null : JSON.stringify(attachments)],
+        [id, userId, attachments === undefined ? null : JSON.stringify(attachments)],
       );
 
       return id;
@@ -501,6 +505,7 @@ describeWithDb(
       const result = await forget([text]);
 
       expect(result.success).toBe(true);
+      expect(result.data?.receipt.removed.messageAttachmentContentIds).toEqual([link]);
       expect(await contentExists(link)).toBe(false);
       expect(await nodeExists(link)).toBe(false);
       expect(storage.deleteObjects).not.toHaveBeenCalled();
@@ -509,12 +514,159 @@ describeWithDb(
       ]);
     });
 
+    it('suppresses exact forgotten source keys across retries without suppressing a new message, another provider or another owner', async () => {
+      const owner = { userId: ownerId };
+      const source = platformIdentity('gmail', 'owner-private-provider-id');
+      const entry = {
+        time: new Date('2026-08-19T17:00:00Z'),
+        communication_type: CommunicationType.EMAIL,
+        direction: 'inbound' as const,
+        source_type: 'email',
+        source_system: source.system,
+        source_id: source.id,
+        content: 'same text',
+      };
+      const saved = await communications.create(owner, entry);
+      const before = await tool.execute(asOwner, {
+        entityIds: [saved.id],
+        mode: 'archive_and_delete',
+        preview: true,
+      });
+      expect(before.data?.receipt.suppression.messageSourceDigests).toBe(0);
+      const receipt = (await forget([saved.id])).data?.receipt;
+      expect(receipt?.suppression.messageSourceDigests).toBe(1);
+      expect(JSON.stringify(receipt)).not.toContain(entry.source_id);
+      expect(await nodeExists(saved.id)).toBe(false);
+
+      const replay = { ...entry, id: uuidv7(), source_type: 'import', content: 'changed on source' };
+      await expect(communications.create(owner, replay)).rejects.toThrow(/previously forgotten/);
+      expect(await nodeExists(replay.id)).toBe(false);
+      expect(await communications.createManyDetailed(owner, [replay])).toEqual([]);
+      const otherSource = { ...entry, source_system: platformIdentity('outlook', source.id).system };
+      const newMessage = { ...entry, source_id: platformIdentity(source.system, 'new-message').id };
+      const mixed = await communications.createManyDetailed(owner, [replay, otherSource, replay, newMessage]);
+      expect(mixed.map((row) => row.inputIndex)).toEqual([1, 3]);
+      expect(mixed.every((row) => row.inserted)).toBe(true);
+      expect(await nodeExists(replay.id)).toBe(false);
+      const other = await communications.create({ userId: strangerId }, entry);
+      expect(await nodeExists(other.id)).toBe(true);
+      await expect(
+        communications.createMany(owner, [newMessage, replay], { rejectSuppressed: true }),
+      ).rejects.toMatchObject({
+        refusedRows: new Map([[1, 'This message source was previously forgotten.']]),
+      });
+      expect(
+        await dataSource.query(
+          'SELECT source_digest FROM ci.forgotten_communication_sources WHERE owner_user_id = $1',
+          [ownerId],
+        ),
+      ).toEqual([{ source_digest: expect.stringMatching(/^[a-f0-9]{64}$/) }]);
+    });
+
+    it('previews the original and generated copy without deleting bytes, metadata or links', async () => {
+      const photo = await seedPhoto('Directly linked photo');
+      const text = await seedMessage(attachmentsOf(photo.fileId));
+      const result = await tool.execute(asOwner, {
+        entityIds: [text],
+        mode: 'archive_and_delete',
+        preview: true,
+      });
+      expect(result.data?.receipt).toMatchObject({
+        outcome: 'preview',
+        previewFiles: {
+          originalFileIds: [photo.fileId],
+          derivedFileIds: [photo.variantId],
+          sharedFileIds: [],
+        },
+        removed: { entityIds: [], storedObjects: 0 },
+      });
+      expect(await nodeExists(text)).toBe(true);
+      expect(await remains(photo)).toEqual(WHOLE);
+      expect(storage.deleteObjects).not.toHaveBeenCalled();
+    });
+
+    it('does not reveal or mutate an attachment through another owner’s preview or receipt', async () => {
+      const photo = await seedPhoto('Other owner photo');
+      const text = await seedMessage(attachmentsOf(photo.fileId));
+      for (const preview of [true, false]) {
+        const result = await tool.execute({ userId: strangerId } as RequestContext, {
+          entityIds: [text],
+          mode: 'archive_and_delete',
+          preview,
+        });
+        expect(result.data?.receipt).toMatchObject({
+          targets: { entityIds: [], unmatched: 1 },
+          removed: { entityIds: [], originalFileIds: [] },
+          retained: { sharedFileIds: [] },
+        });
+        expect(JSON.stringify(result.data?.receipt)).not.toContain(photo.fileId);
+        expect(await nodeExists(text)).toBe(true);
+        expect(await remains(photo)).toEqual(WHOLE);
+        expect(storage.deleteObjects).not.toHaveBeenCalled();
+      }
+    });
+
+    it('preserves a shared file without revealing the other owner and replays the revocation before reconnecting', async () => {
+      const photo = await seedPhoto('Cross-owner photo');
+      const attachments = attachmentsOf(photo.fileId);
+      const text = await seedMessage(attachments);
+      const other = await seedMessage(attachments, strangerId);
+
+      const before = await tool.execute(asOwner, {
+        entityIds: [text],
+        mode: 'archive_and_delete',
+        preview: true,
+      });
+      expect(before.data?.receipt).toMatchObject({
+        outcome: 'preview',
+        previewFiles: { sharedFileIds: [photo.fileId], originalFileIds: [] },
+      });
+      expect(await nodeExists(text)).toBe(true);
+      expect(await remains(photo)).toEqual(WHOLE);
+
+      const result = await forget([text]);
+      expect(result.data?.receipt).toMatchObject({
+        removed: { entityIds: [text], storedObjects: 0 },
+        retained: { sharedFileIds: [photo.fileId] },
+      });
+      expect(JSON.stringify(result.data)).not.toContain(other);
+      expect(JSON.stringify(before.data)).not.toContain(other);
+      expect(await nodeExists(text)).toBe(false);
+
+      // Offline fixture restore. Recreate just the captured pre-delete graph and
+      // message rows with their original IDs, then replay the owner's receipt.
+      await seedMessage(attachments, ownerId, text);
+      expect(await nodeExists(text)).toBe(true);
+      const replay = await forget(result.data!.receipt.removed.entityIds);
+      expect(replay.data?.receipt.removed.entityIds).toEqual([text]);
+      expect(await nodeExists(text)).toBe(false);
+      expect(await nodeExists(other)).toBe(true);
+      expect(await remains(photo)).toEqual(WHOLE);
+      expect(storage.deleteObjects).not.toHaveBeenCalled();
+
+      // A source can assign a new ID on resync. Replaying the old ID cannot
+      // suppress that new record, so the receipt must never certify that it did.
+      const resynced = await seedMessage(attachments);
+      const repeat = await forget(result.data!.receipt.removed.entityIds);
+      expect(repeat.data?.receipt).toMatchObject({
+        outcome: 'no_match',
+        outsideControl: { sourceReimport: 'possible' },
+      });
+      expect(await nodeExists(resynced)).toBe(true);
+      expect(await nodeExists(other)).toBe(true);
+    });
+
     it('keeps the file when another message still shows it, says what keeps it, and names the File node that deletes it anyway', async () => {
       const photo = await seedPhoto('Photo in two messages');
       const text = await seedMessage(attachmentsOf(photo.fileId));
       const other = await seedMessage(attachmentsOf(photo.fileId));
 
       const result = await forget([text]);
+
+      expect(result.data?.receipt).toMatchObject({
+        removed: { entityIds: [text], originalFileIds: [], storedObjects: 0 },
+        retained: { sharedFileIds: [photo.fileId] },
+      });
 
       // A kept file is not a failure: the message is gone, and the call says what is left and why.
       expect(result.success).toBe(true);
@@ -534,6 +686,10 @@ describeWithDb(
       expect(again.success).toBe(true);
       expect(await remains(photo)).toEqual(GONE);
       expect(again.data?.warnings).toEqual([deletedLine(photo, 'message')]);
+      expect(again.data?.receipt).toMatchObject({
+        removed: { originalFileIds: [photo.fileId], derivedFileIds: [photo.variantId], storedObjects: 2 },
+        retained: { sharedFileIds: [] },
+      });
     });
 
     it('keeps a photo that content wraps while that content stays, and forgets it with the content', async () => {

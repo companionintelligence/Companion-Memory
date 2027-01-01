@@ -13,6 +13,7 @@ import {
   CommunicationBaseEntity,
   CommunicationEntity,
   CommunicationService,
+  CommunicationType,
   ContentBaseEntity,
   ContentEntity,
   ContentService,
@@ -23,6 +24,7 @@ import {
   ReceiptLineItemEntity,
   ReceiptService,
 } from '@ci/domains/memory';
+import { adoptIngestIdentity } from '@ci/domains/memory/identity';
 import { UserEntity } from '@ci/domains/user';
 
 import { createSyntheticTestUser } from '../../../__tests__/support/applianceUser';
@@ -81,6 +83,7 @@ describeWithDb(
     let dataSource: DataSource;
     let schemaLock: SchemaLock | null = null;
     let controller: BulkIngestController;
+    let communications: CommunicationService;
 
     const ownerId = uuidv7();
     const otherId = uuidv7();
@@ -144,7 +147,7 @@ describeWithDb(
         [theirFile, otherId, `hash-${theirFile}`],
       );
 
-      const communications = new CommunicationService(
+      communications = new CommunicationService(
         dataSource.getRepository(CommunicationEntity),
         signalling,
         logger(),
@@ -194,6 +197,7 @@ describeWithDb(
         'DELETE FROM ci.receipt_line_items WHERE user_id = $1',
         'DELETE FROM ci.receipts WHERE user_id = $1',
         'DELETE FROM ci.content WHERE user_id = $1',
+        'DELETE FROM ci.forgotten_communication_sources WHERE owner_user_id = $1',
         'DELETE FROM ci.communications WHERE user_id = $1',
       ]) {
         await dataSource.query(sql, [ownerId]);
@@ -245,6 +249,32 @@ describeWithDb(
         message(3, { to_entity_ids: [myPerson, theirPerson] }),
         message(4, { from_entity_id: myPerson }),
       ];
+
+      it('compensates the capture of a forgotten source and still writes the surrounding messages', async () => {
+        const owner = { userId: ownerId };
+        const previous = message(2);
+        const identity = adoptIngestIdentity(previous.source_system, previous.source_id);
+        const old = await communications.create(owner, {
+          ...previous,
+          source_system: identity.system,
+          source_id: identity.id,
+          time: new Date(previous.time),
+          communication_type: CommunicationType.EMAIL,
+          direction: 'inbound',
+        });
+        await communications.purge(owner, [old.id]);
+
+        const response = await controller.ingestCommunications(context, json, {
+          records: [message(1), message(2), message(3)],
+        });
+        expect(response).toEqual({
+          ingested: 2,
+          duplicate: 0,
+          rejected: [{ index: 1, reason: 'This message source was previously forgotten.' }],
+        });
+        expect(await storedSubjects()).toEqual(['message 1', 'message 3']);
+        expect(await capturedIds()).toEqual(['message-1', 'message-3']);
+      });
 
       it('recovers a capture after a lost acknowledgement exactly once per account', async () => {
         const records = [message(2)];

@@ -3622,7 +3622,20 @@ export class PushStage implements ImportStageRunner {
           return input;
         });
 
-        return aligned(await this.communications.createManyDetailed(ctx, inputs), group, destination);
+        let suppressed: ReadonlySet<number> = new Set();
+        const results = await this.communications.createManyDetailed(ctx, inputs, {
+          onSuppressed: (indices) => {
+            suppressed = indices;
+          },
+        });
+        const written = aligned(
+          results,
+          group.filter((_, index) => !suppressed.has(index)),
+          destination,
+        );
+        let at = 0;
+
+        return group.map((_, index) => (suppressed.has(index) ? false : written[at++]));
       }
 
       case 'content': {

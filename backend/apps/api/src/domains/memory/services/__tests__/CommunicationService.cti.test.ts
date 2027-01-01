@@ -50,6 +50,7 @@ function makeHarness() {
   repository.manager = {
     transaction: jest.fn(async (cb: (m: unknown) => unknown) =>
       cb({
+        query: async () => [],
         getRepository: (cls: unknown): unknown => (cls === CommunicationBaseEntity ? baseRepo : repository),
         withRepository: (): unknown => repository,
       }),

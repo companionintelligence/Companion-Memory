@@ -228,10 +228,10 @@ export class GmailTransformService {
     // imported before its files were saved, or without one that failed the
     // last time, gets the references added here, and one it already holds is
     // not added again. A row this write inserted already has them.
-    for (const [index, { entity, inserted }] of results.entries()) {
+    for (const [index, { entity, inserted, inputIndex }] of results.entries()) {
       const attachments = inserted
         ? null
-        : withAttachmentRefs(entity.attachments, prepared[index].attachmentRefs);
+        : withAttachmentRefs(entity.attachments, prepared[inputIndex ?? index].attachmentRefs);
 
       if (attachments) {
         await this.communicationService.update(context, entity.id, { attachments });
@@ -245,8 +245,8 @@ export class GmailTransformService {
       { labels: string[]; entities: Array<{ type: 'communication'; id: string }> }
     >();
 
-    results.forEach(({ entity }, index) => {
-      const labels = prepared[index].details.labels;
+    results.forEach(({ entity, inputIndex }, index) => {
+      const labels = prepared[inputIndex ?? index].details.labels;
 
       if (labels.length === 0) {
         return;

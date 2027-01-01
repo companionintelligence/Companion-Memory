@@ -1,6 +1,7 @@
 import type { EntityManager } from 'typeorm';
 
 import { teardownContent } from './contentPurge';
+import { lockMessagePurge, rememberMessageSources } from './forgottenCommunicationSources';
 import { COMMUNICATION_REFERENCES, deleteBareReferences } from './purgeTeardown';
 import {
   deleteWrappedFileObjects,
@@ -14,6 +15,7 @@ import {
 
 /** What one purge removed, for the caller to announce once the transaction has committed. */
 export interface PurgedCommunications {
+  suppressedSources?: number;
   /** The communications that went, each with the time HBPE needs to re-serialise that day. */
   communications: Array<{ id: string; time: Date }>;
   /** The content rows their attachments named that went with them. */
@@ -160,8 +162,14 @@ export async function purgeCommunicationAggregates(
   requestedCommunicationIds: string[],
   storage?: WrappedFileStorage,
 ): Promise<PurgedCommunications> {
-  const communications: Array<{ id: string; time: Date }> = await manager.query(
-    `SELECT id, "time"
+  await lockMessagePurge(manager, userId);
+  const communications: Array<{
+    id: string;
+    time: Date;
+    sourceSystem: string | null;
+    sourceId: string | null;
+  }> = await manager.query(
+    `SELECT id, "time", source_system AS "sourceSystem", source_id AS "sourceId"
        FROM ci.communications
       WHERE id = ANY($1::uuid[])
         AND user_id = $2
@@ -174,6 +182,7 @@ export async function purgeCommunicationAggregates(
     return { communications: [], contentIds: [], files: nothingWrapped() };
   }
 
+  const suppressedSources = await rememberMessageSources(manager, userId, communications);
   const communicationIds = communications.map((communication) => communication.id);
   const attached = await findAttachmentContent(manager, userId, communicationIds);
   const contentIds = attached.map((content) => content.id);
@@ -197,5 +206,10 @@ export async function purgeCommunicationAggregates(
   // Last, so that the content that wrapped the files and the messages that named them are gone first.
   const files = await deleteWrappedFileRows(manager, userId, plan, stored);
 
-  return { communications, contentIds, files };
+  return {
+    communications: communications.map(({ id, time }) => ({ id, time })),
+    contentIds,
+    files,
+    suppressedSources,
+  };
 }
