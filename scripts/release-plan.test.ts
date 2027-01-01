@@ -137,8 +137,8 @@ test('phonesPlan reads tags and the diff through the git runner it is given', ()
 });
 
 test('release titles identify Companion Memory while date recuts keep their channel tags', () => {
-  const server = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
-  const desktop = readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8');
+  const server = readFileSync('.github/workflows/release.yml', 'utf8');
+  const desktop = readFileSync('.github/workflows/desktop-release.yml', 'utf8');
   assert.ok(server.includes('--title "Companion Memory Server ${TAG}"'));
   assert.ok(desktop.includes('TITLE: Companion Memory Desktop v${{ needs.version.outputs.version }} ('));
   for (const version of ['2026.11.17', '2026.11.17.1']) {
