@@ -189,7 +189,7 @@ export function openViewer(
   // closes. Allow a queued confirmation request to drain on the original port.
   // Never send another payload, renew access or approve a write in this state.
   function unavailable() {
-    if (!first && active() && popup.closed) {
+    if (!first && active() && popup?.closed) {
       timer = window.setTimeout(end, 500);
     } else {
       end();
