@@ -150,7 +150,11 @@ capture/verification succeeded; only a restore drill proves recovery.
    environment path before creating the target and add `--environment-restored`
    below. Keep it private. Otherwise the secrets mount is restored directly.
 
-4. Restore, naming the target twice to acknowledge replacement:
+4. **Isolate the recovery target before restoring.** Disable supervisors,
+   sync, workers, agents and backup schedules, including those using other
+   backup directories. The restore command controls only the target project.
+   It cannot enforce network isolation or prevent an external restart.
+   Name the target twice to acknowledge replacement.
 
    ```bash
    ./scripts/backup/appliance-restore.sh --project recovery-memory \
@@ -159,12 +163,29 @@ capture/verification succeeded; only a restore drill proves recovery.
 
    Every archive is checked before the target stops or changes. A different
    storage image, unmatched persistent store, missing key, corrupt archive or
-   mount shared with another project is refused. Restore failure leaves the
-   target stopped: correct the problem and repeat the entire restore. The
-   original snapshot remains intact. Originally stopped containers stay
-   stopped after a successful restore; start the recovered stack explicitly.
+   mount shared with another project is refused. If validation or stopping
+   fails, some services can still be running. Check the target before retrying.
+   No data is replaced until all stop commands succeed.
 
-5. Start the recovered stack using its matching images. Verify login, the
+   Once replacement begins, the tool leaves the target stopped on success
+   and failure. If extraction fails, correct the problem and repeat the whole
+   restore. The original snapshot remains intact. Backups still restart the
+   services they stopped.
+
+5. **Keep the target offline.** A backup can bring back deleted messages,
+   access grants, connected accounts and training permissions. Compare the
+   snapshot date with each owner's separately protected record of changes.
+
+   Use an isolated environment with matching images to reapply later
+   deletions, revoked access, pauses and opt-outs for each affected owner.
+   Check shared files from both accounts. Verify that an old grant no longer
+   works and that resync cannot reintroduce a suppressed source. These
+   changes are **manual**. A deletion receipt reporting `no_match` cannot
+   prove that an older record with a different local ID has been suppressed.
+   If a change cannot be reconstructed or verified, keep the affected
+   services disconnected. Prior backups can retain copies.
+
+6. Start the recovered stack using its matching images. Verify login, the
    expected memory record, an uploaded file's actual bytes, search and an
    encrypted connection. Record the date, image IDs and result. Upgrade only
    after these checks succeed. Do not point the source and recovery stacks at

@@ -154,7 +154,17 @@ class DockerRestoreDrill(unittest.TestCase):
         snapshot = recovery.backup(self.source, Path(self.temp.name))
         manifest = recovery.load_manifest(snapshot)
         self.assertEqual(len(manifest["mounts"]), 3)
+        # Even a service already running in the prepared project must stay
+        # offline until the owner has checked post-snapshot revocations.
+        self.command("start", self.target + "-object-store")
         recovery.restore(self.target, snapshot, self.target)
+        for name in self.created:
+            running = self.command("inspect", "--format", "{{.State.Running}}", name)
+            self.assertEqual(
+                running.strip(),
+                b"true" if name.startswith(self.source) else b"false",
+                name,
+            )
         for name in self.created:
             if name.startswith(self.target):
                 self.command("start", name)
