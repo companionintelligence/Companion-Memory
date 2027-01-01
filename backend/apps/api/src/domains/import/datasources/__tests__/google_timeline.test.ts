@@ -660,6 +660,208 @@ describe('google_timeline: points at the same instant', () => {
   });
 });
 
+/** The visits the import names Home or Work, where it keeps them private. */
+function isPrivateVisit(item: Item): boolean {
+  return (
+    item.classification === 'visit' && (item.metadata?.Name === 'Home' || item.metadata?.Name === 'Work')
+  );
+}
+
+/** A Takeout month file's place visit. */
+function takeoutVisit(
+  start: string,
+  end: string,
+  placeId: string,
+  semanticType: string,
+  name: string,
+): unknown {
+  return {
+    placeVisit: {
+      location: { latitudeE7: 387365000, longitudeE7: -91425000, placeId, semanticType, name },
+      duration: { startTimestamp: start, endTimestamp: end },
+    },
+  };
+}
+
+describe('google_timeline: home and work found anywhere in the file', () => {
+  const CAFE = '38.7105000°, -9.1366000°';
+
+  it('names a visit Home when Google labels its place home only later in the file', async () => {
+    const run = await importPath(
+      androidFile([
+        visitSegment('2024-05-01T08:00:00Z', '2024-05-01T09:00:00Z', 'ChIJfake_home_000001', 'UNKNOWN', HOME),
+        visitSegment('2024-05-01T10:00:00Z', '2024-05-01T11:00:00Z', 'ChIJfake_cafe_000003', 'UNKNOWN', CAFE),
+        // No coordinates: named, but given no place name to geocode.
+        {
+          startTime: '2024-05-02T08:00:00Z',
+          endTime: '2024-05-02T09:00:00Z',
+          visit: { topCandidate: { placeId: 'ChIJfake_home_000001', semanticType: 'UNKNOWN' } },
+        },
+        // No place ID: matched by its coordinate.
+        {
+          startTime: '2024-05-02T18:00:00Z',
+          endTime: '2024-05-02T19:00:00Z',
+          visit: { topCandidate: { semanticType: 'UNKNOWN', placeLocation: { latLng: WORK } } },
+        },
+        visitSegment(
+          '2024-05-03T09:00:00Z',
+          '2024-05-03T17:00:00Z',
+          'ChIJfake_work_000002',
+          'INFERRED_WORK',
+          WORK,
+        ),
+        visitSegment(
+          '2024-05-03T20:00:00Z',
+          '2024-05-04T07:00:00Z',
+          'ChIJfake_home_000001',
+          'INFERRED_HOME',
+          HOME,
+        ),
+      ]),
+    );
+
+    const visits = ofClass(run, 'visit');
+    expect(visits).toHaveLength(6);
+    // Google's own label is kept as written; only the title and place name follow the place.
+    expect(at(visits, '2024-05-01T08:00:00.000Z').metadata).toEqual({
+      SemanticType: 'unknown',
+      PlaceId: 'ChIJfake_home_000001',
+      Name: 'Home',
+      Place: 'Home',
+    });
+    expect(at(visits, '2024-05-01T08:00:00.000Z').location).toEqual({
+      latitude: 38.7131,
+      longitude: -9.1302,
+    });
+    expect(at(visits, '2024-05-02T08:00:00.000Z').metadata).toEqual({
+      SemanticType: 'unknown',
+      PlaceId: 'ChIJfake_home_000001',
+      Name: 'Home',
+    });
+    expect(at(visits, '2024-05-02T18:00:00.000Z').metadata).toEqual({
+      SemanticType: 'unknown',
+      Name: 'Work',
+      Place: 'Work',
+    });
+    expect(at(visits, '2024-05-01T10:00:00.000Z').metadata).toEqual({
+      SemanticType: 'unknown',
+      PlaceId: 'ChIJfake_cafe_000003',
+    });
+    expect(run.contents[0]?.counts.visits).toBe(6);
+    expect(run.consumed).toBe(run.items.length + totalDrops(run));
+  });
+
+  it('emits every private visit before any other record of the file', async () => {
+    const run = await importPath(
+      androidFile(
+        [
+          {
+            startTime: '2024-05-01T07:50:00Z',
+            endTime: '2024-05-01T08:00:00Z',
+            timelinePath: [{ point: HOME, time: '2024-05-01T07:55:00Z' }],
+          },
+          {
+            startTime: '2024-05-01T09:00:00Z',
+            endTime: '2024-05-01T10:00:00Z',
+            activity: {
+              start: { latLng: HOME },
+              end: { latLng: CAFE },
+              distanceMeters: 800,
+              topCandidate: { type: 'WALKING' },
+            },
+          },
+          tripSegment('2024-05-01T07:00:00Z', '2024-05-01T12:00:00Z', ['ChIJfake_cafe_000003']),
+          visitSegment(
+            '2024-05-01T10:00:00Z',
+            '2024-05-01T11:00:00Z',
+            'ChIJfake_cafe_000003',
+            'UNKNOWN',
+            CAFE,
+          ),
+          visitSegment(
+            '2024-05-01T12:00:00Z',
+            '2024-05-01T13:00:00Z',
+            'ChIJfake_home_000001',
+            'UNKNOWN',
+            HOME,
+          ),
+          visitSegment(
+            '2024-05-01T13:00:00Z',
+            '2024-05-01T23:00:00Z',
+            'ChIJfake_home_000001',
+            'INFERRED_HOME',
+            HOME,
+          ),
+        ],
+        [{ position: { LatLng: HOME, accuracyMeters: 12, timestamp: '2024-05-01T07:58:00Z' } }],
+      ),
+    );
+
+    const order = run.items.map(isPrivateVisit);
+    expect(order).toEqual([true, true, false, false, false, false, false]);
+    expect(run.items.slice(2).map((item) => item.classification)).toEqual([
+      'travel',
+      'visit',
+      'journey',
+      'location',
+      'location',
+    ]);
+  });
+
+  it('applies a label from one Takeout month to every month, and emits those visits first', async () => {
+    const dir = path.join(tmpDir(), 'Semantic Location History', '2019');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '2019_JUNE.json'),
+      JSON.stringify({
+        timelineObjects: [
+          takeoutVisit(
+            '2019-06-03T10:00:00Z',
+            '2019-06-03T12:00:00Z',
+            'ChIJfake_cafe_000003',
+            'TYPE_UNKNOWN',
+            'Cafe Inventado',
+          ),
+          takeoutVisit(
+            '2019-06-03T13:00:00Z',
+            '2019-06-03T18:00:00Z',
+            'ChIJfake_work_000002',
+            'TYPE_UNKNOWN',
+            'Escritorio Inventado',
+          ),
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, '2019_JULY.json'),
+      JSON.stringify({
+        timelineObjects: [
+          takeoutVisit(
+            '2019-07-01T09:00:00Z',
+            '2019-07-01T17:00:00Z',
+            'ChIJfake_work_000002',
+            'TYPE_WORK',
+            'Escritorio Inventado',
+          ),
+        ],
+      }),
+    );
+
+    const run = await importPath(path.dirname(dir));
+    expect(run.items.map((item) => [item.timestamp?.toISOString(), item.metadata?.Name])).toEqual([
+      ['2019-07-01T09:00:00.000Z', 'Work'],
+      ['2019-06-03T13:00:00.000Z', 'Work'],
+      ['2019-06-03T10:00:00.000Z', 'Cafe Inventado'],
+    ]);
+    expect(at(run.items, '2019-06-03T13:00:00.000Z').metadata).toEqual({
+      SemanticType: 'unknown',
+      PlaceId: 'ChIJfake_work_000002',
+      Name: 'Work',
+      Place: 'Work',
+    });
+  });
+});
+
 describe('google_timeline: recognition', () => {
   const importer = new GoogleTimelineFileImporter();
   const recognize = (target: string) =>

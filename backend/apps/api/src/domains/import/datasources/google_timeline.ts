@@ -23,6 +23,14 @@
      destinations a visit locates is placed at its longest stay instead. Home and work never place a trip;
    - a path point is a position fix only, carrying the `ActivityType` of the travel leg it falls in.
 
+   Before anything is emitted, a first pass over the visits collects every place ID Google labels home or work
+   anywhere in the file (for Takeout, in any month), with one coordinate each. A visit at one of those places (by
+   place ID, or by coordinate when it has no place ID) is private even when Google left it unlabelled: it is titled
+   and named `Home` / `Work` like a labelled one, keeping Google's own `SemanticType`. Private visits are emitted
+   before every other record of the file, and the push writes in that order (staged ids are uuid v7 in push order,
+   PushStage reads `ORDER BY id` and writes events before positions), so they are in `ci.events` before any
+   position or other visit from the file reaches the enrichment pipeline.
+
    Home and work are NOT written as known places. A known place is what the person confirmed, it holds one home
    and one work with no dates, and an export can be years old: writing Google's guess over the person's answer
    would be wrong more often than right. A visit Google labels home or work is titled `Home` / `Work` instead, and
@@ -367,6 +375,40 @@ export function travelTitle(activityType: string, distanceMeters: number | undef
 /** What a visit Google labels home or work is called, title and place name both. */
 const LABELLED_PLACES: Record<string, string> = { home: 'Home', work: 'Work' };
 
+/** An Android or iPhone visit's place ID, label and place, without its times. */
+function phoneVisitKey(visit: Record<string, unknown>): VisitKey {
+  const top = isRecord(visit.topCandidate) ? visit.topCandidate : {};
+  const placeId = toText(top.placeId ?? top.placeID);
+  const coords = parseLatLng(top.placeLocation);
+
+  return {
+    semanticType: normalizeSemanticType(top.semanticType),
+    ...(placeId ? { placeId } : {}),
+    ...(coords ? { coords } : {}),
+  };
+}
+
+/** The same for a Takeout `placeVisit` or child visit. */
+function takeoutVisitKey(visit: Record<string, unknown>): VisitKey {
+  const location = isRecord(visit.location) ? visit.location : {};
+  const placeId = toText(location.placeId);
+  const coords = parseLatLng(location) ?? fromE7(visit.centerLatE7, visit.centerLngE7);
+
+  return {
+    semanticType: normalizeSemanticType(location.semanticType),
+    ...(placeId ? { placeId } : {}),
+    ...(coords ? { coords } : {}),
+  };
+}
+
+/** A point to about 10 cm, so a place's E7 and degree spellings meet. */
+function coordsKey(coords: LatLon): string {
+  return `${coords.lat.toFixed(6)},${coords.lon.toFixed(6)}`;
+}
+
+/** The reader's passes over a file, in order: see `TimelineReader.readAll`. */
+type Pass = 'scan' | 'private' | 'first' | 'paths';
+
 // ---------------------------------------------------------------------------
 // The reader
 // ---------------------------------------------------------------------------
@@ -381,6 +423,20 @@ interface ActivitySpan {
 interface KnownPlace {
   coords: LatLon;
   homeOrWork: boolean;
+}
+
+/** A place Google labels home or work somewhere in the file: how often each, and one coordinate. */
+interface PrivatePlace {
+  home: number;
+  work: number;
+  coords?: LatLon;
+}
+
+/** What decides whether a visit is private, read before its times. */
+interface VisitKey {
+  placeId?: string;
+  semanticType: string;
+  coords?: LatLon;
 }
 
 /** A located visit with an end, kept for placing trip summaries by time. */
@@ -404,7 +460,8 @@ interface VisitFields {
   end?: Date;
   coords?: LatLon;
   placeId?: string;
-  semanticType: unknown;
+  /** Normalized, as `normalizeSemanticType` gives it. */
+  semanticType: string;
   probability?: number;
   name?: string;
   address?: string;
@@ -429,12 +486,15 @@ interface PointFields {
 }
 
 /**
- * One import's reading state. The Android and iPhone files interleave path segments with the legs they belong to
- * (a path can come before its leg, and the iPhone file puts every path at the end), so a point's activity is only
- * known once every leg has been read: each file is read once for visits, legs and trip summaries and once more for
- * points. `_json_array_stream` reads one array per pass, and the Android object holds two, so its `rawSignals` get a
- * pass of their own, before the points. Beyond one segment, what is held between passes is small and capped: leg
- * spans, place IDs, visit stays and trip summaries.
+ * One import's reading state. Which places are home or work is only known once every visit has been read, and
+ * those visits have to be emitted before anything else, so every file is first read for those places (`scan`) and
+ * then for the visits at them (`private`). The Android and iPhone files interleave path segments with the legs they
+ * belong to (a path can come before its leg, and the iPhone file puts every path at the end), so a point's activity
+ * is only known once every leg has been read: each file is then read once for the other visits, legs and trip
+ * summaries (`first`) and once more for points (`paths`). `_json_array_stream` reads one array per pass, and the
+ * Android object holds two, so its `rawSignals` get a pass of their own, before the points. Beyond one segment, what
+ * is held between passes is small and capped: leg spans, place IDs (the private ones with one coordinate each),
+ * visit stays and trip summaries.
  */
 class TimelineReader {
   private readonly spans: ActivitySpan[] = [];
@@ -442,6 +502,12 @@ class TimelineReader {
   private spansSorted = true;
 
   private readonly places = new Map<string, KnownPlace>();
+
+  /** Places Google labels home or work, by place ID. Filled by the scan pass, before anything is emitted. */
+  private readonly privatePlaces = new Map<string, PrivatePlace>();
+
+  /** The same places by their coordinate, for a visit that carries no place ID. */
+  private readonly privateCoords = new Map<string, PrivatePlace>();
 
   private readonly stays: Stay[] = [];
 
@@ -520,6 +586,61 @@ class TimelineReader {
 
   // --- what each record becomes -------------------------------------------
 
+  /** Scan pass: a place Google labels home or work here is private for the whole file. */
+  private scanVisit(key: VisitKey): void {
+    const label = LABELLED_PLACES[key.semanticType];
+    if (!label || !key.placeId) {
+      return;
+    }
+
+    let place = this.privatePlaces.get(key.placeId);
+    if (!place) {
+      if (this.privatePlaces.size >= MAX_PLACES) {
+        return;
+      }
+
+      place = { home: 0, work: 0 };
+      this.privatePlaces.set(key.placeId, place);
+    }
+
+    if (label === 'Home') {
+      place.home++;
+    } else {
+      place.work++;
+    }
+
+    if (key.coords && !place.coords) {
+      place.coords = key.coords;
+      if (this.privateCoords.size < MAX_PLACES) {
+        this.privateCoords.set(coordsKey(key.coords), place);
+      }
+    }
+  }
+
+  /**
+   * `Home` or `Work` for a private visit: Google's own label, or for an unlabelled visit the label Google gives its
+   * place elsewhere in the file (the more frequent one, home on a tie). A visit with no place ID is matched by its
+   * coordinate instead.
+   */
+  private labelFor(key: VisitKey): string | undefined {
+    const own = LABELLED_PLACES[key.semanticType];
+    if (own) {
+      return own;
+    }
+
+    const place = key.placeId
+      ? this.privatePlaces.get(key.placeId)
+      : key.coords
+        ? this.privateCoords.get(coordsKey(key.coords))
+        : undefined;
+
+    return place ? (place.home >= place.work ? 'Home' : 'Work') : undefined;
+  }
+
+  private isPrivate(key: VisitKey): boolean {
+    return this.labelFor(key) !== undefined;
+  }
+
   /** Keeps what a trip summary needs to be placed: the place a visit's ID names, and the visit's stay. */
   private remember(fields: VisitFields, homeOrWork: boolean): void {
     if (!fields.coords) {
@@ -554,8 +675,8 @@ class TimelineReader {
 
   private visit(fields: VisitFields): void {
     this.counts.visits++;
-    const semanticType = normalizeSemanticType(fields.semanticType);
-    const label = LABELLED_PLACES[semanticType];
+    const semanticType = fields.semanticType;
+    const label = this.labelFor(fields);
     this.remember(fields, label !== undefined);
 
     if (!this.inTimeframe(fields.start)) {
@@ -902,7 +1023,30 @@ class TimelineReader {
     }
   }
 
-  async read(filePath: string, layout: TimelineLayout): Promise<void> {
+  /**
+   * Read a drop's files: a phone export's one file, or every month of a Takeout folder. The private places of all of
+   * them are known, and the visits at those places emitted, before any other record of any file.
+   */
+  async readAll(files: ReadonlyArray<{ file: string; layout: TimelineLayout }>): Promise<void> {
+    for (const pass of ['scan', 'private'] as const) {
+      for (const { file, layout } of files) {
+        await (layout === 'takeout'
+          ? this.each(file, 'timelineObjects', (object) => this.takeoutObject(object, pass), true)
+          : this.each(
+              file,
+              layout === 'android' ? 'semanticSegments' : null,
+              (segment) => this.segment(segment, pass),
+              true,
+            ));
+      }
+    }
+
+    for (const { file, layout } of files) {
+      await this.read(file, layout);
+    }
+  }
+
+  private async read(filePath: string, layout: TimelineLayout): Promise<void> {
     if (layout === 'takeout') {
       await this.each(filePath, 'timelineObjects', (object) => this.takeoutObject(object, 'first'));
       // Takeout has no trip summaries, so nothing places a stay.
@@ -927,8 +1071,11 @@ class TimelineReader {
     await this.each(filePath, key, (segment) => this.segment(segment, 'paths'), true);
   }
 
-  /** Android and iPhone segments. Pass `first` reads visits, legs and trip summaries; pass `paths` reads points. */
-  private segment(raw: unknown, pass: 'first' | 'paths'): void {
+  /**
+   * Android and iPhone segments. Pass `scan` notes home and work places, `private` reads the visits at them, `first`
+   * the other visits, legs and trip summaries, and `paths` the points.
+   */
+  private segment(raw: unknown, pass: Pass): void {
     if (!isRecord(raw)) {
       if (pass === 'first') {
         this.drop('unknown_segment');
@@ -949,7 +1096,40 @@ class TimelineReader {
       return;
     }
 
-    if (!isRecord(raw.visit) && !isRecord(raw.activity) && raw.timelineMemory === undefined) {
+    if (isRecord(raw.visit)) {
+      const key = phoneVisitKey(raw.visit);
+      if (pass === 'scan') {
+        this.scanVisit(key);
+
+        return;
+      }
+
+      // Each visit is read by exactly one of `private` and `first`.
+      if ((pass === 'private') !== this.isPrivate(key)) {
+        return;
+      }
+
+      const start = this.startOf(raw.startTime);
+      if (!start) {
+        return;
+      }
+
+      const top = isRecord(raw.visit.topCandidate) ? raw.visit.topCandidate : {};
+      this.visit({
+        ...key,
+        start,
+        end: this.endOf(raw.endTime, start),
+        probability: toNumber(top.probability) ?? toNumber(raw.visit.probability),
+      });
+
+      return;
+    }
+
+    if (pass !== 'first') {
+      return;
+    }
+
+    if (!isRecord(raw.activity) && raw.timelineMemory === undefined) {
       this.drop('unknown_segment');
 
       return;
@@ -961,17 +1141,7 @@ class TimelineReader {
     }
 
     const end = this.endOf(raw.endTime, start);
-    if (isRecord(raw.visit)) {
-      const top = isRecord(raw.visit.topCandidate) ? raw.visit.topCandidate : {};
-      this.visit({
-        start,
-        end,
-        coords: parseLatLng(top.placeLocation),
-        placeId: toText(top.placeId ?? top.placeID),
-        semanticType: top.semanticType,
-        probability: toNumber(top.probability) ?? toNumber(raw.visit.probability),
-      });
-    } else if (isRecord(raw.activity)) {
+    if (isRecord(raw.activity)) {
       const activity = raw.activity;
       const top = isRecord(activity.topCandidate) ? activity.topCandidate : {};
       this.travel({
@@ -1032,8 +1202,8 @@ class TimelineReader {
     });
   }
 
-  /** Takeout `timelineObjects`. */
-  private takeoutObject(raw: unknown, pass: 'first' | 'paths'): void {
+  /** Takeout `timelineObjects`, with the same passes as `segment`. */
+  private takeoutObject(raw: unknown, pass: Pass): void {
     if (!isRecord(raw) || (!isRecord(raw.placeVisit) && !isRecord(raw.activitySegment))) {
       if (pass === 'first') {
         this.drop('unknown_segment');
@@ -1043,17 +1213,19 @@ class TimelineReader {
     }
 
     if (isRecord(raw.placeVisit)) {
-      if (pass === 'first') {
-        this.takeoutVisit(raw.placeVisit);
-        for (const child of Array.isArray(raw.placeVisit.childVisits) ? raw.placeVisit.childVisits : []) {
-          if (isRecord(child)) {
-            this.takeoutVisit(child);
-          } else {
-            this.drop('unknown_segment');
-          }
-        }
-      } else {
+      if (pass === 'paths') {
         this.takeoutPath(raw.placeVisit);
+
+        return;
+      }
+
+      this.takeoutVisit(raw.placeVisit, pass);
+      for (const child of Array.isArray(raw.placeVisit.childVisits) ? raw.placeVisit.childVisits : []) {
+        if (isRecord(child)) {
+          this.takeoutVisit(child, pass);
+        } else if (pass === 'first') {
+          this.drop('unknown_segment');
+        }
       }
 
       return;
@@ -1063,6 +1235,10 @@ class TimelineReader {
     if (pass === 'paths') {
       this.takeoutPath(segment);
 
+      return;
+    }
+
+    if (pass !== 'first') {
       return;
     }
 
@@ -1084,7 +1260,18 @@ class TimelineReader {
     });
   }
 
-  private takeoutVisit(visit: Record<string, unknown>): void {
+  private takeoutVisit(visit: Record<string, unknown>, pass: Exclude<Pass, 'paths'>): void {
+    const key = takeoutVisitKey(visit);
+    if (pass === 'scan') {
+      this.scanVisit(key);
+
+      return;
+    }
+
+    if ((pass === 'private') !== this.isPrivate(key)) {
+      return;
+    }
+
     const duration = isRecord(visit.duration) ? visit.duration : {};
     const start = this.startOf(duration.startTimestamp ?? duration.startTimestampMs);
     if (!start) {
@@ -1094,11 +1281,9 @@ class TimelineReader {
     const location = isRecord(visit.location) ? visit.location : {};
     const confidence = toNumber(location.locationConfidence) ?? toNumber(visit.visitConfidence);
     this.visit({
+      ...key,
       start,
       end: this.endOf(duration.endTimestamp ?? duration.endTimestampMs, start),
-      coords: parseLatLng(location) ?? fromE7(visit.centerLatE7, visit.centerLngE7),
-      placeId: toText(location.placeId),
-      semanticType: location.semanticType,
       probability: confidence === undefined ? undefined : confidence > 1 ? confidence / 100 : confidence,
       name: toText(location.name),
       address: toText(location.address),
@@ -1198,11 +1383,11 @@ export class GoogleTimelineFileImporter implements FileImporter {
       return;
     }
 
-    const reader = new TimelineReader(params);
+    const readable: Array<{ file: string; layout: TimelineLayout }> = [];
     for (const file of files) {
       const layout = await layoutOfFile(file);
       if (layout) {
-        await reader.read(file, layout);
+        readable.push({ file, layout });
       } else if (files.length === 1) {
         // Handed a file that is not a Timeline export. A month folder can hold other files, which are skipped.
         params.log?.('warn', 'not a Google Timeline export', { file: path.basename(file) });
@@ -1211,6 +1396,8 @@ export class GoogleTimelineFileImporter implements FileImporter {
       }
     }
 
+    const reader = new TimelineReader(params);
+    await reader.readAll(readable);
     reader.report();
   }
 }
