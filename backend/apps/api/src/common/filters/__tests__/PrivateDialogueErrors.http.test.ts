@@ -55,6 +55,11 @@ class FailureFixture {
     throw new ConflictException(marker);
   }
 
+  @Post(['v1/spatial/activities/:id/action', 'v1/spatial/visits'])
+  action() {
+    throw new QueryFailedError('UPDATE ci.spatial_activities ...', [marker], new Error(marker));
+  }
+
   @Post('other')
   other() {
     throw new ConflictException('Other conflict');
@@ -110,6 +115,17 @@ describe('private dialogue failures', () => {
     expect(reply.status).toBe(status);
     expect(reply.headers['cache-control']).toBe('private, no-store');
   });
+
+  it.each(['/v1/spatial/activities/' + marker + '/action', '/v1/spatial/visits'])(
+    'keeps private SQL parameters out of reports and errors at %s',
+    async (path) => {
+      const response = await request(app.getHttpServer()).post(path).send({ project: marker }).expect(500);
+      expect(JSON.stringify(logger.error.mock.calls)).not.toContain(marker);
+      expect(response.text).not.toContain(marker);
+      expect(response.headers['cache-control']).toBe('private, no-store');
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves a parser rejection before the dialogue controller runs', async () => {
     const reply = await request(app.getHttpServer())

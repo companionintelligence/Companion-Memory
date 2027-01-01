@@ -84,6 +84,11 @@ export const EXCLUDED_TABLES = new Set([
   'ci.spatial_dialogues',
   'ci.spatial_rooms',
   'ci.spatial_designs',
+  // Private activity links and household permissions must never be restored from an archive.
+  'ci.spatial_activity_sources',
+  'ci.spatial_activities',
+  'ci.spatial_activity_receipts',
+  'ci.spatial_activity_shares',
   'ci.scan_spaces',
   'ci.bluebubbles_config',
 ]);

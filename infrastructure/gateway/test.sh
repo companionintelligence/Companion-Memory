@@ -117,7 +117,13 @@ case "$fallback" in *proxy_pass*) fail "location /static/ passes requests on ins
 grep -Fq 'map "$request_method:$status:$sent_http_content_type:$http_origin" $atlas_photo_origin {' "$nginx_conf" \
   || fail "wrong Atlas photo map key"
 grep -Fq 'include /etc/nginx/atlas-photo.map;' "$nginx_conf" || fail "Atlas rule is not loaded"
-[ "$(grep -c 'add_header Access-Control-Allow-Origin' "$nginx_conf")" = 1 ] || fail "extra CORS header"
+[ "$(grep -c 'add_header Access-Control-Allow-Origin' "$nginx_conf")" = 2 ] || fail "unexpected CORS policy"
+marker=$(printf '%s\n' "$blocks" | grep -F '    location = /companion-activities.json { |')
+for directive in 'add_header Access-Control-Allow-Origin "*";' 'try_files $uri =404;' \
+                 'root /usr/share/nginx/html/ci/web;' 'add_header Cache-Control "no-store" always;'; do
+  printf '%s\n' "$marker" | grep -Fq "$directive" || fail "missing activity probe directive: $directive"
+done
+printf '%s\n' "$marker" | grep -Eq 'proxy_pass|rewrite|index.html' && fail "public probe must stay static"
 for directive in 'add_header Access-Control-Allow-Origin $atlas_photo_origin;' \
                  'add_header Vary Origin always;' \
                  'proxy_hide_header Access-Control-Allow-Origin;' \
