@@ -122,6 +122,69 @@ describe('Scanned Places', () => {
     expect(JSON.parse(options.body)).toMatchObject({ since: 1, revision: 3, mode: 'changes' });
   });
 
+  it('previews what a recipient can see and hides the projection as soon as the grant changes', async () => {
+    request
+      .mockResolvedValueOnce({ recipientId: 'reader', spaces: [{ ...place, owner: true }] })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({
+        scope: 'spatial',
+        projection: { revision: 3, matched: 1, rows: [{ label: 'Inspect this desk', positionM: [1, 2, 3] }] },
+      });
+    render(<SpacesPage />);
+    fireEvent.change(await screen.findByLabelText('Recipient’s Memory account ID'), {
+      target: { value: 'guest' },
+    });
+    fireEvent.click(screen.getByText('Preview recipient view'));
+    expect(await screen.findByText('Inspect this desk')).toBeTruthy();
+    expect(screen.getByText(/already has spatial access/)).toBeTruthy();
+    const [url, options] = request.mock.calls.at(-1)!;
+    expect(url).toBe('/api/spaces/garden/preview');
+    expect(JSON.parse(options.body)).toMatchObject({
+      purpose: 'person',
+      scope: 'facts',
+      recipientId: 'guest',
+      revision: 3,
+    });
+    expect(screen.getByText(/"positionM"/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Permission'), { target: { value: 'spatial' } });
+    expect(screen.queryByText('Inspect this desk')).toBeNull();
+    expect(request.mock.calls.some(([target]) => target.endsWith('/share'))).toBe(false);
+  });
+
+  it('shows multiple candidate identities, their aliases and dated room evidence for shared readers', async () => {
+    request.mockResolvedValueOnce({ recipientId: 'reader', spaces: [place] }).mockResolvedValueOnce({
+      revision: 3,
+      matched: 2,
+      ambiguous: true,
+      nextOffset: 1,
+      rows: [
+        {
+          label: 'Lamp',
+          positionM: null,
+          aliases: ['Desk light'],
+          lastSeenRoom: { room: 'Study', capturedAt: '2026-12-10T10:00:00Z', scanId: 'room-one' },
+          geo: { lon: 1, lat: 2, approximate: true, accuracyM: null },
+          focusRef: 'a'.repeat(64),
+        },
+      ],
+    });
+    render(<SpacesPage />);
+    fireEvent.change(await screen.findByLabelText('Exact label or alias, optional'), {
+      target: { value: 'Desk light' },
+    });
+    fireEvent.click(screen.getByText('Ask Memory'));
+    expect(await screen.findByText(/Multiple objects match/)).toBeTruthy();
+    expect(screen.getByText(/Also called · Desk light/)).toBeTruthy();
+    expect(screen.getByText(/Last seen in Study/)).toBeTruthy();
+    expect(screen.getByText('Companion Compass').getAttribute('href')).toBe(
+      'https://xr.ci.computer/#spatial',
+    );
+    expect(screen.getByText('Companion Atlas').getAttribute('href')).toBe(
+      'https://atlas.ci.computer/#spatial',
+    );
+    expect(screen.queryByText('Show in Compass')).toBeNull();
+  });
+
   it('sends an account ID and a facts grant for a person without issuing a client key', async () => {
     request
       .mockResolvedValueOnce({ recipientId: 'reader', spaces: [{ ...place, owner: true }] })
@@ -138,6 +201,7 @@ describe('Scanned Places', () => {
     expect(JSON.parse(init.body)).toEqual({
       purpose: 'person',
       label: 'Visitor',
+      revision: 3,
       days: 7,
       scope: 'facts',
       recipientId: 'guest',

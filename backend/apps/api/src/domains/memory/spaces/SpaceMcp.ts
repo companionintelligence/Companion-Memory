@@ -39,7 +39,11 @@ export async function serveSpaceMcp(
   );
   for (const [name, mode, description] of [
     ['list_objects', 'list', 'List reviewed objects. Cite their stable IDs and most recent observation.'],
-    ['find_object', 'find', 'Find by exact label or stable ID. A missing match does not prove absence.'],
+    [
+      'find_object',
+      'find',
+      'Match an exact label, observed alias or stable ID. For ambiguous results ask which object. A last-seen room is evidence only at capture time. Never infer movement or absence.',
+    ],
     [
       'count_objects',
       'count',

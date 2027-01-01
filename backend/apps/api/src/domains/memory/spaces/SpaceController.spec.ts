@@ -197,4 +197,92 @@ describe('Scanned Places', () => {
     expect(() => answer(v, { mode: 'list', offset: 1 })).toThrow();
     expect(() => answer(v, { mode: 'list', offset: 1, revision: 1 })).toThrow();
   });
+
+  it('uses the same scoped projection for previews and viewers and checks each read again', async () => {
+    const space = randomUUID();
+    const recipientId = randomUUID();
+    const observation = {
+      scanId: 'one',
+      objectId: 'two',
+      source: 'manual',
+      room: 'Workshop',
+      observedLabel: 'Desk lamp',
+      confidence: 0.9,
+      capturedAt: '2026-12-20T12:00:00Z',
+    };
+    const snapshot = publication({
+      objects: [
+        {
+          id: 'a',
+          label: 'Lamp',
+          position: [1, 2, 3],
+          geo: { lat: 11, lon: 12, height: null, accuracyM: 2, approximate: true },
+          observations: [observation],
+        },
+      ],
+    }).snapshot;
+    const row = { id: space, revision: 2, published_at: new Date(0), snapshot };
+    const client = request(app.getHttpServer());
+    const path = '/spaces/' + space + '/viewer';
+    const viewer = () =>
+      client.get(path).set('Authorization', 'Bearer owner').set('X-Spatial-Account', userId);
+    await client.get(path).set('Authorization', 'Bearer owner').expect(403);
+    await client
+      .get(path)
+      .set('Authorization', 'Bearer owner')
+      .set('X-Spatial-Account', recipientId)
+      .expect(403);
+    const preview = (data: object) =>
+      client
+        .post('/spaces/' + space + '/preview')
+        .set('Authorization', 'Bearer owner')
+        .send({ revision: 2, ...data });
+    await viewer().expect(404);
+    db.query.mockResolvedValueOnce([{ ...row, scope: 'facts' }]);
+    await viewer().expect(404);
+    db.query.mockResolvedValueOnce([{ ...row, scope: 'spatial' }]);
+    const view = await viewer().expect(200);
+    expect(view.headers['cache-control']).toBe('private, no-store');
+    expect(view.body.objects).toEqual([
+      {
+        label: 'Lamp',
+        aliases: ['Desk lamp'],
+        lastSeenRoom: { room: 'Workshop', capturedAt: observation.capturedAt },
+      },
+    ]);
+    expect(JSON.stringify(view.body)).not.toMatch(
+      /position|geometry|frame|geo|coordinates|objectId|scanId|observation/i,
+    );
+    expect(db.query).toHaveBeenLastCalledWith(expect.stringContaining('revoked_at IS NULL'), [space, userId]);
+    await viewer().expect(404);
+    await client
+      .get('/spaces/' + space + '/viewer')
+      .set('Authorization', 'Bearer limited')
+      .expect(403);
+    db.query.mockResolvedValueOnce([row]);
+    const compass = await preview({ purpose: 'compass', scope: 'spatial' }).expect(200);
+    expect(compass.body.projection.features[0].geometry.coordinates).toEqual([12, 11]);
+    expect(compass.body.viewer).toBeUndefined();
+    db.query.mockResolvedValueOnce([row]);
+    const person = await preview({ purpose: 'person', scope: 'facts', recipientId }).expect(200);
+    expect(JSON.stringify(person.body)).not.toMatch(/Workshop|positionM|geo|focusRef/);
+    expect(person.body.projection.rows[0].aliases).toEqual(['Desk lamp']);
+    expect(db.query).toHaveBeenLastCalledWith(expect.stringContaining('s.user_id=$1'), [
+      userId,
+      space,
+      recipientId,
+      null,
+    ]);
+    db.query.mockResolvedValueOnce([{ ...row, alreadySpatial: true }]);
+    const union = await preview({ purpose: 'person', scope: 'facts', recipientId }).expect(200);
+    expect(union.body.viewer).toEqual(view.body);
+    expect(union.body).toMatchObject({
+      scope: 'spatial',
+      projection: { rows: [{ lastSeenRoom: { room: 'Workshop' } }] },
+    });
+    await preview({ purpose: 'agent', scope: 'facts' }).expect(404);
+    db.query.mockResolvedValueOnce([row]);
+    await preview({ purpose: 'agent', scope: 'facts', revision: 1 }).expect(409);
+    await preview({ purpose: 'person', scope: 'facts', recipientId, mode: 'changes' }).expect(400);
+  });
 });

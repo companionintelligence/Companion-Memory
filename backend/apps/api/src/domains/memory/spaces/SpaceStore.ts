@@ -20,6 +20,7 @@ const evidence = z.strictObject({
   confidence: z.number().min(0).max(1).nullable(),
   source: text,
   observedLabel: text.optional(),
+  room: text.optional(),
   frameHash: z
     .string()
     .regex(/^[a-f0-9]{64}$/)
@@ -68,21 +69,30 @@ const snapshot = z
   })
   .refine((s) => new Set(s.objects.map((o) => o.id)).size === s.objects.length, 'Repeated object identity');
 const publish = z.strictObject({ source: id, expected: z.number().int().safe().nonnegative(), snapshot });
-const grant = z
-  .strictObject({
-    purpose: z.enum(['agent', 'person', 'compass', 'peer']),
-    scope: z.enum(['facts', 'spatial']),
+const audience = z.strictObject({
+  purpose: z.enum(['agent', 'person', 'compass', 'peer']),
+  scope: z.enum(['facts', 'spatial']),
+  recipientId: z.string().uuid().optional(),
+  peerId: z.string().uuid().optional(),
+});
+const validAudience = (g: z.infer<typeof audience>) =>
+  (g.purpose === 'person') === Boolean(g.recipientId) &&
+  (g.purpose === 'peer') === Boolean(g.peerId) &&
+  (g.purpose !== 'compass' || g.scope === 'spatial');
+const grant = audience
+  .extend({
     label: text,
     days: z.number().int().safe().min(1).max(90),
-    recipientId: z.string().uuid().optional(),
-    peerId: z.string().uuid().optional(),
+    revision: z.number().int().positive().max(2147483647).optional(),
   })
-  .refine(
-    (g) =>
-      (g.purpose === 'person') === Boolean(g.recipientId) &&
-      (g.purpose === 'peer') === Boolean(g.peerId) &&
-      (g.purpose !== 'compass' || g.scope === 'spatial'),
-  );
+  .refine(validAudience);
+const preview = audience
+  .extend({
+    revision: z.number().int().safe().positive(),
+    mode: z.enum(['list', 'sightings']).default('list'),
+    offset: z.number().int().safe().min(0).max(20000).default(0),
+  })
+  .refine(validAudience);
 export const questionInput = z.strictObject({
   mode: z.enum(['find', 'count', 'changes', 'sightings', 'list']),
   label: text.optional(),
@@ -158,6 +168,41 @@ function focusRef(v: Version, id: string) {
 
 // Asked as a precise label, never a substring of a different object ("bed" vs "flower bed").
 const normalized = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+type Reviewed = Snapshot['objects'][number];
+
+function aliases(o: Reviewed) {
+  const seen = new Set([normalized(o.label)]);
+  const labels: string[] = [];
+  for (const { observedLabel } of o.observations) {
+    if (!observedLabel || seen.has(normalized(observedLabel))) {
+      continue;
+    }
+
+    seen.add(normalized(observedLabel));
+    labels.push(observedLabel);
+  }
+
+  return labels;
+}
+
+// A room belongs to a specific sighting. Never carry an older room forward when
+// the newest observation lacks one, or choose between undated or tied sources.
+function lastSeenRoom(o: Reviewed) {
+  const times = o.observations.map((e) => (e.capturedAt ? Date.parse(e.capturedAt) : NaN));
+  if (!times.every(Number.isFinite)) {
+    return undefined;
+  }
+
+  const latest = Math.max(...times);
+  const sources = o.observations.filter((_, i) => times[i] === latest);
+  const first = sources[0];
+  if (!first?.room || !sources.every((e) => e.room === first.room)) {
+    return undefined;
+  }
+
+  return { lastSeenRoom: { room: first.room, capturedAt: first.capturedAt, scanId: first.scanId } };
+}
+
 export function answer(v: Version, input: unknown) {
   const q = question.parse(input);
   if (q.revision !== undefined && q.revision !== v.revision) {
@@ -166,8 +211,12 @@ export function answer(v: Version, input: unknown) {
 
   const spatial = v.scope === 'spatial';
   const s = v.snapshot;
-  const matches = (x: { label: string; id?: string }) =>
-    (!q.label || normalized(x.label) === normalized(q.label)) && (!q.id || q.id === x.id);
+  const needle = q.label && normalized(q.label);
+  const matches = (x: { label: string; id?: string; observations?: Reviewed['observations'] }) =>
+    (!q.id || q.id === x.id) &&
+    (!needle ||
+      normalized(x.label) === needle ||
+      !!x.observations?.some((e) => e.observedLabel && normalized(e.observedLabel) === needle));
   const objects = s.objects.filter(matches);
   const base = {
     space: v.id,
@@ -270,23 +319,28 @@ export function answer(v: Version, input: unknown) {
     return { ...page(changes), baseline: true };
   }
 
-  return page(
-    objects.map((o) => ({
-      id: o.id,
-      label: o.label,
-      observations: o.observations.map(({ frameHash, box, ...ob }) =>
-        spatial ? { ...ob, frameHash, box } : ob,
-      ),
-      ...(spatial
-        ? {
-            positionM: o.position,
-            frame: s.frame,
-            geo: o.geo,
-            ...(o.geo ? { focusRef: focusRef(v, o.id) } : {}),
-          }
-        : {}),
-    })),
-  );
+  return {
+    ambiguous: !!needle && objects.length > 1,
+    ...page(
+      objects.map((o) => ({
+        id: o.id,
+        label: o.label,
+        aliases: aliases(o),
+        observations: o.observations.map(({ frameHash, box, room, ...ob }) =>
+          spatial ? { ...ob, frameHash, box, room } : ob,
+        ),
+        ...(spatial
+          ? {
+              ...lastSeenRoom(o),
+              positionM: o.position,
+              frame: s.frame,
+              geo: o.geo,
+              ...(o.geo ? { focusRef: focusRef(v, o.id) } : {}),
+            }
+          : {}),
+      })),
+    ),
+  };
 }
 
 // An account that has ended answers nobody. Ending it revokes its shares (UserService.closeSharedAccess);
@@ -429,9 +483,10 @@ export class SpaceStore {
         ${liveOwner}
         WHERE s.user_id=$1 AND s.id=$2 AND p.id=$3 AND p.peer_issuer='ck1'
           AND p.status='active' AND p.revoked_at IS NULL
-        FOR SHARE OF u
+          AND ($7::integer IS NULL OR s.revision=$7)
+        FOR SHARE OF u,s
         RETURNING id,expires_at AS "expiresAt"`,
-        [user, z.string().uuid().parse(space), g.peerId, g.scope, g.label, g.days],
+        [user, z.string().uuid().parse(space), g.peerId, g.scope, g.label, g.days, g.revision ?? null],
       );
       if (!row) {
         deny();
@@ -447,7 +502,8 @@ export class SpaceStore {
       ${liveOwner}
       WHERE s.user_id=$1 AND s.id=$2
         AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.users WHERE id=$3 AND deleted_at IS NULL))
-      FOR SHARE OF u
+        AND ($9::integer IS NULL OR s.revision=$9)
+      FOR SHARE OF u,s
       RETURNING id,expires_at AS "expiresAt"`,
       [
         user,
@@ -458,6 +514,7 @@ export class SpaceStore {
         g.label,
         token ? hash(token) : null,
         g.days,
+        g.revision ?? null,
       ],
     );
     if (!row) {
@@ -561,8 +618,84 @@ export class SpaceStore {
     return v ?? deny();
   }
 
+  async preview(user: string, space: string, input: unknown) {
+    const q = preview.parse(input);
+    if (q.recipientId?.toLowerCase() === user.toLowerCase()) {
+      throw new SpaceError(400, 'Choose another Memory account.');
+    }
+
+    // Match the union of the person's live grants, including another grant the
+    // owner might have forgotten. Peers must still have the original active link.
+    const [row] = await this.db.query(
+      `SELECT s.id,s.revision,v.snapshot,v.published_at,EXISTS(
+        SELECT 1 FROM ci.scan_space_grants g
+        WHERE g.space_id=s.id AND g.scope='spatial' AND g.revoked_at IS NULL AND g.expires_at>now()
+        AND (g.recipient_id=$3 OR (g.peer_id=$4 AND EXISTS(
+          SELECT 1 FROM ci.peer_links p WHERE p.id=g.peer_id AND p.owner_user_id=s.user_id
+          AND p.peer_issuer='ck1' AND p.peer_subject=g.peer_subject AND p.status='active' AND p.revoked_at IS NULL
+        )))) AS "alreadySpatial"
+        FROM ci.scan_spaces s JOIN ci.scan_space_versions v ON (v.space_id,v.revision)=(s.id,s.revision)
+        ${liveOwner} WHERE s.user_id=$1 AND s.id=$2
+        AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.users WHERE id=$3 AND deleted_at IS NULL))
+        AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM ci.peer_links p WHERE p.id=$4
+          AND p.owner_user_id=s.user_id AND p.peer_issuer='ck1' AND p.status='active' AND p.revoked_at IS NULL))`,
+      [user, z.string().uuid().parse(space), q.recipientId ?? null, q.peerId ?? null],
+    );
+    if (!row) {
+      deny();
+    }
+
+    if (q.revision !== row.revision) {
+      throw new SpaceError(409, 'Space changed. Refresh before continuing.');
+    }
+
+    const scope = row.alreadySpatial ? 'spatial' : q.scope;
+    const v: Version = { ...row, scope, previous: null };
+
+    return {
+      scope,
+      ...(q.purpose === 'person' && scope === 'spatial' ? { viewer: this.cards(v) } : {}),
+      projection:
+        q.purpose === 'compass'
+          ? this.map(v)
+          : answer(v, { mode: q.mode, revision: q.revision, offset: q.offset }),
+    };
+  }
+
+  // Same-Hub viewers use their existing signed-in identity. A Place ID by
+  // itself never confers access, and the account cannot mint a viewer key.
+  async viewer(user: string, space: string) {
+    return this.cards(await this.read({ userId: user, space }));
+  }
+
+  // A viewer must never turn object locations into map pins, route requests
+  // or photographs. Omit IDs and capture provenance as well as geometry.
+  private cards(v: Version) {
+    if (v.scope !== 'spatial') {
+      deny();
+    }
+
+    return {
+      name: v.snapshot.name,
+      revision: v.revision,
+      simulated: v.snapshot.simulated,
+      objects: v.snapshot.objects.map((o) => {
+        const room = lastSeenRoom(o)?.lastSeenRoom;
+
+        return {
+          label: o.label,
+          aliases: aliases(o),
+          ...(room ? { lastSeenRoom: { room: room.room, capturedAt: room.capturedAt } } : {}),
+        };
+      }),
+    };
+  }
+
   async compass(token: string) {
-    const v = await this.read({ token, purpose: 'compass' });
+    return this.map(await this.read({ token, purpose: 'compass' }));
+  }
+
+  private map(v: Version) {
     if (v.scope !== 'spatial') {
       deny();
     }
