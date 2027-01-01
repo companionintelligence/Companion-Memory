@@ -577,3 +577,71 @@ describe('RecallService — retrieval.query telemetry', () => {
     expect(result.resultCount).toBe(1);
   });
 });
+
+describe('RecallService — corrected and withdrawn evidence', () => {
+  // The search index can still contain the previous note while events are in flight.
+  // Exercise both orders of delivery, with the same questions for different owners.
+  describe.each(['one', 'two', 'three', 'four', 'five'])('owner %s', (userId) => {
+    const owner = { userId } as UserServiceContext;
+
+    it.each(['rehearsal', 'dentist', 'handoff', 'interview', 'lunch', 'lesson'])(
+      'quotes only the current source for %s',
+      async (event) => {
+        const old = { id: 'old', content: 'Thursday', status: 'superseded', supersededById: 'mid' };
+        const mid = { ...old, id: 'mid', content: 'Saturday', supersededById: 'new' };
+        const current = {
+          id: 'new',
+          content: userId + ' ' + event + ' Friday at 4 pm',
+          createdAt: new Date('2026-10-22T10:00:00Z'),
+          status: 'active',
+        };
+        const rows = [old, mid, current];
+        const findByIds = jest.fn(async (ctx, ids: string[]) => {
+          expect(ctx).toBe(owner);
+
+          return rows.filter((row) => ids.includes(row.id));
+        });
+        const searchMessages = jest.fn().mockResolvedValueOnce([old]).mockResolvedValueOnce([old, current]);
+        const { service } = build({ searchMessages, findByIds });
+        for (const strategy of ['seed-then-fallback', 'grounded'] as const) {
+          const result = await service.recall(owner, { query: 'When is ' + event + '?' }, { strategy });
+          expect(result.resultCount).toBe(1);
+          expect(result.lines).toEqual([
+            {
+              text: current.content,
+              voice: 'other',
+              ref: { type: 'agent-memory', id: 'new', at: current.createdAt.toISOString() },
+            },
+          ]);
+          expect(result.block).toContain('[agent-memory new 2026-10-22T10:00:00.000Z] ' + current.content);
+          expect(result.block).not.toMatch(/Thursday|Saturday/);
+        }
+      },
+    );
+
+    it.each([
+      ['unresolved conflict', { status: 'conflicted' }],
+      ['expired appointment', { validUntil: new Date(0) }],
+      ['future appointment', { validFrom: new Date('2099-01-01') }],
+      ['loop in corrections', { status: 'superseded', supersededById: 'a' }],
+    ])('abstains on an absent fact (%s)', async (query, attributes) => {
+      const findByIds = jest.fn().mockResolvedValue([{ id: 'a', content: 'unavailable', ...attributes }]);
+      const searchMessages = jest.fn().mockResolvedValue([{ id: 'a' }]);
+      const { service } = build({ searchMessages, findByIds });
+      expect(await service.recall(owner, { query })).toEqual({ block: '', resultCount: 0, lines: [] });
+      expect(findByIds).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['deleted', 'inaccessible'])(
+      'never falls back to the old text after the replacement is %s',
+      async (query) => {
+        const old = { id: 'old', status: 'superseded', supersededById: 'private', content: 'withdrawn' };
+        const searchMessages = jest.fn().mockResolvedValue([{ id: 'old' }]);
+        const findByIds = jest.fn().mockResolvedValueOnce([old]).mockResolvedValueOnce([]);
+        const { service } = build({ searchMessages, findByIds });
+        expect(await service.recall(owner, { query })).toEqual({ block: '', resultCount: 0, lines: [] });
+        expect(findByIds).toHaveBeenLastCalledWith(owner, ['private']);
+      },
+    );
+  });
+});

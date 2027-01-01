@@ -232,6 +232,25 @@ describe('Memory Governance (knowl pattern) & Reciprocal Rank Fusion', () => {
       expect(conflicts.map((c) => c.id)).toEqual(['mem-a']);
     });
 
+    it('honours an explicit correction when automatic supersession is off', async () => {
+      const { service, rows } = makeService(false);
+      const ctx = { userId: 'user-1' };
+
+      await service.create(ctx, { id: 'prior', content: 'I recently moved to Austin' });
+      await service.create(ctx, { id: 'unrelated', content: 'User lives in Austin' });
+      await service.create(ctx, {
+        id: 'update',
+        content: 'User now lives in Seattle',
+        supersedesId: 'prior',
+      });
+
+      expect(rows.find((r) => r.id === 'prior')).toMatchObject({
+        status: 'superseded',
+        supersededById: 'update',
+      });
+      expect(rows.find((r) => r.id === 'unrelated')?.status).toBe('active');
+    });
+
     it('skips automatic supersession when memoryGovernanceEnabled is toggled off in Settings', async () => {
       const { service, rows } = makeService(false);
       const ctx = { userId: 'user-1' };

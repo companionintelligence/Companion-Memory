@@ -319,8 +319,10 @@ export class AgentMemoryService {
     const saved = await this.repository.save(entity);
 
     const governanceEnabled = await this.isGovernanceEnabled(context.userId);
-    if (governanceEnabled) {
-      await this.applyGovernanceOnWrite(context, saved, data.supersedesId ?? null, now);
+    // The setting controls automatic inference. An explicit owner-scoped
+    // correction must still replace the referenced fact when inference is off.
+    if (governanceEnabled || data.supersedesId) {
+      await this.applyGovernanceOnWrite(context, saved, data.supersedesId ?? null, now, governanceEnabled);
     }
 
     // Index the raw fragment for the recall message channel (naive-RAG half of
@@ -540,6 +542,7 @@ export class AgentMemoryService {
     saved: AgentMemoryEntity,
     explicitSupersedesId: string | null,
     now: Date,
+    detectAutomatically: boolean,
   ): Promise<void> {
     if (typeof this.repository.find !== 'function' || typeof this.repository.update !== 'function') {
       return;
@@ -560,14 +563,16 @@ export class AgentMemoryService {
       }
     }
 
-    const candidates = await this.repository.find({
-      where: {
-        userId: context.userId,
-        status: 'active',
-      },
-      order: { createdAt: 'DESC' },
-      take: 100,
-    });
+    const candidates = detectAutomatically
+      ? await this.repository.find({
+          where: {
+            userId: context.userId,
+            status: 'active',
+          },
+          order: { createdAt: 'DESC' },
+          take: 100,
+        })
+      : [];
 
     for (const candidate of candidates ?? []) {
       if (candidate.id === saved.id || supersededIds.has(candidate.id)) {
