@@ -137,6 +137,7 @@ describe('google_timeline: Android Timeline.json', () => {
       PlaceId: 'ChIJfake_home_000001',
       Probability: 0.95,
       Name: 'Home',
+      PrivatePlace: 'home',
       Place: 'Home',
     });
     expect(home.location).toEqual({ latitude: 38.7131, longitude: -9.1302 });
@@ -149,6 +150,7 @@ describe('google_timeline: Android Timeline.json', () => {
     expect(at(visits, '2024-06-01T08:00:00.000Z').metadata).toMatchObject({
       SemanticType: 'work',
       Name: 'Work',
+      PrivatePlace: 'work',
     });
 
     const cafe = at(visits, '2024-06-01T16:45:00.000Z');
@@ -228,6 +230,7 @@ describe('google_timeline: iPhone location-history.json', () => {
       PlaceId: 'ChIJfake_home_000001',
       Probability: 0.93,
       Name: 'Home',
+      PrivatePlace: 'home',
       Place: 'Home',
     });
     expect(home.location).toEqual({ latitude: 38.7131, longitude: -9.1302 });
@@ -302,9 +305,14 @@ describe('google_timeline: Takeout Semantic Location History', () => {
       PlaceId: 'ChIJfake_home_000001',
       Probability: 0.965,
       Name: 'Home',
+      PrivatePlace: 'home',
       Place: 'Home',
     });
-    expect(at(visits, '2019-06-01T09:30:00.000Z').metadata).toMatchObject({ Name: 'Work', Place: 'Work' });
+    expect(at(visits, '2019-06-01T09:30:00.000Z').metadata).toMatchObject({
+      Name: 'Work',
+      Place: 'Work',
+      PrivatePlace: 'work',
+    });
     expect(at(visits, '2019-06-01T09:30:00.000Z').metadata?.Address).toBeUndefined();
   });
 
@@ -364,6 +372,8 @@ describe('google_timeline: routing through the push', () => {
     });
     expect(event.location_coordinates).toEqual({ type: 'Point', coordinates: [-9.1302, 38.7131] });
     expect(event.end_time?.toISOString()).toBe('2024-06-01T07:30:00.000Z');
+    // The marker reaches the event's metadata beside Google's own label.
+    expect(event.metadata).toMatchObject({ SemanticType: 'home', PrivatePlace: 'home' });
     expect(toPositionInput(rec)).toMatchObject({ name: 'Home', address: 'Home' });
   });
 
@@ -767,6 +777,7 @@ describe('google_timeline: home and work found anywhere in the file', () => {
       SemanticType: 'unknown',
       PlaceId: 'ChIJfake_home_000001',
       Name: 'Home',
+      PrivatePlace: 'home',
       Place: 'Home',
     });
     expect(at(visits, '2024-05-01T08:00:00.000Z').location).toEqual({
@@ -777,10 +788,12 @@ describe('google_timeline: home and work found anywhere in the file', () => {
       SemanticType: 'unknown',
       PlaceId: 'ChIJfake_home_000001',
       Name: 'Home',
+      PrivatePlace: 'home',
     });
     expect(at(visits, '2024-05-02T18:00:00.000Z').metadata).toEqual({
       SemanticType: 'unknown',
       Name: 'Work',
+      PrivatePlace: 'work',
       Place: 'Work',
     });
     expect(at(visits, '2024-05-01T10:00:00.000Z').metadata).toEqual({
@@ -812,6 +825,7 @@ describe('google_timeline: home and work found anywhere in the file', () => {
     expect(at(visits, '2024-05-01T08:00:00.000Z').metadata).toEqual({
       SemanticType: 'unknown',
       Name: 'Home',
+      PrivatePlace: 'home',
       Place: 'Home',
     });
     expect(at(visits, '2024-05-01T10:00:00.000Z').metadata?.Name).toBeUndefined();
@@ -867,6 +881,17 @@ describe('google_timeline: home and work found anywhere in the file', () => {
 
     const order = run.items.map(isPrivateVisit);
     expect(order).toEqual([true, true, false, false, false, false, false]);
+    // The marker is on the private visits, the unlabelled one included, and on nothing else.
+    expect(run.items.map((item) => item.metadata?.PrivatePlace)).toEqual([
+      'home',
+      'home',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(run.items[0]?.metadata?.SemanticType).toBe('unknown');
     expect(run.items.slice(2).map((item) => item.classification)).toEqual([
       'travel',
       'visit',
@@ -897,6 +922,7 @@ describe('google_timeline: home and work found anywhere in the file', () => {
         SemanticType: 'unknown',
         PlaceId: 'ChIJfake_work_000002',
         Name: 'Work',
+        PrivatePlace: 'work',
         Place: 'Work',
       });
       expect(run.contents).toHaveLength(1);
@@ -955,6 +981,7 @@ describe('google_timeline: home and work found anywhere in the file', () => {
       SemanticType: 'unknown',
       PlaceId: 'ChIJfake_home_000001',
       Name: 'Home',
+      PrivatePlace: 'home',
       Place: 'Home',
     });
     expect(run.consumed).toBe(run.items.length + totalDrops(run));

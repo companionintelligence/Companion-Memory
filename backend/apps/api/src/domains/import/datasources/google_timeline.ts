@@ -28,7 +28,7 @@
    visit that has no place ID. Android's `userLocationProfile.frequentPlaces` adds the places it labels `HOME` or
    `WORK`. A visit at one of those places (by place ID, or by coordinate when it has no place ID) is private even
    when Google left it unlabelled: it is titled and named `Home` / `Work` like a labelled one, keeping Google's own
-   `SemanticType`. Private visits are emitted
+   `SemanticType`, and every private visit carries `PrivatePlace` (`home` or `work`). Private visits are emitted
    before every other record of the file, and the push writes in that order (staged ids are uuid v7 in push order,
    PushStage reads `ORDER BY id` and writes events before positions), so they are in `ci.events` before any
    position or other visit from the file reaches the enrichment pipeline.
@@ -762,6 +762,9 @@ class TimelineReader {
     }
 
     if (label) {
+      // Which of the two it is, for whatever keeps private places out of lookups: set on every private visit,
+      // including those Google left unlabelled, whose `SemanticType` stays as Google wrote it.
+      metadata.PrivatePlace = label === 'Home' ? 'home' : 'work';
       // Both title and place name. Without coordinates the name is left off: a located event with a name is not
       // geocoded, and an unlocated one would be forward-geocoded as the word "Home".
       metadata.Name = label;
