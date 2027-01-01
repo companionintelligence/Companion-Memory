@@ -683,6 +683,46 @@ function takeoutVisit(
   };
 }
 
+/** Two Takeout months: work unlabelled in June, labelled in July. */
+function writeTwoMonths(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, '2019_JUNE.json'),
+    JSON.stringify({
+      timelineObjects: [
+        takeoutVisit(
+          '2019-06-03T10:00:00Z',
+          '2019-06-03T12:00:00Z',
+          'ChIJfake_cafe_000003',
+          'TYPE_UNKNOWN',
+          'Cafe Inventado',
+        ),
+        takeoutVisit(
+          '2019-06-03T13:00:00Z',
+          '2019-06-03T18:00:00Z',
+          'ChIJfake_work_000002',
+          'TYPE_UNKNOWN',
+          'Escritorio Inventado',
+        ),
+      ],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(dir, '2019_JULY.json'),
+    JSON.stringify({
+      timelineObjects: [
+        takeoutVisit(
+          '2019-07-01T09:00:00Z',
+          '2019-07-01T17:00:00Z',
+          'ChIJfake_work_000002',
+          'TYPE_WORK',
+          'Escritorio Inventado',
+        ),
+      ],
+    }),
+  );
+}
+
 describe('google_timeline: home and work found anywhere in the file', () => {
   const CAFE = '38.7105000°, -9.1366000°';
 
@@ -751,6 +791,34 @@ describe('google_timeline: home and work found anywhere in the file', () => {
     expect(run.consumed).toBe(run.items.length + totalDrops(run));
   });
 
+  it('names a visit Home by the coordinate of a labelled visit that has no place ID either', async () => {
+    const run = await importPath(
+      androidFile([
+        {
+          startTime: '2024-05-01T08:00:00Z',
+          endTime: '2024-05-01T09:00:00Z',
+          visit: { topCandidate: { semanticType: 'UNKNOWN', placeLocation: { latLng: HOME } } },
+        },
+        visitSegment('2024-05-01T10:00:00Z', '2024-05-01T11:00:00Z', 'ChIJfake_cafe_000003', 'UNKNOWN', CAFE),
+        {
+          startTime: '2024-05-02T20:00:00Z',
+          endTime: '2024-05-03T07:00:00Z',
+          visit: { topCandidate: { semanticType: 'INFERRED_HOME', placeLocation: { latLng: HOME } } },
+        },
+      ]),
+    );
+
+    const visits = ofClass(run, 'visit');
+    expect(at(visits, '2024-05-01T08:00:00.000Z').metadata).toEqual({
+      SemanticType: 'unknown',
+      Name: 'Home',
+      Place: 'Home',
+    });
+    expect(at(visits, '2024-05-01T10:00:00.000Z').metadata?.Name).toBeUndefined();
+    // Both home visits come before the cafe.
+    expect(run.items.slice(0, 2).every(isPrivateVisit)).toBe(true);
+  });
+
   it('emits every private visit before any other record of the file', async () => {
     const run = await importPath(
       androidFile(
@@ -808,57 +876,88 @@ describe('google_timeline: home and work found anywhere in the file', () => {
     ]);
   });
 
-  it('applies a label from one Takeout month to every month, and emits those visits first', async () => {
-    const dir = path.join(tmpDir(), 'Semantic Location History', '2019');
-    fs.mkdirSync(dir, { recursive: true });
+  it.each([
+    // [what the import is handed, where the months sit inside it]
+    ['a Semantic Location History folder', 'Semantic Location History', '2019'],
+    ['a year folder on its own', '2019', ''],
+    ['month files picked without their folders', '', ''],
+  ])(
+    'applies a label from one Takeout month to every month of %s, and emits those visits first',
+    async (_layout, handed, inside) => {
+      const target = path.join(tmpDir(), handed);
+      writeTwoMonths(path.join(target, inside));
+
+      const run = await importPath(target);
+      expect(run.items.map((item) => [item.timestamp?.toISOString(), item.metadata?.Name])).toEqual([
+        ['2019-07-01T09:00:00.000Z', 'Work'],
+        ['2019-06-03T13:00:00.000Z', 'Work'],
+        ['2019-06-03T10:00:00.000Z', 'Cafe Inventado'],
+      ]);
+      expect(at(run.items, '2019-06-03T13:00:00.000Z').metadata).toEqual({
+        SemanticType: 'unknown',
+        PlaceId: 'ChIJfake_work_000002',
+        Name: 'Work',
+        Place: 'Work',
+      });
+      expect(run.contents).toHaveLength(1);
+    },
+  );
+
+  it('marks a place private from the frequent places list when no visit there is labelled', async () => {
+    const file = path.join(tmpDir(), 'Timeline.json');
     fs.writeFileSync(
-      path.join(dir, '2019_JUNE.json'),
+      file,
       JSON.stringify({
-        timelineObjects: [
-          takeoutVisit(
-            '2019-06-03T10:00:00Z',
-            '2019-06-03T12:00:00Z',
+        semanticSegments: [
+          visitSegment(
+            '2024-05-01T10:00:00Z',
+            '2024-05-01T11:00:00Z',
             'ChIJfake_cafe_000003',
-            'TYPE_UNKNOWN',
-            'Cafe Inventado',
+            'UNKNOWN',
+            CAFE,
           ),
-          takeoutVisit(
-            '2019-06-03T13:00:00Z',
-            '2019-06-03T18:00:00Z',
+          visitSegment(
+            '2024-05-01T12:00:00Z',
+            '2024-05-01T23:00:00Z',
+            'ChIJfake_home_000001',
+            'UNKNOWN',
+            HOME,
+          ),
+          visitSegment(
+            '2024-05-02T09:00:00Z',
+            '2024-05-02T17:00:00Z',
             'ChIJfake_work_000002',
-            'TYPE_UNKNOWN',
-            'Escritorio Inventado',
+            'UNKNOWN',
+            WORK,
           ),
         ],
-      }),
-    );
-    fs.writeFileSync(
-      path.join(dir, '2019_JULY.json'),
-      JSON.stringify({
-        timelineObjects: [
-          takeoutVisit(
-            '2019-07-01T09:00:00Z',
-            '2019-07-01T17:00:00Z',
-            'ChIJfake_work_000002',
-            'TYPE_WORK',
-            'Escritorio Inventado',
-          ),
-        ],
+        rawSignals: [{ position: { LatLng: HOME, accuracyMeters: 9, timestamp: '2024-05-01T12:30:00Z' } }],
+        // Last in the file, as the phone writes it.
+        userLocationProfile: {
+          frequentPlaces: [
+            { placeId: 'ChIJfake_home_000001', placeLocation: HOME, label: 'HOME' },
+            { placeId: 'ChIJfake_work_000002', placeLocation: WORK, label: 'WORK' },
+            { placeId: 'ChIJfake_cafe_000003', placeLocation: CAFE },
+          ],
+          frequentTrips: [{ waypointIds: ['ChIJfake_home_000001', 'ChIJfake_work_000002'], mode: 'WALKING' }],
+        },
       }),
     );
 
-    const run = await importPath(path.dirname(dir));
-    expect(run.items.map((item) => [item.timestamp?.toISOString(), item.metadata?.Name])).toEqual([
-      ['2019-07-01T09:00:00.000Z', 'Work'],
-      ['2019-06-03T13:00:00.000Z', 'Work'],
-      ['2019-06-03T10:00:00.000Z', 'Cafe Inventado'],
+    const run = await importPath(file);
+    expect(run.items.map((item) => [item.classification, item.metadata?.Name])).toEqual([
+      ['visit', 'Home'],
+      ['visit', 'Work'],
+      ['visit', undefined],
+      ['location', undefined],
     ]);
-    expect(at(run.items, '2019-06-03T13:00:00.000Z').metadata).toEqual({
+    expect(at(run.items, '2024-05-01T12:00:00.000Z').metadata).toEqual({
       SemanticType: 'unknown',
-      PlaceId: 'ChIJfake_work_000002',
-      Name: 'Work',
-      Place: 'Work',
+      PlaceId: 'ChIJfake_home_000001',
+      Name: 'Home',
+      Place: 'Home',
     });
+    expect(run.consumed).toBe(run.items.length + totalDrops(run));
   });
 });
 
@@ -922,6 +1021,36 @@ describe('google_timeline: recognition', () => {
     );
     const timeline = matches.filter((match) => match.data_source.name === 'google_timeline');
     expect(timeline.map((match) => match.matchedPath)).toEqual([TAKEOUT]);
+  });
+
+  it('claims a year folder, or month files picked together, as one unit, but only when that is all it holds', async () => {
+    const claimed = async (dir: string) =>
+      (await dataSourcesRecognize({}, { filename: path.basename(dir), fullPath: dir }, {}, { descend: true }))
+        .filter((match) => match.data_source.name === 'google_timeline')
+        .map((match) => match.matchedPath);
+
+    const year = path.join(tmpDir(), '2019');
+    writeTwoMonths(year);
+    fs.writeFileSync(path.join(year, '.DS_Store'), '');
+    expect(await claimed(year)).toEqual([year]);
+
+    const picked = tmpDir();
+    writeTwoMonths(picked);
+    expect(await claimed(picked)).toEqual([picked]);
+
+    // Something else beside them: each month is its own unit, and the folder is left to the other importers.
+    const mixed = tmpDir();
+    writeTwoMonths(mixed);
+    fs.writeFileSync(path.join(mixed, 'notes.txt'), 'made-up');
+    expect((await claimed(mixed)).sort()).toEqual(
+      [path.join(mixed, '2019_JULY.json'), path.join(mixed, '2019_JUNE.json')].sort(),
+    );
+
+    // A month name on a file that is not a Timeline month: not claimed at all.
+    const odd = tmpDir();
+    writeTwoMonths(odd);
+    fs.writeFileSync(path.join(odd, '2019_AUGUST.json'), '{"something": []}');
+    expect(await claimed(odd)).not.toContain(odd);
   });
 
   it('claims a Takeout folder from its listing alone, but only by its name and shape', async () => {

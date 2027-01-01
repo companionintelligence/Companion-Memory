@@ -24,9 +24,11 @@
    - a path point is a position fix only, carrying the `ActivityType` of the travel leg it falls in.
 
    Before anything is emitted, a first pass over the visits collects every place ID Google labels home or work
-   anywhere in the file (for Takeout, in any month), with one coordinate each. A visit at one of those places (by
-   place ID, or by coordinate when it has no place ID) is private even when Google left it unlabelled: it is titled
-   and named `Home` / `Work` like a labelled one, keeping Google's own `SemanticType`. Private visits are emitted
+   anywhere in the file (for Takeout, in any month), with one coordinate each, and the coordinate of every labelled
+   visit that has no place ID. Android's `userLocationProfile.frequentPlaces` adds the places it labels `HOME` or
+   `WORK`. A visit at one of those places (by place ID, or by coordinate when it has no place ID) is private even
+   when Google left it unlabelled: it is titled and named `Home` / `Work` like a labelled one, keeping Google's own
+   `SemanticType`. Private visits are emitted
    before every other record of the file, and the push writes in that order (staged ids are uuid v7 in push order,
    PushStage reads `ORDER BY id` and writes events before positions), so they are in `ci.events` before any
    position or other visit from the file reaches the enrichment pipeline.
@@ -72,6 +74,15 @@ const MAX_DESTINATIONS = 100;
 /** Limits on the Takeout folder walk. */
 const MAX_YEAR_DIRS = 200;
 const MAX_FILES_PER_YEAR = 64;
+/** Month files read as one unit from a folder that holds nothing else: twenty years of them. */
+const MAX_LOOSE_MONTHS = 240;
+
+/**
+ * Android's `userLocationProfile` holds a few frequent places and trips, a few kilobytes. One past this is not
+ * that object, and is not read.
+ */
+const MAX_PROFILE_LENGTH = 1024 * 1024;
+const MAX_FREQUENT_PLACES = 1000;
 /** How many month files recognition opens before it decides. */
 const MAX_SNIFFED_MONTHS = 12;
 
@@ -146,9 +157,9 @@ async function entriesOf(dir: string): Promise<Dirent[]> {
  * `<year>_<month>.json`. Matched by shape, not by the folder's name, which Takeout translates. Only real files
  * and folders are followed; a symlink is neither, so the walk cannot leave the tree it was given.
  */
-async function takeoutMonthFiles(dir: string): Promise<string[]> {
+async function takeoutMonthFiles(dir: string, entries?: Dirent[]): Promise<string[]> {
   const files: string[] = [];
-  const years = (await entriesOf(dir))
+  const years = (entries ?? (await entriesOf(dir)))
     .filter((entry) => entry.isDirectory() && YEAR_DIR.test(entry.name))
     .sort((a, b) => a.name.localeCompare(b.name))
     .slice(0, MAX_YEAR_DIRS);
@@ -163,6 +174,37 @@ async function takeoutMonthFiles(dir: string): Promise<string[]> {
   }
 
   return files;
+}
+
+/**
+ * The month files directly in `dir` when they are all it holds (dot files aside): a Takeout year folder taken out
+ * of `Semantic Location History`, or month files picked together without their folders. A folder holding anything
+ * else is not one unit, so each file in it is left to be recognized on its own.
+ */
+function looseMonthFiles(dir: string, entries: Dirent[]): string[] {
+  const shown = entries.filter((entry) => !entry.name.startsWith('.'));
+  if (
+    shown.length === 0 ||
+    shown.length > MAX_LOOSE_MONTHS ||
+    !shown.every((entry) => entry.isFile() && MONTH_FILE.test(entry.name))
+  ) {
+    return [];
+  }
+
+  return shown.map((entry) => path.join(dir, entry.name)).sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The month files a folder is read as: a `Semantic Location History` tree (`tree`), or a folder of loose month
+ * files (`loose`). Empty when it is neither.
+ */
+async function monthFilesOf(dir: string): Promise<{ files: string[]; loose: boolean }> {
+  const entries = await entriesOf(dir);
+  const tree = await takeoutMonthFiles(dir, entries);
+
+  return tree.length > 0
+    ? { files: tree, loose: false }
+    : { files: looseMonthFiles(dir, entries), loose: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -589,7 +631,34 @@ class TimelineReader {
   /** Scan pass: a place Google labels home or work here is private for the whole file. */
   private scanVisit(key: VisitKey): void {
     const label = LABELLED_PLACES[key.semanticType];
-    if (!label || !key.placeId) {
+    if (!label) {
+      return;
+    }
+
+    if (!key.placeId) {
+      // A labelled visit with no place ID still names its coordinate, for the other visits there that carry no
+      // place ID either.
+      if (!key.coords) {
+        return;
+      }
+
+      const coordKey = coordsKey(key.coords);
+      let byCoords = this.privateCoords.get(coordKey);
+      if (!byCoords) {
+        if (this.privateCoords.size >= MAX_PLACES) {
+          return;
+        }
+
+        byCoords = { home: 0, work: 0, coords: key.coords };
+        this.privateCoords.set(coordKey, byCoords);
+      }
+
+      if (label === 'Home') {
+        byCoords.home++;
+      } else {
+        byCoords.work++;
+      }
+
       return;
     }
 
@@ -1030,6 +1099,10 @@ class TimelineReader {
   async readAll(files: ReadonlyArray<{ file: string; layout: TimelineLayout }>): Promise<void> {
     for (const pass of ['scan', 'private'] as const) {
       for (const { file, layout } of files) {
+        if (pass === 'scan' && layout === 'android') {
+          await this.scanProfile(file);
+        }
+
         await (layout === 'takeout'
           ? this.each(file, 'timelineObjects', (object) => this.takeoutObject(object, pass), true)
           : this.each(
@@ -1043,6 +1116,39 @@ class TimelineReader {
 
     for (const { file, layout } of files) {
       await this.read(file, layout);
+    }
+  }
+
+  /**
+   * Android's `userLocationProfile.frequentPlaces`: the places Google itself calls home and work, which marks them
+   * private even where no visit there carries the label. Read on its own, as one small object, before anything is
+   * emitted. What it cannot read it leaves: the visits still say what they say, and the first pass reports a file
+   * cut short.
+   */
+  private async scanProfile(filePath: string): Promise<void> {
+    try {
+      for await (const profile of streamJsonArrayItems(filePath, 'userLocationProfile', {
+        wholeValue: true,
+        maxElementLength: MAX_PROFILE_LENGTH,
+      })) {
+        const places =
+          isRecord(profile) && Array.isArray(profile.frequentPlaces) ? profile.frequentPlaces : [];
+        for (const place of places.slice(0, MAX_FREQUENT_PLACES)) {
+          if (!isRecord(place)) {
+            continue;
+          }
+
+          const placeId = toText(place.placeId ?? place.placeID);
+          const coords = parseLatLng(place.placeLocation);
+          this.scanVisit({
+            semanticType: normalizeSemanticType(place.label),
+            ...(placeId ? { placeId } : {}),
+            ...(coords ? { coords } : {}),
+          });
+        }
+      }
+    } catch {
+      /* cut short: see above */
     }
   }
 
@@ -1344,7 +1450,19 @@ export class GoogleTimelineFileImporter implements FileImporter {
         // A Takeout `Semantic Location History` folder is claimed whole, so its month files are one source, not
         // one per month. Sure when a month file holds Timeline data; less sure from the folder's English name and
         // shape alone, which is all a cloud drive's file listing shows (archive/archiveListingRecognition.ts).
-        const months = await takeoutMonthFiles(target);
+        const { files: months, loose } = await monthFilesOf(target);
+        if (loose) {
+          // A year folder on its own, or month files picked together: one unit, so a label in one month covers
+          // the others and the private visits of all of them come first. Only when every file in it is one.
+          for (const file of months) {
+            if ((await layoutOfFile(file)) !== 'takeout') {
+              return { confidence: 0 };
+            }
+          }
+
+          return { confidence: months.length > 0 ? 1 : 0 };
+        }
+
         for (const file of months.slice(0, MAX_SNIFFED_MONTHS)) {
           if ((await layoutOfFile(file)) === 'takeout') {
             return { confidence: 1 };
@@ -1371,7 +1489,7 @@ export class GoogleTimelineFileImporter implements FileImporter {
     let files: string[];
     try {
       const info = await stat(target);
-      files = info.isDirectory() ? await takeoutMonthFiles(target) : [target];
+      files = info.isDirectory() ? (await monthFilesOf(target)).files : [target];
     } catch (error) {
       params.log?.('error', 'read Google Timeline file failed', {
         error: (error as Error).message,
