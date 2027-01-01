@@ -10,6 +10,7 @@
 @source "../../../../packages/shadcn";
 
 @import "@companionintelligence/tokens/globals.css";
+@import "@companionintelligence/tokens/icon-button.css" layer(components);
 @import "@ci/shadcn/src/styles/surfaces.css";
 
 /* The app's own copy of Manrope, so that opening the app asks no font service for it. */

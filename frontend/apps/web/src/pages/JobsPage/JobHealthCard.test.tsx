@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test/renderWithProviders';
 
+import * as Fold from './Fold';
 import { JobHealthCard, type JobsSummary, type TerminalClearResult } from './JobHealthCard';
 
 /**
@@ -53,6 +54,18 @@ function renderCard(
     />,
   );
 }
+
+it('keeps the phone refresh action named and uses the shared icon target', () => {
+  const phone = vi.spyOn(Fold, 'usePhone').mockReturnValue(true);
+  try {
+    renderCard(vi.fn());
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    expect(refresh.classList.contains('ci-icon-button')).toBe(true);
+    expect(refresh.getAttribute('title')).toBe('Refresh');
+  } finally {
+    phone.mockRestore();
+  }
+});
 
 /** The Clear next to the verdict whose headline names dead letters. */
 function clearButtonFor(headlineFragment: string): HTMLElement {
