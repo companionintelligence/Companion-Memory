@@ -142,6 +142,47 @@ describe('streamJsonArrayItems', () => {
     }
   });
 
+  it('yields the whole value under a key with wholeValue, after big arrays, at any chunk size', async () => {
+    const profile = { frequentPlaces: [{ placeId: 'p1', label: 'HOME' }], persona: { note: '} ] {' } };
+    const text = JSON.stringify({ segments: [{ a: 1 }, { b: [2] }], profile, tail: [{ c: 3 }] });
+    for (const highWaterMark of [1, 5, 64, 1 << 16]) {
+      const out: unknown[] = [];
+      for await (const item of streamJsonArrayItems(tmpFile(text), 'profile', {
+        highWaterMark,
+        wholeValue: true,
+      })) {
+        out.push(item);
+      }
+
+      expect(out).toEqual([profile]);
+    }
+  });
+
+  it('with wholeValue, yields nothing for a missing or scalar value and skips one past maxElementLength', async () => {
+    const read = async (text: string, maxElementLength?: number) => {
+      const out: unknown[] = [];
+      const oversized: number[] = [];
+      for await (const item of streamJsonArrayItems(tmpFile(text), 'profile', {
+        wholeValue: true,
+        maxElementLength,
+        onOversized: (length) => oversized.push(length),
+      })) {
+        out.push(item);
+      }
+
+      return { out, oversized };
+    };
+
+    expect((await read('{"segments": [1, 2]}')).out).toEqual([]);
+    expect((await read('{"profile": null, "segments": [1]}')).out).toEqual([]);
+    const big = await read(`{"profile": {"x": "${'z'.repeat(100)}"}}`, 20);
+    expect(big.out).toEqual([]);
+    expect(big.oversized).toHaveLength(1);
+    await expect(read('{"segments": [1], "profile": {"x": [1, ')).rejects.toThrow(
+      /the value "profile" was not closed/,
+    );
+  });
+
   it('parses everything when maxElementLength is unset', async () => {
     const long = 'y'.repeat(5000);
     expect(await collect(tmpFile(`[{"big": "${long}"}]`), null, 16)).toEqual([{ big: long }]);

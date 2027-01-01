@@ -15,6 +15,9 @@
  * file built to do this) is collected until the process runs out of memory. With it, an element past the limit is
  * no longer collected: the walk goes on tracking its brackets, skips it when it closes and reports it through
  * `onOversized`.
+ *
+ * With `wholeValue` it yields the object or array under `key` itself, as one element, and stops there: a small value
+ * that sits beside big arrays (Google Timeline's `userLocationProfile`) is read without parsing the arrays.
  */
 import fs from 'node:fs';
 
@@ -38,6 +41,8 @@ export interface JsonArrayStreamOptions {
   maxElementLength?: number;
   /** Called with the length of an element longer than `maxElementLength`; the element is skipped. */
   onOversized?: (length: number) => void;
+  /** Yield the object or array under `key` as the one element, instead of the elements of an array there. */
+  wholeValue?: boolean;
 }
 
 export async function* streamJsonArrayItems(
@@ -70,6 +75,7 @@ export async function* streamJsonArrayItems(
   let partsLength = 0;
   let oversized = false;
   const maxLength = options.maxElementLength;
+  const wholeValue = options.wholeValue === true && key !== null;
 
   // The text of the element that ends with `tail`, or null when it is too long to parse. Resets the collector.
   const finish = (tail: string): string | null => {
@@ -130,7 +136,14 @@ export async function* streamJsonArrayItems(
         case OPEN_OBJECT:
         case OPEN_ARRAY:
           depth++;
-          if (
+          if (wholeValue && arrayDepth < 0 && depth === 2 && afterColon && lastKey === key) {
+            // The value is the one element: the top-level object stands in for the array that holds it.
+            arrayDepth = 1;
+            elementOpen = true;
+            elementIsContainer = true;
+            elementStart = i;
+          } else if (
+            !wholeValue &&
             c === OPEN_ARRAY &&
             arrayDepth < 0 &&
             ((key === null && depth === 1) || (key !== null && depth === 2 && afterColon && lastKey === key))
@@ -154,6 +167,12 @@ export async function* streamJsonArrayItems(
             const parsed = text === null ? null : tryParse(text, options.onMalformed);
             if (parsed?.ok) {
               yield parsed.value;
+            }
+
+            if (wholeValue) {
+              stream.destroy();
+
+              return;
             }
           } else if (arrayDepth >= 0 && depth === arrayDepth && c === CLOSE_ARRAY) {
             if (elementOpen && !elementIsContainer) {
@@ -218,7 +237,7 @@ export async function* streamJsonArrayItems(
 
   if (arrayDepth >= 0) {
     throw new SyntaxError(
-      `Unexpected end of JSON: the array ${key === null ? 'at the top level' : `"${key}"`} was not closed (truncated file?)`,
+      `Unexpected end of JSON: the ${wholeValue ? 'value' : 'array'} ${key === null ? 'at the top level' : `"${key}"`} was not closed (truncated file?)`,
     );
   }
 }
