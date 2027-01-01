@@ -122,4 +122,28 @@ describe('streamJsonArrayItems', () => {
     const file = tmpFile('{"locations": [{"a":1}], "tail": "' + 'x'.repeat(5 << 20) + '"}');
     expect(await collect(file, 'locations', 1 << 16)).toEqual([{ a: 1 }]);
   });
+
+  it('skips an element longer than maxElementLength without holding it, at any chunk size', async () => {
+    const long = 'y'.repeat(200);
+    const text = `{"list": [{"a":1}, {"big": "${long}"}, "${long}", {"b": [2, {"c": 3}]}, 4]}`;
+    for (const highWaterMark of [3, 7, 64, 1 << 16]) {
+      const oversized: number[] = [];
+      const out: unknown[] = [];
+      for await (const item of streamJsonArrayItems(tmpFile(text), 'list', {
+        highWaterMark,
+        maxElementLength: 50,
+        onOversized: (length) => oversized.push(length),
+      })) {
+        out.push(item);
+      }
+
+      expect(out).toEqual([{ a: 1 }, { b: [2, { c: 3 }] }, 4]);
+      expect(oversized).toEqual([`{"big": "${long}"}`.length, `"${long}"`.length]);
+    }
+  });
+
+  it('parses everything when maxElementLength is unset', async () => {
+    const long = 'y'.repeat(5000);
+    expect(await collect(tmpFile(`[{"big": "${long}"}]`), null, 16)).toEqual([{ big: long }]);
+  });
 });

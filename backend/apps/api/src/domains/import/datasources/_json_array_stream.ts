@@ -10,6 +10,11 @@
  * leaves validity to JSON.parse of each element. A malformed element is reported through `onMalformed` and
  * skipped. A file that ends before the array closes (a truncated download) yields what it had and then throws,
  * so the caller can tell a short file from a complete one.
+ *
+ * `maxElementLength` bounds that largest element. Without it, one element that never closes (a corrupt file, or a
+ * file built to do this) is collected until the process runs out of memory. With it, an element past the limit is
+ * no longer collected: the walk goes on tracking its brackets, skips it when it closes and reports it through
+ * `onOversized`.
  */
 import fs from 'node:fs';
 
@@ -29,6 +34,10 @@ export interface JsonArrayStreamOptions {
   onMalformed?: (error: Error) => void;
   /** Chunk size in characters-worth of bytes. Tests make it tiny to exercise chunk boundaries. */
   highWaterMark?: number;
+  /** Longest element, in characters, that is collected and parsed. No limit when unset. */
+  maxElementLength?: number;
+  /** Called with the length of an element longer than `maxElementLength`; the element is skipped. */
+  onOversized?: (length: number) => void;
 }
 
 export async function* streamJsonArrayItems(
@@ -56,6 +65,26 @@ export async function* streamJsonArrayItems(
   let elementIsContainer = false;
   let elementStart = -1;
   let parts: string[] = [];
+  // Characters of the open element held in `parts`, and whether it has already passed `maxElementLength` (from
+  // then on it is measured but not kept).
+  let partsLength = 0;
+  let oversized = false;
+  const maxLength = options.maxElementLength;
+
+  // The text of the element that ends with `tail`, or null when it is too long to parse. Resets the collector.
+  const finish = (tail: string): string | null => {
+    const length = partsLength + tail.length;
+    const tooLong = oversized || (maxLength !== undefined && length > maxLength);
+    const text = tooLong ? null : parts.join('') + tail;
+    parts = [];
+    partsLength = 0;
+    oversized = false;
+    if (tooLong) {
+      options.onOversized?.(length);
+    }
+
+    return text;
+  };
 
   for await (const chunk of stream as AsyncIterable<string>) {
     const length = chunk.length;
@@ -119,19 +148,18 @@ export async function* streamJsonArrayItems(
         case CLOSE_ARRAY:
           if (arrayDepth >= 0 && depth === arrayDepth + 1 && elementOpen && elementIsContainer) {
             depth--;
-            const text = parts.join('') + chunk.slice(elementStart, i + 1);
-            parts = [];
+            const text = finish(chunk.slice(elementStart, i + 1));
             elementOpen = false;
             elementStart = -1;
-            const parsed = tryParse(text, options.onMalformed);
-            if (parsed.ok) {
+            const parsed = text === null ? null : tryParse(text, options.onMalformed);
+            if (parsed?.ok) {
               yield parsed.value;
             }
           } else if (arrayDepth >= 0 && depth === arrayDepth && c === CLOSE_ARRAY) {
             if (elementOpen && !elementIsContainer) {
-              const text = parts.join('') + chunk.slice(elementStart, i);
-              const parsed = tryParse(text, options.onMalformed);
-              if (parsed.ok) {
+              const text = finish(chunk.slice(elementStart, i));
+              const parsed = text === null ? null : tryParse(text, options.onMalformed);
+              if (parsed?.ok) {
                 yield parsed.value;
               }
             }
@@ -148,12 +176,11 @@ export async function* streamJsonArrayItems(
 
         case COMMA:
           if (arrayDepth >= 0 && depth === arrayDepth && elementOpen && !elementIsContainer) {
-            const text = parts.join('') + chunk.slice(elementStart, i);
-            parts = [];
+            const text = finish(chunk.slice(elementStart, i));
             elementOpen = false;
             elementStart = -1;
-            const parsed = tryParse(text, options.onMalformed);
-            if (parsed.ok) {
+            const parsed = text === null ? null : tryParse(text, options.onMalformed);
+            if (parsed?.ok) {
               yield parsed.value;
             }
           }
@@ -178,7 +205,14 @@ export async function* streamJsonArrayItems(
     }
 
     if (elementOpen) {
-      parts.push(chunk.slice(Math.max(elementStart, 0)));
+      const from = Math.max(elementStart, 0);
+      partsLength += length - from;
+      if (!oversized && maxLength !== undefined && partsLength > maxLength) {
+        oversized = true;
+        parts = [];
+      } else if (!oversized) {
+        parts.push(chunk.slice(from));
+      }
     }
   }
 
