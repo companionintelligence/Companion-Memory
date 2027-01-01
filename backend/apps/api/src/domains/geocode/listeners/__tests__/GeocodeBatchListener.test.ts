@@ -5,7 +5,7 @@ import { VIRTUAL_STATUS } from '../../services/GeocodeService';
 import type { GeocodeOutcome, ReverseGeocodeOutcome } from '../../services/GeocodeService';
 import {
   placeIdSql,
-  privateSemanticTypeSql,
+  privateLabelSql,
   reverseBackfillSql,
   sharesPrivatePlaceSql,
 } from '../../util/privatePlaces';
@@ -366,7 +366,8 @@ describe('GeocodeBatchListener reverse direction', () => {
 
     await listener.handleBatch({ userId: USER, direction: 'reverse', eventIds });
 
-    expect(builder.clauses).toContain(`NOT (${privateSemanticTypeSql('event.metadata')})`);
+    // `SemanticType` and the importer's `PrivatePlace` both.
+    expect(builder.clauses).toContain(`NOT ${privateLabelSql('event.metadata')}`);
     // And an unlabelled visit to a place another of the person's visits calls
     // home, which the label check alone would let through.
     expect(builder.clauses).toContain(`NOT ${sharesPrivatePlaceSql('event')}`);

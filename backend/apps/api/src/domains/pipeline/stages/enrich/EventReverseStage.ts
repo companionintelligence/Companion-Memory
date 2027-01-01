@@ -15,9 +15,11 @@ import { EventService } from '@ci/domains/events';
 // adds none of that and must never re-implement any of it.
 import {
   GeocodeService,
+  hasPrivateLabel,
   isPrivateSemanticType,
   PLACE_ID_METADATA_KEY,
   placeIdSql,
+  PRIVATE_PLACE_METADATA_KEY,
   SEMANTIC_TYPE_METADATA_KEY,
 } from '@ci/domains/geocode';
 import { EventUpdatedEvent } from '@ci/domains/memory/events';
@@ -52,9 +54,9 @@ const ENTITY_TYPE = 'event';
  *
  * Also covers the refusal to name a home or work place and the one-coordinate-
  * per-`PlaceId` lookup (both in {@link EventReverseStage.run}). Those arrived
- * without a bump on purpose: no source wrote `SemanticType` or `PlaceId` before
- * the Google Timeline importer, so no row answered at generation 1 would get a
- * different answer now. A bump would re-run every located event for nothing.
+ * without a bump on purpose: no source wrote `SemanticType`, `PrivatePlace` or
+ * `PlaceId` before the Google Timeline importer, so no row answered at
+ * generation 1 would get a different answer now. A bump would re-run every located event for nothing.
  *
  * The PROVIDER half of the derivation is not declared here: it is
  * {@link REVERSE_GEOCODE_PROVIDER_GENERATION}, imported from
@@ -317,6 +319,8 @@ interface CandidateRow {
   is_deleted: boolean | null;
   /** `metadata->>'SemanticType'`: the source's label for the place (`home`, `work`, ...). */
   semantic_type: string | null;
+  /** `metadata->>'PrivatePlace'`: the importer's own verdict, `home` or `work`, when it treats the place as private. */
+  private_place: string | null;
   /** `metadata->>'PlaceId'`: the source's id for the place, shared by every visit to it. */
   place_id: string | null;
 }
@@ -423,8 +427,8 @@ interface NamePatch {
  *    recorded apart from a provider failure because the two have nothing in
  *    common but their timing.
  *  - `private_place` means a source marked the place as the person's home or
- *    workplace (`SemanticType`), on this event or on another of theirs with the
- *    same `PlaceId`. SKIPPED before any provider call, whatever the name column
+ *    workplace (`SemanticType` or `PrivatePlace`), on this event or on another
+ *    of theirs with the same `PlaceId`. SKIPPED before any provider call, whatever the name column
  *    holds. See `domains/geocode/util/privatePlaces.ts`.
  *  - `source_row_missing` / `event_deleted` / `no_coordinates` /
  *    `invalid_coordinates` / `coordinates_estimated` / `name_not_owned` /
@@ -700,18 +704,21 @@ export class EventReverseStage implements Stage {
       };
     }
 
-    if (isPrivateSemanticType(row.semantic_type)) {
-      // A source marked this place as the person's home or workplace. The Google
-      // Timeline importer also names such a visit `Home` or `Work`, which the
-      // ownership check below would refuse on its own. This check does not
-      // depend on that name: an event with the label and an empty or
-      // stage-owned name is refused too, from any source. Placed before the
-      // ownership check so the ledger says why (`private_place`) rather than
-      // `name_not_owned`.
+    if (hasPrivateLabel(row.semantic_type, row.private_place)) {
+      // A source marked this place as the person's home or workplace, by its own
+      // label (`SemanticType`) or by the importer's verdict (`PrivatePlace`,
+      // written when the evidence is not the visit's label). The Google Timeline
+      // importer also names such a visit `Home` or `Work`, which the ownership
+      // check below would refuse on its own. This check does not depend on that
+      // name: an event with the label and an empty or stage-owned name is
+      // refused too, from any source. Placed before the ownership check so the
+      // ledger says why (`private_place`) rather than `name_not_owned`.
       return {
         outcome: 'skipped',
         reason: 'private_place',
-        detail: { semanticType: row.semantic_type?.trim().toLowerCase() },
+        detail: isPrivateSemanticType(row.semantic_type)
+          ? { semanticType: row.semantic_type?.trim().toLowerCase() }
+          : { privatePlace: row.private_place?.trim().toLowerCase() },
       };
     }
 
@@ -851,9 +858,9 @@ export class EventReverseStage implements Stage {
    * (PostGIS stores [lng, lat], so the two are easy to transpose; keeping the
    * same spelling everywhere keeps them wrong or right together).
    *
-   * `location_name`, `location_source`, `is_deleted` and `semantic_type` come
-   * back because {@link decideLocally} needs them, and needs them BEFORE a billed
-   * call. `place_id` is for {@link loadPlaces}.
+   * `location_name`, `location_source`, `is_deleted`, `semantic_type` and
+   * `private_place` come back because {@link decideLocally} needs them, and
+   * needs them BEFORE a billed call. `place_id` is for {@link loadPlaces}.
    *
    * User-scoped even though the sweep already was: a slice can arrive from a
    * dead letter replayed weeks later, and re-scoping is the difference between
@@ -869,6 +876,7 @@ export class EventReverseStage implements Stage {
               e.metadata->>'location_source'            AS location_source,
               e.is_deleted,
               e.metadata->>'${SEMANTIC_TYPE_METADATA_KEY}' AS semantic_type,
+              e.metadata->>'${PRIVATE_PLACE_METADATA_KEY}' AS private_place,
               e.metadata->>'${PLACE_ID_METADATA_KEY}'      AS place_id
          FROM ci.events e
         WHERE e.event_id = ANY($1::uuid[])
@@ -885,8 +893,9 @@ export class EventReverseStage implements Stage {
    * Two answers per place, both read across ALL of this user's events with that
    * `PlaceId`, not just the slice's:
    *
-   *  - whether any of them is marked home or work. Soft-deleted events count: a
-   *    tombstoned visit still says what the place is.
+   *  - whether any of them is marked home or work, by `SemanticType` or
+   *    `PrivatePlace`. Soft-deleted events count: a tombstoned visit still says
+   *    what the place is.
    *  - the coordinate every visit to the place is looked up at: the earliest
    *    measured one, by `start_time` then `event_id`, so every slice of a sweep
    *    picks the same one. Measured means live, located and neither an estimate
@@ -922,17 +931,21 @@ export class EventReverseStage implements Stage {
       Array<{
         place_id: string;
         semantic_types: string[] | null;
+        private_places: string[] | null;
         lat: number | string | null;
         lng: number | string | null;
       }>
     >(
       `SELECT p.place_id,
               p.semantic_types,
+              p.private_places,
               ST_Y(p.first_point::geometry) AS lat,
               ST_X(p.first_point::geometry) AS lng
          FROM (SELECT ${placeIdSql('e.metadata')} AS place_id,
                       array_agg(DISTINCT e.metadata->>'${SEMANTIC_TYPE_METADATA_KEY}')
                         FILTER (WHERE e.metadata->>'${SEMANTIC_TYPE_METADATA_KEY}' IS NOT NULL) AS semantic_types,
+                      array_agg(DISTINCT e.metadata->>'${PRIVATE_PLACE_METADATA_KEY}')
+                        FILTER (WHERE e.metadata->>'${PRIVATE_PLACE_METADATA_KEY}' IS NOT NULL) AS private_places,
                       (array_agg(e.location_coordinates ORDER BY e.start_time, e.event_id)
                         FILTER (WHERE e.location_coordinates IS NOT NULL
                                   AND COALESCE(e.is_deleted, false) = false
@@ -953,7 +966,9 @@ export class EventReverseStage implements Stage {
       const lng = row.lng == null ? NaN : Number(row.lng);
 
       places.set(row.place_id, {
-        isPrivate: (row.semantic_types ?? []).some(isPrivateSemanticType),
+        isPrivate:
+          (row.semantic_types ?? []).some(isPrivateSemanticType) ||
+          (row.private_places ?? []).some(isPrivateSemanticType),
         point: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null,
       });
     }

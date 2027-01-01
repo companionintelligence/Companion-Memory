@@ -431,8 +431,9 @@ export class GeocodeBatchListener {
    * not true.
    *
    * An event a source marked as the person's home or workplace
-   * (`metadata.SemanticType`, see `util/privatePlaces.ts`) is never a candidate
-   * either, in either mode, whatever its name holds. Nor is one that shares its
+   * (`metadata.SemanticType` or `metadata.PrivatePlace`, see
+   * `util/privatePlaces.ts`) is never a candidate either, in either mode,
+   * whatever its name holds. Nor is one that shares its
    * `PlaceId` with such an event, the rule `enrich.event_reverse` applies too:
    * Google labels each visit on its own, so one visit to a home can say `home`
    * and the next `unknown`. Refused in the query rather than after it because

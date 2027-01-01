@@ -92,15 +92,18 @@ export type { GeocodePoint, GeocodeProvider, GeocodeProviderResult } from './ser
 export { PortalGeocodeProvider } from './services/PortalGeocodeProvider';
 export { isVirtualLocation, isUriLocation } from './util/virtualLocations';
 export {
+  hasPrivateLabel,
   isPrivateSemanticType,
   metersBetween,
   nearPrivatePoint,
   PLACE_ID_METADATA_KEY,
   placeIdSql,
+  PRIVATE_PLACE_METADATA_KEY,
   PRIVATE_PLACE_RADIUS_METERS,
   PRIVATE_POINTS_SQL,
   PRIVATE_SEMANTIC_TYPES,
   type PrivatePoint,
+  privateLabelSql,
   privateSemanticTypeSql,
   reverseBackfillSql,
   SEMANTIC_TYPE_METADATA_KEY,

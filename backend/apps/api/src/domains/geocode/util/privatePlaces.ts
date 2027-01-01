@@ -10,8 +10,14 @@
  * carrying one of these labels is never sent to a reverse geocoder, whatever its
  * name says and whichever source wrote it.
  *
+ * Google's label is not the only evidence. The importer also writes its own
+ * verdict as `PrivatePlace` ({@link PRIVATE_PLACE_METADATA_KEY}) on a visit it
+ * treats as private for another reason, while that visit's `SemanticType` stays
+ * what Google said (often `unknown`). Every check here reads both keys by one
+ * rule ({@link hasPrivateLabel}, {@link privateLabelSql}).
+ *
  * The rule reads only the metadata, never `source_system`, so any importer that
- * records the same key gets the same protection.
+ * records the same keys gets the same protection.
  */
 
 /** The `ci.events.metadata` key a source writes a place's semantic type under. */
@@ -22,6 +28,15 @@ export const SEMANTIC_TYPE_METADATA_KEY = 'SemanticType';
  * (a Google place ID). Every visit to one place shares it.
  */
 export const PLACE_ID_METADATA_KEY = 'PlaceId';
+
+/**
+ * The `ci.events.metadata` key an importer writes its own verdict under, `home`
+ * or `work`, on every visit it treats as private. The Google Timeline importer
+ * sets it from Google's label and also from evidence the label does not carry:
+ * the phone's list of frequent places, a place ID labelled home or work on
+ * another visit and a coordinate match.
+ */
+export const PRIVATE_PLACE_METADATA_KEY = 'PrivatePlace';
 
 /**
  * Semantic types that mark a private place, compared trimmed and lowercased.
@@ -40,9 +55,20 @@ export const PRIVATE_SEMANTIC_TYPES: ReadonlySet<string> = new Set([
   'type_work',
 ]);
 
-/** Whether a `SemanticType` value marks the place as the person's home or workplace. */
+/**
+ * Whether a `SemanticType` value marks the place as the person's home or
+ * workplace. A `PrivatePlace` value is read by the same rule.
+ */
 export function isPrivateSemanticType(value: unknown): boolean {
   return typeof value === 'string' && PRIVATE_SEMANTIC_TYPES.has(value.trim().toLowerCase());
+}
+
+/**
+ * Whether an event's metadata marks its place private under either key: the
+ * source's `SemanticType` or the importer's `PrivatePlace`.
+ */
+export function hasPrivateLabel(semanticType: unknown, privatePlace: unknown): boolean {
+  return isPrivateSemanticType(semanticType) || isPrivateSemanticType(privatePlace);
 }
 
 /**
@@ -72,20 +98,33 @@ export function trimSql(textExpression: string): string {
   return `btrim(${textExpression}, ${TRIMMED_CHARACTERS_SQL})`;
 }
 
-/**
- * {@link isPrivateSemanticType} as a SQL boolean over a jsonb metadata column,
- * for a caller that has to refuse these rows in its candidate query rather than
- * after it (`GeocodeBatchListener`'s reverse leg pages by LIMIT, so rows it
- * dropped afterwards would come back first on every run).
- *
- * Built from {@link PRIVATE_SEMANTIC_TYPES} and {@link trimSql} so the two
- * spellings of the rule cannot drift. `metadataColumn` is a column reference
- * written by the caller, never user input.
- */
-export function privateSemanticTypeSql(metadataColumn: string): string {
+/** {@link isPrivateSemanticType} over one metadata key, as a SQL boolean. */
+function privateValueSql(metadataColumn: string, key: string): string {
   const values = [...PRIVATE_SEMANTIC_TYPES].map((value) => `'${value}'`).join(', ');
 
-  return `lower(${trimSql(`COALESCE(${metadataColumn}->>'${SEMANTIC_TYPE_METADATA_KEY}', '')`)}) IN (${values})`;
+  return `lower(${trimSql(`COALESCE(${metadataColumn}->>'${key}', '')`)}) IN (${values})`;
+}
+
+/**
+ * {@link isPrivateSemanticType} as a SQL boolean over a jsonb metadata column,
+ * reading `SemanticType` only. Built from {@link PRIVATE_SEMANTIC_TYPES} and
+ * {@link trimSql} so the two spellings of the rule cannot drift. Callers that
+ * decide whether a place is private want {@link privateLabelSql}, which reads
+ * `PrivatePlace` too.
+ */
+export function privateSemanticTypeSql(metadataColumn: string): string {
+  return privateValueSql(metadataColumn, SEMANTIC_TYPE_METADATA_KEY);
+}
+
+/**
+ * {@link hasPrivateLabel} as a SQL boolean over a jsonb metadata column, for a
+ * caller that has to refuse these rows in its candidate query rather than after
+ * it (`GeocodeBatchListener`'s reverse leg pages by LIMIT, so rows it dropped
+ * afterwards would come back first on every run). `metadataColumn` is a column
+ * reference written by the caller, never user input.
+ */
+export function privateLabelSql(metadataColumn: string): string {
+  return `(${privateValueSql(metadataColumn, SEMANTIC_TYPE_METADATA_KEY)} OR ${privateValueSql(metadataColumn, PRIVATE_PLACE_METADATA_KEY)})`;
 }
 
 /**
@@ -118,7 +157,7 @@ export function reverseBackfillSql(alias: string): { always: string[]; autoSelec
     always: [
       `${alias}.location_coordinates IS NOT NULL`,
       `COALESCE(${alias}.metadata->>'location_source', '') <> 'estimated'`,
-      `NOT (${privateSemanticTypeSql(`${alias}.metadata`)})`,
+      `NOT ${privateLabelSql(`${alias}.metadata`)}`,
       `NOT ${sharesPrivatePlaceSql(alias)}`,
     ],
     autoSelection: [
@@ -130,7 +169,7 @@ export function reverseBackfillSql(alias: string): { always: string[]; autoSelec
 
 /**
  * Whether any of the person's events with the same `PlaceId` as `eventAlias`
- * is marked home or work, as a SQL boolean. Soft-deleted events count, as they
+ * is marked home or work (either key, {@link privateLabelSql}), as a SQL boolean. Soft-deleted events count, as they
  * do in `EventReverseStage.loadPlaces`: a visit labelled `unknown` at a place
  * another visit calls home is the same home.
  */
@@ -139,7 +178,7 @@ export function sharesPrivatePlaceSql(eventAlias: string): string {
                     FROM ci.events private_visit
                    WHERE private_visit.user_id = ${eventAlias}.user_id
                      AND ${placeIdSql('private_visit.metadata')} = ${placeIdSql(`${eventAlias}.metadata`)}
-                     AND ${privateSemanticTypeSql('private_visit.metadata')})`;
+                     AND ${privateLabelSql('private_visit.metadata')})`;
 }
 
 /**
@@ -169,8 +208,9 @@ export interface PrivatePoint {
  * Every point that stands for one of the person's private places, for user
  * `$1`. Three kinds:
  *
- *  - events whose `SemanticType` marks them home or work, soft-deleted ones
- *    included (a tombstoned visit still says where somebody lives);
+ *  - events whose `SemanticType` or `PrivatePlace` marks them home or work,
+ *    soft-deleted ones included (a tombstoned visit still says where somebody
+ *    lives);
  *  - events that share a `PlaceId` with one of those (see
  *    {@link sharesPrivatePlaceSql});
  *  - known places in the role home (`LIVES_IN`) or work (`WORKS_AT`), as
@@ -195,7 +235,7 @@ export const PRIVATE_POINTS_SQL = `
                 ${placeIdSql('e.metadata')} AS place_id
            FROM ci.events e
           WHERE e.user_id = $1::uuid
-            AND ${privateSemanticTypeSql('e.metadata')}
+            AND ${privateLabelSql('e.metadata')}
        ),
        known_role AS MATERIALIZED (
          SELECT r.properties->'coordinates' AS stored,

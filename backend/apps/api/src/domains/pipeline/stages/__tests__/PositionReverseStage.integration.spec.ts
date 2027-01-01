@@ -254,6 +254,8 @@ describeWithDatabase(`enrich.position_reverse keeps home and work out (${availab
   async function visit(args: {
     point: { lat: number; lng: number } | null;
     semanticType?: string;
+    /** `PrivatePlace`, the importer's own verdict. */
+    privatePlace?: string;
     placeId?: string;
     deleted?: boolean;
     owner?: string;
@@ -262,6 +264,7 @@ describeWithDatabase(`enrich.position_reverse keeps home and work out (${availab
     const owner = args.owner ?? userId;
     const metadata = {
       ...(args.semanticType == null ? {} : { SemanticType: args.semanticType }),
+      ...(args.privatePlace == null ? {} : { PrivatePlace: args.privatePlace }),
       ...(args.placeId == null ? {} : { PlaceId: args.placeId }),
     };
 
@@ -402,6 +405,28 @@ describeWithDatabase(`enrich.position_reverse keeps home and work out (${availab
 
     expect((await run(await stayAt(north(LISBON_HOME, 30)))).outcomes).toEqual(['skipped:private_place']);
     expect((await run(await stayAt(north(LISBON_WORK, 120)))).outcomes).toEqual(['skipped:private_place']);
+  });
+
+  it('counts a visit the importer marked PrivatePlace while Google said unknown, and its place', async () => {
+    // The importer's verdict from evidence the label does not carry (the phone's
+    // frequent places, a coordinate match), trimmed like the label.
+    await visit({ point: LISBON_HOME, semanticType: 'unknown', privatePlace: '\u00a0Home\t' });
+    // A work verdict with no coordinate; another visit to its place has one.
+    await visit({
+      point: null,
+      semanticType: 'unknown',
+      privatePlace: 'work',
+      placeId: 'ChIJ-fake-verdict-work',
+    });
+    await visit({ point: LISBON_WORK, semanticType: 'unknown', placeId: 'ChIJ-fake-verdict-work' });
+
+    const home = await run(await stayAt(north(LISBON_HOME, 50)));
+    const work = await run(await stayAt(north(LISBON_WORK, 120)));
+    const away = await run(await stayAt(north(LISBON_HOME, 500)));
+
+    expect(home).toEqual({ asked: [], outcomes: ['skipped:private_place'] });
+    expect(work).toEqual({ asked: [], outcomes: ['skipped:private_place'] });
+    expect(away.outcomes).toEqual(['done:']);
   });
 
   it('counts a known home by its Location and a known workplace by the point confirmed on it', async () => {

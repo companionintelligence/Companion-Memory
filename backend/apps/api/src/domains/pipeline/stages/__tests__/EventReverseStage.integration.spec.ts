@@ -5,6 +5,7 @@ import { DataSource, type DataSourceOptions } from 'typeorm';
 import {
   GeocodeCacheEntity,
   GeocodeService,
+  privateLabelSql,
   privateSemanticTypeSql,
   reverseBackfillSql,
 } from '@ci/domains/geocode';
@@ -89,6 +90,8 @@ describeWithDatabase(`enrich.event_reverse names Timeline visits (${availability
   async function visit(args: {
     point: Point;
     semanticType?: string;
+    /** `PrivatePlace`, the importer's own verdict. */
+    privatePlace?: string;
     placeId?: string;
     name?: string;
     day?: number;
@@ -104,6 +107,10 @@ describeWithDatabase(`enrich.event_reverse names Timeline visits (${availability
 
     if (args.semanticType != null) {
       metadata.SemanticType = args.semanticType;
+    }
+
+    if (args.privatePlace != null) {
+      metadata.PrivatePlace = args.privatePlace;
     }
 
     if (args.placeId != null) {
@@ -368,6 +375,37 @@ describeWithDatabase(`enrich.event_reverse names Timeline visits (${availability
     expect(new Set(rows.map((row) => row.event_id))).toEqual(new Set([work, home]));
   });
 
+  it('refuses a place the importer marked PrivatePlace while Google said unknown, and its other visits', async () => {
+    // The importer's verdict from evidence Google's label does not carry (the
+    // phone's frequent places, a coordinate match). Trimmed like the label.
+    const marked = await visit({
+      point: HOME,
+      semanticType: 'unknown',
+      privatePlace: '\u00a0home\t',
+      placeId: 'ChIJ-fake-verdict-home',
+    });
+    const sameHome = await visit({ point: HOME, semanticType: 'unknown', placeId: 'ChIJ-fake-verdict-home' });
+    const noPlaceId = await visit({ point: WORK, semanticType: 'unknown', privatePlace: 'WORK' });
+    const notPrivate = await visit({ point: CAFE, semanticType: 'unknown', privatePlace: 'unknown' });
+
+    const { stage, asked } = harness();
+    const outcomes = await sweep(stage, [marked, sameHome, noPlaceId, notPrivate], 10);
+
+    expect(outcomes.get(marked)).toBe('skipped:private_place');
+    expect(outcomes.get(sameHome)).toBe('skipped:private_place');
+    expect(outcomes.get(noPlaceId)).toBe('skipped:private_place');
+    expect(outcomes.get(notPrivate)).toBe('done:');
+    expect(asked).toHaveLength(1);
+    expect(asked.some((point) => near(point, HOME) || near(point, WORK))).toBe(false);
+
+    const rows = await scratch.dataSource.query<Array<{ event_id: string }>>(
+      `SELECT event.event_id FROM ci.events event
+        WHERE event.user_id = $1::uuid AND ${privateLabelSql('event.metadata')}`,
+      [userId],
+    );
+    expect(new Set(rows.map((row) => row.event_id))).toEqual(new Set([marked, noPlaceId]));
+  });
+
   it("the legacy backfill's predicates refuse home, work and their places and leave PlaceIds to this stage", async () => {
     // `GeocodeBatchListener` and both Maintenance counts apply these lists.
     const other = await user();
@@ -395,7 +433,27 @@ describeWithDatabase(`enrich.event_reverse names Timeline visits (${availability
     // A blank PlaceId is no PlaceId: it joins nothing, not even another blank one.
     const blankHome = await visit({ point: HOME, semanticType: 'home', placeId: '   ' });
     const blank = await visit({ point: MUSEUM, placeId: ' ' });
-    const mine = [plain, labelled, spaced, deletedHome, sharesHome, cafe, theirs, blankHome, blank];
+    // The importer's verdict, on a visit Google left unknown, and a visit to its place.
+    const verdict = await visit({
+      point: WORK,
+      semanticType: 'unknown',
+      privatePlace: ' work\t',
+      placeId: 'ChIJ-fake-legacy-verdict',
+    });
+    const sharesVerdict = await visit({ point: WORK, placeId: 'ChIJ-fake-legacy-verdict' });
+    const mine = [
+      plain,
+      labelled,
+      spaced,
+      deletedHome,
+      sharesHome,
+      cafe,
+      theirs,
+      blankHome,
+      blank,
+      verdict,
+      sharesVerdict,
+    ];
 
     const { always, autoSelection } = reverseBackfillSql('event');
     const select = async (predicates: string[], params: unknown[]) => {

@@ -133,6 +133,7 @@ interface LoadedRow {
   location_source: string | null;
   is_deleted: boolean | null;
   semantic_type: string | null;
+  private_place: string | null;
   place_id: string | null;
 }
 
@@ -145,6 +146,7 @@ function loadedRow(n: number, overrides: Partial<LoadedRow> = {}): LoadedRow {
     location_source: null,
     is_deleted: false,
     semantic_type: null,
+    private_place: null,
     place_id: null,
     ...overrides,
   };
@@ -176,6 +178,7 @@ function placeAnswer(corpus: CorpusRow[], userId: string, placeIds: string[]) {
 
   return [...byPlace].map(([placeId, members]) => {
     const types = [...new Set(members.flatMap((m) => (m.semantic_type == null ? [] : [m.semantic_type])))];
+    const verdicts = [...new Set(members.flatMap((m) => (m.private_place == null ? [] : [m.private_place])))];
     const [first] = members
       .filter(
         (m) =>
@@ -189,6 +192,7 @@ function placeAnswer(corpus: CorpusRow[], userId: string, placeIds: string[]) {
     return {
       place_id: placeId,
       semantic_types: types.length > 0 ? types : null,
+      private_places: verdicts.length > 0 ? verdicts : null,
       lat: first?.lat ?? null,
       lng: first?.lng ?? null,
     };
@@ -811,6 +815,7 @@ const LISBON_CAFE = { lat: 38.7139, lng: -9.1335 };
 const LISBON_MUSEUM = { lat: 38.6916, lng: -9.216 };
 const CAFE_PLACE_ID = 'ChIJ-made-up-cafe-lisboa';
 const HOME_PLACE_ID = 'ChIJ-made-up-home-lisboa';
+const WORK_PLACE_ID = 'ChIJ-made-up-work-lisboa';
 
 /** Is this call for (roughly) this point? Cells are ~11 m, so 4 decimals. */
 function askedAbout(calls: unknown[][], point: { lat: number; lng: number }): boolean {
@@ -981,6 +986,62 @@ describe('EventReverseStage.run: a home or work visit is never sent to a provide
     expect((h.update()!.params as [string, string, string[]])[2]).toEqual([eventId(3), eventId(4)]);
   });
 
+  it.each(['home', 'work', ' Work\t', 'INFERRED_HOME'])(
+    'refuses PrivatePlace %p on a visit Google left unknown, before any provider call',
+    async (privatePlace) => {
+      // The importer's own verdict, written when the evidence is not the visit's
+      // label: the phone's frequent places or a coordinate match.
+      const h = makeStage([
+        loadedRow(1, { ...LISBON_HOME, semantic_type: 'unknown', private_place: privatePlace }),
+      ]);
+
+      const results = await h.stage.run(ctx, [eventId(1)]);
+
+      expect(results.get(eventId(1))).toEqual({
+        outcome: 'skipped',
+        reason: 'private_place',
+        detail: { privatePlace: privatePlace.trim().toLowerCase() },
+      });
+      expect(h.reverseGeocode).not.toHaveBeenCalled();
+      expect(h.update()).toBeUndefined();
+    },
+  );
+
+  it('names a visit whose PrivatePlace is not home or work', async () => {
+    const h = makeStage([
+      loadedRow(1, { ...LISBON_CAFE, semantic_type: 'unknown', private_place: 'unknown' }),
+    ]);
+
+    const results = await h.stage.run(ctx, [eventId(1)]);
+
+    expect(results.get(eventId(1))).toMatchObject({ outcome: 'done' });
+    expect(h.reverseGeocode).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a visit that shares its PlaceId with one the importer marked PrivatePlace', async () => {
+    const slice = [loadedRow(2, { ...LISBON_WORK, semantic_type: 'unknown', place_id: WORK_PLACE_ID })];
+    const corpus: CorpusRow[] = [
+      loadedRow(1, {
+        ...LISBON_WORK,
+        semantic_type: 'unknown',
+        private_place: 'work',
+        place_id: WORK_PLACE_ID,
+      }),
+      ...slice,
+    ];
+    const h = makeStage(slice, { corpus });
+
+    const results = await h.stage.run(ctx, [eventId(2)]);
+
+    expect(results.get(eventId(2))).toEqual({
+      outcome: 'skipped',
+      reason: 'private_place',
+      detail: { sharedPlaceId: true },
+    });
+    expect(h.reverseGeocode).not.toHaveBeenCalled();
+    expect(h.placeQueries()[0]?.sql).toContain("e.metadata->>'PrivatePlace'");
+  });
+
   it('reads the label from metadata only, never from which source wrote the event', async () => {
     const h = makeStage([loadedRow(1, { semantic_type: 'home' })]);
 
@@ -988,6 +1049,7 @@ describe('EventReverseStage.run: a home or work visit is never sent to a provide
 
     const load = h.statements[0].sql;
     expect(load).toContain("e.metadata->>'SemanticType'");
+    expect(load).toContain("e.metadata->>'PrivatePlace'");
     expect(load).not.toMatch(/source_system/);
   });
 });

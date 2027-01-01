@@ -1,11 +1,14 @@
 import {
+  hasPrivateLabel,
   isPrivateSemanticType,
   metersBetween,
   nearPrivatePoint,
   placeIdSql,
+  PRIVATE_PLACE_METADATA_KEY,
   PRIVATE_PLACE_RADIUS_METERS,
   PRIVATE_POINTS_SQL,
   PRIVATE_SEMANTIC_TYPES,
+  privateLabelSql,
   privateSemanticTypeSql,
   reverseBackfillSql,
   SEMANTIC_TYPE_METADATA_KEY,
@@ -64,6 +67,40 @@ describe('privateSemanticTypeSql', () => {
   });
 });
 
+describe('hasPrivateLabel', () => {
+  it.each([
+    ['home', undefined],
+    [' Work ', null],
+    ['unknown', 'home'],
+    [undefined, ' work\t'],
+    ['unknown', 'INFERRED_HOME'],
+  ])('marks SemanticType %p with PrivatePlace %p as private', (semanticType, privatePlace) => {
+    expect(hasPrivateLabel(semanticType, privatePlace)).toBe(true);
+  });
+
+  it.each([
+    ['unknown', undefined],
+    ['unknown', 'unknown'],
+    [undefined, ''],
+    [null, ['home']],
+    ['searched_address', 'homework'],
+  ])('leaves SemanticType %p with PrivatePlace %p alone', (semanticType, privatePlace) => {
+    expect(hasPrivateLabel(semanticType, privatePlace)).toBe(false);
+  });
+});
+
+describe('privateLabelSql', () => {
+  it('reads both keys by the same rule, NULL-safe', () => {
+    const sql = privateLabelSql('m');
+
+    expect(PRIVATE_PLACE_METADATA_KEY).toBe('PrivatePlace');
+    expect(sql).toBe(
+      `(${privateSemanticTypeSql('m')} OR ${privateSemanticTypeSql('m').replace("'SemanticType'", "'PrivatePlace'")})`,
+    );
+    expect(sql).toContain("COALESCE(m->>'PrivatePlace', '')");
+  });
+});
+
 describe('trimSql', () => {
   it('strips every character String.prototype.trim strips, not only spaces', () => {
     const sql = trimSql('x');
@@ -87,7 +124,7 @@ describe('placeIdSql and sharesPrivatePlaceSql', () => {
 
     expect(sql).toContain('private_visit.user_id = event.user_id');
     expect(sql).toContain(`${placeIdSql('private_visit.metadata')} = ${placeIdSql('event.metadata')}`);
-    expect(sql).toContain(privateSemanticTypeSql('private_visit.metadata'));
+    expect(sql).toContain(privateLabelSql('private_visit.metadata'));
   });
 });
 
@@ -130,7 +167,7 @@ describe('nearPrivatePoint', () => {
 
 describe('PRIVATE_POINTS_SQL', () => {
   it('reads labelled visits, visits sharing their PlaceId and known home and work, for one person', () => {
-    expect(PRIVATE_POINTS_SQL).toContain(privateSemanticTypeSql('e.metadata'));
+    expect(PRIVATE_POINTS_SQL).toContain(privateLabelSql('e.metadata'));
     expect(PRIVATE_POINTS_SQL).toContain(
       `${placeIdSql('e.metadata')} IN (SELECT place_id FROM private_visit)`,
     );
@@ -147,7 +184,7 @@ describe('reverseBackfillSql', () => {
     expect(always).toEqual([
       'event.location_coordinates IS NOT NULL',
       "COALESCE(event.metadata->>'location_source', '') <> 'estimated'",
-      `NOT (${privateSemanticTypeSql('event.metadata')})`,
+      `NOT ${privateLabelSql('event.metadata')}`,
       `NOT ${sharesPrivatePlaceSql('event')}`,
     ]);
   });

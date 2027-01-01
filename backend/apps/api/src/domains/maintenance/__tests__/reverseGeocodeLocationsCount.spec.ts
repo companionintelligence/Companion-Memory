@@ -1,5 +1,5 @@
 import type { RequestContext } from '@ci/common/context';
-import { reverseBackfillSql } from '@ci/domains/geocode';
+import { privateLabelSql, reverseBackfillSql, sharesPrivatePlaceSql } from '@ci/domains/geocode';
 
 import { MaintenanceController } from '../controllers/MaintenanceController';
 
@@ -55,6 +55,9 @@ describe('POST /maintenance/reverse-geocode-locations', () => {
 
     const { always, autoSelection } = reverseBackfillSql('event');
     expect(clauses).toEqual(['event.user_id = :userId', ...always, ...autoSelection]);
+    // Home and work by either key (`SemanticType` or the importer's `PrivatePlace`) and their places.
+    expect(clauses).toContain(`NOT ${privateLabelSql('event.metadata')}`);
+    expect(clauses).toContain(`NOT ${sharesPrivatePlaceSql('event')}`);
   });
 
   it('enqueues nothing when the listener would name nothing', async () => {

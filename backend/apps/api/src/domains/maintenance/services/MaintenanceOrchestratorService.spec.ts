@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 
-import { reverseBackfillSql } from '@ci/domains/geocode';
+import { privateLabelSql, reverseBackfillSql, sharesPrivatePlaceSql } from '@ci/domains/geocode';
 import { EventEntity } from '@ci/domains/memory';
 import { GeocodeBatchRequestEvent } from '@ci/domains/memory/events';
 import { PipelineSweepEvent } from '@ci/domains/pipeline/events';
@@ -551,6 +551,13 @@ describe('MaintenanceOrchestratorService', () => {
 
     const { always, autoSelection } = reverseBackfillSql('event');
     expect(eventCountQb.andWhere.mock.calls.map(([clause]) => clause)).toEqual([...always, ...autoSelection]);
+    // Home and work by either key (`SemanticType` or the importer's `PrivatePlace`) and their places.
+    expect(eventCountQb.andWhere.mock.calls.map(([clause]) => clause)).toEqual(
+      expect.arrayContaining([
+        `NOT ${privateLabelSql('event.metadata')}`,
+        `NOT ${sharesPrivatePlaceSql('event')}`,
+      ]),
+    );
   });
 
   it('enqueue legs noop (no job sent) when the candidate count is zero', async () => {
