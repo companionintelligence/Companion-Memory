@@ -807,9 +807,20 @@ function KnownPlacesCard({
  * saved record; otherwise from the appliance, with the map and the duplicate queue. See
  * api/powersync/deviceFallback.ts.
  */
+const ActivityPage = lazy(() => import('./ActivityPage'));
+
 export function PlacesPage() {
+  const { hash } = useLocation();
   const offline = useAnswersFromDevice();
   const { placeId } = useParams<{ placeId?: string }>();
+
+  if (!placeId && hash === '#activities') {
+    return (
+      <Suspense fallback={<p>Checking Memory…</p>}>
+        <ActivityPage />
+      </Suspense>
+    );
+  }
 
   if (!offline) {
     return <RemotePlacesPage />;

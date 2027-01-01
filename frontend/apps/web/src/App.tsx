@@ -899,7 +899,15 @@ function AppRoutes() {
             }
           />
 
-          <Route path="/places" element={<Navigate to="/memory/places" replace />} />
+          <Route
+            path="/places"
+            element={
+              <Navigate
+                to={location.hash === '#activities' ? '/memory/places#activities' : '/memory/places'}
+                replace
+              />
+            }
+          />
           <Route
             path="/places/:id"
             element={

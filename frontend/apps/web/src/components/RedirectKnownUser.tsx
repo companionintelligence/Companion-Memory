@@ -190,6 +190,10 @@ export function RedirectKnownUser({ children }: { children: React.ReactNode }) {
 
   if (user) {
     if (user.onboarded) {
+      if (location.pathname === '/login' && location.state?.from === '/memory/places#activities') {
+        return <Navigate to="/memory/places#activities" replace />;
+      }
+
       return <Navigate to={appHomePath()} />;
     }
 

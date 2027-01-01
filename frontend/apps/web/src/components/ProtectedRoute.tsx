@@ -115,7 +115,14 @@ export function ProtectedRoute({
     return (
       <Navigate
         to={isNativePlatform() ? '/device-connect' : '/login'}
-        state={{ from: location.pathname + location.search }}
+        state={{
+          // Preserve only the fixed, data-free activity entry point. Do not
+          // forward arbitrary location fragments through a sign-in redirect.
+          from:
+            location.pathname === '/memory/places' && location.hash === '#activities'
+              ? '/memory/places#activities'
+              : location.pathname + location.search,
+        }}
         replace
       />
     );

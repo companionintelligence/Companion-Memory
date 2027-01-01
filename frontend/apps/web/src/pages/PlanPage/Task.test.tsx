@@ -68,6 +68,14 @@ function expectWrappingDecisionRow(row: HTMLElement) {
 }
 
 describe('Task actions', () => {
+  it('keeps task identity and contents out of the Continue address', () => {
+    renderTask({}, { activityTask: 'bed0b6a4-3a3c-4bdb-a4bd-b82f2dac88f4' });
+    expect(screen.getByRole('link', { name: 'Continue' })).toHaveAttribute(
+      'href',
+      '/memory/places#activities',
+    );
+  });
+
   it('labels the proposed actions Plan and Schedule, short enough to share one row', () => {
     renderTask(
       { status: 'proposed' },

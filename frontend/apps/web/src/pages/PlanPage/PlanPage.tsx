@@ -21,6 +21,7 @@ import { ReminderPanel } from './ReminderPanel';
 import { Task } from './Task';
 import { TaskBoard } from './TaskBoard';
 import { childrenOf, dueAtFromLocalDate, type SectionedTask } from './taskSections';
+import { useActivityTasks } from './useActivityTasks';
 import { useDeleteTasks } from './useDeleteTasks';
 import {
   ACCEPT_PROPOSED,
@@ -82,6 +83,7 @@ export function PlanPage() {
   const showEmptyState = isFeatureEnabled('planning.emptyState');
   const { toast } = useToast();
   const { user } = useCurrentUser();
+  const activityTasks = useActivityTasks();
   /**
    * A pending suggestion names its slot on the OWNER's clock — the zone the
    * backend placed it in (`ci.users.timezone`), the same one the Schedule grid
@@ -309,6 +311,7 @@ export function PlanPage() {
       <Task
         key={task.id}
         task={task as never}
+        activityTask={activityTasks.get(task.id)}
         depth={depth}
         onToggle={handleToggle}
         onDelete={handleDelete}
@@ -434,6 +437,9 @@ export function PlanPage() {
           <div className="mx-auto w-full max-w-3xl shrink-0">
             {/* `refresh` re-reads the rail badge too. The live stream also moves
                 it, but not on the phone, which has no token to open the stream. */}
+            <a className="mb-2 inline-block text-sm font-medium underline" href="/memory/places#activities">
+              Continue a private activity
+            </a>
             <NewTaskForm onCreated={refresh} />
             <ReminderPanel tasks={nodes} />
           </div>

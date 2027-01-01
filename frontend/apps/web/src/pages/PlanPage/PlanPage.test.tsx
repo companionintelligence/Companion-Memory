@@ -23,6 +23,8 @@ import {
   SCHEDULE_TASK_AT,
 } from './usePlanTasks';
 
+vi.mock('./useActivityTasks', () => ({ useActivityTasks: () => new Map() }));
+
 const featureState = vi.hoisted(() => ({ emptyState: false }));
 const toastError = vi.hoisted(() => vi.fn());
 /** The owner's profile zone `useCurrentUser` reports. */
