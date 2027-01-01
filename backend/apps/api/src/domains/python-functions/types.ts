@@ -207,6 +207,9 @@ export type PythonFunctionRunPayload = {
   target: PythonFunctionTarget;
   function: string;
 
+  /** A pause or revoked training permission invalidates queued forecast jobs. */
+  forecastGeneration?: string;
+
   /** Keyword arguments passed verbatim to the Python function. */
   args: Record<string, unknown>;
 

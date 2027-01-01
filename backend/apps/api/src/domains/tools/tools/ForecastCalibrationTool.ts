@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { z } from 'zod/v3';
 
 import { toServiceContext } from '@ci/common/context';
+import { ForecastAccessService } from '@ci/common/feature';
 import { LoggerService } from '@ci/common/logging';
 import { CALIBRATION_BASIS, CalibrationService, type CalibrationScore } from '@ci/domains/predictions';
 
@@ -96,6 +97,7 @@ export class ForecastCalibrationTool extends BaseTool<ForecastCalibrationInput, 
   constructor(
     private readonly calibrationService: CalibrationService,
     protected readonly logger: LoggerService,
+    private readonly access: ForecastAccessService,
   ) {
     super();
     this.logger.setContext(ForecastCalibrationTool.name);
@@ -106,7 +108,16 @@ export class ForecastCalibrationTool extends BaseTool<ForecastCalibrationInput, 
   }
 
   protected async executeInternal(context: ToolExecutionContext): Promise<ForecastCalibrationOutput> {
-    const report = await this.calibrationService.getReport(toServiceContext(context), 1);
+    const owner = toServiceContext(context);
+    if (!(await this.access.allows(owner.userId, 'assistant'))) {
+      throw new ForbiddenException('Assistant use of forecasts is disabled.');
+    }
+
+    const report = await this.calibrationService.getReport(owner, 1);
+    if (!(await this.access.markShared(owner.userId, 'forecast quality tool'))) {
+      throw new ForbiddenException('Forecast preferences changed.');
+    }
+
     const latest = report.latest;
 
     return {

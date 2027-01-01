@@ -1,4 +1,4 @@
-import { UseGuards } from '@nestjs/common';
+import { UseGuards, UseInterceptors } from '@nestjs/common';
 import { Mutation, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext } from '@ci/common/context';
@@ -8,9 +8,11 @@ import { LoggerService } from '@ci/common/logging';
 import { BranchialForecastService } from '@ci/domains/agent';
 
 import { GraphqlPrivacy } from '../decorators/GraphqlPrivacy';
+import { ForecastClientInterceptor } from '../interceptors/ForecastClientInterceptor';
 import { BranchialTreeType } from '../types/BranchialType';
 
 @UseGuards(JwtOrApiKeyAuthGuard)
+@UseInterceptors(ForecastClientInterceptor)
 @Resolver(() => BranchialTreeType)
 export class BranchialResolver {
   constructor(
@@ -26,7 +28,7 @@ export class BranchialResolver {
     description: 'Occupancy spine: remaining dayparts and week-ahead days as a walkable tree',
   })
   async branchialForecast(@Context() context: RequestContext): Promise<BranchialTreeType | null> {
-    return this.run('Branchial occupancy failed', () => this.branchial.occupancy(context));
+    return this.run(context, 'Branchial occupancy failed', () => this.branchial.occupancy(context));
   }
 
   @Mutation(() => BranchialTreeType, {
@@ -37,14 +39,15 @@ export class BranchialResolver {
   // OllamaService to label branches; nothing is written or deleted, and no data leaves the box.
   @GraphqlPrivacy({ destructive: false })
   async guessBranchialForecast(@Context() context: RequestContext): Promise<BranchialTreeType | null> {
-    return this.run('Branchial guess failed', () => this.branchial.guess(context));
+    return this.run(context, 'Branchial guess failed', () => this.branchial.guess(context));
   }
 
   private async run(
+    context: RequestContext,
     message: string,
     fn: () => Promise<Parameters<typeof BranchialTreeType.toType>[0]>,
   ): Promise<BranchialTreeType | null> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'timeline'))) {
       return null;
     }
 

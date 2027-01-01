@@ -63,6 +63,8 @@ function makePgBossLikeEventService() {
   return { eventService, startAll, finishAll, jobs };
 }
 
+const enabled = { trainingGeneration: async () => '0' } as never;
+
 function buildResolver(pythonFunctionService: PythonFunctionService): ForecastResolver {
   const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
   const featureService = { isFeatureEnabled: jest.fn().mockResolvedValue(true) } as unknown as FeatureService;
@@ -84,7 +86,7 @@ describe('ForecastResolver.triggerHbpe already_running', () => {
   it('reports already_running on a second manual trigger while the first is still pending', async () => {
     const { eventService, jobs } = makePgBossLikeEventService();
     const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
-    const pythonFunctionService = new PythonFunctionService(eventService, logger);
+    const pythonFunctionService = new PythonFunctionService(eventService, logger, enabled);
     const resolver = buildResolver(pythonFunctionService);
     const context = { userId: 'user-1' } as RequestContext;
 
@@ -102,7 +104,7 @@ describe('ForecastResolver.triggerHbpe already_running', () => {
     // policy is ever removed.
     const { eventService, jobs } = makePgBossLikeEventService();
     const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
-    const resolver = buildResolver(new PythonFunctionService(eventService, logger));
+    const resolver = buildResolver(new PythonFunctionService(eventService, logger, enabled));
     const context = { userId: 'user-1' } as RequestContext;
 
     const results = await Promise.all([resolver.triggerHbpe(context), resolver.triggerHbpe(context)]);
@@ -115,7 +117,7 @@ describe('ForecastResolver.triggerHbpe already_running', () => {
   it('lets a different user trigger independently', async () => {
     const { eventService } = makePgBossLikeEventService();
     const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
-    const pythonFunctionService = new PythonFunctionService(eventService, logger);
+    const pythonFunctionService = new PythonFunctionService(eventService, logger, enabled);
     const resolver = buildResolver(pythonFunctionService);
 
     const first = await resolver.triggerHbpe({ userId: 'user-1' } as RequestContext);
@@ -131,7 +133,7 @@ describe('ForecastResolver.triggerHbpe already_running', () => {
     // second hour-long run beside it.
     const queue = makePgBossLikeEventService();
     const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
-    const resolver = buildResolver(new PythonFunctionService(queue.eventService, logger));
+    const resolver = buildResolver(new PythonFunctionService(queue.eventService, logger, enabled));
     const context = { userId: 'user-1' } as RequestContext;
 
     expect(await resolver.triggerHbpe(context)).toBe('triggered');
@@ -144,7 +146,7 @@ describe('ForecastResolver.triggerHbpe already_running', () => {
   it('lets Predict start again once the last run has finished', async () => {
     const queue = makePgBossLikeEventService();
     const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
-    const resolver = buildResolver(new PythonFunctionService(queue.eventService, logger));
+    const resolver = buildResolver(new PythonFunctionService(queue.eventService, logger, enabled));
     const context = { userId: 'user-1' } as RequestContext;
 
     expect(await resolver.triggerHbpe(context)).toBe('triggered');
@@ -162,7 +164,7 @@ describe('ForecastResolver.triggerHbpe already_running', () => {
     async (functionName) => {
       const queue = makePgBossLikeEventService();
       const logger = { setContext() {}, log() {}, warn() {}, error() {} } as unknown as LoggerService;
-      const pythonFunctionService = new PythonFunctionService(queue.eventService, logger);
+      const pythonFunctionService = new PythonFunctionService(queue.eventService, logger, enabled);
       const resolver = buildResolver(pythonFunctionService);
       const context = { userId: 'user-1' } as RequestContext;
 

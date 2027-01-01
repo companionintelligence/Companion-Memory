@@ -75,6 +75,7 @@ export class PlacesNextTool extends BaseTool<PlacesNextInput, PlacesNextOutput> 
       toServiceContext(context),
       input.k,
       input.horizonHours,
+      'assistant',
     );
     if (places.length === 0) {
       return {

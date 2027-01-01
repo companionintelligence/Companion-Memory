@@ -1,5 +1,19 @@
 # Training evidence and stale days
 
+## Owner controls and upgrades
+
+The signed-in web Forecast page lets each owner pause forecasts, turn model training and assistant use on separately, hide next places or metric forecasts, and opt into the calendar comparison. API keys cannot grant these permissions or submit a rating. Existing workspace flags remain in place. There was no individual forecasting permission in the old schema. Both new and existing accounts start with training, assistant use and calendar comparison off. A settings change updates only the named fields. A pause keeps previous individual choices and existing checkpoints for later resumption.
+
+Apply the API migration before starting the updated API and HBPE worker. Stop older workers during the upgrade. A pause or training opt-out advances that owner's generation. The dispatcher discards jobs from earlier generations, including old jobs without a generation. A running trainer can finish computing, but must recheck the owner and input generation before publishing. This does not erase previous artifacts or retract information already shared. The review records the latest receiving surface and time, without recording a prompt or verifying that a suggestion was shown.
+
+[GraphQL forecast client tests](../api/src/domains/graphql/interceptors/__tests__/ForecastClientInterceptor.test.ts) cover the extra consent check for API clients. Session access and full signed-in device keys retain personal timeline access. Other keys need assistant permission even with empty scopes. A forecast permission does not expand a key’s route scopes or let a read-only client perform mutations.
+
+Regression coverage includes [owner isolation and partial updates](../api/src/common/feature/services/__tests__/ForecastAccessService.test.ts), [dispatch after a pause](../api/src/domains/python-functions/__tests__/PythonFunctionDispatchListener.test.ts), [publication after changes](tests/test_training_inputs.py), and [signed-in controls](../../../frontend/apps/web/src/pages/ForecastPage/ForecastControls.test.tsx).
+
+### Restoring an older backup
+
+A database backup can restore old permissions and undo a later pause or opt-out, just as it can bring back deleted records. Keep workers stopped and agents disconnected. After restoring and applying migrations, reapply subsequent deletions and owner choices **offline**, before restarting workers or reconnecting agents. For each affected owner merge only their changed settings into `ci.users.forecast_preferences` and advance their `forecast_generation` past any queued generation. Remove stale queued work for that owner if its generation cannot be verified. When current consent cannot be confirmed, keep the affected owner paused with training and assistant use disabled until they confirm. Check that unrelated owners retain their own settings. Verify the restored checkpoints separately before use.
+
 ## Automatic HMT rebuilds
 
 A day can still have token rows after its source was edited, delayed or deleted. The API or ingester must invalidate the affected owner's date in `hbpe.reserialize_days`. The trainer excludes that date from split selection, individual reads and the inputs to weekly and prior-year rollups. Queue entries for other owners or dates without rows have no effect on the split. The normal minimum remains 16 eligible dates, including 14 held out for testing.

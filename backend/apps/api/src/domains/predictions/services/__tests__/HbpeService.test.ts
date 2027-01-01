@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 
 import type { UserServiceContext } from '@ci/common/context';
 import type { LoggerService } from '@ci/common/logging';
@@ -28,9 +28,12 @@ describe('HbpeService', () => {
   const realFetch = globalThis.fetch;
   let urls: URL[];
   let service: HbpeService;
+  const access = { allows: jest.fn(), markShared: jest.fn() };
 
   beforeEach(() => {
     urls = [];
+    access.allows.mockResolvedValue(true);
+    access.markShared.mockResolvedValue(true);
     globalThis.fetch = (async (input: unknown) => {
       urls.push(new URL(String(input)));
 
@@ -41,7 +44,7 @@ describe('HbpeService', () => {
     }) as typeof fetch;
 
     const logger = { setContext: jest.fn(), warn: jest.fn(), log: jest.fn(), error: jest.fn() };
-    service = new HbpeService(logger as unknown as LoggerService);
+    service = new HbpeService(logger as unknown as LoggerService, access as never);
   });
 
   afterEach(() => {
@@ -70,6 +73,21 @@ describe('HbpeService', () => {
       expect(url.pathname).toBe('/histogram');
       expect(url.searchParams.get('horizon')).toBe('24h');
       expect(url.searchParams.getAll('user_id')).toEqual([ME]);
+    });
+
+    it('does not send a request for an assistant without personal permission', async () => {
+      access.allows.mockResolvedValue(false);
+      await expect(service.getForecast(CTX, '24h', 'assistant')).rejects.toBeInstanceOf(ForbiddenException);
+      expect(access.allows).toHaveBeenCalledWith(ME, 'assistant');
+      expect(urls).toEqual([]);
+      expect(access.markShared).not.toHaveBeenCalled();
+    });
+
+    it('discards results when the user pauses while the sidecar is replying', async () => {
+      access.markShared.mockResolvedValue(false);
+      await expect(service.getForecast(CTX, '24h', 'assistant')).rejects.toBeInstanceOf(ForbiddenException);
+      expect(sent().pathname).toBe('/histogram');
+      expect(access.markShared).toHaveBeenCalledWith(ME, 'assistant');
     });
 
     it('defaults to 24h', async () => {

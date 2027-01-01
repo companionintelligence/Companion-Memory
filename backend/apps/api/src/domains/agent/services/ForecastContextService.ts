@@ -76,7 +76,7 @@ export class ForecastContextService {
 
     try {
       const [forecast, timezone] = await Promise.all([
-        this.hbpeService.getForecast(context, FORECAST_HORIZON),
+        this.hbpeService.getForecast(context, FORECAST_HORIZON, 'assistant'),
         this.getUserTimezone(context.userId),
       ]);
       const todaysBuckets = stable

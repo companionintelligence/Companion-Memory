@@ -67,7 +67,7 @@ describe('ForecastReadTool', () => {
 
     const result = await tool.execute(CONTEXT, { horizon: '24h' });
 
-    expect(getForecast).toHaveBeenCalledWith({ userId: CONTEXT.userId }, '24h');
+    expect(getForecast).toHaveBeenCalledWith({ userId: CONTEXT.userId }, '24h', 'forecast tool');
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({
       horizon: '24h',
@@ -83,7 +83,7 @@ describe('ForecastReadTool', () => {
 
     await tool.execute(CONTEXT, {});
 
-    expect(getForecast).toHaveBeenCalledWith({ userId: CONTEXT.userId }, '24h');
+    expect(getForecast).toHaveBeenCalledWith({ userId: CONTEXT.userId }, '24h', 'forecast tool');
   });
 
   it('turns an HbpeService failure into a failed tool result via BaseTool error handling', async () => {

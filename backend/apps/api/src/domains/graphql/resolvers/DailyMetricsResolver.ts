@@ -1,8 +1,8 @@
 import { UseGuards } from '@nestjs/common';
-import { Args, Int, Mutation, Query, Resolver } from '@nestjs/graphql';
+import { Args, Context as GqlContext, Int, Mutation, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
-import { JwtOrApiKeyAuthGuard } from '@ci/common/guards';
+import { type ApiKeyScopedRequest, JwtOrApiKeyAuthGuard } from '@ci/common/guards';
 import {
   AnomalyEngine,
   CorrelationEngine,
@@ -14,6 +14,7 @@ import {
 } from '@ci/domains/daily-metrics';
 
 import { GraphqlPrivacy } from '../decorators/GraphqlPrivacy';
+import { isDelegatedForecastClient } from '../interceptors/ForecastClientInterceptor';
 import { DailyMetricsType } from '../types/DailyMetricsType';
 import { MetricAnomalyType, MetricCorrelationType, MetricSuggestionType } from '../types/DerivationTypes';
 import { DescriptiveAnswerType, DescriptiveQuestionType } from '../types/DescriptiveAnswerType';
@@ -64,9 +65,13 @@ export class DailyMetricsResolver {
   })
   async descriptiveAnswers(
     @Context() context: RequestContext,
+    @GqlContext('req') req: ApiKeyScopedRequest,
     @Args('date', { type: () => String, nullable: true }) date?: string,
   ): Promise<DescriptiveAnswerType[]> {
-    const answers = await this.descriptiveQuestionService.answerAll(toServiceContext(context), { date });
+    const answers = await this.descriptiveQuestionService.answerAll(toServiceContext(context), {
+      date,
+      delegated: isDelegatedForecastClient(req),
+    });
 
     return answers.map(DescriptiveAnswerType.toType);
   }
@@ -77,12 +82,14 @@ export class DailyMetricsResolver {
   })
   async catalogAnswers(
     @Context() context: RequestContext,
+    @GqlContext('req') req: ApiKeyScopedRequest,
     @Args('analyticType', { type: () => String }) analyticType: string,
     @Args('date', { type: () => String, nullable: true }) date?: string,
   ): Promise<DescriptiveAnswerType[]> {
     const answers = await this.descriptiveQuestionService.answerAll(toServiceContext(context), {
       date,
       analyticType: analyticType as AnalyticType,
+      delegated: isDelegatedForecastClient(req),
     });
 
     return answers.map(DescriptiveAnswerType.toType);

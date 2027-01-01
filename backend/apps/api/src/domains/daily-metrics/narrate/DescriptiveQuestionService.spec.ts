@@ -159,6 +159,16 @@ describe('DescriptiveQuestionService.answer', () => {
 });
 
 describe('DescriptiveQuestionService.answerAll', () => {
+  it('omits predictions from a delegated mixed catalog without dropping the other answers', async () => {
+    const { service } = makeService([]);
+    const answers = await service.answerAll(CONTEXT, { date: '2026-07-07', delegated: true });
+
+    expect(answers.map((answer) => answer.key)).toEqual(
+      QUESTION_CATALOG.filter((spec) => spec.analyticType !== 'predictive').map((spec) => spec.key),
+    );
+    expect(await service.answerAll(CONTEXT, { analyticType: 'predictive', delegated: true })).toEqual([]);
+  });
+
   it('produces exactly one answer per catalog question', async () => {
     const { service } = makeService([]);
     const answers = await service.answerAll(CONTEXT, { date: '2026-07-07' });

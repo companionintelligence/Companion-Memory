@@ -123,7 +123,11 @@ export class ForecastReadTool extends BaseTool<ForecastReadInput, ForecastReadOu
     context: ToolExecutionContext,
     input: ForecastReadInput,
   ): Promise<ForecastReadOutput> {
-    const response = await this.hbpeService.getForecast(toServiceContext(context), input.horizon);
+    const response = await this.hbpeService.getForecast(
+      toServiceContext(context),
+      input.horizon,
+      'forecast tool',
+    );
 
     return summarizeForecast(response);
   }

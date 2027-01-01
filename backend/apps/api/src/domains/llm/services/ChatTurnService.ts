@@ -1815,7 +1815,7 @@ Communication style:
     }
 
     try {
-      const forecast = await this.hbpeService.getForecast(context, '24h');
+      const forecast = await this.hbpeService.getForecast(context, '24h', 'chat');
       const upcoming = forecast.buckets.slice(0, 8);
 
       if (upcoming.length === 0) {

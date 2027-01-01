@@ -4,6 +4,7 @@ import { LoggingModule } from '@ci/common/logging';
 import { DailyMetricsModule } from '@ci/domains/daily-metrics';
 import { UserModule } from '@ci/domains/user';
 
+import { ForecastControlsController } from './controllers/ForecastControlsController';
 import { CalibrationService } from './services/CalibrationService';
 import { ForecastHistoryService } from './services/ForecastHistoryService';
 import { HbpeService } from './services/HbpeService';
@@ -11,6 +12,7 @@ import { PlaceForecastService } from './services/PlaceForecastService';
 
 @Module({
   imports: [LoggingModule, DailyMetricsModule, UserModule],
+  controllers: [ForecastControlsController],
   providers: [HbpeService, CalibrationService, ForecastHistoryService, PlaceForecastService],
   exports: [HbpeService, CalibrationService, ForecastHistoryService, PlaceForecastService],
 })

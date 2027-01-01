@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import type { UserServiceContext } from '@ci/common/context';
+import { ForecastAccessService } from '@ci/common/feature';
 
 import { robustZAt, type SeriesPoint } from '../anomaly/anomalyMath';
 import { CorrelationEngine } from '../correlation/CorrelationEngine';
@@ -32,6 +33,7 @@ export interface AnswerOptions {
   /** Anchor date (YYYY-MM-DD), inclusive end of every timeframe. Defaults to today (UTC). */
   date?: string;
   analyticType?: AnalyticType;
+  delegated?: boolean;
 }
 
 /**
@@ -46,6 +48,7 @@ export class DescriptiveQuestionService {
     @Inject(NARRATOR) private readonly narrator: Narrator,
     @Optional() private readonly metricForecastService?: MetricForecastService,
     @Optional() private readonly correlationEngine?: CorrelationEngine,
+    @Optional() private readonly forecastAccess?: ForecastAccessService,
   ) {}
 
   listQuestions(analyticType?: AnalyticType): readonly QuestionSpec[] {
@@ -78,9 +81,25 @@ export class DescriptiveQuestionService {
 
     const answers: DescriptiveAnswer[] = [];
     for (const spec of catalog) {
+      // Mixed catalogs also include two predictive questions. Suppress only
+      // these entries when a client lacks the owner's assistant permission.
+      const sharing = options.delegated && spec.analyticType === 'predictive';
+      if (sharing && !(await this.forecastAccess?.allows(context.userId, 'assistant'))) {
+        continue;
+      }
+
       const specFrom = shiftIso(anchor, -(lookbackDays(spec) - 1));
       const window = rows.filter((row) => row.date >= specFrom && row.date <= anchor);
-      answers.push(await this.answerFromRows(context, spec, window, anchor));
+      const answer = await this.answerFromRows(context, spec, window, anchor);
+      if (
+        sharing &&
+        answer.value != null &&
+        !(await this.forecastAccess?.markShared(context.userId, 'API client'))
+      ) {
+        continue;
+      }
+
+      answers.push(answer);
     }
 
     return answers;
@@ -198,7 +217,7 @@ export class DescriptiveQuestionService {
     spec: QuestionSpec,
     anchor: string,
   ): Promise<DescriptiveAnswer> {
-    if (!this.metricForecastService) {
+    if (!this.metricForecastService || !(await this.forecastAccess?.allows(context.userId, 'metrics'))) {
       return this.finish(spec, null, 0, 0);
     }
 

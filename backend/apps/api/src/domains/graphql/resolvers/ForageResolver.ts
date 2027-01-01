@@ -1,4 +1,4 @@
-import { UseGuards } from '@nestjs/common';
+import { UseGuards, UseInterceptors } from '@nestjs/common';
 import { Args, Mutation, Query, Resolver } from '@nestjs/graphql';
 
 import { Context, type RequestContext, toServiceContext } from '@ci/common/context';
@@ -9,9 +9,11 @@ import { ForageCorpusService } from '@ci/domains/agent';
 import type { ForageTrialResponse } from '@ci/domains/predictions';
 
 import { GraphqlPrivacy } from '../decorators/GraphqlPrivacy';
+import { ForecastClientInterceptor } from '../interceptors/ForecastClientInterceptor';
 import { ForageTrialType } from '../types/ForageType';
 
 @UseGuards(JwtOrApiKeyAuthGuard)
+@UseInterceptors(ForecastClientInterceptor)
 @Resolver(() => ForageTrialType)
 export class ForageResolver {
   constructor(
@@ -28,7 +30,9 @@ export class ForageResolver {
       'CI Forager over the user memory lake: people, places, events, search indexes, and derived forecasts',
   })
   async forage(@Context() context: RequestContext): Promise<ForageTrialType | null> {
-    return this.run('Forage query failed', () => this.forageCorpus.ensure(toServiceContext(context)));
+    return this.run(context, 'Forage query failed', () =>
+      this.forageCorpus.ensure(toServiceContext(context)),
+    );
   }
 
   @Mutation(() => ForageTrialType, {
@@ -37,7 +41,9 @@ export class ForageResolver {
   })
   @GraphqlPrivacy({ destructive: false })
   async forageSample(@Context() context: RequestContext): Promise<ForageTrialType | null> {
-    return this.run('Forage sample failed', () => this.forageCorpus.sample(toServiceContext(context)));
+    return this.run(context, 'Forage sample failed', () =>
+      this.forageCorpus.sample(toServiceContext(context)),
+    );
   }
 
   @Mutation(() => ForageTrialType, {
@@ -49,7 +55,9 @@ export class ForageResolver {
     @Context() context: RequestContext,
     @Args('branch', { type: () => String }) branch: string,
   ): Promise<ForageTrialType | null> {
-    return this.run('Forage pin failed', () => this.forageCorpus.pin(toServiceContext(context), branch));
+    return this.run(context, 'Forage pin failed', () =>
+      this.forageCorpus.pin(toServiceContext(context), branch),
+    );
   }
 
   @Mutation(() => ForageTrialType, {
@@ -62,14 +70,15 @@ export class ForageResolver {
   // produced, called out in GraphqlPrivacy's own doc comment.
   @GraphqlPrivacy({ destructive: false })
   async forageReset(@Context() context: RequestContext): Promise<ForageTrialType | null> {
-    return this.run('Forage reset failed', () => this.forageCorpus.reset(toServiceContext(context)));
+    return this.run(context, 'Forage reset failed', () => this.forageCorpus.reset(toServiceContext(context)));
   }
 
   private async run(
+    context: RequestContext,
     message: string,
     fn: () => Promise<ForageTrialResponse | null>,
   ): Promise<ForageTrialType | null> {
-    if (!(await this.featureService.isFeatureEnabled('hbpe'))) {
+    if (!(await this.featureService.isFeatureEnabled('hbpe', context.userId, 'timeline'))) {
       return null;
     }
 

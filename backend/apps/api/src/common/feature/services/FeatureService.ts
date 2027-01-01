@@ -1,6 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 
 import config from '@ci/configuration';
+
+import { ForecastAccessService, type ForecastUse } from './ForecastAccessService';
 
 export type FeatureName = keyof typeof config.features;
 
@@ -26,8 +28,18 @@ export type PublicFeatureName = (typeof PUBLIC_FEATURES)[number];
 export class FeatureService {
   private features = config.features;
 
-  async isFeatureEnabled(name: FeatureName): Promise<boolean> {
-    return this.features[name] === true;
+  constructor(@Optional() private readonly forecasts?: ForecastAccessService) {}
+
+  async isFeatureEnabled(name: FeatureName, userId?: string, use?: ForecastUse): Promise<boolean> {
+    if (this.features[name] !== true) {
+      return false;
+    }
+
+    if (use) {
+      return Boolean(userId && this.forecasts && (await this.forecasts.allows(userId, use)));
+    }
+
+    return true;
   }
 
   async getAllFeatures(): Promise<typeof this.features> {
