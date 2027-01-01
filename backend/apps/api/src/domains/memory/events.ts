@@ -469,6 +469,44 @@ declare module '@ci/domains/events/registry' {
 }
 
 /**
+ * "Locations landed for this stretch of time; look again at the events near
+ * it that had none." Emitted by the importer's push stage when a run wrote
+ * GPS positions or located events, the two things `enrich.estimate_location`
+ * borrows a coordinate from. Consumed by the pipeline's
+ * `LocationDonorArrivalListener`, which re-opens the stage's
+ * `no_donor_in_window` decisions inside the window of those new locations
+ * and dispatches them.
+ *
+ * Carries the span of the locations themselves, not the window around it:
+ * how far a location may lend is the stage's rule, which the pipeline
+ * applies. Idempotent: a second delivery finds the same rows already re-opened and
+ * does nothing.
+ */
+export const EstimateLocationReopenRequestEvent = 'event.estimate-location-reopen-request';
+
+/** Its own queue, so a burst of imports cannot crowd the default one. */
+export const ESTIMATE_LOCATION_REOPEN_QUEUE = 'estimate-location-reopen';
+
+export type EstimateLocationReopenRequestPayload = {
+  /** Owner whose events are re-opened; required. */
+  userId?: string;
+  /** ISO instant of the earliest location the run wrote; required. */
+  from?: string;
+  /** ISO instant of the latest location the run wrote; required. */
+  to?: string;
+  /** Free-form provenance for the log line, e.g. `import-run:<uuid>`. */
+  requestedBy?: string;
+};
+
+defineEvent<EstimateLocationReopenRequestPayload>(EstimateLocationReopenRequestEvent);
+
+declare module '@ci/domains/events/registry' {
+  interface EventRegistry {
+    [EstimateLocationReopenRequestEvent]: EstimateLocationReopenRequestPayload;
+  }
+}
+
+/**
  * Event emitted when a catalog product model is created / changed / removed.
  *
  * Consumed by {@link ProductSearchIndexListener} on the `search-index` queue.

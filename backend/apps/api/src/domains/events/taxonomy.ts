@@ -520,6 +520,12 @@ export const JOB_TYPES: Readonly<Record<string, JobTypeDescriptor>> = {
     description:
       'Start an immediate enrich.video_playback sweep for the requesting user, transcoding a browser-playable H.264 rendition for every stored video whose codec (HEVC and the like) browsers cannot be relied on to decode.',
   },
+  'event.estimate-location-reopen-request': {
+    label: 'Re-check unplaced events',
+    category: JOB_CATEGORIES.pipeline,
+    description:
+      'An import brought GPS positions or located events; give the events near them that found no location earlier another enrich.estimate_location pass, so older photos land on the map.',
+  },
   'maintenance.derivation-run-request': {
     label: 'Nightly graph derivation',
     category: JOB_CATEGORIES.graph,

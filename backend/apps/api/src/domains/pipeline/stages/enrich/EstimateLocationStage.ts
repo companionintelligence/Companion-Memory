@@ -128,6 +128,13 @@ export const ESTIMATED_CONFIDENCE = 0.4;
 const LOCATION_SOURCE_ESTIMATED = 'estimated';
 
 /**
+ * The reason a slice records for a candidate that had nothing real within
+ * {@link ESTIMATE_MAX_GAP_HOURS}. `LocationDonorArrivalService` finds the rows
+ * to re-open by it, so it is spelled once.
+ */
+export const NO_DONOR_IN_WINDOW = 'no_donor_in_window';
+
+/**
  * The `metadata` key a Google Takeout reservation (`google_purchases`) carries
  * as `true` when it was cancelled. The importer leaves `status` at
  * 'confirmed', so this key is the only record of the cancellation, and
@@ -580,6 +587,56 @@ export const ESTIMATE_LOCATION_SOURCE: StageSource = {
 export const ESTIMATE_INVARIANT =
   "donors must satisfy COALESCE(metadata->>'location_source', '') <> 'estimated'";
 
+/** A bind placeholder such as `$3` or `$3::uuid`. Nothing else passes. */
+function bindPlaceholder(kind: string, value: string): string {
+  if (!/^\$\d+(::[a-z0-9_]+)?$/.test(value)) {
+    throw new Error(`${kind} "${value}" is not a bind placeholder and cannot be interpolated into SQL.`);
+  }
+
+  return value;
+}
+
+/**
+ * "The event aliased `target` has a donor right now", as one SQL boolean: the
+ * two donor branches of {@link EstimateLocationStage.writeEstimates}, each as
+ * an `EXISTS`, with the same window, the same refusals and
+ * {@link ESTIMATE_INVARIANT}.
+ *
+ * `LocationDonorArrivalService` asks it of the rows this stage recorded
+ * {@link NO_DONOR_IN_WINDOW}, after an import wrote positions or located
+ * events, so that it re-opens only rows the next slice can fill. Change it
+ * with `writeEstimates`, in the same commit; the stage's spec pins the
+ * clauses the two share. Looser than the write costs a row one more slice and
+ * the same skip again. Stricter leaves a row the write could fill unplaced.
+ *
+ * `target` must carry `event_id` and `start_time` (a `ci.events` row).
+ * `params.user` and `params.gapSeconds` name the caller's bind placeholders for
+ * the owner and for {@link ESTIMATE_MAX_GAP_HOURS} in seconds.
+ */
+export function donorInWindowSql(target: string, params: { user: string; gapSeconds: string }): string {
+  const row = sqlToken('alias', target);
+  const user = bindPlaceholder('user placeholder', params.user);
+  const gap = bindPlaceholder('gap placeholder', params.gapSeconds);
+  const estimated = sqlToken('location source', LOCATION_SOURCE_ESTIMATED);
+
+  return (
+    `(EXISTS (SELECT 1 FROM ci.position p ` +
+    `WHERE p.user_id = ${user} ` +
+    `AND p.location IS NOT NULL ` +
+    `AND p.time BETWEEN ${row}.start_time - make_interval(secs => ${gap}) ` +
+    `AND ${row}.start_time + make_interval(secs => ${gap})) ` +
+    `OR EXISTS (SELECT 1 FROM ci.events n ` +
+    `WHERE n.user_id = ${user} ` +
+    `AND n.location_coordinates IS NOT NULL ` +
+    `AND n.event_id <> ${row}.event_id ` +
+    `AND ${eventHappenedSql('n')} ` +
+    `AND COALESCE(n.metadata->>'location_source', '') <> '${estimated}' ` +
+    `AND COALESCE(n.metadata->>'location_source', '') NOT IN ('approximate', 'user_approximate') ` +
+    `AND n.start_time BETWEEN ${row}.start_time - make_interval(secs => ${gap}) ` +
+    `AND ${row}.start_time + make_interval(secs => ${gap})))`
+  );
+}
+
 /** A slice row: identity, and everything {@link decideLocally} needs. */
 interface CandidateRow {
   id: string;
@@ -635,13 +692,18 @@ interface EstimatedRow {
  * There is no external provider on this stage, so the transient/permanent split
  * lands differently from its geo siblings — but it lands in the same place:
  *
- *  - `no_donor_in_window` — nothing real within {@link ESTIMATE_MAX_GAP_HOURS}.
- *    SKIPPED, the counterpart of a geocoder's `ZERO_RESULTS`: an answer, not a
- *    failure, and one that will not change until the corpus does. **A wave of
- *    newly-imported GPS positions does not re-open these rows by itself** — that
- *    is what a version bump is for, and it is the honest replacement for
- *    `forced`. Keying the version off a donor-corpus watermark instead would
- *    re-open them automatically; it is speculative, and not built.
+ *  - `no_donor_in_window` ({@link NO_DONOR_IN_WINDOW}) — nothing real within
+ *    {@link ESTIMATE_MAX_GAP_HOURS}. SKIPPED, the counterpart of a geocoder's
+ *    `ZERO_RESULTS`: an answer, not a failure, and one that will not change
+ *    until the corpus does. When it does, the corpus says so row by row rather
+ *    than through a version bump, which would re-run every photo on every
+ *    appliance for news about a few days of them. An import that wrote
+ *    positions or located events asks `LocationDonorArrivalService` to
+ *    re-open the rows recorded here that now have a donor
+ *    ({@link donorInWindowSql}) inside the window of what it wrote, then
+ *    dispatch them. That covers every importer, because it reads what the
+ *    push wrote rather than which datasource wrote it. Fixes that arrive any
+ *    other way (the `/v1` device ingest) still wait for a bump.
  *  - `has_own_location` — the row already has a real (non-estimated) coordinate.
  *    Skipped, and the surviving half of `location_coordinates IS NULL`.
  *  - `has_location_name` — the row names its own place, so its location is
@@ -776,7 +838,7 @@ export class EstimateLocationStage implements Stage {
         // the load and the write, which the statement's own guards exclude —
         // rare enough that a shared reason is better than a second round trip to
         // tell them apart.)
-        results.set(id, { outcome: 'skipped', reason: 'no_donor_in_window' });
+        results.set(id, { outcome: 'skipped', reason: NO_DONOR_IN_WINDOW });
 
         continue;
       }

@@ -15,6 +15,10 @@ import {
   SearchIndexBackfillRequestEvent,
 } from '@ci/domains/maintenance/events';
 import { GraphDeltaWriter } from '@ci/domains/memory';
+import {
+  ESTIMATE_LOCATION_REOPEN_QUEUE,
+  EstimateLocationReopenRequestEvent,
+} from '@ci/domains/memory/events';
 
 import { createSyntheticTestUser } from '../../__tests__/support/applianceUser';
 import { buildContact, parseContentLine, unfoldContentLines, type ContentLine } from '../datasources/vcard';
@@ -426,6 +430,84 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
     expect(outcome.partial).toBe(false);
     expect(outcome.detail.graphEdges).toMatchObject({ error: 'pgboss down' });
     expect(outcome.detail.searchIndex).not.toHaveProperty('error');
+  });
+
+  it('asks for a location-estimate re-open over the span of the locations it wrote', async () => {
+    // A GPX track and a mail in one run. The track's fixes go to `position`,
+    // the mail to `communications`; only the fixes can lend a photo a
+    // coordinate, so the span is theirs and the mail's later date is not in it.
+    const runId = await stageEmailWithParticipants();
+    const { dataSource, userId } = harness;
+    // Microseconds on the first, which a JS Date would have dropped.
+    const fixes = [
+      '2024-03-10T09:00:00.123456Z',
+      '2024-03-10T10:00:00.000000Z',
+      '2024-03-10T11:00:00.000000Z',
+    ];
+
+    for (const [index, at] of fixes.entries()) {
+      await dataSource.query(
+        `INSERT INTO ci_import.staged_items
+           (run_id, user_id, data_source, classification, content_hash, occurred_at, latitude, longitude, metadata)
+         VALUES ($1::uuid, $2::uuid, 'gpx', 'location', $3, $4::timestamptz, 38.7139, -9.1335, '{}'::jsonb)`,
+        [runId, userId, `trkpt-${index}`, at],
+      );
+    }
+
+    const { stage, signals } = makeStage();
+
+    const outcome = await stage.run(contextFor(runId));
+
+    const kicks = kicksFor<{ userId: string; from: string; to: string; requestedBy: string }>(
+      signals,
+      EstimateLocationReopenRequestEvent,
+    );
+    expect(kicks).toHaveLength(1);
+    const [{ payload, options }] = kicks;
+    // No singletonKey: two runs pushing at once carry two different spans.
+    expect(options).toEqual({ queue: ESTIMATE_LOCATION_REOPEN_QUEUE });
+    expect(payload).toEqual({
+      userId,
+      from: fixes[0],
+      to: fixes[2],
+      requestedBy: `import-run:${runId}`,
+    });
+    expect(outcome.detail.locationEstimates).toEqual({ requested: { from: fixes[0], to: fixes[2] } });
+  });
+
+  it('asks for no location-estimate re-open when nothing it wrote carries a location', async () => {
+    const runId = await stageEmailWithParticipants();
+    const { stage, signals } = makeStage();
+
+    const outcome = await stage.run(contextFor(runId));
+
+    expect(kicksFor(signals, EstimateLocationReopenRequestEvent)).toHaveLength(0);
+    expect(outcome.detail).not.toHaveProperty('locationEstimates');
+  });
+
+  it('reports a location-estimate request failure in detail without failing the push', async () => {
+    const runId = await harness.startRun();
+
+    await harness.dataSource.query(
+      `INSERT INTO ci_import.staged_items
+         (run_id, user_id, data_source, classification, content_hash, occurred_at, latitude, longitude, metadata)
+       VALUES ($1::uuid, $2::uuid, 'gpx', 'location', 'trkpt-0', '2024-03-10T09:00:00Z', 38.7139, -9.1335, '{}'::jsonb)`,
+      [runId, harness.userId],
+    );
+
+    const { stage, signals } = makeStage();
+    signals.send.mockImplementation(async (event: string) => {
+      if (event === EstimateLocationReopenRequestEvent) {
+        throw new Error('pgboss down');
+      }
+
+      return ['job-1'];
+    });
+
+    const outcome = await stage.run(contextFor(runId));
+
+    expect(outcome.partial).toBe(false);
+    expect(outcome.detail.locationEstimates).toMatchObject({ error: 'pgboss down' });
   });
 
   it('counts entities in its own total, so Read and Save agree on one import', async () => {
