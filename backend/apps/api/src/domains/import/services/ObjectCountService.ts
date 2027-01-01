@@ -157,8 +157,13 @@ const TRIP_IMPORTERS = importersFor('travel', ['flighty']);
  * double-count exactly the visits that have coordinates — confirmed live: 31
  * `ci.events` rows against 9 `ci.position` rows for the same import. Its
  * Places count comes ONLY from the events leg, below.
+ *
+ * `google_timeline` is left out the same way, and for one more reason: most of
+ * its `ci.position` rows are route points, tens of thousands a year, and
+ * counting them as Places would report every step of a walk as a place. Its
+ * places are its visits, counted from `ci.events` below.
  */
-const RAW_GPS_IMPORTERS = importersFor('location', ['google_maps_places']);
+const RAW_GPS_IMPORTERS = importersFor('location', ['google_maps_places', 'google_timeline']);
 
 /**
  * How each Social-category importer's real, authored POSTS are found — never
@@ -474,6 +479,15 @@ export function assembleObjectCounts(raw: RawObjectCountData): ObjectCountEntry[
         row.event_type === 'place' &&
         row.category === 'location',
     ),
+  );
+
+  // google_timeline: a place is a visit. Its travel legs and trip summaries
+  // are events too but not places, and its positions are route points (see
+  // RAW_GPS_IMPORTERS).
+  add(
+    'google_timeline',
+    LABEL_PLACES,
+    sumRows(raw.events, (row) => row.source_system === 'google_timeline' && row.event_type === 'visit'),
   );
 
   for (const importer of HEALTH_IMPORTERS) {
