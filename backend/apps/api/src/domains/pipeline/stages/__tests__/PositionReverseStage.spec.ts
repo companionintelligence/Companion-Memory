@@ -1,4 +1,4 @@
-import { GeocodeService } from '@ci/domains/geocode';
+import { GeocodeService, metersBetween, PRIVATE_PLACE_RADIUS_METERS } from '@ci/domains/geocode';
 
 import { PipelineStateService } from '../../services/PipelineStateService';
 import type { StageResult } from '../../types';
@@ -158,6 +158,8 @@ function makeStage(
     cached?: Array<{ lat: number; lng: number }>;
     /** Cells holding a stay. Every cell asked about, by default. */
     stayedAt?: Array<{ lat: number; lng: number }>;
+    /** The person's home and work points, as `PRIVATE_POINTS_SQL` returns them. None by default. */
+    privatePoints?: Array<{ lat: number; lng: number; userId?: string }>;
   } = {},
 ): StageHarness {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
@@ -165,6 +167,14 @@ function makeStage(
   const query = jest.fn(async (raw: string, params?: unknown[]) => {
     const sql = raw.replace(/\s+/g, ' ').trim();
     statements.push({ sql, params: params ?? [] });
+
+    if (sql.includes('private_visit')) {
+      const [userId] = (params ?? []) as [string];
+
+      return (opts.privatePoints ?? [])
+        .filter((point) => (point.userId ?? USER) === userId)
+        .map(({ lat, lng }) => ({ lat: String(lat), lng: String(lng) }));
+    }
 
     if (sql.includes('ci.geocode_cache')) {
       const [hashes] = (params ?? []) as [string[]];
@@ -773,6 +783,89 @@ describe('PositionReverseStage.run — every id gets exactly one answer', () => 
     ).rejects.toThrow(/no reason/i);
 
     expect(h.writes).toHaveLength(0);
+  });
+});
+
+/* ===================================================================== *
+ * Home and work stay home
+ * ===================================================================== */
+
+/** A point `meters` due north of `from`. */
+function north(from: { lat: number; lng: number }, meters: number) {
+  return { lat: from.lat + meters / 111_195, lng: from.lng };
+}
+
+/** A made-up Lisbon home. */
+const LISBON_HOME = { lat: 38.7223, lng: -9.1393 };
+
+describe('PositionReverseStage.run: a fix near home or work is never sent to a provider', () => {
+  const ctx = { userId: USER };
+
+  it('refuses a fix 50 m from a home point before the cache or the stay check is asked', async () => {
+    const near = north(LISBON_HOME, 50);
+    expect(metersBetween(near, LISBON_HOME)).toBeCloseTo(50, 0);
+    const h = makeStage([positionRow(1, near)], { privatePoints: [LISBON_HOME], cached: [near] });
+
+    const results = await h.stage.run(ctx, [positionId(1)]);
+
+    expect(results.get(positionId(1))).toEqual({ outcome: 'skipped', reason: 'private_place' });
+    expect(h.reverseGeocode).not.toHaveBeenCalled();
+    expect(h.statements.some((statement) => statement.sql.includes('ci.geocode_cache'))).toBe(false);
+    expect(h.statements.some((statement) => statement.sql.includes('CROSS JOIN LATERAL'))).toBe(false);
+    expect(h.update()).toBeUndefined();
+  });
+
+  it('names a fix 500 m away as before', async () => {
+    const away = north(LISBON_HOME, 500);
+    const h = makeStage([positionRow(1, away)], { privatePoints: [LISBON_HOME] });
+
+    const results = await h.stage.run(ctx, [positionId(1)]);
+
+    expect(results.get(positionId(1))).toMatchObject({ outcome: 'done' });
+    expect(h.reverseGeocode).toHaveBeenCalledTimes(1);
+    const [lat, lng] = h.reverseGeocode.mock.calls[0] as unknown as [number, number];
+    expect(metersBetween({ lat, lng }, LISBON_HOME)).toBeGreaterThan(400);
+  });
+
+  it(`draws the line at ${PRIVATE_PLACE_RADIUS_METERS} m and keeps the rest of the slice`, async () => {
+    const h = makeStage(
+      [
+        positionRow(1, north(LISBON_HOME, PRIVATE_PLACE_RADIUS_METERS - 5)),
+        positionRow(2, north(LISBON_HOME, PRIVATE_PLACE_RADIUS_METERS + 5)),
+        positionRow(3, MOUNTAIN_VIEW),
+      ],
+      { privatePoints: [LISBON_HOME] },
+    );
+
+    const results = await h.stage.run(ctx, [positionId(1), positionId(2), positionId(3)]);
+
+    expect(results.get(positionId(1))).toMatchObject({ reason: 'private_place' });
+    expect(results.get(positionId(2))).toMatchObject({ outcome: 'done' });
+    expect(results.get(positionId(3))).toMatchObject({ outcome: 'done' });
+    expect(h.reverseGeocode).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the person's own private points, once per slice", async () => {
+    // Another person's home next to this fix changes nothing.
+    const near = north(LISBON_HOME, 50);
+    const h = makeStage([positionRow(1, near), positionRow(2, near)], {
+      privatePoints: [{ ...LISBON_HOME, userId: OTHER_USER }],
+    });
+
+    const results = await h.stage.run(ctx, [positionId(1), positionId(2)]);
+
+    const reads = h.statements.filter((statement) => statement.sql.includes('private_visit'));
+    expect(reads).toHaveLength(1);
+    expect(reads[0].params).toEqual([USER]);
+    expect(results.get(positionId(1))).toMatchObject({ outcome: 'done' });
+  });
+
+  it('reads nothing for a slice whose rows are all gone', async () => {
+    const h = makeStage([], { privatePoints: [LISBON_HOME] });
+
+    await h.stage.run(ctx, [positionId(1)]);
+
+    expect(h.statements.some((statement) => statement.sql.includes('private_visit'))).toBe(false);
   });
 });
 

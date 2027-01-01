@@ -13,7 +13,7 @@ import { EventService } from '@ci/domains/events';
 // read `ci.geocode_cache`, call the provider only on a miss, branch on the provider
 // STATUS (never an HTTP code), write the possibly-negative cache row. This stage
 // adds none of that and must never re-implement any of it.
-import { GeocodeService } from '@ci/domains/geocode';
+import { GeocodeService, nearPrivatePoint, PRIVATE_POINTS_SQL, type PrivatePoint } from '@ci/domains/geocode';
 import { PositionUpdatedEvent } from '@ci/domains/position/events';
 
 import { PIPELINE_QUEUES, STAGE_IDS } from '../../constants';
@@ -379,6 +379,12 @@ interface CandidateRow {
  *  - `passing_through` — nobody stayed in this cell and it is not cached, so the
  *    provider was not asked. SKIPPED for good: a later stay in the same cell is
  *    named from its own fixes, and the ones that drove past stay unnamed.
+ *  - `private_place` means the fix lies within `PRIVATE_PLACE_RADIUS_METERS`
+ *    (200 m) of one of the person's home or work points: a visit a source
+ *    labelled home or work, a visit sharing its `PlaceId`, or a known place in
+ *    that role (see `PRIVATE_POINTS_SQL` in `domains/geocode`). SKIPPED before
+ *    anything else is asked, a cached cell included, so the person's home is
+ *    never the subject of a lookup.
  *  - `source_row_missing` / `no_coordinates` / `invalid_coordinates` /
  *    `no_address_resolved` — skips: nothing to retry, and each says which.
  *
@@ -449,9 +455,10 @@ export class PositionReverseStage implements Stage {
    * twice reads the same cache row and writes the same seven values, so two
    * dispatchers racing the same id cost one redundant UPDATE and nothing else.
    *
-   * Three phases, and never more than one provider call per distinct cell:
-   * load the slice, resolve each cell once, write every resolved fix in one
-   * statement.
+   * Four phases, with never more than one provider call per distinct cell:
+   * load the slice and the person's private points, set aside every fix near
+   * one of them, resolve each remaining cell once, write every resolved fix in
+   * one statement.
    */
   async run(ctx: UserServiceContext, ids: string[]): Promise<Map<string, StageResult>> {
     const results = new Map<string, StageResult>();
@@ -475,6 +482,8 @@ export class PositionReverseStage implements Stage {
       }
     }
 
+    const privatePoints = rows.length === 0 ? [] : await this.loadPrivatePoints(ctx.userId);
+
     // Group by cache cell BEFORE calling anything. Ids sharing a cell share an
     // answer by construction — it is the same key `GeocodeService` would look up
     // — so this is a strict cost saving, not an approximation.
@@ -492,6 +501,14 @@ export class PositionReverseStage implements Stage {
           outcome: 'skipped',
           reason: row.lat == null || row.lng == null ? 'no_coordinates' : 'invalid_coordinates',
         });
+
+        continue;
+      }
+
+      if (nearPrivatePoint({ lat, lng }, privatePoints)) {
+        // Home or work, or close enough that its address would be. Nothing is
+        // asked about it, not even the cache. The reason carries no point.
+        results.set(row.id, { outcome: 'skipped', reason: 'private_place' });
 
         continue;
       }
@@ -569,6 +586,23 @@ export class PositionReverseStage implements Stage {
     }
 
     return results;
+  }
+
+  /**
+   * The person's home and work points (`PRIVATE_POINTS_SQL`): visits a source
+   * labelled home or work, visits sharing their `PlaceId` and known places in
+   * those roles. One query per slice, read fresh each time so a label that
+   * lands mid-import protects the next slice.
+   */
+  private async loadPrivatePoints(userId: string): Promise<PrivatePoint[]> {
+    const rows = await this.dataSource.query<Array<{ lat: number | string; lng: number | string }>>(
+      PRIVATE_POINTS_SQL,
+      [userId],
+    );
+
+    return rows
+      .map((row) => ({ lat: Number(row.lat), lng: Number(row.lng) }))
+      .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
   }
 
   /**

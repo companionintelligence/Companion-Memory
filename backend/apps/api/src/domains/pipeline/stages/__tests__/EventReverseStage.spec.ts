@@ -1,3 +1,5 @@
+import { GeocodeService } from '@ci/domains/geocode';
+
 import { PipelineStateService } from '../../services/PipelineStateService';
 import {
   cellKey,
@@ -130,6 +132,9 @@ interface LoadedRow {
   location_name: string | null;
   location_source: string | null;
   is_deleted: boolean | null;
+  semantic_type: string | null;
+  private_place: string | null;
+  place_id: string | null;
 }
 
 function loadedRow(n: number, overrides: Partial<LoadedRow> = {}): LoadedRow {
@@ -140,8 +145,58 @@ function loadedRow(n: number, overrides: Partial<LoadedRow> = {}): LoadedRow {
     location_name: null,
     location_source: null,
     is_deleted: false,
+    semantic_type: null,
+    private_place: null,
+    place_id: null,
     ...overrides,
   };
+}
+
+/**
+ * An event as the place lookup sees it: any of the user's events, not only the
+ * slice's. `start` orders "earliest"; it defaults to the row's position.
+ */
+type CorpusRow = LoadedRow & { user_id?: string; start?: number };
+
+/**
+ * The place lookup's answer, evaluated in TypeScript from the corpus the way
+ * {@link EventReverseStage.loadPlaces} asks Postgres for it. The SQL itself is
+ * proved against a real database in `EventReverseStage.integration.spec.ts`.
+ */
+function placeAnswer(corpus: CorpusRow[], userId: string, placeIds: string[]) {
+  const byPlace = new Map<string, Array<CorpusRow & { order: number }>>();
+
+  corpus.forEach((row, order) => {
+    const placeId = row.place_id?.trim();
+
+    if ((row.user_id ?? USER) !== userId || !placeId || !placeIds.includes(placeId)) {
+      return;
+    }
+
+    byPlace.set(placeId, [...(byPlace.get(placeId) ?? []), { ...row, order: row.start ?? order }]);
+  });
+
+  return [...byPlace].map(([placeId, members]) => {
+    const types = [...new Set(members.flatMap((m) => (m.semantic_type == null ? [] : [m.semantic_type])))];
+    const verdicts = [...new Set(members.flatMap((m) => (m.private_place == null ? [] : [m.private_place])))];
+    const [first] = members
+      .filter(
+        (m) =>
+          m.lat != null &&
+          m.lng != null &&
+          m.is_deleted !== true &&
+          !['estimated', 'approximate', 'user_approximate'].includes(m.location_source ?? ''),
+      )
+      .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+    return {
+      place_id: placeId,
+      semantic_types: types.length > 0 ? types : null,
+      private_places: verdicts.length > 0 ? verdicts : null,
+      lat: first?.lat ?? null,
+      lng: first?.lng ?? null,
+    };
+  });
 }
 
 interface StageHarness {
@@ -153,19 +208,33 @@ interface StageHarness {
   statements: Array<{ sql: string; params: unknown[] }>;
   /** The single bulk UPDATE, if one was issued. */
   update(): { sql: string; params: unknown[] } | undefined;
+  /** Every place lookup the stage issued. */
+  placeQueries(): Array<{ sql: string; params: unknown[] }>;
 }
 
 /**
  * The stage with its three collaborators stubbed. The fake `DataSource` answers
- * the slice load from `rows` and records the write; the geocode service resolves
- * every coordinate to the Googleplex unless a test says otherwise.
+ * the slice load from `rows`, the place lookup from `corpus` (default: `rows`),
+ * and records the write; the geocode service resolves every coordinate to the
+ * Googleplex unless a test says otherwise, or passes a `geocodeService` of its
+ * own.
  */
-function makeStage(rows: LoadedRow[] = [], opts: { writeError?: Error } = {}): StageHarness {
+function makeStage(
+  rows: LoadedRow[] = [],
+  opts: { writeError?: Error; corpus?: CorpusRow[]; geocodeService?: unknown } = {},
+): StageHarness {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
+  const isPlaceQuery = (sql: string) => /first_point/.test(sql);
 
   const query = jest.fn(async (raw: string, params?: unknown[]) => {
     const sql = raw.replace(/\s+/g, ' ').trim();
     statements.push({ sql, params: params ?? [] });
+
+    if (isPlaceQuery(sql)) {
+      const [userId, placeIds] = (params ?? []) as [string, string[]];
+
+      return placeAnswer(opts.corpus ?? rows, userId, placeIds);
+    }
 
     if (/^select/i.test(sql)) {
       const [ids, userId] = (params ?? []) as [string[], string];
@@ -186,7 +255,7 @@ function makeStage(rows: LoadedRow[] = [], opts: { writeError?: Error } = {}): S
   const logger = makeLogger();
   const stage = new EventReverseStage(
     { query } as never,
-    { reverseGeocode } as never,
+    (opts.geocodeService ?? { reverseGeocode }) as never,
     logger as never,
     { sendMany } as never,
   );
@@ -198,6 +267,7 @@ function makeStage(rows: LoadedRow[] = [], opts: { writeError?: Error } = {}): S
     sendMany,
     statements,
     update: () => statements.find((statement) => /^update/i.test(statement.sql)),
+    placeQueries: () => statements.filter((statement) => isPlaceQuery(statement.sql)),
   };
 }
 
@@ -731,6 +801,451 @@ describe('EventReverseStage.run — a late-arriving name still becomes searchabl
     await h.stage.run(ctx, [eventId(1)]);
 
     expect(h.sendMany).not.toHaveBeenCalled();
+  });
+});
+
+/* ===================================================================== *
+ * Timeline visits: home and work stay home, one lookup per place
+ * ===================================================================== */
+
+/** Made-up Lisbon places. None of these is anybody's real address. */
+const LISBON_HOME = { lat: 38.7223, lng: -9.1393 };
+const LISBON_WORK = { lat: 38.7369, lng: -9.1427 };
+const LISBON_CAFE = { lat: 38.7139, lng: -9.1335 };
+const LISBON_MUSEUM = { lat: 38.6916, lng: -9.216 };
+const CAFE_PLACE_ID = 'ChIJ-made-up-cafe-lisboa';
+const HOME_PLACE_ID = 'ChIJ-made-up-home-lisboa';
+const WORK_PLACE_ID = 'ChIJ-made-up-work-lisboa';
+
+/** Is this call for (roughly) this point? Cells are ~11 m, so 4 decimals. */
+function askedAbout(calls: unknown[][], point: { lat: number; lng: number }): boolean {
+  return calls.some(([lat, lng]) => cellKey(Number(lat), Number(lng)) === cellKey(point.lat, point.lng));
+}
+
+/**
+ * The real `GeocodeService` over an in-memory `ci.geocode_cache` and a fake
+ * provider, so a test counts PROVIDER requests (what leaves the appliance)
+ * rather than calls into the service, most of which are cache hits.
+ */
+function realGeocoder() {
+  const cache = new Map<string, Record<string, unknown>>();
+  const repository = {
+    findOne: jest.fn(
+      async ({ where }: { where: { queryHash: string } }) => cache.get(where.queryHash) ?? null,
+    ),
+    increment: jest.fn(async () => ({ affected: 1 })),
+    query: jest.fn(async (_sql: string, params: unknown[]) => {
+      cache.set(String(params[0]), {
+        queryHash: params[0],
+        rawQuery: params[1],
+        normalizedAddress: params[2],
+        placeId: params[3],
+        lat: params[4],
+        lng: params[5],
+        components: JSON.parse(String(params[6])),
+        status: params[7],
+        partialMatch: params[8],
+        locationType: params[9],
+        bounds: null,
+        createdAt: new Date(),
+      });
+
+      return [];
+    }),
+  };
+  const provider = {
+    geocode: jest.fn(),
+    reverseGeocode: jest.fn(async (lat: number, lng: number) => ({
+      status: 'OK',
+      lat,
+      lng,
+      normalizedAddress: 'Rua Inventada 1, 1100-000 Lisboa, Portugal',
+      components: {},
+    })),
+  };
+  const service = new GeocodeService(repository as never, provider as never, makeLogger() as never);
+
+  return { service, provider, cache };
+}
+
+describe('EventReverseStage.run: a home or work visit is never sent to a provider', () => {
+  const ctx = { userId: USER };
+
+  it.each(['home', 'work', 'HOME', ' Work ', 'INFERRED_HOME', 'INFERRED_WORK', 'TYPE_HOME', 'TYPE_WORK'])(
+    'refuses SemanticType %p with no name, before any provider call',
+    async (semanticType) => {
+      // The second lock. The importer titles these `Home` / `Work`, which the
+      // ownership rule refuses on its own; this is the event whose name is empty.
+      const h = makeStage([loadedRow(1, { ...LISBON_HOME, semantic_type: semanticType })]);
+
+      const results = await h.stage.run(ctx, [eventId(1)]);
+
+      expect(results.get(eventId(1))).toMatchObject({ outcome: 'skipped', reason: 'private_place' });
+      expect(h.reverseGeocode).not.toHaveBeenCalled();
+      expect(h.update()).toBeUndefined();
+    },
+  );
+
+  it('records private_place for a visit the importer named Home, not name_not_owned', async () => {
+    const h = makeStage([loadedRow(1, { ...LISBON_HOME, semantic_type: 'home', location_name: 'Home' })]);
+
+    const results = await h.stage.run(ctx, [eventId(1)]);
+
+    expect(results.get(eventId(1))).toEqual({
+      outcome: 'skipped',
+      reason: 'private_place',
+      detail: { semanticType: 'home' },
+    });
+    expect(h.reverseGeocode).not.toHaveBeenCalled();
+  });
+
+  it('refuses it even when the name is one this stage wrote itself', async () => {
+    // A stage-owned name is normally re-resolved (so a better provider can repair
+    // it). Not for a workplace: the label wins over ownership.
+    const h = makeStage([
+      loadedRow(1, {
+        ...LISBON_WORK,
+        semantic_type: 'work',
+        location_name: 'Avenida Inventada 2, Lisboa',
+        location_source: 'reverse_geocoded',
+      }),
+    ]);
+
+    const results = await h.stage.run(ctx, [eventId(1)]);
+
+    expect(results.get(eventId(1))).toMatchObject({ outcome: 'skipped', reason: 'private_place' });
+    expect(h.reverseGeocode).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unlabelled visit that shares its PlaceId with a home visit', async () => {
+    // Each visit carries its own label, so one visit to a home can say `home` and
+    // another `unknown`. The slice holds only the unlabelled one; the labelled
+    // one is elsewhere in the user's events.
+    const slice = [loadedRow(2, { ...LISBON_HOME, semantic_type: 'unknown', place_id: HOME_PLACE_ID })];
+    const corpus: CorpusRow[] = [
+      loadedRow(1, { ...LISBON_HOME, semantic_type: 'home', place_id: HOME_PLACE_ID, location_name: 'Home' }),
+      ...slice,
+    ];
+    const h = makeStage(slice, { corpus });
+
+    const results = await h.stage.run(ctx, [eventId(2)]);
+
+    expect(results.get(eventId(2))).toEqual({
+      outcome: 'skipped',
+      reason: 'private_place',
+      detail: { sharedPlaceId: true },
+    });
+    expect(h.reverseGeocode).not.toHaveBeenCalled();
+  });
+
+  it('does not let ANOTHER user’s home label or coordinate reach this user’s lookup', async () => {
+    // The place lookup is scoped to the caller. Another person's event with the
+    // same PlaceId is invisible to it: it neither blocks this visit nor moves the
+    // coordinate it is looked up at.
+    const slice = [loadedRow(2, { ...LISBON_CAFE, semantic_type: 'unknown', place_id: CAFE_PLACE_ID })];
+    const corpus: CorpusRow[] = [
+      {
+        ...loadedRow(1, { ...LISBON_MUSEUM, semantic_type: 'home', place_id: CAFE_PLACE_ID }),
+        user_id: OTHER_USER,
+      },
+      ...slice,
+    ];
+    const h = makeStage(slice, { corpus });
+
+    const results = await h.stage.run(ctx, [eventId(2)]);
+
+    expect(results.get(eventId(2))).toMatchObject({ outcome: 'done' });
+    expect(h.reverseGeocode).toHaveBeenCalledTimes(1);
+    expect(askedAbout(h.reverseGeocode.mock.calls, LISBON_CAFE)).toBe(true);
+    expect(askedAbout(h.reverseGeocode.mock.calls, LISBON_MUSEUM)).toBe(false);
+    expect(h.placeQueries()[0]?.params).toEqual([USER, [CAFE_PLACE_ID]]);
+  });
+
+  it('asks the provider about the café and never about home or work, in one mixed slice', async () => {
+    const h = makeStage([
+      loadedRow(1, { ...LISBON_HOME, semantic_type: 'home', location_name: 'Home' }),
+      loadedRow(2, { ...LISBON_WORK, semantic_type: 'work' }),
+      loadedRow(3, { ...LISBON_CAFE, semantic_type: 'unknown', place_id: CAFE_PLACE_ID }),
+      loadedRow(4, { ...LISBON_MUSEUM, semantic_type: 'searched_address', place_id: 'ChIJ-made-up-museum' }),
+    ]);
+
+    const results = await h.stage.run(ctx, [eventId(1), eventId(2), eventId(3), eventId(4)]);
+
+    expect(results.get(eventId(1))).toMatchObject({ reason: 'private_place' });
+    expect(results.get(eventId(2))).toMatchObject({ reason: 'private_place' });
+    expect(results.get(eventId(3))).toMatchObject({ outcome: 'done' });
+    expect(results.get(eventId(4))).toMatchObject({ outcome: 'done' });
+
+    const calls = h.reverseGeocode.mock.calls as unknown[][];
+    expect(calls).toHaveLength(2);
+    expect(askedAbout(calls, LISBON_HOME)).toBe(false);
+    expect(askedAbout(calls, LISBON_WORK)).toBe(false);
+    expect(askedAbout(calls, LISBON_CAFE)).toBe(true);
+    expect(askedAbout(calls, LISBON_MUSEUM)).toBe(true);
+    // Only the two named events are written.
+    expect((h.update()!.params as [string, string, string[]])[2]).toEqual([eventId(3), eventId(4)]);
+  });
+
+  it.each(['home', 'work', ' Work\t', 'INFERRED_HOME'])(
+    'refuses PrivatePlace %p on a visit Google left unknown, before any provider call',
+    async (privatePlace) => {
+      // The importer's own verdict, written when the evidence is not the visit's
+      // label: the phone's frequent places or a coordinate match.
+      const h = makeStage([
+        loadedRow(1, { ...LISBON_HOME, semantic_type: 'unknown', private_place: privatePlace }),
+      ]);
+
+      const results = await h.stage.run(ctx, [eventId(1)]);
+
+      expect(results.get(eventId(1))).toEqual({
+        outcome: 'skipped',
+        reason: 'private_place',
+        detail: { privatePlace: privatePlace.trim().toLowerCase() },
+      });
+      expect(h.reverseGeocode).not.toHaveBeenCalled();
+      expect(h.update()).toBeUndefined();
+    },
+  );
+
+  it('names a visit whose PrivatePlace is not home or work', async () => {
+    const h = makeStage([
+      loadedRow(1, { ...LISBON_CAFE, semantic_type: 'unknown', private_place: 'unknown' }),
+    ]);
+
+    const results = await h.stage.run(ctx, [eventId(1)]);
+
+    expect(results.get(eventId(1))).toMatchObject({ outcome: 'done' });
+    expect(h.reverseGeocode).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a visit that shares its PlaceId with one the importer marked PrivatePlace', async () => {
+    const slice = [loadedRow(2, { ...LISBON_WORK, semantic_type: 'unknown', place_id: WORK_PLACE_ID })];
+    const corpus: CorpusRow[] = [
+      loadedRow(1, {
+        ...LISBON_WORK,
+        semantic_type: 'unknown',
+        private_place: 'work',
+        place_id: WORK_PLACE_ID,
+      }),
+      ...slice,
+    ];
+    const h = makeStage(slice, { corpus });
+
+    const results = await h.stage.run(ctx, [eventId(2)]);
+
+    expect(results.get(eventId(2))).toEqual({
+      outcome: 'skipped',
+      reason: 'private_place',
+      detail: { sharedPlaceId: true },
+    });
+    expect(h.reverseGeocode).not.toHaveBeenCalled();
+    expect(h.placeQueries()[0]?.sql).toContain("e.metadata->>'PrivatePlace'");
+  });
+
+  it('reads the label from metadata only, never from which source wrote the event', async () => {
+    const h = makeStage([loadedRow(1, { semantic_type: 'home' })]);
+
+    await h.stage.run(ctx, [eventId(1)]);
+
+    const load = h.statements[0].sql;
+    expect(load).toContain("e.metadata->>'SemanticType'");
+    expect(load).toContain("e.metadata->>'PrivatePlace'");
+    expect(load).not.toMatch(/source_system/);
+  });
+});
+
+describe('EventReverseStage.run: one lookup for every visit to the same PlaceId', () => {
+  const ctx = { userId: USER };
+
+  it('asks once for visits to one place that fall in different cells', async () => {
+    // Three visits to one café, their recorded points ~20 m apart: three cells,
+    // so without the PlaceId three provider calls.
+    const visits = [0, 1, 2].map((i) =>
+      loadedRow(i + 1, {
+        lat: LISBON_CAFE.lat + i * 0.0002,
+        lng: LISBON_CAFE.lng,
+        semantic_type: 'unknown',
+        place_id: CAFE_PLACE_ID,
+      }),
+    );
+    expect(new Set(visits.map((v) => cellKey(Number(v.lat), Number(v.lng)))).size).toBe(3);
+
+    const h = makeStage(visits);
+    const results = await h.stage.run(
+      ctx,
+      visits.map((v) => v.id),
+    );
+
+    expect(h.reverseGeocode).toHaveBeenCalledTimes(1);
+    // At the earliest visit's point, which every later slice picks too.
+    expect(askedAbout(h.reverseGeocode.mock.calls, LISBON_CAFE)).toBe(true);
+    for (const visit of visits) {
+      expect(results.get(visit.id)).toMatchObject({ outcome: 'done', detail: { locationName: GOOGLEPLEX } });
+    }
+  });
+
+  it('sends ONE provider request for 200 visits to one place spread over four slices', async () => {
+    // The issue's number, end to end through the real GeocodeService and its
+    // cache: 200 visits, their points drifting across five cells, swept 50 at a
+    // time the way the pipeline hands slices out.
+    const visits = Array.from({ length: 200 }, (_, i) =>
+      loadedRow(i + 1, {
+        lat: LISBON_CAFE.lat + (i % 5) * 0.0002,
+        lng: LISBON_CAFE.lng,
+        semantic_type: 'unknown',
+        place_id: CAFE_PLACE_ID,
+      }),
+    );
+    const geocoder = realGeocoder();
+    const h = makeStage(visits, { geocodeService: geocoder.service });
+
+    const outcomes: string[] = [];
+    for (let start = 0; start < visits.length; start += 50) {
+      const ids = visits.slice(start, start + 50).map((v) => v.id);
+      const results = await h.stage.run(ctx, ids);
+      outcomes.push(...ids.map((id) => results.get(id)?.outcome ?? 'missing'));
+    }
+
+    expect(geocoder.provider.reverseGeocode).toHaveBeenCalledTimes(1);
+    expect(geocoder.provider.reverseGeocode).toHaveBeenCalledWith(LISBON_CAFE.lat, LISBON_CAFE.lng);
+    expect(geocoder.cache.size).toBe(1);
+    expect(outcomes).toEqual(Array(200).fill('done'));
+  });
+
+  it('sends ONE provider request when two slices with the same place run at the same time', async () => {
+    // `pipeline-enrich` works slices in parallel. Both reach the cache check
+    // before either has written the row, so without sharing the lookup in
+    // flight each slice pays for the café. Seen on a live stack: 97 ms apart.
+    const visits = Array.from({ length: 40 }, (_, i) =>
+      loadedRow(i + 1, { ...LISBON_CAFE, semantic_type: 'unknown', place_id: CAFE_PLACE_ID }),
+    );
+    const geocoder = realGeocoder();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    geocoder.provider.reverseGeocode.mockImplementation(async (lat: number, lng: number) => {
+      await held;
+
+      return {
+        status: 'OK',
+        lat,
+        lng,
+        normalizedAddress: 'Rua Inventada 1, 1100-000 Lisboa, Portugal',
+        components: {},
+      };
+    });
+    const h = makeStage(visits, { geocodeService: geocoder.service });
+
+    const first = h.stage.run(
+      ctx,
+      visits.slice(0, 20).map((v) => v.id),
+    );
+    const second = h.stage.run(
+      ctx,
+      visits.slice(20).map((v) => v.id),
+    );
+    // Let both slices get as far as they can while the first request is held.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [a, b] = await Promise.all([first, second]);
+
+    expect(geocoder.provider.reverseGeocode).toHaveBeenCalledTimes(1);
+    expect([...a.values(), ...b.values()].map((r) => r.outcome)).toEqual(Array(40).fill('done'));
+  });
+
+  it('asks again once a shared lookup has settled, so a throttled answer is not kept', async () => {
+    // The sharing lasts only while the request is in flight. A transient failure
+    // is not cached. The next slice must get to try the provider again.
+    const geocoder = realGeocoder();
+    geocoder.provider.reverseGeocode.mockResolvedValueOnce({ status: 'OVER_QUERY_LIMIT' } as never);
+    const h = makeStage([loadedRow(1, { ...LISBON_CAFE }), loadedRow(2, { ...LISBON_CAFE })], {
+      geocodeService: geocoder.service,
+    });
+
+    const throttled = await h.stage.run(ctx, [eventId(1)]);
+    const retried = await h.stage.run(ctx, [eventId(2)]);
+
+    expect(throttled.get(eventId(1))).toMatchObject({ outcome: 'failed', reason: 'provider_unavailable' });
+    expect(retried.get(eventId(2))).toMatchObject({ outcome: 'done' });
+    expect(geocoder.provider.reverseGeocode).toHaveBeenCalledTimes(2);
+  });
+
+  it('without the PlaceId, the same 200 visits cost one request per cell', async () => {
+    // The control for the test above: the saving is the PlaceId's, not the cache's.
+    const visits = Array.from({ length: 200 }, (_, i) =>
+      loadedRow(i + 1, { lat: LISBON_CAFE.lat + (i % 5) * 0.0002, lng: LISBON_CAFE.lng }),
+    );
+    const geocoder = realGeocoder();
+    const h = makeStage(visits, { geocodeService: geocoder.service });
+
+    for (let start = 0; start < visits.length; start += 50) {
+      await h.stage.run(
+        ctx,
+        visits.slice(start, start + 50).map((v) => v.id),
+      );
+    }
+
+    expect(geocoder.provider.reverseGeocode).toHaveBeenCalledTimes(5);
+  });
+
+  it('issues no place lookup at all for a slice with no PlaceId, so other sources are untouched', async () => {
+    const h = makeStage([loadedRow(1), loadedRow(2, { lat: 51.5033, lng: -0.1196 })]);
+
+    await h.stage.run(ctx, [eventId(1), eventId(2)]);
+
+    expect(h.placeQueries()).toHaveLength(0);
+    expect(h.reverseGeocode).toHaveBeenCalledTimes(2);
+  });
+
+  it('looks each PlaceId up once per slice, trimmed, for this user', async () => {
+    const h = makeStage([
+      loadedRow(1, { ...LISBON_CAFE, place_id: CAFE_PLACE_ID }),
+      loadedRow(2, { ...LISBON_CAFE, place_id: ` ${CAFE_PLACE_ID} ` }),
+      loadedRow(3, { ...LISBON_MUSEUM, place_id: 'ChIJ-made-up-museum' }),
+      loadedRow(4, { ...LISBON_MUSEUM, place_id: '   ' }),
+    ]);
+
+    await h.stage.run(ctx, [eventId(1), eventId(2), eventId(3), eventId(4)]);
+
+    expect(h.placeQueries()).toHaveLength(1);
+    expect(h.placeQueries()[0].params).toEqual([USER, [CAFE_PLACE_ID, 'ChIJ-made-up-museum']]);
+    expect(h.placeQueries()[0].sql).toMatch(/e\.user_id = \$1::uuid/);
+  });
+
+  it('falls back to the event’s own point when the place has no measured one', async () => {
+    const slice = [loadedRow(2, { ...LISBON_MUSEUM, place_id: 'ChIJ-made-up-museum' })];
+    const h = makeStage(slice, { corpus: [] });
+
+    const results = await h.stage.run(ctx, [eventId(2)]);
+
+    expect(results.get(eventId(2))).toMatchObject({ outcome: 'done' });
+    expect(askedAbout(h.reverseGeocode.mock.calls, LISBON_MUSEUM)).toBe(true);
+  });
+});
+
+describe('EventReverseStage.run: a visit that arrived with a name keeps it', () => {
+  const ctx = { userId: USER };
+
+  it('leaves an old Takeout visit with its own name and address alone', async () => {
+    // Old Takeout `placeVisit`s carry `name` and `address`; the importer writes
+    // them as the title and location name. Nothing is asked and nothing written,
+    // and the place lookup is not even run for it.
+    const h = makeStage([
+      loadedRow(1, {
+        ...LISBON_CAFE,
+        semantic_type: 'aliased_location',
+        place_id: CAFE_PLACE_ID,
+        location_name: 'Café Inventado, Rua Inventada 1, Lisboa',
+      }),
+    ]);
+
+    const results = await h.stage.run(ctx, [eventId(1)]);
+
+    expect(results.get(eventId(1))).toMatchObject({ outcome: 'skipped', reason: 'name_not_owned' });
+    expect(h.reverseGeocode).not.toHaveBeenCalled();
+    expect(h.placeQueries()).toHaveLength(0);
+    expect(h.update()).toBeUndefined();
   });
 });
 

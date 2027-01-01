@@ -107,6 +107,17 @@ That includes where a person's phone has been. Three paths send an exact positio
   ordinary stop rarely gets there. Somebody who keeps moving around one place can, and so can an
   imported track.
 
+Events are named by `enrich.event_reverse`. It never sends the coordinates of an event that a
+source marked as home or work (`SemanticType` in the event's metadata, as Google Timeline visits
+carry it, or `PrivatePlace`, the importer's own verdict from other evidence), nor of a visit that
+shares a Google place ID (`PlaceId`) with one. Every visit to one
+place ID is looked up once, at one coordinate (`EventReverseStage.integration.spec.ts`). The
+legacy reverse backfill in `GeocodeBatchListener` refuses the same events and leaves every event
+with a place ID to `enrich.event_reverse`. Position fixes carry no such label, so
+`enrich.position_reverse` skips every fix within 200 m of one of the person's home or work points
+instead: those visits, the visits sharing their place ID and known places in the home or work
+role (`PositionReverseStage.integration.spec.ts`).
+
 Portal may pass a position on to an outside geocoding service. The location dialogs, the add-place
 sheet, the iPhone prompts and Settings → Privacy tell people this and have to change with it
 (`LocationSection.test.tsx`, `CurrentLocationField.test.tsx`,

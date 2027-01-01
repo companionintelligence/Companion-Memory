@@ -33,6 +33,7 @@ import {
   VIDEO_PLAYBACK_SWEEP_QUEUE,
   VideoPlaybackSweepRequestEvent,
 } from '@ci/domains/files';
+import { reverseBackfillSql } from '@ci/domains/geocode';
 import { EventEntity } from '@ci/domains/memory';
 import { EstimateLocationBatchRequestEvent, GeocodeBatchRequestEvent } from '@ci/domains/memory/events';
 import {
@@ -647,17 +648,22 @@ export class MaintenanceController {
     const limit = body.limit ?? config.geocoding.batchSize;
     const retryNull = body.retryNull ?? false;
 
-    // Candidate set: coordinates present, name missing — the inverse of the
-    // forward backfill's filter — minus estimated coordinates, which the
-    // listener refuses (GeocodeBatchListener.selectReverseCandidates).
-    const candidateCount = await this.dataSource
+    // Candidate set: exactly what GeocodeBatchListener's auto-selection names.
+    // Coordinates present and name missing (the inverse of the forward
+    // backfill's filter), less what the listener refuses: estimated
+    // coordinates, home and work and events with a PlaceId (those are
+    // enrich.event_reverse's to name).
+    const countQuery = this.dataSource
       .getRepository(EventEntity)
       .createQueryBuilder('event')
-      .where('event.user_id = :userId', { userId })
-      .andWhere('event.location_coordinates IS NOT NULL')
-      .andWhere("(event.location_name IS NULL OR btrim(event.location_name) = '')")
-      .andWhere("COALESCE(event.metadata->>'location_source', '') <> 'estimated'")
-      .getCount();
+      .where('event.user_id = :userId', { userId });
+    const { always, autoSelection } = reverseBackfillSql('event');
+
+    for (const predicate of [...always, ...autoSelection]) {
+      countQuery.andWhere(predicate);
+    }
+
+    const candidateCount = await countQuery.getCount();
 
     const estimatedEventCount = Math.min(candidateCount, limit);
 

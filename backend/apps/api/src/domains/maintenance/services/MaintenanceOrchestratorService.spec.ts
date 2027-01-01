@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 
+import { privateLabelSql, reverseBackfillSql, sharesPrivatePlaceSql } from '@ci/domains/geocode';
 import { EventEntity } from '@ci/domains/memory';
 import { GeocodeBatchRequestEvent } from '@ci/domains/memory/events';
 import { PipelineSweepEvent } from '@ci/domains/pipeline/events';
@@ -537,6 +538,25 @@ describe('MaintenanceOrchestratorService', () => {
 
     expect(eventCountQb.andWhere).toHaveBeenCalledWith(
       "COALESCE(event.metadata->>'location_source', '') <> 'estimated'",
+    );
+  });
+
+  it("reverse_geocode counts exactly what the listener's auto-selection names", async () => {
+    // Home and work, visits sharing their PlaceId and every event with a PlaceId
+    // are refused by the listener, so a count that kept them would enqueue an
+    // empty batch on every run.
+    const { service, eventCountQb } = makeService();
+
+    await service.orchestrate(USER_ID, { stages: ['reverse_geocode'] });
+
+    const { always, autoSelection } = reverseBackfillSql('event');
+    expect(eventCountQb.andWhere.mock.calls.map(([clause]) => clause)).toEqual([...always, ...autoSelection]);
+    // Home and work by either key (`SemanticType` or the importer's `PrivatePlace`) and their places.
+    expect(eventCountQb.andWhere.mock.calls.map(([clause]) => clause)).toEqual(
+      expect.arrayContaining([
+        `NOT ${privateLabelSql('event.metadata')}`,
+        `NOT ${sharesPrivatePlaceSql('event')}`,
+      ]),
     );
   });
 
