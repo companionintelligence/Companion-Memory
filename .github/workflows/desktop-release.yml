@@ -1488,7 +1488,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
-          TITLE: Desktop ${{ needs.version.outputs.version }} (${{ steps.platforms.outputs.names }})
+          TITLE: Companion Memory Desktop v${{ needs.version.outputs.version }} (${{ steps.platforms.outputs.names }})
           BODY: ${{ steps.platforms.outputs.body }}
         run: |
           set -euo pipefail

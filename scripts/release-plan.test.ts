@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -133,4 +134,17 @@ test('phonesPlan reads tags and the diff through the git runner it is given', ()
   assert.equal(plan.app_version, '2026.11.18');
   assert.deepEqual(calls[1].slice(0, 4), ['diff', '--name-only', 'mobile-v2026.11.17', 'v2026.11.18']);
   assert.ok(PHONE_PATHS.includes('yarn.lock') && PHONE_PATHS.includes('package.json'));
+});
+
+test('release titles identify Companion Memory while date recuts keep their channel tags', () => {
+  const server = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const desktop = readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8');
+  assert.ok(server.includes('--title "Companion Memory Server ${TAG}"'));
+  assert.ok(desktop.includes('TITLE: Companion Memory Desktop v${{ needs.version.outputs.version }} ('));
+  for (const version of ['2026.11.17', '2026.11.17.1']) {
+    const plan = desktopPlan(`v${version}`);
+    assert.equal(plan.version, version);
+    assert.equal(plan.tag, `desktop-v${version}`);
+    assert.equal(appVersion(plan.version), '2026.11.17');
+  }
 });
