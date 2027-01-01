@@ -179,6 +179,7 @@ export const SERVICE_LOGO: Record<string, string> = {
   gmail: 'gmail.svg',
   google_photos: 'google_photos.svg',
   google_location: 'google_location.svg',
+  google_timeline: 'google_location.svg',
   google_calendar: 'google_calendar.svg',
   google_contacts: 'google_contacts.svg',
   youtube: 'youtube.svg',

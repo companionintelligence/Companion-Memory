@@ -6,6 +6,7 @@ import { AlertTriangle, Check, ChevronUp, RefreshCcw, X } from '@ci/shadcn/icons
 import {
   DESTINATION_LABELS,
   compactNumber,
+  contentsNotes,
   missingDetailsNote,
   runStatusLabel,
   serviceLabels,
@@ -333,12 +334,15 @@ function StageDetail({
         )
       : 0,
   );
+  // What each file held, for the sources that count it (Google Timeline).
+  const held = Array.isArray(detail.sources) ? contentsNotes(detail.sources, sources) : [];
   // UnpackStage's note that it copied the inbox unit but could not delete it.
   const leftInInbox = isRecord(detail.leftInInbox) ? detail.leftInInbox : null;
 
   if (
     !leftInInbox &&
     !withoutDetails &&
+    !held.length &&
     !recognized.length &&
     !rejected.length &&
     !destinations &&
@@ -369,6 +373,10 @@ function StageDetail({
       {recognized.length ? <p>Found: {serviceLabels(recognized, sources).join(', ')}</p> : null}
 
       {withoutDetails ? <p>{withoutDetails}</p> : null}
+
+      {held.map((note) => (
+        <p key={note}>{note}</p>
+      ))}
 
       {pushed != null && (
         <p className="text-sm font-medium text-foreground">

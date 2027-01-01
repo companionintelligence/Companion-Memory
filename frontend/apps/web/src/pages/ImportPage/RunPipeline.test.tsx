@@ -260,6 +260,33 @@ describe('RunPipeline stage detail', () => {
     expect(screen.queryByText(/without details/)).not.toBeInTheDocument();
   });
 
+  it('says what a Google Timeline file held', () => {
+    render(
+      <RunPipeline
+        run={runWith({
+          sources: [
+            {
+              dataSource: 'google_timeline',
+              written: 12,
+              contents: {
+                counts: { points: 6, visits: 5, activities: 2, trip_summaries: 1 },
+                firstTime: '2024-05-31T23:00:00.000Z',
+                lastTime: '2024-06-09T17:00:00.000Z',
+              },
+            },
+          ],
+        })}
+        sources={[{ name: 'google_timeline', title: 'Google Timeline' }]}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        /^Google Timeline held 5 visits, 2 travel legs, 1 trip summary and 6 route points, from /,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('does not call an upload imported while it still waits for Sync', () => {
     const upload = {
       ...runWith({}),
