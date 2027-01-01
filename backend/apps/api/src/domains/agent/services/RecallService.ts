@@ -267,6 +267,7 @@ export class RecallService {
         if (mustPropagate(err)) {
           throw err;
         }
+
         coverage.partial = true;
         this.logger.warn('Memory retrieval channel unavailable', { userId: context.userId });
 
@@ -433,6 +434,7 @@ export class RecallService {
       if (coverage.partial) {
         return { block, resultCount: lines.length, lines, partial: true };
       }
+
       record(lines.length);
 
       return { block, resultCount: lines.length, lines };

@@ -136,6 +136,7 @@ describe('POST /memory/recall coverage', () => {
       } else {
         search.mockRejectedValueOnce(outage);
       }
+
       searchMessages.mockResolvedValue([{ id: 'survivor' }]);
       findByIds.mockResolvedValue([{ id: 'survivor', content: 'One message' }]);
 
