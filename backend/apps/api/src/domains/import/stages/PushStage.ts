@@ -1424,14 +1424,21 @@ export class PushStage implements ImportStageRunner {
    * one that reached `events` carrying a coordinate: the two donors
    * `enrich.estimate_location` reads. The instant is the one the destination
    * row got (`toCanonical`'s `startTime`), in UTC to the microsecond.
+   *
+   * Only dated rows. An undated labeled place still reaches `events` with its
+   * coordinate, but its `start_time` is the import moment, which says nothing
+   * about when anyone was there. Counting it would stretch the span from the
+   * real history to today and re-open the photos taken around the import
+   * against a pin that was never a fix.
    */
   private async locationSpan(runId: string): Promise<{ from: string; to: string } | null> {
     const [row] = await this.dataSource.query<Array<{ from: string | null; to: string | null }>>(
       `SELECT to_char(min(l.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "from",
               to_char(max(l.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "to"
-         FROM (SELECT COALESCE(occurred_at, created_at) AS at
+         FROM (SELECT occurred_at AS at
                  FROM ci_import.staged_items
                 WHERE run_id = $1::uuid
+                  AND occurred_at IS NOT NULL
                   AND push_status = 'pushed'
                   AND (pushed_ref -> 'destinations' ? 'position'
                        OR (pushed_ref -> 'destinations' ? 'events'

@@ -510,6 +510,81 @@ describeWithDatabase(`the push stage (${importDatabase.target})`, () => {
     expect(outcome.detail.locationEstimates).toMatchObject({ error: 'pgboss down' });
   });
 
+  /** Stage one row with a coordinate. `occurredAt` null is a record its source gave no time. */
+  async function stageLocated(
+    runId: string,
+    row: { dataSource: string; classification: string; hash: string; occurredAt: string | null },
+  ): Promise<string> {
+    const [item] = await harness.dataSource.query<Array<{ id: string }>>(
+      `INSERT INTO ci_import.staged_items
+         (run_id, user_id, data_source, classification, content_hash, occurred_at, latitude, longitude, metadata)
+       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::timestamptz, 38.7139, -9.1335, '{}'::jsonb)
+       RETURNING id`,
+      [runId, harness.userId, row.dataSource, row.classification, row.hash, row.occurredAt],
+    );
+
+    return item.id;
+  }
+
+  function reopenKicks(signals: { send: jest.Mock }) {
+    return kicksFor<{ userId: string; from: string; to: string; requestedBy: string }>(
+      signals,
+      EstimateLocationReopenRequestEvent,
+    );
+  }
+
+  it('leaves an undated labeled place out of the span, though it reaches events with its pin', async () => {
+    // A Takeout "Labeled places" entry has a coordinate and no time. It still
+    // gets its events row, dated the import moment (`toCanonical`), so a span
+    // that counted it would run from the track to today.
+    const runId = await harness.startRun();
+    const fixes = ['2024-03-10T09:00:00.000000Z', '2024-03-10T11:00:00.000000Z'];
+
+    for (const [index, at] of fixes.entries()) {
+      await stageLocated(runId, {
+        dataSource: 'gpx',
+        classification: 'location',
+        hash: `trkpt-${index}`,
+        occurredAt: at,
+      });
+    }
+
+    await stageLocated(runId, {
+      dataSource: 'google_maps_places',
+      classification: 'place',
+      hash: 'labeled-gym',
+      occurredAt: null,
+    });
+
+    const { stage, signals, sent } = makeStage();
+
+    await stage.run(contextFor(runId));
+
+    expect(sent.filter(({ destination }) => destination === 'events')).toHaveLength(1);
+    expect(reopenKicks(signals).map(({ payload }) => [payload.from, payload.to])).toEqual([
+      [fixes[0], fixes[1]],
+    ]);
+  });
+
+  it('asks for no re-open when the only location it wrote has no time', async () => {
+    const runId = await harness.startRun();
+
+    await stageLocated(runId, {
+      dataSource: 'google_maps_places',
+      classification: 'place',
+      hash: 'labeled-home',
+      occurredAt: null,
+    });
+
+    const { stage, signals, sent } = makeStage();
+
+    const outcome = await stage.run(contextFor(runId));
+
+    expect(sent.filter(({ destination }) => destination === 'events')).toHaveLength(1);
+    expect(reopenKicks(signals)).toHaveLength(0);
+    expect(outcome.detail).not.toHaveProperty('locationEstimates');
+  });
+
   it('counts entities in its own total, so Read and Save agree on one import', async () => {
     // A real Amazon archive read 10,890 and saved 10,808. Nothing was lost: the
     // parse stage counts items AND entities, while this stage's denominator was
