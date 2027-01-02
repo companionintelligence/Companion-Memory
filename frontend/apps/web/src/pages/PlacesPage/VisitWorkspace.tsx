@@ -26,6 +26,7 @@ function ReviewPermission({
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [share, setShare] = useState(false);
   const [room, setRoom] = useState(false);
+  const [preview, setPreview] = useState(false);
   const [design, setDesign] = useState(false);
   const [guide, setGuide] = useState<Guide>('oscar');
   const dialogue = canDialogue && share ? guide : undefined;
@@ -60,7 +61,8 @@ function ReviewPermission({
           <p>
             If enabled, Oscar, June and Iris can use the Scan editor to read and update the last 24 exchanges
             and any floor plans you attach to these visits. Ending access keeps both. Sign in to the same
-            Memory on another device and choose these visits to resume. Compass and Atlas never receive them.
+            Memory on another device and choose these visits to resume. Conversations stay private to the
+            guides.
           </p>
           {dialogue && (
             <>
@@ -85,7 +87,7 @@ function ReviewPermission({
                   checked={design}
                   onChange={(e) => setDesign(e.target.checked)}
                 />
-                Save What if kitchen designs in Memory
+                Save What if layouts in Memory
               </label>
               <p>
                 Allow Scan and your guides to read and change proposed layouts, appliance dimensions, notes
@@ -119,6 +121,24 @@ function ReviewPermission({
           )}
         </div>
       )}
+      {canDialogue && (
+        <div className="rounded-md border p-3">
+          <label className="flex min-h-11 items-center gap-2 font-medium">
+            <input
+              type="checkbox"
+              checked={preview}
+              disabled={pending}
+              onChange={(e) => setPreview(e.target.checked)}
+            />
+            Show this visit’s What if layout in Compass
+          </label>
+          <p>
+            Share the floor plan, door settings and selected furniture layout for this review only. Choose a
+            visit whose plan and saved layout share its verified room frame. Changes end the preview. Notes,
+            floor marks and other layouts stay private.
+          </p>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {views.map((v) => (
           <Button
@@ -136,6 +156,7 @@ function ReviewPermission({
                   setPhase(next);
                   if (next === 'ended' || next === 'unavailable') {
                     setShare(false);
+                    setPreview(false);
                     setRoom(false);
                     setDesign(false);
                   }
@@ -144,6 +165,7 @@ function ReviewPermission({
                 v === 'scan' ? dialogue : undefined,
                 v === 'scan' && !!dialogue && room,
                 v === 'scan' && !!dialogue && design,
+                v === 'compass' && !!canDialogue && preview,
               );
             }}
           >
@@ -480,6 +502,9 @@ export function VisitWorkspace({ comparison, load, canDialogue = false }: Props)
           </div>
           <PositionDifferences analysis={analysis} selected={change.objectId} onSelect={choose} />
           <ReviewPermission
+            key={[a.visitId, a.revision, b.visitId, b.revision, record, change.objectId, canDialogue].join(
+              '-',
+            )}
             comparison={comparison}
             load={load}
             objectId={change.objectId}

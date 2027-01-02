@@ -647,6 +647,20 @@ describe('foreground synchronization', () => {
   };
   const visits = [after, before].map(toHeading);
   const list = { visits, nextCursor: null };
+  it('binds the optional Compass preview to the selected visit and resets consent on switch', () => {
+    render(<VisitWorkspace comparison={pair} load={vi.fn()} canDialogue />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open visit workspace' }));
+    const consent = () =>
+      screen.getByRole('checkbox', { name: 'Show this visit’s What if layout in Compass' });
+    expect(consent()).not.toBeChecked();
+    fireEvent.click(consent());
+    expect(consent()).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: /^Visit B/ }));
+    expect(consent()).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: /^Visit A/ }));
+    expect(consent()).not.toBeChecked();
+  });
+
   it('requires fresh opt-in before sharing a conversation with any guide', async () => {
     const request = vi
       .mocked(fetchJson)
@@ -664,7 +678,7 @@ describe('foreground synchronization', () => {
     expect(screen.getByRole('button', { name: 'Open Scan editor' })).toBeEnabled();
     fireEvent.click(share);
     const room = screen.getByRole('checkbox', { name: 'Save 3D rooms and guide placement in Memory' });
-    const design = screen.getByRole('checkbox', { name: 'Save What if kitchen designs in Memory' });
+    const design = screen.getByRole('checkbox', { name: 'Save What if layouts in Memory' });
     expect(design).not.toBeChecked();
     fireEvent.click(design);
     expect(room).not.toBeChecked();
@@ -676,7 +690,7 @@ describe('foreground synchronization', () => {
     expect(
       screen.getByRole('checkbox', { name: 'Save 3D rooms and guide placement in Memory' }),
     ).not.toBeChecked();
-    const newDesign = screen.getByRole('checkbox', { name: 'Save What if kitchen designs in Memory' });
+    const newDesign = screen.getByRole('checkbox', { name: 'Save What if layouts in Memory' });
     expect(newDesign).not.toBeChecked();
     fireEvent.click(newDesign);
     const selects = screen.getByRole('combobox', { name: 'Start with' });

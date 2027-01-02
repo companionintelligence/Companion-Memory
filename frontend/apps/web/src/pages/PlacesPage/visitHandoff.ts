@@ -13,12 +13,6 @@ export type Viewer = keyof typeof destinations;
 export type VisitRequest = (path: string, signal: AbortSignal, init?: RequestInit) => Promise<unknown>;
 type Phase = 'opening' | 'active' | 'ended' | 'unavailable';
 
-const permission = z.strictObject({
-  grant: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
-  expiresAt: z.number().int().positive(),
-  pair: visitFile,
-});
-
 const guide = z.enum(['oscar', 'june', 'iris']);
 export type Guide = z.infer<typeof guide>;
 const text = (max: number) =>
@@ -45,6 +39,10 @@ const version = z.int().nonnegative().max(2147483647);
 const metres = z.number().min(-500).max(500);
 const edge = z.tuple([metres, metres, metres, metres]);
 const floorPlan = z.strictObject({
+  frameId: z
+    .string()
+    .regex(/^[a-f0-9]{32}$/)
+    .optional(),
   outlines: z
     .array(
       z
@@ -84,31 +82,76 @@ const roomResponse = z.strictObject({ version, scope: uuid, room: roomState });
 // Proposed layouts live in a visit's plan frame. Keep their scope, version and history
 // independent of both the measured room and observations. Only bounded values cross the port.
 const dimension = z.number().min(0.05).max(6);
-const item = z
-  .strictObject({
-    id: uuid,
-    kind: z.enum(['dishwasher', 'fridge', 'oven', 'cabinet', 'island', 'table', 'chair', 'counter']),
-    x: metres,
-    z: metres,
-    width: dimension,
-    depth: dimension,
-    height: dimension,
-    rotation: z.literal([0, 90, 180, 270]),
-    projection: z.number().min(0).max(3),
-    open: z.boolean(),
-  })
-  .refine((i) => !i.open || i.projection > 0);
+const itemFields = z.strictObject({
+  id: uuid,
+  observedId: z
+    .string()
+    .regex(/^[a-f0-9]{32}$/)
+    .optional(),
+  kind: z.enum(['dishwasher', 'fridge', 'oven', 'cabinet', 'island', 'table', 'chair', 'counter']),
+  x: metres,
+  z: metres,
+  width: dimension,
+  depth: dimension,
+  height: dimension,
+  rotation: z.literal([0, 90, 180, 270]),
+  projection: z.number().min(0).max(3),
+  open: z.boolean(),
+});
+const item = itemFields.refine((i) => !i.open || i.projection > 0);
 const designText = (limit: number) =>
   z
     .string()
     .max(limit)
     .refine((s) => s === s.trim() && !/[\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(s));
 const name = designText(48).min(1);
+const door = z
+  .object({
+    opening: z.number().int().min(0).max(127),
+    hinge: z.enum(['start', 'end']),
+    side: z.enum(['left', 'right', 'slide']),
+    travel: z.number().finite().min(1).max(180),
+    width: z.number().finite().min(0.1).max(6),
+    height: z.number().finite().min(0.1).max(6),
+    source: z.enum(['plan', 'tape']),
+  })
+  .strict();
+const doors = z
+  .array(door)
+  .max(12)
+  .refine((values) => new Set(values.map((d) => d.opening)).size === values.length);
+const uniqueObservations = (items: Array<{ observedId?: string }>) => {
+  const ids = items.flatMap((i) => (i.observedId ? [i.observedId] : []));
+
+  return new Set(ids).size === ids.length;
+};
+
+const previewSchema = z.strictObject({
+  record: z.enum(['a', 'b']),
+  visitId: z.string().regex(/^[a-f0-9]{32}$/),
+  revision: version.positive(),
+  frameId: z.string().regex(/^[a-f0-9]{32}$/),
+  version: version.positive(),
+  plan: floorPlan,
+  items: z
+    .array(itemFields.omit({ id: true }).refine((i) => !i.open || i.projection > 0))
+    .max(24)
+    .refine(uniqueObservations),
+  doors,
+});
+const permission = z.strictObject({
+  grant: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
+  expiresAt: z.number().int().positive(),
+  pair: visitFile,
+  preview: previewSchema.optional(),
+});
 const layout = z.strictObject({
+  doors: doors.optional(),
   name,
   items: z
     .array(item)
     .max(24)
+    .refine(uniqueObservations)
     .refine((items) => new Set(items.map((i) => i.id.toLowerCase())).size === items.length),
 });
 const decision = z.enum(['draft', 'preferred']);
@@ -243,8 +286,15 @@ export function openVisitReview(
   startWith?: Guide,
   allowRoom = false,
   allowDesign = false,
+  allowPreview = false,
 ) {
   const { before, after } = comparison;
+  const sameFrames = (values: z.infer<typeof plans>) =>
+    values.every(({ frameId }, index) => {
+      const visit = index === 0 ? before : after;
+
+      return frameId === undefined || (visit.aligned && visit.frameId === frameId);
+    });
   const pairKey = {
     before: before.visitId,
     after: after.visitId,
@@ -258,6 +308,7 @@ export function openVisitReview(
   const room = !!dialogue && allowRoom;
   const design = !!dialogue && allowDesign;
   const permissions = { ...(room && { room: true }), ...(design && { design: true }) };
+  const preview = app === 'compass' && allowPreview ? selection.record : undefined;
   const destination = new URL(destinations[app]);
   if (dialogue) {
     destination.searchParams.set('voiceReview', '1');
@@ -333,6 +384,7 @@ export function openVisitReview(
     const forRoom = input.action === 'room-read' || input.action === 'room-save';
     const forDesign = input.action === 'design-read' || input.action === 'design-save';
     if (
+      (input.action === 'plans' && input.plans && !sameFrames(input.plans)) ||
       (forRoom && !room) ||
       (forDesign && !design) ||
       (input.action === 'design-save' && input.design?.registration !== undefined && !room)
@@ -397,7 +449,13 @@ export function openVisitReview(
       }
 
       const state = dialogueState.safeParse(result);
-      if (signal.aborted || expired() || !state.success || !state.data.turns.every(permitted)) {
+      if (
+        signal.aborted ||
+        expired() ||
+        !state.success ||
+        (state.data.plans && !sameFrames(state.data.plans)) ||
+        !state.data.turns.every(permitted)
+      ) {
         return close('unavailable');
       }
 
@@ -475,7 +533,13 @@ export function openVisitReview(
       const reply = permission.parse(
         await post(
           'review',
-          { ...pairKey, viewer, ...(dialogue && { dialogue: true }), ...permissions },
+          {
+            ...pairKey,
+            viewer,
+            ...(dialogue && { dialogue: true }),
+            ...permissions,
+            ...(preview && { preview }),
+          },
           AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         ),
       );
@@ -486,6 +550,19 @@ export function openVisitReview(
       }
 
       grant = reply.grant;
+      const visit = selection.record === 'a' ? before : after;
+      if (
+        reply.preview?.record !== preview ||
+        (reply.preview &&
+          (!visit.aligned ||
+            visit.frameId !== reply.preview.frameId ||
+            visit.frameId !== reply.preview.plan.frameId ||
+            visit.revision !== reply.preview.revision ||
+            visit.visitId !== reply.preview.visitId))
+      ) {
+        throw new Error('The proposed layout changed.');
+      }
+
       expires = reply.expiresAt;
       const remaining = expires - Date.now();
       if (
@@ -508,6 +585,7 @@ export function openVisitReview(
       port!.postMessage({
         type: 'companion.review.open.v1',
         pair: reply.pair,
+        ...(reply.preview && { preview: reply.preview }),
         selection,
         ...(dialogue && { dialogue: { ...dialogue, ...permissions } }),
       });

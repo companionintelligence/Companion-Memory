@@ -22,10 +22,12 @@ export const reviewSelection = z
     dialogue: z.literal(true).optional(),
     room: z.literal(true).optional(),
     design: z.literal(true).optional(),
+    preview: z.enum(['a', 'b']).optional(),
   })
   .strict()
   .refine(
     (input) =>
+      (!input.preview || input.viewer === 'compass') &&
       (!input.dialogue || input.viewer === 'oscar') &&
       (!(input.room || input.design) || input.dialogue === true),
   );
@@ -85,7 +87,10 @@ type Review = {
 export class SpatialReviews {
   private readonly active = new Map<string, Review>();
 
-  constructor(private readonly visits: Pick<SpatialVisitService, 'compare' | 'designScopes'>) {}
+  constructor(
+    private readonly visits: Pick<SpatialVisitService, 'compare' | 'designScopes'> &
+      Partial<Pick<SpatialVisitService, 'previewDesign'>>,
+  ) {}
 
   private async snapshot(context: UserServiceContext, selection: Selection) {
     // One owner-filtered database snapshot. compare validates both rows, their
@@ -102,15 +107,28 @@ export class SpatialReviews {
 
     // Bind the original stored rows, including both frames, without retaining
     // a copy of any names, coordinates or other observations in the registry.
-    const fingerprint = fingerprintOf(before, after);
+    const proposal = selection.preview
+      ? await this.visits.previewDesign?.(context, before, after, selection.preview)
+      : undefined;
+    if (selection.preview && !proposal) {
+      throw new NotFoundException();
+    }
+
+    // A new plan can reuse a version number. Include its private scope in
+    // the digest while returning only the public projection to the viewer.
+    const fingerprint = proposal
+      ? createHash('sha256')
+          .update(JSON.stringify([before, after, proposal]))
+          .digest('hex')
+      : fingerprintOf(before, after);
 
     const scopes = selection.design ? await this.visits.designScopes(context, selection) : undefined;
 
-    return { before, after, fingerprint, scopes };
+    return { before, after, fingerprint, scopes, preview: proposal?.preview };
   }
 
   async open(context: UserServiceContext, selection: Selection) {
-    const { before, after, fingerprint, scopes } = await this.snapshot(context, selection);
+    const { before, after, fingerprint, scopes, preview } = await this.snapshot(context, selection);
     const owner = context.userId;
     // Check capacity after the asynchronous read, just before reserving the slot.
     // One account cannot evict another owner's active review.
@@ -126,6 +144,7 @@ export class SpatialReviews {
     return {
       grant,
       expiresAt,
+      ...(preview && { preview }),
       pair: { schema: 'companion.visits.v1', visits: [project(before), project(after)] },
     };
   }

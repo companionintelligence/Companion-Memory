@@ -3,8 +3,16 @@ import { DataSource, type EntityManager, QueryFailedError } from 'typeorm';
 
 import type { UserServiceContext } from '@ci/common/context';
 
-import { designState, nextDesign, onPlan, visibleDesign, type DesignRequest } from '../spatialDesign';
-import { dialogueState, nextDialogue, type DialogueRequest } from '../spatialDialogue';
+import {
+  designPreview,
+  designReferencesMatch,
+  designState,
+  nextDesign,
+  onPlan,
+  visibleDesign,
+  type DesignRequest,
+} from '../spatialDesign';
+import { spatialPlan, dialogueState, nextDialogue, type DialogueRequest } from '../spatialDialogue';
 import { nextRoom, roomState, type RoomRequest } from '../spatialRoom';
 import {
   compareSpatialVisits,
@@ -117,6 +125,30 @@ export class SpatialVisitService {
 
       const next = nextDialogue(parsed.data, input, before, after);
       if (next !== parsed.data) {
+        // The visit locks in inReview also serialize room saves. A replacement
+        // must not silently drop a concurrent plan-only placement. Explicit
+        // plan removal retains its existing invalidation semantics.
+        if ('plans' in input && input.plans && parsed.data.plans) {
+          const [attached] = await manager.query<Array<{ record: string }>>(
+            `SELECT record FROM ci.spatial_rooms
+              WHERE review_owner = $1 AND before_id = $2 AND after_id = $3
+                AND room->'mesh' = 'null'::jsonb
+                AND ($4::jsonb -> (CASE WHEN record = 'a' THEN 0 ELSE 1 END))
+                    IS DISTINCT FROM ($5::jsonb -> (CASE WHEN record = 'a' THEN 0 ELSE 1 END))
+              LIMIT 1`,
+            [
+              context.userId,
+              input.before,
+              input.after,
+              JSON.stringify(parsed.data.plans),
+              JSON.stringify(input.plans),
+            ],
+          );
+          if (attached) {
+            throw new ConflictException('Clear the affected plan placement before replacing a plan.');
+          }
+        }
+
         try {
           await manager.query(
             `INSERT INTO ci.spatial_dialogues
@@ -165,12 +197,41 @@ export class SpatialVisitService {
     return rows.map(({ scope }) => scope).join(',');
   }
 
+  // Pin both exact visit snapshots in the same read as the decision and plan.
+  // The caller fingerprints the result on every lease renewal.
+  async previewDesign(
+    context: UserServiceContext,
+    before: SpatialVisit,
+    after: SpatialVisit,
+    record: 'a' | 'b',
+  ) {
+    const [stored] = await this.dataSource.manager.query<Array<{ plan: unknown }>>(
+      `SELECT s.version, s.scope, s.design, s.history,
+              d.plans -> (CASE WHEN s.record = 'a' THEN 0 ELSE 1 END) AS plan
+         FROM ci.spatial_designs s
+         JOIN ci.spatial_dialogues d USING (review_owner, before_id, after_id)
+         JOIN ci.reviewed_spatial_visits a ON a.user_id = s.review_owner AND a.visit_id = s.before_id
+         JOIN ci.reviewed_spatial_visits b ON b.user_id = s.review_owner AND b.visit_id = s.after_id
+        WHERE s.review_owner = $1 AND s.before_id = $2 AND s.after_id = $3 AND s.record = $4
+          AND d.before_revision = a.revision AND d.after_revision = b.revision
+          AND a.snapshot = $5::jsonb AND b.snapshot = $6::jsonb`,
+      [context.userId, before.visitId, after.visitId, record, JSON.stringify(before), JSON.stringify(after)],
+    );
+    if (!stored) {
+      throw new NotFoundException();
+    }
+
+    const { plan, ...state } = stored;
+
+    return designPreview(state, plan, record === 'a' ? before : after, record);
+  }
+
   async design(
     context: UserServiceContext,
     input: DesignRequest,
     authorize: Authorize & { allowRegistration: boolean },
   ) {
-    return this.inReview(context, input, authorize, async (manager, key) => {
+    return this.inReview(context, input, authorize, async (manager, key, before, after) => {
       const [stored] = await manager.query<Array<{ plan: unknown }>>(
         `SELECT s.version, s.scope, s.design, s.history,
                 d.plans -> (CASE WHEN s.record = 'a' THEN 0 ELSE 1 END) AS plan
@@ -195,6 +256,15 @@ export class SpatialVisitService {
       }
 
       const next = nextDesign(parsed.data, input, authorize.allowRegistration, plan);
+      const floor = spatialPlan.safeParse(plan);
+      if (
+        next.design &&
+        (!floor.success ||
+          !designReferencesMatch(next.design, floor.data, input.record === 'a' ? before : after))
+      ) {
+        throw new BadRequestException('Use objects and openings from this visit.');
+      }
+
       if (next !== parsed.data) {
         await manager.query(
           `UPDATE ci.spatial_designs SET version = $6, design = $7::jsonb, history = $8::jsonb
