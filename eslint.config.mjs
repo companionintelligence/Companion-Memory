@@ -89,6 +89,7 @@ export default [
     // under Node, outside the Yarn workspaces (see that app's README).
     files: [
       'scripts/*.cjs',
+      'scripts/scanned-places/*.cjs',
       'frontend/apps/desktop/scripts/*.cjs',
       'frontend/apps/android/scripts/*.cjs',
       'backend/apps/cli/bin/*.cjs',
