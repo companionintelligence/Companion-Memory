@@ -24,7 +24,7 @@ PODS:
     - Capacitor
   - CapacitorSplashScreen (8.0.3):
     - Capacitor
-  - CapacitorStatusBar (8.0.5):
+  - CapacitorStatusBar (8.0.6):
     - Capacitor
   - CiCapacitorAppLock (0.0.0):
     - Capacitor
@@ -180,7 +180,7 @@ SPEC CHECKSUMS:
   CapacitorPushNotifications: ca46cab259f9e92e1f7caa863929b64e3c333641
   CapacitorSecureStoragePlugin: 2906a5fe9d33fdf2cb8dd5313bde457851020c0c
   CapacitorSplashScreen: 61d597b5e1adf3674dd0951ef7236d47e166a380
-  CapacitorStatusBar: 111816ac592abad38ee462226c04f0956ff133f8
+  CapacitorStatusBar: 1bc411f917c0c120b35f7690fc722974c9600ec1
   CiCapacitorAppLock: 211fa139fd3f62f16380b3ad55e60ec755dfd11a
   CiCapacitorLocalHub: 958616888ffc9906263af12ef447450871c80408
   CiCapacitorSpeech: c186847fc27adaf0d5f574734cfe0423357e6ece
