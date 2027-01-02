@@ -4,8 +4,8 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { z } from 'zod/v3';
 
 import { dialogueRead, spatialPlan } from './spatialDialogue';
-import { spatialId, type SpatialVisit } from './spatialVisit';
 import { planRegistration } from './spatialRoom';
+import { spatialId, type SpatialVisit } from './spatialVisit';
 
 // Local plan coordinates only. A proposal can overlap a wall or another
 // item while it is being edited. Only separately selected floor marks can
@@ -53,8 +53,10 @@ const doors = z
   .refine((values) => new Set(values.map((d) => d.opening)).size === values.length);
 const uniqueObservations = (items: Array<{ observedId?: string }>) => {
   const ids = items.flatMap((i) => (i.observedId ? [i.observedId] : []));
+
   return new Set(ids).size === ids.length;
 };
+
 const layout = z
   .object({ name, items: z.array(item).max(24).refine(uniqueObservations), doors: doors.optional() })
   .strict()
@@ -155,11 +157,13 @@ export function designReferencesMatch(
 ) {
   const aligned = visit.aligned && !!visit.frameId && plan.frameId === visit.frameId;
   const ids = new Set(visit.objects.filter((o) => o.confirmed && o.positionM).map((o) => o.objectId));
+
   return design.layouts.every(
     (layout) =>
       layout.items.every((i) => !i.observedId || (aligned && ids.has(i.observedId))) &&
       (layout.doors ?? []).every(({ opening }) => {
         const edge = plan.openings[opening];
+
         return !!edge && Math.hypot(edge[0] - edge[2], edge[1] - edge[3]) >= 0.1;
       }),
   );
@@ -181,7 +185,9 @@ export function designPreview(stored: unknown, planValue: unknown, visit: Spatia
   ) {
     throw new NotFoundException();
   }
+
   const layout = state.data.design.layouts[state.data.design.selected];
+
   return {
     scope: state.data.scope,
     preview: {

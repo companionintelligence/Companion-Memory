@@ -819,6 +819,7 @@ it('sends only the approved Compass layout and rejects stale or unsolicited desi
       });
       expect(JSON.parse(b.load.mock.calls[0][2].body)).toMatchObject({ viewer: 'compass', preview: 'b' });
     }
+
     b.stop();
   }
 });

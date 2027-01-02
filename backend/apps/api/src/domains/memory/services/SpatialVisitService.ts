@@ -217,8 +217,12 @@ export class SpatialVisitService {
           AND a.snapshot = $5::jsonb AND b.snapshot = $6::jsonb`,
       [context.userId, before.visitId, after.visitId, record, JSON.stringify(before), JSON.stringify(after)],
     );
-    if (!stored) throw new NotFoundException();
+    if (!stored) {
+      throw new NotFoundException();
+    }
+
     const { plan, ...state } = stored;
+
     return designPreview(state, plan, record === 'a' ? before : after, record);
   }
 
@@ -260,6 +264,7 @@ export class SpatialVisitService {
       ) {
         throw new BadRequestException('Use objects and openings from this visit.');
       }
+
       if (next !== parsed.data) {
         await manager.query(
           `UPDATE ci.spatial_designs SET version = $6, design = $7::jsonb, history = $8::jsonb

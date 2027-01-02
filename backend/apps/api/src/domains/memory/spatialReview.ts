@@ -110,7 +110,10 @@ export class SpatialReviews {
     const proposal = selection.preview
       ? await this.visits.previewDesign?.(context, before, after, selection.preview)
       : undefined;
-    if (selection.preview && !proposal) throw new NotFoundException();
+    if (selection.preview && !proposal) {
+      throw new NotFoundException();
+    }
+
     // A new plan can reuse a version number. Include its private scope in
     // the digest while returning only the public projection to the viewer.
     const fingerprint = proposal

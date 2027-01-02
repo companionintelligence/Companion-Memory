@@ -122,8 +122,10 @@ const doors = z
   .refine((values) => new Set(values.map((d) => d.opening)).size === values.length);
 const uniqueObservations = (items: Array<{ observedId?: string }>) => {
   const ids = items.flatMap((i) => (i.observedId ? [i.observedId] : []));
+
   return new Set(ids).size === ids.length;
 };
+
 const previewSchema = z.strictObject({
   record: z.enum(['a', 'b']),
   visitId: z.string().regex(/^[a-f0-9]{32}$/),
@@ -290,6 +292,7 @@ export function openVisitReview(
   const sameFrames = (values: z.infer<typeof plans>) =>
     values.every(({ frameId }, index) => {
       const visit = index === 0 ? before : after;
+
       return frameId === undefined || (visit.aligned && visit.frameId === frameId);
     });
   const pairKey = {
@@ -559,6 +562,7 @@ export function openVisitReview(
       ) {
         throw new Error('The proposed layout changed.');
       }
+
       expires = reply.expiresAt;
       const remaining = expires - Date.now();
       if (

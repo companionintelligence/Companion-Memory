@@ -130,6 +130,7 @@ it('requires an explicit Compass preview and expires it on layout or plan replac
   ]) {
     expect(reviewSelection.safeParse({ ...requested, ...bad }).success).toBe(false);
   }
+
   for (const changed of [
     { scope: 'One', preview: { ...preview, version: 3 } },
     { scope: 'Two', preview },

@@ -286,8 +286,10 @@ it('stores door choices and scoped links, and discloses only the selected propos
   for (const wrong of [other, { ...visit, aligned: false }, { ...visit, frameId: null }]) {
     expect(() => nextDialogue(original, attach, other, wrong)).toThrow(BadRequestException);
   }
+
   const independent = spatialPlan.parse(plan);
-  expect(designReferencesMatch(designSave.parse(save).design!, independent, visit)).toBe(true);
+  const saved = nextDesign(empty, designSave.parse(save));
+  expect(designReferencesMatch(saved.design!, independent, visit)).toBe(true);
   for (const invalid of [
     { ...floor, frameId: undefined },
     { ...floor, frameId: other.frameId },
@@ -296,9 +298,8 @@ it('stores door choices and scoped links, and discloses only the selected propos
     expect(designReferencesMatch(state.design!, spatialPlan.parse(invalid), visit)).toBe(false);
     expect(() => designPreview(state, invalid, visit, 'b')).toThrow(NotFoundException);
   }
-  expect(() => designPreview(nextDesign(empty, designSave.parse(save)), plan, visit, 'b')).toThrow(
-    NotFoundException,
-  );
+
+  expect(() => designPreview(saved, plan, visit, 'b')).toThrow(NotFoundException);
   const { preview } = designPreview(state, floor, visit, 'b');
   expect(preview).toEqual({
     visitId: pair.after,
@@ -332,6 +333,7 @@ it('stores door choices and scoped links, and discloses only the selected propos
   ]) {
     expect(() => designPreview(state, floor, { ...visit, ...bad }, 'b')).toThrow(NotFoundException);
   }
+
   for (const change of [
     { doors: [door, door] },
     { doors: [{ ...door, travel: 181 }] },
