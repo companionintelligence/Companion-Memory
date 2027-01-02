@@ -29,9 +29,9 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "rimraf": "^6.1.6",
+    "rimraf": "^6.1.7",
     "tsup": "^9.0.0",
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   }
