@@ -146,12 +146,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@capacitor/status-bar@npm:^8.0.5":
-  version: 8.0.5
-  resolution: "@capacitor/status-bar@npm:8.0.5"
+"@capacitor/status-bar@npm:^8.0.6":
+  version: 8.0.6
+  resolution: "@capacitor/status-bar@npm:8.0.6"
   peerDependencies:
     "@capacitor/core": ">=8.0.0"
-  checksum: 10c0/213714b3bab88d1deec8d3ad109b34cd35075315f598d7a09424ce015f5bf9986b101f9ff3cb1d542da41ed66dea4078c62c8f64a95ec58eb939fa0ff05fa4f1
+  checksum: 10c0/b8b87a830fc49408d8c3d35b8d11efcb5fde1a04533b6ba7e836206ce7daf7e90b9d55b66fa5990fe7f34019d03952ca5870354f70344b64f05dc5083f087d47
   languageName: node
   linkType: hard
 
@@ -210,7 +210,7 @@ __metadata:
     "@capacitor/local-notifications": "npm:^8.3.2"
     "@capacitor/push-notifications": "npm:^8.1.4"
     "@capacitor/splash-screen": "npm:^8.0.3"
-    "@capacitor/status-bar": "npm:^8.0.5"
+    "@capacitor/status-bar": "npm:^8.0.6"
     "@ci/capacitor-app-lock": "portal:../../packages/capacitor-app-lock"
     "@ci/capacitor-local-hub": "portal:../../packages/capacitor-local-hub"
     "@ci/capacitor-local-llm": "portal:../../packages/capacitor-local-llm"
