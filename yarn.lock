@@ -2837,7 +2837,7 @@ __metadata:
     "@ci/shadcn": "workspace:*"
     "@companionintelligence/assets": "npm:^1.7.0"
     "@companionintelligence/tokens": "npm:^1.10.0"
-    "@fontsource/manrope": "npm:^5.3.2"
+    "@fontsource/manrope": "npm:^6.0.0"
     "@geoman-io/leaflet-geoman-free": "npm:2.20.9"
     "@graphql-codegen/cli": "npm:^6.1.0"
     "@graphql-codegen/client-preset": "npm:^5.2.1"
@@ -3646,10 +3646,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@fontsource/manrope@npm:^5.3.2":
-  version: 5.3.2
-  resolution: "@fontsource/manrope@npm:5.3.2"
-  checksum: 10c0/fb7bacec8aea2228a728530690aa98c7b136ef716309e1cefbda5a26ba7aa557aef598227fb75382e429f1b3f9393b59a4c5f4f1d111face3cbfa0e6c7cdd6c4
+"@fontsource/manrope@npm:^6.0.0":
+  version: 6.0.0
+  resolution: "@fontsource/manrope@npm:6.0.0"
+  checksum: 10c0/cf43b90588546c9143273b2ae2f19068628449b0a32336534558a627d51947804f3f6c32bd55a9d0242fdf80cbcbe24140b6fc1bdc5714b6bfddfd33d34f5f66
   languageName: node
   linkType: hard
 
