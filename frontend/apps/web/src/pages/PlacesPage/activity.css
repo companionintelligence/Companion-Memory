@@ -1,0 +1,103 @@
+.activity-desk {
+  box-sizing: border-box;
+  height: 100%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: clamp(16px, 4vw, 44px);
+  font:
+    1rem/1.5 Manrope,
+    system-ui,
+    sans-serif;
+  color: inherit;
+  --line: color-mix(in srgb, currentColor 22%, transparent);
+}
+.activity-desk > * {
+  max-width: 44rem;
+  margin: 0 auto 1rem;
+}
+.activity-desk fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.activity-desk h1 {
+  font-size: 2rem;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+}
+.activity-desk :is(h2, h3) {
+  font-weight: 650;
+  font-size: 1.25rem;
+  margin: 0.55rem 0;
+}
+.activity-desk p {
+  font-size: 0.92rem;
+  margin: 0.35rem 0;
+}
+.activity-desk :is(section, article, aside) {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1rem;
+  margin-block: 1rem;
+}
+.activity-desk :is(aside, .activity-fact) {
+  background: color-mix(in srgb, #19b598 10%, transparent);
+}
+.activity-desk .activity-fact {
+  padding: 0.75rem;
+  border-left: 3px solid #168271;
+  margin: 0.75rem 0;
+}
+.activity-desk :is(a, summary) {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.activity-desk details {
+  margin: 0.85rem 0;
+}
+.activity-desk label {
+  display: block;
+  margin: 0.6rem 0;
+}
+.activity-desk :is(input:not([type='checkbox']), select, button) {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  min-height: 44px;
+  background: transparent;
+  padding: 0.55rem 0.8rem;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.activity-desk :is(input:not([type='checkbox']), select) {
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+}
+.activity-desk input[type='checkbox'] {
+  width: 1.1rem;
+  height: 1.1rem;
+  vertical-align: middle;
+}
+.activity-desk button {
+  cursor: pointer;
+  margin: 0.3rem 0.45rem 0.2rem 0;
+}
+.activity-desk button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.activity-desk button:hover {
+  border-color: currentColor;
+}
+.activity-desk button.activity-save {
+  background: #075f52;
+  color: #fff;
+  font-weight: 650;
+}
+.activity-desk :focus-visible {
+  outline: 3px solid #299f8d;
+  outline-offset: 2px;
+}

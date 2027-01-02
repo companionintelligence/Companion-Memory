@@ -31,16 +31,23 @@ export class GlobalExceptionsFilter extends BaseExceptionFilter {
     if (contextType === 'http') {
       const http = host.switchToHttp();
       const request = http.getRequest<Request>();
-      if (
-        /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+dialogue(?:[/?#]|$)/i.test(
+      const privateRoute =
+        /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+(dialogue|activities|visits)(?:[/?#]|$)/i.exec(
           request.originalUrl ?? request.url,
-        )
-      ) {
+        );
+      // POST /visits also accepts the one-item approval for older integrations.
+      const section = privateRoute?.[1]?.toLowerCase();
+      if (section && (section !== 'visits' || request.method === 'POST')) {
         // Parser errors can retain the entire body and database errors can
         // include every bound parameter. Keep both out of logs and telemetry,
         // including Nest's own fallback logger for non-HTTP exceptions.
-        const status = dialogueStatus(caught);
-        const message = 'Private dialogue request failed';
+        const status = privateStatus(caught);
+        const message =
+          {
+            dialogue: 'Private dialogue request failed',
+            activities: 'Private activity request failed',
+            visits: 'Private visit request failed',
+          }[section] ?? 'Private request failed';
         const response = http.getResponse<Response>();
         if (!response.headersSent) {
           response.setHeader('Cache-Control', 'private, no-store');
@@ -85,7 +92,7 @@ export class GlobalExceptionsFilter extends BaseExceptionFilter {
   }
 }
 
-function dialogueStatus(error: unknown): number {
+function privateStatus(error: unknown): number {
   if (error instanceof HttpException) {
     return error.getStatus();
   }

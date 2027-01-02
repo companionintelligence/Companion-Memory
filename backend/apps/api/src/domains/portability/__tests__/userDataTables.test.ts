@@ -247,6 +247,29 @@ describe('findLinkTables', () => {
     ).toEqual([]);
   });
 
+  it('does not restore private activity links or permissions when importing Plan', () => {
+    const carried = groupUserTables([
+      { schema: 'ci', table: 'tasks', user_column: 'user_id', columns: ['id'] },
+      { schema: 'ci', table: 'reminders', user_column: 'user_id', columns: ['id'] },
+      { schema: 'ci', table: 'spatial_activities', user_column: 'user_id', columns: ['id'] },
+      { schema: 'ci', table: 'spatial_twins', user_column: 'user_id', columns: ['id'] },
+      { schema: 'ci', table: 'spatial_activity_shares', user_column: 'user_id', columns: ['id'] },
+      { schema: 'ci', table: 'spatial_activity_receipts', user_column: 'user_id', columns: ['id'] },
+      { schema: 'ci', table: 'spatial_activity_sources', user_column: 'user_id', columns: ['id'] },
+    ]);
+    expect(names(carried)).toEqual(['ci.tasks', 'ci.reminders']);
+    expect(
+      findLinkTables(
+        [
+          reference('ci.spatial_activities', 'task_id', 'ci.tasks', 'c'),
+          reference('ci.spatial_activities', 'reminder_id', 'ci.reminders', 'n'),
+          reference('ci.spatial_activity_shares', 'activity_id', 'ci.spatial_activities', 'c'),
+        ],
+        carried,
+      ),
+    ).toEqual([]);
+  });
+
   it('finds a table whose rows go with an account row by cascade', () => {
     // ci.message_files: the import's delete would take a message's attachments
     // with it, and an archive does not carry them.

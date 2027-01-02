@@ -8,11 +8,14 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 
 import { RequestContextMiddleware } from '@ci/common/context';
+import { FeatureService } from '@ci/common/feature';
 import { IdFormatGuard } from '@ci/common/guards';
 import { PORTAL_TOKEN_VERIFIER, type PortalPrincipal } from '@ci/common/guards/PortalTokenVerifier';
 import config from '@ci/configuration';
 import { JwtStrategy } from '@ci/domains/auth/services/JwtStrategy';
+import { SpatialActivityController } from '@ci/domains/memory/controllers/SpatialActivityController';
 import { SpatialVisitController } from '@ci/domains/memory/controllers/SpatialVisitController';
+import { SpatialActivityService } from '@ci/domains/memory/services/SpatialActivityService';
 import { SpatialVisitService } from '@ci/domains/memory/services/SpatialVisitService';
 
 import { databaseAvailability, resolveConnection } from '../domains/__tests__/support/databaseConnection';
@@ -129,10 +132,15 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
     }
 
     const moduleRef = await Test.createTestingModule({
-      controllers: [SpatialVisitController],
+      controllers: [SpatialVisitController, SpatialActivityController],
       providers: [
         { provide: DataSource, useValue: db },
         SpatialVisitService,
+        SpatialActivityService,
+        {
+          provide: FeatureService,
+          useValue: { isFeatureEnabled: async (name: string) => name === 'planning.enabled' },
+        },
         { provide: APP_GUARD, useClass: IdFormatGuard },
         { provide: PORTAL_TOKEN_VERIFIER, useValue: { enabled: true, verifyAndProvision: portalPrincipal } },
         {
@@ -165,6 +173,461 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
       await lock?.release();
       await db.destroy();
     }
+  });
+
+  describe('private spatial twins', () => {
+    const path = base + '/activities/twins';
+    const point = (key: string, x: number) => ({
+      objectId: key.repeat(32),
+      positionM: [x, 1, 0],
+      accuracyM: 0.02,
+    });
+    const observed = {
+      sourceId: '4'.repeat(32),
+      roomName: 'Workshop',
+      observedAt: '2026-12-10T02:30:00Z',
+      simulated: null,
+      objects: { book: point('1', 0), chair: point('2', 1), table: point('3', 2) },
+    };
+    const inferred = {
+      method: 'support-boxes-v1',
+      floorY: 0,
+      bookSupport: 'unknown',
+      sizesM: { book: [0.24, 0.04, 0.17], chair: [0.46, 0.9, 0.48], table: [1.2, 0.75, 0.8] },
+    };
+    const proposed = (x: number) => ({
+      positionsM: { book: [x, 0.02, 1], chair: [1, 0.45, 0], table: [2, 0.375, 0] },
+      bookSupport: 'floor',
+    });
+    const twin = { schema: 'companion.twin.v1', observed, inferred, proposed: proposed(0) };
+    const get = (auth = a) => http().get(path).set(auth);
+    const save = (version: number, value: object = twin, auth = a) =>
+      http().post(path).set(auth).send({ version, twin: value });
+    const remove = (id: string, version: number, auth = a) =>
+      http()
+        .delete(path + '/' + id + '?version=' + version)
+        .set(auth);
+    afterEach(async () => {
+      await db.query('DELETE FROM ci.spatial_twins WHERE twin_owner=ANY($1::uuid[])', [[owner, other]]);
+    });
+
+    it('requires a pinned owner, scopes the same capture to each account and publishes no history or task', async () => {
+      await http().get(path).expect(401);
+      const created = await save(0).expect(200);
+      const { id } = created.body;
+      expect(created.body).toEqual({ id: expect.any(String), version: 1, twin });
+      expect(created.headers['cache-control']).toBe('private, no-store');
+      for (const auth of [capture, history, { ...a, 'X-Spatial-Account': other }]) {
+        await get(auth).expect(403);
+        await save(0, twin, auth).expect(403);
+        await remove(id, 1, auth).expect(403);
+      }
+
+      await get(b).expect(200, { items: [] });
+      await remove(id, 1, b).expect(404);
+      await save(1, twin, b).expect(409);
+      const otherTwin = await save(0, { ...twin, observed: { ...observed, simulated: true } }, b).expect(200);
+      expect(otherTwin.body.id).not.toBe(id);
+      await get().expect(200, { items: [created.body] });
+      await http()
+        .get(base + '/visits')
+        .set(history)
+        .expect(200, { visits: [], nextCursor: null });
+      await http()
+        .get(base + '/activities')
+        .set(a)
+        .expect(200, { items: [] });
+      await http()
+        .get(base + '/activities/sources')
+        .set(a)
+        .expect(200, { items: [] });
+      expect(
+        await db.query('SELECT id FROM ci.tasks WHERE user_id=ANY($1::uuid[])', [[owner, other]]),
+      ).toEqual([]);
+      await remove(otherTwin.body.id, 1, b).expect(200);
+      await get().expect(200, { items: [created.body] });
+    });
+
+    it('isolates layers, serializes competing updates, supports retries and erases every field on withdrawal', async () => {
+      const [first, retry] = await Promise.all([save(0).expect(200), save(0).expect(200)]);
+      const { id } = first.body;
+      expect(retry.body).toEqual(first.body);
+      await save(1, { ...twin, observed: { ...observed, simulated: false } }).expect(409);
+      await save(1, {
+        ...twin,
+        observed: { ...observed, objects: { ...observed.objects, book: point('1', 5) } },
+      }).expect(409);
+      await save(1, { ...twin, inferred: { ...inferred, floorY: 0.01 } }).expect(409);
+      const second = { ...twin, proposed: proposed(2) };
+      const third = { ...twin, proposed: proposed(3) };
+      const wins = await Promise.all([save(1, second), save(1, third)]);
+      expect(wins.map((r) => r.status).sort()).toEqual([200, 409]);
+      const latest = wins[0].status === 200 ? second : third;
+      const result = { id, version: 2, twin: latest };
+      await save(1, latest).expect(200, result);
+      await save(2, latest).expect(200, result);
+      await save(0).expect(409);
+      await remove(id, 1).expect(409);
+      await get().expect(200, { items: [result] });
+      await remove(id, 2).expect(200, { deleted: true });
+      await get().expect(200, { items: [] });
+      await save(0).expect(409);
+      await save(2, latest).expect(409);
+      const [receipt] = await db.query(
+        'SELECT jsonb_strip_nulls(to_jsonb(t)) AS data FROM ci.spatial_twins t WHERE twin_owner=$1',
+        [owner],
+      );
+      expect(receipt.data).toEqual({
+        twin_owner: owner,
+        source_key: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+    });
+
+    it('rejects raw media, location, impersonation, other schemas and unbounded or ambiguous geometry', async () => {
+      const invalid = [
+        { ...twin, schema: 'companion.activity.v1' },
+        { ...twin, source: before },
+        { ...twin, observed: { ...observed, roomName: ' room ' } },
+        { ...twin, observed: { ...observed, objects: { ...observed.objects, chair: point('1', 1) } } },
+        {
+          ...twin,
+          observed: {
+            ...observed,
+            objects: { ...observed.objects, table: { ...point('3', 1), accuracyM: 11 } },
+          },
+        },
+        {
+          ...twin,
+          observed: {
+            ...observed,
+            objects: { ...observed.objects, book: { ...point('1', 1), earth: object.earth } },
+          },
+        },
+        { ...twin, inferred: { ...inferred, sizesM: { ...inferred.sizesM, book: [1, 2, 3] } } },
+        { ...twin, proposed: proposed(1001) },
+        { ...twin, proposed: { ...proposed(1), bookSupport: 'unknown' } },
+        { ...twin, proposed: { ...proposed(1), media: 'private' } },
+      ];
+      for (const value of invalid) {
+        await save(0, value).expect(400);
+      }
+
+      await http().post(path).set(a).send({ owner: other, version: 0, twin }).expect(400);
+      await save(-1).expect(400);
+      await get().expect(200, { items: [] });
+    });
+  });
+
+  describe('private activities', () => {
+    const path = base + '/activities';
+    const date = (offset: number) => new Date(Date.now() + offset).toISOString();
+    const single = { ...before, simulated: false, objects: [{ ...object, earth: null, evidenceId: null }] };
+    const source = { visitId: before.visitId, revision: before.revision, objectId: object.objectId };
+    const input = () => ({
+      id: randomUUID(),
+      title: 'Return tool',
+      source,
+      project: 'Workshop',
+      dueAt: null,
+      repeatDays: null,
+    });
+    const read = (auth = a) => http().get(path).set(auth);
+    const post = (body: object, auth = a) => http().post(path).set(auth).send(body);
+    const save = (body: object = single) =>
+      http()
+        .post(path + '/sources')
+        .set(a)
+        .send(body);
+    const act = (id: string, version: number, action: string, extra: object = {}, auth = a) =>
+      http()
+        .post(path + '/' + id + '/action')
+        .set(auth)
+        .send({ version, action, ...extra });
+    afterEach(async () => {
+      for (const table of ['spatial_activity_receipts', 'spatial_activity_sources']) {
+        await db.query('DELETE FROM ci.' + table + ' WHERE activity_owner=ANY($1::uuid[])', [[owner, other]]);
+      }
+
+      await db.query('DELETE FROM ci.tasks WHERE user_id=ANY($1::uuid[])', [[owner, other]]);
+    });
+
+    it('binds every call to a full, pinned owner session and rejects oversized disclosure', async () => {
+      await http().get(path).expect(401);
+      await read({ ...a, 'X-Spatial-Account': other }).expect(403);
+      for (const auth of [history, capture]) {
+        await read(auth).expect(403);
+        await post(input(), auth).expect(403);
+        await http()
+          .post(base + '/visits')
+          .set(auth)
+          .send(single)
+          .expect(403);
+      }
+
+      await save({ ...before, simulated: false }).expect(400);
+      await save({
+        ...single,
+        objects: [...single.objects, { ...single.objects[0], objectId: 'd'.repeat(32) }],
+      }).expect(400);
+      await http()
+        .post(base + '/visits')
+        .set(a)
+        .send(single)
+        .expect(200, { visitId: before.visitId, revision: 1 });
+      await save().expect(200);
+      await http()
+        .get(base + '/visits')
+        .set(history)
+        .expect(200, { visits: [], nextCursor: null });
+      await http().get(one).set(a).expect(404);
+      await http()
+        .get(path + '/sources')
+        .set(b)
+        .expect(200, { items: [] });
+      await http()
+        .post(path + '/preview')
+        .set(b)
+        .send(source)
+        .expect(404);
+      await http()
+        .post(path + '/preview')
+        .set(a)
+        .send({ ...source, objectId: '9'.repeat(32) })
+        .expect(404);
+      const preview = await http()
+        .post(path + '/preview')
+        .set(a)
+        .send(source)
+        .expect(200);
+      expect(preview.body.observation).toMatchObject({
+        label: 'Drill',
+        roomName: 'Kitchen',
+        simulated: false,
+        basis: 'capture',
+      });
+      expect(preview.text).not.toMatch(/earth|evidenceId|objectId|visitId|placeName|frameId/);
+      await read().expect(200, { items: [] });
+    });
+
+    it('relinks to a new revision with the same provenance, with separate private Plan shortcuts', async () => {
+      await save().expect(200);
+      const {
+        body: { id, taskId },
+      } = await post(input()).expect(200);
+      expect(taskId).toEqual(expect.any(String));
+      await act(id, 1, 'share', { recipientId: other, expiresAt: date(60_000) }).expect(200);
+      await http()
+        .get(path + '/task-ids')
+        .set(a)
+        .expect(200, { taskIds: [taskId] });
+      await http()
+        .get(path + '/task-ids')
+        .set(b)
+        .expect(200, { taskIds: [] });
+      expect((await read(b)).body.items[0]).not.toHaveProperty('taskId');
+      await save({ ...single, revision: 2 }).expect(200);
+      await act(id, 2, 'relink', { source }).expect(404);
+      const revised = { source: { ...source, revision: 2 } };
+      await act(id, 2, 'relink', revised, b).expect(404);
+      const linked = await act(id, 2, 'relink', revised).expect(200);
+      expect(linked.body).toMatchObject({ ...revised, taskId, version: 3, sourceState: 'available' });
+      expect((await act(id, 2, 'relink', revised).expect(200)).body).toEqual(linked.body);
+      for (const simulated of [true, null]) {
+        const visitId = (simulated ? '5' : '6').repeat(32);
+        await save({ ...single, visitId, simulated }).expect(200);
+        await act(id, 3, 'relink', { source: { ...source, visitId } }).expect(400);
+      }
+
+      await act(id, 3, 'unlink').expect(200);
+      await act(id, 4, 'relink', revised).expect(200);
+      await db.query("UPDATE ci.tasks SET status='archived' WHERE id=$1", [taskId]);
+      await http()
+        .get(path + '/task-ids')
+        .set(a)
+        .expect(200, { taskIds: [] });
+      await db.query("UPDATE ci.tasks SET status='open' WHERE id=$1", [taskId]);
+      await read(b).expect(200, { items: [] });
+    });
+
+    it('deduplicates creation, version-locks changes and retains only the task on revision or withdrawal', async () => {
+      await save().expect(200);
+      const task = input();
+      const { id } = task;
+      const [first, retry] = await Promise.all([post(task).expect(200), post(task).expect(200)]);
+      expect(first.body).toEqual(retry.body);
+      expect(first.body).toMatchObject({
+        version: 1,
+        status: 'open',
+        source,
+        sourceState: 'available',
+        suggested: false,
+      });
+      await post({ ...task, title: 'changed' }).expect(409);
+      await post({ ...input(), source: { ...source, revision: 2 } }).expect(404);
+      await post(input(), b).expect(404);
+      const tasks = await db.query('SELECT title,metadata,source_ref FROM ci.tasks WHERE user_id=$1', [
+        owner,
+      ]);
+      expect(tasks).toEqual([{ title: task.title, metadata: {}, source_ref: null }]);
+      await act(id, 1, 'packed', {}, b).expect(404);
+      const [packed, again] = await Promise.all([
+        act(id, 1, 'packed').expect(200),
+        act(id, 1, 'packed').expect(200),
+      ]);
+      expect(again.body).toEqual(packed.body);
+      expect(packed.body).toMatchObject({ version: 2, status: 'packed' });
+      await act(id, 1, 'done').expect(409);
+      await save({ ...single, revision: 2 }).expect(200);
+      expect((await read()).body.items[0]).toMatchObject({
+        sourceState: 'stale',
+        observation: null,
+        title: task.title,
+      });
+      await http()
+        .post(path + '/preview')
+        .set(a)
+        .send(source)
+        .expect(404);
+      const updated = { ...input(), source: { ...source, revision: 2 } };
+      await post(updated).expect(200);
+      const discard = path + '/sources/' + before.visitId + '?revision=2';
+      await http().delete(discard).set(b).expect(409);
+      await http().delete(discard).set(a).expect(200);
+      await http().delete(discard).set(a).expect(200);
+      await save({ ...single, revision: 3 }).expect(409);
+      const after = (await read()).body.items;
+      expect(after).toHaveLength(2);
+      for (const row of after) {
+        expect(row).toMatchObject({ observation: null, sourceState: 'stale' });
+      }
+
+      expect((await act(id, 2, 'unlink').expect(200)).body).toMatchObject({
+        source: null,
+        sourceState: 'unlinked',
+        version: 3,
+      });
+      await act(id, 3, 'done').expect(200);
+      await act(id, 4, 'snooze', { dueAt: date(60_000) }).expect(409);
+      await act(id, 4, 'delete').expect(200, { id, deleted: true });
+      await act(id, 4, 'delete').expect(200, { id, deleted: true });
+      await post(task).expect(409);
+    });
+
+    it.each([true, null])(
+      'keeps demo and unknown sources out of suggestions and shares even after unlink (%s)',
+      async (simulated) => {
+        await save({ ...single, simulated }).expect(200);
+        const task = input();
+        await post({ ...task, dueAt: date(60_000) }).expect(400);
+        expect((await post(task).expect(200)).body).toMatchObject({ simulated, observation: { simulated } });
+        await act(task.id, 1, 'unlink').expect(200);
+        await act(task.id, 2, 'share', { expiresAt: date(10_000), recipientId: other }).expect(400);
+        await act(task.id, 2, 'snooze', { dueAt: date(60_000) }).expect(400);
+        await act(task.id, 2, 'done').expect(200);
+        if (simulated) {
+          expect(await db.query('SELECT id FROM ci.tasks WHERE user_id=$1', [owner])).toEqual([]);
+        }
+      },
+    );
+
+    it('uses one confirmed observation from legacy visits, without assuming provenance', async () => {
+      await http()
+        .post(base + '/pair')
+        .set(a)
+        .send(pair)
+        .expect(200);
+      const result = await post(input()).expect(200);
+      expect(result.body.observation).toMatchObject({
+        label: 'Drill',
+        simulated: null,
+        positionM: [0, 1, 0],
+      });
+      expect(result.text).not.toMatch(/evidenceId|earth|Flat/);
+      await http()
+        .delete(one + '?revision=1')
+        .set(a)
+        .expect(200);
+      expect((await read()).body.items[0]).toMatchObject({ sourceState: 'stale', observation: null });
+    });
+
+    it('shows only explicitly due reminders, snoozes, stops and repeats without re-sharing or linking', async () => {
+      await save().expect(200);
+      const task = { ...input(), dueAt: date(-60_000), repeatDays: 7 };
+      const { id } = task;
+      expect((await post(task).expect(200)).body.suggested).toBe(true);
+      const dueAt = date(60_000);
+      expect((await act(id, 1, 'snooze', { dueAt }).expect(200)).body).toMatchObject({
+        dueAt,
+        version: 2,
+        suggested: false,
+        repeatDays: 7,
+      });
+      await act(id, 2, 'share', { recipientId: other, expiresAt: date(60_000) }).expect(200);
+      await Promise.all([act(id, 3, 'done').expect(200), act(id, 3, 'done').expect(200)]);
+      const items = (await read()).body.items;
+      expect(items).toHaveLength(2);
+      const next = items.find((row: { status: string }) => row.status === 'open');
+      expect(next).toMatchObject({
+        title: task.title,
+        project: 'Workshop',
+        source: null,
+        sharedWith: [],
+        repeatDays: 7,
+      });
+      expect((await read(b)).body.items).toHaveLength(1);
+      expect(
+        await db.query(`SELECT delivery_mode FROM ci.reminders WHERE user_id=$1 AND status='pending'`, [
+          owner,
+        ]),
+      ).toEqual([{ delivery_mode: 'device' }]);
+      expect((await act(next.id, 1, 'stop').expect(200)).body).toMatchObject({
+        dueAt: null,
+        repeatDays: null,
+        suggested: false,
+      });
+      expect(
+        await db.query("SELECT id FROM ci.reminders WHERE user_id=$1 AND status='pending'", [owner]),
+      ).toEqual([]);
+    });
+
+    it('limits sharing to a read-only task, rechecks expiry and revocation and rejects a silent rename', async () => {
+      await save().expect(200);
+      const task = input();
+      const { id } = task;
+      const share = (version: number, recipientId = other, expiresAt = date(60_000)) =>
+        act(id, version, 'share', { recipientId, expiresAt });
+      await post(task).expect(200);
+      await share(1, owner).expect(400);
+      await share(1, randomUUID()).expect(404);
+      await share(1, other, date(-2000)).expect(400);
+      await share(1, other, date(31 * 86400000)).expect(400);
+      await share(1).expect(200);
+      const recipient = await read(b).expect(200);
+      expect(recipient.body.items[0]).toMatchObject({
+        owner: false,
+        title: task.title,
+        status: 'open',
+        source: null,
+        observation: null,
+        project: null,
+      });
+      expect(recipient.text).not.toMatch(/Kitchen|Workshop|Drill|sharedWith|recipientId/);
+      await act(id, 2, 'done', {}, b).expect(404);
+      await act(id, 2, 'revoke', { recipientId: other }).expect(200);
+      await read(b).expect(200, { items: [] });
+      await share(3).expect(200);
+      await db.query(
+        "UPDATE ci.spatial_activity_shares SET expires_at=now()-interval '1 minute' WHERE activity_id=$1",
+        [id],
+      );
+      await read(b).expect(200, { items: [] });
+      await share(4).expect(200);
+      await db.query("UPDATE ci.tasks SET title='Not approved' WHERE user_id=$1", [owner]);
+      await read(b).expect(200, { items: [] });
+      await act(id, 5, 'done').expect(409);
+      await db.query('DELETE FROM ci.tasks WHERE user_id=$1', [owner]);
+      await post(task).expect(409);
+    });
   });
 
   it('denies unsigned, expired, revoked, app-key, legacy and unaddressed requests', async () => {
@@ -1595,6 +2058,8 @@ describeWithDb('reviewed spatial snapshots through the HTTP API', () => {
         timedSummaries: true,
         canAsk: true,
         canDialogue: true,
+        canActivities: true,
+        canTwins: true,
       });
     await http()
       .post(base + '/pair')

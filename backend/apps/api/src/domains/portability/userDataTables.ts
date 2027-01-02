@@ -84,6 +84,13 @@ export const EXCLUDED_TABLES = new Set([
   'ci.spatial_dialogues',
   'ci.spatial_rooms',
   'ci.spatial_designs',
+  // Observed and inferred rooms, proposal versions and deletion receipts stay owner-only.
+  'ci.spatial_twins',
+  // Private activity links and household permissions must never be restored from an archive.
+  'ci.spatial_activity_sources',
+  'ci.spatial_activities',
+  'ci.spatial_activity_receipts',
+  'ci.spatial_activity_shares',
   'ci.scan_spaces',
   'ci.bluebubbles_config',
 ]);

@@ -25,6 +25,7 @@ import type { GetKnownPlacesQuery, GetPlacesQuery } from '@/graphql/graphql';
 import { useModalControls } from '@/hooks';
 import { useInfiniteConnection } from '@/hooks/useInfiniteConnection';
 import { namedChatContext } from '@/lib/agentChat';
+import { privatePlacesPath } from '@/lib/privatePlaces';
 import { LocalTypeList } from '@/pages/MemoryPage/LocalListView/LocalTypeList';
 
 import { PlaceDuplicatesCard } from './PlaceDuplicatesCard';
@@ -807,9 +808,20 @@ function KnownPlacesCard({
  * saved record; otherwise from the appliance, with the map and the duplicate queue. See
  * api/powersync/deviceFallback.ts.
  */
+const ActivityPage = lazy(() => import('./ActivityPage'));
+
 export function PlacesPage() {
+  const { hash } = useLocation();
   const offline = useAnswersFromDevice();
   const { placeId } = useParams<{ placeId?: string }>();
+
+  if (!placeId && privatePlacesPath(hash)) {
+    return (
+      <Suspense fallback={<p>Checking Memory…</p>}>
+        <ActivityPage />
+      </Suspense>
+    );
+  }
 
   if (!offline) {
     return <RemotePlacesPage />;

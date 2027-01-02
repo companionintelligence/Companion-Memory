@@ -201,7 +201,9 @@ export class BodyParserMiddleware implements NestMiddleware {
     // bound to room meshes instead of the usual 10 MiB bulk-ingest limit.
     // Design proposals fit in 64 KiB even with all three alternatives.
     // Reject excessive inputs before array validation can allocate errors.
+    // A three-object twin is smaller and uses the same private parser limit.
     const designRoute =
+      /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+activities\/+twins\/*$/i.test(routePath) ||
       /^(?:https?:\/\/[^/?#]+)?(?:\/+api)?\/+v1\/+spatial\/+dialogue\/+design-(?:read|save)\/*$/i.test(
         routePath,
       );

@@ -26,7 +26,9 @@ import {
 import { ValidationPipe } from '@ci/common/pipes';
 
 import { answerRoomQuestion, roomQuestion } from '../roomQuestions';
+import { SpatialActivityService } from '../services/SpatialActivityService';
 import { SpatialVisitService } from '../services/SpatialVisitService';
+import { activityOrigin, activityVisit, type ActivityVisit } from '../spatialActivity';
 import { designRead, designSave, type DesignRequest } from '../spatialDesign';
 import {
   dialogueAppend,
@@ -96,6 +98,7 @@ export class SpatialVisitController {
   constructor(
     private readonly visits: SpatialVisitService,
     private readonly modules?: ModuleRef,
+    private readonly activities?: SpatialActivityService,
   ) {
     this.reviews = new SpatialReviews(visits);
   }
@@ -103,7 +106,7 @@ export class SpatialVisitController {
   @Get('session')
   @SpatialOperation('session')
   @noStore()
-  session(@Context() context: RequestContext, @Req() request: SpatialRequest) {
+  async session(@Context() context: RequestContext, @Req() request: SpatialRequest) {
     const access = request.spatialAccess;
 
     return {
@@ -115,6 +118,17 @@ export class SpatialVisitController {
       canWrite: access === 'owner' || access === 'capture',
       canAsk: access === 'owner',
       ...(access === 'owner' && { canDialogue: true }),
+      ...(access === 'owner' &&
+        this.activities && {
+          canTwins: true,
+          scanOrigin: activityOrigin(process.env.CI_ACTIVITY_SCAN_ORIGIN),
+        }),
+      ...(access === 'owner' &&
+        (await this.activities?.enabled()) && {
+          canActivities: true,
+          avatarOrigin: activityOrigin(process.env.CI_ACTIVITY_AVATAR_ORIGIN),
+          compassOrigin: activityOrigin(process.env.CI_ACTIVITY_COMPASS_ORIGIN),
+        }),
     };
   }
 
@@ -124,8 +138,18 @@ export class SpatialVisitController {
   @noStore()
   publish(
     @Context() context: RequestContext,
-    @Body(new ValidationPipe(spatialVisitSchema)) visit: SpatialVisit,
+    @Body(new ValidationPipe(z.union([spatialVisitSchema, activityVisit])))
+    visit: SpatialVisit | ActivityVisit,
+    @Req() request: SpatialRequest,
   ) {
+    if ('simulated' in visit) {
+      if (!this.activities) {
+        throw new ForbiddenException();
+      }
+
+      return this.activities.publish(reviewOwner(context, request), visit);
+    }
+
     return this.visits.publish(toServiceContext(context), visit);
   }
 

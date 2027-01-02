@@ -6,6 +6,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { DeviceAppOutdated } from '@/components/DeviceAppOutdated';
 import { MemoryUnreachable } from '@/components/MemoryUnreachable';
 import { useAuth, useCurrentUser } from '@/hooks';
+import { privatePlacesPath } from '@/lib/privatePlaces';
 
 export function ProtectedRoute({
   children,
@@ -115,7 +116,12 @@ export function ProtectedRoute({
     return (
       <Navigate
         to={isNativePlatform() ? '/device-connect' : '/login'}
-        state={{ from: location.pathname + location.search }}
+        state={{
+          from:
+            location.pathname === '/memory/places'
+              ? (privatePlacesPath(location.hash) ?? location.pathname + location.search)
+              : location.pathname + location.search,
+        }}
         replace
       />
     );

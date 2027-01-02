@@ -37,6 +37,7 @@ import { UserModule, UserEntity } from '@ci/domains/user';
 
 import { GraphController } from './controllers/GraphController';
 import { RoomVisitsController } from './controllers/RoomVisitsController';
+import { SpatialActivityController } from './controllers/SpatialActivityController';
 import { SpatialVisitController } from './controllers/SpatialVisitController';
 import { DeterministicPersonMergeCron } from './cron/DeterministicPersonMergeCron';
 import { StoredObjectDeletionSweepCron } from './cron/StoredObjectDeletionSweepCron';
@@ -112,6 +113,7 @@ import { PlaceService } from './services/PlaceService';
 import { ProductModelService } from './services/ProductModelService';
 import { ReceiptService } from './services/ReceiptService';
 import { SourceSystemService } from './services/SourceSystemService';
+import { SpatialActivityService } from './services/SpatialActivityService';
 import { SpatialVisitService } from './services/SpatialVisitService';
 import { UserContextService } from './services/UserContextService';
 import { SpaceController } from './spaces/SpaceController';
@@ -155,6 +157,7 @@ import { SpaceController } from './spaces/SpaceController';
     SearchNextModule,
   ],
   providers: [
+    SpatialActivityService,
     SpatialVisitService,
     GraphDeltaWriter,
     // The object store, for the stored files that a purge of content or of an event deletes with
@@ -207,7 +210,13 @@ import { SpaceController } from './spaces/SpaceController';
     ObjectMergeService,
     ObjectDuplicateService,
   ],
-  controllers: [GraphController, SpaceController, SpatialVisitController, RoomVisitsController],
+  controllers: [
+    GraphController,
+    SpaceController,
+    SpatialActivityController,
+    SpatialVisitController,
+    RoomVisitsController,
+  ],
   exports: [
     CommunicationService,
     ContentService,

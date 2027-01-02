@@ -4,6 +4,7 @@ import { useDeviceLayout } from '@ci/common';
 import { Button, Checkbox, IconButton, cn } from '@ci/shadcn';
 import { CalendarRange, ChevronDown, Pencil, Trash } from '@ci/shadcn/icons';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 
 import { ChatWithAgentMenu } from '@/components/ChatWithAgent';
 import { gql } from '@/graphql';
@@ -24,6 +25,7 @@ export type EditableTaskFields = {
 interface Props {
   task: FragmentType<typeof TaskRowFragment>;
   depth?: number;
+  activityTask?: string | undefined;
   onToggle: (id: string, done: boolean) => void;
   onDelete: (id: string) => void;
   onEdit?: (task: EditableTaskFields) => void;
@@ -124,6 +126,7 @@ function formatDue(dueAt: string): string {
 
 export function Task({
   task: taskMasked,
+  activityTask,
   depth = 0,
   onToggle,
   onDelete,
@@ -532,6 +535,17 @@ export function Task({
             ) : null}
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {activityTask && !selecting && (
+                <Link
+                  to="/memory/places#activities"
+                  state={{ activityTask }}
+                  onClick={(event) => event.stopPropagation()}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  className="underline"
+                >
+                  Continue
+                </Link>
+              )}
               {proposed ? <span>Proposed</span> : null}
               {/* Without this the card is indistinguishable from an open task
                   that has simply lost its Schedule button. */}
